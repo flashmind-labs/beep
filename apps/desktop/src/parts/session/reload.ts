@@ -150,7 +150,7 @@ async function reloadText(t: MediaTab, at: { machine: string; root: string; path
 /// A media tab reads its file again once its first read is done.
 function reloadMedia(t: MediaTab) {
   if (t.kind === "sheet") {
-    if (!t.bytes || t.sheet?.dirty) return false;
+    if ((!t.bytes && !t.csvMeta) || t.sheet?.dirty) return false;
     void load(t, true);
     return true;
   }

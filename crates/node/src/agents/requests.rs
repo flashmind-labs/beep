@@ -402,6 +402,14 @@ pub async fn serve_sessions(
             })
             .await
         }
+        SessionsRequest::Csv { root, path, op } => {
+            work_request(&agents, &root, reach::Access::Work, move |real| {
+                let root = work_folder::WorkRoot::at(&real)?;
+                let reply = work_folder::csv(&root, &path, &op)?;
+                Ok(SessionsReply::Csv { reply })
+            })
+            .await
+        }
         SessionsRequest::LspDefinition {
             root,
             path,

@@ -157,11 +157,17 @@ test("SVG files use the image viewer and appear among media links", () => {
   assert.ok(MEDIA_EXTENSIONS.includes("svg"));
 });
 
-test("Excel workbooks use the sheet viewer and appear among media links", () => {
+test("Excel and CSV files use the sheet viewer and appear among media links", () => {
   assert.equal(mediaKind("budget/plan.xlsx"), "sheet");
   assert.equal(mediaKind("budget/PLAN.XLSX"), "sheet");
   assert.equal(mediaKind("budget/plan.xlsx.bak"), null);
+  assert.equal(mediaKind("data/metrics.csv"), "sheet");
+  assert.equal(mediaKind("data/METRICS.CSV"), "sheet");
+  assert.equal(mediaKind("data/export.tsv"), "sheet");
+  assert.equal(mediaKind("data/export.tsv.gz"), null);
   assert.ok(MEDIA_EXTENSIONS.includes("xlsx"));
+  assert.ok(MEDIA_EXTENSIONS.includes("csv"));
+  assert.ok(MEDIA_EXTENSIONS.includes("tsv"));
 });
 
 test("folding a dock leaves the layout it came from as it was", () => {

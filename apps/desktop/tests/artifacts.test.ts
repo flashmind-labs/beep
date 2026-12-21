@@ -114,20 +114,20 @@ test("files a turn's commands made are listed from the node's note, inside the f
 });
 
 test("a note of made files groups them by kind and counts each group", () => {
-  const note = ["a.png", "b.jpg", "flow.svg", "notes.md", "out/report.pdf", "index.html", "ship.glb", "data.csv", "a.png"]
+  const note = ["a.png", "b.jpg", "flow.svg", "notes.md", "data.csv", "out/report.pdf", "index.html", "ship.glb", "archive.zip", "a.png"]
     .map(n => `(made ${n})`).join("\n");
   const made = madeFiles(note, CWD)!;
-  assert.equal(made.files.length, 8, "a file named twice is listed once");
-  assert.deepEqual(made.files[4], { path: "/srv/project/out/report.pdf", name: "report.pdf" });
+  assert.equal(made.files.length, 9, "a file named twice is listed once");
+  assert.deepEqual(made.files[5], { path: "/srv/project/out/report.pdf", name: "report.pdf" });
   assert.deepEqual(made.groups.map(g => [g.label, g.files.map(f => f.name)]), [
     ["Images", ["a.png", "b.jpg", "flow.svg"]],
-    ["Documents", ["notes.md"]],
+    ["Documents", ["notes.md", "data.csv"]],
     ["PDFs", ["report.pdf"]],
     ["Web pages", ["index.html"]],
     ["3D models", ["ship.glb"]],
-    ["Other", ["data.csv"]],
+    ["Other", ["archive.zip"]],
   ]);
-  assert.equal(made.counts, "3 images, 1 document, 1 PDF, 1 web page, 1 3D model, 1 other file");
+  assert.equal(made.counts, "3 images, 2 documents, 1 PDF, 1 web page, 1 3D model, 1 other file");
   assert.equal(madeFiles("(made a.png)\n(made b.png)\n(made c.md)\n(made d.md)", CWD)!.counts, "2 images, 2 documents");
   assert.equal(madeGroup("x.stl"), "models");
 });

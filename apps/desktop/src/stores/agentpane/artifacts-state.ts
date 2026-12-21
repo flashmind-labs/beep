@@ -15,11 +15,11 @@ const KINDS: Record<string, ArtifactKind> = {
   svg: "svg",
   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image",
   pdf: "pdf",
-  xlsx: "sheet",
+  xlsx: "sheet", csv: "sheet", tsv: "sheet",
 };
 
 /// What a kind is called in the list.
-export const KIND_NAMES: Record<ArtifactKind, string> = { html: "HTML", md: "Markdown", svg: "SVG", image: "Image", pdf: "PDF", sheet: "Excel" };
+export const KIND_NAMES: Record<ArtifactKind, string> = { html: "HTML", md: "Markdown", svg: "SVG", image: "Image", pdf: "PDF", sheet: "Spreadsheet" };
 
 /// What the frame of an HTML artifact may do: run its scripts, nothing more.
 export const FRAME_SANDBOX = "allow-scripts";

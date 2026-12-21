@@ -390,6 +390,18 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
           return structuredClone({ ...base, ...over, session });
         }
 
+        if (command === "agent_csv_query" && answers.agent_csv_query && typeof answers.agent_csv_query === "object" && args.op && typeof args.op === "object") {
+          const opObj = args.op as Record<string, unknown>;
+          const opKey = Object.keys(opObj)[0];
+          const table = answers.agent_csv_query as Record<string, unknown>;
+          if (opKey === "Rows" && table.pages && typeof table.pages === "object") {
+            const req = opObj.Rows as { start?: number } | undefined;
+            const page = req?.start !== undefined ? Reflect.get(table.pages, String(req.start)) : undefined;
+            if (page !== undefined) return structuredClone({ Rows: page });
+          }
+          if (opKey && opKey in table) return structuredClone({ [opKey]: table[opKey] });
+        }
+
         return structuredClone(answers[command] ?? null);
       },
       Channel: class<T> { id = 0; onmessage(_message: T): void {} },

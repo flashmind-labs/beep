@@ -1,7 +1,21 @@
-// Editable spreadsheet viewer for .xlsx tabs; loaded in its own chunk on first use.
+// Virtualized spreadsheet viewer/editor for .xlsx, .csv and .tsv tabs.
+// Small files (<= 3 MB) load editable in memory; large CSV/TSV files stay on
+// disk and page rows + grep-style search through `agent_csv_query`.
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { addMention } from "../../stores/agents/mentions.ts";
-import { bytesToBase64 } from "../../stores/agentpane/media-state.ts";
+import {
+  CSV_PAGE_SIZE,
+  CSV_SEARCH_LIMIT,
+  CsvPageCache,
+  csvTextToWorkbook,
+  searchWorkbook,
+  serializeCsvSheet,
+  type CsvMeta,
+  type CsvQueryReply,
+  type SheetSearchHit,
+} from "../../stores/agentpane/csv-state.ts";
+import { bytesToBase64, extension, isCsvPath } from "../../stores/agentpane/media-state.ts";
 import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { readError, saveWorkFile } from "../../stores/agentpane/read-file.ts";
 import { mentioned } from "../../stores/agentpane/worktree-state.ts";
@@ -16,11 +30,13 @@ import {
   parseXlsx,
   serializeXlsx,
   type CellDelta,
+  type SheetCell,
   type SheetData,
   type SheetUndoEntry,
   type WorkbookData,
 } from "../../stores/agentpane/xlsx-state.ts";
-import { Button } from "../../ui/kit.tsx";
+import { Icon } from "../../ui/icons.tsx";
+import { Button, ChipToggle } from "../../ui/kit.tsx";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { FileActions } from "./media-view.tsx";
@@ -29,24 +45,58 @@ import { discardSheet, noteTab, touchTab } from "./pane-tabs.ts";
 import { load } from "./read.ts";
 
 const MAX_UNDO = 100;
+const ROW_HEIGHT = 25;
 
 interface CellPos { row: number; col: number }
 interface InlineEdit extends CellPos { value: string }
 
-function parseResult(bytes: ArrayBuffer): { workbook: WorkbookData | null; error: string } {
+interface ParsedSource {
+  workbook: WorkbookData | null;
+  csvDelimiter: string;
+  csvEol: string;
+  error: string;
+}
+
+function parseSource(bytes: ArrayBuffer | null, name: string, isCsv: boolean): ParsedSource {
+  if (!bytes) return { workbook: null, csvDelimiter: ",", csvEol: "\n", error: "" };
   if (bytes.byteLength > MAX_VIEWABLE_XLSX_BYTES) {
-    return { workbook: null, error: `This workbook is ${fileSize(bytes.byteLength)}, over the 20 MB preview limit. Open or save it instead.` };
+    return {
+      workbook: null,
+      csvDelimiter: ",",
+      csvEol: "\n",
+      error: `This file is ${fileSize(bytes.byteLength)}, over the 20 MB preview limit. Open or save it instead.`,
+    };
   }
   try {
-    return { workbook: parseXlsx(new Uint8Array(bytes)), error: "" };
+    if (isCsv) {
+      const text = new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+      const parsed = csvTextToWorkbook(text, name, extension(name));
+      return { workbook: parsed.workbook, csvDelimiter: parsed.delimiter, csvEol: parsed.eol, error: "" };
+    }
+    return { workbook: parseXlsx(new Uint8Array(bytes)), csvDelimiter: ",", csvEol: "\n", error: "" };
   } catch (error) {
-    return { workbook: null, error: error instanceof Error ? error.message : String(error) };
+    return { workbook: null, csvDelimiter: ",", csvEol: "\n", error: error instanceof Error ? error.message : String(error) };
   }
 }
 
-export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; bytes: ArrayBuffer; machine: string | null }) {
+export default function SheetView({
+  tab,
+  bytes,
+  csvMeta,
+  findRequest,
+  machine,
+}: {
+  tab: MediaTab;
+  bytes: ArrayBuffer | null;
+  csvMeta: CsvMeta | null;
+  findRequest: number;
+  machine: string | null;
+}) {
+  const isCsv = isCsvPath(tab.rel ?? tab.path ?? tab.name);
+  const pagedCsv = !bytes && !!csvMeta;
+
   const [reloadSeq, setReloadSeq] = useState(0);
-  const parsed = useMemo(() => parseResult(bytes), [bytes, reloadSeq]);
+  const parsed = useMemo(() => parseSource(bytes, tab.name, isCsv), [bytes, tab.name, isCsv, reloadSeq]);
   const workbook = parsed.workbook;
   const [activeIndex, setActiveIndex] = useState(0);
   const [selected, setSelected] = useState<CellPos>({ row: 0, col: 0 });
@@ -57,17 +107,50 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [, setRev] = useState(0);
+
+  // Disk-backed CSV LRU page cache.
+  const pageCache = useRef(new CsvPageCache(CSV_PAGE_SIZE));
+  const inFlightPages = useRef(new Set<number>());
+  const [pageTick, setPageTick] = useState(0);
+
+  // Search state (works for .xlsx, small CSV, and disk-backed large CSV).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [searchHits, setSearchHits] = useState<SheetSearchHit[]>([]);
+  const [searchIndex, setSearchIndex] = useState(0);
+  const [searchHasMore, setSearchHasMore] = useState(false);
+  const [searchNextRow, setSearchNextRow] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [searchRan, setSearchRan] = useState(false);
+  const searchSeq = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const undoStack = useRef<SheetUndoEntry[]>([]);
   const redoStack = useRef<SheetUndoEntry[]>([]);
   const gridRef = useRef<HTMLDivElement>(null);
   const inlineRef = useRef<HTMLInputElement>(null);
 
   const phone = onPhone();
-  const editable = !!tab.rel && !phone && bytes.byteLength <= MAX_EDITABLE_XLSX_BYTES;
+  const editable = !pagedCsv && !!tab.rel && !phone && !!bytes && bytes.byteLength <= MAX_EDITABLE_XLSX_BYTES;
   const sheetIndex = workbook ? Math.min(activeIndex, workbook.sheets.length - 1) : 0;
   const sheet: SheetData | null = workbook ? workbook.sheets[sheetIndex] ?? null : null;
 
-  // Reset edit session state whenever the backing bytes are freshly loaded or reloaded.
+  const totalRows = pagedCsv ? Math.max(csvMeta?.total_rows ?? 0, 1) : (sheet?.rows ?? 0);
+  const totalCols = pagedCsv ? Math.max(csvMeta?.cols ?? 0, 1) : (sheet?.cols ?? 0);
+
+  // Seed page 0 whenever a paged CSV loads or reloads.
+  useEffect(() => {
+    pageCache.current.clear();
+    inFlightPages.current.clear();
+    if (csvMeta?.rows.length) {
+      pageCache.current.setPage(0, csvMeta.rows);
+    }
+    setPageTick(t => t + 1);
+  }, [csvMeta, reloadSeq]);
+
+  // Reset edit session state whenever the backing bytes/meta reload.
   useEffect(() => {
     undoStack.current = [];
     redoStack.current = [];
@@ -75,15 +158,81 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
     setDirty(false);
     setConflict(false);
     if (tab.sheet) tab.sheet.dirty = false;
-  }, [bytes, reloadSeq, tab]);
+  }, [bytes, csvMeta, reloadSeq, tab]);
 
-  // Keep formula bar synced with the currently selected cell.
-  const selectedCell = sheet?.cells.get(cellKey(selected.row, selected.col));
+  // Open & focus search input when Cmd/Ctrl+F is pressed in the pane.
+  useEffect(() => {
+    if (findRequest <= 0) return;
+    setSearchOpen(true);
+  }, [findRequest]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [searchOpen, findRequest]);
+
+  const virtualizer = useVirtualizer({
+    count: totalRows,
+    getScrollElement: () => gridRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 12,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+
+  const requestPage = useCallback((pageIndex: number) => {
+    if (!pagedCsv || !csvMeta || !tab.rel || !P.session) return;
+    if (pageIndex < 0 || pageIndex * CSV_PAGE_SIZE >= csvMeta.total_rows) return;
+    if (pageCache.current.hasPage(pageIndex) || inFlightPages.current.has(pageIndex)) return;
+
+    const session = P.session;
+    const root = tab.root ?? session.cwd;
+    const relPath = tab.rel;
+    const start = pageIndex * CSV_PAGE_SIZE;
+    inFlightPages.current.add(pageIndex);
+
+    void invoke<CsvQueryReply>("agent_csv_query", {
+      machineId: session.machine_id,
+      root,
+      path: relPath,
+      op: { Rows: { delimiter: csvMeta.delimiter, start, count: CSV_PAGE_SIZE } },
+    }).then(reply => {
+      inFlightPages.current.delete(pageIndex);
+      if ("Rows" in reply) {
+        pageCache.current.setPage(pageIndex, reply.Rows.rows);
+        setPageTick(t => t + 1);
+      }
+    }).catch(() => {
+      inFlightPages.current.delete(pageIndex);
+    });
+  }, [pagedCsv, csvMeta, tab.rel, tab.root]);
+
+  // Lazily fetch visible pages as the user scrolls a large CSV.
+  useEffect(() => {
+    if (!pagedCsv || !virtualItems.length) return;
+    const firstPage = Math.floor(virtualItems[0].index / CSV_PAGE_SIZE);
+    const lastPage = Math.floor(virtualItems[virtualItems.length - 1].index / CSV_PAGE_SIZE);
+    for (let p = firstPage; p <= lastPage; p++) requestPage(p);
+  }, [pagedCsv, virtualItems, requestPage, pageTick]);
+
+  const cellAt = useCallback((row: number, col: number): SheetCell | undefined => {
+    if (pagedCsv) {
+      const rowData = pageCache.current.getRow(row);
+      if (!rowData) return undefined;
+      const val = rowData[col] ?? "";
+      return val === "" ? undefined : buildCellFromRaw(val, null);
+    }
+    return sheet?.cells.get(cellKey(row, col));
+  }, [pagedCsv, sheet, pageTick]);
+
+  const selectedCell = cellAt(selected.row, selected.col);
+
   useEffect(() => {
     if (!formulaFocused) {
       setFormulaDraft(editing && editing.row === selected.row && editing.col === selected.col ? editing.value : selectedCell?.raw ?? "");
     }
-  }, [selected.row, selected.col, selectedCell, editing, formulaFocused, activeIndex]);
+  }, [selected.row, selected.col, selectedCell, editing, formulaFocused, activeIndex, pageTick]);
 
   useEffect(() => {
     if (editing && inlineRef.current) {
@@ -92,6 +241,103 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
       inlineRef.current.setSelectionRange(len, len);
     }
   }, [editing?.row, editing?.col]);
+
+  const focusHit = useCallback((hit: SheetSearchHit) => {
+    if (!pagedCsv) setActiveIndex(hit.sheetIndex);
+    setSelected({ row: hit.row, col: hit.col });
+    if (pagedCsv) requestPage(Math.floor(hit.row / CSV_PAGE_SIZE));
+    virtualizer.scrollToIndex(hit.row, { align: "center" });
+  }, [pagedCsv, requestPage, virtualizer]);
+
+  const runSearch = useCallback(async (query: string, cs: boolean, appendFromRow: number | null = null) => {
+    const seq = ++searchSeq.current;
+    setSearchError("");
+
+    if (!query) {
+      setSearchHits([]);
+      setSearchIndex(0);
+      setSearchHasMore(false);
+      setSearchNextRow(0);
+      setSearchRan(false);
+      setSearching(false);
+      return;
+    }
+
+    if (!pagedCsv && workbook) {
+      const { hits, hasMore } = searchWorkbook(workbook, query, cs, CSV_SEARCH_LIMIT);
+      setSearchHits(hits);
+      setSearchHasMore(hasMore);
+      setSearchIndex(0);
+      setSearchRan(true);
+      if (hits.length) focusHit(hits[0]);
+      return;
+    }
+
+    if (pagedCsv && csvMeta && tab.rel && P.session) {
+      const session = P.session;
+      const root = tab.root ?? session.cwd;
+      setSearching(true);
+      try {
+        const reply = await invoke<CsvQueryReply>("agent_csv_query", {
+          machineId: session.machine_id,
+          root,
+          path: tab.rel,
+          op: {
+            Search: {
+              delimiter: csvMeta.delimiter,
+              query,
+              start_row: appendFromRow ?? 0,
+              limit: CSV_SEARCH_LIMIT,
+              case_sensitive: cs,
+            },
+          },
+        });
+        if (searchSeq.current !== seq) return;
+        if ("Search" in reply) {
+          const nextHits: SheetSearchHit[] = reply.Search.hits.map(h => ({
+            sheetIndex: 0,
+            row: h.row,
+            col: h.col,
+            value: h.value,
+          }));
+          setSearchRan(true);
+          setSearchHasMore(reply.Search.has_more);
+          setSearchNextRow(reply.Search.next_row);
+          if (appendFromRow !== null) {
+            setSearchHits(prev => {
+              const merged = [...prev, ...nextHits];
+              if (nextHits.length) {
+                setSearchIndex(prev.length);
+                focusHit(nextHits[0]);
+              }
+              return merged;
+            });
+          } else {
+            setSearchHits(nextHits);
+            setSearchIndex(0);
+            if (nextHits.length) focusHit(nextHits[0]);
+          }
+        }
+      } catch (error) {
+        if (searchSeq.current === seq) setSearchError(readError(error));
+      } finally {
+        if (searchSeq.current === seq) setSearching(false);
+      }
+    }
+  }, [pagedCsv, workbook, csvMeta, tab.rel, tab.root, focusHit]);
+
+  const stepSearch = useCallback((delta: number) => {
+    if (!searchHits.length) return;
+    const next = (searchIndex + delta + searchHits.length) % searchHits.length;
+    setSearchIndex(next);
+    focusHit(searchHits[next]);
+  }, [searchHits, searchIndex, focusHit]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    tab.findRequest = 0;
+    gridRef.current?.focus();
+  }, [tab]);
 
   const markDirty = useCallback((nextDirty: boolean) => {
     setDirty(nextDirty);
@@ -103,8 +349,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
   }, [tab]);
 
   const syncDirtyFlag = useCallback((wb: WorkbookData) => {
-    const anyDirty = wb.sheets.some(s => s.dirtyCells.size > 0);
-    markDirty(anyDirty);
+    markDirty(wb.sheets.some(s => s.dirtyCells.size > 0));
   }, [markDirty]);
 
   const applyChanges = useCallback((targetSheetIndex: number, updates: { row: number; col: number; raw: string }[]) => {
@@ -169,11 +414,14 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
     to.push(entry);
     setActiveIndex(entry.sheetIndex);
     const focusCell = entry.deltas[0];
-    if (focusCell) setSelected({ row: focusCell.row, col: focusCell.col });
+    if (focusCell) {
+      setSelected({ row: focusCell.row, col: focusCell.col });
+      virtualizer.scrollToIndex(focusCell.row, { align: "auto" });
+    }
     setEditing(null);
     syncDirtyFlag(workbook);
     setRev(r => r + 1);
-  }, [workbook, editable, syncDirtyFlag]);
+  }, [workbook, editable, syncDirtyFlag, virtualizer]);
 
   const commitInline = useCallback((override?: InlineEdit | null) => {
     const current = override !== undefined ? override : editing;
@@ -209,18 +457,32 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
         }
       }
 
-      const out = serializeXlsx(workbook);
-      if (out.byteLength > MAX_EDITABLE_XLSX_BYTES) {
-        noteTab(tab, "Saved workbook exceeds the 3 MB inline edit limit.");
-        return;
+      let out: Uint8Array;
+      if (isCsv) {
+        const text = serializeCsvSheet(workbook.sheets[0], parsed.csvDelimiter, parsed.csvEol);
+        out = new TextEncoder().encode(text);
+        if (out.byteLength > MAX_EDITABLE_XLSX_BYTES) {
+          noteTab(tab, "Saved file exceeds the 3 MB inline edit limit.");
+          return;
+        }
+        await invoke("agent_tree_edit", {
+          machineId: session.machine_id,
+          root,
+          action: { Write: { path: tab.rel, text } },
+        });
+      } else {
+        out = serializeXlsx(workbook);
+        if (out.byteLength > MAX_EDITABLE_XLSX_BYTES) {
+          noteTab(tab, "Saved workbook exceeds the 3 MB inline edit limit.");
+          return;
+        }
+        await invoke("agent_tree_write_bytes", {
+          machineId: session.machine_id,
+          root,
+          path: tab.rel,
+          data: bytesToBase64(out),
+        });
       }
-
-      await invoke("agent_tree_write_bytes", {
-        machineId: session.machine_id,
-        root,
-        path: tab.rel,
-        data: bytesToBase64(out),
-      });
 
       const nextHash = await invoke<(string | null)[] | null>("agent_file_hashes", {
         machineId: session.machine_id,
@@ -244,7 +506,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
       setSaving(false);
       touchTab(tab);
     }
-  }, [workbook, tab, editable, saving, applyChanges, sheetIndex]);
+  }, [workbook, tab, editable, saving, applyChanges, sheetIndex, isCsv, parsed.csvDelimiter, parsed.csvEol]);
 
   const reloadSheet = useCallback(() => {
     const run = () => {
@@ -261,15 +523,16 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
   }, [tab, dirty, conflict]);
 
   const moveSelection = useCallback((dRow: number, dCol: number) => {
-    if (!sheet) return;
-    setSelected(prev => ({
-      row: Math.max(0, Math.min(sheet.rows - 1, prev.row + dRow)),
-      col: Math.max(0, Math.min(sheet.cols - 1, prev.col + dCol)),
-    }));
-  }, [sheet]);
+    setSelected(prev => {
+      const nextRow = Math.max(0, Math.min(totalRows - 1, prev.row + dRow));
+      const nextCol = Math.max(0, Math.min(totalCols - 1, prev.col + dCol));
+      if (nextRow !== prev.row) virtualizer.scrollToIndex(nextRow, { align: "auto" });
+      return { row: nextRow, col: nextCol };
+    });
+  }, [totalRows, totalCols, virtualizer]);
 
   const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!sheet || editing || formulaFocused) return;
+    if (editing || formulaFocused) return;
     const mod = primaryModifier(event);
     const modAllowShift = primaryModifier({ metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: false });
 
@@ -295,7 +558,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
     }
 
     if (mod && event.key.toLowerCase() === "c") {
-      const value = sheet.cells.get(cellKey(selected.row, selected.col))?.raw ?? "";
+      const value = cellAt(selected.row, selected.col)?.raw ?? "";
       void navigator.clipboard?.writeText(value).catch(() => {});
       return;
     }
@@ -310,7 +573,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
 
     if (event.key === "Enter" || event.key === "F2") {
       event.preventDefault();
-      const raw = sheet.cells.get(cellKey(selected.row, selected.col))?.raw ?? "";
+      const raw = cellAt(selected.row, selected.col)?.raw ?? "";
       setEditing({ row: selected.row, col: selected.col, value: raw });
       return;
     }
@@ -348,6 +611,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
     sheet.rows += 1;
     setSelected({ row: nextRow, col: 0 });
     setRev(r => r + 1);
+    requestAnimationFrame(() => virtualizer.scrollToIndex(nextRow, { align: "end" }));
     gridRef.current?.focus();
   };
 
@@ -360,25 +624,35 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
     gridRef.current?.focus();
   };
 
-  if (!workbook || !sheet) {
+  const rel = tab.rel ?? "";
+
+  if (!pagedCsv && (!workbook || !sheet)) {
     return <>
       <div className="agpmsg derr">{parsed.error || "Could not open this spreadsheet."}</div>
       <div className="agpacts">
-        <span className="meta mono">{tab.note ?? `${tab.rel ?? tab.name} · ${fileSize(tab.size)}`}</span>
+        <span className="meta mono">{tab.note ?? `${rel || tab.name} · ${fileSize(tab.size)}`}</span>
         <span className="sp" />
-        {tab.rel && <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", tab.rel!))}>Mention</Button>}
-        {tab.rel && <Button data-tdownload="1" onClick={() => saveWorkFile(tab.rel!, text => noteTab(tab, text), tab.root ?? "")}>Download</Button>}
-        {!tab.rel && <FileActions tab={tab} machine={machine} label="Open" />}
+        {rel && <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))}>Mention</Button>}
+        {rel ? <Button data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")}>Download</Button>
+          : <FileActions tab={tab} machine={machine} label="Open" />}
       </div>
     </>;
   }
 
   const addr = cellRef(selected.row, selected.col);
-  const rel = tab.rel ?? "";
-  const readOnlyNote = !editable && !phone
-    ? (!tab.rel ? " · read-only (outside workspace)" : " · read-only (over 3 MB)")
-    : "";
-  const meta = `${rel || tab.name} · ${sheet.rows}×${sheet.cols} · ${fileSize(tab.size)}${dirty ? " · edited" : ""}${readOnlyNote}`;
+  const readOnlyNote = pagedCsv
+    ? " · read-only (paged)"
+    : !editable && !phone
+      ? (!tab.rel ? " · read-only (outside workspace)" : " · read-only (over 3 MB)")
+      : "";
+  const rowCountLabel = pagedCsv ? csvMeta!.total_rows.toLocaleString() : totalRows.toLocaleString();
+  const meta = `${rel || tab.name} · ${rowCountLabel}×${totalCols} · ${fileSize(tab.size)}${dirty ? " · edited" : ""}${readOnlyNote}`;
+  const activeHit = searchHits[searchIndex] ?? null;
+
+  const topPad = virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const bottomPad = virtualItems.length > 0
+    ? Math.max(0, virtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
+    : 0;
 
   return <>
     <div className="agsheet-bar">
@@ -388,7 +662,7 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
         aria-label="Formula or cell value"
         value={formulaDraft}
         readOnly={!editable}
-        placeholder={editable ? "Type a value or =formula" : ""}
+        placeholder={editable ? (isCsv ? "Type a value" : "Type a value or =formula") : ""}
         onFocus={() => {
           setFormulaFocused(true);
           if (editing) commitInline();
@@ -420,18 +694,105 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
           }
         }}
       />
+      <Button
+        look="quiet"
+        small
+        className={searchOpen ? "on" : undefined}
+        aria-label="Search cells"
+        title="Search cells (Cmd/Ctrl+F)"
+        onClick={() => {
+          if (searchOpen) closeSearch();
+          else {
+            setSearchOpen(true);
+            requestAnimationFrame(() => searchInputRef.current?.focus());
+          }
+        }}
+      >
+        <Icon name="find" size={13} />
+      </Button>
       {editable && <>
         <Button look="quiet" small onClick={addRow} title="Add a row at the bottom">+ Row</Button>
         <Button look="quiet" small onClick={addCol} title="Add a column on the right">+ Col</Button>
       </>}
     </div>
 
+    {searchOpen && (
+      <div className="agsheet-find" role="search" aria-label="Search spreadsheet">
+        <input
+          ref={searchInputRef}
+          className="agsheet-fx mono"
+          aria-label="Search cells"
+          placeholder={pagedCsv ? "Search on disk (Enter)…" : "Search cells…"}
+          value={searchQuery}
+          onChange={event => {
+            const next = event.target.value;
+            setSearchQuery(next);
+            if (!pagedCsv) void runSearch(next, caseSensitive);
+            else {
+              setSearchRan(false);
+              setSearchError("");
+              if (!next) void runSearch("", caseSensitive);
+            }
+          }}
+          onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeSearch();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              if (pagedCsv && !searchRan) {
+                void runSearch(searchQuery, caseSensitive);
+              } else if (searchHits.length) {
+                stepSearch(event.shiftKey ? -1 : 1);
+              } else {
+                void runSearch(searchQuery, caseSensitive);
+              }
+            }
+          }}
+        />
+        <ChipToggle
+          label="Aa"
+          selected={caseSensitive}
+          onToggle={() => {
+            const next = !caseSensitive;
+            setCaseSensitive(next);
+            if (searchQuery && (!pagedCsv || searchRan)) void runSearch(searchQuery, next);
+          }}
+        />
+        {pagedCsv && (
+          <Button look="quiet" small disabled={searching || !searchQuery} onClick={() => void runSearch(searchQuery, caseSensitive)}>
+            {searching ? "Searching…" : "Find"}
+          </Button>
+        )}
+        <span className="agsheet-count mono" aria-live="polite">
+          {searchError
+            ? searchError
+            : searching
+              ? "Scanning…"
+              : searchHits.length > 0
+                ? `${searchIndex + 1} / ${searchHits.length}${searchHasMore ? "+" : ""}`
+                : searchRan && searchQuery
+                  ? "0 matches"
+                  : ""}
+        </span>
+        <Button look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(-1)} title="Previous match (Shift+Enter)">Prev</Button>
+        <Button look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(1)} title="Next match (Enter)">Next</Button>
+        {pagedCsv && searchHasMore && (
+          <Button look="quiet" small disabled={searching} onClick={() => void runSearch(searchQuery, caseSensitive, searchNextRow)}>More</Button>
+        )}
+        <Button look="quiet" small aria-label="Close search" onClick={closeSearch}>
+          <Icon name="close" size={12} />
+        </Button>
+      </div>
+    )}
+
     <div
       ref={gridRef}
       className="agsheet"
       tabIndex={0}
       role="grid"
-      aria-label={`${tab.name}: ${sheet.name}`}
+      aria-label={`${tab.name}: ${pagedCsv ? tab.name : sheet!.name}`}
       onKeyDown={onGridKeyDown}
       onPaste={onGridPaste}
     >
@@ -439,12 +800,12 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
         <thead>
           <tr>
             <th className="agsheet-corner" scope="col" aria-label="Row" />
-            {Array.from({ length: sheet.cols }, (_, col) => (
+            {Array.from({ length: totalCols }, (_, col) => (
               <th
                 key={col}
                 scope="col"
                 className={selected.col === col ? "on" : undefined}
-                style={sheet.colWidths.has(col) ? { minWidth: `${sheet.colWidths.get(col)}px` } : undefined}
+                style={sheet?.colWidths.has(col) ? { minWidth: `${sheet.colWidths.get(col)}px` } : undefined}
               >
                 {colToLetters(col)}
               </th>
@@ -452,90 +813,116 @@ export default function SheetView({ tab, bytes, machine }: { tab: MediaTab; byte
           </tr>
         </thead>
         <tbody>
-          {Array.from({ length: sheet.rows }, (_, row) => (
-            <tr key={row}>
-              <th scope="row" className={selected.row === row ? "on" : undefined}>{row + 1}</th>
-              {Array.from({ length: sheet.cols }, (_, col) => {
-                const cell = sheet.cells.get(cellKey(row, col));
-                const isSel = selected.row === row && selected.col === col;
-                const isEdit = editing !== null && editing.row === row && editing.col === col;
-                const isDirty = sheet.dirtyCells.has(cellKey(row, col));
-                const numeric = cell?.kind === "number" || cell?.kind === "date";
-                const classes = [
-                  isSel && "sel",
-                  isEdit && "ed",
-                  isDirty && "mod",
-                  numeric && "num",
-                  cell?.kind === "error" && "err",
-                  cell?.kind === "formula" && "fx",
-                ].filter(Boolean).join(" ") || undefined;
-
-                return (
-                  <td
-                    key={col}
-                    className={classes}
-                    data-cell={cellRef(row, col)}
-                    onClick={() => {
-                      if (editing && (editing.row !== row || editing.col !== col)) commitInline();
-                      setSelected({ row, col });
-                      if (!isEdit) gridRef.current?.focus();
-                    }}
-                    onDoubleClick={() => {
-                      if (!editable) return;
-                      setSelected({ row, col });
-                      setEditing({ row, col, value: cell?.raw ?? "" });
-                    }}
-                  >
-                    {isEdit ? (
-                      <input
-                        ref={inlineRef}
-                        className="agsheet-in"
-                        aria-label={`Edit ${cellRef(row, col)}`}
-                        value={editing.value}
-                        onChange={event => {
-                          const value = event.target.value;
-                          setEditing({ row, col, value });
-                          setFormulaDraft(value);
-                        }}
-                        onBlur={() => commitInline()}
-                        onKeyDown={event => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            commitInline();
-                            moveSelection(1, 0);
-                            gridRef.current?.focus();
-                          } else if (event.key === "Tab") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            commitInline();
-                            moveSelection(0, event.shiftKey ? -1 : 1);
-                            gridRef.current?.focus();
-                          } else if (event.key === "Escape") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setEditing(null);
-                            gridRef.current?.focus();
-                          } else if (primaryModifier(event) && event.key.toLowerCase() === "s") {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            void saveSheet(false, editing);
-                          }
-                        }}
-                      />
-                    ) : (
-                      <span title={cell?.kind === "formula" ? cell.raw : undefined}>{cell?.display ?? ""}</span>
-                    )}
-                  </td>
-                );
-              })}
+          {topPad > 0 && (
+            <tr className="agsheet-pad" aria-hidden="true">
+              <td colSpan={totalCols + 1} style={{ height: `${topPad}px` }} />
             </tr>
-          ))}
+          )}
+          {virtualItems.map(vRow => {
+            const row = vRow.index;
+            const cachedRow = pagedCsv ? pageCache.current.getRow(row) : null;
+            const rowLoading = pagedCsv && cachedRow === null;
+
+            return (
+              <tr key={row}>
+                <th scope="row" className={selected.row === row ? "on" : undefined}>{row + 1}</th>
+                {Array.from({ length: totalCols }, (_, col) => {
+                  const cell = pagedCsv
+                    ? (cachedRow && cachedRow[col] ? buildCellFromRaw(cachedRow[col], null) : undefined)
+                    : sheet!.cells.get(cellKey(row, col));
+                  const isSel = selected.row === row && selected.col === col;
+                  const isEdit = editing !== null && editing.row === row && editing.col === col;
+                  const isDirty = !pagedCsv && sheet!.dirtyCells.has(cellKey(row, col));
+                  const isHit = activeHit !== null
+                    && activeHit.row === row
+                    && activeHit.col === col
+                    && (pagedCsv || activeHit.sheetIndex === sheetIndex);
+                  const numeric = cell?.kind === "number" || cell?.kind === "date";
+                  const classes = [
+                    isSel && "sel",
+                    isEdit && "ed",
+                    isDirty && "mod",
+                    isHit && "hit",
+                    rowLoading && "loading",
+                    numeric && "num",
+                    cell?.kind === "error" && "err",
+                    cell?.kind === "formula" && "fx",
+                  ].filter(Boolean).join(" ") || undefined;
+
+                  return (
+                    <td
+                      key={col}
+                      className={classes}
+                      data-cell={cellRef(row, col)}
+                      onClick={() => {
+                        if (editing && (editing.row !== row || editing.col !== col)) commitInline();
+                        setSelected({ row, col });
+                        if (!isEdit) gridRef.current?.focus();
+                      }}
+                      onDoubleClick={() => {
+                        if (!editable) return;
+                        setSelected({ row, col });
+                        setEditing({ row, col, value: cell?.raw ?? "" });
+                      }}
+                    >
+                      {isEdit ? (
+                        <input
+                          ref={inlineRef}
+                          className="agsheet-in"
+                          aria-label={`Edit ${cellRef(row, col)}`}
+                          value={editing.value}
+                          onChange={event => {
+                            const value = event.target.value;
+                            setEditing({ row, col, value });
+                            setFormulaDraft(value);
+                          }}
+                          onBlur={() => commitInline()}
+                          onKeyDown={event => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              commitInline();
+                              moveSelection(1, 0);
+                              gridRef.current?.focus();
+                            } else if (event.key === "Tab") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              commitInline();
+                              moveSelection(0, event.shiftKey ? -1 : 1);
+                              gridRef.current?.focus();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setEditing(null);
+                              gridRef.current?.focus();
+                            } else if (primaryModifier(event) && event.key.toLowerCase() === "s") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              void saveSheet(false, editing);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span title={cell?.kind === "formula" ? cell.raw : undefined}>
+                          {rowLoading && col === 0 ? "…" : (cell?.display ?? "")}
+                        </span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+          {bottomPad > 0 && (
+            <tr className="agsheet-pad" aria-hidden="true">
+              <td colSpan={totalCols + 1} style={{ height: `${bottomPad}px` }} />
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
 
-    {workbook.sheets.length > 1 && (
+    {!pagedCsv && workbook && workbook.sheets.length > 1 && (
       <div className="agsheet-tabs" role="tablist" aria-label="Sheets">
         {workbook.sheets.map((s, idx) => (
           <button

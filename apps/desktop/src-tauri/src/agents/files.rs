@@ -330,6 +330,25 @@ pub async fn agent_tree_write_bytes(
     .await
 }
 
+/// Runs a streaming disk-backed CSV/TSV query (`Meta`, `Rows`, or `Search`)
+/// on the local copy when present, else over the mesh on the owning node.
+#[tauri::command]
+pub async fn agent_csv_query(
+    fleet: Machines<'_>,
+    machine_id: String,
+    root: String,
+    path: String,
+    op: beep_proto::node::agent::CsvOp,
+) -> Result<beep_proto::node::agent::CsvReply> {
+    let rel = beep_proto::node::agent::RelPath::try_from(path)
+        .map_err(|e| DesktopError::BadRequest(e.to_string()))?;
+    if let Some(reply) = work_copy::csv(&fleet, &machine_id, &root, &rel, &op).await {
+        return Ok(reply);
+    }
+    let machine = fleet.machine(&machine_id)?;
+    direct::csv(&fleet, machine, root, rel, op).await
+}
+
 /// Resolves code definitions on the owning machine via an installed language server.
 #[tauri::command]
 pub async fn agent_lsp_definition(

@@ -7,6 +7,7 @@ import { createStore } from "zustand";
 import type { AgentSession } from "../agents/agents-state.ts";
 import type { TerminalRow } from "../terminals/terminal-state.ts";
 import type { Dock, ImageView, MediaKind } from "./media-state.ts";
+import type { CsvMeta } from "./csv-state.ts";
 import type { ModelView } from "./model3d.ts";
 
 import type { PaneTerm, TermPlace } from "../../parts/session/terminal.ts";
@@ -96,6 +97,8 @@ export interface MediaTab {
   bytes?: ArrayBuffer;
   /// Editable spreadsheet state tracked across tab switches and close prompts.
   sheet?: { dirty: boolean; hash: string | null };
+  /// Disk-backed metadata + first page for large CSV/TSV files (> 3 MB).
+  csvMeta?: CsvMeta | null;
   /// A text tab's path in the worktree it was opened from, that worktree's
   /// folder, and what was read of it.
   rel?: string;

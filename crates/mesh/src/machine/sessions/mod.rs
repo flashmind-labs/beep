@@ -12,7 +12,7 @@ pub use actions::{
     review, reviews, start_review, update_harness,
 };
 pub use files::{
-    custom_agents, discard_draft_attachment, edit_files, fetch_upload, folder, hashes, image,
+    csv, custom_agents, discard_draft_attachment, edit_files, fetch_upload, folder, hashes, image,
     lsp_definition, media, present, read_file, share, thumb, tree, upload_file, write_file,
 };
 pub use moves::{MoveState, move_progress, worktrees};

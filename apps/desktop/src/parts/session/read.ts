@@ -7,7 +7,9 @@ import { rememberPane, rememberTerminal } from "./pane-memory.ts";
 import { type TreeText, type MediaTab, P, newFileEdit, redraw, refollow } from "../../stores/agentpane/pane-state.ts";
 import { closeTab, leavePane, touchTab } from "./pane-tabs.ts";
 import { onPhone } from "../../ui/platform.ts";
-import { resolvePath } from "../../stores/agentpane/media-state.ts";
+import { isCsvPath, resolvePath } from "../../stores/agentpane/media-state.ts";
+import { CSV_PAGE_SIZE, type CsvQueryReply } from "../../stores/agentpane/csv-state.ts";
+import { MAX_EDITABLE_XLSX_BYTES } from "../../stores/agentpane/xlsx-state.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
 import { paneShown } from "../../ui/active.ts";
 import { RETRY_MS } from "../../stores/agents/reconnect-state.ts";
@@ -150,13 +152,61 @@ export async function load(t: MediaTab, again = false) {
       touchTab(t);
     };
     const root = t.root ?? s.cwd;
+    const isCsv = t.kind === "sheet" && isCsvPath(t.rel ?? t.path ?? t.name);
+
+    if (isCsv && t.rel) {
+      try {
+        const reply = await invoke<CsvQueryReply>("agent_csv_query", {
+          machineId: s.machine_id,
+          root,
+          path: t.rel,
+          op: { Meta: { delimiter: null, preview_rows: CSV_PAGE_SIZE } },
+        });
+        if (!openTabs().includes(t)) return;
+        if ("Meta" in reply) {
+          const meta = reply.Meta;
+          t.size = meta.size;
+          t.tries = 0;
+          if (!meta.editable) {
+            // Large CSV (> 3 MB): keep on disk, never pull full bytes into webview RAM.
+            t.bytes = undefined;
+            t.csvMeta = meta;
+            t.url = null;
+            t.sheet = { dirty: false, hash: null };
+            touchTab(t);
+            return;
+          }
+          // Small CSV (<= 3 MB): read full UTF-8 bytes so every row is editable in memory.
+          const { bytes } = await readWorkBytes(s.machine_id, root, t.rel, progress);
+          if (!openTabs().includes(t)) return;
+          t.csvMeta = null;
+          t.bytes = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          t.url = null;
+          const hash = await invoke<(string | null)[] | null>("agent_file_hashes", { machineId: s.machine_id, root, paths: [t.rel] })
+            .then(list => list?.[0] ?? null, () => null);
+          if (openTabs().includes(t)) t.sheet = { dirty: false, hash };
+          touchTab(t);
+          return;
+        }
+      } catch (e) {
+        if (!openTabs().includes(t)) return;
+        if (isMissing(errorText(e)) && lookElsewhere(t)) return load(t);
+        if (!tooOld(errorText(e))) throw e;
+        // Older node without `Csv` RPC: fall through to `readWorkBytes` for small files.
+      }
+    }
+
     const { bytes, mime } = t.kind === "sheet" && t.rel
       ? await readWorkBytes(s.machine_id, root, t.rel, progress)
       : await readFile(s.machine_id, t.path!, s.id, progress);
     if (!openTabs().includes(t)) return;
+    if (isCsv && bytes.byteLength > MAX_EDITABLE_XLSX_BYTES) {
+      throw new Error("This CSV is over 3 MB. Update beep-node on this machine for lazy viewing.");
+    }
     if (again) replacing(t);
     const was = t.url;
     t.size = bytes.length;
+    t.csvMeta = null;
     t.bytes = t.kind === "model" || t.kind === "pdf" || t.kind === "sheet"
       ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
       : undefined;

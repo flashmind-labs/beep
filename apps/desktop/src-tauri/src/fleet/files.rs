@@ -162,6 +162,22 @@ pub(crate) async fn edit_files(
     )
 }
 
+/// Runs a streaming CSV/TSV operation on `machine`.
+pub(crate) async fn csv(
+    fleet: &Fleet,
+    machine: EndpointId,
+    root: String,
+    path: beep_proto::node::agent::RelPath,
+    op: beep_proto::node::agent::CsvOp,
+) -> Result<beep_proto::node::agent::CsvReply> {
+    let client = fleet.client(machine).await?;
+    work(
+        fleet,
+        machine,
+        sessions::csv(&client, root, path, op).await?,
+    )
+}
+
 /// Asks a language server on `machine` for the definition at 0-based `line` and
 /// UTF-16 `column` of `path` inside `root`.
 pub(crate) async fn lsp_definition(

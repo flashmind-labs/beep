@@ -11,7 +11,7 @@ use super::{
 use crate::error::{DesktopError, Result};
 use beep_mesh::{Key, Mesh};
 #[cfg(desktop)]
-use beep_node::agents::{local_hashes, local_read, local_tree};
+use beep_node::agents::{local_csv, local_hashes, local_read, local_tree};
 use beep_proto::{
     AgentFileChunk, ListWorkTree, WorkTree,
     node::mesh_state::{StateValue, SyncSpec},
@@ -39,6 +39,16 @@ fn local_hashes(_root: &Path, _paths: &[String]) -> anyhow::Result<Vec<Option<[u
 /// A phone asks the remote machine for its tree.
 #[cfg(mobile)]
 fn local_tree(_root: &Path, _path: &str, _ignored: bool, _depth: u32) -> anyhow::Result<WorkTree> {
+    anyhow::bail!("this build reads project files from a remote machine")
+}
+
+/// A phone asks the remote machine for CSV data.
+#[cfg(mobile)]
+fn local_csv(
+    _root: &Path,
+    _path: &beep_proto::node::agent::RelPath,
+    _op: &beep_proto::node::agent::CsvOp,
+) -> anyhow::Result<beep_proto::node::agent::CsvReply> {
     anyhow::bail!("this build reads project files from a remote machine")
 }
 
@@ -366,6 +376,41 @@ pub(crate) async fn hashes(
         }
         Err(e) => {
             log::warn!("hashing in {root} from the node: {e}");
+            None
+        }
+    }
+}
+
+/// Runs a streaming CSV/TSV query on the local copy here; `None` when the node
+/// has to serve it.
+pub(crate) async fn csv(
+    fleet: &Fleet,
+    machine_id: &str,
+    root: &str,
+    path: &beep_proto::node::agent::RelPath,
+    op: &beep_proto::node::agent::CsvOp,
+) -> Option<beep_proto::node::agent::CsvReply> {
+    let copy = copy_of(fleet, machine_id, root).await?;
+    let local = copy.local.join(under(root, &copy.remote)?);
+    let path = path.clone();
+    let op = op.clone();
+    let found = spawn_blocking(move || {
+        if !stays_inside(&copy.local, &local) {
+            return Ok(None);
+        }
+
+        local_csv(&local, &path, &op).map(Some)
+    })
+    .await;
+
+    match found {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(e)) => {
+            log::debug!("reading CSV in {root} from the node: {e:#}");
+            None
+        }
+        Err(e) => {
+            log::warn!("reading CSV in {root} from the node: {e}");
             None
         }
     }

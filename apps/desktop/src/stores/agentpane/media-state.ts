@@ -26,8 +26,14 @@ const KINDS: Record<string, MediaKind> = {
   mp3: "audio", m4a: "audio", aac: "audio", wav: "audio", flac: "audio", ogg: "audio", oga: "audio", opus: "audio",
   glb: "model", gltf: "model", obj: "model", stl: "model",
   pdf: "pdf",
-  xlsx: "sheet",
+  xlsx: "sheet", csv: "sheet", tsv: "sheet",
 };
+
+/// Whether `path` is a CSV or TSV tabular file.
+export function isCsvPath(path: string): boolean {
+  const ext = extension(path);
+  return ext === "csv" || ext === "tsv";
+}
 
 /// A 3D model's animation clip, as its picker names it: by its own
 /// name, or its place.
