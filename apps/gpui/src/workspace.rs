@@ -481,7 +481,7 @@ impl SavedDockLayout {
             sanitize_dock_tab_lists(self.top_tabs, self.bottom_tabs);
         let mut below_tabs = Vec::new();
         for tab in self.below_tabs {
-            if below_tabs.contains(&tab) || (top_tabs.len() == 1 && top_tabs.contains(&tab)) {
+            if below_tabs.contains(&tab) {
                 continue;
             }
             top_tabs.retain(|t| *t != tab);
@@ -1258,7 +1258,7 @@ impl BeepWorkspace {
             saved_layout
                 .top_tabs
                 .first()
-                .map_or(RightDockMode::Files, |tab| tab.to_dock_mode())
+                .map_or(RightDockMode::Closed, |tab| tab.to_dock_mode())
         };
         let initial_bottom_dock = saved_layout
             .bottom_tabs
@@ -1390,6 +1390,9 @@ impl BeepWorkspace {
         };
         if matches!(workspace.screen, MainScreen::Session | MainScreen::Timeline) {
             workspace.hydrate_dock_mode(initial_top_dock, cx);
+            if let Some(mode) = workspace.below_mode {
+                workspace.hydrate_dock_mode(mode, cx);
+            }
             if let Some(bottom_mode) = initial_bottom_dock {
                 workspace.hydrate_dock_mode(bottom_mode, cx);
             }
@@ -2516,7 +2519,11 @@ impl BeepWorkspace {
     pub fn open_devices_dock(&mut self, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
         if !self.has_dock_tab(DockTabKind::Devices) {
-            self.top_dock_tabs.push(DockTabKind::Devices);
+            if self.top_dock_tabs.is_empty() {
+                self.below_tabs.push(DockTabKind::Devices);
+            } else {
+                self.top_dock_tabs.push(DockTabKind::Devices);
+            }
             self.save_dock_layout();
         }
         let slot = self
@@ -2541,7 +2548,11 @@ impl BeepWorkspace {
     pub fn open_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
         if !self.has_dock_tab(DockTabKind::Terminal) {
-            self.top_dock_tabs.push(DockTabKind::Terminal);
+            if self.top_dock_tabs.is_empty() {
+                self.below_tabs.push(DockTabKind::Terminal);
+            } else {
+                self.top_dock_tabs.push(DockTabKind::Terminal);
+            }
             self.save_dock_layout();
         }
         let slot = self
@@ -3271,10 +3282,7 @@ impl BeepWorkspace {
                 self.parked_tabs.insert(key, parked);
             }
             if self.top_dock_tabs.is_empty()
-                && let Some(tab) = self
-                    .bottom_dock_tabs
-                    .pop()
-                    .or_else(|| self.below_tabs.pop())
+                && let Some(tab) = self.bottom_dock_tabs.pop()
             {
                 self.top_dock_tabs.push(tab);
             }
@@ -3364,6 +3372,12 @@ impl BeepWorkspace {
     }
 
     fn restore_default_open_dock(&mut self, cx: &mut Context<Self>) {
+        if self.top_dock_tabs.is_empty() {
+            if let Some(mode) = self.below_mode {
+                self.hydrate_dock_mode(mode, cx);
+            }
+            return;
+        }
         let top_mode = if self.top_dock_tabs.contains(&DockTabKind::Files) {
             RightDockMode::Files
         } else {
@@ -3607,6 +3621,58 @@ impl BeepWorkspace {
         }
     }
 
+    fn promote_lower_dock(&mut self) {
+        self.top_dock_tabs = std::mem::take(&mut self.bottom_dock_tabs);
+        self.right_dock = self
+            .right_bottom_dock
+            .take()
+            .or_else(|| self.top_dock_tabs.first().map(|tab| tab.to_dock_mode()))
+            .unwrap_or(RightDockMode::Closed);
+        self.right_dock_zoomed = false;
+    }
+
+    fn move_dock(&mut self, from: DockSlot, cx: &mut Context<Self>) {
+        let old = [
+            Some(self.right_dock),
+            self.right_bottom_dock,
+            self.below_mode,
+        ];
+        match from {
+            DockSlot::Top => {
+                self.top_dock_tabs.append(&mut self.bottom_dock_tabs);
+                self.top_dock_tabs.append(&mut self.below_tabs);
+                self.below_tabs = std::mem::take(&mut self.top_dock_tabs);
+                self.below_mode = Some(self.right_dock);
+                self.right_dock = RightDockMode::Closed;
+                self.right_bottom_dock = None;
+            }
+            DockSlot::Bottom => {
+                self.below_tabs.append(&mut self.bottom_dock_tabs);
+                self.below_mode = self.right_bottom_dock.take();
+            }
+            DockSlot::Below => {
+                self.top_dock_tabs.append(&mut self.below_tabs);
+                self.right_dock = self.below_mode.take().unwrap_or(self.right_dock);
+                self.right_dock_dismissed = false;
+            }
+        }
+        for parked in self.parked_tabs.values_mut().flatten() {
+            if from == DockSlot::Top || parked.slot == from {
+                parked.slot = if from == DockSlot::Below {
+                    DockSlot::Top
+                } else {
+                    DockSlot::Below
+                };
+            }
+        }
+        self.right_dock_zoomed = false;
+        for mode in old.into_iter().flatten() {
+            self.close_unmounted_dock_mode(mode, cx);
+        }
+        self.save_dock_layout();
+        cx.notify();
+    }
+
     fn drop_dock_tab(
         &mut self,
         drag: DraggedDockTab,
@@ -3620,9 +3686,6 @@ impl BeepWorkspace {
             return;
         }
         if target_slot == DockSlot::Below || drag.from == DockSlot::Below {
-            if drag.from == DockSlot::Top && self.top_dock_tabs.len() == 1 {
-                return;
-            }
             let tab = drag.tab;
             if before_tab == Some(tab) {
                 return;
@@ -3632,7 +3695,9 @@ impl BeepWorkspace {
             self.bottom_dock_tabs.retain(|t| *t != tab);
             self.below_tabs.retain(|t| *t != tab);
             let mode = tab.to_dock_mode();
-            if self.right_dock == mode {
+            if drag.from == DockSlot::Top && self.top_dock_tabs.is_empty() {
+                self.promote_lower_dock();
+            } else if self.right_dock == mode {
                 self.right_dock = self.top_dock_tabs[0].to_dock_mode();
             }
             if self.right_bottom_dock == Some(mode) {
@@ -11085,121 +11150,135 @@ impl BeepWorkspace {
             .justify_end()
             .gap(px(2.0));
 
-        match slot {
-            DockSlot::Top => {
-                if let Some(branch) = branch_label {
-                    let menu_open = self.worktree_menu_open;
-                    let chip_fg = if menu_open { palette.fg } else { palette.muted };
-                    let mut chip = div()
-                        .id("right-dock-branch-chip")
-                        .min_w_0()
-                        .max_w(px(78.0))
-                        .bg(palette.dark_tint(0.035, palette.elevated))
-                        .h(px(24.0))
-                        .px(px(5.0))
-                        .rounded(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(palette.dark_tint(0.05, palette.hover))
-                                .text_color(palette.fg)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.worktree_menu_open = !this.worktree_menu_open;
-                            if this.worktree_menu_open
-                                && this
-                                    .controller
-                                    .open_session_arc()
-                                    .is_none_or(|d| d.worktrees.is_empty())
-                            {
-                                this.refresh_active_diff(cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono_font())
-                                .text_size(px(10.5))
-                                .text_color(chip_fg)
-                                .child(SharedString::from(branch.to_owned())),
-                        )
-                        .child(icons::chevron_down(chip_fg));
-                    if menu_open {
-                        chip = chip.bg(palette.active_pill);
-                    }
-                    right_actions = right_actions.child(chip);
-                }
-
-                if !self.has_dock_tab(DockTabKind::Terminal) {
-                    let terminal_active = self.is_dock_mode_open(RightDockMode::Terminal);
-                    let term_fg = if terminal_active {
-                        palette.fg
-                    } else {
-                        palette.muted
-                    };
-                    let mut term_btn = div()
-                        .id("right-dock-terminal-btn")
-                        .h(px(24.0))
-                        .px(px(5.0))
-                        .flex_shrink_0()
-                        .whitespace_nowrap()
-                        .rounded(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(palette.dark_tint(0.05, palette.hover))
-                                .text_color(palette.fg)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(3.5))
-                        .font_family(mono_font())
-                        .text_size(px(10.5))
-                        .text_color(term_fg)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)),
-                        )
-                        .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
-                        .child("Terminal");
-                    if terminal_active {
-                        term_btn = term_btn.bg(palette.active_pill);
-                    }
-                    right_actions = right_actions.child(term_btn);
-                }
-
-                if !self.has_dock_tab(DockTabKind::Devices) {
-                    let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
-                    let mut devices_btn = dock_icon_button(&palette)
-                        .id("right-dock-devices-btn")
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
-                        .child(render_device_phone_glyph(if devices_active {
-                            palette.accent
+        let move_button = dock_icon_button(&palette)
+            .id(match slot {
+                DockSlot::Top => "dock-below",
+                DockSlot::Bottom => "dock-lower-below",
+                DockSlot::Below => "dock-right",
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.move_dock(slot, cx)))
+            .child(if slot == DockSlot::Below {
+                icons::render_glyph(icons::UiGlyph::SidebarToggle, 14., palette.muted)
+                    .into_any_element()
+            } else {
+                render_split_pane_glyph(palette.muted)
+            });
+        if slot == DockSlot::Top
+            || (slot == DockSlot::Below
+                && self.top_dock_tabs.is_empty()
+                && self.below_mode.is_some())
+        {
+            if let Some(branch) = branch_label {
+                let menu_open = self.worktree_menu_open;
+                let chip_fg = if menu_open { palette.fg } else { palette.muted };
+                let mut chip = div()
+                    .id("right-dock-branch-chip")
+                    .min_w_0()
+                    .max_w(px(78.0))
+                    .bg(palette.dark_tint(0.035, palette.elevated))
+                    .h(px(24.0))
+                    .px(px(5.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(palette.dark_tint(0.05, palette.hover))
+                            .text_color(palette.fg)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.worktree_menu_open = !this.worktree_menu_open;
+                        if this.worktree_menu_open
+                            && this
+                                .controller
+                                .open_session_arc()
+                                .is_none_or(|d| d.worktrees.is_empty())
+                        {
+                            this.refresh_active_diff(cx);
                         } else {
-                            palette.muted
-                        }));
-                    if devices_active {
-                        devices_btn = devices_btn.bg(palette.active_pill);
-                    }
-                    right_actions = right_actions.child(devices_btn);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono_font())
+                            .text_size(px(10.5))
+                            .text_color(chip_fg)
+                            .child(SharedString::from(branch.to_owned())),
+                    )
+                    .child(icons::chevron_down(chip_fg));
+                if menu_open {
+                    chip = chip.bg(palette.active_pill);
                 }
+                right_actions = right_actions.child(chip);
+            }
 
-                if self.top_dock_tabs.len() > 1 {
-                    let split_active = !self.bottom_dock_tabs.is_empty();
-                    let split_color = if split_active {
+            if !self.has_dock_tab(DockTabKind::Terminal) {
+                let terminal_active = self.is_dock_mode_open(RightDockMode::Terminal);
+                let term_fg = if terminal_active {
+                    palette.fg
+                } else {
+                    palette.muted
+                };
+                let mut term_btn = div()
+                    .id("right-dock-terminal-btn")
+                    .h(px(24.0))
+                    .px(px(5.0))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        s.bg(palette.dark_tint(0.05, palette.hover))
+                            .text_color(palette.fg)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(3.5))
+                    .font_family(mono_font())
+                    .text_size(px(10.5))
+                    .text_color(term_fg)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
+                    .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
+                    .child("Terminal");
+                if terminal_active {
+                    term_btn = term_btn.bg(palette.active_pill);
+                }
+                right_actions = right_actions.child(term_btn);
+            }
+
+            if !self.has_dock_tab(DockTabKind::Devices) {
+                let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
+                let mut devices_btn = dock_icon_button(&palette)
+                    .id("right-dock-devices-btn")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
+                    .child(render_device_phone_glyph(if devices_active {
                         palette.accent
                     } else {
                         palette.muted
-                    };
+                    }));
+                if devices_active {
+                    devices_btn = devices_btn.bg(palette.active_pill);
+                }
+                right_actions = right_actions.child(devices_btn);
+            }
+        }
+        match slot {
+            DockSlot::Top => {
+                if self.top_dock_tabs.len() > 1 && self.bottom_dock_tabs.is_empty() {
                     let split_btn = dock_icon_button(&palette)
                         .id("right-dock-split-btn")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.split_active_top_tab_down(cx);
                         }))
-                        .child(render_split_pane_glyph(split_color));
+                        .child(icons::render_glyph(
+                            icons::UiGlyph::ChevronDown,
+                            14.,
+                            palette.muted,
+                        ));
                     right_actions = right_actions.child(split_btn);
                 }
 
@@ -11211,11 +11290,11 @@ impl BeepWorkspace {
                         14.,
                         palette.muted,
                     ));
-                right_actions = right_actions.child(close_btn);
+                right_actions = right_actions.child(move_button).child(close_btn);
             }
             DockSlot::Below if self.below_mode.is_none() => {}
             DockSlot::Below => {
-                right_actions = right_actions.child(
+                right_actions = right_actions.child(move_button).child(
                     dock_icon_button(&palette)
                         .id("below-fold")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -11247,7 +11326,10 @@ impl BeepWorkspace {
                     }))
                     .child(icons::close(palette.muted));
 
-                right_actions = right_actions.child(merge_btn).child(close_bottom_btn);
+                right_actions = right_actions
+                    .child(merge_btn)
+                    .child(move_button)
+                    .child(close_bottom_btn);
             }
         }
 
@@ -11387,6 +11469,7 @@ impl BeepWorkspace {
         }
 
         let workspace = cx.weak_entity();
+        let self_top_empty = self.top_dock_tabs.is_empty();
         let movable = slot != DockSlot::Top || self.top_dock_tabs.len() > 1;
         let split = !self.bottom_dock_tabs.is_empty();
         let closable = matches!(
@@ -11448,7 +11531,7 @@ impl BeepWorkspace {
                 ),
                 (DockSlot::Below, "Dock below conversation"),
             ] {
-                if dest == slot || !movable {
+                if dest == slot || (dest == DockSlot::Bottom && (!movable || self_top_empty)) {
                     continue;
                 }
                 let ws = workspace.clone();
@@ -11524,15 +11607,7 @@ impl BeepWorkspace {
         self.bottom_dock_tabs.retain(|t| *t != tab);
         self.below_tabs.retain(|t| *t != tab);
         if self.top_dock_tabs.is_empty() {
-            if !self.bottom_dock_tabs.is_empty() {
-                self.top_dock_tabs = std::mem::take(&mut self.bottom_dock_tabs);
-                self.right_bottom_dock = None;
-            } else if let Some(tab) = self.below_tabs.pop() {
-                self.top_dock_tabs.push(tab);
-                if self.below_mode == Some(tab.to_dock_mode()) {
-                    self.below_mode = self.below_tabs.first().map(|t| t.to_dock_mode());
-                }
-            }
+            self.promote_lower_dock();
         }
         if self.right_dock == mode {
             self.right_dock = self
@@ -15588,6 +15663,39 @@ mod tests {
             }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn move_whole_dock_keeps_last_terminal_and_restores_below_layout(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.navigate(MainScreen::Session, cx);
+                ws.open_terminal_dock(window, cx);
+                ws.top_dock_tabs = vec![DockTabKind::Terminal];
+                ws.bottom_dock_tabs.clear();
+                ws.right_bottom_dock = None;
+                ws.below_tabs = DockTabKind::DEFAULT_TOP.to_vec();
+                ws.below_mode = Some(RightDockMode::Diff);
+                ws.move_dock(DockSlot::Top, cx);
+                ws.ensure_default_files_dock(cx);
+                assert!(!ws.right_dock_open());
+                assert_eq!(ws.below_mode, Some(RightDockMode::Terminal));
+                assert!(ws.terminal.read(cx).is_open());
+                let saved = SavedDockLayout::load(ws.controller.paths().root());
+                assert!(saved.top_tabs.is_empty());
+                assert_eq!(saved.below_tabs, ws.below_tabs);
+                ws.move_dock(DockSlot::Below, cx);
+                assert_eq!(ws.right_dock, RightDockMode::Terminal);
+                assert!(ws.below_tabs.is_empty());
+                ws.split_active_top_tab_down(cx);
+                ws.move_dock(DockSlot::Bottom, cx);
+                assert_eq!(ws.below_mode, Some(RightDockMode::Terminal));
+                assert!(ws.right_dock_open());
+                ws.move_dock(DockSlot::Top, cx);
+                assert_eq!(ws.below_tabs.len(), 5);
+                assert!(!ws.right_dock_open());
+            });
         });
     }
 

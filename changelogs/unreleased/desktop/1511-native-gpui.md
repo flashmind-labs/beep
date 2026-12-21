@@ -31,3 +31,4 @@
 - Desktop: Import Tauri window positions and macOS Spaces, and show agent-reported context in the chat header.
 - Desktop: Replace the right panel close button with a collapse chevron and reopen the selected tab.
 - Desktop: Restore thinking levels and give each transcript page its own loading deadline.
+- Desktop: Fix the button that docks terminals below the conversation, including the last terminal tab.
