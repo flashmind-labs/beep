@@ -1594,7 +1594,6 @@ pub struct Composer {
     voice_controls: Entity<VoiceControls>,
     picker: ComposerPickerState,
     selected_effort: Option<String>,
-    existing_effort_override: Option<Option<String>>,
     selected_fast: Option<bool>,
     menu_focus: FocusHandle,
     menu_scroll: ScrollHandle,
@@ -1723,7 +1722,6 @@ impl Composer {
             voice_controls,
             picker,
             selected_effort: None,
-            existing_effort_override: None,
             selected_fast: None,
             menu_focus: cx.focus_handle(),
             menu_scroll: ScrollHandle::new(),
@@ -1890,13 +1888,12 @@ impl Composer {
         self.queued_send = None;
         self.clear_search_deferred(cx);
         self.attachment_notice = None;
-        self.existing_effort_override = None;
         if let ComposerTarget::Existing {
             machine_id,
             session_id,
         } = &self.picker.target
         {
-            self.selected_effort = self.controller.session_effort(machine_id, session_id);
+            self.selected_effort = None;
             self.selected_fast = self.controller.session_fast(machine_id, session_id);
         }
         if self.prewarmed && !is_new_draft {
@@ -2329,7 +2326,7 @@ impl Composer {
         if !self.picker.select_draft_agent(agent, &models) {
             return;
         }
-        self.selected_effort = keep_effort_for_agent(agent, self.selected_effort.as_deref());
+        self.selected_effort = self.controller.draft_effort(&canonical_agent_id(agent));
         if !supports_fast_mode(agent) {
             self.selected_fast = None;
         }
@@ -2364,10 +2361,6 @@ impl Composer {
                     self.existing_session_agent_and_model()
                     && canonical_agent_id(&session_agent) == canonical_agent_id(&row.agent)
                 {
-                    if let Some(eff) = parsed_effort {
-                        self.selected_effort = Some(eff.clone());
-                        self.existing_effort_override = Some(Some(eff));
-                    }
                     let next_model = if !row.value.is_empty() {
                         Some(row.value.clone())
                     } else {
@@ -2379,7 +2372,7 @@ impl Composer {
                             .map(|m| m.model_id.clone())
                             .or(current_model)
                     };
-                    let effort = self.active_effort_for(&session_agent);
+                    let effort = parsed_effort.or_else(|| self.active_effort_for(&session_agent));
                     let fast = self.active_fast_for(&session_agent);
                     self.controller
                         .configure_session(machine_id, session_id, next_model, effort, fast);
@@ -2389,10 +2382,13 @@ impl Composer {
             ComposerTarget::NewDraft { .. } => {
                 let prev_agent = self.picker.active_draft_agent(&models);
                 let next_agent = canonical_agent_id(&row.agent);
+                if parsed_effort.is_some() {
+                    self.controller
+                        .remember_draft_effort(&next_agent, parsed_effort.clone());
+                }
                 if next_agent != canonical_agent_id(&prev_agent) {
-                    self.selected_effort = parsed_effort.or_else(|| {
-                        keep_effort_for_agent(&next_agent, self.selected_effort.as_deref())
-                    });
+                    self.selected_effort =
+                        parsed_effort.or_else(|| self.controller.draft_effort(&next_agent));
                     if !supports_fast_mode(&next_agent) {
                         self.selected_fast = None;
                     }
@@ -2432,14 +2428,20 @@ impl Composer {
     fn select_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
         let (agent, _, _) = self.active_session_meta();
         let normalized = effort.and_then(|e| keep_effort_for_agent(&agent, Some(&e)));
-        self.selected_effort = normalized.clone();
+        if matches!(self.picker.target, ComposerTarget::NewDraft { .. }) {
+            self.controller
+                .remember_draft_effort(&canonical_agent_id(&agent), normalized.clone());
+            self.selected_effort = normalized.clone();
+        }
 
         if let ComposerTarget::Existing {
             machine_id,
             session_id,
         } = &self.picker.target
         {
-            self.existing_effort_override = Some(normalized.clone());
+            if normalized.is_none() {
+                self.controller.clear_session_effort(machine_id, session_id);
+            }
             let current_model = self
                 .existing_session_agent_and_model()
                 .and_then(|(_, model, _)| model);
@@ -2488,14 +2490,11 @@ impl Composer {
             ComposerTarget::Existing {
                 machine_id,
                 session_id,
-            } => match &self.existing_effort_override {
-                Some(overridden) => overridden.clone(),
-                None => self
-                    .controller
-                    .session_effort(machine_id, session_id)
-                    .or_else(|| self.selected_effort.clone()),
-            },
-            ComposerTarget::NewDraft { .. } => self.selected_effort.clone(),
+            } => self.controller.session_effort(machine_id, session_id),
+            ComposerTarget::NewDraft { .. } => self
+                .selected_effort
+                .clone()
+                .or_else(|| self.controller.draft_effort(&canonical_agent_id(agent))),
         };
         keep_effort_for_agent(agent, raw.as_deref())
     }

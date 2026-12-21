@@ -1631,7 +1631,11 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
                     cx.stop_propagation();
                     on_reopen(window, cx);
                 })
-                .child(icons::sidebar_toggle(palette.muted)),
+                .child(icons::render_glyph(
+                    icons::UiGlyph::ChevronLeft,
+                    14.,
+                    palette.muted,
+                )),
         );
     }
 
@@ -1691,7 +1695,11 @@ fn render_header(
                 .justify_center()
                 .hover(move |s| s.bg(palette.hover))
                 .on_click(move |_, window, cx| on_reopen(window, cx))
-                .child(icons::sidebar_toggle(palette.muted)),
+                .child(icons::render_glyph(
+                    icons::UiGlyph::ChevronLeft,
+                    14.,
+                    palette.muted,
+                )),
         );
     }
 

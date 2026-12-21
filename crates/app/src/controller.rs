@@ -973,6 +973,30 @@ struct SetupChoice {
     reply: oneshot::Sender<Result<()>>,
 }
 
+type EffortKey = (String, String);
+
+#[derive(Default)]
+struct ThinkingPreferences {
+    selected: RwLock<HashMap<EffortKey, String>>,
+    saved: Mutex<HashMap<EffortKey, String>>,
+}
+
+impl ThinkingPreferences {
+    fn load(paths: &AppPaths) -> Self {
+        let saved = std::fs::read(paths.root().join("thinking.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<(EffortKey, String)>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, level)| parse_effort(Some(level)).is_some())
+            .collect::<HashMap<_, _>>();
+        Self {
+            selected: RwLock::new(saved.clone()),
+            saved: Mutex::new(saved),
+        }
+    }
+}
+
 struct Inner {
     #[cfg(feature = "desktop")]
     setup: Mutex<Option<oneshot::Sender<SetupChoice>>>,
@@ -980,7 +1004,7 @@ struct Inner {
     sink: SharedSink,
     runtime: tokio::runtime::Handle,
     snapshot: RwLock<Snapshot>,
-    effort: RwLock<HashMap<(String, String), String>>,
+    effort: Arc<ThinkingPreferences>,
     fast: RwLock<HashMap<(String, String), bool>>,
     session_images: Mutex<SessionImageCache>,
     core: Arc<RwLock<Option<Arc<LiveCore>>>>,
@@ -1043,6 +1067,7 @@ impl AppController {
             snapshot,
             parent.offline_preview,
             parent.core.clone(),
+            Some(parent.effort.clone()),
         );
         Arc::new(Self { inner })
     }
@@ -1095,6 +1120,7 @@ impl AppController {
             },
             false,
             Arc::default(),
+            None,
         );
 
         inner
@@ -1160,7 +1186,7 @@ impl AppController {
         };
         let _ = snapshot.recompute_derived_raw(transcript::now_epoch_ms());
 
-        let inner = Inner::new(paths, sink, runtime, snapshot, true, Arc::default());
+        let inner = Inner::new(paths, sink, runtime, snapshot, true, Arc::default(), None);
 
         inner.sink.emit(AppEvent::MeshStatusChanged(banner));
         inner.sink.emit(AppEvent::MachinesChanged);
@@ -2562,6 +2588,29 @@ impl AppController {
             .cloned()
     }
 
+    pub fn clear_session_effort(&self, machine: &str, session: &str) {
+        self.remember_thinking(machine, session, None);
+    }
+
+    // Machine IDs cannot be empty. Reserve that namespace for new draft preferences.
+    pub fn draft_effort(&self, agent: &str) -> Option<String> {
+        self.session_effort("", agent)
+    }
+
+    pub fn remember_draft_effort(&self, agent: &str, level: Option<String>) {
+        self.remember_thinking("", agent, level);
+    }
+
+    fn remember_thinking(&self, machine: &str, session: &str, level: Option<String>) {
+        let key = (machine.to_owned(), session.to_owned());
+        if let Some(value) = &level {
+            self.inner.write_effort().insert(key.clone(), value.clone());
+        } else {
+            self.inner.write_effort().remove(&key);
+        }
+        self.inner.save_effort(key, level);
+    }
+
     /// Returns whether fast mode is enabled for `(machine_id, session_id)`, when known.
     pub fn session_fast(&self, machine_id: &str, session_id: &str) -> Option<bool> {
         self.inner
@@ -2635,6 +2684,9 @@ impl AppController {
         self.inner.sink.emit(AppEvent::SessionsChanged);
 
         if self.inner.offline_preview {
+            if effort_label.is_some() {
+                self.inner.save_effort(key, effort_label);
+            }
             return;
         }
         let inner = Arc::clone(&self.inner);
@@ -2692,6 +2744,8 @@ impl AppController {
                     format!("Could not configure session: {err:#}")
                 };
                 inner.sink.emit(AppEvent::Error(msg));
+            } else if effort_label.is_some() {
+                inner.save_effort(key, effort_label);
             }
         });
         self.inner.track_task(handle.abort_handle());
@@ -3779,9 +3833,7 @@ impl AppController {
                     .client(parse_target_machine(&row.machine_id, core.me)?)
                     .await?;
                 let id = SessionId::from(row.id.as_str());
-                let page = timeout(MACHINE_READ_LIMIT, full_transcript(&client, &id, |_| {}))
-                    .await
-                    .context("Timed out loading the conversation")??;
+                let page = full_transcript(&client, &id, |_| {}).await?;
                 Ok(transcript::chat_entries(
                     entries_for(page, false),
                     &row.agent,
@@ -4017,7 +4069,9 @@ impl Inner {
         snapshot: Snapshot,
         offline_preview: bool,
         core: Arc<RwLock<Option<Arc<LiveCore>>>>,
+        shared_effort: Option<Arc<ThinkingPreferences>>,
     ) -> Arc<Self> {
+        let effort = shared_effort.unwrap_or_else(|| Arc::new(ThinkingPreferences::load(&paths)));
         Arc::new(Self {
             #[cfg(feature = "desktop")]
             setup: Mutex::new(None),
@@ -4025,7 +4079,7 @@ impl Inner {
             sink,
             runtime,
             snapshot: RwLock::new(snapshot),
-            effort: RwLock::new(HashMap::new()),
+            effort,
             fast: RwLock::new(HashMap::new()),
             session_images: Mutex::new(SessionImageCache::default()),
             core,
@@ -4062,12 +4116,58 @@ impl Inner {
         }
     }
 
+    fn save_effort(&self, key: EffortKey, level: Option<String>) {
+        let prefs = self.effort.clone();
+        let path = self.paths.root().join("thinking.json");
+        let sink = self.sink.clone();
+        let write = move || {
+            let mut saved = prefs.saved.lock().unwrap_or_else(PoisonError::into_inner);
+            if prefs
+                .selected
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key)
+                != level.as_ref()
+            {
+                return;
+            }
+            if let Some(value) = level {
+                saved.insert(key, value);
+            } else {
+                saved.remove(&key);
+            }
+            let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+            let result = (|| -> Result<()> {
+                std::fs::write(&tmp, serde_json::to_vec(&saved.iter().collect::<Vec<_>>())?)?;
+                std::fs::rename(&tmp, path)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = std::fs::remove_file(tmp);
+                sink.emit(AppEvent::Error(format!(
+                    "Could not save thinking level: {error}"
+                )));
+            }
+        };
+        if self.offline_preview {
+            write();
+        } else {
+            self.runtime.spawn_blocking(write);
+        }
+    }
+
     fn read_effort(&self) -> RwLockReadGuard<'_, HashMap<(String, String), String>> {
-        self.effort.read().unwrap_or_else(PoisonError::into_inner)
+        self.effort
+            .selected
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn write_effort(&self) -> RwLockWriteGuard<'_, HashMap<(String, String), String>> {
-        self.effort.write().unwrap_or_else(PoisonError::into_inner)
+        self.effort
+            .selected
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn read_fast(&self) -> RwLockReadGuard<'_, HashMap<(String, String), bool>> {
@@ -6815,8 +6915,10 @@ async fn full_transcript(
     let mut pages = Vec::new();
     let mut before = None;
     loop {
-        let page =
-            sessions::transcript_before(client, id, MAX_TRANSCRIPT_ENTRIES, false, before).await?;
+        // The mesh applies its read deadline to each page. The full history can take many round trips.
+        let page = sessions::transcript_before(client, id, MAX_TRANSCRIPT_ENTRIES, false, before)
+            .await
+            .context("Could not read a session transcript page")?;
         let next = u64::from(page.earlier);
         // Older nodes can ignore the cursor and repeat the newest page.
         if before.is_some_and(|cursor| next >= cursor) || page.entries.is_empty() {
@@ -6869,39 +6971,36 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
 
     let (listed, page) = tokio::join!(
         timeout(MACHINE_READ_LIMIT, sessions::list_all(&client)),
-        timeout(
-            MACHINE_READ_LIMIT,
-            full_transcript(&client, &sid, |page| {
-                let waiting = |open: &SessionDetail| {
-                    open.row.machine_id == machine_id
-                        && open.row.id == session_id
-                        && open.entries.is_empty()
-                        && open.load == TranscriptLoad::Loading
-                };
-                if !inner
-                    .read_snapshot()
-                    .open_session
-                    .as_deref()
-                    .is_some_and(waiting)
-                {
-                    return;
-                }
-                let entries = transcript::chat_entries(
-                    entries_for(page.to_vec(), false),
-                    &initial_row.agent,
-                    initial_row.model.as_deref(),
-                );
-                let changed = inner
-                    .write_snapshot()
-                    .update_open_session_if(waiting, |open| open.entries = entries);
-                if changed {
-                    inner.sink.emit(AppEvent::TranscriptUpdated {
-                        machine_id: machine_id.clone(),
-                        session_id: session_id.clone(),
-                    });
-                }
-            })
-        ),
+        full_transcript(&client, &sid, |page| {
+            let waiting = |open: &SessionDetail| {
+                open.row.machine_id == machine_id
+                    && open.row.id == session_id
+                    && open.entries.is_empty()
+                    && open.load == TranscriptLoad::Loading
+            };
+            if !inner
+                .read_snapshot()
+                .open_session
+                .as_deref()
+                .is_some_and(waiting)
+            {
+                return;
+            }
+            let entries = transcript::chat_entries(
+                entries_for(page.to_vec(), false),
+                &initial_row.agent,
+                initial_row.model.as_deref(),
+            );
+            let changed = inner
+                .write_snapshot()
+                .update_open_session_if(waiting, |open| open.entries = entries);
+            if changed {
+                inner.sink.emit(AppEvent::TranscriptUpdated {
+                    machine_id: machine_id.clone(),
+                    session_id: session_id.clone(),
+                });
+            }
+        }),
     );
 
     let (projects, places) = {
@@ -6950,24 +7049,23 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
     };
 
     let (mut entries, load) = match page {
-        Ok(Ok(transcript_page)) => {
+        Ok(transcript_page) => {
             let agent_entries = entries_for(transcript_page, false);
             let chat =
                 transcript::chat_entries(agent_entries, &row.agent, model_for_entries.as_deref());
             (chat, TranscriptLoad::Loaded)
         }
-        Ok(Err(err)) => {
+        Err(err) => {
             let msg = format!("{err:#}");
-            inner.sink.emit(AppEvent::Error(msg.clone()));
-            (Vec::new(), TranscriptLoad::Failed(msg))
-        }
-        Err(_) => {
-            let msg = "Timed out reading session transcript.".to_owned();
-            inner.sink.emit(AppEvent::Error(msg.clone()));
+
             (Vec::new(), TranscriptLoad::Failed(msg))
         }
     };
 
+    let failure = match &load {
+        TranscriptLoad::Failed(msg) => Some(msg.clone()),
+        _ => None,
+    };
     let session_cwd = row.cwd.clone();
 
     let (notices_changed, still_selected) = {
@@ -7072,6 +7170,9 @@ async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
         session_id: session_id.clone(),
     });
 
+    if still_selected && let Some(msg) = failure {
+        inner.sink.emit(AppEvent::Error(msg));
+    }
     if still_selected && let Some(cwd) = session_cwd {
         let scope = inner.read_snapshot().diff_scope;
         inner.refresh_diff_for(cwd, machine_id, session_id, scope);
@@ -7411,6 +7512,10 @@ async fn start_session_live(
                 }
             }
             {
+                let chosen = inner.read_effort().get(&real_key).cloned();
+                if chosen.is_some() {
+                    inner.save_effort(real_key.clone(), chosen);
+                }
                 let mut fasts = inner.write_fast();
                 if let Some(saved_fast) = fasts.remove(&pending_key) {
                     fasts.insert(real_key, saved_fast);

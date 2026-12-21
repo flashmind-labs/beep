@@ -776,6 +776,7 @@ pub struct BeepWorkspace {
     session_id: Option<String>,
     project_id: Option<String>,
     right_dock: RightDockMode,
+    collapsed_tab: Option<DockTabKind>,
     right_dock_dismissed: bool,
     right_dock_zoomed: bool,
     selected_artifact: Option<PathBuf>,
@@ -1311,6 +1312,7 @@ impl BeepWorkspace {
             session_id: initial_session,
             project_id: initial_project,
             right_dock: initial_top_dock,
+            collapsed_tab: None,
             right_dock_dismissed: false,
             right_dock_zoomed: false,
             selected_artifact: None,
@@ -2423,6 +2425,7 @@ impl BeepWorkspace {
 
     /// Explicitly closes the Right Dock until the user reopens a dock tab.
     pub fn close_right_dock(&mut self, cx: &mut Context<Self>) {
+        self.collapsed_tab = self.active_top_dock_tab();
         self.worktree_menu_open = false;
         self.pending_preview_image = None;
         self.right_dock_dismissed = true;
@@ -2431,9 +2434,20 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    /// Reopens the Right Dock to the `Files` tab from the session header button.
+    /// Restore the selected tab if it still belongs to this session.
     pub fn reopen_right_dock(&mut self, cx: &mut Context<Self>) {
-        self.open_files_dock(cx);
+        self.right_dock_dismissed = false;
+        if let Some(tab) = self
+            .collapsed_tab
+            .take()
+            .filter(|tab| self.top_dock_tabs.contains(tab))
+        {
+            let mode = tab.to_dock_mode();
+            self.set_dock_slot_mode(DockSlot::Top, mode, cx);
+            self.hydrate_dock_mode(mode, cx);
+        } else {
+            self.restore_default_open_dock(cx);
+        }
     }
 
     /// Activates the `Files` tab in whichever dock slot (`Top` or `Bottom`) hosts `Files`.
@@ -11192,7 +11206,11 @@ impl BeepWorkspace {
                 let close_btn = dock_icon_button(&palette)
                     .id("right-dock-close-btn")
                     .on_click(cx.listener(|this, _, _, cx| this.close_right_dock(cx)))
-                    .child(icons::close(palette.muted));
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ChevronRight,
+                        14.,
+                        palette.muted,
+                    ));
                 right_actions = right_actions.child(close_btn);
             }
             DockSlot::Below if self.below_mode.is_none() => {}
@@ -11203,7 +11221,11 @@ impl BeepWorkspace {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_dock_slot_mode(DockSlot::Below, RightDockMode::Closed, cx);
                         }))
-                        .child(icons::close(palette.muted)),
+                        .child(icons::render_glyph(
+                            icons::UiGlyph::ChevronDown,
+                            14.,
+                            palette.muted,
+                        )),
                 );
             }
             DockSlot::Bottom => {
@@ -15576,6 +15598,10 @@ mod tests {
         with_preview_workspace(cx, |workspace, cx| {
             workspace.update_in(cx, |ws, window, cx| {
                 ws.navigate(MainScreen::Session, cx);
+                ws.open_artifacts_dock(cx);
+                ws.close_right_dock(cx);
+                ws.reopen_right_dock(cx);
+                assert_eq!(ws.right_dock_mode(), RightDockMode::Artifacts);
                 ws.close_right_dock(cx);
                 assert!(!ws.right_dock_open());
                 assert!(!ws.is_right_dock_zoomed());

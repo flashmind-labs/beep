@@ -2233,6 +2233,44 @@ fn parse_effort_maps_all_variants_case_insensitively() {
 }
 
 #[tokio::test]
+async fn thinking_survives_restart_and_respects_default_and_machine_scope() {
+    let dir = TempDir::new().unwrap();
+    let start = || {
+        AppController::start_offline_preview(
+            AppPaths::new(dir.path().to_path_buf()).unwrap(),
+            RecordingSink::new(),
+            tokio::runtime::Handle::current(),
+        )
+        .unwrap()
+    };
+    let ctrl = start();
+    let row = ctrl.sessions()[0].clone();
+    ctrl.configure_session(
+        row.machine_id.clone(),
+        row.id.clone(),
+        None,
+        Some("high".into()),
+        None,
+    );
+    ctrl.remember_draft_effort("codex", Some("medium".into()));
+    let other = ctrl.new_window(RecordingSink::new());
+    assert_eq!(
+        other.session_effort(&row.machine_id, &row.id).as_deref(),
+        Some("high")
+    );
+    let reopened = start();
+    assert_eq!(
+        reopened.session_effort(&row.machine_id, &row.id).as_deref(),
+        Some("high")
+    );
+    assert_eq!(reopened.session_effort("other", &row.id), None);
+    assert_eq!(reopened.draft_effort("codex").as_deref(), Some("medium"));
+    assert_eq!(reopened.draft_effort("claude"), None);
+    reopened.clear_session_effort(&row.machine_id, &row.id);
+    assert_eq!(start().session_effort(&row.machine_id, &row.id), None);
+}
+
+#[tokio::test]
 async fn configure_session_and_start_with_options_track_effort_and_fast_and_emit_events() {
     let dir = TempDir::new().expect("temp dir");
     let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
