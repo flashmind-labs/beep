@@ -90,6 +90,8 @@ function dragCard(card: HTMLElement, e: PointerEvent, drop: (to: number) => void
   card.dataset.dragged = "";
 
   const place = () => {
+    // Settings can close mid-drag, and then the drag has no end.
+    if (!list.isConnected) return window.removeEventListener("scroll", place, true);
     const dy = pointer - list.getBoundingClientRect().top - grab;
     to = dropIndex(boxes, from, dy);
     cards.forEach((c, i) => {
