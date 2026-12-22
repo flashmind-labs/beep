@@ -23,6 +23,8 @@ type Catalog = { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] };
 export function RoutingView({ panel, catalog }: { panel: FlshPanel; catalog: Catalog }) {
   const state = useStore(panel.state);
   useEffect(() => { void panel.load(); }, [panel]);
+  // Discard puts the cards back in their saved order, so they start over.
+  const [discards, setDiscards] = useState(0);
   const title = <h4>OpenRouter routing</h4>;
   if (state.saved === null) return <section className="hv-scope hv-d">{title}<div className="hv-note">Loading the routing settings…</div></section>;
   const draft = state.draft.routing ?? flshDraft(state.saved).routing;
@@ -46,9 +48,9 @@ export function RoutingView({ panel, catalog }: { panel: FlshPanel; catalog: Cat
     <SettingField label="Sort providers by" help="Default: OpenRouter balances price and uptime."><Chips label="Sort providers by" values={sorts} selected={v => draft.sort === v} onPick={v => set({ sort: v })} /></SettingField>
     <SettingField label="Allow fallbacks" help="Try other providers when the first ones fail."><Chips label="Allow fallbacks" values={[["On (OpenRouter default)", null], ["Off", false]]} selected={v => (draft.allow_fallbacks === true ? null : draft.allow_fallbacks) === v} onPick={v => set({ allow_fallbacks: v })} /></SettingField>
     <h4>Per model</h4><div className="hv-note">Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*).</div>
-    {draft.models.length > 0 && <RoutingList models={draft.models} set={models} catalog={catalog} listProviders={panel.listProviders} />}
+    {draft.models.length > 0 && <RoutingList key={discards} models={draft.models} set={models} catalog={catalog} listProviders={panel.listProviders} />}
     <div className="fl-foot"><span className="hv-note">{summaryParts.length ? summaryParts.join(" · ") : "No model has its own settings."}</span><Button small onClick={() => models([...draft.models, NEW_ROUTING_MODEL])}>Add model</Button></div>
-    <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save("routing")}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={() => panel.discard("routing")}>Discard</Button><span className="derr">{problem || state.errors.routing}</span></div>
+    <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save("routing")}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={() => { panel.discard("routing"); setDiscards(discards + 1); }}>Discard</Button><span className="derr">{problem || state.errors.routing}</span></div>
   </section>;
 }
 
@@ -83,24 +85,32 @@ function dragCard(card: HTMLElement, e: PointerEvent, drop: (to: number) => void
   const shift = card.offsetHeight + (parseFloat(getComputedStyle(list).rowGap) || 0);
   // Measured from the list, so scrolling while dragging keeps the card under the pointer.
   const grab = e.clientY - list.getBoundingClientRect().top;
-  let to = from;
+  let to = from, pointer = e.clientY;
   list.dataset.dragging = "";
   card.dataset.dragged = "";
 
+  const place = () => {
+    const dy = pointer - list.getBoundingClientRect().top - grab;
+    to = dropIndex(boxes, from, dy);
+    cards.forEach((c, i) => {
+      const y = c === card ? dy : i > from && i <= to ? -shift : i < from && i >= to ? shift : 0;
+      c.style.transform = y ? `translateY(${y}px)` : "";
+    });
+  };
+  // A wheel scroll moves the list under a still pointer.
+  window.addEventListener("scroll", place, true);
+
   return {
     move: ev => {
-      const dy = ev.clientY - list.getBoundingClientRect().top - grab;
-      to = dropIndex(boxes, from, dy);
-      cards.forEach((c, i) => {
-        const y = c === card ? dy : i > from && i <= to ? -shift : i < from && i >= to ? shift : 0;
-        c.style.transform = y ? `translateY(${y}px)` : "";
-      });
+      pointer = ev.clientY;
+      place();
     },
-    end: () => {
+    end: cancelled => {
+      window.removeEventListener("scroll", place, true);
       delete list.dataset.dragging;
       delete card.dataset.dragged;
       for (const c of cards) c.style.transform = "";
-      drop(to);
+      if (!cancelled) drop(to);
     },
   };
 }

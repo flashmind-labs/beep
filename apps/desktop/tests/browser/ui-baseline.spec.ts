@@ -675,7 +675,6 @@ test("per-model routing cards reorder by drag and by arrow keys", async ({ page 
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
   await page.mouse.move(from.x + from.width / 2, to.y + 40, { steps: 8 });
-  await page.screenshot({ path: "test-results/reorder-drag.png" });
   await page.mouse.up();
   await expect(names).toHaveText(["openrouter:v/b", "openrouter:v/c", "openrouter:v/a"]);
 
@@ -683,7 +682,6 @@ test("per-model routing cards reorder by drag and by arrow keys", async ({ page 
   await expect(names).toHaveText(["openrouter:v/b", "openrouter:v/a", "openrouter:v/c"]);
   await expect(settings.getByRole("button", { name: "Move model 2" })).toBeFocused();
   await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
-  await page.screenshot({ path: "test-results/reorder-after.png" });
 });
 
 test("settings flsh stream idle timeout", async ({ page }) => {

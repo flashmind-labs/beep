@@ -2,7 +2,7 @@
 
 /// What a drag does: `move` runs at most once a frame with the latest pointer
 /// event, `end` once on release or cancel, after the last move is applied.
-export type Drag = { move: (ev: PointerEvent) => void; end: () => void };
+export type Drag = { move: (ev: PointerEvent) => void; end: (cancelled: boolean) => void };
 
 /// Wires `el` as a grip. `start` runs on a primary-button press and returns
 /// the drag, or nothing to ignore the press. Extra touch points are ignored.
@@ -30,7 +30,7 @@ export function dragHandle(el: HTMLElement, start: (e: PointerEvent) => Drag | v
       el.removeEventListener("pointercancel", up);
       el.removeEventListener("lostpointercapture", up);
       if (frame) { cancelAnimationFrame(frame); flush(); }
-      drag.end();
+      drag.end(ev.type !== "pointerup");
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
