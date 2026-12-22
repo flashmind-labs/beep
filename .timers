@@ -153,7 +153,7 @@ crates/node/src/tools/children.rs | wait_for_settled | sleep#1 | deadline | boun
 crates/node/src/tools/devices.rs | drive | sleep#1 | pace | lets the screen settle before the screenshot
 crates/node/src/tools/devices.rs | view | sleep#1 | pace | pause after each input sent to a device
 crates/node/src/tools/devices.rs | view | sleep_until#1 | deadline | ends an idle device view
-crates/node/src/tools/machines.rs | show_sent | sleep#1 | pace | shows send progress at most once a second
+crates/node/src/tools/send.rs | show_sent | sleep#1 | pace | shows send progress at most once a second
 crates/node/src/tools/mod.rs | listen | sleep#1 | retry | waits 1 s after a failed accept and tries again, for as long as accepts fail
 crates/node/src/tools/peer_tools.rs | sync_project | sleep_until#1 | deadline | bounds the wait for a project sync to settle
 crates/node/src/agents/moving/dial.rs | watch_target | sleep#1 | retry | follows a lost target again after 5 s

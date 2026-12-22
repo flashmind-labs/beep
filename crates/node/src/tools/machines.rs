@@ -4,36 +4,32 @@
 //! check first.
 
 use super::catalog::REMOTE_RUN;
-use super::{Node, caller::Caller, peer_tools};
+use super::{
+    Node,
+    caller::Caller,
+    peer_tools,
+    send::{SendArgs, send_files},
+};
 use crate::agents::calls::command_name;
+use crate::agents::family::peer::UNKNOWN_TOOL;
 use crate::agents::machine_list::{Machine, find_or_id_named, machines, no_machine};
 use crate::agents::reply::{done, fail, ok};
+use crate::machine::env;
 use crate::peer_stream::{handshake, over_the_mesh};
-use crate::{
-    agents::live::Sent,
-    files::transfer::{Incoming, Offer},
-    machine::env,
-};
 use anyhow::{Context, Result};
 use beep_mesh::{Mesh, machine::Device};
-use beep_proto::SessionId;
 use beep_proto::node::{
     EnvReport,
     status::{self, Report},
     tools::{Reply, Request, Tool},
-    transfer::Reply as TransferReply,
 };
-use beep_proto::watched;
 use iroh::EndpointId;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fmt::Write, str::FromStr, time::Duration};
-use tokio::{sync::watch, time::timeout};
+use tokio::time::timeout;
 
 /// How long a machine has to report itself for `list_machines`.
 const STATUS_WAIT: Duration = Duration::from_secs(5);
-/// How often a session is shown how far its files have gone.
-const SHOW_SENT_EVERY: Duration = Duration::from_secs(1);
 
 /// The reply for `request`, a tool between the machines of `mesh`.
 pub(super) async fn call(node: &Node, mesh: &Mesh, request: &Request) -> Reply {
@@ -45,16 +41,19 @@ async fn dispatch(node: &Node, mesh: &Mesh, request: &Request) -> Result<Reply, 
 
     match request.tool {
         Tool::ListMachines => Ok(ok(device_lines(mesh).await.join("\n"))),
-        Tool::RunOn | Tool::SendFiles => {
+        Tool::SendFiles => {
+            let args: SendArgs = serde_json::from_value(args)
+                .map_err(|_| "Give `machine` and `paths`.".to_owned())?;
+            send(node, mesh, request, args).await
+        }
+        Tool::RunOn => {
             let name = args
                 .get("machine")
                 .and_then(Value::as_str)
                 .ok_or("Give `machine`.")?;
             let target = find_or_id_named(mesh, name)?;
 
-            if request.tool == Tool::SendFiles {
-                send_files(node, mesh, &target, request, &args).await
-            } else if target.id == mesh.me() {
+            if target.id == mesh.me() {
                 Err(format!(
                     "{REMOTE_RUN} runs a command on another machine; {} is this machine. Run the \
                      command here with your own shell tool.",
@@ -86,155 +85,51 @@ async fn dispatch(node: &Node, mesh: &Mesh, request: &Request) -> Result<Reply, 
     }
 }
 
-/// Node each path here, then has `target` fetch it: the target's own
-/// transfers do the writing, under its own rules about where.
-async fn send_files(
+/// Sends files to `machine`, from the machine `from` names or from this one.
+async fn send(
     node: &Node,
     mesh: &Mesh,
-    target: &Machine,
     request: &Request,
-    args: &Value,
+    args: SendArgs,
 ) -> Result<Reply, String> {
-    #[derive(Deserialize)]
-    struct Args {
-        paths: Vec<String>,
-        dest: Option<String>,
-    }
+    let target = find_or_id_named(mesh, &args.machine)?;
+    let source = args
+        .from
+        .as_deref()
+        .map(|from| find_or_id_named(mesh, from))
+        .transpose()?
+        .filter(|source| source.id != mesh.me());
 
-    let Args { paths, dest } = serde_json::from_value(args.clone())
-        .map_err(|_| "Give `machine` and `paths`.".to_owned())?;
+    let Some(source) = source else {
+        if target.id == mesh.me() {
+            return Err("That is this machine. Name the one that has the files in `from`.".into());
+        }
 
-    if paths.is_empty() {
-        return Err("Give at least one path to send.".to_owned());
-    }
-
-    let transfers = node
-        .transfers
-        .get()
-        .ok_or("This machine's file transfers did not start, so it sends no files.")?;
-
-    if target.id == mesh.me() {
-        return Err("That is this machine.".to_owned());
-    }
-
-    // Every path is offered before any is fetched, so the call knows all
-    // it sends.
-    let mut offered = Vec::with_capacity(paths.len());
-
-    for path in &paths {
-        let offer = transfers.offer_to(path, target.id).await;
-        offered.push(offer.map_err(|e| format!("{e:#}")));
-    }
-
-    let total = offered.iter().flatten().map(offered_size).sum();
-    let mut before = 0u64;
-    let mut lines = Vec::new();
-    let mut failed = false;
-
-    for (path, offer) in paths.iter().zip(offered) {
-        let sent = match offer {
-            Ok(offer) => {
-                let sent = Sent {
-                    done: before,
-                    total,
-                };
-                let fetched =
-                    have_fetched(node, mesh, target, request, &offer, dest.clone(), sent).await;
-                before = before.saturating_add(offered_size(&offer));
-                fetched
-            }
-            Err(why) => Err(why),
-        };
-        failed |= sent.is_err();
-        let line = match sent {
-            Ok(text) => format!("- {path}: {text}"),
-            Err(why) => format!("- {path}: not sent: {why}"),
-        };
-        lines.push(line);
-    }
-
-    Ok(done(lines.join("\n"), failed))
-}
-
-/// The bytes `offer` holds.
-fn offered_size(offer: &Offer) -> u64 {
-    match &offer.reply {
-        TransferReply::Offered { size, .. } => *size,
-        _ => 0,
-    }
-}
-
-/// Has `target` fetch `offer`, showing the caller's session how far it has
-/// gone past `sent`: its text, or why it was not sent.
-async fn have_fetched(
-    node: &Node,
-    mesh: &Mesh,
-    target: &Machine,
-    request: &Request,
-    offer: &Offer,
-    dest: Option<String>,
-    sent: Sent,
-) -> Result<String, String> {
-    let TransferReply::Offered {
-        content,
-        from,
-        name,
-        executable,
-        ..
-    } = offer.reply.clone()
-    else {
-        return Err("the offer was not made".to_owned());
+        let transfers = node.transfers.get();
+        let shown = Some(node.agents.sessions.as_ref());
+        return send_files(transfers.as_ref(), mesh, &target, request, args, shown).await;
     };
-    let incoming = Incoming {
-        from,
-        content,
-        name,
-        executable,
-        dest,
+
+    if source.id == target.id {
+        return Err("`from` and `machine` are the same machine.".into());
+    }
+
+    let order = SendArgs {
+        machine: target.id.to_string(),
+        ..args
     };
-    let call = Request {
-        args: serde_json::to_string(&incoming).map_err(|e| e.to_string())?,
+    let sent = Request {
+        tool: Tool::SendFilesFrom,
+        args: serde_json::to_string(&order).map_err(|e| e.to_string())?,
         ..request.clone()
     };
 
-    let fetched = over_the_mesh(mesh, target.id, &call);
-    tokio::pin!(fetched);
-    let reply = tokio::select! {
-        reply = &mut fetched => reply,
-        () = show_sent(node, &request.session, offer.sent(), sent) => fetched.await,
-    };
-
-    match reply {
-        Ok(Reply::Done {
-            text,
-            failed: false,
-        }) => Ok(format!("sent to {}: {text}", target.name)),
-        Ok(Reply::Done { text, .. }) => Err(text),
-        Ok(other) => Err(format!("{other:?}")),
-        Err(e) => Err(format!("{e:#}")),
-    }
-}
-
-/// Shows `session` the bytes sent of one offer after the ones `sent`
-/// counts, at most every `SHOW_SENT_EVERY`, until the offer ends or the
-/// session cannot be shown.
-async fn show_sent(node: &Node, session: &SessionId, mut offer: watch::Receiver<u64>, sent: Sent) {
-    loop {
-        let done = sent
-            .done
-            .saturating_add(watched::read_and_update(&mut offer, |bytes| *bytes));
-        let shown = Sent { done, ..sent };
-
-        if let Err(e) = node.agents.sessions.sending(session, shown).await {
-            log::debug!("send progress not shown: {e:#}");
-            return;
-        }
-
-        tokio::time::sleep(SHOW_SENT_EVERY).await;
-
-        if offer.changed().await.is_err() {
-            return;
-        }
+    match to_machine(node, mesh, &source, &sent).await {
+        Reply::Done { text, .. } if text.contains(UNKNOWN_TOOL) => Err(format!(
+            "{} runs a node too old to send for another machine. Update it.",
+            source.name
+        )),
+        reply => Ok(reply),
     }
 }
 

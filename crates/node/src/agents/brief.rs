@@ -65,7 +65,7 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
                      `harness_info` to pick the machine whose tools fit (Xcode, Android, GPU, \
                      Docker, Blender, vork). Run remote commands with `remote_run` (never on \
                      `{machine}`). Sync Git commits with `sync_project` (uncommitted edits \
-                     stay local) or copy files with `send_files`."
+                     stay local) or copy files between machines with `send_files`."
                 );
             }
             None => {
@@ -74,7 +74,7 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
                      `harness_info` to pick the machine whose tools fit (Xcode, Android, GPU, \
                      Docker, Blender, vork). Run remote commands with `remote_run` (never on this \
                      machine). Sync Git commits with `sync_project` (uncommitted edits stay \
-                     local) or copy files with `send_files`.\n",
+                     local) or copy files between machines with `send_files`.\n",
                 );
             }
         }

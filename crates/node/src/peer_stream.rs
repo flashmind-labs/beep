@@ -225,6 +225,15 @@ fn call_limit(request: &tools::Request) -> Duration {
         return Duration::from_secs(secs.saturating_add(5 * 60)).max(CALL_LIMIT);
     }
 
+    // Each file a node sends for another may take a whole call of its own.
+    if request.tool == tools::Tool::SendFilesFrom
+        && let Ok(args) = serde_json::from_str::<serde_json::Value>(&request.args)
+        && let Some(paths) = args.get("paths").and_then(serde_json::Value::as_array)
+    {
+        let files = u32::try_from(paths.len()).unwrap_or(u32::MAX).max(1);
+        return CALL_LIMIT.saturating_mul(files);
+    }
+
     CALL_LIMIT
 }
 

@@ -572,6 +572,7 @@ async fn a_companion_is_refused_controller_admin_and_team_tools() {
     for tool in [
         Tool::RunOn,
         Tool::SendFiles,
+        Tool::SendFilesFrom,
         Tool::SyncProject,
         Tool::SendToAgent,
         Tool::StopAgent,

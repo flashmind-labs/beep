@@ -136,6 +136,10 @@ pub enum Tool {
     /// A manager's node gives a session of this node a parent: `PeerAdopt`. Between nodes only.
     /// A node from before reads it as `Unknown` and refuses it.
     AgentAdopt,
+    /// A node has another send files to a third, or back to itself: the
+    /// `send_files` arguments without `from`. A node from before reads it as
+    /// `Unknown` and refuses it. Between nodes only.
+    SendFilesFrom,
     /// A tool a newer node calls that this one does not know.
     #[serde(other)]
     Unknown,
