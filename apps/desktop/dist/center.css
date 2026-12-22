@@ -1284,6 +1284,9 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .pj-active-name > b { font: inherit; color: var(--fg) }
 .pj-active .cc-line .t > span:empty { display: none }
 /* Home's open PRs and issues, a repository's under its header as Projects lists open sessions. */
+/* A row's menu is fixed to the window, which older WebKit traps in a size container: only the header is one. */
+.cc-git :is(.pj-open, .pj-active) { container-type: normal }
+.cc-git .pj-active > h4 { container-type: inline-size }
 .pj-active .pl-row.it { padding-inline: 22px 6px; gap: 9px }
 .pj-active .pl-bad { padding: 4px 6px 4px 22px }
 .pl-more { margin: 2px 0 0 38px }

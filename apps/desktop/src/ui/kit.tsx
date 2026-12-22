@@ -39,22 +39,30 @@ export function ProjectLabel({ name, color }: { name: string; color: string | nu
 }
 
 /// A project's rows under its name in `ProjectColumns`: `size` is how many it holds unfolded,
-/// `note` a chip beside its name, `visit` its button and `links` the window gestures of its name.
+/// `note` a chip beside its name, `error` a line under it, folded or not, `visit` its button and `links` the window gestures of its name.
 export interface ProjectGroup {
-  key: string; name: string; title: string; color: string | null; count: number; size: number; note: string | null;
+  key: string; name: string; title: string; color: string | null; count: number; size: number; note: string | null; error: string | null;
   open: boolean; toggle(): void; links: ButtonProps | null; visit: ReactNode; rows: ReactNode;
 }
 
 /// Groups of rows by project, in two columns where they fit.
 export function ProjectColumns({ groups }: { groups: ProjectGroup[] }) {
-  // Balance by unfolded height so folding a group never moves another across the page.
-  const columns: ReactNode[][] = [[], []];
-  const heights = [0, 0];
-  groups.forEach(({ key, name, title, color, count, size, note, open, toggle, links, visit, rows }, order) => {
-    const column = heights[0] <= heights[1] ? 0 : 1;
-    heights[column] += size + 1;
+  // Balance by unfolded height, again only once a group comes or goes, so folding or a
+  // refresh never moves a group across the page and closes what is open in it.
+  const listed = groups.map(group => group.key).sort().join("\n");
+  const right = useMemo(() => {
+    const keys = new Set<string>(), heights = [0, 0];
+    for (const { key, size } of groups) {
+      const column = heights[0] <= heights[1] ? 0 : 1;
+      heights[column] += size + 1;
+      if (column) keys.add(key);
+    }
+    return keys;
+  }, [listed]);
 
-    columns[column].push(<section className="pj-active" key={key} style={{ order }}>
+  const columns: ReactNode[][] = [[], []];
+  groups.forEach(({ key, name, title, color, count, note, error, open, toggle, links, visit, rows }, order) => {
+    columns[right.has(key) ? 1 : 0].push(<section className="pj-active" key={key} style={{ order }}>
       <h4>
         <Button look="plain" className="pj-fold" aria-expanded={open} aria-label={spoken(name, note)} title={title} {...links} onClick={toggle}>
           <span className={open ? "twist open" : "twist"}><Icon name="chev"/></span>
@@ -64,6 +72,7 @@ export function ProjectColumns({ groups }: { groups: ProjectGroup[] }) {
         </Button>
         {visit}
       </h4>
+      {error && <div className="pl-bad">{error}</div>}
       {open && rows}
     </section>);
   });

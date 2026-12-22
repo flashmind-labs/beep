@@ -464,7 +464,7 @@ export function OpenProjects({ home, since }: { home: HomeView; since: number })
     const name = project === null ? "Other folders" : names.get(project) ?? project;
     const color = rows[0].color, links = project !== null && color !== null ? projectWindowProps(project) : null;
 
-    return { key: project ?? "", name, title: project ?? name, color, count: rows.length, size: rows.length, note: null,
+    return { key: project ?? "", name, title: project ?? name, color, count: rows.length, size: rows.length, note: null, error: null,
       open: !folded.has(project), toggle: () => fold(project), links: links && { ...links.clicks, ...links.menu },
       visit: project !== null && links && <Button look="quiet" small className="pj-visit" title={`Open ${name}`} aria-label={`Open ${name}`}
         {...links.clicks} {...links.menu} onClick={() => openFromMain({ view: "projects", arg: { project } }, project)}>

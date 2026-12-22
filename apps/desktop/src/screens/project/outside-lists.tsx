@@ -107,12 +107,11 @@ export function RepoGroups({ repos, sort, filter, open }: { repos: HomeRepo[]; s
     const label = action.project ? `Open ${name}` : `Import ${name}`;
 
     return { key: repo.key, name, title: name, color: repo.color, count: items.length, size: Math.min(items.length, limit + 1),
-      note: repo.waiting ? `${repo.waiting} need${repo.waiting === 1 ? "s" : ""} you` : null, open: shown, toggle, links,
+      note: repo.waiting ? `${repo.waiting} need${repo.waiting === 1 ? "s" : ""} you` : null, error: repo.failed, open: shown, toggle, links,
       visit: <Button {...links} look="quiet" small className="pj-visit" title={label} aria-label={label} disabled={action.disabled} onClick={action.run}>
         {action.disabled ? <Spinner/> : action.project && openWindows.has(action.project) ? <WindowMark/> : <Icon name={action.project ? "folder" : "plus"} size={13}/>}
       </Button>,
       rows: <>
-        {repo.failed && <div className="pl-bad">{repo.failed}</div>}
         {(all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}
         {hidden > 0 && <Button className="pl-more" look="quiet" small aria-label={`${all ? "Show fewer" : `Show ${hidden} more`} in ${name}`} onClick={toggleAll}>{all ? "Show fewer" : `Show ${hidden} more`}</Button>}
       </> };

@@ -36,6 +36,28 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
   expect(await second.evaluate(element => element === (window as any).__gitRow)).toBe(true);
 });
 
+test("A refresh that reorders repositories keeps their columns, and a failed import shows on a folded one", async ({ page }) => {
+  const item = (repo: string, number: number, updated_at: number) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
+  const machine = { id: "one", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
+  const git = (first: number) => ({ hosts: [{ error: null }], items: [item("other/first", 1, first), item("other/second", 2, 50), item("other/third", 3, 40)] });
+  await openDesktop(page, false, { center_home: { machines: [machine], projects: [], running: [], needs_you: [] }, git_items: git(60) });
+  await page.getByRole("tab", { name: /^Issues/ }).click();
+
+  const row = page.locator("#sec-issues").getByRole("button", { name: /Change 2$/ }), groups = page.locator("#sec-issues .pj-active");
+  await row.focus();
+  await page.evaluate(value => window.__navigation.notify("forge", [{ command: "git_items", value }]), git(10));
+  await expect.poll(() => groups.filter({ hasText: "other/first" }).evaluate(group => getComputedStyle(group).order)).toBe("2");
+  await expect(row).toBeFocused();
+
+  const first = groups.filter({ hasText: "other/first" });
+  await first.getByRole("button", { name: "other/first", exact: true }).click();
+  await page.evaluate(() => window.__navigation.rejectAll("import_project"));
+  await first.hover();
+  await first.getByRole("button", { name: "Import other/first" }).click();
+  await expect(first.locator(".pl-bad")).toBeVisible();
+  await expect(first.locator(".it")).toHaveCount(0);
+});
+
 test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
   const many = Array.from({ length: 30 }, (_, index) => item(10 + index, "issue", "other/long"));
