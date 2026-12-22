@@ -144,7 +144,8 @@ export function takePlaces(data: unknown) {
 
     asks.forEach((ask: unknown, i) => {
       if (typeof ask !== "object" || ask === null || !("agent" in ask) || !("session" in ask)) return;
-      const key = placeKey({ machine_id: machineId, agent: String(ask.agent), id: String(ask.session) });
+      const external = "external" in ask && ask.external === true;
+      const key = placeKey({ machine_id: machineId, agent: String(ask.agent), id: String(ask.session), external });
       if (known.has(key) && !asking.has(key)) moved = settle(key, places[i] ?? null, null) || moved;
     });
   }

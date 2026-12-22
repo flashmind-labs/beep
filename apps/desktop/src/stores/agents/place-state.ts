@@ -22,7 +22,8 @@ export interface WorkPlace {
 /// What names a session for `agent_place`.
 export type PlaceAsk = Pick<PaneSession, "machine_id" | "agent" | "id" | "external">;
 
-export const placeKey = (r: PlaceAsk) => `${r.machine_id}:${r.agent}:${r.id}`;
+/// A session in Beep and its copy listed as outside Beep share an id, and each has its own place.
+export const placeKey = (r: PlaceAsk) => `${r.machine_id}:${r.agent}:${r.id}:${r.external ? "outside" : "beep"}`;
 
 /// What the checkout is called: its branch, else its folder.
 export const placeName = (p: WorkPlace) => p.branch ?? base(p.folder);
