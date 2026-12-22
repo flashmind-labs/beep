@@ -37,6 +37,9 @@ function LocalFile({ entry: { file, at, path, done, error, started } }: { entry:
   return <>{uploading && <Spinner />}{url ? <ImagePreview images={[{ url, name: file.name, full: null }]} index={0} listed={false} /> : <span className="nm">{file.name || "file"}</span>}{uploading && <small>{file.size ? Math.round(done / file.size * 100) : 0}%{speedNote({ started, done, size: file.size })}</small>}</>;
 }
 
+/// What was attached to a composer now showing something else. Its files upload again when sent.
+export interface KeptAttachments { images: Attached[]; files: File[] }
+
 export function startAttachments(c: StartComposer, error: (text: string) => void, changed: () => void) {
   const images: Attached[] = [];
   // The pictures landing above the field; with Reduce Motion their chips count the bytes instead.
@@ -101,6 +104,13 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
     setBusy(value: boolean) { starting = value; drawPicker(); },
     /// After a start: the agent reads the uploaded files, so they stay.
     clear() { images.length = 0; reveals = []; files.forget(); draw(); },
+    /// Takes everything off, to `restore` when what it was attached to shows again.
+    hold(): KeptAttachments {
+      const kept = { images: [...images], files: files.pending.map(entry => entry.file) };
+      this.discard();
+      return kept;
+    },
+    restore(kept: KeptAttachments) { images.push(...kept.images); files.add(kept.files); draw(); },
     /// The draft is abandoned: its uploads are deleted.
     discard() { images.length = 0; reveals = []; files.discardAll(); draw(); },
     bindStash(project: () => string | null) {

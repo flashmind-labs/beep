@@ -83,6 +83,7 @@ export interface OpenUiParseResult {
 const MAX_STATEMENTS = 512;
 const MAX_DEPTH = 16;
 const MAX_NODES = 256;
+const MAX_VALUES = 20_000;
 
 type Token =
   | { readonly type: "punct"; readonly value: "(" | ")" | "[" | "]" | "{" | "}" | "," | ":" }
@@ -330,17 +331,21 @@ function isRecord(value: OpenUiValue | undefined): value is { readonly [key: str
   return typeof value === "object" && value !== null && !Array.isArray(value) && !("kind" in value);
 }
 
+// Each reference is expanded where it is used, so a few statements that name
+// each other many times grow exponentially. `budget` bounds the whole document.
 function resolveValue(
   value: OpenUiValue | undefined,
   env: ReadonlyMap<string, OpenUiValue>,
   seen: ReadonlySet<string>,
   depth: number,
+  budget: { left: number },
 ): OpenUiValue | undefined {
-  if (value === undefined || depth > MAX_DEPTH) return undefined;
+  if (value === undefined || depth > MAX_DEPTH || budget.left <= 0) return undefined;
+  budget.left--;
   if (Array.isArray(value)) {
     const out: OpenUiValue[] = [];
     for (const item of value) {
-      const resolved = resolveValue(item, env, seen, depth + 1);
+      const resolved = resolveValue(item, env, seen, depth + 1, budget);
       if (resolved !== undefined) out.push(resolved);
     }
     return out;
@@ -351,26 +356,26 @@ function resolveValue(
     if (target === undefined) return undefined;
     const nextSeen = new Set(seen);
     nextSeen.add(value.name);
-    return resolveValue(target, env, nextSeen, depth + 1);
+    return resolveValue(target, env, nextSeen, depth + 1, budget);
   }
   if (isCall(value)) {
     return {
       kind: "call",
       name: value.name,
-      args: value.args.map(arg => resolveValue(arg, env, seen, depth + 1) ?? null),
+      args: value.args.map(arg => resolveValue(arg, env, seen, depth + 1, budget) ?? null),
     };
   }
   if (isAction(value)) {
     return {
       kind: "action",
       name: value.name,
-      args: value.args.map(arg => resolveValue(arg, env, seen, depth + 1) ?? null),
+      args: value.args.map(arg => resolveValue(arg, env, seen, depth + 1, budget) ?? null),
     };
   }
   if (isRecord(value)) {
     const out: Record<string, OpenUiValue> = {};
     for (const [key, entry] of Object.entries(value)) {
-      const resolved = resolveValue(entry, env, seen, depth + 1);
+      const resolved = resolveValue(entry, env, seen, depth + 1, budget);
       if (resolved !== undefined) out[key] = resolved;
     }
     return out;
@@ -673,7 +678,7 @@ export function parseOpenUi(source: string): OpenUiParseResult {
 
   if (!entryKey) return { root: null, statements: env.size, errors };
 
-  const resolved = resolveValue(env.get(entryKey), env, new Set([entryKey]), 0);
+  const resolved = resolveValue(env.get(entryKey), env, new Set([entryKey]), 0, { left: MAX_VALUES });
   const root = buildNode(resolved, { left: MAX_NODES }, errors);
   return { root, statements: env.size, errors };
 }

@@ -35,6 +35,8 @@ export interface SheetData {
   dirtyCells: Map<string, string>;
   /// True when any formula cell in this sheet was added, edited, or cleared.
   formulasChanged: boolean;
+  /// What a CSV sheet was read from: its byte order mark, fields and lines.
+  csv?: { bom: string; rows: string[][]; lines: string[] };
 }
 
 export interface WorkbookData {
@@ -616,27 +618,72 @@ function extractTagRanges(xml: string, localTag: string): { start: number; end: 
   return ranges;
 }
 
-function encodeCellXml(row: number, col: number, raw: string, styleIndex: string | null): string | null {
-  const ref = cellRef(row, col);
+/// `ns` is the sheet's own prefix with its colon, such as `x:`, or empty.
+function encodeCellXml(ns: string, row: number, col: number, raw: string, styleIndex: string | null): string | null {
   const styleAttr = styleIndex !== null ? ` s="${escapeXml(styleIndex)}"` : "";
+  const cell = (attrs: string, inner: string) => `<${ns}c r="${cellRef(row, col)}"${styleAttr}${attrs}>${inner}</${ns}c>`;
   if (raw === "") {
-    return styleIndex !== null ? `<c r="${ref}"${styleAttr}/>` : null;
+    return styleIndex !== null ? `<${ns}c r="${cellRef(row, col)}"${styleAttr}/>` : null;
   }
   if (raw.startsWith("=")) {
-    return `<c r="${ref}"${styleAttr}><f>${escapeXml(raw.slice(1))}</f></c>`;
+    return cell("", `<${ns}f>${escapeXml(raw.slice(1))}</${ns}f>`);
   }
   const trimmed = raw.trim();
   if (/^(?:true|false)$/i.test(trimmed)) {
-    const val = trimmed.toUpperCase() === "TRUE" ? "1" : "0";
-    return `<c r="${ref}"${styleAttr} t="b"><v>${val}</v></c>`;
+    return cell(' t="b"', `<${ns}v>${trimmed.toUpperCase() === "TRUE" ? "1" : "0"}</${ns}v>`);
   }
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed) && Number.isFinite(Number(trimmed))) {
-    return `<c r="${ref}"${styleAttr}><v>${trimmed}</v></c>`;
+    return cell("", `<${ns}v>${trimmed}</${ns}v>`);
   }
-  return `<c r="${ref}"${styleAttr} t="inlineStr"><is><t xml:space="preserve">${escapeXml(raw)}</t></is></c>`;
+  return cell(' t="inlineStr"', `<${ns}is><${ns}t xml:space="preserve">${escapeXml(raw)}</${ns}t></${ns}is>`);
 }
 
-function patchRowXml(rowNum: number, openTag: string, innerXml: string, dirtyByCol: Map<number, { raw: string; styleIndex: string | null }>): string {
+/// `formula` as it reads `rows` further down and `cols` further right: relative references move,
+/// `$` ones, text and quoted sheet names stay.
+export function shiftFormula(formula: string, rows: number, cols: number): string {
+  const column = (fixed: string, name: string) => fixed ? fixed + name : colToLetters(Math.max(0, lettersToCol(name) + cols));
+  const line = (fixed: string, name: string) => fixed ? fixed + name : String(Math.max(1, Number(name) + rows));
+  const parts = /"(?:[^"]|"")*"|'(?:[^']|'')*'|(?<![\w.$])(?:(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)(\d{1,7}):(\$?)(\d{1,7}))(?![\w.(!])/g;
+
+  return formula.replace(parts, (whole, c$, c, r$, r, a$, a, b$, b, m$, m, n$, n) => {
+    if (c) return column(c$, c) + line(r$, r);
+    if (a) return `${column(a$, a)}:${column(b$, b)}`;
+    if (m) return `${line(m$, m)}:${line(n$, n)}`;
+    return whole;
+  });
+}
+
+/// Cells filled from one formula name it by number, and the first of them holds it. When that one
+/// is edited, the next one that stays takes the formula over, moved to where it is.
+function moveSharedFormulas(ns: string, inner: string, edited: (row: number, col: number) => boolean): string {
+  if (!/\bt="shared"/.test(inner)) return inner;
+
+  const orphaned = new Map<string, { row: number; col: number; ref: string; formula: string }>();
+  let out = "", copied = 0;
+
+  for (const range of extractTagRanges(inner, "c")) {
+    const at = range.attrs.r ? parseCellRef(range.attrs.r) : null;
+    const xml = inner.slice(range.start, range.end), f = at && extractTagRanges(xml, "f")[0];
+    if (!f || f.attrs.t !== "shared" || !f.attrs.si) continue;
+
+    if (edited(at.row, at.col)) {
+      const formula = f.selfClosing ? "" : decodeXmlEntities(xml.slice(f.openEnd, xml.lastIndexOf("<", f.end - 1)));
+      if (f.attrs.ref && formula) orphaned.set(f.attrs.si, { ...at, ref: f.attrs.ref, formula });
+      continue;
+    }
+
+    const from = orphaned.get(f.attrs.si);
+    if (!from || f.attrs.ref) continue;
+    orphaned.delete(f.attrs.si);
+    const formula = escapeXml(shiftFormula(from.formula, at.row - from.row, at.col - from.col));
+    out += `${inner.slice(copied, range.start + f.start)}<${ns}f t="shared" ref="${from.ref}" si="${f.attrs.si}">${formula}</${ns}f>`;
+    copied = range.start + f.end;
+  }
+
+  return out + inner.slice(copied);
+}
+
+function patchRowXml(ns: string, rowNum: number, openTag: string, innerXml: string, dirtyByCol: Map<number, { raw: string; styleIndex: string | null }>): string {
   const existingCells = new Map<number, string>();
   let nextCol = 0;
   for (const range of extractTagRanges(innerXml, "c")) {
@@ -649,14 +696,14 @@ function patchRowXml(rowNum: number, openTag: string, innerXml: string, dirtyByC
   }
 
   for (const [col, edit] of dirtyByCol) {
-    const encoded = encodeCellXml(rowNum - 1, col, edit.raw, edit.styleIndex);
+    const encoded = encodeCellXml(ns, rowNum - 1, col, edit.raw, edit.styleIndex);
     if (encoded !== null) existingCells.set(col, encoded);
     else existingCells.delete(col);
   }
 
   if (existingCells.size === 0) return "";
   const sorted = [...existingCells.entries()].sort((a, b) => a[0] - b[0]).map(([, xml]) => xml).join("");
-  return `${openTag}${sorted}</row>`;
+  return `${openTag}${sorted}</${ns}row>`;
 }
 
 function patchWorksheetXml(xml: string, sheet: SheetData): string {
@@ -680,7 +727,9 @@ function patchWorksheetXml(xml: string, sheet: SheetData): string {
   const sdRanges = extractTagRanges(xml, "sheetData");
   if (!sdRanges.length) return xml;
   const sd = sdRanges[0];
-  const inner = sd.selfClosing ? "" : xml.slice(sd.openEnd, xml.lastIndexOf("<", sd.end - 1));
+  // Some writers prefix every tag of the sheet.
+  const ns = /^<([\w.-]+:)/.exec(xml.slice(sd.start, sd.openEnd))?.[1] ?? "";
+  const inner = moveSharedFormulas(ns, sd.selfClosing ? "" : xml.slice(sd.openEnd, xml.lastIndexOf("<", sd.end - 1)), (row, col) => dirtyByRow.get(row + 1)?.has(col) ?? false);
 
   const rawRows = new Map<number, RawRowSlice>();
   let nextRowNum = 1;
@@ -688,7 +737,7 @@ function patchWorksheetXml(xml: string, sheet: SheetData): string {
     const rAttr = Number(range.attrs.r);
     const rowNum = Number.isInteger(rAttr) && rAttr >= 1 ? rAttr : nextRowNum;
     nextRowNum = rowNum + 1;
-    const openTag = range.selfClosing ? `<row r="${rowNum}">` : inner.slice(range.start, range.openEnd);
+    const openTag = range.selfClosing ? `<${ns}row r="${rowNum}">` : inner.slice(range.start, range.openEnd);
     const closeIdx = range.selfClosing ? range.end : inner.lastIndexOf("<", range.end - 1);
     const rowInner = range.selfClosing ? "" : inner.slice(range.openEnd, closeIdx);
     rawRows.set(rowNum, { rowNum, openTag, innerXml: rowInner });
@@ -702,14 +751,14 @@ function patchWorksheetXml(xml: string, sheet: SheetData): string {
     const dirtyCols = dirtyByRow.get(rowNum);
     const existing = rawRows.get(rowNum);
     if (!dirtyCols) {
-      if (existing) outRows.push(`${existing.openTag}${existing.innerXml}</row>`);
+      if (existing) outRows.push(`${existing.openTag}${existing.innerXml}</${ns}row>`);
       continue;
     }
-    const patched = patchRowXml(rowNum, existing?.openTag ?? `<row r="${rowNum}">`, existing?.innerXml ?? "", dirtyCols);
+    const patched = patchRowXml(ns, rowNum, existing?.openTag ?? `<${ns}row r="${rowNum}">`, existing?.innerXml ?? "", dirtyCols);
     if (patched) outRows.push(patched);
   }
 
-  const newSheetData = `<sheetData>${outRows.join("")}</sheetData>`;
+  const newSheetData = `<${ns}sheetData>${outRows.join("")}</${ns}sheetData>`;
   let updated = xml.slice(0, sd.start) + newSheetData + xml.slice(sd.end);
 
   // Update <dimension ref="..."/> when present so Excel sees the new used range.
@@ -722,7 +771,7 @@ function patchWorksheetXml(xml: string, sheet: SheetData): string {
     maxCol = Math.max(maxCol, Number(cStr));
   }
   const dimRef = `A1:${cellRef(maxRow, maxCol)}`;
-  updated = updated.replace(/<dimension\b[^>]*\bref="[^"]*"[^>]*\/>/, `<dimension ref="${dimRef}"/>`);
+  updated = updated.replace(/<((?:[\w.-]+:)?dimension)\b[^>]*\bref="[^"]*"[^>]*\/>/, `<$1 ref="${dimRef}"/>`);
   return updated;
 }
 

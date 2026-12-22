@@ -65,6 +65,11 @@ export function prependDraft(draft: string, text: string) {
   setItem(key, kept ? `${text}\n${kept}` : text);
 }
 
+/// Drops the draft kept for a field not on screen.
+export function dropDraft(draft: string) {
+  removeItem(draftKeyOf(draft));
+}
+
 /// Starts the field on screen with `text`, unless it starts with it already, and leaves the
 /// caret at the end to go on typing.
 export function startField(field: HTMLTextAreaElement, text: string) {

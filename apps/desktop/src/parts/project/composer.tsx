@@ -9,7 +9,7 @@ import type { Picked } from "../session/agentpicker.tsx";
 import { ManagerBar } from "./manager-bar.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
 import { ComposerChoices, type ComposerChoicesState, type ComposerMode, ComposerMachine, ModeSwitch } from "./composer-choices.tsx";
-import { composeMessage } from "../session/compose.tsx";
+import { composeMessage, dropDraft } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
 import { AMBIENT_MS } from "../../ui/active.ts";
@@ -56,7 +56,7 @@ import { copyLine, shortName } from "./addmachine-state.ts";
 import type { SyncDetail } from "./filesync.ts";
 import { projectUnder } from "../../stores/addproject/importproject-state.ts";
 import { projectsIn } from "../../stores/addproject/importproject-state.ts";
-import { startAttachments } from "../session/start-attachments.tsx";
+import { startAttachments, type KeptAttachments } from "../session/start-attachments.tsx";
 import { useState } from "react";
 import { Button, SheetHead } from "../../ui/kit.tsx";
 import { openSheet } from "../../ui/parts.tsx";
@@ -196,6 +196,32 @@ const barAttachments = () => attachments ??= startAttachments(projectComp(), err
   projectComp().update({ sendDisabled: pc.starting || barAttachments().reading || !p || !barPlace(p.places, AG.hosts ?? [], pc.machine) || !!pc.adding });
 });
 
+/// What is attached to the unsent task of each project but the one the bar shows.
+const keptAttachments = new Map<string, KeptAttachments>();
+
+/// Swaps what is attached on the bar for `from` with what was for `to`. While a start sends
+/// them they stay: `leftBar` moves them once it is over.
+function moveAttachments(from: string | null, to: string | null) {
+  const a = barAttachments();
+  if (from && a.count) keptAttachments.set(from, a.hold());
+  const kept = to ? keptAttachments.get(to) : undefined;
+  if (to && kept) { keptAttachments.delete(to); a.restore(kept); }
+}
+
+/// Clears the sent task of project `name`, whose bar may show another project by now.
+function sentFrom(name: string | null) {
+  barAttachments().clear();
+  if (pc.project === name) { projectComp().setText(""); pc.target = null; }
+  else if (name) dropDraft(`project:${name}`);
+}
+
+/// Ends a start of project `name`: the bar may show another project by now, with its own files.
+function leftBar(name: string | null) {
+  pc.starting = false;
+  if (pc.project !== name) moveAttachments(name, pc.project);
+  projectChanged.notify();
+}
+
 function closeBarPicker() {
   pc.open = false;
   projectChanged.notify();
@@ -310,6 +336,7 @@ export function drawProjectComp(name: string) {
   if (pc.project !== name) {
     c.input.blur();
     finishCopy?.();
+    if (!pc.starting) moveAttachments(pc.project, name);
     pc.project = name;
     pc.machine = lastMachine(name);
     const saved = lastProjectPick(name);
@@ -647,6 +674,8 @@ async function startFromBar() {
   // Files go where the manager works, which may be another machine than the bar's.
   const at = running ? { machine_id: running.machine_id, cwd: running.cwd } : place;
   const { agent } = barHarness(place);
+  // The bar can show another project before the uploads end.
+  const asManager = managing(), pick = { ...pc.picked, agent }, checkout = pc.checkout;
   c.update({ error: "" });
   pc.starting = true;
   pc.open = false;
@@ -657,17 +686,14 @@ async function startFromBar() {
     if (barAttachments().files.pending.length) c.update({ progress: "Starting the agent…" });
     const images = barAttachments().images.map(({ name, mime, data }) => ({ name, mime, data }));
     if (running) await tellManager(running, prompt, images);
-    const session = running ?? (managing() ? await startManager(p.name, p.places, place, { agent, model: pc.picked.model.trim() || null, effort: pc.picked.effort, fast: agent === "codex" ? pc.picked.fast : null }, prompt, images) : await startSession(p.name, place, { ...pc.picked, agent }, prompt, images, t, pc.checkout));
-    c.setText("");
-    barAttachments().clear();
-    pc.target = null;
+    const session = running ?? (asManager ? await startManager(p.name, p.places, place, { agent, model: pick.model.trim() || null, effort: pick.effort, fast: agent === "codex" ? pick.fast : null }, prompt, images) : await startSession(p.name, place, pick, prompt, images, t, checkout));
+    sentFrom(p.name);
     go("pane", { agent: session, adopt: !running });
   } catch (e) {
     c.update({ error: reason(e) });
   } finally {
     c.update({ progress: "" });
-    pc.starting = false;
-    projectChanged.notify();
+    leftBar(p.name);
   }
 }
 
@@ -945,7 +971,7 @@ const named = new Set<string>();
 
 /// Sends the bar's text and attachments to `earlier` through `send`.
 async function continueInBar(earlier: TaskSession, text: string, send: (prompt: string, images: Image[]) => Promise<unknown>) {
-  const c = projectComp();
+  const c = projectComp(), name = pc.project;
   c.update({ error: "" });
   pc.starting = true;
   projectChanged.notify();
@@ -955,14 +981,11 @@ async function continueInBar(earlier: TaskSession, text: string, send: (prompt: 
     const prompt = await barAttachments().files.prompt(text, earlier.machine_id, root);
     const images = barAttachments().images.map(({ name, mime, data }) => ({ name, mime, data }));
     await send(prompt, images);
-    barAttachments().clear();
-    c.setText("");
-    pc.target = null;
+    sentFrom(name);
   } catch (e) {
     c.update({ error: reason(e) });
   } finally {
-    pc.starting = false;
-    projectChanged.notify();
+    leftBar(name);
   }
 }
 

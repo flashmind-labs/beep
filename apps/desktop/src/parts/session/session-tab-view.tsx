@@ -78,7 +78,7 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
   useEffect(() => {
     const el = scroller.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
-  }, [page?.entries.length, page?.session.question?.id]);
+  }, [page]);
 
   const current = page?.session ?? null;
   const status = current?.status ?? session.status;

@@ -29,6 +29,8 @@ export function savedPane(key: string): unknown {
 
 /// Terminals still starting, by session.
 export const startingTerminals = new Map<string, MediaTab[]>();
+/// File and sheet tabs with edits not saved yet, by session, while another one shows.
+export const editedTabs = new Map<string, MediaTab[]>();
 export function rememberPane() {
   if (memory.released || !P.session) return;
   const key = viewKey(P.session.machine_id, P.session.id);

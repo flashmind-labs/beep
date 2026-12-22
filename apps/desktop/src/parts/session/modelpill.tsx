@@ -10,6 +10,7 @@ import { closedPicker, drawPicker, type Picked, pillContent } from "./agentpicke
 import { knownModels, modelsOn, onModelsChanged } from "../../stores/agents/model-store.ts";
 import { type AgentRow, AG, canTakeOver, ensureAgentHosts, openOf } from "../../stores/agents/agents-state.ts";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
+import { sameSession } from "../../stores/agents/running-state.ts";
 import { SWITCHES, continuePicks, logStale, resumePicks, sessionPicks, setNote } from "./open-state.ts";
 import { resendContinuedPrompt, resendPrompt, steerAgent } from "./messages.ts";
 import { redrawAgentHints } from "./session-head.tsx";
@@ -171,7 +172,7 @@ function drawModelPicker() {
       if (what === "model") { AG.modelOpen = false; retryIn = null; drawModelPicker(); }
 
       void switchSessionModel(s, { model: picked.model, effort: picked.effort, fast: picked.fast }, both ? "both" : what)
-        .then(switched => { if (retry && switched) void resendPrompt(); });
+        .then(switched => { if (retry && switched && sameSession(AG.open, s)) void resendPrompt(); });
     },
   });
 }

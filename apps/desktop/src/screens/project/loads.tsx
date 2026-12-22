@@ -257,6 +257,8 @@ export function checkoutItems(p: Project, m: WhereRow, path: string): MenuItem[]
 const pushedMachines = new Map<string, ProjectMachineRow[]>();
 const pushedPlaces = new Map<string, SyncthingPlace[]>();
 export const readingWhere = new Set<string>();
+/// How many pushes brought each project's checkouts: a read that was out meanwhile is older.
+const wherePushes = new Map<string, number>();
 
 /// Takes the checkouts an update pushed for the projects native follows. A project it pushed
 /// nothing for stays marked changed, and reads when opened.
@@ -279,6 +281,7 @@ function takeWhere(data: unknown) {
   for (const name of names) {
     const machines = pushedMachines.get(name);
     if (!machines) continue;
+    wherePushes.set(name, (wherePushes.get(name) ?? 0) + 1);
     whereChanges.read(name);
     settleWhere(name, withSyncthing(machines, pushedPlaces.get(name) ?? []), whereOf(name));
   }
@@ -299,7 +302,7 @@ async function readWhere(name: string) {
   readingWhere.add(name);
   whereDue.delete(name);
   whereChanges.read(name);
-  const before = whereOf(name);
+  const before = whereOf(name), pushes = wherePushes.get(name);
   // A kept list shows a spinner in its header meanwhile.
   if (before && state.picked === name) queueMicrotask(() => projectChanged.notify());
   let got: ProjectMachineRow[] | null = null;
@@ -317,6 +320,7 @@ async function readWhere(name: string) {
     readingWhere.delete(name);
   }
 
+  if (wherePushes.get(name) !== pushes) got = whereOf(name) ?? got;
   settleWhere(name, got, before);
 }
 

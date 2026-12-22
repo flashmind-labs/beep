@@ -9,6 +9,8 @@ import { Button, EmptyPanel, NO_AUTO, SectionHead } from "../../ui/kit.tsx";
 
 export interface InstructionsState {
   tab: InstructionsTab; newest: VersionRow | null | undefined; draft: string | null; note: string;
+  /// The version the draft was begun from: a newer one from another device is not replaced unseen.
+  base: number | null;
   saving: boolean; error: string; versions: VersionRow[] | null | undefined; shown: string | null;
 }
 
@@ -58,11 +60,15 @@ interface InstructionsDeps {
 
 export function instructionsPage(deps: InstructionsDeps): CenterView<"instructions"> {
   const { invoke, ago } = deps;
-  const st: InstructionsState = { tab: "editor", newest: undefined, draft: null, note: "", saving: false, error: "", versions: undefined, shown: null };
+  const st: InstructionsState = { tab: "editor", newest: undefined, draft: null, base: null, note: "", saving: false, error: "", versions: undefined, shown: null };
   let host: HTMLElement | null = null;
 
   const fail = (e: unknown) => reason(e);
   const text = () => st.draft ?? st.newest?.text ?? "";
+  const edit = (value: string) => {
+    if (st.draft === null) st.base = st.newest?.version ?? null;
+    st.draft = value;
+  };
 
   async function load() {
     try {
@@ -84,7 +90,8 @@ export function instructionsPage(deps: InstructionsDeps): CenterView<"instructio
     draw();
 
     try {
-      st.newest = await invoke<VersionRow>("instructions_save", { text: submitted, base: st.newest?.version ?? null, note: note ?? st.note });
+      st.newest = await invoke<VersionRow>("instructions_save", { text: submitted, base: st.draft === null ? st.newest?.version ?? null : st.base, note: note ?? st.note });
+      st.base = st.newest.version;
       if (st.draft === submitted) { st.draft = null; st.note = ""; }
       st.versions = undefined;
     } catch (e) {
@@ -117,12 +124,12 @@ export function instructionsPage(deps: InstructionsDeps): CenterView<"instructio
     if (!host) return;
     showWindowParts([{ part: "settings-page:instructions", host, content: <InstructionsView
       state={st} ago={ago} setTab={setTab}
-      setDraft={value => { st.draft = value; draw(); }}
+      setDraft={value => { edit(value); draw(); }}
       save={() => { void save(); }}
       discard={() => { st.draft = null; st.note = ""; draw(); }}
       showVersion={version => { st.shown = st.shown === `v${version}` ? null : `v${version}`; draw(); }}
-      addSuggestion={suggestion => { st.draft = withSuggestion(text(), suggestion); draw(); }}
-      restoreVersion={version => { st.draft = version.text; void save(`Restored version ${version.version}`).then(() => setTab("editor")); }} /> }]);
+      addSuggestion={suggestion => { edit(withSuggestion(text(), suggestion)); draw(); }}
+      restoreVersion={version => { st.draft = null; edit(version.text); void save(`Restored version ${version.version}`).then(() => setTab("editor")); }} /> }]);
   }
 
   function unmount() { removeWindowPart("settings-page:instructions"); host = null; }

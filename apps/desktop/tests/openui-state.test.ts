@@ -76,3 +76,17 @@ test("parseOpenUi supports OpenUI 1.0 Form, FormControl, and SelectItem syntax",
   });
   assert.equal(formatOpenUiForm("rollout", { target: "canary", rollback: true }), "Form rollout:\n- target: canary\n- rollback: yes");
 });
+
+test("parseOpenUi stops expanding statements that name each other many times", () => {
+  const many = (name: string) => Array(100).fill(name).join(", ");
+  const source = [
+    `root = Stack([${many("a")}])`,
+    `a = Stack([${many("b")}])`,
+    `b = Stack([${many("c")}])`,
+    `c = Stack([${many("d")}])`,
+    'd = Text("x")',
+  ].join("\n");
+  const started = performance.now();
+  assert.equal(parseOpenUi(source).root?.kind, "stack");
+  assert.ok(performance.now() - started < 1000);
+});

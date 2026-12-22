@@ -13,6 +13,7 @@ import {
   parseTsv,
   parseXlsx,
   serializeXlsx,
+  shiftFormula,
 } from "../src/stores/agentpane/xlsx-state.ts";
 
 test("column letters and cell references convert both ways", () => {
@@ -159,4 +160,35 @@ test("parseTsv splits rows and columns from clipboard text", () => {
 
 test("parseXlsx rejects invalid bytes with a clear message", () => {
   assert.throws(() => parseXlsx(new Uint8Array([1, 2, 3, 4])), /Could not unpack/);
+});
+
+/// Edits one cell of a workbook whose only sheet is `xml`, and gives the sheet as saved.
+function savedSheet(xml: string, row: number, col: number, raw: string): string {
+  const files = unzipSync(createXlsx([{ name: "S", rows: [["x"]] }]));
+  const path = Object.keys(files).find(name => name.startsWith("xl/worksheets/"));
+  assert.ok(path);
+  const workbook = parseXlsx(zipSync({ ...files, [path]: strToU8(xml) }));
+  const sheet = workbook.sheets[0];
+  sheet.cells.set(cellKey(row, col), buildCellFromRaw(raw, null));
+  sheet.dirtyCells.set(cellKey(row, col), raw);
+  return strFromU8(unzipSync(serializeXlsx(workbook))[path]);
+}
+
+test("editing a sheet whose tags have a prefix keeps the prefix", () => {
+  const xml = '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:dimension ref="A1:A2"/><x:sheetData><x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c></x:row><x:row r="2"><x:c r="A2"><x:v>2</x:v></x:c></x:row></x:sheetData></x:worksheet>';
+  assert.equal(savedSheet(xml, 0, 0, "5"), xml.replace("<x:v>1<", "<x:v>5<"));
+  assert.ok(savedSheet(xml, 2, 0, "hi").includes('<x:row r="3"><x:c r="A3" t="inlineStr"><x:is><x:t xml:space="preserve">hi</x:t></x:is></x:c></x:row></x:sheetData>'));
+});
+
+test("editing the first cell of a filled formula hands the formula to the next one", () => {
+  const xml = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*$C$1&amp;"A1"</f><v>1</v></c></row><row r="2"><c r="B2"><f t="shared" si="0"/><v>2</v></c></row><row r="3"><c r="B3"><f t="shared" si="0"/><v>3</v></c></row></sheetData></worksheet>';
+  const saved = savedSheet(xml, 0, 1, "9");
+  assert.ok(saved.includes('<c r="B1"><v>9</v></c>'));
+  assert.ok(saved.includes('<c r="B2"><f t="shared" ref="B1:B3" si="0">A2*$C$1&amp;&quot;A1&quot;</f><v>2</v></c>'), saved);
+  assert.ok(saved.includes('<c r="B3"><f t="shared" si="0"/><v>3</v></c>'));
+});
+
+test("shiftFormula moves relative references only", () => {
+  assert.equal(shiftFormula("SUM(A1:B$2)+LOG10($C3)+'Q1 A1'!D4+Q1!E5", 2, 1), "SUM(B3:C$2)+LOG10($C5)+'Q1 A1'!E6+Q1!F7");
+  assert.equal(shiftFormula("SUM(A:A)+SUM(1:$1)", 1, 1), "SUM(B:B)+SUM(2:$1)");
 });

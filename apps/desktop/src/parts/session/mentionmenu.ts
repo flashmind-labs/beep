@@ -189,6 +189,9 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
   let trigger: Trigger | null = null;
   let index = 0;
   let composing = false;
+  // Set once the user closed the menu or left the field, until they type again:
+  // files or commands read later must not open it by themselves.
+  let dismissed = false;
 
   const refresh = () => { open = rows.length > 0; showAgentMenu(rows, index, pick); };
   const close = () => {
@@ -203,6 +206,10 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     light(same ? Math.min(index, found.length - 1) : 0);
   };
 
+  const dismiss = () => { dismissed = true; close(); };
+  const again = () => { if (!dismissed) update(); };
+  const typed = () => { dismissed = false; update(); };
+
   const update = () => {
     if (!field.isConnected) return;
     const at = place();
@@ -215,7 +222,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
       if (!from) return close();
       const { session } = from;
       const key = `${from.machine}\n${session}`;
-      if (session && opening && (commands?.key !== key || Date.now() - commands.at > COMMANDS_FRESH_MS)) void readCommands(key, { ...from, session }, update);
+      if (session && opening && (commands?.key !== key || Date.now() - commands.at > COMMANDS_FRESH_MS)) void readCommands(key, { ...from, session }, again);
       const read = session && commands?.key === key ? commands.value : [];
       const list = read.length ? read : rememberedOf(from.agent);
       const found = filterCommands(list, t.query);
@@ -230,7 +237,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
 
     const { machine, root, cwd } = at;
     const key = `${machine}\n${root}`;
-    if (opening && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, update);
+    if (opening && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, again);
     const found = files?.key === key ? filterFiles(files.value, t.query, path => mentioned(root, cwd, path)) : [];
     return found.length ? draw(found, t) : close();
   };
@@ -245,10 +252,10 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     field.focus();
   };
 
-  field.addEventListener("input", update);
+  field.addEventListener("input", typed);
   field.addEventListener("compositionstart", () => { composing = true; });
-  field.addEventListener("compositionend", () => { composing = false; update(); });
-  field.addEventListener("blur", close);
+  field.addEventListener("compositionend", () => { composing = false; typed(); });
+  field.addEventListener("blur", dismiss);
   field.addEventListener("keydown", e => {
     if (!open) return;
     const act = menuKey(rows.length, index, e.key, { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, composing: composing || e.isComposing || e.keyCode === 229 });
@@ -257,7 +264,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     e.preventDefault();
     e.stopPropagation();
     if (act.type === "move") light(act.index);
-    else if (act.type === "close") close();
+    else if (act.type === "close") dismiss();
     else pick(index);
   });
 }

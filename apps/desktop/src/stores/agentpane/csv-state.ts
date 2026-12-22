@@ -75,12 +75,15 @@ export function detectCsvDelimiter(text: string, hintExt?: string): string {
 }
 
 /// Parses RFC-4180 CSV/TSV text (handling BOM, quoted newlines, and `""` escapes).
-export function parseCsvText(text: string, explicitDelimiter?: string, hintExt?: string): { rows: string[][]; delimiter: string; eol: string } {
+export function parseCsvText(text: string, explicitDelimiter?: string, hintExt?: string): { rows: string[][]; lines: string[]; delimiter: string; eol: string } {
   const stripped = text.startsWith("\uFEFF") ? text.slice(1) : text;
   const eol = stripped.includes("\r\n") ? "\r\n" : "\n";
   const delimiter = explicitDelimiter ?? detectCsvDelimiter(stripped, hintExt);
   const rows: string[][] = [];
-  if (!stripped.length) return { rows, delimiter, eol };
+  // The source of each row with its line end, to write an unchanged one back as it was.
+  const lines: string[] = [];
+  let lineStart = 0;
+  if (!stripped.length) return { rows, lines, delimiter, eol };
 
   let row: string[] = [];
   let field = "";
@@ -120,6 +123,8 @@ export function parseCsvText(text: string, explicitDelimiter?: string, hintExt?:
       if (ch === "\r" && stripped[i + 1] === "\n") i++;
       row.push(field);
       rows.push(row);
+      lines.push(stripped.slice(lineStart, i + 1));
+      lineStart = i + 1;
       row = [];
       field = "";
       fieldStart = true;
@@ -134,42 +139,40 @@ export function parseCsvText(text: string, explicitDelimiter?: string, hintExt?:
   if (!fieldStart || row.length > 0 || field.length > 0) {
     row.push(field);
     rows.push(row);
+    lines.push(stripped.slice(lineStart));
   }
 
-  return { rows, delimiter, eol };
+  return { rows, lines, delimiter, eol };
 }
 
-/// Serializes a `SheetData` back into RFC-4180 CSV/TSV text.
+/// Serializes a `SheetData` back into RFC-4180 CSV/TSV text. A row nobody edited goes back as
+/// the file had it, and an edited one keeps its number of fields.
 export function serializeCsvSheet(sheet: SheetData, delimiter: string, eol = "\n"): string {
-  let maxRow = -1;
-  const rowMaxCol = new Map<number, number>();
+  const source = sheet.csv ?? { bom: "", rows: [], lines: [] };
+  const edited = new Map<number, string[]>();
+  let count = source.rows.length;
 
   for (const [key, cell] of sheet.cells) {
     if (cell.kind === "empty" && cell.raw === "") continue;
-    const [rStr, cStr] = key.split(",");
-    const r = Number(rStr);
-    const c = Number(cStr);
-    if (r > maxRow) maxRow = r;
-    const prev = rowMaxCol.get(r) ?? -1;
-    if (c > prev) rowMaxCol.set(r, c);
+    const [row, col] = key.split(",").map(Number);
+    const fields = edited.get(row) ?? [];
+    // What was typed, not the cell it was read as: `true` stays `true`.
+    fields[col] = sheet.dirtyCells.get(key) ?? cell.raw;
+    edited.set(row, fields);
+    count = Math.max(count, row + 1);
   }
 
-  if (maxRow < 0) return "";
-  const lines: string[] = [];
-  for (let r = 0; r <= maxRow; r++) {
-    const lastCol = rowMaxCol.get(r) ?? -1;
-    if (lastCol < 0) {
-      lines.push("");
-      continue;
-    }
-    const cols: string[] = [];
-    for (let c = 0; c <= lastCol; c++) {
-      const raw = sheet.cells.get(cellKey(r, c))?.raw ?? "";
-      cols.push(escapeCsvField(raw, delimiter));
-    }
-    lines.push(cols.join(delimiter));
+  let out = source.bom;
+  for (let row = 0; row < count; row++) {
+    const was = source.rows[row] ?? [], now = edited.get(row) ?? [];
+    const fields = Array.from({ length: Math.max(was.length, now.length) }, (_, col) => now[col] ?? "");
+    const same = row < source.rows.length && fields.every((field, col) => field === (was[col] ?? ""));
+    const line = same ? source.lines[row] : fields.map(field => escapeCsvField(field, delimiter)).join(delimiter) + eol;
+    // Only the last line of a file can lack its end.
+    out += same && row < count - 1 && !/[\r\n]$/.test(line) ? line + eol : line;
   }
-  return lines.join(eol) + eol;
+
+  return out;
 }
 
 function escapeCsvField(value: string, delimiter: string): string {
@@ -181,7 +184,7 @@ function escapeCsvField(value: string, delimiter: string): string {
 
 /// Builds a `WorkbookData` from a small CSV/TSV text so `SheetView` can edit it identically to `.xlsx`.
 export function csvTextToWorkbook(text: string, name: string, hintExt?: string): { workbook: WorkbookData; delimiter: string; eol: string } {
-  const { rows, delimiter, eol } = parseCsvText(text, undefined, hintExt);
+  const { rows, lines, delimiter, eol } = parseCsvText(text, undefined, hintExt);
   const cells = new Map<string, SheetCell>();
   let maxCol = 0;
 
@@ -189,7 +192,7 @@ export function csvTextToWorkbook(text: string, name: string, hintExt?: string):
     if (cols.length > maxCol) maxCol = cols.length;
     cols.forEach((raw, c) => {
       if (raw === "") return;
-      cells.set(cellKey(r, c), buildCellFromRaw(raw, null));
+      cells.set(cellKey(r, c), { ...buildCellFromRaw(raw, null), raw });
     });
   });
 
@@ -202,6 +205,7 @@ export function csvTextToWorkbook(text: string, name: string, hintExt?: string):
     colWidths: new Map(),
     dirtyCells: new Map(),
     formulasChanged: false,
+    csv: { bom: text.startsWith("\uFEFF") ? "\uFEFF" : "", rows, lines },
   };
 
   return {

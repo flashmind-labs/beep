@@ -25,7 +25,7 @@ import { readingFrom } from "../../stores/agentpane/read-file.ts";
 import { frameResize } from "../../ui/dom.ts";
 import { draw, flipTab, pickPhoneTab, syncCounts } from "./media-draw.ts";
 import { dockHolding, dockOf, docked, dockWidth, drawPaneNow, openTabs, paneModel, paneOf, place, setOn, shell, shellResized, shownDocks, watchShell, tabIds } from "./media-layout.ts";
-import { ensureWindowLayout, loadLayout, memory, readTerminal, rememberPane, savedPane, saveLayout, startingTerminals, syncWindowDefaultDock } from "./pane-memory.ts";
+import { editedTabs, ensureWindowLayout, loadLayout, memory, readTerminal, rememberPane, savedPane, saveLayout, startingTerminals, syncWindowDefaultDock } from "./pane-memory.ts";
 import { P, type MediaTab, type PaneSession, type SplitSession } from "../../stores/agentpane/pane-state.ts";
 import { closeTab, dropTab, touchTab } from "./pane-tabs.ts";
 import { addTab, focusTab, leaveLog, open, openIn, openPath, openPicture, previewTab, requestRightPane, setFolded } from "./pane-open.ts";
@@ -84,11 +84,15 @@ export function startPane(s: PaneSession, drawNow = true) {
   }
   watchShell(el);
   readWorktrees(s);
+  const edited = editedTabs.get(key) ?? [];
+  editedTabs.delete(key);
   if (saved && typeof saved === "object" && "tabs" in saved && Array.isArray(saved.tabs)) {
     if (saved.tabs.length) syncCounts();
     for (const tab of saved.tabs) {
       if (!tab || typeof tab !== "object") continue;
       if (typeof tab.root === "string" && typeof tab.rel === "string") {
+        const kept = edited.find(t => t.root === tab.root && t.rel === tab.rel);
+        if (kept) { addTab(kept); continue; }
         const opened = openIn(tab.root, tab.rel);
         if (opened && (tab.preview === true || (tab.preview == null && hasPreview(tab.rel)))) previewTab(opened);
       } else if (typeof tab.id === "string" && "terminal" in tab) {
@@ -108,6 +112,11 @@ export function startPane(s: PaneSession, drawNow = true) {
       }
     }
     if ("zoom" in saved && isDock(saved.zoom)) paneModel.setState({ zoom: saved.zoom });
+  }
+  // Unsaved edits come back whether or not the kept layout names their tab.
+  for (const tab of edited) if (!openTabs().includes(tab)) {
+    addTab(tab);
+    setOn(dockOf(tab.id), tab.id);
   }
   // Each tab reopened above took the phone's screen; a session still opens on its chat
   // with this window's dock fold intact.
@@ -164,6 +173,10 @@ export function restorePane() {
 export function closePaneTabs() {
   paneGen++;
   rememberPane();
+  if (!memory.released && P.session) {
+    const edited = openTabs().filter(t => t.edit?.dirty || t.sheet?.dirty);
+    if (edited.length) editedTabs.set(viewKey(P.session.machine_id, P.session.id), edited);
+  }
   memory.released = true;
   unfollowFiles();
   stopWorktrees();

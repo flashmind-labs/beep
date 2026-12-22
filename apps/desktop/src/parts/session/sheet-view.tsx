@@ -55,7 +55,26 @@ interface ParsedSource {
   csvDelimiter: string;
   csvEol: string;
   error: string;
+  /// Its text is not UTF-8: writing it back would spoil what could not be read.
+  lossy?: boolean;
 }
+
+/// A file as it is open: its workbook takes the edits, with what undoes them.
+interface OpenSource { parsed: ParsedSource; undo: SheetUndoEntry[]; redo: SheetUndoEntry[] }
+
+/// By the bytes it was read from, so edits not saved yet outlive the view: the tab can move to
+/// another dock, or its session can go off screen.
+const openSources = new WeakMap<ArrayBuffer, OpenSource>();
+
+function openSource(bytes: ArrayBuffer | null, name: string, isCsv: boolean): OpenSource {
+  const open = bytes && openSources.get(bytes);
+  if (open) return open;
+  const source = { parsed: parseSource(bytes, name, isCsv), undo: [], redo: [] };
+  if (bytes) openSources.set(bytes, source);
+  return source;
+}
+
+const isEdited = (workbook: WorkbookData | null) => !!workbook?.sheets.some(s => s.dirtyCells.size > 0);
 
 function parseSource(bytes: ArrayBuffer | null, name: string, isCsv: boolean): ParsedSource {
   if (!bytes) return { workbook: null, csvDelimiter: ",", csvEol: "\n", error: "" };
@@ -69,13 +88,22 @@ function parseSource(bytes: ArrayBuffer | null, name: string, isCsv: boolean): P
   }
   try {
     if (isCsv) {
-      const text = new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+      const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(new Uint8Array(bytes));
       const parsed = csvTextToWorkbook(text, name, extension(name));
-      return { workbook: parsed.workbook, csvDelimiter: parsed.delimiter, csvEol: parsed.eol, error: "" };
+      return { workbook: parsed.workbook, csvDelimiter: parsed.delimiter, csvEol: parsed.eol, error: "", lossy: !isUtf8(bytes) };
     }
     return { workbook: parseXlsx(new Uint8Array(bytes)), csvDelimiter: ",", csvEol: "\n", error: "" };
   } catch (error) {
     return { workbook: null, csvDelimiter: ",", csvEol: "\n", error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function isUtf8(bytes: ArrayBuffer) {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -96,7 +124,8 @@ export default function SheetView({
   const pagedCsv = !bytes && !!csvMeta;
 
   const [reloadSeq, setReloadSeq] = useState(0);
-  const parsed = useMemo(() => parseSource(bytes, tab.name, isCsv), [bytes, tab.name, isCsv, reloadSeq]);
+  const source = useMemo(() => openSource(bytes, tab.name, isCsv), [bytes, tab.name, isCsv, reloadSeq]);
+  const { parsed } = source;
   const workbook = parsed.workbook;
   const [activeIndex, setActiveIndex] = useState(0);
   const [selected, setSelected] = useState<CellPos>({ row: 0, col: 0 });
@@ -127,13 +156,15 @@ export default function SheetView({
   const searchSeq = useRef(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const undoStack = useRef<SheetUndoEntry[]>([]);
-  const redoStack = useRef<SheetUndoEntry[]>([]);
+  // Set while Escape takes the keys off a field, which must not commit it.
+  const cancelling = useRef(false);
   const gridRef = useRef<HTMLDivElement>(null);
   const inlineRef = useRef<HTMLInputElement>(null);
 
   const phone = onPhone();
-  const editable = !pagedCsv && !!tab.rel && !phone && !!bytes && bytes.byteLength <= MAX_EDITABLE_XLSX_BYTES;
+  const writable = !pagedCsv && !!tab.rel && !phone && !!bytes && bytes.byteLength <= MAX_EDITABLE_XLSX_BYTES && !parsed.lossy;
+  // A save writes the cells as they are when it starts, and the file is read again after it.
+  const editable = writable && !saving;
   const sheetIndex = workbook ? Math.min(activeIndex, workbook.sheets.length - 1) : 0;
   const sheet: SheetData | null = workbook ? workbook.sheets[sheetIndex] ?? null : null;
 
@@ -152,13 +183,12 @@ export default function SheetView({
 
   // Reset edit session state whenever the backing bytes/meta reload.
   useEffect(() => {
-    undoStack.current = [];
-    redoStack.current = [];
+    const edited = isEdited(workbook);
     setEditing(null);
-    setDirty(false);
+    setDirty(edited);
     setConflict(false);
-    if (tab.sheet) tab.sheet.dirty = false;
-  }, [bytes, csvMeta, reloadSeq, tab]);
+    if (tab.sheet) tab.sheet.dirty = edited;
+  }, [bytes, csvMeta, reloadSeq, tab, workbook]);
 
   // Open & focus search input when Cmd/Ctrl+F is pressed in the pane.
   useEffect(() => {
@@ -349,7 +379,7 @@ export default function SheetView({
   }, [tab]);
 
   const syncDirtyFlag = useCallback((wb: WorkbookData) => {
-    markDirty(wb.sheets.some(s => s.dirtyCells.size > 0));
+    markDirty(isEdited(wb));
   }, [markDirty]);
 
   const applyChanges = useCallback((targetSheetIndex: number, updates: { row: number; col: number; raw: string }[]) => {
@@ -381,17 +411,17 @@ export default function SheetView({
     }
 
     if (!deltas.length) return;
-    undoStack.current.push({ sheetIndex: targetSheetIndex, deltas });
-    if (undoStack.current.length > MAX_UNDO) undoStack.current.shift();
-    redoStack.current = [];
+    source.undo.push({ sheetIndex: targetSheetIndex, deltas });
+    if (source.undo.length > MAX_UNDO) source.undo.shift();
+    source.redo.length = 0;
     syncDirtyFlag(workbook);
     setRev(r => r + 1);
-  }, [workbook, editable, syncDirtyFlag]);
+  }, [source, workbook, editable, syncDirtyFlag]);
 
   const undoOrRedo = useCallback((direction: "undo" | "redo") => {
     if (!workbook || !editable) return;
-    const from = direction === "undo" ? undoStack.current : redoStack.current;
-    const to = direction === "undo" ? redoStack.current : undoStack.current;
+    const from = direction === "undo" ? source.undo : source.redo;
+    const to = direction === "undo" ? source.redo : source.undo;
     const entry = from.pop();
     if (!entry) return;
     const target = workbook.sheets[entry.sheetIndex];
@@ -421,7 +451,7 @@ export default function SheetView({
     setEditing(null);
     syncDirtyFlag(workbook);
     setRev(r => r + 1);
-  }, [workbook, editable, syncDirtyFlag, virtualizer]);
+  }, [source, workbook, editable, syncDirtyFlag, virtualizer]);
 
   const commitInline = useCallback((override?: InlineEdit | null) => {
     const current = override !== undefined ? override : editing;
@@ -429,6 +459,13 @@ export default function SheetView({
     applyChanges(sheetIndex, [{ row: current.row, col: current.col, raw: current.value }]);
     setEditing(null);
   }, [editing, applyChanges, sheetIndex]);
+
+  /// Takes the keys back to the grid without the field's words, which leaving it would commit.
+  const cancelEdit = () => {
+    cancelling.current = true;
+    gridRef.current?.focus();
+    cancelling.current = false;
+  };
 
   const saveSheet = useCallback(async (overwrite = false, pendingEdit?: InlineEdit | null) => {
     const session = P.session;
@@ -497,8 +534,6 @@ export default function SheetView({
       tab.sheet = { dirty: false, hash: nextHash };
       setDirty(false);
       setConflict(false);
-      undoStack.current = [];
-      redoStack.current = [];
       noteTab(tab, `Saved ${tab.name}`);
     } catch (error) {
       noteTab(tab, readError(error));
@@ -514,13 +549,14 @@ export default function SheetView({
       setDirty(false);
       setConflict(false);
       setEditing(null);
+      if (bytes) openSources.delete(bytes);
       setReloadSeq(n => n + 1);
       noteTab(tab, `Reloaded ${tab.name}`);
       void load(tab, true);
     };
     if (dirty && !conflict) discardSheet(tab, run);
     else run();
-  }, [tab, dirty, conflict]);
+  }, [tab, bytes, dirty, conflict]);
 
   const moveSelection = useCallback((dRow: number, dCol: number) => {
     setSelected(prev => {
@@ -642,8 +678,8 @@ export default function SheetView({
   const addr = cellRef(selected.row, selected.col);
   const readOnlyNote = pagedCsv
     ? " · read-only (paged)"
-    : !editable && !phone
-      ? (!tab.rel ? " · read-only (outside workspace)" : " · read-only (over 3 MB)")
+    : !writable && !phone
+      ? (!tab.rel ? " · read-only (outside workspace)" : parsed.lossy ? " · read-only (not UTF-8)" : " · read-only (over 3 MB)")
       : "";
   const rowCountLabel = pagedCsv ? csvMeta!.total_rows.toLocaleString() : totalRows.toLocaleString();
   const meta = `${rel || tab.name} · ${rowCountLabel}×${totalCols} · ${fileSize(tab.size)}${dirty ? " · edited" : ""}${readOnlyNote}`;
@@ -670,7 +706,7 @@ export default function SheetView({
         onChange={event => setFormulaDraft(event.target.value)}
         onBlur={() => {
           setFormulaFocused(false);
-          if (editable) applyChanges(sheetIndex, [{ row: selected.row, col: selected.col, raw: formulaDraft }]);
+          if (editable && !cancelling.current) applyChanges(sheetIndex, [{ row: selected.row, col: selected.col, raw: formulaDraft }]);
         }}
         onKeyDown={event => {
           if (event.key === "Enter") {
@@ -683,7 +719,7 @@ export default function SheetView({
             event.stopPropagation();
             setFormulaDraft(selectedCell?.raw ?? "");
             setFormulaFocused(false);
-            gridRef.current?.focus();
+            cancelEdit();
           } else if (primaryModifier(event) && event.key.toLowerCase() === "s") {
             event.preventDefault();
             event.stopPropagation();
@@ -710,7 +746,7 @@ export default function SheetView({
       >
         <Icon name="find" size={13} />
       </Button>
-      {editable && <>
+      {writable && <>
         <Button look="quiet" small onClick={addRow} title="Add a row at the bottom">+ Row</Button>
         <Button look="quiet" small onClick={addCol} title="Add a column on the right">+ Col</Button>
       </>}
@@ -876,7 +912,7 @@ export default function SheetView({
                             setEditing({ row, col, value });
                             setFormulaDraft(value);
                           }}
-                          onBlur={() => commitInline()}
+                          onBlur={() => { if (!cancelling.current) commitInline(); }}
                           onKeyDown={event => {
                             if (event.key === "Enter") {
                               event.preventDefault();
@@ -894,7 +930,7 @@ export default function SheetView({
                               event.preventDefault();
                               event.stopPropagation();
                               setEditing(null);
-                              gridRef.current?.focus();
+                              cancelEdit();
                             } else if (primaryModifier(event) && event.key.toLowerCase() === "s") {
                               event.preventDefault();
                               event.stopPropagation();
@@ -946,7 +982,7 @@ export default function SheetView({
     <div className="agpacts">
       <span className="meta mono" title={rel || tab.name}>{tab.note ?? meta}</span>
       <span className="sp" />
-      {editable && (conflict ? <>
+      {writable && (conflict ? <>
         <Button data-sreload="1" onClick={reloadSheet}>Reload</Button>
         <Button data-soverwrite="1" look="primary" disabled={saving} onClick={() => void saveSheet(true)}>Overwrite</Button>
       </> : <>

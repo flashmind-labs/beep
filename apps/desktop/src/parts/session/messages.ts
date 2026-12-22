@@ -135,6 +135,13 @@ export function restoreDraft(draft: Draft, state: MentionState, session: OpenAge
   if (target && draft.typed) prependDraft(conversationKey(target), draft.typed);
 }
 
+/// Keeps a message the machine refused after the user left session `o`: it is in the field
+/// when `o` opens again.
+function keepRefused(draft: Draft, state: MentionState, o: OpenAgent) {
+  state.error = "The last message was not sent.";
+  restoreDraft(draft, state, o);
+}
+
 async function sendBackground(session: OpenAgent, draft: Waiting, state: MentionState, ended: boolean) {
   try {
     keepAgentPics(session, draft.images);
@@ -512,10 +519,14 @@ async function sendSteer(q: Waiting, back = true, o = AG.open, seen = sameOpen(A
   if (!o) return false;
   if (q.images.length) keepAgentPics(o, q.images);
   const pics = rememberPics(o, q);
+  const state = isOpen(o) ? currentMentions() : null;
   const sent = await sendText({ steer: outgoing(q.text, q.images) }, seen, extrasOf(o, q, false), o);
   if (sent === "failed") forgetPics(pics);
 
-  if (sent === "failed" && back && isOpen(o)) backInField(q);
+  if (sent === "failed" && back) {
+    if (isOpen(o)) backInField(q);
+    else if (state) keepRefused(q, state, o);
+  }
   if (isOpen(o)) logStale.notify();
   return sent !== "failed";
 }
@@ -657,7 +668,7 @@ async function continueChat(o: OpenAgent, draft: Waiting, state: MentionState) {
 
 /// Sends a prepared message, preserving it in the field if refused.
 async function sendMessage(input: HTMLTextAreaElement, text: string, images: Attached[], draft?: Waiting, ended = false) {
-  const o = AG.open!;
+  const o = AG.open!, state = currentMentions();
   if (!draft) input.value = "";
 
   if (images.length) {
@@ -671,7 +682,11 @@ async function sendMessage(input: HTMLTextAreaElement, text: string, images: Att
   appendEntry(mine);
   logStale.notify();
   const sent = await sendText({ steer: outgoing(text, images) }, seen, extrasOf(o, draft ?? null, ended));
-  if (sent === "sent" || !isOpen(o)) return sent !== "failed";
+  if (sent === "sent") return true;
+  if (!isOpen(o)) {
+    if (sent === "failed") keepRefused(draft ?? { typed: text, paths: [], images }, state, o);
+    return sent !== "failed";
+  }
   // A poll may have drawn more since: take out this message, not the last.
   removeEntry(mine);
 
@@ -825,8 +840,12 @@ listen<OutboxChanged>("outbox-changed", ({ payload }) => {
 
 /// Takes waiting message `id` out; to edit, it goes back in the field.
 async function editOutbox(id: number, edit: boolean) {
-  const o = AG.open, taken = await takeOutbox(id);
-  if (!taken || !isOpen(o)) return;
+  const o = AG.open, state = currentMentions(), taken = await takeOutbox(id);
+  if (!taken) return;
+  if (!isOpen(o)) {
+    if (edit) restoreDraft(taken, state, o);
+    return;
+  }
   AG.outbox = AG.outbox.filter(row => row.id !== id);
   if (edit) backInField(taken);
   drawQueue();
