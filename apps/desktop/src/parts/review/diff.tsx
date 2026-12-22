@@ -22,6 +22,8 @@ export interface DiffSource {
   readOnly?: boolean;
   /// Reads the diff; with `only`, just those files in full.
   load: (only: string[], lockfiles: boolean, uncommitted: boolean, context?: number) => Promise<DiffView>;
+  /// The viewer starts a read of the whole diff, to show it.
+  reading?: () => void;
   /// Offers the Uncommitted only toggle, off to begin with.
   uncommitted?: boolean;
   /// A side pane that ⇧esc fills the session with: its file list shows only

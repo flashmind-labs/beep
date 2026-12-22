@@ -108,6 +108,30 @@ fn the_update_that_waits_keeps_the_ignored_paths_of_those_it_replaced() {
         ignored_paths(&held.next(&at).expect("the last update waits")),
         ["b.log", "c.log"]
     );
+
+    // A path a later update changed and Git did not ignore is read again.
+    let seen = Update {
+        data: Some(
+            json!({ "Sessions": { "Tree": { "tree": {}, "changed": ["d.log"], "ignored": [] } } }),
+        ),
+        ..update(6)
+    };
+    assert!(held.next(&at).is_none());
+    assert!(held.begin(at.clone(), listing(4, "a.log")));
+    assert!(!held.begin(at.clone(), listing(5, "d.log")));
+    assert!(!held.begin(at.clone(), seen));
+    assert!(ignored_paths(&held.next(&at).expect("the last update waits")).is_empty());
+
+    // With the changed paths unsaid, none is named ignored.
+    let unsaid = Update {
+        data: Some(json!({ "Sessions": { "Tree": { "tree": {}, "changed": [], "ignored": [] } } })),
+        ..update(9)
+    };
+    assert!(held.next(&at).is_none());
+    assert!(held.begin(at.clone(), listing(7, "a.log")));
+    assert!(!held.begin(at.clone(), listing(8, "b.log")));
+    assert!(!held.begin(at.clone(), unsaid));
+    assert!(ignored_paths(&held.next(&at).expect("the last update waits")).is_empty());
 }
 
 #[test]

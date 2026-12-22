@@ -16,6 +16,7 @@ export async function load(v: Viewer) {
   let view: DiffView | null = v.state.view, error = "";
 
   try {
+    src.reading?.();
     const read = await v.reads.run(src.load([], false, v.state.uncommitted));
     if (read === STALE) return;
     view = { ...read, files: filesInTreeOrder(read.files) };

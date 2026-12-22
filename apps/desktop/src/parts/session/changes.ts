@@ -125,10 +125,6 @@ function make(key: string) {
     zoom: { zoomed: () => paneModel.getState().zoomed === dockOf(CHANGES), subscribe: paneModel.subscribe, enter: () => showChanges() },
     load: async (only, lockfiles, uncommitted, context) => {
       const full = !only.length;
-
-      // A full read is current until the folder changes again.
-      if (full) entry.dirty = false;
-
       let view: DiffView;
       try {
         view = await invoke<DiffView>("work_diff", { machineId: entry.machine, root: entry.root, only, lockfiles, uncommitted, context });
@@ -141,6 +137,9 @@ function make(key: string) {
       if (full) { entry.lines = linesOf(view); trim(); }
       return view;
     },
+    // What the viewer shows is current until the folder changes again. A review's own read
+    // of the diff shows nothing, so it leaves the view as it was.
+    reading: () => { entry.dirty = false; },
     open: { label: "Open in a tab", run: rel => openWorkFile(rel) },
     menu: (path, at) => localFileItems({ machineId: entry.machine, root: entry.root, path }, at),
     review: { key: viewKey(s.machine_id, s.id), heading: () => reviewHeading(homeShort(entry.root), paneLinked()), send: async text => await paneSession()?.sendReview?.(text) ?? "No session is open." },

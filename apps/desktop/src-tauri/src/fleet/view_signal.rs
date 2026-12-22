@@ -135,11 +135,19 @@ fn tree_paths(update: &Update, field: &str) -> Vec<String> {
 pub(crate) fn join_changed(earlier: &Update, update: &mut Update) {
     let (before, now) = (changed_paths(earlier), changed_paths(update));
     let unknown = before.is_empty() || now.is_empty();
+    let (unseen_before, unseen_now) = (ignored_paths(earlier), ignored_paths(update));
+    // A path one of them changed and Git did not ignore then is not ignored in the two.
+    let seen: HashSet<&String> = [(&before, &unseen_before), (&now, &unseen_now)]
+        .into_iter()
+        .flat_map(|(changed, unseen)| changed.iter().filter(|path| !unseen.contains(path)))
+        .collect();
+    let mut ignored = union(unseen_before.clone(), unseen_now.clone());
+    ignored.retain(|path| !seen.contains(path));
     let mut changed = union(before, now);
-    let ignored = union(ignored_paths(earlier), ignored_paths(update));
 
     if unknown || changed.len() > MAX_CHANGED {
         changed.clear();
+        ignored.clear();
     }
 
     for (field, paths) in [("changed", changed), ("ignored", ignored)] {
