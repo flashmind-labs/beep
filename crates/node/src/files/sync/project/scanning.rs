@@ -86,7 +86,13 @@ impl Task {
                 Err(_) => return,
             },
         };
-        self.shared.ensure_loaded().await;
+        if let Err(e) = self.shared.ensure_loaded().await {
+            self.scan_failed = true;
+            self.held.clear();
+            self.fail("scanning failed", &e);
+            self.publish_status(None);
+            return;
+        }
         let started = Instant::now();
         metrics::counter!("beep_sync_scan_total", "reason" => Into::<&'static str>::into(reason))
             .increment(1);
@@ -421,7 +427,7 @@ impl Task {
                         } else if gitdir::is_ref(&path) {
                             true
                         } else {
-                            matches!(disk::look(&root, &path), Ok(OnDisk::Missing))
+                            disk::is_gone(&root, &path)
                         };
                         (path, missing)
                     })
@@ -575,15 +581,12 @@ impl Task {
             let root = self.shared.root.clone();
             spawn_blocking(move || {
                 held.into_iter()
-                    .filter(|path| {
-                        gitdir::is_ref(path)
-                            || matches!(disk::look(&root, path), Ok(OnDisk::Missing))
-                    })
+                    .filter(|path| gitdir::is_ref(path) || disk::is_gone(&root, path))
                     .collect::<Vec<_>>()
             })
             .await?
         };
-        self.shared.ensure_loaded().await;
+        self.shared.ensure_loaded().await?;
         let (before, seq) = {
             let mut state = self.shared.lock();
             let before = state.saved.map.seq();

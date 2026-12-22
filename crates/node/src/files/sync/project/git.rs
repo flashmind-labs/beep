@@ -152,7 +152,7 @@ impl Shared {
         } else {
             None
         };
-        self.ensure_loaded().await;
+        self.ensure_loaded().await?;
         let (snapshot, file) = {
             let mut state = self.lock();
             state.saved.fast_forward = Some(target);

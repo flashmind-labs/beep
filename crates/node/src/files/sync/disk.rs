@@ -139,6 +139,33 @@ pub(super) fn look(root: &Folder, path: &str) -> io::Result<OnDisk> {
     }
 }
 
+/// Whether the file kept at `path` is gone: nothing is there, a folder took
+/// its place, or a file took the place of a folder above it. A path that is or
+/// lies behind a link is not gone: links stay on this machine.
+pub(super) fn is_gone(root: &Folder, path: &str) -> bool {
+    let (parent, name) = split(path);
+    let Ok(mut dir) = root.dir().try_clone() else {
+        return false;
+    };
+
+    for part in parent.components() {
+        let part = part.as_os_str();
+        dir = match dir.open_dir(part) {
+            Ok(next) => next,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+            Err(e) if fsat::not_a_folder(&e) => {
+                return matches!(dir.metadata(part), Ok(Some(meta)) if meta.is_file());
+            }
+            Err(_) => return false,
+        };
+    }
+
+    match dir.metadata(name) {
+        Ok(found) => found.is_none_or(|meta| meta.is_dir()),
+        Err(_) => false,
+    }
+}
+
 /// Finishes the file written into a partial folder and closes it. Only where
 /// `Dir::sync_disk` does nothing is it flushed here, on its own.
 pub(super) fn seal(file: File, mtime_ms: i64, path: &str) -> Result<()> {
@@ -174,6 +201,12 @@ pub(super) fn place(
         // Ours to remove; the file there is left alone.
         let _ = from.remove_file(temp);
         bail!("{path} changed on this machine; it is merged on the next scan");
+    }
+
+    // A file its owner made private stays private.
+    if let Ok(Some(old)) = dir.metadata(name) {
+        from.take_mode(temp, &old)
+            .with_context(|| format!("setting the mode of {path}"))?;
     }
 
     let moved = match expected {

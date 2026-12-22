@@ -2,9 +2,10 @@
 
 use crate::files::sync::{
     disk::Stat,
-    map::{Map, Replica, Version, is_conflict},
+    map::{Counts, Map, Replica, Version, is_conflict},
     root::RootId,
 };
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -130,6 +131,8 @@ impl State {
 /// `seen`) is evicted to disk between active scans and merges.
 #[derive(Default)]
 pub(super) struct Summary {
+    /// What the list goes on from when it is read back.
+    pub(super) counts: Counts,
     pub(super) seq: u64,
     pub(super) last_change: u64,
     pub(super) git_only: bool,
@@ -158,6 +161,7 @@ impl Summary {
         let mut have: Vec<[u8; 32]> = state.have.keys().copied().collect();
         have.sort_unstable();
         Self {
+            counts: state.saved.map.counts(),
             seq: state.saved.map.seq(),
             last_change: state.saved.map.last_change(),
             git_only,
@@ -242,20 +246,26 @@ impl StoredState {
     }
 }
 
-pub(super) fn read_saved(file: &Path) -> (Saved, bool) {
+/// What `file` holds, and whether it was there. `counts` are those of the
+/// list this process saved there and dropped, `None` for its first read. A
+/// file that is there but cannot be read now is an error: starting over would
+/// save an empty state over it.
+pub(super) fn read_saved(file: &Path, counts: Option<Counts>) -> Result<(Saved, bool)> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Saved::default(), false),
-        Err(e) => {
-            log::warn!("starting over: could not read {}: {e}", file.display());
-            return (Saved::default(), false);
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Saved::default(), false));
         }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
 
     match beep_proto::lenient::from_slice::<Saved>(&bytes) {
         Ok(mut saved) => {
-            saved.map = saved.map.loaded();
-            (saved, true)
+            saved.map = match counts {
+                Some(counts) => saved.map.reloaded(counts),
+                None => saved.map.loaded(),
+            };
+            Ok((saved, true))
         }
         Err(e) => {
             // Kept aside, not lost, and a fresh replica starts.
@@ -270,7 +280,7 @@ pub(super) fn read_saved(file: &Path) -> (Saved, bool) {
                 log::warn!("could not keep {}: {e}", file.display());
             }
 
-            (Saved::default(), false)
+            Ok((Saved::default(), false))
         }
     }
 }

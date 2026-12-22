@@ -97,6 +97,14 @@ pub(super) fn walk_changed(
     walk_inner(root, rules, 0, git_only, packed, Some(paths))
 }
 
+/// Whether `folder`, below the project's own, is a linked worktree or a
+/// submodule, or any checkout at all in a project of ignored files.
+fn holds_own_git(folder: &Path, rules: &Rules) -> bool {
+    let git = folder.join(gitdir::GIT);
+
+    git.is_file() || rules.ignored_only() && git.exists()
+}
+
 fn walk_inner(
     root: &Path,
     rules: &Rules,
@@ -141,6 +149,12 @@ fn walk_inner(
             let mut absolute = root.to_owned();
             let mut metadata = None;
             for part in relative.components() {
+                // A linked worktree or a submodule stays on this machine whole,
+                // as the full walk leaves it out.
+                if absolute != root && holds_own_git(&absolute, rules) {
+                    metadata = None;
+                    break;
+                }
                 absolute.push(part);
                 metadata = match fs::symlink_metadata(&absolute) {
                     Ok(meta) if !meta.is_symlink() => Some(meta),
@@ -164,10 +178,7 @@ fn walk_inner(
                 continue;
             }
             if meta.is_dir() {
-                if path != gitdir::GIT
-                    && (absolute.join(gitdir::GIT).is_file()
-                        || rules.ignored_only() && absolute.join(gitdir::GIT).exists())
-                {
+                if path != gitdir::GIT && holds_own_git(&absolute, rules) {
                     continue;
                 }
                 walked.dirs.push(absolute.clone());
@@ -226,10 +237,7 @@ fn walk_inner(
             if is_dir {
                 // A linked worktree or a submodule: its `.git` file names
                 // this machine's paths, so it stays here whole.
-                if path != gitdir::GIT
-                    && (item.path().join(gitdir::GIT).is_file()
-                        || rules.ignored_only() && item.path().join(gitdir::GIT).exists())
-                {
+                if path != gitdir::GIT && holds_own_git(&item.path(), rules) {
                     walked.skip(skipped, path, true, Rule::Git, None);
                     continue;
                 }

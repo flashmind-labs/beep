@@ -172,7 +172,7 @@ async fn a_partial_page_can_resume_after_reloading_the_published_list() {
     let first = shared.changes(0, 1, checkout).await.unwrap();
     assert_eq!(first.entries[0].path, "b");
 
-    let (restored, _) = read_saved(shared.file());
+    let (restored, _) = read_saved(shared.file(), None).unwrap();
     let next = restored.map.since(first.upto, 1);
     assert_eq!(next.entries[0].path, "a");
     project.stop().await;
@@ -1109,7 +1109,7 @@ fn a_saved_file_written_as_maps_is_still_read() {
         },
     );
     std::fs::write(&file, rmp_serde::to_vec_named(&saved).expect("encodes")).expect("written");
-    let (read, on_disk) = super::state::read_saved(&file);
+    let (read, on_disk) = super::state::read_saved(&file, None).unwrap();
     assert!(on_disk);
     assert_eq!(read.cursors["peer"].seq, 7);
     assert!(file.exists(), "a readable file is not set aside");
@@ -1408,5 +1408,61 @@ async fn evicted_idle_state_answers_queries_and_reloads_from_disk() {
     let (_, files_after, _, _) = project.task.shared.status_counts();
     assert_eq!(files_after, 3);
     assert!(project.task.shared.has(&iroh_blobs::Hash::new(b"c.txt")));
+    project.stop().await;
+}
+
+#[tokio::test]
+async fn state_read_back_without_a_change_still_reaches_peers() {
+    let mut project = Project::new(&["a.txt"]).await;
+    let checkout = project.task.shared.cached_checkout().expect("checkout");
+    assert!(project.task.save(true).await);
+    let before = project.task.shared.changes(0, 100, checkout).await.unwrap();
+
+    // A round with nothing to do reads the state back and drops it again.
+    for _ in 0..2 {
+        assert!(project.task.shared.evict_state());
+        project.task.shared.ensure_loaded().await.unwrap();
+        let loaded = project.task.shared.changes(0, 100, checkout).await.unwrap();
+        assert_eq!(loaded.entries, before.entries);
+    }
+    assert!(project.task.shared.evict_state());
+    let evicted = project.task.shared.changes(0, 100, checkout).await.unwrap();
+    assert_eq!(evicted.entries, before.entries);
+    project.stop().await;
+}
+
+#[tokio::test]
+async fn state_that_cannot_be_read_back_is_not_replaced() {
+    let mut project = Project::new(&["a.txt"]).await;
+    assert!(project.task.save(true).await);
+    assert!(project.task.shared.evict_state());
+    let state = project.base.join("state");
+    let away = project.base.join("state-away");
+    fs::rename(&state, &away).unwrap();
+    // Reading a folder as a file fails, as a disk error would.
+    fs::create_dir(&state).unwrap();
+
+    assert!(project.task.shared.ensure_loaded().await.is_err());
+    project.task.scan(Reason::Changes).await;
+    assert!(project.task.scan_failed);
+
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&away, &state).unwrap();
+    project.task.scan(Reason::Changes).await;
+    assert!(!project.task.scan_failed);
+    assert_eq!(project.task.shared.status_counts().1, 1);
+    project.stop().await;
+}
+
+#[tokio::test]
+async fn a_folder_replaced_by_a_file_deletes_what_it_held() {
+    let mut project = Project::new(&["a/b.txt", "keep.txt"]).await;
+    fs::remove_dir_all(project.path("a")).unwrap();
+    fs::write(project.path("a"), "now a file").unwrap();
+
+    project.task.scan(Reason::Changes).await;
+    project.task.send_deletes().await;
+
+    assert_eq!(project.deleted(), ["a/b.txt"]);
     project.stop().await;
 }

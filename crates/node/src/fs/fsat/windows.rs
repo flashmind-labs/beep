@@ -90,6 +90,11 @@ impl Dir {
             .open(self.path.join(name))
     }
 
+    /// Windows has no Unix modes to keep.
+    pub(crate) fn take_mode(&self, _name: &OsStr, _old: &Metadata) -> io::Result<()> {
+        Ok(())
+    }
+
     /// What `name` is, `None` when missing; `InvalidInput` for a link.
     pub(crate) fn metadata(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
         match fs::symlink_metadata(self.path.join(name)) {
