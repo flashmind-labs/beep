@@ -96,7 +96,7 @@ function RoutingCard({ m, n, catalog, listProviders, change, remove }: { m: Rout
   const [picking, setPicking] = useState(false);
   const trimmed = m.model.trim();
   const openRouter = !trimmed || /^openrouter:/i.test(trimmed) || m.quantizations !== null || (m.only !== null && m.only.length > 0);
-  const custom = picking || (m.quantizations !== null && m.quantizations.length > 0);
+  const custom = m.quantizations !== null && (picking || m.quantizations.length > 0);
   const quantMode: QuantMode = custom ? "custom" : m.quantizations === null ? "default" : "any";
   const pickQuantMode = (mode: QuantMode) => {
     if (mode === "custom") {
