@@ -134,13 +134,17 @@ impl Form {
                 .respond(response(ElicitationAction::Cancel))?;
             return Ok(Answer::Sent("cancelled".into()));
         };
-        let options = &field.question.options;
-        let picked = choose(options, reply);
+        let mut picked = choose(&field.question.options, reply);
 
         if picked.as_ref().is_some_and(|option| option.id == SKIP) {
-            self.responder
-                .respond(response(ElicitationAction::Decline))?;
-            return Ok(Answer::Sent("skipped".into()));
+            if field.is_skipped_by(reply) {
+                self.responder
+                    .respond(response(ElicitationAction::Decline))?;
+                return Ok(Answer::Sent("skipped".into()));
+            }
+
+            // `choose` read "no" or "1" as Skip, but it answers this field.
+            picked = field.no();
         }
 
         let said = field.answer(reply, picked, &choose, &mut self.content);
@@ -162,6 +166,24 @@ impl Form {
 }
 
 impl Field {
+    /// Whether `reply` asks to skip the form: Skip by name, or by its number
+    /// where the field numbers other options too.
+    fn is_skipped_by(&self, reply: &str) -> bool {
+        let reply = reply.trim();
+
+        reply.eq_ignore_ascii_case(SKIP)
+            || self.question.options.len() > 1 && reply.parse::<usize>().is_ok()
+    }
+
+    /// What "no" picks: nothing but on a yes or no question.
+    fn no(&self) -> Option<AnswerOption> {
+        self.question
+            .options
+            .iter()
+            .find(|option| self.value == Value::Boolean && option.id == "false")
+            .cloned()
+    }
+
     /// Puts the answer to this field in `content`, and says what it was.
     fn answer(
         &self,
@@ -352,3 +374,7 @@ fn is_custom(properties: &BTreeMap<String, ElicitationPropertySchema>, key: &str
 fn response(action: ElicitationAction) -> CreateElicitationResponse {
     CreateElicitationResponse::new(action)
 }
+
+#[cfg(test)]
+#[path = "../../tests/agents_acp_elicitation.rs"]
+mod tests;

@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tokio::{fs, task::spawn_blocking, time::sleep};
@@ -210,8 +210,10 @@ struct ClientKey {
 /// Pool of lazily spawned language servers keyed by `(workspace_root, language)`.
 #[derive(Default)]
 pub(super) struct Pool {
-    clients: AsyncMutex<HashMap<ClientKey, Arc<Client>>>,
+    clients: Arc<Clients>,
 }
+
+type Clients = AsyncMutex<HashMap<ClientKey, Arc<Client>>>;
 
 impl Pool {
     /// Resolves the definition at 0-based `line` and UTF-16 `column` of `rel` inside `root`.
@@ -341,6 +343,12 @@ impl Pool {
 
             clients.insert(key.clone(), Arc::clone(&spawned));
         }
+        tokio::spawn(stop_when_idle(
+            Arc::downgrade(&self.clients),
+            key.clone(),
+            Arc::downgrade(&spawned),
+            IDLE_TIMEOUT,
+        ));
 
         shutdown_background(evicted);
         Ok(Some(spawned))
@@ -413,6 +421,49 @@ async fn query_definition(
 fn is_retryable(err: &anyhow::Error) -> bool {
     err.downcast_ref::<RpcError>()
         .is_some_and(|rpc| matches!(rpc.code, ERR_CONTENT_MODIFIED | ERR_SERVER_CANCELLED))
+}
+
+/// Shuts `client` down once it went `limit` without a request, unless the pool
+/// let it go before.
+async fn stop_when_idle(
+    pool: Weak<Clients>,
+    key: ClientKey,
+    client: Weak<Client>,
+    limit: Duration,
+) {
+    loop {
+        let Some(left) = client
+            .upgrade()
+            .map(|client| limit.saturating_sub(client.idle_for()))
+        else {
+            return;
+        };
+
+        if !left.is_zero() {
+            sleep(left).await;
+            continue;
+        }
+
+        let (Some(pool), Some(client)) = (pool.upgrade(), client.upgrade()) else {
+            return;
+        };
+        let mut clients = pool.lock().await;
+
+        if !clients
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, &client))
+        {
+            return;
+        }
+
+        // A request can have come while the lock was waited for.
+        if client.idle_for() >= limit {
+            clients.remove(&key);
+            drop(clients);
+            client.shutdown().await;
+            return;
+        }
+    }
 }
 
 fn shutdown_background(clients: Vec<Arc<Client>>) {

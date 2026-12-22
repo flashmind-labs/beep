@@ -178,3 +178,24 @@ fn classifies_non_user_prompts_and_ignores_parent_or_reviewer_seeds() {
     log.seed_from_entries(&child_info, &[entry]);
     assert!(log.query(None, None, 10).0.is_empty());
 }
+
+#[test]
+fn a_write_cut_inside_a_character_loses_only_its_own_line() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("timeline.jsonl");
+    let now = unix_now();
+    let log = TimelineLog::open(Some(path.clone()));
+    log.prompt_started(meta("s1"), now - 60, "first");
+    log.flush();
+    drop(log);
+
+    let mut journal = fs::read(&path).expect("the journal");
+    let whole = String::from_utf8(journal.clone()).expect("text");
+    journal.extend_from_slice(b"{\"cut\":\"\xc3\n");
+    journal.extend_from_slice(whole.replace("s1", "s2").as_bytes());
+    fs::write(&path, journal).expect("written");
+
+    let (turns, _) = read_journal(&path);
+    let sessions: Vec<&str> = turns.iter().map(|turn| turn.session.as_ref()).collect();
+    assert_eq!(sessions, ["s1", "s2"]);
+}

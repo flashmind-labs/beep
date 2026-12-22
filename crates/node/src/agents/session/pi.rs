@@ -201,6 +201,9 @@ const acpProgram = process.env.BEEP_PI_ACP_PROGRAM || "pi-acp";
 const acpArgs = JSON.parse(process.env.BEEP_PI_ACP_ARGS || "[]");
 const passArgs = process.argv.slice(2);
 const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(acpProgram);
+// cmd.exe gets one line: a part with a space or a sign it reads is quoted.
+const shellPart = (part) =>
+    useShell && /[\s&()^|<>]/.test(part) ? `"${part}"` : part;
 
 if (passArgs.includes("--terminal-login")) {
     const res = spawnSync(acpProgram, [...acpArgs, ...passArgs], {
@@ -344,7 +347,7 @@ await new Promise((resolve, reject) => {
 });
 server.unref();
 
-const child = spawn(acpProgram, [...acpArgs, ...passArgs], {
+const child = spawn(shellPart(acpProgram), [...acpArgs, ...passArgs].map(shellPart), {
     stdio: ["pipe", "pipe", "inherit"],
     env: childEnv,
     shell: useShell,
@@ -480,12 +483,15 @@ const piCmd = process.env.BEEP_PI_COMMAND || (process.platform === "win32" ? "pi
 const extraArgs = JSON.parse(process.env.BEEP_PI_EXTRA_ARGS || "[]");
 const args = process.argv.slice(2);
 const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(piCmd);
+// cmd.exe gets one line: a part with a space or a sign it reads is quoted.
+const shellPart = (part) =>
+    useShell && /[\s&()^|<>]/.test(part) ? `"${part}"` : part;
 
 const modeIdx = args.indexOf("--mode");
 const isRpc = modeIdx !== -1 && args[modeIdx + 1] === "rpc";
 
 if (!isRpc) {
-    const res = spawnSync(piCmd, args, {
+    const res = spawnSync(shellPart(piCmd), args.map(shellPart), {
         stdio: "inherit",
         env: process.env,
         shell: useShell,
@@ -493,7 +499,7 @@ if (!isRpc) {
     process.exit(typeof res.status === "number" ? res.status : 1);
 }
 
-const child = spawn(piCmd, [...extraArgs, ...args], {
+const child = spawn(shellPart(piCmd), [...extraArgs, ...args].map(shellPart), {
     stdio: ["pipe", "pipe", "pipe"],
     env: process.env,
     shell: useShell,

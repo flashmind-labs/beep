@@ -249,13 +249,18 @@ impl Actor {
         }
         self.show_queued();
 
-        // A prompt waiting for the session to resume or retry is dropped.
-        if self.resend.take().is_some() || self.pending_retry.take().is_some() {
-            self.turn_done(cx, StopReason::Cancelled, None, by_user);
-        }
-
         while let Some(asked) = self.asked.pop_front() {
             asked.waiting.cancel()?;
+        }
+
+        // A prompt waiting for the session to resume or retry is dropped. The
+        // agent runs no turn then, and the steers may begin one right here:
+        // that turn is not the one to stop.
+        let resent = self.resend.take().is_some();
+        if self.pending_retry.take().is_some() || resent {
+            self.show_question();
+            self.turn_done(cx, StopReason::Cancelled, None, by_user);
+            return Ok(());
         }
 
         if let Some(session) = &self.acp_session

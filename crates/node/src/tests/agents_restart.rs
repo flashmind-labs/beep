@@ -1009,3 +1009,25 @@ async fn a_session_that_already_asks_when_given_tells_its_manager_it_waits() {
     assert!(given < asks, "{told}");
     agents.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_session_that_could_not_resume_is_noted_for_the_next_start() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let kind = adapter(&dir.path().join("log"));
+    let before = Agents::new(Parts {
+        kinds: vec![kind.clone()],
+        ..Parts::default()
+    });
+    queued_during_a_turn(&before, &kind, dir.path()).await;
+    before.shutdown().await;
+    let stopped = before.reopen.open_sessions();
+
+    // Its agent is missing this time.
+    let after = Agents::new(Parts::default());
+    after.catalog.settings_arrived();
+    after.starter.reopen(stopped.clone()).await;
+
+    assert_eq!(after.reopen.open_sessions(), stopped);
+    after.reopen.forget_saved(&stopped[0].session);
+    assert!(after.reopen.open_sessions().is_empty());
+}

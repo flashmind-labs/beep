@@ -342,7 +342,11 @@ fn branch_worktree(at: &Checkout, branch: &str) -> Result<Made> {
     };
 
     if let Some(tree) = worktree_of(&at.top, branch)? {
-        return Ok(made(at.inside(tree), Start::OwnWorktree, None));
+        if tree.is_dir() {
+            return Ok(made(at.inside(tree), Start::OwnWorktree, None));
+        }
+        // Its folder was deleted by hand; Git still counts it as checked out.
+        git(&at.top, &["worktree", "prune"])?;
     }
     // A branch only in this checkout is fine without a remote.
     let fetched = git(&at.top, &["fetch", "--quiet", "origin", branch]);
@@ -538,6 +542,20 @@ pub(crate) mod tests {
         assert_eq!(current(&work), "main");
         assert_eq!(run(&work, &["branch", "--format=%(refname:short)"]), "main");
         assert!(!work.join(".worktrees").exists(), "no worktree");
+    }
+
+    #[test]
+    fn a_worktree_deleted_by_hand_is_made_again() {
+        let (_dir, work) = repo("deleted");
+        run(&work, &["branch", "side"]);
+        let at = Checkout::of(&work).expect("a checkout");
+        let first = branch_worktree(&at, "side").expect("a worktree");
+        fs::remove_dir_all(&first.folder).expect("deleted by hand");
+
+        let again = branch_worktree(&at, "side").expect("a worktree again");
+
+        assert_eq!(again.folder, first.folder);
+        assert_eq!(current(&again.folder), "side");
     }
 
     #[test]

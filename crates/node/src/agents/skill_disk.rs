@@ -2,7 +2,7 @@
 //! home folder, each skill a folder with a `SKILL.md`, hashed over its files.
 //! Every function here blocks.
 
-use crate::machine::provision::installed_by_beep;
+use crate::{fs::fsat, machine::provision::installed_by_beep};
 use anyhow::{Context, Result, bail};
 use beep_proto::node::skills::{Listed, SkillFile};
 use serde_bytes::ByteBuf;
@@ -419,6 +419,12 @@ pub(crate) fn stage(dir: &Path, name: &str, files: &[SkillFile]) -> Result<PathB
         }
 
         fs::write(&path, &file.data).with_context(|| format!("writing {}", path.display()))?;
+
+        // The mode does not travel with a skill; a script says what it is.
+        if file.data.starts_with(b"#!") {
+            fsat::set_mode(&path, 0o755)
+                .with_context(|| format!("making {} executable", path.display()))?;
+        }
     }
 
     Ok(partial)
@@ -517,7 +523,45 @@ pub(crate) fn swap(partial: &Path, dir: &Path, name: &str) -> Result<()> {
         return Err(e).with_context(|| format!("writing {}", place.display()));
     }
 
+    // A link's own folder stays as it is, so nothing is taken from it.
+    if fs::symlink_metadata(&aside).is_ok_and(|meta| meta.is_dir()) {
+        carry_unlisted(&aside, &place)?;
+    }
     remove_entry(&aside)
+}
+
+/// Moves what no listing of a skill names, such as `.git` and `.env`, from its
+/// old folder `from` to its new one `to`: no version of the skill holds it.
+fn carry_unlisted(from: &Path, to: &Path) -> Result<()> {
+    for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let entry = entry?;
+        let (old, new) = (entry.path(), to.join(entry.file_name()));
+
+        if !entry.file_name().to_str().is_some_and(valid_part) {
+            fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+            fs::rename(&old, &new).with_context(|| format!("keeping {}", new.display()))?;
+        } else if entry.file_type()?.is_dir() {
+            carry_unlisted(&old, &new)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether the skill folder `path` holds anything its listing leaves out, such
+/// as `.git`, other than what macOS leaves in any folder.
+pub(crate) fn holds_unlisted(path: &Path) -> Result<bool> {
+    for entry in fs::read_dir(path).with_context(|| format!("reading {}", path.display()))? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let unlisted = !name.to_str().is_some_and(valid_part) && name != ".DS_Store";
+
+        if unlisted || entry.file_type()?.is_dir() && holds_unlisted(&entry.path())? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
 }
 
 /// Removes `path`, a folder or a link to one, never what a link points at; nothing when there is

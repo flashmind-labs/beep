@@ -148,6 +148,7 @@ crates/node/src/agents/follow/sources.rs | observe_external | sleep_until#1 | de
 crates/node/src/agents/follow/sources.rs | watch_event_sources | sleep#1 | debounce | waits 400 ms for summary requests to settle
 crates/node/src/agents/installs.rs | install_adapters | sleep#1 | outside | hourly detection of installed adapters; woken early by events
 crates/node/src/agents/lsp/mod.rs | query_definition | sleep#1 | retry | repeats a language server definition call once
+crates/node/src/agents/lsp/mod.rs | stop_when_idle | sleep#1 | deadline | shuts a language server down after IDLE_TIMEOUT without a request
 crates/node/src/tools/children.rs | wait_for_settled | sleep#1 | deadline | bounds how long a wait on a child lasts
 crates/node/src/tools/devices.rs | drive | sleep#1 | pace | lets the screen settle before the screenshot
 crates/node/src/tools/devices.rs | view | sleep#1 | pace | pause after each input sent to a device

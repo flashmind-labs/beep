@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::client::Client;
+use super::{ClientKey, Clients, client::Client, stop_when_idle};
 use super::{
     Language,
     client::{encode_frame, file_uri, parse_locations, read_frame, server_request_reply},
@@ -7,6 +7,8 @@ use super::{
 };
 use serde_json::json;
 use std::{fs, io::Cursor};
+#[cfg(unix)]
+use std::{sync::Arc, time::Duration};
 use tokio::io::BufReader;
 
 #[tokio::test]
@@ -209,7 +211,17 @@ while True:
     assert_eq!(second.len(), 1);
     assert_eq!((second[0].line, second[0].column), (2, 3));
 
-    client.shutdown().await;
+    // No request comes for the idle limit: the pool lets it go on its own.
+    let pool = Arc::new(Clients::default());
+    let key = ClientKey {
+        root,
+        language: Language::Rust,
+    };
+    pool.lock().await.insert(key.clone(), Arc::clone(&client));
+    let limit = Duration::from_millis(50);
+    stop_when_idle(Arc::downgrade(&pool), key, Arc::downgrade(&client), limit).await;
+
+    assert!(pool.lock().await.is_empty());
     assert!(!client.is_alive());
     assert!(marker.is_file(), "expected graceful LSP shutdown + exit");
 }

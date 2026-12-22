@@ -80,3 +80,15 @@ fn what_waits_is_listed_steering_first_then_steers_then_queue() {
 
     assert_eq!(backlog.messages(), ["sent", "steer", "queued"]);
 }
+
+#[test]
+fn a_steer_the_agent_has_not_taken_goes_on_with_the_session() {
+    let mut backlog = Backlog::default();
+    backlog.push(prompt("queued"), false);
+    backlog.push(prompt("steer"), true);
+    backlog.begin_steer(prompt("sent"), None);
+
+    let kept: Vec<Prompt> = backlog.drain().collect();
+
+    assert_eq!(kept, [prompt("sent"), prompt("steer"), prompt("queued")]);
+}

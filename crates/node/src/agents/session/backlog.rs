@@ -238,17 +238,22 @@ impl Backlog {
         }
     }
 
-    /// Everything that waits, steers first, for the session to carry on with.
+    /// Everything that waits, in the order of `prompts`, for the session to
+    /// carry on with. A steer the transcript shows reached the agent.
     pub(super) fn drain(&mut self) -> impl Iterator<Item = Prompt> {
-        let behind = self
-            .steering
-            .as_mut()
-            .and_then(|steer| steer.taking_back.take())
-            .map(|taking| taking.behind)
-            .unwrap_or_default();
+        let (sent, behind) = match self.steering.take() {
+            Some(steer) => (
+                (!steer.dropped && !steer.shown).then_some(steer.prompt),
+                steer
+                    .taking_back
+                    .map(|taking| taking.behind)
+                    .unwrap_or_default(),
+            ),
+            None => (None, VecDeque::new()),
+        };
 
-        behind
-            .into_iter()
+        sent.into_iter()
+            .chain(behind)
             .chain(self.steers.drain(..))
             .chain(self.queued.drain(..))
     }

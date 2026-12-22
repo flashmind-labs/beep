@@ -121,3 +121,52 @@ fn relevant_change_ignores_hidden_skill_entries() {
         &[codex_skills.join("my-skill/SKILL.md")],
     ));
 }
+
+#[test]
+fn an_update_keeps_what_the_listing_leaves_out() {
+    let home = tempfile::tempdir().unwrap();
+    let skills = home.path().join(".claude/skills");
+    skill(home.path(), ".claude/skills", "notes", "v1");
+    let own = [".git/HEAD", ".env", "scripts/.cache/state"];
+    for file in own {
+        let path = skills.join("notes").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "mine").unwrap();
+    }
+    assert!(holds_unlisted(&skills.join("notes")).unwrap());
+    let files = [SkillFile {
+        path: "SKILL.md".into(),
+        data: ByteBuf::from("v2"),
+    }];
+
+    write_skill(&skills, "notes", &files).unwrap();
+
+    let read = |file: &str| fs::read_to_string(skills.join("notes").join(file)).unwrap();
+    assert_eq!(read("SKILL.md"), "v2");
+    for file in own {
+        assert_eq!(read(file), "mine", "{file}");
+    }
+    assert!(!skills.join(".notes.beep-old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_of_a_skill_can_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = |path: &str, data: &str| SkillFile {
+        path: path.into(),
+        data: ByteBuf::from(data.to_owned()),
+    };
+    let files = [file("SKILL.md", "v1"), file("run.sh", "#!/bin/sh\n")];
+
+    write_skill(dir.path(), "notes", &files).unwrap();
+
+    let mode = |file: &str| {
+        let path = dir.path().join("notes").join(file);
+        fs::metadata(path).unwrap().permissions().mode() & 0o111
+    };
+    assert_ne!(mode("run.sh"), 0);
+    assert_eq!(mode("SKILL.md"), 0);
+}
