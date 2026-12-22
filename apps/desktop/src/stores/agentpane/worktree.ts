@@ -48,6 +48,8 @@ let current: SessionWorktrees = makeSession("");
 
 const view = {
   place: null as Place | null,
+  /// Whether the session runs outside Beep. It changes while the pane stays on it, as on a resume.
+  external: false,
   reading: false,
   again: false,
   child: null as string | null,
@@ -81,7 +83,7 @@ export function startWorktrees(place: Place, changed: (root: boolean) => void, w
   }
 
   current = entry;
-  Object.assign(view, { place, reading: false, again: false, child: null, open: false, search: "", changed, writing });
+  Object.assign(view, { place, external: place.external, reading: false, again: false, child: null, open: false, search: "", changed, writing });
   followFiles(place);
   settled = kept;
   const read = readTrees().finally(() => { if (view.place === place) settled = true; });
@@ -93,7 +95,7 @@ export function startWorktrees(place: Place, changed: (root: boolean) => void, w
 function report() {
   const p = view.place;
   if (!p?.id) return;
-  const got = placeOf({ machine_id: p.machine_id, agent: p.agent, id: p.id, external: p.external });
+  const got = placeOf({ machine_id: p.machine_id, agent: p.agent, id: p.id, external: view.external });
   if (JSON.stringify(got) === JSON.stringify(current.placed)) return;
   const moved = current.placed !== null && got?.folder !== current.placed.folder;
   current.placed = got;
@@ -255,8 +257,9 @@ function scan() {
   if (got.hit) current.seen = got.last;
 }
 
-export function followAgent(entries: Entry[], earlier: number, steps: string[] | null) {
+export function followAgent(entries: Entry[], earlier: number, steps: string[] | null, external: boolean) {
   if (!view.place?.cwd) return;
+  view.external = external;
   if (earlier < current.log.earlier) {
     current.next = earlier;
     current.last = current.cwd;

@@ -121,7 +121,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   const shown = showLog(b, shell, units, polled, scroll === "bottom");
   if (older !== "page") {
     // The pane follows the open conversation into its worktree.
-    followAgent(p.entries, p.earlier, null);
+    followAgent(p.entries, p.earlier, null, s.external);
     // The Device tab follows the agent's device calls.
     followDeviceCalls(p.entries, p.earlier);
     const arts = { list: collectArtifacts(p.entries, p.earlier, s.cwd), turnStart: (k: number) => turnStarts.get(k) };

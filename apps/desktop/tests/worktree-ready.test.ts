@@ -31,17 +31,17 @@ test("the pane follows a Flashmind worktree from older restored entries", async 
   try {
     startWorktrees({ id: "resumed", machine_id: "build-box", agent: "flsh", cwd }, () => {}, () => false);
     await worktreesReady();
-    followAgent([latest], 2, null);
+    followAgent([latest], 2, null, false);
     assert.equal(paneRoot(), cwd);
 
     followAgent([
       { kind: "other", text: "Resumed after beep-node restarted" },
       { kind: "tool", text: `worktree [completed]\n${row(path)}` },
       latest,
-    ], 0, null);
+    ], 0, null, false);
     assert.equal(paneRoot(), path);
 
-    followAgent([{ kind: "tool", text: `worktree [completed]\n${row(cwd)}` }], 3, null);
+    followAgent([{ kind: "tool", text: `worktree [completed]\n${row(cwd)}` }], 3, null, false);
     assert.equal(paneRoot(), cwd);
   } finally {
     delete answers.agent_worktrees;

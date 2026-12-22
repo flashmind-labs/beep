@@ -42,14 +42,14 @@ function click(host: HTMLElement, selector: string) {
 test("follow can be disabled on the current checkout and enabled again", async () => {
   const host = setup("toggle", [main, fix]);
   await flush();
-  followAgent([tool(`Edit ${fix.path}/file.rs [completed]`)], 0, null);
+  followAgent([tool(`Edit ${fix.path}/file.rs [completed]`)], 0, null, false);
   await flush();
   assert.equal(paneRoot(), fix.path);
   click(host, ".agwt");
   click(host, '[data-wt="follow"]');
   click(host, ".agwt");
   assert.equal(host.querySelector('[data-wt="follow"]')?.getAttribute("aria-checked"), "false");
-  followAgent([tool(`Edit ${main.path}/file.rs [completed]`)], 1, null);
+  followAgent([tool(`Edit ${main.path}/file.rs [completed]`)], 1, null, false);
   assert.equal(paneRoot(), fix.path);
   click(host, '[data-wt="follow"]');
   assert.equal(paneRoot(), main.path);
@@ -98,18 +98,18 @@ test("Git list changes reveal candidates, edits confirm usage, and main reads pr
   const before = calls.filter(call => call.cmd === "agent_worktrees").length;
   const created = [tool("wrapper [completed]")];
   push("detect", [main, fix]);
-  followAgent(created, 0, null);
+  followAgent(created, 0, null, false);
   await flush();
   assert.equal(paneRoot(), main.path);
   const edited = [...created, tool(`wrapper [completed]\n[diff] .worktrees/fix/file.rs +1 -0\n+text`)];
-  followAgent(edited, 0, null);
+  followAgent(edited, 0, null, false);
   await flush();
   assert.equal(paneRoot(), fix.path);
-  followAgent([...edited, tool(`Read ${main.path}/README.md [completed]`)], 0, null);
+  followAgent([...edited, tool(`Read ${main.path}/README.md [completed]`)], 0, null, false);
   await flush();
   assert.equal(paneRoot(), fix.path);
   push("detect", [main]);
-  followAgent([...edited, tool("wrapper [completed]"), tool("wrapper [completed]")], 0, null);
+  followAgent([...edited, tool("wrapper [completed]"), tool("wrapper [completed]")], 0, null, false);
   await flush();
   assert.equal(paneRoot(), main.path);
   assert.equal(calls.filter(call => call.cmd === "agent_worktrees").length, before, "tool calls finishing never read the list");
@@ -122,7 +122,7 @@ test("Flashmind's active worktree appears in the picker after Git refreshes the 
   followAgent([
     tool(`worktree: Worktree create [completed]\n${JSON.stringify({ path: fix.path, current: true, available: true, bare: false })}`),
     tool("exec: cargo check [completed]"),
-  ], 0, null);
+  ], 0, null, false);
   await flush();
   assert.equal(paneRoot(), fix.path);
   assert.equal(host.querySelector(".agwt code")?.textContent, fix.branch);
@@ -154,17 +154,17 @@ test("native cwd reports follow relative shell edits into a worktree and back", 
   setup("native-cwd", [main, fix]);
   answers.agent_places = {kind: "found", places: [{folder: fix.path, main: main.path, linked: true, branch: "fix-login", origin: ""}]};
   await flush();
-  followAgent([tool("python3 edit.py [completed]")], 0, null);
+  followAgent([tool("python3 edit.py [completed]")], 0, null, false);
   await flush();
   assert.equal(paneRoot(), fix.path);
 
   // The session's folder tells where it works now.
   takePlaces({ views: [{ command: "agent_places", args: { machineId: "machine", asks: [{ agent: "codex", session: "native-cwd", external: false }] }, value: { kind: "found", places: [{folder: main.path, main: main.path, linked: false, branch: "main", origin: ""}] } }] });
   t.mock.timers.tick(150);
-  followAgent([tool("python3 edit.py [completed]")], 0, null);
+  followAgent([tool("python3 edit.py [completed]")], 0, null, false);
   await flush();
   assert.equal(paneRoot(), main.path);
-  followAgent([tool("python3 edit.py [completed]"), tool("python3 next.py [completed]")], 0, null);
+  followAgent([tool("python3 edit.py [completed]"), tool("python3 next.py [completed]")], 0, null, false);
   await flush();
   assert.equal(paneRoot(), main.path);
 });
