@@ -164,7 +164,7 @@ pub(super) struct Start<'a> {
     pub(super) docker: Option<super::processes::Docker>,
     /// Where the models its agent offers are kept, for a session that runs
     /// as the machine's own account: another account may list others.
-    pub(super) models: Option<Arc<super::catalog::Catalog>>,
+    pub(super) models: Option<super::catalog::Offering>,
 }
 
 /// Closes a child session once its parent ends for good.

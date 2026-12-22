@@ -34,6 +34,22 @@ fn a_new_detection_wakes_the_followers_once_and_only_when_it_differs() {
     assert_eq!(agents.catalog.kinds().len(), 2);
 }
 
+#[test]
+fn a_session_offers_models_only_when_it_runs_the_current_launch() {
+    let mut old = kind("claude");
+    old.args = vec!["old/adapter".into()];
+    let mut new = kind("claude");
+    new.args = vec!["new/adapter".into()];
+    let agents = Agents::new(Parts {
+        kinds: vec![new.clone()],
+        ..Parts::default()
+    });
+    let launched = |kind: &AgentKind| super::Offering::new(agents.catalog.clone(), kind).launch;
+
+    assert!(agents.catalog.runs_current("claude", &launched(&new)));
+    assert!(!agents.catalog.runs_current("claude", &launched(&old)));
+}
+
 /// The adapter writes the `session/new` request it got into the file named
 /// by its first argument, then answers like an idle agent.
 #[cfg(unix)]

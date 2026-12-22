@@ -282,7 +282,7 @@ pub(super) struct Actor {
     /// The agent, such as `claude`.
     pub(super) agent: String,
     /// Where the models the agent offers are kept.
-    pub(super) models: Option<Arc<crate::agents::catalog::Catalog>>,
+    pub(super) models: Option<crate::agents::catalog::Offering>,
     /// The agent's id for the session, once it made one.
     pub(super) acp_session: Option<SessionId>,
     /// What the adapter said it sends as the session's first message, which
@@ -1423,7 +1423,9 @@ impl Actor {
         self.acp_session = Some(session.clone());
 
         if let Some(models) = &self.models {
-            models.offered(&self.agent, offered.clone());
+            models
+                .catalog
+                .offered(&self.agent, &models.launch, offered.clone());
         }
         self.model_is(offered.current.as_deref());
         self.offers.made(&offered);

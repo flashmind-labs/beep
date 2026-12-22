@@ -203,6 +203,30 @@ pub struct Catalog {
     pub(super) skills_dir: Option<PathBuf>,
 }
 
+/// The program and arguments an agent session was spawned with.
+pub(in crate::agents) struct Launched {
+    pub(in crate::agents) program: String,
+    pub(in crate::agents) args: Vec<String>,
+}
+
+/// Where a session reports the models its agent offers, and the launch
+/// those offers come from.
+pub(in crate::agents) struct Offering {
+    pub(super) catalog: Arc<Catalog>,
+    pub(super) launch: Launched,
+}
+
+impl Offering {
+    pub(super) fn new(catalog: Arc<Catalog>, kind: &AgentKind) -> Self {
+        let launch = Launched {
+            program: kind.program.clone(),
+            args: kind.args.clone(),
+        };
+
+        Self { catalog, launch }
+    }
+}
+
 impl Catalog {
     pub(crate) fn new(
         kinds: Vec<AgentKind>,
@@ -422,11 +446,24 @@ impl Catalog {
         Some(with_default(&kind, list))
     }
 
+    /// Whether `launch` is the program and arguments the agent `name` starts with now.
+    pub(in crate::agents) fn runs_current(&self, name: &str, launch: &Launched) -> bool {
+        self.configured(name)
+            .is_some_and(|now| now.program == launch.program && now.args == launch.args)
+    }
+
     /// A session of the agent `name` started and its agent offered `offered`.
     /// Keeps the list when it differs from the kept one and tells watchers.
     /// Only Claude Code and Codex list the same models in every folder;
     /// the others merge the folder's own config.
-    pub(in crate::agents) fn offered(self: &Arc<Self>, name: &str, offered: Offered) {
+    /// Ignored unless `launch` is the agent's current one: a session that
+    /// started before an adapter update lists the old models.
+    pub(in crate::agents) fn offered(
+        self: &Arc<Self>,
+        name: &str,
+        launch: &Launched,
+        offered: Offered,
+    ) {
         let own = matches!(
             name.parse::<crate::logs::found::Agent>(),
             Ok(crate::logs::found::Agent::Claude | crate::logs::found::Agent::Codex)
@@ -439,6 +476,11 @@ impl Catalog {
         let Some(kind) = self.named(name) else {
             return;
         };
+
+        if !self.runs_current(name, launch) {
+            return;
+        }
+
         let catalog = self.clone();
         tokio::spawn(async move {
             let kind = catalog.settings.configured(&kind).unwrap_or(kind);

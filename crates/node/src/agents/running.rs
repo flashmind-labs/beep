@@ -282,7 +282,7 @@ impl Starter {
             stopping: self.sessions.stopping.clone(),
             running: Some(running),
             docker,
-            models: own_account.then(|| self.catalog.clone()),
+            models: own_account.then(|| super::catalog::Offering::new(self.catalog.clone(), kind)),
         })?;
         session.reviewer = review;
         let session = Arc::new(session);
