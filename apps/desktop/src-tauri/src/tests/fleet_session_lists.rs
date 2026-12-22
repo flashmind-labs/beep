@@ -482,7 +482,7 @@ fn paginating_appends_older_pages_and_keeps_them_across_top_pushes() {
     assert!(sent[0].1.more);
 
     // A live push updates the top page without discarding older pages or resetting the cursor,
-    // and deduplicates a session that became active again.
+    // and deduplicates a session that became active again. The row it pushed out stays listed.
     let sent = lists
         .fed(
             remote.clone(),
@@ -491,12 +491,12 @@ fn paginating_appends_older_pages_and_keeps_them_across_top_pushes() {
             keep,
         )
         .sent;
-    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p2-b"]);
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p1-b", "p2-b"]);
     assert!(sent[0].1.more);
 
     // Deleting a session removes it from loaded older pages too.
     let sent = lists.forget(other, &"p2-b".into(), keep).sent;
-    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a"]);
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p1-b"]);
 
     // Loading the final page clears `more`.
     let last = lists.more(&list);
@@ -505,7 +505,7 @@ fn paginating_appends_older_pages_and_keeps_them_across_top_pushes() {
     let sent = lists
         .more_answered(last[0].clone(), page(vec![session("p3-a")], None), keep)
         .sent;
-    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p3-a"]);
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p1-b", "p3-a"]);
     assert!(!sent[0].1.more);
     assert!(lists.more(&list).is_empty());
 }

@@ -27,7 +27,7 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -704,6 +704,32 @@ struct Answer {
 }
 
 impl Answer {
+    /// Puts a newer top page in place. Sessions that came since push the last rows of the page
+    /// before out of it: they join the older pages, which begin below them. A row that is gone
+    /// from within the new page is gone from the machine.
+    fn take_top(&mut self, rows: Vec<MachineSession>, next: Option<HistoryCursor>) {
+        if self.older.is_empty() {
+            self.next = next;
+        } else if let Some(end) = next {
+            let known: HashSet<(&str, &SessionId)> = rows
+                .iter()
+                .chain(&self.older)
+                .map(|row| (row.agent.as_str(), &row.id))
+                .collect();
+            let pushed_out: Vec<MachineSession> = self
+                .rows
+                .iter()
+                .flatten()
+                .filter(|row| below(row, &end))
+                .filter(|row| !known.contains(&(row.agent.as_str(), &row.id)))
+                .cloned()
+                .collect();
+            self.older.splice(0..0, pushed_out);
+        }
+
+        self.rows = Some(rows);
+    }
+
     /// The newest page plus any older pages loaded on demand, deduplicated by `(agent, id)`.
     fn all_rows(&self) -> Option<Vec<MachineSession>> {
         let top = self.rows.as_ref()?;
@@ -723,6 +749,21 @@ impl Answer {
         }
         Some(rows)
     }
+}
+
+/// Whether `row` comes after the page that ends at `end`, in the order of `top_page`.
+fn below(row: &MachineSession, end: &HistoryCursor) -> bool {
+    let active = row
+        .last_activity
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+
+    (Reverse(active), row.agent.as_str(), row.id.as_ref())
+        > (
+            Reverse(end.last_activity),
+            end.agent.as_str(),
+            end.id.as_ref(),
+        )
 }
 
 /// A list's rows, unanswered machines, and whether any machine has older pages left.
@@ -896,10 +937,7 @@ impl Lists {
             Some(page) => {
                 answer.answered = true;
                 answer.at = Some(now);
-                answer.rows = Some(page.rows);
-                if answer.older.is_empty() {
-                    answer.next = page.next;
-                }
+                answer.take_top(page.rows, page.next);
             }
             None => {
                 answer.rows.get_or_insert_with(Vec::new);
@@ -980,10 +1018,7 @@ impl Lists {
         answer.answered = true;
         answer.generation += 1;
         answer.at = Some(Instant::now());
-        answer.rows = Some(rows);
-        if answer.older.is_empty() {
-            answer.next = next;
-        }
+        answer.take_top(rows, next);
 
         Moved {
             sent: self.changed(|keys| keys.contains(&key), &finish),

@@ -127,6 +127,8 @@ impl FileCache {
         session: Option<&SessionId>,
         mut progress: impl FnMut(u64, u64),
     ) -> crate::error::Result<Option<Cached>> {
+        // Until this one is here, later parts come from the node, as the first does.
+        lock(&self.known).remove(&(machine, path.to_owned()));
         let client = fleet.client(machine).await?;
         let shared = match sessions::share(&client, path).await {
             Ok(NodeShare::Shared { hash, size }) => Cached {

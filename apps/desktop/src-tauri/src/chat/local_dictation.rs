@@ -481,6 +481,22 @@ pub(crate) struct VerifiedDownload<'a> {
     pub filename: &'a str,
 }
 
+/// Removes what earlier downloads of `filename` left in `dir`, such as one the app quit during.
+async fn remove_parts(dir: &Path, filename: &str) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+
+        if name.starts_with(filename) && name.ends_with(".part") {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
 pub(crate) async fn download_verified(
     client: &reqwest::Client,
     spec: VerifiedDownload<'_>,
@@ -498,7 +514,9 @@ pub(crate) async fn download_verified(
         .await
         .map_err(|e| DownloadFailure::Failed(format!("Could not create models folder: {e}")))?;
 
-    let part_path = dest_dir.join(format!("{filename}.part"));
+    // Its own name: a cancelled download that still waits for bytes removes its file later.
+    remove_parts(dest_dir, filename).await;
+    let part_path = dest_dir.join(format!("{filename}.{}.part", uuid::Uuid::new_v4()));
     let final_path = dest_dir.join(filename);
     let receipt_path = own_receipt_path(dest_dir, filename);
 

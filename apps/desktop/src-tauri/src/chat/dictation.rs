@@ -218,6 +218,17 @@ pub async fn dictation_start(
             app.state::<Dictations>().finish(id);
         })
     });
+
+    // Closed while the models were checked: nothing else would end the session.
+    if window
+        .app_handle()
+        .get_webview_window(window.label())
+        .is_none()
+    {
+        dictations.clear(window.label());
+        return Err(DesktopError::BadRequest("The window was closed.".into()));
+    }
+
     Ok(id)
 }
 
