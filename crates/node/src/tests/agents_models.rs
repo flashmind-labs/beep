@@ -6,6 +6,7 @@ fn list(current: &str) -> ModelList {
         pick: ModelPick::Named,
         current: Some(current.into()),
         models: Vec::new(),
+        named: true,
     }
 }
 
@@ -22,6 +23,54 @@ async fn an_agent_is_asked_once_while_its_list_is_recent() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     cache.get("codex", find()).await;
     assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_session_offer_changes_the_kept_list_only_when_it_differs() {
+    let cache = ModelCache::default();
+    let with = |id: &str| ModelList {
+        pick: ModelPick::Listed,
+        current: Some("session-model".into()),
+        models: vec![ModelOption {
+            id: id.into(),
+            name: id.into(),
+            ..ModelOption::default()
+        }],
+        named: true,
+    };
+    assert!(!cache.offer("claude", with("a")));
+    assert!(cache.kept("claude").is_none(), "the probe fills it");
+    cache.get("claude", async { with("a") }).await;
+    assert!(!cache.offer("claude", with("a")));
+    let session_list = ModelList {
+        current: Some("another".into()),
+        ..with("b")
+    };
+    assert!(cache.offer("claude", session_list));
+    let kept = cache.kept("claude").unwrap();
+    assert_eq!(kept.models[0].id, "b");
+    assert_eq!(kept.current.as_deref(), Some("session-model"));
+}
+
+#[tokio::test]
+async fn claude_code_takes_unlisted_models_and_codex_does_not() {
+    let offered = || Offered {
+        models: vec![ModelOption {
+            id: "default".into(),
+            name: "Default".into(),
+            ..ModelOption::default()
+        }],
+        switch: Some(acp::ModelSwitch::ConfigOption(
+            agent_client_protocol::v1::schema::SessionConfigId::new("model"),
+        )),
+        ..Offered::default()
+    };
+    let kind = |name: &str| AgentKind {
+        name: name.into(),
+        ..AgentKind::default()
+    };
+    assert!(list_of(&kind("claude"), offered()).await.named);
+    assert!(!list_of(&kind("codex"), offered()).await.named);
 }
 
 #[tokio::test]

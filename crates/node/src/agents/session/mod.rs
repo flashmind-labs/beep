@@ -162,6 +162,9 @@ pub(super) struct Start<'a> {
     pub(super) running: Option<crate::occupancy::Running>,
     /// The agent's own Docker socket, set as its `DOCKER_HOST`.
     pub(super) docker: Option<super::processes::Docker>,
+    /// Where the models its agent offers are kept, for a session that runs
+    /// as the machine's own account: another account may list others.
+    pub(super) models: Option<Arc<super::catalog::Catalog>>,
 }
 
 /// Closes a child session once its parent ends for good.
@@ -210,6 +213,7 @@ impl Session {
             stopping,
             running,
             docker,
+            models,
         } = start;
         let Begin {
             prompt,
@@ -445,6 +449,7 @@ impl Session {
             occupied: running,
             moving: false,
             agent: kind.name.clone(),
+            models,
             acp_session: None,
             banner: None,
             replays: false,

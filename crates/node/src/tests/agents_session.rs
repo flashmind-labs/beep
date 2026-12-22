@@ -1040,6 +1040,7 @@ fn start_on<'a>(kind: &'a AgentKind, dir: &'a Path, model: Option<&str>) -> Star
         stopping: Arc::default(),
         running: None,
         docker: None,
+        models: None,
     }
 }
 

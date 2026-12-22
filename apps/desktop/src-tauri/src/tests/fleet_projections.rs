@@ -160,6 +160,7 @@ fn listed() -> AgentModels {
         pick: beep_proto::AgentModelPick::Listed {},
         current: None,
         models: Vec::new(),
+        named: false,
     }
 }
 

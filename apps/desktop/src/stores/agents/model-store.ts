@@ -24,7 +24,8 @@ function restoreModels() {
   for (const [key, v] of Object.entries(kept)) {
     if (v && v.list && typeof v.at === "number" && now - v.at < MODELS_STORE_MAX_MS) {
       // Shown at once, and asked again the first time it is wanted.
-      MODELS.set(key, { list: v.list, at: 0, status: "idle", waiting: [] });
+      // Lists kept before `named` existed take only listed names.
+      MODELS.set(key, { list: { ...v.list, named: v.list.named === true }, at: 0, status: "idle", waiting: [] });
     }
   }
 }

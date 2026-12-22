@@ -175,6 +175,10 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
                             tool_updates_heard(app, fleet, machine, &snapshot.value);
                         }
 
+                        if snapshot.topic.name() == events::AGENT_MODELS_TOPIC {
+                            models_heard(app, fleet, machine, &snapshot.topic, &snapshot.value);
+                        }
+
                         fleet.reach.snapshots().tell(Heard::said(machine, &snapshot));
 
                         if snapshot.topic.name() == "terminals" {
@@ -256,6 +260,21 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
 fn tool_updates_heard(app: &AppHandle, fleet: &Fleet, machine: EndpointId, answer: &events::Value) {
     if fleet.projections().tool_pushes.heard(machine, answer) {
         ring(app, Change::Topic(Topic::new("tools")));
+    }
+}
+
+/// A node pushed the models of one agent, which a session it started changed.
+fn models_heard(
+    app: &AppHandle,
+    fleet: &Fleet,
+    machine: EndpointId,
+    topic: &Topic,
+    answer: &events::Value,
+) {
+    if let (Some(agent), events::Value::Sessions(reply)) = (topic.key(), answer)
+        && let SessionsReply::Models { models } = reply.as_ref()
+    {
+        direct::models_pushed(app, fleet, machine, agent, models.clone());
     }
 }
 

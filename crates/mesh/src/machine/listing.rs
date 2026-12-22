@@ -550,6 +550,7 @@ pub fn agent_models(list: ModelList) -> AgentModels {
     AgentModels {
         pick,
         current: list.current,
+        named: list.named,
         models: list
             .models
             .into_iter()

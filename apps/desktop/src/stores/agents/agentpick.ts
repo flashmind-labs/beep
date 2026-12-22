@@ -102,11 +102,22 @@ export interface ModelRow {
   value: string;
   label: string;
   note: string;
+  /// A typed name the agent takes though it lists none like it.
+  free?: boolean;
 }
 
+/// The longest model name a start takes, in UTF-8 bytes as the node counts them.
+const MAX_MODEL = 200;
+const encoder = new TextEncoder();
+
+/// Whether a start can take `name` as a model: one word, short, no control characters.
+const startable = (name: string) => !/\s|\p{Cc}/u.test(name) && encoder.encode(name).length <= MAX_MODEL;
+
 /// The model column for `list` (`undefined` while the machine is asked, `null`
-/// when it cannot say), filtered by `query`.
-export function modelRows(list: AgentModels | null | undefined, query: string): { rows: ModelRow[]; note: string } {
+/// when it cannot say), filtered by `query`. With `typed`, a listed agent that
+/// takes other names offers the query as a row when nothing else fits, Default
+/// included.
+export function modelRows(list: AgentModels | null | undefined, query: string, typed = true): { rows: ModelRow[]; note: string } {
   const q = query.trim(), words = searchText(q).split(/\s+/).filter(Boolean);
   // The harness's own "default" entry is our Default row: one row, whose
   // note says what it resolves to.
@@ -131,7 +142,11 @@ export function modelRows(list: AgentModels | null | undefined, query: string): 
   // joins it only to tell apart two models that share a name and provider.
   const twins = (m: ModelInfo) => list.models.some(o => o !== m && o.name === m.name && o.provider === m.provider);
   const note = (m: ModelInfo) => [m.provider ?? "", m.name && m.name !== m.id && twins(m) ? m.id : ""].filter(Boolean).join(" · ");
-  const rows = [first, ...list.models.filter(m => !isDefault(m)).map(m => ({ value: m.id, label: m.name || m.id, note: note(m) }))].filter(fits);
+  const rows: ModelRow[] = [first, ...list.models.filter(m => !isDefault(m)).map(m => ({ value: m.id, label: m.name || m.id, note: note(m) }))].filter(fits);
+  if (typed && list.named && q && !rows.length && startable(q)) {
+    rows.push({ value: q, label: `Use ${q}`, note: "not listed", free: true });
+  }
+
   return { rows, note: rows.length ? "" : "No model matches." };
 }
 
@@ -186,15 +201,19 @@ export function searchRows(lists: readonly { agent: string; list: AgentModels | 
   const rows = lists
     .filter(({ list }) => named || list?.pick === "listed")
     .flatMap(({ agent, list }) => readings(search.words, effortsOf(agent)).flatMap(({ effort, rest }) =>
-      modelRows(list, rest).rows.map(row => ({
+      // A level word typed alone is a level, not a model name.
+      modelRows(list, rest, named && !effortsOf(agent).some(level => startsLevel(rest, level))).rows.map(row => ({
         ...row,
         label: effort ? `${row.label} · ${effort.label}` : row.label,
         agent,
         effort: effort?.value ?? null,
         typed: !!rest,
       }))));
-  const sorted = [...rows.filter(r => r.value || !r.typed), ...rows.filter(r => !r.value && r.typed)]
-    .map(({ typed: _, ...row }) => row);
+  const sorted = [
+    ...rows.filter(r => (r.value || !r.typed) && !r.free),
+    ...rows.filter(r => !r.value && r.typed && !r.free),
+    ...rows.filter(r => r.free),
+  ].map(({ typed: _, ...row }) => row);
   const note = named ? modelRows(lists[0]?.list, sorted.some(r => r.value) ? "" : search.words).note
     : sorted.length ? "" : "No model matches.";
   return { rows: sorted, note };

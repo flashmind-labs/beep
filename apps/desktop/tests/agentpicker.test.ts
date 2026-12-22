@@ -7,7 +7,7 @@ import type { AgentModels } from "../src/stores/agents/agentmodels.ts";
 import { closedPicker, drawPicker, type PickerOpts } from "../src/parts/session/agentpicker.tsx";
 import { applySavedDefaultModel, modelsOn, preloadModels, takeModels } from "../src/stores/agents/model-store.ts";
 
-const list: AgentModels = { pick: "listed", current: "model-a", models: [{ id: "model-a", name: "Model A", description: null, provider: null }] };
+const list: AgentModels = { pick: "listed", named: false, current: "model-a", models: [{ id: "model-a", name: "Model A", description: null, provider: null }] };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const requests = () => calls.filter(call => call.cmd === "agent_models").length;
 

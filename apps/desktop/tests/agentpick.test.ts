@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { AgentModels } from "../src/stores/agents/agentmodels.ts";
-import { harnessFor, keepEffort, knownWorktrees, makesBranch, modelRows, railOf, startPlace } from "../src/stores/agents/agentpick.ts";
+import { harnessFor, keepEffort, knownWorktrees, makesBranch, modelRows, railOf, searchRows, startPlace } from "../src/stores/agents/agentpick.ts";
 
 const ORDER = ["claude", "codex", "agy", "opencode", "pi", "flsh"];
 
@@ -51,7 +51,7 @@ test("New branch and New worktree send a plan; the checkout and a worktree send 
 });
 
 test("the harness's own default entry folds into one Default row", () => {
-  const claude: AgentModels = { pick: "listed", current: "default", models: [
+  const claude: AgentModels = { pick: "listed", named: false, current: "default", models: [
     { id: "default", name: "Default (recommended)", description: "Opus 4.6 · Most capable for complex work", provider: null },
     { id: "sonnet", name: "Sonnet", description: null, provider: null },
   ] };
@@ -60,7 +60,7 @@ test("the harness's own default entry folds into one Default row", () => {
 });
 
 test("a model matches when every word of the query is in it, in any order", () => {
-  const list: AgentModels = { pick: "listed", current: "", models: [
+  const list: AgentModels = { pick: "listed", named: false, current: "", models: [
     { id: "mistral:deepseek-v4-1-flash-1017", name: "", description: null, provider: null },
     { id: "openrouter:deepseek/deepseek-chat", name: "", description: null, provider: null },
   ] };
@@ -71,17 +71,38 @@ test("a model matches when every word of the query is in it, in any order", () =
   assert.deepEqual(ids("deepseek 9999"), []);
 });
 
+test("an agent that takes other names offers a typed one when no listed model fits", () => {
+  const models = [{ id: "opus", name: "Opus 5.5", description: null, provider: null }];
+  const claude: AgentModels = { pick: "listed", current: "opus", models, named: true };
+  const rows = (list: AgentModels, q: string) => modelRows(list, q).rows.map(r => [r.value, r.label]);
+  assert.deepEqual(rows(claude, "claude-opus-5-6"), [["claude-opus-5-6", "Use claude-opus-5-6"]]);
+  assert.deepEqual(rows(claude, "opus").filter(([value]) => value), [["opus", "Opus 5.5"]]);
+  assert.ok(!rows(claude, "default").some(([, label]) => label.startsWith("Use")));
+  assert.deepEqual(rows(claude, "two words"), []);
+  assert.deepEqual(rows(claude, "é".repeat(101)), []);
+  assert.deepEqual(rows({ ...claude, named: false }, "claude-opus-5-6"), []);
+  assert.deepEqual(modelRows(claude, "claude-opus-5-6", false).rows, []);
+});
+
+test("a typed model joins a search after the listed ones and never stands for a thinking level", () => {
+  const claude: AgentModels = { pick: "listed", current: "opus", named: true, models: [{ id: "opus", name: "Opus 5.5", description: null, provider: null }] };
+  const found = (words: string) => searchRows([{ agent: "claude", list: claude }], { agent: null, words }).rows.map(r => r.label);
+  assert.deepEqual(found("claude-opus-5-6 high"), ["Use claude-opus-5-6 · High"]);
+  assert.deepEqual(found("claude-opus-5-6"), ["Use claude-opus-5-6"]);
+  assert.ok(!found("high").some(label => label.startsWith("Use")));
+});
+
 test("the pill resolves the default model when the machine reports it", async () => {
   const { modelLabel } = await import("../src/stores/agents/agentpick.ts");
-  const list: AgentModels = { pick: "listed", current: "sol", models: [{ id: "sol", name: "6.1 Sol", description: null, provider: null }] };
+  const list: AgentModels = { pick: "listed", named: false, current: "sol", models: [{ id: "sol", name: "6.1 Sol", description: null, provider: null }] };
   assert.equal(modelLabel(list, ""), "6.1 Sol");
-  assert.equal(modelLabel({ pick: "listed", current: "default", models: [{ id: "default", name: "Default", description: "Opus 4.6 · Most capable", provider: null }] }, ""), "Opus 4.6");
+  assert.equal(modelLabel({ pick: "listed", named: false, current: "default", models: [{ id: "default", name: "Default", description: "Opus 4.6 · Most capable", provider: null }] }, ""), "Opus 4.6");
   assert.equal(modelLabel(null, ""), "Default");
 });
 
 test("model titles resolve to IDs while labels stay readable", async () => {
   const { modelId, modelLabel } = await import("../src/stores/agents/agentpick.ts");
-  const list: AgentModels = { pick: "listed", current: "model-sol", models: [
+  const list: AgentModels = { pick: "listed", named: false, current: "model-sol", models: [
     { id: "model-sol", name: "Sol", description: null, provider: null },
   ] };
   assert.equal(modelId(list, " Sol "), "model-sol");
@@ -95,7 +116,7 @@ test("model titles resolve to IDs while labels stay readable", async () => {
 
 test("a name under several providers shows its provider and resolves with it", async () => {
   const { modelId } = await import("../src/stores/agents/agentpick.ts");
-  const list: AgentModels = { pick: "listed", current: "", models: [
+  const list: AgentModels = { pick: "listed", named: false, current: "", models: [
     { id: "openrouter:deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", description: null, provider: "openrouter" },
     { id: "mistral:deepseek-v4-1-flash", name: "DeepSeek V4.1 Flash", description: null, provider: "mistral" },
   ] };
@@ -118,12 +139,12 @@ test("a name under several providers shows its provider and resolves with it", a
 test("a search names a model, a thinking level and a harness, subscription harnesses first", async () => {
   const { modelSearch, searchedHarnesses, searchRows } = await import("../src/stores/agents/agentpick.ts");
   const offered = ["pi", "claude", "codex"];
-  const claude: AgentModels = { pick: "listed", current: "default", models: [
+  const claude: AgentModels = { pick: "listed", named: false, current: "default", models: [
     { id: "default", name: "Default", description: "Opus 5.5 · Most capable", provider: null },
     { id: "opus", name: "Opus 5.5", description: null, provider: null },
   ] };
-  const pi: AgentModels = { pick: "listed", current: null, models: [{ id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5", description: null, provider: "anthropic" }] };
-  const codex: AgentModels = { pick: "listed", current: null, models: [{ id: "gpt-6", name: "GPT-6", description: null, provider: null }] };
+  const pi: AgentModels = { pick: "listed", named: false, current: null, models: [{ id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5", description: null, provider: "anthropic" }] };
+  const codex: AgentModels = { pick: "listed", named: false, current: null, models: [{ id: "gpt-6", name: "GPT-6", description: null, provider: null }] };
   const lists = new Map([["claude", claude], ["codex", codex], ["pi", pi]]);
   const rows = (q: string, picked = "codex") => {
     const search = modelSearch(q, offered);

@@ -12,7 +12,7 @@ use super::{
 use crate::error::{DesktopError, Result};
 use crate::store::lock;
 use beep_mesh::{Key, Snapshots};
-use beep_proto::node::events::{CallReply, Operation, Topic};
+use beep_proto::node::events::{AGENT_MODELS_TOPIC, CallReply, Operation, Topic};
 use beep_proto::watched;
 use iroh::EndpointId;
 use std::{
@@ -415,7 +415,26 @@ async fn run(
         machines.push(fleet.me);
         machines.sort();
         machines.dedup();
-        let wanted = wanted_topics(fleet.reach.snapshots(), &interests, &machines, fleet.me);
+        let mut wanted = wanted_topics(fleet.reach.snapshots(), &interests, &machines, fleet.me);
+
+        // The pickers' models change when a session a node starts hears others than it kept.
+        if wants_view_topic(&interests, "accounts") || wants_view_topic(&interests, "machines") {
+            for host in super::agents::hosts(&fleet) {
+                let Some(&machine) = machines
+                    .iter()
+                    .find(|machine| machine.to_string() == host.machine_id)
+                else {
+                    continue;
+                };
+
+                if !host.agents.is_empty() {
+                    let topics = wanted.entry(machine).or_default();
+                    topics.push(Topic::new(AGENT_MODELS_TOPIC));
+                    topics.sort();
+                    topics.dedup();
+                }
+            }
+        }
         fleet.reach.snapshots().reconcile(&wanted);
         command_workers.retain(|machine, task| {
             if wanted.contains_key(machine) {

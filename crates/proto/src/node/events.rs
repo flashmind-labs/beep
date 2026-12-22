@@ -5,6 +5,10 @@ use crate::SessionId;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL: &str = "events/1";
+/// The topic of the models an agent offers on a node, keyed by the agent's
+/// name: `SessionsReply::Models`, from what the node has kept. `Missing` until
+/// it has. Only a topic that names it gets it, never `*`.
+pub const AGENT_MODELS_TOPIC: &str = "agent-models";
 /// The topic of a team's cards, keyed by the project's name: `Value::TeamCards`.
 pub const TEAM_CARDS_TOPIC: &str = "team-cards";
 /// The topic of how each move to a node stands, as `SessionsReply::Moves`

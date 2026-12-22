@@ -15,6 +15,7 @@ fn actor() -> Actor {
         occupied: None,
         moving: false,
         agent: "test-agent".into(),
+        models: None,
         acp_session: Some(SessionId::new("session-test")),
         banner: None,
         replays: false,

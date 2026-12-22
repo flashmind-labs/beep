@@ -12,6 +12,9 @@ pub struct ModelList {
     pub current: Option<String>,
     /// The models to pick from, for `ModelPick::Listed`.
     pub models: Vec<ModelOption>,
+    /// Whether the agent takes a model name outside `models`.
+    #[serde(default)]
+    pub named: bool,
 }
 
 /// The longest model id a start may name.

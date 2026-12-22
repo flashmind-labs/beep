@@ -1507,6 +1507,32 @@ pub(crate) fn models_changed(app: &tauri::AppHandle, fleet: &Fleet, machine: End
     );
 }
 
+/// A node pushed the models `agent` offers, changed by a session it started: the machine's
+/// pickers are drawn again when they differ from the ones held.
+pub(crate) fn models_pushed(
+    app: &tauri::AppHandle,
+    fleet: &Fleet,
+    machine: EndpointId,
+    agent: &str,
+    mut found: beep_proto::node::agent::ModelList,
+) {
+    if let Some(model) = configured_default_model(fleet, agent) {
+        found.current = Some(model);
+    }
+    let list = machine::agent_models(found);
+    let key = (machine, agent.to_owned());
+
+    if fleet.projections().models.peek(&key).as_ref() == Some(&list) {
+        return;
+    }
+
+    fleet.projections().models.put(key, list);
+    ring(
+        app,
+        Change::Topic(beep_proto::node::events::Topic::new("accounts")),
+    );
+}
+
 fn too_old(fleet: &Fleet, machine: EndpointId) -> DesktopError {
     DesktopError::BadRequest(format!(
         "Update beep-node on {} to manage its coding agents here.",

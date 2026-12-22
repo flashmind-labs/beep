@@ -20,6 +20,8 @@ export interface AgentModels {
   pick: "listed" | "named" | "fixed";
   current: string | null;
   models: ModelInfo[];
+  /// The agent also takes a model name that `models` does not list.
+  named: boolean;
 }
 
 export interface SessionPick { model: string; effort: string | null; fast: boolean | null }

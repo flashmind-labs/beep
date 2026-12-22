@@ -9,9 +9,9 @@ use beep_proto::node::subscriptions::Reply;
 use beep_proto::node::{
     agent::{SessionsReply, SessionsRequest},
     events::{
-        CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC, Operation, Query,
-        ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC,
-        Topic, Value,
+        AGENT_MODELS_TOPIC, CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC,
+        Operation, Query, ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC,
+        TEAM_INVITES_TOPIC, Topic, Value,
     },
 };
 use beep_proto::{node::device::Device, watched};
@@ -63,6 +63,8 @@ enum Projected {
     Resources(Vec<Topic>),
     Devices,
     ToolUpdates,
+    /// What the node has kept of the models the named agent offers.
+    Models(String),
     /// How this node's calls to each code host went.
     ForgeReach,
     /// The cards of the team of the project with this name.
@@ -348,6 +350,19 @@ impl Snapshots {
                 Projected::Read(Read::Sessions(Box::new(request))),
             ))
         }));
+
+        // The topic that names it, never `*`, has each agent's models, flsh's aside.
+        for kind in offers.agents.catalog.kinds().iter() {
+            let topic = Topic::keyed(AGENT_MODELS_TOPIC, kind.name.clone());
+
+            if kind.name != "flsh"
+                && topics
+                    .iter()
+                    .any(|wanted| wanted.name() == AGENT_MODELS_TOPIC && wanted.covers(&topic))
+            {
+                wanted.push((topic, Projected::Models(kind.name.clone())));
+            }
+        }
 
         wanted.extend(topics_named(topics, "routines").filter_map(|topic| {
             let session = topic.key().filter(|_| !topic.is_pattern())?;
@@ -706,6 +721,13 @@ impl Snapshots {
                             .as_ref()
                             .and_then(|provision| provision.updatable())
                             .map_or(Value::Missing, Value::ToolUpdates)),
+                        Projected::Models(agent) => Ok(offers
+                            .agents
+                            .catalog
+                            .kept_models(&agent)
+                            .map_or(Value::Missing, |models| {
+                                Value::Sessions(Box::new(SessionsReply::Models { models }))
+                            })),
                         Projected::Plugin => offers
                             .agents
                             .events
@@ -897,7 +919,7 @@ fn named(value: Value, touched: Touched) -> Value {
 
 /// The names `replace` gives a source of their own. An exact topic of any other name is a
 /// plugin's, and a name missing here would be overwritten by `Projected::Plugin`.
-const PROJECTED: [&str; 20] = [
+const PROJECTED: [&str; 21] = [
     "files",
     "agents",
     "agent",
@@ -915,6 +937,7 @@ const PROJECTED: [&str; 20] = [
     "sign-in",
     crate::run::device::LIST_TOPIC,
     crate::machine::provision::UPDATES_TOPIC,
+    AGENT_MODELS_TOPIC,
     TEAM_CARDS_TOPIC,
     TEAM_INVITES_TOPIC,
     FORGE_REACH_TOPIC,

@@ -258,6 +258,7 @@ impl Starter {
             }
             false => None,
         };
+        let own_account = begin.account.is_none();
         let mut session = Session::start(Start {
             id: id.clone(),
             kind,
@@ -280,6 +281,7 @@ impl Starter {
             stopping: self.sessions.stopping.clone(),
             running: Some(running),
             docker,
+            models: own_account.then(|| self.catalog.clone()),
         })?;
         session.reviewer = review;
         let session = Arc::new(session);

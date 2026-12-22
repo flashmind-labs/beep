@@ -3,6 +3,7 @@
 //! Beep MCP server and skills.
 
 use super::{
+    acp::Offered,
     harnesses::{self, Latest, Settings},
     kinds::{AgentKind, Detection},
     mcp_launch::Launch,
@@ -358,12 +359,50 @@ impl Catalog {
             .settings
             .configured(&kind)
             .unwrap_or_else(|_| kind.clone());
-        let default_model = kind.default_model.clone();
-        let mut list = self.models.get(name, models::find(kind)).await;
-        if let Some(model) = default_model {
-            list.current = Some(model.to_string());
+        let list = self.models.get(name, models::find(kind.clone())).await;
+
+        Some(with_default(&kind, list))
+    }
+
+    /// The list kept for the agent `name`, if any: what a pushed read gives, so a
+    /// watcher never starts a probe.
+    pub(crate) fn kept_models(&self, name: &str) -> Option<ModelList> {
+        let list = self.models.kept(name)?;
+        let kind = self.named(name)?;
+        let kind = self.settings.configured(&kind).unwrap_or(kind);
+
+        Some(with_default(&kind, list))
+    }
+
+    /// A session of the agent `name` started and its agent offered `offered`.
+    /// Keeps the list when it differs from the kept one and tells watchers.
+    /// Only Claude Code and Codex list the same models in every folder;
+    /// the others merge the folder's own config.
+    pub(in crate::agents) fn offered(self: &Arc<Self>, name: &str, offered: Offered) {
+        let own = matches!(
+            name.parse::<crate::logs::found::Agent>(),
+            Ok(crate::logs::found::Agent::Claude | crate::logs::found::Agent::Codex)
+        );
+
+        if !own || offered.models.is_empty() {
+            return;
         }
-        Some(list)
+
+        let Some(kind) = self.named(name) else {
+            return;
+        };
+        let catalog = self.clone();
+        tokio::spawn(async move {
+            let kind = catalog.settings.configured(&kind).unwrap_or(kind);
+            let list = models::list_of(&kind, offered).await;
+
+            if catalog.models.offer(&kind.name, list) {
+                crate::events::system().changed(beep_proto::node::events::Topic::keyed(
+                    beep_proto::node::events::AGENT_MODELS_TOPIC,
+                    kind.name,
+                ));
+            }
+        });
     }
 
     /// The protocols to offer: one per agent, and `agents/1` always, so the
@@ -428,6 +467,15 @@ impl Catalog {
 
         kinds.iter().find(|kind| kind.name == name).cloned()
     }
+}
+
+/// `list` with the model the user set as `kind`'s default.
+fn with_default(kind: &AgentKind, mut list: ModelList) -> ModelList {
+    if let Some(model) = &kind.default_model {
+        list.current = Some(model.to_string());
+    }
+
+    list
 }
 
 #[cfg(test)]

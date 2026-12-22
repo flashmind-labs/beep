@@ -1136,6 +1136,7 @@ fn harness_pi_and_credential_keys_invalidate_cached_agent_models() {
         pick: AgentModelPick::Listed {},
         current: Some("openrouter:vendor/old".into()),
         models: Vec::new(),
+        named: false,
     };
     let projections = Projections::default();
     let one = iroh::SecretKey::from_bytes(&[1; 32]).public();
