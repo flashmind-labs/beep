@@ -312,6 +312,29 @@ pub(super) async fn serve_open(
         tx.send(&Opened::Ready {}).await?;
     }
 
+    let mut lending = offers.lending();
+    let follows_lending = !local && withheld(protocol.as_ref(), false).is_some();
+    let serving = serve_route(route, tx, rx, protocol, offers, node, who);
+
+    // Lending went off: another device loses the streams it could not open now.
+    tokio::select! {
+        served = serving => served,
+        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent), if follows_lending => Ok(()),
+    }
+}
+
+/// Serves an accepted session stream until it ends.
+async fn serve_route(
+    route: Route,
+    mut tx: LinkTx,
+    rx: LinkRx,
+    protocol: SessionProtocol,
+    offers: Offers,
+    node: Node,
+    who: Who,
+) -> Result<()> {
+    let local = who.id() == node.own.endpoint.id();
+
     match route {
         Route::Agent(kind) => crate::agents::serve_session(tx, rx, offers.agents, kind).await,
         Route::Extra(extra) => extra.serve(tx, rx).await,
@@ -367,28 +390,8 @@ pub(super) async fn serve_open(
             }
             SessionProtocol::Tasks => tasks::serve(tx, rx).await,
             SessionProtocol::Terminal => terminal::serve(tx, rx).await,
-            SessionProtocol::Device => {
-                if local {
-                    offers.agents.reach.serve_device(tx, rx).await
-                } else {
-                    let mut lending = offers.lending();
-                    tokio::select! {
-                        res = offers.agents.reach.serve_device(tx, rx) => res,
-                        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent) => Ok(()),
-                    }
-                }
-            }
-            SessionProtocol::DeviceVideo => {
-                if local {
-                    device::video::serve(tx, rx).await
-                } else {
-                    let mut lending = offers.lending();
-                    tokio::select! {
-                        res = device::video::serve(tx, rx) => res,
-                        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent) => Ok(()),
-                    }
-                }
-            }
+            SessionProtocol::Device => offers.agents.reach.serve_device(tx, rx).await,
+            SessionProtocol::DeviceVideo => device::video::serve(tx, rx).await,
             SessionProtocol::SignIn => crate::machine::sign_in::serve(tx, rx).await,
             SessionProtocol::McpServers => {
                 tools::configured::serve(offers.agents.catalog.clone(), tx, rx).await

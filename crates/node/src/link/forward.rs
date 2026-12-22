@@ -41,7 +41,16 @@ pub(super) async fn serve_stream(
         }
     };
 
-    copy_bidirectional(&mut join(recv, send), &mut tcp).await?;
+    let mut lending = peers.lending();
+    let mut stream = join(recv, send);
+    tokio::select! {
+        copied = copy_bidirectional(&mut stream, &mut tcp) => {
+            copied?;
+        }
+        // The machine is no longer shared: the forward ends with the setting.
+        _ = beep_proto::watched::wait_for(&mut lending, |lent| !*lent) => {}
+    }
+
     Ok(())
 }
 

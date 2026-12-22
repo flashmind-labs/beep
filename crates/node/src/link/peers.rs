@@ -206,6 +206,11 @@ impl Peers {
             && self.inner.offers().lends_to_peers()
     }
 
+    /// Follows the lending setting, for a stream that ends when it goes off.
+    pub(super) fn lending(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.inner.offers().lending()
+    }
+
     pub(super) fn channel_who(
         &self,
         peer: iroh::EndpointId,
