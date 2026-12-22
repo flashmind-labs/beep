@@ -8,6 +8,8 @@ use tokio::sync::oneshot;
 
 /// Why a steer cannot be taken back.
 const DELIVERED: &str = "The agent already has this message.";
+/// Why none is, when the agent took one since the user looked.
+const MOVED_ON: &str = "The agent took a queued message meanwhile. Try again.";
 
 /// The prompts a session holds for its agent: the ones queued behind the turn, the
 /// steers that go first, and the one steer the adapter is answering now. The actor
@@ -119,12 +121,15 @@ impl Backlog {
     /// What waits, in the order the state shows it: the steer the adapter
     /// holds (unless the user took it back), the steers, then the queue.
     pub(super) fn prompts(&self) -> impl Iterator<Item = &Prompt> {
+        self.steers_held().chain(&self.queued)
+    }
+
+    fn steers_held(&self) -> impl Iterator<Item = &Prompt> {
         self.steering
             .iter()
             .filter(|steer| !steer.dropped)
             .map(|steer| &steer.prompt)
             .chain(&self.steers)
-            .chain(&self.queued)
     }
 
     /// Prompts and steers waiting, as the state counts them.
@@ -133,20 +138,7 @@ impl Backlog {
     }
 
     pub(super) fn messages(&self) -> Vec<String> {
-        self.prompts()
-            .map(|prompt| {
-                let mut text = prompt.text.clone();
-
-                for image in &prompt.images {
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(&format!("[Image: {}]", image.name));
-                }
-
-                text
-            })
-            .collect()
+        self.prompts().map(listed).collect()
     }
 
     /// The next prompt to send: the steers waiting, as one, ahead of the queue.
@@ -156,11 +148,24 @@ impl Backlog {
 
     /// Takes the steers back for the user and answers `done`: at once, or in
     /// `taken_back` when the agent holds one and is asked for it. Refused, with
-    /// every steer left as it was, when the agent has one for good.
+    /// every steer left as it was, when the agent has one for good: the app
+    /// sends all but one again, so one it saw `waiting` must not be gone.
     pub(super) fn take_back(
         &mut self,
+        waiting: &[String],
         done: oneshot::Sender<Result<(), String>>,
     ) -> Result<(), agent_client_protocol::Error> {
+        let mut held: Vec<String> = self.steers_held().map(listed).collect();
+        let all_wait = held.is_empty()
+            || waiting.iter().all(|seen| {
+                let at = held.iter().position(|text| text == seen);
+                at.map(|at| held.swap_remove(at)).is_some()
+            });
+        if !all_wait {
+            let _ = done.send(Err(MOVED_ON.to_owned()));
+            return Ok(());
+        }
+
         let Some(steer) = &mut self.steering else {
             let taken = if self.steers.is_empty() {
                 Err(DELIVERED.to_owned())
@@ -224,8 +229,32 @@ impl Backlog {
 
     /// Everything that waits, steers first, for the session to carry on with.
     pub(super) fn drain(&mut self) -> impl Iterator<Item = Prompt> {
-        self.steers.drain(..).chain(self.queued.drain(..))
+        let behind = self
+            .steering
+            .as_mut()
+            .and_then(|steer| steer.taking_back.take())
+            .map(|taking| taking.behind)
+            .unwrap_or_default();
+
+        behind
+            .into_iter()
+            .chain(self.steers.drain(..))
+            .chain(self.queued.drain(..))
     }
+}
+
+/// A prompt as the state lists it: its words, then a line for each image.
+fn listed(prompt: &Prompt) -> String {
+    let mut text = prompt.text.clone();
+
+    for image in &prompt.images {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!("[Image: {}]", image.name));
+    }
+
+    text
 }
 
 /// The steers waiting, as one prompt: their words in order and their

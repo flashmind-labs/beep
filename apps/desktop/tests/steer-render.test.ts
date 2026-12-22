@@ -252,7 +252,7 @@ test("editing a steer the node holds drops the node's steers, sends the others a
   calls.length = 0;
   await editQueued(1, true);
   assert.deepEqual(calls.filter(call => call.cmd === "agent_steer").map(call => JSON.stringify((call.args as { steer: unknown }).steer)), [
-    JSON.stringify("drop_steers"),
+    JSON.stringify({ drop_steers: { waiting: ["Use the existing fixture\n[Image: shot.png]", "First one", "Third one"] } }),
     JSON.stringify({ steer: { text: "First one" } }),
     JSON.stringify({ steer: { text: "Third one" } }),
   ]);
@@ -297,7 +297,7 @@ test("removing a steer updates the queue immediately on click, ignores stale pre
   finishDrop([]);
   await settle();
   await settle();
-  assert.deepEqual(calls.filter(call => call.cmd === "agent_steer").map(call => (call.args as { steer: unknown }).steer), ["drop_steers"]);
+  assert.deepEqual(calls.filter(call => call.cmd === "agent_steer").map(call => (call.args as { steer: unknown }).steer), [{ drop_steers: { waiting: [secondForm, firstForm] } }]);
 
   // A frame encoded before the drop stays hidden; the post-drop frame settles the state.
   hold(firstForm, secondForm);

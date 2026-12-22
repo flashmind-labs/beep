@@ -30,6 +30,21 @@ fn a_stop_from_the_user_keeps_the_steers() {
     assert!(!backlog.take_steering().unwrap().dropped);
 }
 
+#[tokio::test]
+async fn steers_behind_one_being_taken_back_survive_the_end_of_the_session() {
+    let mut backlog = Backlog::default();
+    backlog.push(prompt("queued"), false);
+    backlog.push(prompt("newer"), true);
+    backlog.begin_steer(prompt("sent"), None);
+    let mut taking = TakingBack::default();
+    taking.behind.push_back(prompt("behind"));
+    backlog.steering_mut().unwrap().taking_back = Some(taking);
+
+    let kept: Vec<String> = backlog.drain().map(|prompt| prompt.text).collect();
+
+    assert_eq!(kept, ["behind", "newer", "queued"]);
+}
+
 #[test]
 fn what_waits_is_listed_steering_first_then_steers_then_queue() {
     let mut backlog = Backlog::default();

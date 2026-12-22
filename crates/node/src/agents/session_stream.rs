@@ -29,7 +29,7 @@ impl TryFrom<Request> for Command {
             Request::Steer { text, images } => {
                 Command::Steer(Prompt::with_images(text, images).map_err(Refused::Images)?)
             }
-            Request::DropSteers {} => Command::DropSteers,
+            Request::DropSteers { waiting } => Command::DropSteers { waiting },
             Request::Answer { question, reply } => Command::Answer { question, reply },
             Request::SetMode { mode } => Command::SetMode(mode),
             Request::StopTask { task } => Command::StopTask(task),

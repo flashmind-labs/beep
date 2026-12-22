@@ -40,8 +40,11 @@ pub(in crate::agents) enum Command {
     /// A message for the running turn: it goes once the agent's current
     /// tool call finishes, ahead of the prompts waiting.
     Steer(Prompt),
-    /// Takes back the steers the agent did not get yet; refused when it has one.
-    DropSteers,
+    /// Takes back the steers the agent did not get yet; refused when it has one,
+    /// or one of those the user saw `waiting` is gone.
+    DropSteers {
+        waiting: Vec<String>,
+    },
     Answer {
         question: u32,
         reply: String,

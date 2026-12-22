@@ -43,8 +43,10 @@ pub enum Steer {
         #[serde(default)]
         images: Vec<PastedImage>,
     },
-    /// Takes back the steers not yet delivered.
-    DropSteers,
+    /// Takes back the steers not yet delivered, when all those `waiting` still wait.
+    DropSteers {
+        waiting: Vec<String>,
+    },
     /// Stops the main agent's turn; its subagents and background commands keep running.
     Cancel,
     /// Stops the turn, its subagents, background commands and the agents it started.
@@ -141,7 +143,7 @@ impl TryFrom<Steer> for AgentSteer {
                 text,
                 images: uploads(images)?,
             },
-            Steer::DropSteers => Self::DropSteers {},
+            Steer::DropSteers { waiting } => Self::TakeSteers { waiting },
             Steer::Cancel => Self::Cancel {},
             Steer::StopAll => Self::StopAll {},
             Steer::Close => Self::Close {},
@@ -205,7 +207,7 @@ pub(crate) async fn sent(
         _ => Vec::new(),
     };
     let machine = fleet.machine(&machine_id)?;
-    let limit = if matches!(steer, AgentSteer::DropSteers {}) {
+    let limit = if matches!(steer, AgentSteer::TakeSteers { .. }) {
         DROP_STEERS_LIMIT
     } else {
         ORDER_LIMIT

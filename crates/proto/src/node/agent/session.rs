@@ -89,8 +89,12 @@ pub enum Request {
     /// any `Prompt` waiting. With no turn running it goes as a `Prompt`.
     Steer { text: String, images: Vec<Upload> },
     /// Takes back the `Steer`s not yet delivered to the agent. Refused, and none
-    /// taken back, when the agent already has one or none waits.
-    DropSteers {},
+    /// taken back, when the agent already has one, none waits, or one of those
+    /// the user saw `waiting` (as `State::queued_messages` lists them) is gone.
+    DropSteers {
+        #[serde(default)]
+        waiting: Vec<String>,
+    },
     /// Switches the running session to `mode`, one of `SessionInfo::modes`.
     SetMode { mode: String },
     /// Stops the background task `task` (one of `State::tasks`) without

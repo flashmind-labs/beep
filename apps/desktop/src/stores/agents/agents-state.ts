@@ -251,7 +251,7 @@ export const sentImage = ({ name, mime, data }: SentImage): SentImage => ({ name
 /// What `agent_steer` sends: a message, one for the running turn, take
 /// those back, stop the turn, close the session, or switch its model or
 /// thinking from the next turn.
-export type Steer = { prompt: { text: string; images?: SentImage[] } } | { steer: { text: string; images?: SentImage[] } } | { drop_steers: null }
+export type Steer = { prompt: { text: string; images?: SentImage[] } } | { steer: { text: string; images?: SentImage[] } } | { drop_steers: { waiting: string[] } }
   | { cancel: null } | { stop_all: null } | { close: null } | { configure: { model: string | null; effort: string | null; fast?: boolean | null } } | { mode: { mode: string } } | { stop_task: { task: string } };
 
 interface AgentState {

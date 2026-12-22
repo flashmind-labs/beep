@@ -56,7 +56,7 @@ impl Actor {
                 self.stop_tasks(cx);
                 Ok(Ok(()))
             }
-            Command::DropSteers
+            Command::DropSteers { .. }
             | Command::Close { .. }
             | Command::ParentGone
             | Command::CloseAtRest => Ok(Ok(())),

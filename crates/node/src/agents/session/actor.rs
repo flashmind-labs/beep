@@ -836,8 +836,8 @@ impl Actor {
                         return Ok(End::StoppedAll);
                     }
 
-                    if let Command::DropSteers = command {
-                        self.backlog.take_back(done)?;
+                    if let Command::DropSteers { waiting } = command {
+                        self.backlog.take_back(&waiting, done)?;
                         self.show_queued();
                         continue;
                     }

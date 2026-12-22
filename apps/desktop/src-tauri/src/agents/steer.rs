@@ -77,7 +77,7 @@ pub async fn agent_steer(
         return Ok(Vec::new());
     }
 
-    let dropping = matches!(steer, Steer::DropSteers).then(|| key.clone());
+    let dropping = matches!(steer, Steer::DropSteers { .. }).then(|| key.clone());
     let keys = sent(
         app.clone(),
         window.label(),
@@ -100,7 +100,7 @@ pub async fn agent_steer(
 fn actor_order(fleet: &Machines<'_>, machine_id: &str, steer: &Steer) -> Result<Option<OrderKind>> {
     if matches!(
         steer,
-        Steer::DropSteers | Steer::Prompt { .. } | Steer::InTurn { .. }
+        Steer::DropSteers { .. } | Steer::Prompt { .. } | Steer::InTurn { .. }
     ) {
         return Ok(None);
     }
@@ -133,6 +133,6 @@ fn actor_order(fleet: &Machines<'_>, machine_id: &str, steer: &Steer) -> Result<
         Steer::StopAll => OrderKind::StopAll,
         Steer::Close => OrderKind::Close,
         Steer::StopTask { task } => OrderKind::StopTask { task: task.clone() },
-        Steer::Prompt { .. } | Steer::InTurn { .. } | Steer::DropSteers => unreachable!(),
+        Steer::Prompt { .. } | Steer::InTurn { .. } | Steer::DropSteers { .. } => unreachable!(),
     }))
 }

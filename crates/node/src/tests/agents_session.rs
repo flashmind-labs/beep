@@ -2479,6 +2479,12 @@ async fn a_stop_not_from_the_user_drops_the_steer_the_adapter_holds() {
 }
 
 #[cfg(unix)]
+async fn drop_steers(session: &Session, waiting: &[&str]) -> Result<(), String> {
+    let waiting = waiting.iter().map(|&text| text.to_owned()).collect();
+    session.order(Command::DropSteers { waiting }).await
+}
+
+#[cfg(unix)]
 fn said_by_user(session: &Session, text: &str) -> bool {
     let (entries, _) = watched::read(&session.live, |live| live.transcript(20));
     entries
@@ -2500,7 +2506,11 @@ async fn taking_back_a_steer_asks_the_agent_that_holds_it() {
             .unwrap();
     }
 
-    session.order(Command::DropSteers).await.unwrap();
+    // One the user still saw went meanwhile: the others stay.
+    assert!(drop_steers(&session, &["gone", "held"]).await.is_err());
+    assert_eq!(session.info().state.queued_messages, ["held", "behind it"]);
+
+    drop_steers(&session, &["behind it", "held"]).await.unwrap();
 
     let requests = sent(&log);
     assert_eq!(requests.last().unwrap()["method"], "$/cancel_request");
@@ -2529,7 +2539,7 @@ async fn a_steer_the_agent_does_not_give_back_is_refused_and_the_others_stay() {
             .await
             .unwrap();
 
-        let refused = session.order(Command::DropSteers).await;
+        let refused = drop_steers(&session, &[]).await;
 
         assert!(refused.is_err(), "{outcome}: {refused:?}");
         if outcome == "multiple" {
@@ -2539,7 +2549,7 @@ async fn a_steer_the_agent_does_not_give_back_is_refused_and_the_others_stay() {
         until(&session, |live| live.info.state.queued == 0).await;
         assert!(said_by_user(&session, "held"), "{outcome}");
         // Nothing waits any more: what the app still shows was delivered.
-        assert!(session.order(Command::DropSteers).await.is_err());
+        assert!(drop_steers(&session, &[]).await.is_err());
         session.close().await;
     }
 }
@@ -3617,13 +3627,18 @@ rl.on("line", (line) => {{
     }} else if (msg.type === "get_session_stats") {{
         out({{ id: msg.id, type: "response", command: "get_session_stats", success: true, data: {{}} }});
     }} else if (msg.type === "clear_queue") {{
-        out({{ id: msg.id, type: "response", command: "clear_queue", success: true, data: {{ steering: held, followUp: [] }} }});
-        held = [];
         out({{ type: "queue_update", steering: [], followUp: [] }});
-    }} else if (msg.type === "steer" && msg.message === "take me back") {{
+        out({{ id: msg.id, type: "response", command: "clear_queue", success: true, data: {{ steering: held, followUp: [] }} }});
+        if (held[0] === "the run took me") {{
+            out({{ type: "message_start", message: {{ role: "user", content: [{{ type: "text", text: held[0] }}] }} }});
+            out({{ type: "message_start", message: {{ role: "assistant", content: [] }} }});
+        }}
+        held = [];
+    }} else if (msg.type === "steer" && ["take me back", "the run took me"].includes(msg.message)) {{
         held = [msg.message];
         out({{ type: "queue_update", steering: held, followUp: [] }});
         out({{ id: msg.id, type: "response", command: "steer", success: true, data: {{ disposition: "queued" }} }});
+        if (msg.message === "the run took me") out({{ type: "turn_end" }});
     }} else if (msg.type === "prompt") {{
         if (settleBlocked) {{
             deferredPrompt = msg;
@@ -3724,8 +3739,16 @@ rl.on("line", (line) => {{
         .order(Command::Steer("take me back".to_owned().into()))
         .await
         .unwrap();
-    session.order(Command::DropSteers).await.unwrap();
+    drop_steers(&session, &[]).await.unwrap();
     assert_eq!(session.info().state.queued, 0);
+
+    // Pi still lists one its run took at a turn's end, but delivers it.
+    session
+        .order(Command::Steer("the run took me".to_owned().into()))
+        .await
+        .unwrap();
+    assert!(drop_steers(&session, &[]).await.is_err());
+    assert!(said_by_user(&session, "the run took me"));
     session
         .order(Command::Cancel { by_user: true })
         .await

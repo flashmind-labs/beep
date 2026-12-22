@@ -1027,7 +1027,7 @@ async fn ordered(fleet: &Fleet, machine: EndpointId, steer: SteerAgentSession) -
     let request = machine::node_request(steer.steer)?;
     let images = matches!(request, Request::PromptImages { .. });
     let configure = matches!(request, Request::Configure { .. });
-    let drop_steers = matches!(request, Request::DropSteers {});
+    let drop_steers = matches!(request, Request::DropSteers { .. });
     let client = fleet.client(machine).await?;
     info(&client, &steer.agent, &steer.session).await?;
     let attach = Request::Attach {

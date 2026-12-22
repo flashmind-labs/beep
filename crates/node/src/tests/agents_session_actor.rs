@@ -116,7 +116,7 @@ async fn taking_steers_back_also_takes_the_one_sent_to_the_agent() {
             );
 
             let (done, mut taken) = oneshot::channel();
-            actor.backlog.take_back(done).unwrap();
+            actor.backlog.take_back(&[], done).unwrap();
             actor.show_queued();
             assert!(taken.try_recv().is_err(), "waits for the agent");
 

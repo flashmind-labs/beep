@@ -179,7 +179,10 @@ pub fn node_request(steer: AgentSteer) -> Result<Request, ApiError> {
             check_agent_images(&images)?;
             Request::Steer { text, images }
         }
-        AgentSteer::DropSteers {} => Request::DropSteers {},
+        AgentSteer::DropSteers {} => Request::DropSteers {
+            waiting: Vec::new(),
+        },
+        AgentSteer::TakeSteers { waiting } => Request::DropSteers { waiting },
         AgentSteer::SetMode { mode } => Request::SetMode { mode },
         AgentSteer::StopTask { task } => Request::StopTask { task },
         AgentSteer::SetDevice { device } => Request::SetDevice { device },

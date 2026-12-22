@@ -315,7 +315,8 @@ export async function editQueued(i: number, edit: boolean) {
   drawQueue();
   redrawAgentHints();
 
-  const ok = await steerAgent({ drop_steers: null });
+  const waiting = [taken, ...shown, ...unlisted].map(kept => kept.form);
+  const ok = await steerAgent({ drop_steers: { waiting } });
   if (dropping === batch) dropping = null;
 
   if (!ok) {

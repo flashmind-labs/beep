@@ -68,3 +68,14 @@ fn new_requests_go_only_to_nodes_that_read_them() {
     assert!(!newer_than(Some("0.6.28"), &BEFORE_SET_DEVICE));
     assert!(newer_than(Some("0.6.29"), &BEFORE_SET_DEVICE));
 }
+
+#[test]
+fn taking_steers_back_names_those_the_app_shows_waiting() {
+    let steer: Steer =
+        serde_json::from_str(r#"{"drop_steers":{"waiting":["make it blue"]}}"#).unwrap();
+    let request = beep_mesh::machine::node_request(steer.try_into().unwrap()).unwrap();
+
+    assert!(
+        matches!(request, beep_proto::node::agent::Request::DropSteers { waiting } if waiting == ["make it blue"])
+    );
+}

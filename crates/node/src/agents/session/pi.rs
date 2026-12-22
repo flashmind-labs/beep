@@ -637,11 +637,18 @@ function handleSteer(reqId, message, images) {
     writePi({ id: rpcId, type: "steer", message, images });
 }
 
-// Asks Pi for a queued steer. Its answer lists what it still held: a steer Pi
-// already popped is not in it and stays pending for its `message_start`.
+// Asks Pi for a queued steer. Its answer lists the steers without a
+// `message_start` yet, so also one the run took at a `turn_end` and will still
+// say: that one stays pending until its `message_start`, or until the assistant
+// answers without it.
 function takeBackSteer(entry) {
     entry.clearId = `__beep_clear_${++seq}`;
     writePi({ id: entry.clearId, type: "clear_queue" });
+}
+
+function giveBackSteer(at) {
+    const [entry] = pendingSteers.splice(at, 1);
+    sendIpc({ type: "steerResult", reqId: entry.reqId, outcome: "promptRequired" });
 }
 
 const piOut = readline.createInterface({ input: child.stdout });
@@ -680,10 +687,10 @@ piOut.on("line", (line) => {
             }
             const back = pendingSteers.findIndex((s) => s.clearId === msg.id);
             if (back !== -1 && msg.success && msg.data?.steering?.length > 0) {
-                const [entry] = pendingSteers.splice(back, 1);
                 prevSteeringLen = 0;
                 steersPopped = 0;
-                sendIpc({ type: "steerResult", reqId: entry.reqId, outcome: "promptRequired" });
+                if (pendingSteers[back].inRun) pendingSteers[back].cleared = true;
+                else giveBackSteer(back);
             }
             return;
         }
@@ -731,6 +738,8 @@ piOut.on("line", (line) => {
             writeAcp(line);
             if (msg.message?.role === "assistant") {
                 hasSeenAssistantInRun = true;
+                const cleared = pendingSteers.findIndex((s) => s.cleared);
+                if (cleared !== -1) giveBackSteer(cleared);
             } else if (
                 msg.message?.role === "user" &&
                 pendingSteers.length > 0 &&
@@ -740,6 +749,10 @@ piOut.on("line", (line) => {
                 const entry = pendingSteers.shift();
                 emitSteerFence(entry.reqId);
             }
+            return;
+        case "turn_end":
+            if (prevSteeringLen > 0) for (const entry of pendingSteers) entry.inRun = true;
+            writeAcp(line);
             return;
         case "agent_end":
             writeAcp(line);
