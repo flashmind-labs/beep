@@ -236,3 +236,52 @@ test("past sessions load older pages on demand in the Sessions tab and project r
   await expect(rail.locator(".rail-scroll h4").filter({ hasText: "Past" })).toHaveText("Past45");
   await expect(railMore).toHaveCount(0);
 });
+
+test("Sessions tab searches all sessions across machines and opens a remote hit", async ({ page }) => {
+  const localRow = { machine_id: "build-box", machine_name: "build-box", id: "recent-1", agent: "codex", title: "Recent work", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 500, external: false, question: null };
+  const remoteRow = { machine_id: "gpu-box", machine_name: "gpu-box", id: "archived-307", agent: "agy", title: "Review #307", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null };
+
+  await openDesktop(page, false, {
+    project_sessions: { sessions: [localRow], more: true },
+    center_find_prompts: [{ kind: "agent_session", id: "gpu-box archived-307", title: "Review #307", detail: projectName, snippet: "…VPN inherit meteredness…", keys: ["review #307"], session: remoteRow, project: projectName }],
+  });
+  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
+
+  const search = page.locator(".pj-det .pv-search input");
+  await expect(search).toBeVisible();
+  await search.fill("Review #307");
+
+  const hit = page.locator(".pj-det .pv-row").filter({ hasText: "Review #307" });
+  await expect(hit).toBeVisible();
+  await expect(hit).toContainText("gpu-box");
+  await expect(hit).toContainText("VPN inherit meteredness");
+  await expect.poll(() => page.evaluate(project => window.__navigation.calls().some(
+    call => call.command === "center_find_prompts" && call.args.query === "Review #307" && call.args.project === project,
+  ), projectName)).toBe(true);
+
+  await hit.click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(
+    call => call.command === "agent_view" && call.args.session === "archived-307" && call.args.machineId === "gpu-box",
+  ))).toBe(true);
+});
+
+test("PR detail shows Open review when the review session fell past the first page", async ({ page }) => {
+  const recent = Array.from({ length: 20 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `recent-${i}`, agent: "codex", title: `Recent ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1000 - i, external: false, question: null }));
+  const review = { machine_id: "build-box", machine_name: "build-box", id: "rev-307", agent: "agy", title: "Review #307", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null };
+  const pr = { number: 307, title: "Fix VPN meteredness", url: "https://github.com/acme/widget/pull/307", author: "contrib", draft: false, mine: false, created_at: 100, labels: [] };
+
+  await openDesktop(page, false, {
+    project_sessions: { sessions: recent, more: true },
+    project_task_session: review,
+    center_project_lists: { prs: [pr], prs_error: null, issues: [], issues_error: null },
+    center_thread_detail: { kind: "pull_request", number: 307, title: pr.title, url: pr.url, author: pr.author, state: "open", draft: false, labels: [], opened_at: 100, body_html: "<p>Body</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [] },
+  });
+  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "pr:307" } }), projectName);
+
+  const openReview = page.locator(".pj-dh").getByRole("button", { name: "Open review" });
+  await expect(openReview).toBeVisible();
+  await openReview.click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(
+    call => call.command === "agent_view" && call.args.session === "rev-307",
+  ))).toBe(true);
+});

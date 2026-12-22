@@ -9,7 +9,7 @@ use beep_proto::{
 };
 use iroh::EndpointId;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -47,18 +47,27 @@ impl Copies {
         copies
     }
 
-    /// The hits of each copy, with the machine each came from.
-    pub(crate) fn hits(&self, query: &str) -> Vec<(EndpointId, SearchHit)> {
+    /// The hits of each copy, with the machine each came from, skipping
+    /// machines in `skip` and filtering each machine to `folders` when given.
+    pub(crate) fn hits_in(
+        &self,
+        query: &str,
+        folders: &HashMap<EndpointId, Vec<String>>,
+        skip: &HashSet<EndpointId>,
+    ) -> Vec<(EndpointId, SearchHit)> {
         let held: Vec<_> = self
             .held()
             .iter()
+            .filter(|(id, _)| !skip.contains(*id))
+            .filter(|(id, _)| folders.is_empty() || folders.contains_key(*id))
             .map(|(id, copy)| (*id, copy.clone()))
             .collect();
         let mut found = Vec::new();
 
         for (machine, copy) in held {
+            let scoped = folders.get(&machine).map_or(&[][..], Vec::as_slice);
             // One copy that cannot be read leaves out only its machine.
-            match lock(&copy).find(query, &[]) {
+            match lock(&copy).find_in(query, &[], scoped) {
                 Ok(hits) => found.extend(hits.into_iter().map(|hit| (machine, hit))),
                 Err(e) => log::warn!("searching the copy of {machine}: {e:#}"),
             }

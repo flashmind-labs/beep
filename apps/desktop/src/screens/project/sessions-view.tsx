@@ -1,30 +1,118 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { base, formatAgo } from "../../ui/format.ts";
-import { HarnessIcon } from "../../ui/icons.tsx";
-import { Button } from "../../ui/kit.tsx";
+import { HarnessIcon, Icon } from "../../ui/icons.tsx";
+import { Button, Spinner } from "../../ui/kit.tsx";
+import { invoke } from "../../ui/tauri.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { placeSub } from "../../stores/agents/place-state.ts";
 import { agentLabel, type SessionRow } from "../../stores/project/projects-state.ts";
+import { filterLoadedSessions, mergeSearchSessions, type RemoteSessionEntry, type SessionSearchResult } from "../../stores/project/session-search-state.ts";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { go } from "../../parts/center/nav.ts";
 import { RoutineMark } from "../../parts/session/routine-mark.tsx";
 import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 
+const SEARCH_DEBOUNCE_MS = 150;
+const MIN_REMOTE_QUERY = 2;
+
+function useProjectSessionSearch(project: string | undefined, all: boolean, rows: SessionRow[]) {
+  const [query, setQuery] = useState("");
+  const [remote, setRemote] = useState<RemoteSessionEntry[]>([]);
+  const [searching, setSearching] = useState(false);
+  const searchVersion = useRef(0);
+  const trimmed = query.trim();
+  const active = Boolean(all && project && trimmed.length > 0);
+
+  useEffect(() => {
+    setQuery("");
+    setRemote([]);
+    setSearching(false);
+    searchVersion.current++;
+  }, [project]);
+
+  useEffect(() => {
+    if (!all || !project || trimmed.length < MIN_REMOTE_QUERY) {
+      searchVersion.current++;
+      setRemote([]);
+      setSearching(false);
+      return;
+    }
+
+    const version = ++searchVersion.current;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void invoke<RemoteSessionEntry[]>("center_find_prompts", { query: trimmed, project })
+        .then(hits => {
+          if (searchVersion.current !== version) return;
+          setRemote(Array.isArray(hits) ? hits : []);
+        })
+        .catch(e => {
+          if (searchVersion.current !== version) return;
+          console.warn("searching project sessions:", e);
+          setRemote([]);
+        })
+        .finally(() => {
+          if (searchVersion.current === version) setSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+  }, [all, project, trimmed]);
+
+  const results = useMemo<SessionSearchResult[]>(() => {
+    if (!active) return [];
+    return mergeSearchSessions(filterLoadedSessions(rows, trimmed), remote);
+  }, [active, rows, trimmed, remote]);
+
+  return { query, setQuery, searching, active, results };
+}
+
 /// A project's past sessions: five rows tall in a scroll box, or `all` of
 /// them, virtual once there are many. Each opens its agent.
-export function ProjectSessions({ rows, all, hasMore = false, loadingMore = false, loadMore }: {
-  rows: SessionRow[]; all: boolean; hasMore?: boolean; loadingMore?: boolean; loadMore?(): void;
+export function ProjectSessions({ project, rows, all, hasMore = false, loadingMore = false, loadMore }: {
+  project?: string; rows: SessionRow[]; all: boolean; hasMore?: boolean; loadingMore?: boolean; loadMore?(): void;
 }) {
   const open = (row: SessionRow) => go("pane", { agent: { kind: "agent", ...row } });
   const menu = (event: MouseEvent, row: SessionRow) => void sessionMenu(event, row, selected => go("pane", { agent: selected }), true);
+  const { query, setQuery, searching, active: activeSearch, results: filtered } = useProjectSessionSearch(project, all, rows);
 
   // Keep the selected rendering mode for this mounted list so a refresh cannot
   // replace a focused row when the list crosses the threshold.
   const [virtual] = useState(() => all && rows.length > 100);
-  return virtual
-    ? <VirtualSessions rows={rows} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>
-    : <SessionList rows={rows} all={all} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>;
+  const searchBar = all && project ? (
+    <div className="pv-search">
+      <span className="pv-search-ic" aria-hidden="true"><Icon name="find" size={13} /></span>
+      <input
+        type="search"
+        value={query}
+        onChange={event => setQuery(event.currentTarget.value)}
+        placeholder="Search all sessions across machines…"
+        aria-label="Search sessions"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+      />
+      {searching && <span className="pv-search-spin" aria-label="Searching"><Spinner /></span>}
+      {query && <Button look="quiet" small className="pv-search-clear" aria-label="Clear search" onClick={() => setQuery("")}><Icon name="close" size={11} /></Button>}
+    </div>
+  ) : null;
+
+  if (activeSearch) {
+    return <>
+      {searchBar}
+      {filtered.length
+        ? filtered.map(item => <SessionRowView key={sessionKey(item.row)} row={item.row} snippet={item.snippet} open={open} menu={menu} />)
+        : <div className="pv-empty">{searching ? "Searching across machines…" : "No matching sessions."}</div>}
+    </>;
+  }
+
+  return <>
+    {searchBar}
+    {virtual
+      ? <VirtualSessions rows={rows} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>
+      : <SessionList rows={rows} all={all} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>}
+  </>;
 }
 
 type SessionProps = {
@@ -56,9 +144,9 @@ function useScrollLoadMore(container: HTMLElement | null, hasMore: boolean, load
   }, [container, hasMore, loadingMore, loadMore]);
 }
 
-function SessionRowView({ row: s, open, menu, index }: { row: SessionRow; open: SessionProps["open"]; menu: SessionProps["menu"]; index?: number }) {
+function SessionRowView({ row: s, snippet, open, menu, index }: { row: SessionRow; snippet?: string | null; open: SessionProps["open"]; menu: SessionProps["menu"]; index?: number }) {
   const worktree = placeSub(placeOf(s), s.machine_name);
-  return <button data-index={index} className="pv-row" {...sessionDrag(s)} data-key={`${s.machine_id}:${s.id}`} onClick={() => open(s)} onContextMenu={e => menu(e.nativeEvent, s)}><span className="t">{s.title || "Untitled session"}<RoutineMark machine={s.machine_id} session={s.id}/></span><span className="m"><HarnessIcon agent={s.agent} title={agentLabel(s.agent)} /><span data-st={s.status}>{s.status}</span>{(worktree ? [worktree] : [s.machine_name, base(s.cwd)]).filter(Boolean).map((text, i) => <span key={i}>{text}</span>)}</span>{s.last_activity ? <span className="ago">{formatAgo(s.last_activity, "short")}</span> : null}</button>;
+  return <button data-index={index} className="pv-row" {...sessionDrag(s)} data-key={`${s.machine_id}:${s.id}`} onClick={() => open(s)} onContextMenu={e => menu(e.nativeEvent, s)}><span className="t">{s.title || "Untitled session"}<RoutineMark machine={s.machine_id} session={s.id}/></span><span className="m"><HarnessIcon agent={s.agent} title={agentLabel(s.agent)} /><span data-st={s.status}>{s.status}</span>{(worktree ? [worktree] : [s.machine_name, base(s.cwd)]).filter(Boolean).map((text, i) => <span key={i}>{text}</span>)}</span>{snippet ? <span className="pv-snip">{snippet}</span> : null}{s.last_activity ? <span className="ago">{formatAgo(s.last_activity, "short")}</span> : null}</button>;
 }
 
 function SessionList({ rows, all, open, menu, hasMore, loadingMore, loadMore }: SessionProps & { all: boolean }) {

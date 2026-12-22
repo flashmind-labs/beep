@@ -344,7 +344,7 @@ export function disposeSessionPanel() { if (sessionsTab) removeWindowPart("proje
 
 export function sessionsHost(project: string, rows: SessionRow[], hasMore = false, loadingMore = false, loadMore?: () => void) {
   if (sessionsTab?.project !== project) { disposeSessionPanel(); sessionsTab = { project, host: retainedHost("cc-panel") }; }
-  showWindowParts([{ part: "project-sessions:all", host: sessionsTab.host, identity: project, content: <ProjectSessions rows={rows} all hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} /> }]);
+  showWindowParts([{ part: "project-sessions:all", host: sessionsTab.host, identity: project, content: <ProjectSessions project={project} rows={rows} all hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} /> }]);
   return sessionsTab.host;
 }
 

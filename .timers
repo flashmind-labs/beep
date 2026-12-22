@@ -75,6 +75,7 @@ apps/desktop/src/parts/session/workdrop.ts | attachFiles | setTimeout#1 | ui | c
 apps/desktop/src/parts/session/workdrop.ts | attachFiles | setTimeout#2 | ui | clears an attach error after its display time
 apps/desktop/src/parts/session/workdrop.ts | uploadFiles | setTimeout#1 | ui | clears an upload error after its display time
 apps/desktop/src/screens/center/lanes-view.tsx | settle | setTimeout#1 | debounce | treats a 100 ms scroll pause as scroll end
+apps/desktop/src/screens/project/sessions-view.tsx | useProjectSessionSearch | setTimeout#1 | debounce | waits 150 ms after typing before running remote session search
 apps/desktop/src/shell/center/mobile.tsx | longPress | setTimeout#1 | ui | opens the context menu after a 500 ms touch hold
 apps/desktop/src/shell/center/mobile.tsx | moved | setTimeout#1 | debounce | reports a network change once after online events settle
 apps/desktop/src/shell/center/palette-search.ts | requery | setTimeout#1 | debounce | coalesces indexing bursts into one search

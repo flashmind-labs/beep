@@ -1,6 +1,8 @@
-//! Cmd+K's search of what was said in sessions. Each node indexes its own
-//! sessions; a phone asks every online machine, and a desktop searches the
-//! copy it keeps.
+//! Search of what was said and titled in sessions across machines. Each node
+//! indexes its own sessions; online machines answer remotely via `Search`
+//! (returning lightweight headers and snippets only), desktops also search
+//! local copies for offline or unanswered machines, and saved mesh titles
+//! (`agent-title/*`) are matched and applied across all hits.
 
 use super::{
     lists::PaletteCache,
@@ -8,19 +10,32 @@ use super::{
 };
 use crate::{
     error::Result,
-    fleet::Fleet,
+    fleet::{Fleet, agents as direct},
     palette_store::{PaletteStore, indexed_session},
 };
-use beep_proto::{ImportedProject, MachineSession, node::agent::folded_at};
+use beep_fleet::session_titles::SavedTitle;
+use beep_mesh::machine::sessions::{Reading, Sessions};
+use beep_proto::{
+    ImportedProject, MachineSession, SessionId,
+    node::agent::{SearchHit, SessionsReply, SessionsRequest, folded_at},
+};
+use futures::{StreamExt, stream, stream::FuturesUnordered};
+use iroh::EndpointId;
 use regex::Regex;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
+    time::{Duration, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 
 /// The most sessions one search shows.
 const MOST_HITS: usize = 64;
+/// The most saved mesh title hits resolved per query.
+const MOST_TITLE_HITS: usize = 32;
+
+/// Keyed by `(machine_id, agent, session_id)` for fast title override lookup.
+type TitleMap = HashMap<(String, String, SessionId), String>;
 
 #[tauri::command]
 pub async fn center_find_prompts(
@@ -29,9 +44,10 @@ pub async fn center_find_prompts(
     project: Option<String>,
 ) -> Result<Vec<Entry>> {
     let cache = app.state::<PaletteCache>();
-    let sessions = cache.sessions(&app);
+    let mut sessions = cache.sessions(&app);
     let fleet = app.state::<Arc<Fleet>>();
-    let machines: HashMap<_, _> = match fleet.mesh() {
+    let mesh = fleet.mesh();
+    let machines: HashMap<_, _> = match &mesh {
         Some(mesh) => mesh
             .code_hosts()
             .into_iter()
@@ -39,39 +55,129 @@ pub async fn center_find_prompts(
             .collect(),
         None => cache.machine_names(&app),
     };
+    let projects = app.state::<PaletteStore>().projects();
+    let folders = project
+        .as_deref()
+        .map(|name| project_folders(mesh.as_ref(), &projects, name))
+        .unwrap_or_default();
 
-    #[cfg(mobile)]
-    let hits = on_machines(&fleet, &query).await;
+    let (mut hits, answered) = on_machines(&fleet, &query, &folders).await;
+
     #[cfg(desktop)]
-    let hits = super::copies::find(&app, &query).await?;
+    {
+        let fallback = super::copies::find_in(&app, &query, folders.clone(), answered).await?;
+        hits.extend(fallback);
+    }
+    #[cfg(not(desktop))]
+    let _ = answered;
+
+    let saved_titles = mesh
+        .as_ref()
+        .map(beep_fleet::session_titles::list)
+        .unwrap_or_default();
+    let title_map: TitleMap = saved_titles
+        .iter()
+        .map(|saved| {
+            (
+                (
+                    saved.machine_id.clone(),
+                    saved.agent.clone(),
+                    saved.session.clone(),
+                ),
+                saved.title.clone(),
+            )
+        })
+        .collect();
+
+    let extra = resolve_title_hits(
+        &app,
+        &fleet,
+        &query,
+        &saved_titles,
+        &folders,
+        &sessions,
+        &hits,
+    )
+    .await;
+    for session in extra {
+        let activity = session
+            .last_activity
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        hits.push(Found {
+            machine: session.machine_id.clone(),
+            hit: SearchHit {
+                session: session.id.clone(),
+                activity,
+                texts: Vec::new(),
+                metadata: None,
+            },
+        });
+        sessions.push(session);
+    }
 
     Ok(entries(
         hits,
         &sessions,
-        &app.state::<PaletteStore>().projects(),
+        &projects,
         &machines,
+        &title_map,
         &query,
         project.as_deref(),
     ))
 }
 
-/// Asks each online machine at once; one that is slow or cannot search is
-/// left out.
-#[cfg(mobile)]
-async fn on_machines(fleet: &Arc<Fleet>, query: &str) -> Vec<Found> {
-    use beep_mesh::machine::sessions::{Reading, Sessions};
-    use beep_proto::node::agent::{SessionsReply, SessionsRequest};
-    use futures::{StreamExt, stream::FuturesUnordered};
-    use std::time::Duration;
+/// Recorded project folders grouped by machine, so nodes filter before the hit
+/// cap. Empty when `project` is an unimported folder or not recorded.
+fn project_folders(
+    mesh: Option<&beep_mesh::Mesh>,
+    projects: &[ImportedProject],
+    project: &str,
+) -> HashMap<EndpointId, Vec<String>> {
+    let mut by_machine: HashMap<EndpointId, Vec<String>> = HashMap::new();
+
+    if let Some(mesh) = mesh {
+        for (machine, folder) in beep_fleet::places(mesh, project) {
+            let list = by_machine.entry(machine).or_default();
+            if !list.contains(&folder) {
+                list.push(folder);
+            }
+        }
+    }
+
+    for entry in projects.iter().filter(|p| p.project == project) {
+        if let Ok(machine) = entry.machine_id.parse::<EndpointId>() {
+            let list = by_machine.entry(machine).or_default();
+            if !list.contains(&entry.folder) {
+                list.push(entry.folder.clone());
+            }
+        }
+    }
+
+    by_machine
+}
+
+/// Asks each online machine at once via `SessionsRequest::Search`; returns
+/// the hits and the set of machines that answered cleanly.
+async fn on_machines(
+    fleet: &Arc<Fleet>,
+    query: &str,
+    folders: &HashMap<EndpointId, Vec<String>>,
+) -> (Vec<Found>, HashSet<EndpointId>) {
+    if query.trim().chars().count() < 2 {
+        return (Vec::new(), HashSet::new());
+    }
 
     const WAIT: Duration = Duration::from_millis(1500);
     let mut asks: FuturesUnordered<_> = fleet
         .online()
         .into_iter()
+        .filter(|machine| folders.is_empty() || folders.contains_key(machine))
         .map(|machine| {
             let request = SessionsRequest::Search {
                 query: query.to_owned(),
                 sessions: Vec::new(),
+                folders: folders.get(&machine).cloned().unwrap_or_default(),
             };
             async move {
                 let reply = tokio::time::timeout(WAIT, async {
@@ -84,14 +190,16 @@ async fn on_machines(fleet: &Arc<Fleet>, query: &str) -> Vec<Found> {
         })
         .collect();
     let mut found = Vec::new();
+    let mut answered = HashSet::new();
 
     while let Some((machine, reply)) = asks.next().await {
         match reply {
             Ok(Ok(SessionsReply::SearchHits { hits })) => {
+                answered.insert(machine);
                 found.extend(hits.into_iter().map(|hit| Found {
                     machine: machine.to_string(),
                     hit,
-                }))
+                }));
             }
             Ok(Ok(other)) => log::debug!("{machine} did not search: {other:?}"),
             Ok(Err(e)) => log::debug!("{machine} did not search: {e:#}"),
@@ -99,16 +207,132 @@ async fn on_machines(fleet: &Arc<Fleet>, query: &str) -> Vec<Found> {
         }
     }
 
-    found
+    (found, answered)
+}
+
+/// Whether `title` contains every whitespace-separated query word (case-insensitive).
+fn title_matches(title: &str, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.chars().count() < 2 {
+        return false;
+    }
+    let lower = title.to_lowercase();
+    query.split_whitespace().all(|word| lower.contains(word))
+}
+
+/// Resolves mesh saved titles matching `query` that were not already returned
+/// by the node/copy index search, so custom renames and task titles like
+/// `Review #N` are always searchable across machines.
+async fn resolve_title_hits(
+    app: &AppHandle,
+    fleet: &Arc<Fleet>,
+    query: &str,
+    saved_titles: &[SavedTitle],
+    folders: &HashMap<EndpointId, Vec<String>>,
+    sessions: &[MachineSession],
+    already_found: &[Found],
+) -> Vec<MachineSession> {
+    let existing: HashSet<(&str, &str)> = already_found
+        .iter()
+        .flat_map(|found| {
+            let mut keys = vec![(found.machine.as_str(), found.hit.session.as_ref())];
+            if let Some(managed) = found
+                .hit
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.managed.as_ref())
+            {
+                keys.push((found.machine.as_str(), managed.as_ref()));
+            }
+            keys
+        })
+        .collect();
+    let online: HashSet<EndpointId> = fleet.online().into_iter().collect();
+
+    let candidates: Vec<(EndpointId, SavedTitle)> = saved_titles
+        .iter()
+        .filter(|saved| title_matches(&saved.title, query))
+        .filter(|saved| !existing.contains(&(saved.machine_id.as_str(), saved.session.as_ref())))
+        .filter_map(|saved| {
+            let ep = saved.machine_id.parse::<EndpointId>().ok()?;
+            if !folders.is_empty() && !folders.contains_key(&ep) {
+                return None;
+            }
+            Some((ep, saved.clone()))
+        })
+        .take(MOST_TITLE_HITS)
+        .collect();
+
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    let mut resolved = Vec::new();
+    let mut remote = Vec::new();
+
+    for (ep, saved) in candidates {
+        if let Some(live) = sessions
+            .iter()
+            .find(|s| s.machine_id == saved.machine_id && s.id == saved.session)
+        {
+            resolved.push(live.clone());
+            continue;
+        }
+        remote.push((ep, saved));
+    }
+
+    let fetched: Vec<MachineSession> = stream::iter(remote)
+        .map(|(ep, saved)| {
+            let app = app.clone();
+            let fleet = fleet.clone();
+            let is_online = online.contains(&ep);
+            async move {
+                #[cfg(desktop)]
+                if let Some((peer, found_id, activity_ms, meta)) =
+                    crate::palette_store::copies::find_session(
+                        &app,
+                        &saved.session,
+                        Some(ep),
+                        Some(ep),
+                    )
+                    .await
+                    && let Some(session) = indexed_session(
+                        peer.to_string(),
+                        fleet.host_of(peer).name,
+                        &found_id,
+                        activity_ms,
+                        &meta,
+                    )
+                {
+                    return Some(session);
+                }
+                #[cfg(not(desktop))]
+                let _ = app;
+
+                if is_online {
+                    return direct::find_session(&fleet, ep, &saved.session).await;
+                }
+                None
+            }
+        })
+        .buffer_unordered(4)
+        .filter_map(|res| async move { res })
+        .collect()
+        .await;
+
+    resolved.extend(fetched);
+    resolved
 }
 
 /// The hits of current mesh machines, newest activity first. Live metadata
-/// takes precedence when the app already has it.
+/// takes precedence when the app already has it, and saved mesh titles
+/// override harness titles.
 fn entries(
     found: Vec<Found>,
     sessions: &[MachineSession],
     projects: &[ImportedProject],
     machines: &HashMap<String, String>,
+    titles: &TitleMap,
     query: &str,
     project: Option<&str>,
 ) -> Vec<Entry> {
@@ -126,7 +350,7 @@ fn entries(
                 .as_ref()
                 .and_then(|meta| meta.managed.as_ref())
                 .unwrap_or(&hit.session);
-            let session = match listed.get(&(found.machine.as_str(), id.as_ref())) {
+            let mut session = match listed.get(&(found.machine.as_str(), id.as_ref())) {
                 Some(session) => (*session).clone(),
                 None => indexed_session(
                     found.machine.clone(),
@@ -136,11 +360,30 @@ fn entries(
                     hit.metadata.as_ref()?,
                 )?,
             };
+            if let Some(title) = titles.get(&(
+                session.machine_id.clone(),
+                session.agent.clone(),
+                session.id.clone(),
+            )) {
+                session.title = Some(title.clone());
+            }
             Some((session, found))
         })
         .collect();
-    // The listed activity is the newest; an index's may be older.
-    shown.sort_by_key(|(session, _)| std::cmp::Reverse(session.last_activity));
+    // The listed activity is the newest; an index's may be older. Prefer hits
+    // with a snippet when the same session arrived from both text and title.
+    shown.sort_by(|(a_session, a_found), (b_session, b_found)| {
+        b_session
+            .last_activity
+            .cmp(&a_session.last_activity)
+            .then_with(|| {
+                b_found
+                    .hit
+                    .texts
+                    .is_empty()
+                    .cmp(&a_found.hit.texts.is_empty())
+            })
+    });
 
     let mut seen = HashSet::new();
     shown

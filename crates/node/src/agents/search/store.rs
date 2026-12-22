@@ -36,6 +36,20 @@ impl Store {
                 Ok(text.is_some_and(|text| text.to_lowercase().contains(&word)))
             },
         )?;
+        // Whether `cwd` is `folder` or inside it.
+        db.create_scalar_function(
+            "in_folder",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |call| {
+                let cwd: Option<String> = call.get(0)?;
+                let folder: Option<String> = call.get(1)?;
+                Ok(matches!(
+                    (cwd, folder),
+                    (Some(cwd), Some(folder)) if within_folder(&cwd, &folder)
+                ))
+            },
+        )?;
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
         if version > SCHEMA {
@@ -264,6 +278,18 @@ impl Store {
     /// only those of `only` when it names any. A word of three characters
     /// or more finds its candidates by its trigrams.
     pub fn find(&self, query: &str, only: &[SessionId]) -> Result<Vec<SearchHit>> {
+        self.find_in(query, only, &[])
+    }
+
+    /// Like `find`, restricted to sessions whose `cwd` is in `folders` (or a
+    /// subfolder/worktree of one) when `folders` is non-empty, applied before
+    /// the hit cap.
+    pub fn find_in(
+        &self,
+        query: &str,
+        only: &[SessionId],
+        folders: &[String],
+    ) -> Result<Vec<SearchHit>> {
         let query = query.trim().to_lowercase();
 
         if query.chars().count() < 2 {
@@ -275,7 +301,10 @@ impl Store {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut parameters: Vec<String> = vec![serde_json::to_string(only)?];
+        let mut parameters: Vec<String> = vec![
+            serde_json::to_string(only)?,
+            serde_json::to_string(folders)?,
+        ];
         let mut conditions = Vec::new();
         let mut short = Vec::new();
 
@@ -307,7 +336,9 @@ impl Store {
 
         let sql = format!(
             "SELECT key,id,activity,metadata FROM sessions
-             WHERE (?1='[]' OR id IN (SELECT value FROM json_each(?1))) AND {}
+             WHERE (?1='[]' OR id IN (SELECT value FROM json_each(?1)))
+               AND (?2='[]' OR EXISTS (SELECT 1 FROM json_each(?2) WHERE in_folder(json_extract(metadata,'$.cwd'),value)))
+               AND {}
              ORDER BY activity DESC,id LIMIT {MOST_HITS}",
             conditions.join(" AND ")
         );
@@ -475,10 +506,28 @@ impl IndexCopy {
         self.0.find(query, only)
     }
 
+    pub fn find_in(
+        &self,
+        query: &str,
+        only: &[SessionId],
+        folders: &[String],
+    ) -> Result<Vec<SearchHit>> {
+        self.0.find_in(query, only, folders)
+    }
+
     /// Looks up a single session's metadata by its agent id or Beep managed id.
     pub fn session(&self, id: &SessionId) -> Result<Option<(SessionId, u64, SearchSession)>> {
         self.0.session(id)
     }
+}
+
+/// True when `cwd` is `folder` or inside it.
+fn within_folder(cwd: &str, folder: &str) -> bool {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    !folder.is_empty()
+        && cwd
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
 /// An FTS5 query for every trigram of `word`, each quoted so it is taken

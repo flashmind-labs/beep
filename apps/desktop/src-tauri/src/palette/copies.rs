@@ -14,7 +14,10 @@ use beep_mesh::RETRY;
 use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest};
 use futures::StreamExt;
 use iroh::EndpointId;
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tauri::{AppHandle, Manager};
 use tokio::{task::spawn_blocking, time::sleep};
 
@@ -109,11 +112,17 @@ async fn copy_from(
     Ok(())
 }
 
-/// The hits of every copy, for the window.
-pub(super) async fn find(app: &AppHandle, query: &str) -> anyhow::Result<Vec<Found>> {
+/// The hits of kept copies not already answered remotely in `skip`, scoped
+/// to `folders` per machine when non-empty.
+pub(super) async fn find_in(
+    app: &AppHandle,
+    query: &str,
+    folders: HashMap<EndpointId, Vec<String>>,
+    skip: HashSet<EndpointId>,
+) -> anyhow::Result<Vec<Found>> {
     let copies = app.state::<Arc<Copies>>().inner().clone();
     let query = query.to_owned();
-    let hits = spawn_blocking(move || copies.hits(&query)).await?;
+    let hits = spawn_blocking(move || copies.hits_in(&query, &folders, &skip)).await?;
 
     Ok(hits
         .into_iter()

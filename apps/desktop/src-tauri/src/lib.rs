@@ -549,6 +549,7 @@ pub fn run() {
             projects::page::project_machines,
             projects::page::project_sessions,
             projects::page::project_sessions_more,
+            projects::page::project_task_session,
             projects::page::project_sessions_forget,
             projects::page::projects_sessions,
             projects::page::project_syncthing,

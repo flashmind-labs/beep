@@ -356,13 +356,17 @@ pub enum SessionsRequest {
         root: String,
         paths: Vec<String>,
     },
-    /// The sessions whose prompts or agent replies hold every word of
+    /// The sessions whose prompts, replies or titles hold every word of
     /// `query`, from the node's search index. Answered with `SearchHits`; a
     /// node from before it closes the stream.
     Search {
         query: String,
         /// Only these sessions, by the agent's own id; any when empty.
         sessions: Vec<SessionId>,
+        /// Only sessions in these folders (or a subfolder or worktree of one);
+        /// any when empty. Nodes from before this field ignore it.
+        #[serde(default)]
+        folders: Vec<String>,
     },
     /// Follows the node's search index from row `after` of index `epoch`:
     /// `IndexRows` batches up to the newest row, then each change as it

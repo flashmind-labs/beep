@@ -45,7 +45,8 @@ import { planStarts, type StartEntry, type StartRow } from "../../stores/project
 import type { Outcome } from "../../stores/project/openlist.ts";
 import { fixPrompt, runTarget, type RunDetail } from "./runs.tsx";
 import { conflictPrompt, type Conflict } from "./filesync.ts";
-import { state, sessionsOf, gitOf, syncChanged } from "../../stores/center/state.ts";
+import { state, sessionsOf, gitOf, syncChanged, homeDataChanged } from "../../stores/center/state.ts";
+import { taskSessions } from "../../stores/project/task-session.ts";
 import { currentLocation, go } from "../center/nav.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { barPlaced, pa, pc, projectChanged } from "../../stores/project/barstate.ts";
@@ -551,7 +552,8 @@ export async function startReview(name: string, pr: ReviewedPr, pick: ProjectPic
 /// A review of `pr` reads the forge diff and inspects the PR head by ref.
 async function reviewTask(name: string, pr: ReviewedPr) {
   await ensureSessions().catch(e => console.warn("agent sessions:", e));
-  const earlier = earlierReview(name, pr.number);
+  const earlier = earlierReview(name, pr.number)
+    ?? await taskSessions.resolve(name, taskTitle({ kind: "review", number: pr.number }));
   const target: BarTarget = { kind: "review", task: { kind: "review", number: pr.number }, earlier };
   return { prompt: reviewPrompt(pr, forgeOf(pr.url), earlier !== null), target };
 }
@@ -868,16 +870,33 @@ export function agentButtons(redraw: () => void) {
 /// name among the project's sessions on every machine, as it is now.
 export const earlierReview = (project: string, number: number) => sessionFor(project, { kind: "review", number }, null);
 
+const redrawTaskSessions = () => {
+  projectChanged.notify();
+  homeDataChanged.notify();
+};
+
+listen("session-retitled", () => {
+  taskSessions.forgetAll();
+  redrawTaskSessions();
+});
+listen("reconnected", () => {
+  taskSessions.forgetAll();
+});
+
 /// The session of `project` started for `task`, as it is now: the newest
 /// named for it on any machine, else the newest chat in `worktree` when the
 /// task made its own (as a session started before tasks named theirs),
-/// which is named for it then.
+/// which is named for it then, else a mesh-title lookup across all history.
 function sessionFor(project: string, task: SessionTask, worktree: BarTarget | null): TaskSession | null {
   const found = taskSession(projectSessions(project), task);
   if (found) return sameSession(found) ?? found;
   const earlier = worktree?.kind === "issue" ? branchSession(project, worktree) : null;
-  if (earlier) nameSession(earlier, task);
-  return earlier;
+  if (earlier) {
+    nameSession(earlier, task);
+    return earlier;
+  }
+  const resolved = taskSessions.lookup(project, taskTitle(task), redrawTaskSessions);
+  return resolved ? sameSession(resolved) ?? resolved : null;
 }
 
 /// The agent button of a task whose session exists: while it works it shows
@@ -916,7 +935,9 @@ function nameSession(s: Pick<TaskSession, "machine_id" | "agent" | "id">, task: 
   const key = `${s.machine_id}\0${s.agent}\0${s.id}`;
   if (named.has(key)) return;
   named.add(key);
-  invoke("agent_title_save", { machineId: s.machine_id, agent: s.agent, session: s.id, title: taskTitle(task) })
+  const title = taskTitle(task);
+  taskSessions.forgetTitle(title);
+  invoke("agent_title_save", { machineId: s.machine_id, agent: s.agent, session: s.id, title })
     .catch(e => console.warn("session title:", e));
 }
 

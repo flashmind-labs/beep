@@ -354,3 +354,50 @@ fn session_lookup_finds_by_agent_id_and_managed_id() -> Result<()> {
     assert_eq!(copy.session(&SessionId::from("missing"))?, None);
     Ok(())
 }
+
+#[test]
+fn folder_filter_applies_before_hit_cap_and_matches_worktrees() -> Result<()> {
+    let mut store = Store::open(Path::new(":memory:"))?;
+    let target_meta = SearchSession {
+        agent: "agy".into(),
+        cwd: "/srv/widget/.worktrees/pr-307".into(),
+        title: Some("Review VPN meteredness".into()),
+        started_at: 10,
+        managed: None,
+    };
+    store.save(
+        &indexed("target", 1, true),
+        &texts(&["review android vpn"]),
+        Progress::NEW,
+    )?;
+    store.set_metadata(&SessionId::from("target"), 1, &target_meta)?;
+
+    for i in 0..70_u64 {
+        let id = format!("other-{i}");
+        let meta = SearchSession {
+            agent: "claude".into(),
+            cwd: "/srv/widget-extra".into(),
+            title: Some(format!("Review {i}")),
+            started_at: 100 + i,
+            managed: None,
+        };
+        store.save(
+            &indexed(&id, 100 + i, true),
+            &texts(&["review something else"]),
+            Progress::NEW,
+        )?;
+        store.set_metadata(&SessionId::from(id.as_str()), 100 + i, &meta)?;
+    }
+
+    let global = store.find("review", &[])?;
+    assert_eq!(global.len(), usize::try_from(MOST_HITS)?);
+    assert!(
+        !global.iter().any(|hit| hit.session.as_ref() == "target"),
+        "without folder filter, target falls past MOST_HITS"
+    );
+
+    let scoped = store.find_in("review", &[], &["/srv/widget".to_owned()])?;
+    let ids: Vec<&str> = scoped.iter().map(|hit| hit.session.as_ref()).collect();
+    assert_eq!(ids, ["target"]);
+    Ok(())
+}

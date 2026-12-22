@@ -156,8 +156,18 @@ impl SearchIndex {
         query: String,
         only: Vec<SessionId>,
     ) -> anyhow::Result<Vec<SearchHit>> {
+        self.find_in(query, only, Vec::new()).await
+    }
+
+    /// Like `find`, restricted to `folders` when non-empty.
+    pub async fn find_in(
+        self: &Arc<Self>,
+        query: String,
+        only: Vec<SessionId>,
+        folders: Vec<String>,
+    ) -> anyhow::Result<Vec<SearchHit>> {
         let index = self.clone();
-        spawn_blocking(move || index.reader().find(&query, &only)).await?
+        spawn_blocking(move || index.reader().find_in(&query, &only, &folders)).await?
     }
 
     /// Drops what the index holds of session `id`, as when it was deleted.

@@ -56,7 +56,15 @@ fn legacy_hits_use_listed_metadata_and_come_newest_first_with_an_excerpt() {
         ("gpu-box".into(), "gpu-box".into()),
     ]
     .into();
-    let shown = entries(hits, &sessions, &[], &machines, "retry", None);
+    let shown = entries(
+        hits,
+        &sessions,
+        &[],
+        &machines,
+        &TitleMap::new(),
+        "retry",
+        None,
+    );
     let snippets: Vec<_> = shown.iter().map(|entry| entry.snippet.as_deref()).collect();
     assert_eq!(snippets, [Some("retry in new"), Some("retry in old")]);
 }
@@ -105,6 +113,7 @@ fn project_scope_filters_before_hit_cap() {
         &sessions,
         &projects,
         &machines,
+        &TitleMap::new(),
         "retry",
         Some("acme/widget"),
     );
@@ -156,7 +165,7 @@ fn copied_history_opens_without_projects_or_listed_sessions() -> anyhow::Result<
         })
         .collect();
     let machines = [("build-box".into(), "Build box".into())].into();
-    let entries = entries(found, &[], &[], &machines, "retry", None);
+    let entries = entries(found, &[], &[], &machines, &TitleMap::new(), "retry", None);
     let [entry] = entries.as_slice() else {
         panic!("expected one historical hit");
     };
@@ -198,4 +207,30 @@ fn snippet_is_one_excerpt_without_mentions() {
         Some("the focus is on the input and ask @alice")
     );
     assert_eq!(snippet(&texts, "image"), None);
+}
+
+#[test]
+fn mesh_titles_override_indexed_titles_and_match_queries() {
+    let mut s = session("build-box", "s-307", 50);
+    s.title = Some("Agent generated title".into());
+    let titles: TitleMap = [(
+        ("build-box".into(), "codex".into(), SessionId::from("s-307")),
+        "Review #307".into(),
+    )]
+    .into();
+    let machines = [("build-box".into(), "build-box".into())].into();
+    let hits = vec![found("build-box", "s-307", 50)];
+    let shown = entries(hits, &[s], &[], &machines, &titles, "retry", None);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].title, "Review #307");
+    assert_eq!(
+        shown[0]
+            .session
+            .as_ref()
+            .and_then(|row| row.title.as_deref()),
+        Some("Review #307")
+    );
+    assert!(title_matches("Review #307", "review 307"));
+    assert!(!title_matches("Review #307", "review 308"));
+    assert!(!title_matches("Review #307", "r"));
 }

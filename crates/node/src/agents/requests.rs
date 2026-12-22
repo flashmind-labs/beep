@@ -256,9 +256,13 @@ pub async fn serve_sessions(
                 .stream(send_index(tx, rx, &agents.search, &epoch, after))
                 .await;
         }
-        SessionsRequest::Search { query, sessions } => match agents.search.get() {
+        SessionsRequest::Search {
+            query,
+            sessions,
+            folders,
+        } => match agents.search.get() {
             Some(index) => index
-                .find(query, sessions)
+                .find_in(query, sessions, folders)
                 .await
                 .map_or_else(failed, |hits| SessionsReply::SearchHits { hits }),
             None => failed("this node's search index is not open yet"),

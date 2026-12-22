@@ -3,17 +3,24 @@
 use crate::{
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines, files as direct,
+        Fleet, Machines, agents as direct_agents, files as direct,
         projects::{FleetState, desk},
         session_lists::{ListId, SessionLists, SessionRow, SessionsPage},
         session_mirror::SessionMirror,
         view_signal::{Change, View, ring},
     },
+    palette_store::places::within,
 };
 use beep_fleet::Session;
 use beep_proto::{ProjectMachine, SyncthingPlace, node::events::Topic};
+use futures::{StreamExt, stream};
+use iroh::EndpointId;
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 use tauri::{AppHandle, Manager, State, Window};
 
 /// Where `project` has a checkout recorded in the mesh, nearest first.
@@ -53,6 +60,114 @@ pub async fn project_sessions_more(
     project: String,
 ) -> Result<Option<SessionsPage>> {
     Ok(lists.more(ListId::Project(project)).await)
+}
+
+/// Resolves the newest session of `project` whose saved mesh title equals
+/// `title` (such as `Review #307` or `Issue #52`), independent of session list
+/// pagination.
+#[tauri::command]
+pub async fn project_task_session(
+    app: AppHandle,
+    fleet: Machines<'_>,
+    project: String,
+    title: String,
+) -> Result<Option<SessionRow>> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(mesh) = fleet.mesh() else {
+        return Ok(None);
+    };
+    let mut folders_by_machine: HashMap<EndpointId, Vec<String>> = HashMap::new();
+    for (machine, folder) in beep_fleet::places(&mesh, &project) {
+        folders_by_machine.entry(machine).or_default().push(folder);
+    }
+    if folders_by_machine.is_empty() {
+        return Ok(None);
+    }
+
+    let candidates: Vec<_> = beep_fleet::session_titles::list(&mesh)
+        .into_iter()
+        .filter(|saved| saved.title == title)
+        .filter_map(|saved| {
+            let ep = saved.machine_id.parse::<EndpointId>().ok()?;
+            folders_by_machine.contains_key(&ep).then_some((ep, saved))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    let mirrored = app.state::<Arc<SessionMirror>>().current();
+    let online: HashSet<EndpointId> = fleet.online().into_iter().collect();
+    let fleet = fleet.inner().clone();
+    let folders_by_machine = Arc::new(folders_by_machine);
+
+    let mut matched: Vec<beep_proto::MachineSession> = stream::iter(candidates)
+        .map(|(ep, saved)| {
+            let app = app.clone();
+            let fleet = fleet.clone();
+            let folders = folders_by_machine.clone();
+            let live = mirrored
+                .iter()
+                .find(|s| s.machine_id == saved.machine_id && s.id == saved.session)
+                .cloned();
+            let is_online = online.contains(&ep);
+
+            async move {
+                let session = if let Some(live) = live {
+                    Some(live)
+                } else {
+                    #[cfg(desktop)]
+                    let copied = crate::palette_store::copies::find_session(
+                        &app,
+                        &saved.session,
+                        Some(ep),
+                        Some(ep),
+                    )
+                    .await
+                    .and_then(|(peer, found_id, activity_ms, meta)| {
+                        crate::palette_store::indexed_session(
+                            peer.to_string(),
+                            fleet.host_of(peer).name,
+                            &found_id,
+                            activity_ms,
+                            &meta,
+                        )
+                    });
+                    #[cfg(not(desktop))]
+                    let copied = {
+                        let _ = app;
+                        None
+                    };
+
+                    if copied.is_some() {
+                        copied
+                    } else if is_online {
+                        direct_agents::find_session(&fleet, ep, &saved.session).await
+                    } else {
+                        None
+                    }
+                }?;
+
+                let allowed = folders
+                    .get(&ep)
+                    .is_some_and(|list| list.iter().any(|folder| within(&session.cwd, folder)));
+                allowed.then_some(session)
+            }
+        })
+        .buffer_unordered(4)
+        .filter_map(|res| async move { res })
+        .collect()
+        .await;
+
+    matched.sort_by_key(|session| Reverse(session.last_activity));
+    Ok(matched.into_iter().next().map(|mut session| {
+        beep_fleet::session_titles::apply(&mesh, &mut session);
+        SessionRow::from(session)
+    }))
 }
 
 /// This window no longer shows `project`'s sessions: once no window does, the list is not
