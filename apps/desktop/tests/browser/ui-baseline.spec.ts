@@ -327,21 +327,25 @@ test("home PRs and issues sorted", async ({ page }) => {
     await page.getByRole("button", { name: kind }).click();
     await page.getByRole("menuitemradio", { name: label }).click();
   };
+  // The groups sit in two columns, each with its place in the sort as its order.
+  const numbers = (list: string) => page.locator(`#sec-${list} .pj-active`).evaluateAll(groups => groups
+    .sort((a, b) => Number(getComputedStyle(a).order) - Number(getComputedStyle(b).order))
+    .flatMap(group => [...group.querySelectorAll(".num")].map(number => number.textContent)));
   await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] } });
   await page.getByRole("tab", { name: /^PRs\s+5$/ }).click();
-  await expect(page.locator("#sec-prs .pl-row.repo")).toHaveCount(3);
+  await expect(page.locator("#sec-prs .pj-active")).toHaveCount(3);
   // The sort orders the cards, then each card's items.
   await sortBy(/Sort PRs/, "Recent activity");
-  await expect(page.locator("#sec-prs .pl-row.it .num")).toHaveText(["#412", "#398", "#88", "#85", "#31"]);
+  await expect.poll(() => numbers("prs")).toEqual(["#412", "#398", "#88", "#85", "#31"]);
   await baseline(page, "home-git-activity");
   await sortBy(/Sort PRs/, "Newest");
-  await expect(page.locator("#sec-prs .pl-row.it .num")).toHaveText(["#31", "#85", "#88", "#398", "#412"]);
+  await expect.poll(() => numbers("prs")).toEqual(["#31", "#85", "#88", "#398", "#412"]);
 
   await page.getByRole("tab", { name: /^Issues\s+3$/ }).click();
-  await expect(page.locator("#sec-issues .pl-row.repo")).toHaveCount(3);
-  await expect(page.locator("#sec-issues .pl-row.it .num")).toHaveText(["#12", "#14", "#377"]);
+  await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
+  await expect.poll(() => numbers("issues")).toEqual(["#12", "#14", "#377"]);
   await sortBy(/Sort issues/, "Recent activity");
-  await expect(page.locator("#sec-issues .pl-row.it .num")).toHaveText(["#14", "#377", "#12"]);
+  await expect.poll(() => numbers("issues")).toEqual(["#14", "#377", "#12"]);
 });
 
 test("sidebar groups folded and collapsed", async ({ page }) => {

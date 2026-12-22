@@ -38,13 +38,13 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
 
 test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
-  const many = Array.from({ length: 20 }, (_, index) => item(10 + index, "issue", "other/long"));
+  const many = Array.from({ length: 30 }, (_, index) => item(10 + index, "issue", "other/long"));
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
 
   await page.getByRole("tab", { name: /^PRs\s+1$/ }).click();
-  const prCards = page.locator("#sec-prs .rp-groups > section"), prCard = prCards.filter({ hasText: "example/widget" });
+  const prCards = page.locator("#sec-prs .pj-active"), prCard = prCards.filter({ hasText: "example/widget" });
   await expect(prCards).toHaveCount(1);
-  await expect(prCard.locator(".pl-row.repo")).toContainText("1 PR");
+  await expect(prCard.locator("h4")).toContainText("1");
   await expect(prCard.locator(".it")).toHaveCount(1);
 
   const row = prCard.locator(".it", { hasText: "Change 1" }), review = row.getByRole("button", { name: "Review", exact: true });
@@ -52,19 +52,19 @@ test("Home lists pull requests and issues in separate tabs as a group per reposi
   await row.hover();
   await expect(review).toBeVisible();
 
-  await page.getByRole("tab", { name: /^Issues\s+22$/ }).click();
-  const issueCards = page.locator("#sec-issues .rp-groups > section"), issueCard = issueCards.filter({ hasText: "example/widget" });
+  await page.getByRole("tab", { name: /^Issues\s+32$/ }).click();
+  const issueCards = page.locator("#sec-issues .pj-active"), issueCard = issueCards.filter({ hasText: "example/widget" });
   await expect(issueCards).toHaveCount(2);
-  await expect(issueCard.locator(".pl-row.repo")).toContainText("2 issues");
+  await expect(issueCard.locator("h4")).toContainText("2");
   await expect(issueCard.locator(".it")).toHaveCount(2);
 
   // Two repositories share the rows: the longer one keeps the rest behind a button.
   const long = issueCards.filter({ hasText: "other/long" });
-  await expect(long.locator(".it")).toHaveCount(15);
+  await expect(long.locator(".it")).toHaveCount(25);
   await long.getByRole("button", { name: "Show 5 more in other/long" }).click();
-  await expect(long.locator(".it")).toHaveCount(20);
+  await expect(long.locator(".it")).toHaveCount(30);
   await long.getByRole("button", { name: "Show fewer in other/long" }).click();
-  await expect(long.locator(".it")).toHaveCount(15);
+  await expect(long.locator(".it")).toHaveCount(25);
 
   await long.getByRole("button", { name: /^other\/long/ }).click();
   await expect(long.locator(".it")).toHaveCount(0);
@@ -97,8 +97,7 @@ test("Home PRs defers desktop PR session lookups until hover and handles many au
   await expect(page.locator("#sec-prs .it").first().getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
   expect((await lookups()).length).toBe(24);
 
-  // The repository's name keeps its own line beside the group's button.
-  const name = page.locator("#sec-prs .pl-row.repo .t b");
+  const name = page.locator("#sec-prs .pj-active-name b");
   expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
@@ -142,27 +141,27 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
   const day = 86_400_000, now = Date.now();
   const item = (repo: string, number: number, ago: number, over = {}) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at: now - ago * day, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [], ...over });
   const items = [
-    ...Array.from({ length: 5 }, (_, index) => item("example/busy", index + 1, 1 + index)),
+    ...Array.from({ length: 7 }, (_, index) => item("example/busy", index + 1, 1 + index)),
     item("example/mine", 50, 90, { assigned: true, title: "Fix the feed", labels: ["bug", "engine", "testing", "audio"] }),
     ...Array.from({ length: 10 }, (_, index) => item(`example/quiet-${index}`, 100 + index, 60 + index)),
   ];
   const error = `example/lost: Could not read the issues host: ${"unknown host ".repeat(30)}`;
   await openDesktop(page, false, { git_items: { hosts: [{ error }], items }, agent_hosts: [] });
   await page.getByRole("tab", { name: /^Issues/ }).click();
-  const section = page.locator("#sec-issues"), rows = section.locator(".it"), group = (name: string) => section.getByRole("region", { name });
+  const section = page.locator("#sec-issues"), rows = section.locator(".it"), group = (name: string) => section.locator(".pj-active").filter({ has: page.getByTitle(name, { exact: true }) });
 
   const quiet = section.getByRole("button", { name: /^10 quiet repositories/ });
-  await expect(section.locator(".pl-row.repo")).toHaveCount(3);
-  await expect(group("example/busy").locator(".it")).toHaveCount(3);
+  await expect(section.locator(".pj-active")).toHaveCount(2);
+  await expect(group("example/busy").locator(".it")).toHaveCount(5);
   await expect(group("example/mine")).toContainText("1 needs you");
-  await expect(rows).toHaveCount(4);
+  await expect(rows).toHaveCount(6);
   await quiet.click();
-  await expect(section.locator(".pl-row.repo")).toHaveCount(13);
+  await expect(section.locator(".pj-active")).toHaveCount(12);
   await group("example/quiet-0").getByRole("button", { name: /^example\/quiet-0/ }).click();
-  await expect(rows).toHaveCount(5);
+  await expect(rows).toHaveCount(7);
 
-  // A row shows two labels, and a failed host takes one line until clicked.
-  await expect(group("example/mine").locator(".pj-tag")).toHaveText(["bug", "engine", "+2"]);
+  // A row shows one label, and a failed host takes one line until clicked.
+  await expect(group("example/mine").locator(".pj-tag")).toHaveText(["bug", "+3"]);
   const note = section.locator(".git-err"), height = async () => (await note.boundingBox())!.height;
   const line = await height();
   await note.click();
@@ -180,7 +179,7 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
   await expect(section).toContainText("No issues match.");
   await section.getByRole("button", { name: "Show all" }).click();
   await expect(search).toHaveValue("");
-  await expect(rows).toHaveCount(5);
+  await expect(rows).toHaveCount(7);
 
   await section.getByRole("button", { name: "Needs you 1" }).click();
   await expect(rows).toHaveText(/#50/);

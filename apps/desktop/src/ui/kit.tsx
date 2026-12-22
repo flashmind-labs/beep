@@ -6,6 +6,7 @@ import parse from "html-react-parser";
 import { copy } from "./clipboard.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import type { DropdownProps } from "./dropdown.tsx";
+import { spoken } from "./format.ts";
 
 const LoadedDropdown = lazy(() => import("./dropdown.tsx").then(({ Dropdown }) => ({ default: Dropdown<string> })));
 
@@ -35,6 +36,42 @@ export function ProjectLabel({ name, color }: { name: string; color: string | nu
     {color && <span className="cc-pdot" style={{ background: color }}/>}
     <span className="pj-active-name">{split > 0 && <span>{name.slice(0, split)}</span>}<b>{name.slice(split)}</b></span>
   </>;
+}
+
+/// A project's rows under its name in `ProjectColumns`: `size` is how many it holds unfolded,
+/// `note` a chip beside its name, `visit` its button and `links` the window gestures of its name.
+export interface ProjectGroup {
+  key: string; name: string; title: string; color: string | null; count: number; size: number; note: string | null;
+  open: boolean; toggle(): void; links: ButtonProps | null; visit: ReactNode; rows: ReactNode;
+}
+
+/// Groups of rows by project, in two columns where they fit.
+export function ProjectColumns({ groups }: { groups: ProjectGroup[] }) {
+  // Balance by unfolded height so folding a group never moves another across the page.
+  const columns: ReactNode[][] = [[], []];
+  const heights = [0, 0];
+  groups.forEach(({ key, name, title, color, count, size, note, open, toggle, links, visit, rows }, order) => {
+    const column = heights[0] <= heights[1] ? 0 : 1;
+    heights[column] += size + 1;
+
+    columns[column].push(<section className="pj-active" key={key} style={{ order }}>
+      <h4>
+        <Button look="plain" className="pj-fold" aria-expanded={open} aria-label={spoken(name, note)} title={title} {...links} onClick={toggle}>
+          <span className={open ? "twist open" : "twist"}><Icon name="chev"/></span>
+          <ProjectLabel name={name} color={color}/>
+          {note && <span className="chip wait">{note}</span>}
+          <small>{count}</small>
+        </Button>
+        {visit}
+      </h4>
+      {open && rows}
+    </section>);
+  });
+
+  return <div className="bd-projects">
+    <div>{columns[0]}</div>
+    {columns[1].length > 0 && <div>{columns[1]}</div>}
+  </div>;
 }
 
 /// A section: its head (title, count, then `action`) over a panel of `children`.

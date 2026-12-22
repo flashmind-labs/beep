@@ -27,9 +27,9 @@ import { onClosing } from "../../stores/agents/closing.ts";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { windowHost } from "../../parts/center/window-shell.tsx";
 import { glide, glideTo } from "../../ui/motion.ts";
-import { RepoGroups, type RepoLine } from "../project/outside-lists.tsx";
+import { RepoGroups, type HomeRepo } from "../project/outside-lists.tsx";
 import { HomeShell, type HomeTab } from "./home-shell.tsx";
-import { HomeOverview } from "./home-overview.tsx";
+import { HomeOverview, projectColor } from "./home-overview.tsx";
 import { HomeMachines } from "../machines/home-machines-view.tsx";
 
 const SORT_KEY = "beep.git.sort";
@@ -85,7 +85,7 @@ function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; i
 }
 
 /// A line per repository. A `narrowed` list opens them all, so every match shows.
-function repoLines(view: Pick<GitItemsView, "items">, sort: GitSort, narrowed: boolean, now: number): RepoLine[] {
+function repoLines(view: Pick<GitItemsView, "items">, sort: GitSort, narrowed: boolean, now: number): HomeRepo[] {
   const machines = state.home?.machines?.filter(m => m.can_host !== false);
   const latest = (items: readonly GitItemRow[]) => Math.max(...items.map(item => itemTime(sort, item)));
   const rows = projectsWithOpen(view, projectRows() || []);
@@ -94,7 +94,7 @@ function repoLines(view: Pick<GitItemsView, "items">, sort: GitSort, narrowed: b
   return rows.map(row => {
     const importing = rowImports.get(row.key), project = row.project;
     const start = project && { continue: (item: GitItemRow) => continueButton(item, project, machines), review: (item: GitItemRow) => reviewButton(item, project, machines), menu: (item: GitItemRow) => itemMenu(item, project, machines) };
-    return { key: row.key, name: row.repo, failed: importing && importing !== "busy" ? importing.error : null, last: row.last, waiting: row.waiting, open: narrowed || !startsFolded(row, rows.length, now), items: row.items, start: start || null,
+    return { key: row.key, name: row.repo, failed: importing && importing !== "busy" ? importing.error : null, last: row.last, waiting: row.waiting, color: projectColor(project?.name ?? null), open: narrowed || !startsFolded(row, rows.length, now), items: row.items, start: start || null,
       action: project ? { label: "Open project", project: project.name, windowProps: projectWindowProps(project.name), run: () => openFromMain({ view: "projects", arg: { project: project.name } }, project.name) } : { label: importing === "busy" ? "Importing…" : "Import project", disabled: importing === "busy", run: () => { void quickImport(row); } } };
   });
 }

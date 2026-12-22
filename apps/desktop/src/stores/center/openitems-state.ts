@@ -114,8 +114,8 @@ export function matchesQuery(item: Pick<GitItemRow, "number" | "title" | "repo" 
 }
 
 /// The rows Home's list shares between its repositories, and the fewest each one shows.
-const ROWS_SHARED = 30;
-const ROWS_LEAST = 3;
+const ROWS_SHARED = 50;
+const ROWS_LEAST = 5;
 /// How long a repository goes without activity before a crowded list folds it.
 const QUIET_MS = 30 * 86_400_000;
 

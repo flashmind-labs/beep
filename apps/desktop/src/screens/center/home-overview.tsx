@@ -30,7 +30,7 @@ import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, ChipToggle, LineRow, ProjectLabel, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
+import { Button, ChipToggle, LineRow, ProjectColumns, type ProjectGroup, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
@@ -53,7 +53,7 @@ function runningStatus(row: RunningAgent, home: HomeView, doing: boolean) {
 }
 
 /// A project's colour, the same as its dot in the sidebar; null for no listed project.
-function projectColor(project: string | null) {
+export function projectColor(project: string | null) {
   const at = project === null ? -1 : (projectRows() || []).findIndex(row => row.name === project);
   return at < 0 ? null : PROJECT_COLORS[at % PROJECT_COLORS.length];
 }
@@ -460,33 +460,17 @@ export function OpenProjects({ home, since }: { home: HomeView; since: number })
 
   const names = new Map(projectRows()?.map(row => [row.name, projectName(row)]));
   const projects = [...groups].sort(([a], [b]) => Number(a === null) - Number(b === null));
-  // Balance by expanded height so folding a group never moves another across the page.
-  const columns: ReactNode[][] = [[], []];
-  const heights = [0, 0];
-  projects.forEach(([project, rows], order) => {
-    const column = heights[0] <= heights[1] ? 0 : 1;
-    heights[column] += rows.length + 1;
-    const color = rows[0].color;
+  const columns = projects.map(([project, rows]): ProjectGroup => {
     const name = project === null ? "Other folders" : names.get(project) ?? project;
-    const links = project !== null && color !== null ? projectWindowProps(project) : null;
-    const inWindow = project !== null && openWindows.has(project);
-    const shut = folded.has(project);
+    const color = rows[0].color, links = project !== null && color !== null ? projectWindowProps(project) : null;
 
-    columns[column].push(<section className="pj-active" key={project ?? ""} style={{ order }}>
-      <h4>
-        <Button look="plain" className="pj-fold" aria-expanded={!shut} aria-label={name}
-          title={project ?? name} {...links?.clicks} {...links?.menu} onClick={() => fold(project)}>
-          <span className={shut ? "twist" : "twist open"}><Icon name="chev"/></span>
-          <ProjectLabel name={name} color={color}/>
-          <small>{rows.length}</small>
-        </Button>
-        {project !== null && links && <Button look="quiet" small className="pj-visit" title={`Open ${name}`} aria-label={`Open ${name}`}
-          {...links.clicks} {...links.menu} onClick={() => openFromMain({ view: "projects", arg: { project } }, project)}>
-          {inWindow ? <WindowMark/> : <Icon name="folder" size={13}/>}
-        </Button>}
-      </h4>
-      {!shut && rows.map(card => <CardRow key={card.key} card={{ ...card, color: null }}/>)}
-    </section>);
+    return { key: project ?? "", name, title: project ?? name, color, count: rows.length, size: rows.length, note: null,
+      open: !folded.has(project), toggle: () => fold(project), links: links && { ...links.clicks, ...links.menu },
+      visit: project !== null && links && <Button look="quiet" small className="pj-visit" title={`Open ${name}`} aria-label={`Open ${name}`}
+        {...links.clicks} {...links.menu} onClick={() => openFromMain({ view: "projects", arg: { project } }, project)}>
+        {openWindows.has(project) ? <WindowMark/> : <Icon name="folder" size={13}/>}
+      </Button>,
+      rows: rows.map(card => <CardRow key={card.key} card={{ ...card, color: null }}/>) };
   });
 
   return <div className="pj-open">
@@ -494,10 +478,7 @@ export function OpenProjects({ home, since }: { home: HomeView; since: number })
       {working > 0 && <small>{working} working</small>}
       <ChipToggle label="Previews" icon="layers" selected={previews} onToggle={togglePreviews}/>
     </SectionHead>
-    <div className="bd-projects">
-      <div>{columns[0]}</div>
-      {columns[1].length > 0 && <div>{columns[1]}</div>}
-    </div>
+    <ProjectColumns groups={columns}/>
   </div>;
 }
 

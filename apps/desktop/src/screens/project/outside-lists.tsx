@@ -1,9 +1,9 @@
-import { useOpensInOtherWindow, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { useOpenProjectWindows, useOpensInOtherWindow, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { formatAgo, plural } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button, WindowMark } from "../../ui/kit.tsx";
+import { Button, ProjectColumns, Spinner, WindowMark, type ProjectGroup } from "../../ui/kit.tsx";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import { itemChips, itemTime, itemsShown, type GitItemRow, type GitSort } from "../../stores/center/openitems-state.ts";
@@ -14,11 +14,14 @@ const FOUND_SHOWN = 5;
 
 /// Open or closed, kept for the window's lifetime. A key not set yet takes its default.
 const toggled = new Map<string, boolean>();
-function useFold(key: string, initial: boolean) {
+function useFolds() {
   const [, redraw] = useState(0);
-  const open = toggled.get(key) ?? initial;
-  return [open, () => { toggled.set(key, !open); redraw(n => n + 1); }] as const;
+  return (key: string, initial: boolean) => {
+    const open = toggled.get(key) ?? initial;
+    return [open, () => { toggled.set(key, !open); redraw(n => n + 1); }] as const;
+  };
 }
+const useFold = (key: string, initial: boolean) => useFolds()(key, initial);
 
 /// A click on a button inside a row does its own work and leaves the row alone.
 const act = (event: MouseEvent, run: () => void) => { event.stopPropagation(); run(); };
@@ -29,9 +32,8 @@ function Fold({ id, title, count, note, children }: { id: string; title: string;
 }
 
 /// A repository's line: `open` unfolds its items at first, `action` is its one button.
-/// `waiting` counts the items that need you, null where the list does not say.
 /// `start` starts an agent on an item; only a project's items have it.
-export interface RepoLine { key: string; name: string; failed: string | null; last: number; waiting: number | null; open: boolean; items: GitItemRow[]; action: { project?: string; windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
+export interface RepoLine { key: string; name: string; failed: string | null; last: number; open: boolean; items: GitItemRow[]; action: { project?: string; windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
 /// Continue and Review, agent buttons that start at once, and the item's menu.
 interface ItemStart { continue(item: GitItemRow): AgentButtonItem; review(item: GitItemRow): AgentButtonItem; menu(item: GitItemRow): MenuItem[] }
 
@@ -40,27 +42,20 @@ function counts(items: GitItemRow[]) {
   return [prs && plural(prs, "PR", "PRs"), items.length > prs && plural(items.length - prs, "issue", "issues")].filter(Boolean).join(" · ");
 }
 
-/// A repository's line and its items. `foldKey` keeps whether it is open; past `limit`
-/// items, the rest wait behind a button.
-function RepoLines({ repo, sort = "default", foldKey = `repo:${repo.key}`, limit = Infinity, open }: { repo: RepoLine; sort?: GitSort; foldKey?: string; limit?: number; open(url: string): void }) {
-  const [shown, toggle] = useFold(foldKey, repo.open);
-  const [all, toggleAll] = useFold(`${foldKey}:all`, false);
+function RepoLines({ repo, open }: { repo: RepoLine; open(url: string): void }) {
+  const [shown, toggle] = useFold(`repo:${repo.key}`, repo.open);
   const otherWindow = useOpensInOtherWindow(repo.action.project);
-  const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
-  const hidden = items.length - limit;
-
   return <>
     <div className="pl-row repo" onClick={toggle}>
-      <button type="button" className="t" aria-expanded={shown} title={repo.name}><span className="twist"><Icon name="twist" /></span><b>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span>{!!repo.waiting && <span className="chip wait">{repo.waiting} need{repo.waiting === 1 ? "s" : ""} you</span>}</button>
+      <button type="button" className="t" aria-expanded={shown} title={repo.name}><span className="twist"><Icon name="twist" /></span><b>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></button>
       <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={event => act(event, repo.action.run)}>{repo.action.label}{otherWindow && <WindowMark />}</Button></span></span>
     </div>
-    {shown && (all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}
-    {shown && hidden > 0 && <Button className="pl-more" look="quiet" small aria-label={`${all ? "Show fewer" : `Show ${hidden} more`} in ${repo.name}`} onClick={toggleAll}>{all ? "Show fewer" : `Show ${hidden} more`}</Button>}
+    {shown && repo.items.map(item => <ItemLine key={item.url} item={item} repo={null} at={item.updated_at} start={repo.start} open={open} />)}
   </>;
 }
 
 /// The labels a row shows before "+N".
-const LABELS_SHOWN = 2;
+const LABELS_SHOWN = 1;
 
 function Labels({ labels }: { labels: string[] }) {
   const rest = labels.slice(LABELS_SHOWN);
@@ -94,18 +89,41 @@ export function RepoSection({ id, title, note, repos, sort, open }: { id: string
   </Fold>;
 }
 
-/// Home's open PRs or issues in one list, a group per repository. Those that start folded
-/// share one line at the end. `filter` names what narrows the list, so what is folded in
-/// one search stays out of the next.
-export function RepoGroups({ repos, sort, filter, open }: { repos: RepoLine[]; sort: GitSort; filter: string; open(url: string): void }) {
-  const [quietShown, toggleQuiet] = useFold(`home:${filter}:quiet`, false);
-  const quiet = repos.filter(repo => !repo.open), limit = itemsShown(repos.length);
-  const group = (repo: RepoLine) => <section key={`${filter} ${repo.key}`} aria-label={repo.name}><RepoLines repo={repo} sort={sort} foldKey={`home:${filter}:${repo.key}`} limit={limit} open={open} /></section>;
+/// A repository on Home: `waiting` counts the items that need you, `color` is its project's.
+export interface HomeRepo extends RepoLine { waiting: number; color: string | null }
 
-  return <div className="cc-panel pl rp-groups">
-    {repos.filter(repo => repo.open).map(group)}
-    {quiet.length > 0 && <div className="pl-row repo" onClick={toggleQuiet}><button type="button" className="t" aria-expanded={quietShown}><span className="twist"><Icon name="twist" /></span><b>{plural(quiet.length, "quiet repository", "quiet repositories")}</b><span className="dim">{counts(quiet.flatMap(repo => repo.items))} · no activity in 30 days</span></button></div>}
-    {quietShown && quiet.map(group)}
+/// Home's open PRs or issues, a group per repository as Projects lists its open sessions.
+/// Those that start folded share one line at the end. `filter` names what narrows the
+/// list, so what is folded in one search stays out of the next.
+export function RepoGroups({ repos, sort, filter, open }: { repos: HomeRepo[]; sort: GitSort; filter: string; open(url: string): void }) {
+  const fold = useFolds(), openWindows = useOpenProjectWindows(), limit = itemsShown(repos.length);
+  const quiet = repos.filter(repo => !repo.open), [quietShown, toggleQuiet] = fold(`home:${filter}:quiet`, false);
+
+  const group = (repo: HomeRepo): ProjectGroup => {
+    const { action, name } = repo, key = `home:${filter}:${repo.key}`, hidden = repo.items.length - limit;
+    const [shown, toggle] = fold(key, repo.open), [all, toggleAll] = fold(`${key}:all`, false);
+    const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
+    const links = action.windowProps ? { ...action.windowProps.clicks, ...action.windowProps.menu } : null;
+    const label = action.project ? `Open ${name}` : `Import ${name}`;
+
+    return { key: repo.key, name, title: name, color: repo.color, count: items.length, size: Math.min(items.length, limit + 1),
+      note: repo.waiting ? `${repo.waiting} need${repo.waiting === 1 ? "s" : ""} you` : null, open: shown, toggle, links,
+      visit: <Button {...links} look="quiet" small className="pj-visit" title={label} aria-label={label} disabled={action.disabled} onClick={action.run}>
+        {action.disabled ? <Spinner/> : action.project && openWindows.has(action.project) ? <WindowMark/> : <Icon name={action.project ? "folder" : "plus"} size={13}/>}
+      </Button>,
+      rows: <>
+        {repo.failed && <div className="pl-bad">{repo.failed}</div>}
+        {(all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}
+        {hidden > 0 && <Button className="pl-more" look="quiet" small aria-label={`${all ? "Show fewer" : `Show ${hidden} more`} in ${name}`} onClick={toggleAll}>{all ? "Show fewer" : `Show ${hidden} more`}</Button>}
+      </> };
+  };
+
+  return <div className="pj-open">
+    <ProjectColumns groups={repos.filter(repo => repo.open).map(group)}/>
+    {quiet.length > 0 && <Button look="plain" className="pj-fold rp-quiet" aria-expanded={quietShown} onClick={toggleQuiet}>
+      <span className={quietShown ? "twist open" : "twist"}><Icon name="chev"/></span>{plural(quiet.length, "quiet repository", "quiet repositories")}<small>{counts(quiet.flatMap(repo => repo.items))} · no activity in 30 days</small>
+    </Button>}
+    {quietShown && <ProjectColumns groups={quiet.map(group)}/>}
   </div>;
 }
 

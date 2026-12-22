@@ -350,7 +350,7 @@ button.pv-row .cc-ag { width: 16px; height: 16px; border-radius: var(--radius-sm
 /* The lists under the project cards: folded sections of one-line rows. */
 .pl-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 14px; border: 0; background: none; color: inherit; text-align: left; cursor: default }
 .pl-head .lbl { font: 500 10.5px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
-.pl-head .n, .pl .dim, .pl .age { font: 11.5px var(--mono) }
+.pl-head .n, .pl .dim, :is(.pl, .pj-active) .age { font: 11.5px var(--mono) }
 .cc-wait, .pl-head .n { color: var(--muted) }
 .pl-head .note { margin-left: auto; font: 11.5px var(--mono); color: var(--dim) }
 .pl .twist { flex: none; width: 10px; display: grid; place-items: center; color: var(--dim) }
@@ -381,7 +381,7 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
   .pl-row:hover { background: color-mix(in srgb, var(--fg) 4%, transparent) }
   body:not(.mobile) .pl-row:is(.it, .repo):not(:hover, :focus-within) .acts, body:not(.mobile) .pl-row:is(.it, .repo):hover .age { display: none }
 }
-.pl .chip { padding: 1px 6px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--fg) 4%, transparent); font: 11px var(--mono); line-height: 1.45; font-weight: 400; white-space: nowrap }
+:is(.pl, .pj-active) .chip { padding: 1px 6px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--fg) 4%, transparent); font: 11px var(--mono); line-height: 1.45; font-weight: 400; white-space: nowrap }
 .pl-bad { padding: 0 8px 6px; font: 11.5px var(--mono); color: var(--err) }
 .pl-body > .dbtn { margin: 4px 0 0 8px }
 #sec-sessions h4 small { font-weight: 400; color: var(--muted); font-size: 11.5px; margin-left: 8px; text-transform: none; letter-spacing: 0 }
@@ -1271,7 +1271,7 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .pj-active .pj-fold:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .pj-active .pj-visit { flex: none; justify-content: center; width: var(--ctl-h); padding: 0 }
 @media (hover: hover) and (pointer: fine) {
-  .pj-active > h4:not(:hover, :focus-within) .pj-visit:not(:has(.cc-win-ic)) { opacity: 0 }
+  .pj-active > h4:not(:hover, :focus-within) .pj-visit:not(:has(.cc-win-ic), :disabled) { opacity: 0 }
   .pj-active .pj-fold:hover { background: var(--ctl-fill) }
 }
 @container (max-width: 760px) {
@@ -1283,10 +1283,12 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .pj-active-name > span { flex: none; max-width: 42cqi }
 .pj-active-name > b { font: inherit; color: var(--fg) }
 .pj-active .cc-line .t > span:empty { display: none }
-/* Home's open PRs and issues: one list, a group per repository, an unfolded one set apart by space. */
-.rp-groups { margin-top: 0; padding: 6px }
-.rp-groups > section:has(.it):not(:last-child) { margin-bottom: 10px }
-.pl-more { margin: 2px 0 0 54px }
+/* Home's open PRs and issues, a repository's under its header as Projects lists open sessions. */
+.pj-active .pl-row.it { padding-inline: 22px 6px; gap: 9px }
+.pj-active .pl-bad { padding: 4px 6px 4px 22px }
+.pl-more { margin: 2px 0 0 38px }
+.rp-quiet { align-items: center; min-height: 32px; padding: 0 6px 0 2px; font: 400 12.5px var(--mono); color: var(--muted) }
+.rp-quiet small { font-size: 11.5px; color: var(--dim) }
 .cc-note.git-err { width: 100%; min-width: 0; font-family: inherit; text-align: left; cursor: default }
 .git-err > span:last-child { min-width: 0; overflow-wrap: anywhere }
 .git-err[aria-expanded="false"] > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

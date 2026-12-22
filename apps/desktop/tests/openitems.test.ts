@@ -48,7 +48,7 @@ test("a search matches every word in an item's number, title, repository or labe
 });
 
 test("repositories share the list's rows, and only a crowded list folds the quiet ones", () => {
-  assert.deepEqual([0, 1, 5, 10, 40].map(itemsShown), [30, 30, 6, 3, 3]);
+  assert.deepEqual([0, 1, 5, 10, 40].map(itemsShown), [50, 50, 10, 5, 5]);
   const day = 86_400_000, now = 100 * day, quiet = { last: now - 31 * day, waiting: 0 };
   assert.equal(startsFolded(quiet, 11, now), true);
   assert.equal(startsFolded(quiet, 10, now), false);
