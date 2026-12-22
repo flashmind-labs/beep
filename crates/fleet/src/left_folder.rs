@@ -38,14 +38,13 @@ impl Desk {
             .filter(|other| other.name != project)
             .filter_map(|other| other.places.get(&machine).map(|p| p.folder.clone()))
             .collect();
-        let env = seen.env.as_ref();
-        let roots: Vec<&str> = env
-            .map(|env| {
-                std::iter::once(env.home.as_str())
-                    .chain(env.syncthing.iter().map(|f| f.path.as_str()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // Without them, the home folder and the shared ones cannot be told apart.
+        let Some(env) = seen.env.as_ref() else {
+            return kept("the machine did not say which folders it shares.");
+        };
+        let roots: Vec<&str> = std::iter::once(env.home.as_str())
+            .chain(env.syncthing.iter().map(|f| f.path.as_str()))
+            .collect();
         if let Some(why) = why_kept(&shown, &roots, &others) {
             return kept(&why);
         }
