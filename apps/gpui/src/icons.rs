@@ -389,6 +389,7 @@ pub enum UiGlyph {
     Pr,
     Bell,
     ExternalLink,
+    SplitDown,
     SidebarToggle,
     ChevronLeft,
     ChevronRight,
@@ -416,8 +417,8 @@ impl UiGlyph {
     #[allow(non_upper_case_globals)]
     pub const PullRequest: Self = Self::Pr;
 
-    /// All 28 UI vector glyphs.
-    pub const ALL: [Self; 28] = [
+    /// All 29 UI vector glyphs.
+    pub const ALL: [Self; 29] = [
         Self::Search,
         Self::Home,
         Self::Terminals,
@@ -426,6 +427,7 @@ impl UiGlyph {
         Self::Pr,
         Self::Bell,
         Self::ExternalLink,
+        Self::SplitDown,
         Self::SidebarToggle,
         Self::ChevronLeft,
         Self::ChevronRight,
@@ -458,6 +460,7 @@ impl UiGlyph {
             Self::Pr => SVG_PR,
             Self::Bell => SVG_BELL,
             Self::ExternalLink => SVG_EXTERNAL_LINK,
+            Self::SplitDown => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18 M12 14.5v3.5m-2-1.8l2 1.8 2-1.8"/></svg>"##,
             Self::SidebarToggle => SVG_SIDEBAR_TOGGLE,
             Self::ChevronLeft => SVG_CHEVRON_LEFT,
             Self::ChevronRight => SVG_CHEVRON_RIGHT,

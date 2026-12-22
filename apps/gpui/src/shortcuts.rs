@@ -261,6 +261,14 @@ pub const SHORTCUTS: &[ShortcutSection] = &[
         title: "Side pane",
         rows: &[
             ShortcutRow {
+                keys: "⌘J Right",
+                does: "Hide or show the right pane",
+            },
+            ShortcutRow {
+                keys: "⌘J Down",
+                does: "Hide or show the bottom pane",
+            },
+            ShortcutRow {
                 keys: "⌘1",
                 does: "Focus chat",
             },
@@ -475,7 +483,6 @@ pub enum WorkspaceShortcut {
     CycleMode,
     FocusChat,
     SelectDockTab(usize),
-    ToggleTerminal,
     OpenInExternal,
     ZoomPane,
     ZoomIn,
@@ -735,9 +742,6 @@ pub fn resolve_workspace_shortcut(
         _ => None,
     } {
         return Some(WorkspaceShortcut::SelectDockTab(slot));
-    }
-    if key.eq_ignore_ascii_case("j") {
-        return Some(WorkspaceShortcut::ToggleTerminal);
     }
     if key.eq_ignore_ascii_case("o") {
         return Some(WorkspaceShortcut::OpenInExternal);
@@ -1867,10 +1871,7 @@ mod tests {
                     Some(WorkspaceShortcut::SelectDockTab(slot))
                 );
             }
-            assert_eq!(
-                resolve_workspace_shortcut(&make("j"), ctx),
-                Some(WorkspaceShortcut::ToggleTerminal)
-            );
+            assert_eq!(resolve_workspace_shortcut(&make("j"), ctx), None);
             assert_eq!(
                 resolve_workspace_shortcut(&make("o"), ctx),
                 Some(WorkspaceShortcut::OpenInExternal)

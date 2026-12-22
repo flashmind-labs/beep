@@ -35,3 +35,4 @@
 - Desktop: Close exited terminals, hide the arrow for an empty right dock, and remember dismissed PR notifications.
 - Desktop: Click the project name in the chat header to open the project.
 - Desktop: Show idle chats in the project overview and keep detached windows in their project.
+- Desktop: Use Cmd+J, then Right or Down, to show or hide a pane. Use + Terminal to open more shell tabs.

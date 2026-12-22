@@ -778,6 +778,9 @@ pub struct BeepWorkspace {
     session_id: Option<String>,
     project_id: Option<String>,
     right_dock: RightDockMode,
+    dock_prefix: Option<std::time::Instant>,
+    collapsed_below: Option<RightDockMode>,
+    extra_terminals: HashMap<u64, Entity<TerminalPane>>,
     collapsed_tab: Option<DockTabKind>,
     right_dock_dismissed: bool,
     right_dock_zoomed: bool,
@@ -1222,6 +1225,9 @@ impl BeepWorkspace {
             this.sync_device_stream(window, cx);
         }));
         subscriptions.push(cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.dock_prefix = None;
+            }
             if !window.is_window_active() && std::mem::take(&mut this.holding_dictation) {
                 this.controller.cancel_voice_dictation();
             }
@@ -1317,6 +1323,9 @@ impl BeepWorkspace {
             session_id: initial_session,
             project_id: initial_project,
             right_dock: initial_top_dock,
+            dock_prefix: None,
+            collapsed_below: None,
+            extra_terminals: HashMap::new(),
             collapsed_tab: None,
             right_dock_dismissed: false,
             right_dock_zoomed: false,
@@ -2128,7 +2137,7 @@ impl BeepWorkspace {
                 self.focus_handle.focus(window, cx);
             }
             PaletteCommand::ToggleTerminal => {
-                self.toggle_terminal(window, cx);
+                self.open_or_toggle_contextual_terminal(window, cx);
             }
             PaletteCommand::ToggleChanges => {
                 self.toggle_diff(cx);
@@ -2593,7 +2602,49 @@ impl BeepWorkspace {
         cx.notify();
     }
 
-    /// Activates and focuses the `Terminal` tab in the Right Dock without closing it if already open.
+    fn new_dock_terminal(&mut self, slot: DockSlot, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_dock_tab(DockTabKind::Terminal) && !self.terminal.read(cx).is_open() {
+            match slot {
+                DockSlot::Top => &mut self.top_dock_tabs,
+                DockSlot::Bottom => &mut self.bottom_dock_tabs,
+                DockSlot::Below => &mut self.below_tabs,
+            }
+            .push(DockTabKind::Terminal);
+            self.open_terminal_dock(window, cx);
+            self.save_dock_layout();
+            return;
+        }
+        self.next_document += 1;
+        let id = self.next_document;
+        let cwd = self.active_session_cwd();
+        let pane = cx.new(|cx| TerminalPane::new_idle(cwd, cx));
+        cx.subscribe(&pane, move |this, _, event, cx| {
+            if matches!(
+                event,
+                TerminalPaneEvent::Exited(_) | TerminalPaneEvent::Closed
+            ) {
+                for parked in this.parked_tabs.values_mut() {
+                    parked.retain(|tab| tab.id != id);
+                }
+                this.close_tab(DockTabKind::Document(id), cx);
+            }
+        })
+        .detach();
+        pane.update(cx, |term, cx| {
+            term.open(None, cx);
+            term.focus(window, cx);
+        });
+        self.extra_terminals.insert(id, pane);
+        match slot {
+            DockSlot::Top => &mut self.top_dock_tabs,
+            DockSlot::Bottom => &mut self.bottom_dock_tabs,
+            DockSlot::Below => &mut self.below_tabs,
+        }
+        .push(DockTabKind::Document(id));
+        self.set_dock_slot_mode(slot, RightDockMode::Document(id), cx);
+        cx.notify();
+    }
+
     pub fn open_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.right_dock_dismissed = false;
         if !self.has_dock_tab(DockTabKind::Terminal) {
@@ -3507,6 +3558,9 @@ impl BeepWorkspace {
         match slot {
             DockSlot::Below => {
                 let prev = self.below_mode;
+                if next == RightDockMode::Closed {
+                    self.collapsed_below = prev;
+                }
                 self.below_mode = (next != RightDockMode::Closed).then_some(next);
                 if let Some(old) = prev {
                     self.close_unmounted_dock_mode(old, cx);
@@ -4589,7 +4643,22 @@ impl BeepWorkspace {
         }
 
         if matches!(self.screen, MainScreen::Session | MainScreen::Timeline) {
-            self.toggle_terminal(window, cx);
+            let slot = self
+                .extra_terminals
+                .keys()
+                .filter_map(|id| {
+                    self.slot_for_tab(DockTabKind::Document(*id))
+                        .map(|slot| (*id, slot))
+                })
+                .max_by_key(|(id, _)| *id)
+                .map(|(_, slot)| slot)
+                .or_else(|| self.slot_for_tab(DockTabKind::Terminal))
+                .unwrap_or(if self.top_dock_tabs.is_empty() {
+                    DockSlot::Below
+                } else {
+                    DockSlot::Top
+                });
+            self.new_dock_terminal(slot, window, cx);
             return;
         }
 
@@ -5014,10 +5083,14 @@ impl BeepWorkspace {
 
     fn handle_escape_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let terminal_focused = self
-            .active_terminal()
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
+            .extra_terminals
+            .values()
+            .any(|term| term.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .active_terminal()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
 
         match self.screen {
             MainScreen::Session => {
@@ -5330,6 +5403,50 @@ impl BeepWorkspace {
             return;
         }
         let ks = &event.keystroke;
+        let prefix = self.dock_prefix.take();
+        if self.screen == MainScreen::Session
+            && !self.is_any_overlay_open(cx)
+            && !ks.modifiers.shift
+            && !ks.modifiers.alt
+        {
+            let command =
+                ks.modifiers.platform || (!cfg!(target_os = "macos") && ks.modifiers.control);
+            if command && ks.key.eq_ignore_ascii_case("j") {
+                self.dock_prefix = Some(std::time::Instant::now());
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if !event.is_held
+                && prefix.is_some_and(|start| start.elapsed().as_millis() < 1500)
+                && matches!(ks.key.as_str(), "right" | "down")
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                if ks.key == "right" {
+                    if self.right_dock_open() {
+                        self.close_right_dock(cx);
+                    } else if !self.top_dock_tabs.is_empty() {
+                        self.reopen_right_dock(cx);
+                    }
+                } else if let Some(first) = self.below_tabs.first() {
+                    let next = if self.below_mode.is_some() {
+                        RightDockMode::Closed
+                    } else {
+                        self.collapsed_below
+                            .take()
+                            .filter(|mode| {
+                                self.below_tabs
+                                    .iter()
+                                    .any(|tab| tab.to_dock_mode() == *mode)
+                            })
+                            .unwrap_or_else(|| first.to_dock_mode())
+                    };
+                    self.set_dock_slot_mode(DockSlot::Below, next, cx);
+                }
+                return;
+            }
+        }
         if self.settings.push_to_talk
             && ks.key.eq_ignore_ascii_case("f8")
             && ks.modifiers == Default::default()
@@ -5436,10 +5553,14 @@ impl BeepWorkspace {
                 .open_session_arc()
                 .is_some_and(|open| open.pending_question.is_some());
         let terminal_focused = self
-            .active_terminal()
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
+            .extra_terminals
+            .values()
+            .any(|term| term.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .active_terminal()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
 
         // Let interactive terminal shells on Terminals keep raw Escape (not Shift+Esc!), while right-dock
         // terminals on Session hand Escape to `leavePane` (`esc: Terminal back to the input`).
@@ -5711,14 +5832,6 @@ impl BeepWorkspace {
                 window.prevent_default();
                 cx.stop_propagation();
                 self.select_dock_tab_by_visual_slot(slot_idx, window, cx);
-            }
-            WorkspaceShortcut::ToggleTerminal => {
-                window.prevent_default();
-                cx.stop_propagation();
-                if self.screen != MainScreen::Terminals {
-                    self.ensure_dock_host_screen(cx);
-                }
-                self.toggle_terminal(window, cx);
             }
             WorkspaceShortcut::OpenInExternal => {
                 window.prevent_default();
@@ -7810,6 +7923,7 @@ impl Render for BeepWorkspace {
             ))
             .on_action(cx.listener(Self::handle_unconsumed_input_escape))
             .on_action(cx.listener(Self::handle_unconsumed_input_backspace))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.dock_prefix = None))
             .capture_key_down(cx.listener(Self::handle_root_key_capture))
             .on_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, cx| {
                 if event.keystroke.key.eq_ignore_ascii_case("f8")
@@ -10958,7 +11072,9 @@ impl BeepWorkspace {
     ) -> Option<AnyElement> {
         let body = match mode {
             RightDockMode::Document(id) => {
-                let body = if let Some(chat) = self.conversations.get(&id) {
+                let body = if let Some(term) = self.extra_terminals.get(&id) {
+                    term.clone().into_any_element()
+                } else if let Some(chat) = self.conversations.get(&id) {
                     self.render_conversation(id, chat, *palette, cx)
                 } else if let Some(viewer) = self.viewers.get(&id) {
                     viewer.view.clone().into_any_element()
@@ -11256,68 +11372,65 @@ impl BeepWorkspace {
             } else {
                 render_split_pane_glyph(palette.muted)
             });
-        if slot == DockSlot::Top
+        let primary = slot == DockSlot::Top
             || (slot == DockSlot::Below
                 && self.top_dock_tabs.is_empty()
-                && self.below_mode.is_some())
-        {
-            if let Some(branch) = branch_label {
-                let menu_open = self.worktree_menu_open;
-                let chip_fg = if menu_open { palette.fg } else { palette.muted };
-                let mut chip = div()
-                    .id("right-dock-branch-chip")
-                    .min_w_0()
-                    .max_w(px(78.0))
-                    .bg(palette.dark_tint(0.035, palette.elevated))
-                    .h(px(24.0))
-                    .px(px(5.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        s.bg(palette.dark_tint(0.05, palette.hover))
-                            .text_color(palette.fg)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.worktree_menu_open = !this.worktree_menu_open;
-                        if this.worktree_menu_open
-                            && this
-                                .controller
-                                .open_session_arc()
-                                .is_none_or(|d| d.worktrees.is_empty())
-                        {
-                            this.refresh_active_diff(cx);
-                        } else {
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono_font())
-                            .text_size(px(10.5))
-                            .text_color(chip_fg)
-                            .child(SharedString::from(branch.to_owned())),
-                    )
-                    .child(icons::chevron_down(chip_fg));
-                if menu_open {
-                    chip = chip.bg(palette.active_pill);
-                }
-                right_actions = right_actions.child(chip);
+                && self.below_mode.is_some());
+        if primary && let Some(branch) = branch_label {
+            let menu_open = self.worktree_menu_open;
+            let chip_fg = if menu_open { palette.fg } else { palette.muted };
+            let mut chip = div()
+                .id("right-dock-branch-chip")
+                .min_w_0()
+                .max_w(px(78.0))
+                .bg(palette.dark_tint(0.035, palette.elevated))
+                .h(px(24.0))
+                .px(px(5.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(palette.dark_tint(0.05, palette.hover))
+                        .text_color(palette.fg)
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.worktree_menu_open = !this.worktree_menu_open;
+                    if this.worktree_menu_open
+                        && this
+                            .controller
+                            .open_session_arc()
+                            .is_none_or(|d| d.worktrees.is_empty())
+                    {
+                        this.refresh_active_diff(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono_font())
+                        .text_size(px(10.5))
+                        .text_color(chip_fg)
+                        .child(SharedString::from(branch.to_owned())),
+                )
+                .child(icons::chevron_down(chip_fg));
+            if menu_open {
+                chip = chip.bg(palette.active_pill);
             }
-
-            if !self.has_dock_tab(DockTabKind::Terminal) {
-                let terminal_active = self.is_dock_mode_open(RightDockMode::Terminal);
-                let term_fg = if terminal_active {
-                    palette.fg
-                } else {
-                    palette.muted
-                };
-                let mut term_btn = div()
-                    .id("right-dock-terminal-btn")
+            right_actions = right_actions.child(chip);
+        }
+        if slot != DockSlot::Below || self.below_mode.is_some() {
+            let term_btn =
+                div()
+                    .id(match slot {
+                        DockSlot::Top => "right-dock-terminal-btn",
+                        DockSlot::Bottom => "lower-new-terminal",
+                        DockSlot::Below => "below-new-terminal",
+                    })
                     .h(px(24.0))
                     .px(px(5.0))
                     .flex_shrink_0()
@@ -11333,31 +11446,32 @@ impl BeepWorkspace {
                     .gap(px(3.5))
                     .font_family(mono_font())
                     .text_size(px(10.5))
-                    .text_color(term_fg)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))
-                    .child(icons::render_glyph(icons::UiGlyph::Plus, 11.0, term_fg))
+                    .text_color(palette.muted)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_dock_terminal(slot, window, cx)
+                    }))
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::Plus,
+                        11.0,
+                        palette.muted,
+                    ))
                     .child("Terminal");
-                if terminal_active {
-                    term_btn = term_btn.bg(palette.active_pill);
-                }
-                right_actions = right_actions.child(term_btn);
+            right_actions = right_actions.child(term_btn);
+        }
+        if primary && !self.has_dock_tab(DockTabKind::Devices) {
+            let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
+            let mut devices_btn = dock_icon_button(&palette)
+                .id("right-dock-devices-btn")
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
+                .child(render_device_phone_glyph(if devices_active {
+                    palette.accent
+                } else {
+                    palette.muted
+                }));
+            if devices_active {
+                devices_btn = devices_btn.bg(palette.active_pill);
             }
-
-            if !self.has_dock_tab(DockTabKind::Devices) {
-                let devices_active = self.is_dock_mode_open(RightDockMode::Devices);
-                let mut devices_btn = dock_icon_button(&palette)
-                    .id("right-dock-devices-btn")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx)))
-                    .child(render_device_phone_glyph(if devices_active {
-                        palette.accent
-                    } else {
-                        palette.muted
-                    }));
-                if devices_active {
-                    devices_btn = devices_btn.bg(palette.active_pill);
-                }
-                right_actions = right_actions.child(devices_btn);
-            }
+            right_actions = right_actions.child(devices_btn);
         }
         match slot {
             DockSlot::Top => {
@@ -11368,7 +11482,7 @@ impl BeepWorkspace {
                             this.split_active_top_tab_down(cx);
                         }))
                         .child(icons::render_glyph(
-                            icons::UiGlyph::ChevronDown,
+                            icons::UiGlyph::SplitDown,
                             14.,
                             palette.muted,
                         ));
@@ -11465,6 +11579,11 @@ impl BeepWorkspace {
             self.conversations
                 .get(&key)
                 .map(|chat| chat.row.title.to_string())
+                .or_else(|| {
+                    self.extra_terminals
+                        .contains_key(&key)
+                        .then(|| "TERMINAL".to_owned())
+                })
                 .or_else(|| self.viewers.get(&key).map(|viewer| viewer.title.clone()))
                 .or_else(|| {
                     self.files.get(&key).and_then(|f| match &f.file_preview {
@@ -11494,7 +11613,10 @@ impl BeepWorkspace {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| match tab {
                 DockTabKind::Document(key) => {
-                    this.switch_right_dock(RightDockMode::Document(key), cx)
+                    this.switch_right_dock(RightDockMode::Document(key), cx);
+                    if let Some(term) = this.extra_terminals.get(&key) {
+                        term.read(cx).focus_handle(cx).focus(window, cx);
+                    }
                 }
                 DockTabKind::Files => this.open_files_dock(cx),
                 DockTabKind::Changes => this.open_diff_dock(cx),
@@ -11522,7 +11644,15 @@ impl BeepWorkspace {
             .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
                 this.drop_dock_tab(*drag, slot, Some(tab), cx);
             }))
-            .child(render_dock_tab_icon(tab, fg))
+            .child(render_dock_tab_icon(
+                if matches!(tab,DockTabKind::Document(id) if self.extra_terminals.contains_key(&id))
+                {
+                    DockTabKind::Terminal
+                } else {
+                    tab
+                },
+                fg,
+            ))
             .child(
                 div()
                     .whitespace_nowrap()
@@ -11692,6 +11822,7 @@ impl BeepWorkspace {
             {
                 html.update(cx, |v, cx| v.close(cx));
             }
+            self.extra_terminals.remove(&key);
             self.files.remove(&key);
             self.conversations.remove(&key);
         }
@@ -15760,6 +15891,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn dock_shortcuts_toggle_each_pane(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.navigate(MainScreen::Session, cx);
+                ws.open_files_dock(cx);
+            });
+            cx.simulate_keystrokes("cmd-j right");
+            assert!(!workspace.update(cx, |ws, _| ws.right_dock_open()));
+            cx.simulate_keystrokes("cmd-j right");
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.right_dock_open());
+                ws.move_dock(DockSlot::Top, cx);
+            });
+            cx.simulate_keystrokes("cmd-j down");
+            assert!(workspace.update(cx, |ws, _| ws.below_mode.is_none()));
+            cx.simulate_keystrokes("cmd-j down");
+            assert_eq!(
+                workspace.update(cx, |ws, _| ws.below_mode),
+                Some(RightDockMode::Files)
+            );
+        });
+    }
+
+    #[gpui_kit::test]
     fn detached_project_keeps_selection_on_back(cx: &mut TestAppContext) {
         with_preview_workspace(cx, |workspace, cx| {
             workspace.update_in(cx, |ws, window, cx| {
@@ -15778,6 +15933,8 @@ mod tests {
         with_preview_workspace(cx, |workspace, cx| {
             workspace.update_in(cx, |ws, window, cx| {
                 ws.navigate(MainScreen::Session, cx);
+                ws.terminal
+                    .update(cx, |pane, _| pane.show_idle_for_focus_test());
                 ws.open_terminal_dock(window, cx);
                 ws.top_dock_tabs = vec![DockTabKind::Terminal];
                 ws.bottom_dock_tabs.clear();

@@ -184,9 +184,9 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             PaletteCommand::ToggleDevices,
         ),
         action_entry(
-            "Toggle Terminal",
-            Some("Show or hide the integrated terminal pane"),
-            Some("Cmd+J"),
+            "New Terminal",
+            Some("Open a terminal in this folder"),
+            Some("Ctrl+`"),
             PaletteCommand::ToggleTerminal,
         ),
         action_entry(
@@ -2461,7 +2461,10 @@ mod tests {
         assert_eq!(find_shortcut(PaletteCommand::OpenSettings), Some("Cmd+,"));
         assert_eq!(find_shortcut(PaletteCommand::ToggleFiles), Some("Cmd+2"));
         assert_eq!(find_shortcut(PaletteCommand::ToggleChanges), Some("Cmd+3"));
-        assert_eq!(find_shortcut(PaletteCommand::ToggleTerminal), Some("Cmd+J"));
+        assert_eq!(
+            find_shortcut(PaletteCommand::ToggleTerminal),
+            Some("Ctrl+`")
+        );
         assert_eq!(find_shortcut(PaletteCommand::OpenHome), None);
         assert_eq!(find_shortcut(PaletteCommand::OpenProjects), None);
     }
@@ -2729,7 +2732,7 @@ mod tests {
             Some(&PaletteCommand::OpenTimeline)
         );
 
-        let term_hits = rank_palette_items("toggle terminal", &projects, &sessions);
+        let term_hits = rank_palette_items("new terminal", &projects, &sessions);
         assert_eq!(
             term_hits.first().map(|e| &e.command),
             Some(&PaletteCommand::ToggleTerminal)
