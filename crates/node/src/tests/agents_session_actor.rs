@@ -105,16 +105,20 @@ async fn taking_steers_back_also_takes_the_one_sent_to_the_agent() {
 
         for (reply, still_steers) in replies {
             actor.offers.steering = acp::Steering::Method;
-            actor
-                .backlog
-                .begin_steer(Prompt::from("old text".to_owned()));
+            let prompt = Prompt::from("old text".to_owned());
+            let request = acp::steering(&SessionId::new("session-test"), &prompt).unwrap();
+            let cancel = actor.send_cancellable(&cx, request, Reply::Steered);
+            actor.backlog.begin_steer(prompt, cancel);
             actor.show_queued();
             assert_eq!(
                 watched::read_sent(&actor.live, |live| live.info.state.queued_messages.clone()),
                 ["old text"]
             );
 
-            actor.command(&cx, Command::DropSteers).unwrap().unwrap();
+            let (done, mut taken) = oneshot::channel();
+            actor.backlog.take_back(done).unwrap();
+            actor.show_queued();
+            assert!(taken.try_recv().is_err(), "waits for the agent");
 
             assert_eq!(
                 watched::read_sent(&actor.live, |live| live.info.state.queued),
@@ -123,6 +127,7 @@ async fn taking_steers_back_also_takes_the_one_sent_to_the_agent() {
 
             // The adapter could not inject it: it must not come back as a prompt.
             actor.steered(&cx, reply).unwrap();
+            assert_eq!(taken.try_recv(), Ok(Ok(())));
             assert!(!actor.backlog.has_prompts());
             assert!(!actor.backlog.is_steering());
             assert!(actor.turn.is_none());
@@ -352,7 +357,7 @@ async fn a_failed_reply_for_an_echoed_steer_after_a_stop_keeps_steering_on() {
         actor.offers.steering = acp::Steering::Method;
         actor
             .backlog
-            .begin_steer(Prompt::from("make it blue".to_owned()));
+            .begin_steer(Prompt::from("make it blue".to_owned()), None);
         actor.backlog.steering_mut().unwrap().shown = true;
 
         actor

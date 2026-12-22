@@ -129,8 +129,10 @@ impl Actor {
                     return Ok(());
                 };
                 let request = acp::steering(&session, &prompt)?;
-                self.backlog.begin_steer(prompt);
-                self.send(cx, request, Reply::Steered);
+                let gives_back = self.offers.gives_steers_back;
+                let cancel = self.send_cancellable(cx, request, Reply::Steered);
+                self.backlog
+                    .begin_steer(prompt, cancel.filter(|_| gives_back));
             }
             acp::Steering::Prompt => {
                 let Some(mut prompt) = self.backlog.take_steers() else {
@@ -144,7 +146,7 @@ impl Actor {
                 let next = self.sent;
                 turn.steering = Some(next);
                 let request = acp::prompt(&session, &prompt, None);
-                self.backlog.begin_steer(prompt);
+                self.backlog.begin_steer(prompt, None);
                 self.send(cx, request, move |result| Reply::Prompt {
                     request: next,
                     result,
@@ -502,9 +504,13 @@ impl Actor {
             self.show_steer();
         }
 
-        let Some(steer) = self.backlog.take_steering() else {
+        let Some(mut steer) = self.backlog.take_steering() else {
             return Ok(());
         };
+
+        if let Some(taking) = steer.taking_back.take() {
+            self.backlog.taken_back(taking, steer.shown);
+        }
 
         match outcome {
             Ok(acp::SteeringOutcome::Injected) => {}

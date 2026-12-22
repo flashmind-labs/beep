@@ -374,7 +374,7 @@ childOut.on("line", (line) => {
             } else {
                 msg.result._meta = {
                     ...(msg.result._meta ?? {}),
-                    steering: { supported: true },
+                    steering: { supported: true, cancel: true },
                 };
             }
             writeJson(msg);
@@ -444,6 +444,14 @@ hostIn.on("line", (line) => {
         pendingSteers.set(reqId, { id: msg.id, sessionId, text: message, sock });
         sock.write(`${JSON.stringify({ type: "steer", reqId, message, images })}\n`);
         return;
+    }
+    if (msg?.method === "$/cancel_request") {
+        const held = [...pendingSteers].find(([, entry]) => entry.id === msg.params?.requestId);
+        if (held) {
+            const [reqId, entry] = held;
+            entry.sock.write(`${JSON.stringify({ type: "cancelSteer", reqId })}\n`);
+            return;
+        }
     }
     child.stdin.write(`${line}\n`);
 });
@@ -546,6 +554,11 @@ if (sockPath || port > 0) {
         }
         if (msg?.type === "steer" && typeof msg.reqId === "string") {
             handleSteer(msg.reqId, String(msg.message ?? ""), Array.isArray(msg.images) ? msg.images : []);
+        } else if (msg?.type === "cancelSteer") {
+            const entry = pendingSteers.find((s) => s.reqId === msg.reqId);
+            if (!entry) return;
+            entry.cancelled = true;
+            if (entry.acked) takeBackSteer(entry);
         }
     });
 }
@@ -624,6 +637,13 @@ function handleSteer(reqId, message, images) {
     writePi({ id: rpcId, type: "steer", message, images });
 }
 
+// Asks Pi for a queued steer. Its answer lists what it still held: a steer Pi
+// already popped is not in it and stays pending for its `message_start`.
+function takeBackSteer(entry) {
+    entry.clearId = `__beep_clear_${++seq}`;
+    writePi({ id: entry.clearId, type: "clear_queue" });
+}
+
 const piOut = readline.createInterface({ input: child.stdout });
 piOut.on("line", (line) => {
     if (!line.trim()) {
@@ -653,8 +673,17 @@ piOut.on("line", (line) => {
                     entry.acked = true;
                     if (!inAgentRun || agentEnded || abortRequested) {
                         flushPendingSteersAsPromptRequired();
+                    } else if (entry.cancelled) {
+                        takeBackSteer(entry);
                     }
                 }
+            }
+            const back = pendingSteers.findIndex((s) => s.clearId === msg.id);
+            if (back !== -1 && msg.success && msg.data?.steering?.length > 0) {
+                const [entry] = pendingSteers.splice(back, 1);
+                prevSteeringLen = 0;
+                steersPopped = 0;
+                sendIpc({ type: "steerResult", reqId: entry.reqId, outcome: "promptRequired" });
             }
             return;
         }

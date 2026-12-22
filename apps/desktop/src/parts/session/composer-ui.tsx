@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { createStore, useStore } from "zustand";
 import { closeMove } from "./move.ts";
 import { AgentStopFace } from "./mode-view.tsx";
-import { heldMessage, outboxNote, type OutboxRow } from "../../stores/agents/agentqueue.ts";
+import { heldMessage, outboxBusy, outboxNote, type OutboxRow } from "../../stores/agents/agentqueue.ts";
 import type { Row } from "../../stores/agents/mention-state.ts";
 import { promptParts, sessionMessageTitle } from "../../stores/agents/promptparts-state.ts";
 import { Button, Spinner } from "../../ui/kit.tsx";
@@ -29,7 +29,7 @@ function AgentQueue({ items, edit, outbox, editOutbox }: {
       <button data-agq={index} data-act="edit" onClick={() => edit(index, true)}>Edit</button><button data-agq={index} aria-label="Remove" onClick={() => edit(index, false)}><Icon name="x" /></button>
     </div>;
   })}{outbox.map(row => {
-    const busy = row.state === "sending" || row.state === "uploading" || row.state === "resuming" || row.state === "sent";
+    const busy = outboxBusy(row);
     return <div key={`out-${row.id}`} className={`it out ${row.state}`} data-outbox={row.id}><span className="lbl">Queued</span><span className="t" title={row.text}>{row.text}</span>
       {row.images.map((name, i) => <span className="qatt" title={name} key={i}>{name}</span>)}
       <span className="w">{(row.state === "uploading" || row.state === "resuming") && <Spinner />}{outboxNote(row)}</span>

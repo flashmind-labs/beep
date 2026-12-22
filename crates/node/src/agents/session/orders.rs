@@ -47,11 +47,6 @@ impl Actor {
             Command::Prompt(prompt) => self.enqueue(cx, prompt, false),
             Command::Steer(prompt) => self.enqueue(cx, prompt, true),
             Command::Answer { question, reply } => self.answer(cx, question, &reply),
-            Command::DropSteers => {
-                self.backlog.drop_steers();
-                self.show_queued();
-                Ok(Ok(()))
-            }
             Command::Cancel { by_user } => {
                 self.cancel(cx, by_user)?;
                 Ok(Ok(()))
@@ -61,7 +56,10 @@ impl Actor {
                 self.stop_tasks(cx);
                 Ok(Ok(()))
             }
-            Command::Close { .. } | Command::ParentGone | Command::CloseAtRest => Ok(Ok(())),
+            Command::DropSteers
+            | Command::Close { .. }
+            | Command::ParentGone
+            | Command::CloseAtRest => Ok(Ok(())),
             Command::Moving { stop } => {
                 self.moving = true;
 

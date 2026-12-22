@@ -53,6 +53,9 @@ export interface OutboxRow {
   keys: string[];
 }
 
+/// Whether a row is on its way, so it cannot be taken back.
+export const outboxBusy = (row: OutboxRow) => row.state === "sending" || row.state === "uploading" || row.state === "resuming" || row.state === "sent";
+
 /// What a waiting row says after its text.
 export function outboxNote(row: OutboxRow) {
   switch (row.state) {

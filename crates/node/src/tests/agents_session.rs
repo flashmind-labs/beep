@@ -2337,14 +2337,16 @@ cat >/dev/null
 /// Immediate modes leave the tool running while accepting steering.
 const INJECTING_ADAPTER: &str = r#"
 read -r line; log "$1"
-reply '{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","version":"2.4.0"},"agentCapabilities":{"promptCapabilities":{"image":true}},"_meta":{"steering":{"supported":true}}}'
+steering='{"supported":true}'
+case "$2" in gives-back|too-late) steering='{"supported":true,"cancel":true}' ;; esac
+reply '{"protocolVersion":1,"agentInfo":{"name":"@agentclientprotocol/codex-acp","version":"2.4.0"},"agentCapabilities":{"promptCapabilities":{"image":true}},"_meta":{"steering":'"$steering"'}}'
 read -r line; log "$1"; reply '{"sessionId":"s"}'
 read -r line; log "$1"; prompt=$(id)
 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Running tests","status":"in_progress"}}}'
-if [ "$2" != immediate ] && [ "$2" != multiple ] && [ "$2" != held ]; then
+case "$2" in immediate|multiple|held|gives-back|too-late) ;; *)
     read -r go < "$3"
     echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}'
-fi
+esac
 read -r line; log "$1"
 if [ "$2" = multiple ]; then read -r go < "$3"; fi
 case "$2" in
@@ -2372,6 +2374,14 @@ case "$2" in
         read -r line; log "$1"
         printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"promptRequired"}}\n' "$steer"
         printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$prompt"
+        ;;
+    gives-back|too-late)
+        steer=$(id)
+        read -r line; log "$1"
+        outcome=promptRequired
+        if [ "$2" = too-late ]; then outcome=injected; fi
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"outcome":"%s"}}\n' "$steer" "$outcome"
+        read -r go < "$3"
         ;;
     rejected)
         printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$(id)"
@@ -2466,6 +2476,72 @@ async fn a_stop_not_from_the_user_drops_the_steer_the_adapter_holds() {
     assert_eq!(info.state.queued, 0);
     assert_eq!(info.state.status, Status::Idle);
     session.close().await;
+}
+
+#[cfg(unix)]
+fn said_by_user(session: &Session, text: &str) -> bool {
+    let (entries, _) = watched::read(&session.live, |live| live.transcript(20));
+    entries
+        .iter()
+        .any(|entry| entry.kind == EntryKind::User && entry.text == text)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn taking_back_a_steer_asks_the_agent_that_holds_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let (kind, log, fifo) = injecting(temp.path(), "gives-back");
+    let session = Session::start(start_on(&kind, temp.path(), None)).unwrap();
+    until(&session, |live| live.info.state.summary == "Running tests").await;
+    for text in ["held", "behind it"] {
+        session
+            .order(Command::Steer(text.to_owned().into()))
+            .await
+            .unwrap();
+    }
+
+    session.order(Command::DropSteers).await.unwrap();
+
+    let requests = sent(&log);
+    assert_eq!(requests.last().unwrap()["method"], "$/cancel_request");
+    assert_eq!(
+        requests.last().unwrap()["params"]["requestId"],
+        requests[requests.len() - 2]["id"]
+    );
+    assert_eq!(session.info().state.queued, 0);
+    release(&fifo).await;
+    settle(&session).await;
+    assert_eq!(prompts(&log), ["go"]);
+    assert!(!said_by_user(&session, "held"));
+    session.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_steer_the_agent_does_not_give_back_is_refused_and_the_others_stay() {
+    for outcome in ["too-late", "multiple"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (kind, _log, fifo) = injecting(temp.path(), outcome);
+        let session = Session::start(start_on(&kind, temp.path(), None)).unwrap();
+        until(&session, |live| live.info.state.summary == "Running tests").await;
+        session
+            .order(Command::Steer("held".to_owned().into()))
+            .await
+            .unwrap();
+
+        let refused = session.order(Command::DropSteers).await;
+
+        assert!(refused.is_err(), "{outcome}: {refused:?}");
+        if outcome == "multiple" {
+            assert_eq!(session.info().state.queued_messages, ["held"]);
+            release(&fifo).await;
+        }
+        until(&session, |live| live.info.state.queued == 0).await;
+        assert!(said_by_user(&session, "held"), "{outcome}");
+        // Nothing waits any more: what the app still shows was delivered.
+        assert!(session.order(Command::DropSteers).await.is_err());
+        session.close().await;
+    }
 }
 
 #[cfg(unix)]
@@ -3506,6 +3582,7 @@ const out = (obj) => process.stdout.write(`${{JSON.stringify(obj)}}\n`);
 let promptCount = 0;
 let settleBlocked = null;
 let deferredPrompt = null;
+let held = [];
 
 function waitFifo(path) {{
     return new Promise((resolve) => {{
@@ -3540,7 +3617,13 @@ rl.on("line", (line) => {{
     }} else if (msg.type === "get_session_stats") {{
         out({{ id: msg.id, type: "response", command: "get_session_stats", success: true, data: {{}} }});
     }} else if (msg.type === "clear_queue") {{
-        out({{ id: msg.id, type: "response", command: "clear_queue", success: true, data: {{ steering: [], followUp: [] }} }});
+        out({{ id: msg.id, type: "response", command: "clear_queue", success: true, data: {{ steering: held, followUp: [] }} }});
+        held = [];
+        out({{ type: "queue_update", steering: [], followUp: [] }});
+    }} else if (msg.type === "steer" && msg.message === "take me back") {{
+        held = [msg.message];
+        out({{ type: "queue_update", steering: held, followUp: [] }});
+        out({{ id: msg.id, type: "response", command: "steer", success: true, data: {{ disposition: "queued" }} }});
     }} else if (msg.type === "prompt") {{
         if (settleBlocked) {{
             deferredPrompt = msg;
@@ -3635,6 +3718,14 @@ rl.on("line", (line) => {{
         .await
         .unwrap();
     until(&session, |live| live.info.last_message == "Working on two.").await;
+
+    // A steer Pi still holds comes back, and does not go once the turn stops.
+    session
+        .order(Command::Steer("take me back".to_owned().into()))
+        .await
+        .unwrap();
+    session.order(Command::DropSteers).await.unwrap();
+    assert_eq!(session.info().state.queued, 0);
     session
         .order(Command::Cancel { by_user: true })
         .await
@@ -3660,6 +3751,7 @@ rl.on("line", (line) => {{
     })
     .await;
     assert_eq!(session.info().last_message, "Back on track.");
+    assert!(!said_by_user(&session, "take me back"));
     session.close().await;
 }
 

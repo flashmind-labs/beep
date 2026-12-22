@@ -2,7 +2,7 @@
 // answers to its questions, and interrupting it.
 import { appendEntry, clearQuestion, removeEntry, setPageQueued } from "../../stores/agents/open-page.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
-import { type Attached, attachOf, heldMessage, type Extras, type OutboxRow, type Resume, type Waiting } from "../../stores/agents/agentqueue.ts";
+import { type Attached, attachOf, heldMessage, outboxBusy, type Extras, type OutboxRow, type Resume, type Waiting } from "../../stores/agents/agentqueue.ts";
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { imageLines, sentText } from "../../stores/agents/agentlog.ts";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
@@ -199,6 +199,8 @@ interface DroppingSteers {
   unlisted: Kept[];
   nonSteers: string[];
   edits: Draft[];
+  /// The list the page shows meanwhile, until the node sends another.
+  shownNow: string[];
 }
 let dropping: DroppingSteers | null = null;
 /// Steers expected after `drop_steers` answered: keeps remaining steers visible without
@@ -286,7 +288,10 @@ export async function editQueued(i: number, edit: boolean) {
     if (i < 0 || i >= dropping.shown.length) return;
     const [taken] = dropping.shown.splice(i, 1);
     if (edit) dropping.edits.push({ typed: heldMessage(taken.form).words, paths: [], images: taken.images });
-    setQueuedMessages(o, [...dropping.shown.map(kept => kept.form), ...dropping.nonSteers]);
+    if (AG.page?.queued_messages === dropping.shownNow) {
+      dropping.shownNow = [...dropping.shown.map(kept => kept.form), ...dropping.nonSteers];
+      setQueuedMessages(o, dropping.shownNow);
+    }
     drawQueue();
     redrawAgentHints();
     return;
@@ -302,11 +307,11 @@ export async function editQueued(i: number, edit: boolean) {
   const shown = mine.flatMap((kept, at) => kept && at !== i ? [kept] : []);
   const nonSteers = held.filter((_, at) => !mine[at]);
   const edits: Draft[] = edit ? [{ typed: heldMessage(held[i]).words, paths: [], images: taken.images }] : [];
-  const batch: DroppingSteers = { open: o, before: [...held], shown, unlisted, nonSteers, edits };
+  const batch: DroppingSteers = { open: o, before: [...held], shown, unlisted, nonSteers, edits, shownNow: [...shown.map(kept => kept.form), ...nonSteers] };
   dropping = batch;
   pendingQueue = null;
 
-  setQueuedMessages(o, [...shown.map(kept => kept.form), ...nonSteers]);
+  setQueuedMessages(o, batch.shownNow);
   drawQueue();
   redrawAgentHints();
 
@@ -314,7 +319,8 @@ export async function editQueued(i: number, edit: boolean) {
   if (dropping === batch) dropping = null;
 
   if (!ok) {
-    setQueuedMessages(o, batch.before);
+    // A list the node sent since is newer than the one from before the click.
+    if (!sameOpen(AG.open, o) || AG.page?.queued_messages === batch.shownNow) setQueuedMessages(o, batch.before);
     if (isOpen(o)) {
       drawQueue();
       redrawAgentHints();
@@ -824,6 +830,26 @@ async function editOutbox(id: number, edit: boolean) {
   if (edit) backInField(taken);
   drawQueue();
   redrawAgentHints();
+}
+
+/// ArrowUp in the empty field: takes the newest queued message back in it, as its Edit
+/// button does. False when there is none, or it cannot be taken now.
+export function editNewest() {
+  const o = AG.open;
+  if (!o || AG.att.length || MN.paths.length) return false;
+
+  const row = AG.outbox.at(-1);
+  if (row) {
+    if (outboxBusy(row)) return false;
+    void editOutbox(row.id, true);
+    return true;
+  }
+
+  const mine = dropping && sameOpen(dropping.open, o) ? dropping.shown : steersOf(o, heldQueue()).mine;
+  const newest = mine.findLastIndex(kept => kept !== null);
+  if (newest < 0) return false;
+  void editQueued(newest, true);
+  return true;
 }
 
 /// Takes message `id` out of the outbox, as the field takes it back.

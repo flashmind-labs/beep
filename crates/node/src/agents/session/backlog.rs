@@ -1,8 +1,13 @@
 //! The prompts a session holds for its agent.
 
 use crate::agents::acp::Prompt;
+use agent_client_protocol::RequestCancellationHandle;
 use beep_proto::MAX_AGENT_IMAGES_TOTAL;
 use std::collections::VecDeque;
+use tokio::sync::oneshot;
+
+/// Why a steer cannot be taken back.
+const DELIVERED: &str = "The agent already has this message.";
 
 /// The prompts a session holds for its agent: the ones queued behind the turn, the
 /// steers that go first, and the one steer the adapter is answering now. The actor
@@ -23,6 +28,18 @@ pub(super) struct PendingSteer {
     /// The user took it back while the adapter still held it: it is not
     /// waiting, and goes nowhere if the adapter hands it back.
     pub(super) dropped: bool,
+    /// Asks the agent to give it back, when the agent can.
+    pub(super) cancel: Option<RequestCancellationHandle>,
+    /// The user's order to take the steers back, until the agent answers.
+    pub(super) taking_back: Option<TakingBack>,
+}
+
+/// Steers the user takes back while the agent holds the first of them.
+#[derive(Default)]
+pub(super) struct TakingBack {
+    /// Those behind it, which wait again when the agent kept the first.
+    behind: VecDeque<Prompt>,
+    asked: Vec<oneshot::Sender<Result<(), String>>>,
 }
 
 impl Backlog {
@@ -60,12 +77,18 @@ impl Backlog {
         take_steers(&mut self.steers)
     }
 
-    /// Records the steer the adapter is now answering.
-    pub(super) fn begin_steer(&mut self, prompt: Prompt) {
+    /// Records the steer the adapter is now answering, and what asks for it back.
+    pub(super) fn begin_steer(
+        &mut self,
+        prompt: Prompt,
+        cancel: Option<RequestCancellationHandle>,
+    ) {
         self.steering = Some(PendingSteer {
             prompt,
             shown: false,
             dropped: false,
+            cancel,
+            taking_back: None,
         });
     }
 
@@ -131,12 +154,52 @@ impl Backlog {
         take_steers(&mut self.steers).or_else(|| self.queued.pop_front())
     }
 
-    /// Takes the steers back, the one the adapter holds too.
-    pub(super) fn drop_steers(&mut self) {
-        self.steers.clear();
+    /// Takes the steers back for the user and answers `done`: at once, or in
+    /// `taken_back` when the agent holds one and is asked for it. Refused, with
+    /// every steer left as it was, when the agent has one for good.
+    pub(super) fn take_back(
+        &mut self,
+        done: oneshot::Sender<Result<(), String>>,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let Some(steer) = &mut self.steering else {
+            let taken = if self.steers.is_empty() {
+                Err(DELIVERED.to_owned())
+            } else {
+                Ok(())
+            };
+            self.steers.clear();
+            let _ = done.send(taken);
+            return Ok(());
+        };
 
-        if let Some(steer) = &mut self.steering {
-            steer.dropped = true;
+        let Some(cancel) = steer.cancel.as_ref().filter(|_| !steer.shown) else {
+            let _ = done.send(Err(DELIVERED.to_owned()));
+            return Ok(());
+        };
+
+        cancel.cancel()?;
+        steer.dropped = true;
+        let taking = steer.taking_back.get_or_insert_default();
+        taking.behind.append(&mut self.steers);
+        taking.asked.push(done);
+        Ok(())
+    }
+
+    /// The agent answered for the steers `taking`: gone, or `delivered`, when
+    /// those behind it wait again.
+    pub(super) fn taken_back(&mut self, taking: TakingBack, delivered: bool) {
+        if delivered {
+            for prompt in taking.behind.into_iter().rev() {
+                self.steers.push_front(prompt);
+            }
+        }
+
+        for done in taking.asked {
+            let _ = done.send(if delivered {
+                Err(DELIVERED.to_owned())
+            } else {
+                Ok(())
+            });
         }
     }
 
@@ -146,8 +209,16 @@ impl Backlog {
     pub(super) fn cancel(&mut self, by_user: bool) {
         self.queued.clear();
 
-        if !by_user {
-            self.drop_steers();
+        if by_user {
+            return;
+        }
+
+        self.steers.clear();
+        if let Some(steer) = &mut self.steering {
+            steer.dropped = true;
+            if let Some(taking) = &mut steer.taking_back {
+                taking.behind.clear();
+            }
         }
     }
 

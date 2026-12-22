@@ -88,7 +88,8 @@ pub enum Request {
     /// finishes, by stopping the turn there and prompting again, and ahead of
     /// any `Prompt` waiting. With no turn running it goes as a `Prompt`.
     Steer { text: String, images: Vec<Upload> },
-    /// Takes back the `Steer`s not yet sent to the agent.
+    /// Takes back the `Steer`s not yet delivered to the agent. Refused, and none
+    /// taken back, when the agent already has one or none waits.
     DropSteers {},
     /// Switches the running session to `mode`, one of `SessionInfo::modes`.
     SetMode { mode: String },

@@ -120,12 +120,7 @@ pub(in crate::agents) fn steering_mode(initialized: &InitializeResponse) -> Stee
         return Steering::Prompt;
     }
 
-    let advertised = initialized
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.get("steering"))
-        .is_some_and(|steering| steering["supported"] == true);
-    if !advertised {
+    if !steering_says(initialized, "supported") {
         return Steering::None;
     }
 
@@ -143,6 +138,21 @@ pub(in crate::agents) fn steering_mode(initialized: &InitializeResponse) -> Stee
     } else {
         Steering::None
     }
+}
+
+/// Whether the agent answers a cancelled `_session/steering` it still holds
+/// at once, without injecting it. Others may hold it until their tool call
+/// ends and inject it all the same.
+pub(in crate::agents) fn gives_steers_back(initialized: &InitializeResponse) -> bool {
+    steering_says(initialized, "cancel")
+}
+
+fn steering_says(initialized: &InitializeResponse, ability: &str) -> bool {
+    initialized
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("steering"))
+        .is_some_and(|steering| steering[ability] == true)
 }
 
 fn parse_version(version: &str) -> Option<(u32, u32, u32)> {

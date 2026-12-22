@@ -19,7 +19,7 @@ import { jumpToStart, logJumpKey } from "./older.ts";
 import { jumpToLatest } from "./logview.tsx";
 import { pageDirection } from "./logkeys-state.ts";
 import { toggleModelPicker } from "./modelpill.tsx";
-import { interruptAgent, answerFirst } from "./messages.ts";
+import { interruptAgent, answerFirst, editNewest } from "./messages.ts";
 import { cycleMode } from "./modepill.tsx";
 import { openProjectWindow } from "../project/projectops.ts";
 import { sessionProject } from "../project/sessionproject.ts";
@@ -81,6 +81,11 @@ export function agentKeys(e: KeyboardEvent, cmd: boolean) {
     const jump = logJumpKey(e, cmd);
     if (jump) { e.preventDefault(); void (jump === "start" ? jumpToStart() : jumpToLatest()); return true; }
     if (e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && inField && cycleMode()) { e.preventDefault(); return true; }
+
+    if (e.key === "ArrowUp" && !cmd && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !e.repeat && inField && !field.value && editNewest()) {
+      e.preventDefault();
+      return true;
+    }
 
     // On a phone Return starts a new line; the Send button sends.
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && inField && !document.body?.classList.contains("mobile")) {

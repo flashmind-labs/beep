@@ -5,6 +5,7 @@ import { setView } from "../src/stores/bar/core.ts";
 import { AG, type AgentModes, type AgentPage, type AgentTask, type OpenAgent } from "../src/stores/agents/agents-state.ts";
 import { drawAgentBody } from "../src/parts/session/logview.tsx";
 import { disposeLogShell } from "../src/parts/session/log-shell.tsx";
+import { agentKeys } from "../src/parts/session/agents.ts";
 import { answerAgentQuestion, answerFirst, drawQueue, editQueued, steerMessage } from "../src/parts/session/messages.ts";
 import { disposeQueue } from "../src/parts/session/composer-ui.tsx";
 import { questionKey } from "../src/parts/session/open-state.ts";
@@ -321,6 +322,75 @@ test("removing a steer updates the queue immediately on click, ignores stale pre
   failDrop("lost: machine unreachable");
   await pending;
   assert.equal(bar.querySelector("#agqueue .t")?.textContent, "Retry later");
+});
+
+test("a steer the agent already has is not put back in the field or sent again, and the newer list stays", async t => {
+  const { input } = setup();
+  input.value = "";
+  let refuse!: (reason: string) => void;
+  answers.agent_steer = new Promise<string[]>((_resolve, reject) => { refuse = reject; });
+  t.after(() => { forgetAgentFollows(); delete answers.agent_steer; });
+  const sent = (id: number, text: string) => ({ id, how: "steer", text, images: [], keys: [], state: "sent", reason: null });
+  emit("outbox-changed", { machine_id: "m1", agent: "claude", session: "steer-render", revision: 1, rows: [], sent: [sent(1, "First one"), sent(2, "Second one")], resumed: null, pick: null });
+  hold("First one", "Second one");
+  drawQueue();
+  calls.length = 0;
+
+  const pending = editQueued(0, true);
+  // The agent got the first one meanwhile, and the node said so.
+  hold("Second one");
+  refuse("bad request: The agent already has this message.");
+  await pending;
+
+  assert.equal(input.value, "");
+  assert.equal(calls.filter(call => call.cmd === "agent_steer").length, 1);
+  assert.deepEqual([...bar.querySelectorAll("#agqueue .t")].map(row => row.textContent), ["Second one"]);
+  assert.ok(bar.textContent.includes("already has this message"));
+});
+
+test("ArrowUp in an empty field takes the newest queued message back to edit", async t => {
+  const { input } = setup();
+  t.after(() => { forgetAgentFollows(); AG.outbox = []; for (const cmd of ["agent_steer", "outbox_take"]) delete answers[cmd]; });
+  answers.agent_steer = [];
+  const up = (more: object = {}) => {
+    let prevented = false;
+    const taken = agentKeys({ key: "ArrowUp", target: input, preventDefault() { prevented = true; }, ...more } as unknown as KeyboardEvent, false);
+    assert.equal(prevented, taken);
+    return taken;
+  };
+  const row = (id: number, text: string, state: string) => ({ id, how: "steer" as const, text, images: [], keys: [], state, reason: null });
+  emit("outbox-changed", { machine_id: "m1", agent: "claude", session: "steer-render", revision: 1, rows: [], sent: [row(1, "First one", "sent"), row(2, "Second one", "sent")], resumed: null, pick: null });
+  hold("First one", "Second one");
+  drawQueue();
+
+  input.value = "typing";
+  assert.equal(up(), false);
+  input.value = "";
+  assert.equal(up({ shiftKey: true }), false);
+  assert.equal(up({ repeat: true }), false);
+
+  assert.equal(up(), true);
+  await settle();
+  await settle();
+  assert.equal(input.value, "Second one");
+
+  // A message still on this device is newer than those the node holds.
+  input.value = "";
+  AG.outbox = [{ ...row(3, "Offline one", "waiting"), state: "waiting" }];
+  answers.outbox_take = { text: "Offline one", images: [], files: [], mentions: [] };
+  assert.equal(up(), true);
+  await settle();
+  assert.equal(input.value, "Offline one");
+
+  // One on its way is not skipped for an older one.
+  input.value = "";
+  AG.outbox = [{ ...row(4, "On its way", "sending"), state: "sending" }];
+  assert.equal(up(), false);
+
+  AG.outbox = [];
+  hold();
+  drawQueue();
+  assert.equal(up(), false);
 });
 
 test("editing a queued steer sends the others again with their own pictures, though the pictures share a name", async t => {
