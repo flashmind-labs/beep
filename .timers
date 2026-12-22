@@ -230,6 +230,7 @@ crates/node/src/team/sightings.rs | follow | sleep#1 | retry | follows a dropped
 apps/desktop/src-tauri/src/agents/uploads.rs | blob | sleep#1 | retry | waits RETRY after the machine is back before asking it to fetch an upload again
 apps/desktop/src-tauri/src/agents/uploads.rs | fetch | sleep_until#1 | deadline | fails an upload whose node fetched nothing for UPLOAD_STALL; the grant's byte count resets it
 apps/desktop/src-tauri/src/agents/uploads.rs | progress | sleep#1 | pace | sends an upload's bytes to the window at most every PROGRESS_EVERY while they move
+apps/desktop/src/parts/session/messages.ts | keepRefused | setTimeout#1 | ui | the note that a message was not sent goes after ERROR_SHOWN_MS
 crates/sdk/src/client.rs | send_device_inputs | sleep#1 | pace | paces touch phases so Android and iOS recognize taps and swipes
 crates/sdk/src/client.rs | wait_for_session_after | sleep#1 | retry | backs off before reconnecting after an open error in wait_for_session_after
 crates/sdk/src/client.rs | wait_for_session_after | sleep#2 | retry | backs off before reconnecting after a dropped stream in wait_for_session_after
