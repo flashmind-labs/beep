@@ -7,6 +7,12 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.30] - 2026-12-22
+
+### Fixed
+
+- Desktop: Paginate project past sessions (20 per page) so projects with hundreds of remote sessions load immediately instead of timing out.
+
 ## [0.11.29] - 2026-12-22
 
 ### Added

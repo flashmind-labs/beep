@@ -2,6 +2,12 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.19] - 2026-12-22
+
+### Changed
+
+- Beep node: the Claude Code, Codex and other agent adapters the node installs now update themselves in the background when a session starts, so new models show up in the model picker without reinstalling.
+
 ## [0.9.18] - 2026-12-22
 
 ### Added
