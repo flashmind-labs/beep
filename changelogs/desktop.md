@@ -7,6 +7,52 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.32] - 2026-12-22
+
+### Added
+
+- Desktop and mobile: search all sessions across machines from a project's Sessions tab, querying online machines remotely (headers and snippets only) and loading conversations on demand.
+- Desktop and mobile: match saved session titles (custom renames and task titles like `Review #N`) in session search and display them on search results.
+- Desktop: Press Arrow Up in an empty message field to edit the newest queued message.
+- Drag the Per model cards under OpenRouter routing to reorder them, or use the arrow keys on a card's handle.
+
+### Changed
+
+- Desktop: Home PRs and Issues use the Projects layout, show the 5 latest items per repository when there are many, and gather repositories quiet for 30 days in one line. Search and a Needs you filter narrow the list.
+
+### Fixed
+
+- Desktop: this computer no longer freezes and goes offline in Beep when two sessions of the same agent start while its adapter is being updated.
+- Desktop and mobile: pull request, issue, and run buttons now find earlier task sessions (`Review #N`, `Issue #N`, `Fix run #N`) across all machines even after they fall past the first page of 20 sessions.
+- Desktop: When the agent already has a queued message, Edit and Remove now say so. The message no longer disappears from the queue or goes back in the field to be sent twice.
+- Desktop: File and sheet tabs keep unsaved edits when you switch to another session and back. A sheet keeps its edits when you move its tab to another dock.
+- Desktop: A message that the machine refused after you left a session returns to that session's input field.
+- Desktop: Retrying with another model no longer sends into another session that you opened meanwhile.
+- Desktop: Starting an agent from a project's bar leaves another project's draft, model and attachments alone. Attachments stay with their own project.
+- Desktop: Saving a CSV file writes back only the rows you changed. A CSV file that is not UTF-8 opens read-only.
+- Desktop: Saving no longer damages an .xlsx file whose tags have a prefix. Editing the first cell of a filled formula keeps the formula of the other cells.
+- Desktop: Escape cancels a cell edit in a spreadsheet, and cells are locked while a save runs.
+- Desktop: A short OpenUI block with nested references no longer freezes the window.
+- Desktop: Load more in the session list no longer loses a session when new ones arrive.
+- Desktop: The split session tab follows a streaming reply.
+- Desktop: A closed @ or / menu stays closed until you type again.
+- Desktop: Saving instructions says when another device saved a newer version since you began your draft. Save again to replace it.
+- Desktop: Local dictation works when you retry a cancelled model download. Closing a window while dictation starts now ends dictation.
+- Desktop: Moving a session from a subfolder or worktree on a Windows machine now works from macOS and Linux desktops.
+- Desktop: A left project folder is kept when its machine does not say which folders are home or shared.
+- Desktop: Files and Changes no longer switch back and forth between a worktree and main when a session also appears as outside Beep.
+- A vendor's card under Per model, such as `openrouter:anthropic/*`, now saves when that vendor is also under Allow unknown for vendors.
+- The provider list of a vendor's card now shows only the providers that serve its models.
+
+### Security
+
+- Desktop: Plugins without the ui.add permission can no longer read session names or place anything in the app.
+- Desktop: A plugin whose manifest links to a device or a huge file is refused.
+
+### Performance
+
+- The Changes tab on desktop reads the diff at most every 2 seconds while files keep changing, and its Refresh button no longer blinks.
+
 ## [0.11.31] - 2026-12-22
 
 ### Added
