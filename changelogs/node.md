@@ -2,6 +2,12 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.20] - 2026-12-22
+
+### Fixed
+
+- beep-node no longer freezes and goes offline when two sessions of the same agent start while its adapter is being updated.
+
 ## [0.9.19] - 2026-12-22
 
 ### Changed
