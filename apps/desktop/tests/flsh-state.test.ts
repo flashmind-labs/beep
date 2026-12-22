@@ -89,6 +89,7 @@ test("bad values are named before saving", () => {
   assert.match(compact({ model: "openrouter:openai/*" }), /whole vendor/);
   assert.equal(routing({ model: "openrouter:openai/*", quantizations: ["unknown"] }), "");
   assert.match(routingProblem({ ...d.routing, unknown_vendors: ["openai"], models: [{ ...NEW_ROUTING_MODEL, model: "openrouter:openai/*", quantizations: ["fp8"] }] }), /Allow unknown for vendors/);
+  assert.match(routingProblem({ ...d.routing, unknown_vendors: ["openai"], models: [{ ...NEW_ROUTING_MODEL, model: "openrouter:openai/*", quantizations: [] }] }), /Allow unknown for vendors/);
   assert.match(routing({ model: "anthropic:x", only: ["google-vertex/global"] }), /not an OpenRouter model/);
   assert.match(routing({ model: "openrouter:anthropic/x", only: ["google vertex"] }), /Invalid provider tag/);
   assert.match(routing({ model: "openrouter:anthropic/x", only: ["google-vertex/global", "Google-Vertex/Global"] }), /listed twice/);

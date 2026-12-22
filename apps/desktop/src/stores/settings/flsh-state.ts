@@ -207,7 +207,7 @@ export function routingProblem(d: RoutingDraft): string {
     const problem = nameProblem(name, seen);
     if (problem) return problem;
     const wildcardVendor = openRouterVendorWildcard(name);
-    if (wildcardVendor !== null && d.unknown_vendors.includes(wildcardVendor.toLowerCase()) && m.quantizations?.length && !m.quantizations.includes("unknown")) return `${name} leaves out unknown, but Allow unknown for vendors includes ${wildcardVendor}.`;
+    if (wildcardVendor !== null && d.unknown_vendors.includes(wildcardVendor.toLowerCase()) && m.quantizations !== null) return `Set Quantizations for ${name} to All models, or turn off ${wildcardVendor} under Allow unknown for vendors.`;
     if ((m.quantizations !== null || (m.only !== null && m.only.length > 0)) && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no OpenRouter routing options.`;
     if (m.only !== null) {
       if (m.only.length > MAX_PROVIDERS_PER_RULE) return `At most ${MAX_PROVIDERS_PER_RULE} providers can be whitelisted for ${name}.`;
@@ -279,7 +279,7 @@ export function flshInput(d: FlshDraft): FlshSettings {
   for (const vendor of orderedVendors(d.routing.unknown_vendors)) {
     const model = `openrouter:${vendor}/*`;
     const rule = rules.get(model) ?? { model, inherits_compaction: true, enabled: true, tokens: null, quantizations: null, only: null };
-    rules.set(model, { ...rule, quantizations: rule.quantizations ?? ["unknown"] });
+    rules.set(model, { ...rule, quantizations: ["unknown"] });
   }
 
   return {
