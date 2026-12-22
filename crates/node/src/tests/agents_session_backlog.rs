@@ -30,19 +30,45 @@ fn a_stop_from_the_user_keeps_the_steers() {
     assert!(!backlog.take_steering().unwrap().dropped);
 }
 
-#[tokio::test]
-async fn steers_behind_one_being_taken_back_survive_the_end_of_the_session() {
+#[test]
+fn steers_behind_one_being_taken_back_survive_the_end_of_the_session() {
     let mut backlog = Backlog::default();
     backlog.push(prompt("queued"), false);
     backlog.push(prompt("newer"), true);
     backlog.begin_steer(prompt("sent"), None);
-    let mut taking = TakingBack::default();
-    taking.behind.push_back(prompt("behind"));
-    backlog.steering_mut().unwrap().taking_back = Some(taking);
+    let (done, _asked) = oneshot::channel();
+    backlog.steering_mut().unwrap().taking_back = Some(TakingBack {
+        behind: [prompt("behind")].into(),
+        done,
+    });
+
+    // Another app cannot take back the same ones meanwhile.
+    let (second, mut refused) = oneshot::channel();
+    backlog.take_back(&["behind".to_owned()], second).unwrap();
+    assert!(refused.try_recv().unwrap().is_err());
 
     let kept: Vec<String> = backlog.drain().map(|prompt| prompt.text).collect();
 
     assert_eq!(kept, ["behind", "newer", "queued"]);
+}
+
+#[test]
+fn steers_given_back_after_the_user_was_told_it_failed_wait_again() {
+    let mut backlog = Backlog::default();
+    backlog.begin_steer(prompt("sent"), None);
+    let mut steer = backlog.take_steering().unwrap();
+    let (done, asked) = oneshot::channel();
+    steer.dropped = true;
+    steer.taking_back = Some(TakingBack {
+        behind: [prompt("behind")].into(),
+        done,
+    });
+    drop(asked);
+
+    backlog.taken_back(&mut steer);
+
+    assert!(!steer.dropped);
+    assert_eq!(backlog.messages(), ["behind"]);
 }
 
 #[test]

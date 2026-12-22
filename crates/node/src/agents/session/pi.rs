@@ -762,6 +762,11 @@ piOut.on("line", (line) => {
                 hasSeenAssistantInRun = false;
                 flushPendingSteersAsPromptRequired();
                 fastSettleIfReady();
+            } else {
+                // The run failed before it took the queue, which the retry reads.
+                for (const entry of pendingSteers) entry.inRun = false;
+                const cleared = pendingSteers.findIndex((s) => s.cleared);
+                if (cleared !== -1) giveBackSteer(cleared);
             }
             return;
         case "agent_settled":

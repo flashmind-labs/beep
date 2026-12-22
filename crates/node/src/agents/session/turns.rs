@@ -508,9 +508,7 @@ impl Actor {
             return Ok(());
         };
 
-        if let Some(taking) = steer.taking_back.take() {
-            self.backlog.taken_back(taking, steer.shown);
-        }
+        self.backlog.taken_back(&mut steer);
 
         match outcome {
             Ok(acp::SteeringOutcome::Injected) => {}

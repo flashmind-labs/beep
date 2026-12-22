@@ -37,11 +37,10 @@ pub(super) struct PendingSteer {
 }
 
 /// Steers the user takes back while the agent holds the first of them.
-#[derive(Default)]
 pub(super) struct TakingBack {
     /// Those behind it, which wait again when the agent kept the first.
     behind: VecDeque<Prompt>,
-    asked: Vec<oneshot::Sender<Result<(), String>>>,
+    done: oneshot::Sender<Result<(), String>>,
 }
 
 impl Backlog {
@@ -161,7 +160,11 @@ impl Backlog {
                 let at = held.iter().position(|text| text == seen);
                 at.map(|at| held.swap_remove(at)).is_some()
             });
-        if !all_wait {
+        let taking = self
+            .steering
+            .as_ref()
+            .is_some_and(|steer| steer.taking_back.is_some());
+        if taking || !all_wait {
             let _ = done.send(Err(MOVED_ON.to_owned()));
             return Ok(());
         }
@@ -184,27 +187,35 @@ impl Backlog {
 
         cancel.cancel()?;
         steer.dropped = true;
-        let taking = steer.taking_back.get_or_insert_default();
-        taking.behind.append(&mut self.steers);
-        taking.asked.push(done);
+        steer.taking_back = Some(TakingBack {
+            behind: std::mem::take(&mut self.steers),
+            done,
+        });
         Ok(())
     }
 
-    /// The agent answered for the steers `taking`: gone, or `delivered`, when
-    /// those behind it wait again.
-    pub(super) fn taken_back(&mut self, taking: TakingBack, delivered: bool) {
-        if delivered {
-            for prompt in taking.behind.into_iter().rev() {
-                self.steers.push_front(prompt);
-            }
+    /// The agent answered for the `steer` being taken back. Those behind it
+    /// wait again when it was delivered. When nobody waits for the answer any
+    /// more, the user was told it failed: then `steer` waits again too.
+    pub(super) fn taken_back(&mut self, steer: &mut PendingSteer) {
+        let Some(TakingBack { behind, done }) = steer.taking_back.take() else {
+            return;
+        };
+
+        let answer = if steer.shown {
+            Err(DELIVERED.to_owned())
+        } else {
+            Ok(())
+        };
+        let taken = answer.is_ok();
+        let heard = done.send(answer).is_ok();
+        if taken && heard {
+            return;
         }
 
-        for done in taking.asked {
-            let _ = done.send(if delivered {
-                Err(DELIVERED.to_owned())
-            } else {
-                Ok(())
-            });
+        steer.dropped = false;
+        for prompt in behind.into_iter().rev() {
+            self.steers.push_front(prompt);
         }
     }
 
