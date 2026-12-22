@@ -7397,7 +7397,7 @@ impl Render for BeepWorkspace {
                             DockSlot::Below,
                             mode,
                             &self.below_tabs,
-                            open_diff.as_ref().map_or(0, |d| d.files.len()),
+                            open_diff.as_ref().map_or(0, |d| d.file_count()),
                             self.cached_artifacts.len(),
                             self.cached_subagents_count,
                             None,
@@ -7429,7 +7429,7 @@ impl Render for BeepWorkspace {
                             DockSlot::Below,
                             RightDockMode::Closed,
                             &self.below_tabs,
-                            open_diff.as_ref().map_or(0, |d| d.files.len()),
+                            open_diff.as_ref().map_or(0, |d| d.file_count()),
                             self.cached_artifacts.len(),
                             self.cached_subagents_count,
                             None,
@@ -10867,7 +10867,7 @@ impl BeepWorkspace {
         } else {
             0
         };
-        let changes_count = shown_diff.map(|d| d.files.len()).unwrap_or(0);
+        let changes_count = shown_diff.map(|d| d.file_count()).unwrap_or(0);
 
         let project_path = self
             .project_id

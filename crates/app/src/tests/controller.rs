@@ -460,9 +460,10 @@ async fn refresh_session_diff_compares_feature_branch_against_main_and_includes_
         files: Vec::new(),
         additions: 0,
         deletions: 0,
-        more: 0,
+        more: 608,
     };
     let converted = git_diff::from_proto_work_diff(proto, Some("feat/demo".to_owned()));
+    assert_eq!(converted.omitted_files, 608);
     assert_eq!(converted.branch.as_deref(), Some("feat/demo"));
     assert_eq!(converted.base.as_deref(), Some("main"));
 }

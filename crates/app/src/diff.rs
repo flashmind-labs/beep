@@ -43,6 +43,15 @@ pub struct WorktreeDiff {
     pub files: Vec<DiffFile>,
     pub total_additions: usize,
     pub total_deletions: usize,
+    /// Files counted by the node but omitted from the list.
+    #[serde(default)]
+    pub omitted_files: usize,
+}
+
+impl WorktreeDiff {
+    pub fn file_count(&self) -> usize {
+        self.files.len().saturating_add(self.omitted_files)
+    }
 }
 
 /// Parses standard `git diff` unified output into structured files and line numbers.
@@ -145,6 +154,7 @@ pub fn parse_unified_diff(raw: &str, branch: Option<String>) -> WorktreeDiff {
         files,
         total_additions,
         total_deletions,
+        omitted_files: 0,
     }
 }
 

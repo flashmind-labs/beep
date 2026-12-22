@@ -4610,7 +4610,7 @@ impl Inner {
 
             match outcome {
                 Ok(diff) => {
-                    let changed_files = diff.files.len();
+                    let changed_files = diff.file_count();
                     let branch = diff.branch.clone();
                     let applied = {
                         let mut snap = inner.write_snapshot();

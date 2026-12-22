@@ -36,3 +36,4 @@
 - Desktop: Click the project name in the chat header to open the project.
 - Desktop: Show idle chats in the project overview and keep detached windows in their project.
 - Desktop: Use Cmd+J, then Right or Down, to show or hide a pane. Use + Terminal to open more shell tabs.
+- Desktop: Show the full changed file count for projects with more than 1,000 changed files.

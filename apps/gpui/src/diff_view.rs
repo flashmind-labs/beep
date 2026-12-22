@@ -188,7 +188,7 @@ impl DiffSummary {
         let sum_added: usize = worktree.files.iter().map(|f| f.additions).sum();
         let sum_removed: usize = worktree.files.iter().map(|f| f.deletions).sum();
         Self {
-            file_count: worktree.files.len(),
+            file_count: worktree.file_count(),
             added: worktree.total_additions.max(sum_added),
             removed: worktree.total_deletions.max(sum_removed),
         }
@@ -1519,7 +1519,7 @@ impl Render for DiffPane {
         }
 
         if has_files {
-            root = root.child(render_keys_footer(&palette));
+            root = root.child(render_keys_footer(&palette, worktree));
         }
 
         root
@@ -1564,7 +1564,7 @@ pub fn render_diff_pane(props: DiffPaneProps<'_>) -> AnyElement {
         .filter(|b| !b.is_empty());
     let comparison_label = format_branch_comparison_label(branch, base);
 
-    let file_count = diff.map_or(0, |d| d.files.len());
+    let file_count = diff.map_or(0, WorktreeDiff::file_count);
     let additions = diff.map_or(0, |d| d.total_additions);
     let deletions = diff.map_or(0, |d| d.total_deletions);
 
@@ -1600,7 +1600,9 @@ pub fn render_diff_pane(props: DiffPaneProps<'_>) -> AnyElement {
             .id("diff-pane-scroll")
             .child(list);
 
-        root = root.child(scroll_area).child(render_keys_footer(palette));
+        root = root
+            .child(scroll_area)
+            .child(render_keys_footer(palette, diff));
     } else {
         root = root.child(render_empty_state(scope, base, &on_refresh, palette));
     }
@@ -2035,7 +2037,7 @@ fn render_empty_state(
         .into_any_element()
 }
 
-fn render_keys_footer(palette: &BeepPalette) -> AnyElement {
+fn render_keys_footer(palette: &BeepPalette, diff: Option<&WorktreeDiff>) -> AnyElement {
     let render_kbd = |key: &'static str| {
         div()
             .px(px(4.0))
@@ -2063,6 +2065,13 @@ fn render_keys_footer(palette: &BeepPalette) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(14.0))
+        .children(diff.filter(|d| d.omitted_files > 0).map(|d| {
+            format!(
+                "Showing {} of {} files",
+                format_grouped_usize(d.files.len()),
+                format_grouped_usize(d.file_count())
+            )
+        }))
         .font_family(sans_font())
         .text_size(px(11.0))
         .text_color(palette.dim)
@@ -3101,6 +3110,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             branch: Some("native-gpui".to_owned()),
             base: Some("main".to_owned()),
             files,
+            omitted_files: 0,
             total_additions,
             total_deletions,
         });
@@ -3295,6 +3305,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             branch: Some("native-gpui".to_owned()),
             base: Some("main".to_owned()),
             files,
+            omitted_files: 608,
             total_additions: expected_added,
             total_deletions: expected_removed,
         });
@@ -3311,7 +3322,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(
             pane.summary(),
             DiffSummary {
-                file_count: 1_000,
+                file_count: 1_608,
                 added: expected_added,
                 removed: expected_removed,
             }
@@ -3470,6 +3481,7 @@ diff --git a/src/lib.rs b/src/lib.rs
                 make_hydrated("src/second.rs"),
                 omitted,
             ],
+            omitted_files: 0,
             total_additions: 404,
             total_deletions: 22,
         });
@@ -3540,6 +3552,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             branch: Some("native-gpui".to_owned()),
             base: Some("main".to_owned()),
             files: vec![make_hydrated("src/only.rs")],
+            omitted_files: 0,
             total_additions: 2,
             total_deletions: 1,
         });

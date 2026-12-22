@@ -619,5 +619,6 @@ pub(crate) fn from_proto_work_diff(diff: WorkDiff, branch: Option<String>) -> Wo
         files,
         total_additions,
         total_deletions,
+        omitted_files: diff.more as usize,
     }
 }
