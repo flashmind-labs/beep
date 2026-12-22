@@ -37,7 +37,9 @@ fn steers_behind_one_being_taken_back_survive_the_end_of_the_session() {
     backlog.push(prompt("newer"), true);
     backlog.begin_steer(prompt("sent"), None);
     let (done, _asked) = oneshot::channel();
-    backlog.steering_mut().unwrap().taking_back = Some(TakingBack {
+    let steer = backlog.steering_mut().unwrap();
+    steer.dropped = true;
+    steer.taking_back = Some(TakingBack {
         behind: [prompt("behind")].into(),
         done,
     });
