@@ -6,7 +6,7 @@ import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { runningKey, sessionIdle } from "../../stores/agents/running-state.ts";
 import { Changes } from "../../ui/pagecache.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
-import { projectRunning, projectPastSessions, nextSessions, type SessionList, type SessionRow } from "../../stores/project/projects-state.ts";
+import { projectRunning, projectPastSessions, nextSessions, parseSessionsPage, type SessionList, type SessionRow } from "../../stores/project/projects-state.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { state, pages, keep, sessionsOf, peekSessions, sessionsDue, sessionsChanged } from "../../stores/center/state.ts";
 import { currentLocation } from "../center/nav.ts";
@@ -14,6 +14,14 @@ import { railProject, shell } from "../center/window-shell.tsx";
 
 /// Whether the sessions of each project changed since they were read.
 export const sessionChanges = new Changes();
+
+/// Projects where at least one machine still has older past sessions to load.
+const moreSessions = new Set<string>();
+/// Projects currently loading an older page of past sessions.
+const loadingMore = new Set<string>();
+
+export const hasMoreSessions = (name: string) => moreSessions.has(name);
+export const loadingMoreSessions = (name: string) => loadingMore.has(name);
 
 /// The sidebar and keyboard navigation use the same order within each group.
 export function railSessions(name: string) {
@@ -26,7 +34,15 @@ export function railSessions(name: string) {
   const running = projectRunning(p, state.home?.running, sessions, moves).filter(sessionVisible);
   const past = projectPastSessions(sessions, running, moves).filter(sessionVisible);
 
-  return { project: p, index, running: running.toSorted(railOrder), past };
+  return {
+    project: p,
+    index,
+    running: running.toSorted(railOrder),
+    past,
+    more: moreSessions.has(name),
+    loadingMore: loadingMore.has(name),
+    loadMore: () => void loadMoreSessions(name),
+  };
 }
 
 type RailPlace = Pick<AgentRow, "machine_id" | "id" | "started_at" | "status" | "subagents">;
@@ -70,38 +86,77 @@ listen("reconnected", () => {
   }
 });
 
+let releaseQueued = false;
+
 /// Lets native drop the list of every project that neither the page nor the rail shows. It sends
 /// no more pushes for it, so the project reads again when shown. An open page is never let go,
-/// however long it stays open. A project whose read is out is let go when it ends: native takes
-/// the two calls on different threads, so a forget sent now could be heard before the read.
-export function releaseSessions(page: string | null) {
-  const rail = railProject(shell.getState().side.rail);
+/// however long it stays open. Checks run in a microtask so a page-to-session navigation finishes
+/// setting the project rail before deciding whether the project left view. A project whose read is
+/// out is let go when it ends: native takes the two calls on different threads, so a forget sent
+/// now could be heard before the read.
+export function releaseSessions(_page?: string | null) {
+  if (releaseQueued) return;
+  releaseQueued = true;
+  queueMicrotask(() => {
+    releaseQueued = false;
+    const page = shownPage();
+    const rail = railProject(shell.getState().side.rail);
 
-  for (const name of [...held]) {
-    if (name === page || name === rail || readingSessions.has(name)) continue;
+    for (const name of [...held]) {
+      if (name === page || name === rail || readingSessions.has(name)) continue;
 
-    held.delete(name);
-    sessionsDue.add(name);
-    const sent = invoke("project_sessions_forget", { project: name }).catch(e => console.warn("project sessions forget:", e))
-      .finally(() => { if (forgetting.get(name) === sent) forgetting.delete(name); });
-    forgetting.set(name, sent);
-  }
+      held.delete(name);
+      moreSessions.delete(name);
+      sessionsDue.add(name);
+      const sent = invoke("project_sessions_forget", { project: name }).catch(e => console.warn("project sessions forget:", e))
+        .finally(() => { if (forgetting.get(name) === sent) forgetting.delete(name); });
+      forgetting.set(name, sent);
+    }
+  });
 }
 const shownPage = () => currentLocation()?.view === "projects" ? state.picked : null;
-shell.subscribe(() => releaseSessions(shownPage()));
+shell.subscribe(() => releaseSessions());
+
+function setMore(name: string, more: boolean) {
+  if (more) moreSessions.add(name);
+  else moreSessions.delete(name);
+}
+
+/// Loads the next page of older past sessions for project `name`.
+export async function loadMoreSessions(name: string): Promise<void> {
+  if (loadingMore.has(name) || !moreSessions.has(name)) return;
+  const pushes = sessionPushes.get(name) ?? 0;
+  loadingMore.add(name);
+  drawSessions(name);
+
+  try {
+    const raw = await invoke<unknown>("project_sessions_more", { project: name });
+    if ((sessionPushes.get(name) ?? 0) !== pushes) return;
+    const page = parseSessionsPage(raw);
+    if (!page) return;
+    setMore(name, page.more);
+    showSessions(name, nextSessions(sessionsOf(name), page.sessions).list, true);
+  } catch (e) {
+    console.warn("project sessions more:", e);
+  } finally {
+    loadingMore.delete(name);
+    drawSessions(name);
+  }
+}
 
 async function readSessions(name: string) {
   const pushes = sessionPushes.get(name) ?? 0;
   readingSessions.add(name);
   sessionsDue.delete(name);
   sessionChanges.read(name);
-  let got: SessionRow[] | null = null, failed = false;
+  let got: SessionRow[] | null = null, more = false, failed = false;
 
   try {
     await forgetting.get(name);
     held.add(name);
     // Null until every machine answered once: the list comes as a `session-list` event.
-    got = await invoke<SessionRow[] | null>("project_sessions", { project: name });
+    const page = parseSessionsPage(await invoke<unknown>("project_sessions", { project: name }));
+    if (page) { got = page.sessions; more = page.more; }
   } catch (e) {
     failed = true;
     console.warn("project sessions:", e);
@@ -114,6 +169,7 @@ async function readSessions(name: string) {
   // A list pushed while the read was out is newer than its answer.
   if ((sessionPushes.get(name) ?? 0) !== pushes) return;
 
+  if (got) setMore(name, more);
   if (got || failed) showSessions(name, nextSessions(sessionsOf(name), got).list, got !== null);
   // The draw drops the Updating note. With no list yet it reads Reading sessions, and a draw
   // would ask again at once.
@@ -124,6 +180,7 @@ listen<SessionList>("session-list", ({ payload }) => {
   if (payload.list === "home") return;
   const name = payload.list.project;
   sessionPushes.set(name, (sessionPushes.get(name) ?? 0) + 1);
+  setMore(name, Boolean(payload.more));
   const next = nextSessions(peekSessions(name), payload.sessions, payload.unanswered);
   showSessions(name, next.list, !payload.unanswered?.length);
 });

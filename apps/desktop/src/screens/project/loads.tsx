@@ -28,7 +28,7 @@ import { refreshGit } from "../../parts/center/openitems.ts";
 import { currentLocation, go, windowAlone } from "../../parts/center/nav.ts";
 import { projectHover } from "../../parts/project/projectops.ts";
 import { projectRows, projectPlaces } from "../../stores/project/projectrows.ts";
-import { sessionChanges, loadSessions, readingSessions, railSessions } from "../../parts/project/sessionsload.ts";
+import { sessionChanges, loadSessions, readingSessions, railSessions, hasMoreSessions, loadingMoreSessions, loadMoreSessions } from "../../parts/project/sessionsload.ts";
 import { importSheet, addProject, importFromPage, loadFound, openProjects } from "../../parts/project/addflow.ts";
 import { fsync, runs, repairButton } from "../../parts/project/sections.ts";
 import { terms, thr } from "../../parts/project/stores.ts";
@@ -342,9 +342,9 @@ let sessionsTab: { project: string; host: HTMLElement } | null = null;
 
 export function disposeSessionPanel() { if (sessionsTab) removeWindowPart("project-sessions:all"); sessionsTab = null; }
 
-export function sessionsHost(project: string, rows: SessionRow[]) {
+export function sessionsHost(project: string, rows: SessionRow[], hasMore = false, loadingMore = false, loadMore?: () => void) {
   if (sessionsTab?.project !== project) { disposeSessionPanel(); sessionsTab = { project, host: retainedHost("cc-panel") }; }
-  showWindowParts([{ part: "project-sessions:all", host: sessionsTab.host, identity: project, content: <ProjectSessions rows={rows} all /> }]);
+  showWindowParts([{ part: "project-sessions:all", host: sessionsTab.host, identity: project, content: <ProjectSessions rows={rows} all hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} /> }]);
   return sessionsTab.host;
 }
 
@@ -355,12 +355,13 @@ export function sessionsList(p: Project, running: RunningAgent[]): RecentSession
   const past = projectPastSessions(sessions, running, [...moveStore.getState().records.values()]).filter(sessionVisible);
   if ((sessions === undefined || sessionsDue.has(p.name)) && p.imported) loadSessions(p.name);
   const freshness = sessions !== undefined ? pageFresh("sessions", p.name, readingSessions.has(p.name)) : null;
+  const more = hasMoreSessions(p.name), loadingMore = loadingMoreSessions(p.name), loadMore = () => void loadMoreSessions(p.name);
   if (!p.imported || sessions === undefined || !past.length) disposeSessionPanel();
 
-  if (!p.imported) return { rows: null, empty: "Import this project to see its sessions.", count: past.length, freshness };
-  if (sessions === undefined) return { rows: null, empty: "Reading sessions…", count: past.length, freshness };
-  if (!past.length) return { rows: null, empty: "No past sessions yet.", count: past.length, freshness };
-  return { rows: past, empty: null, count: past.length, freshness };
+  if (!p.imported) return { rows: null, empty: "Import this project to see its sessions.", count: past.length, freshness, more: false, loadingMore: false, loadMore };
+  if (sessions === undefined) return { rows: null, empty: "Reading sessions…", count: past.length, freshness, more: false, loadingMore: false, loadMore };
+  if (!past.length) return { rows: null, empty: "No past sessions yet.", count: past.length, freshness, more: false, loadingMore: false, loadMore };
+  return { rows: past, empty: null, count: past.length, freshness, more, loadingMore, loadMore };
 }
 
 /// Project `name`'s sessions beside the one on screen, `current`: read when first shown.
@@ -368,7 +369,7 @@ export function projectRail(name: string, current: string | null) {
   const sessions = railSessions(name);
   if (!sessions) return null;
 
-  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} current={current} card={railCard(sessions.project)} back={() => { if (!windowAlone) hideRail(); void openProjects(name); }} />;
+  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => { if (!windowAlone) hideRail(); void openProjects(name); }} />;
 }
 
 /// What the rail's card shows of a project, as its page's rows count them: open pull requests

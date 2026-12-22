@@ -76,22 +76,24 @@ export function RunningStatus({ row, doing = false }: { row: RunningAgent; doing
 /// sidebar's: the project's name, which goes back to its page, and the toggle back to the
 /// sidebar. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
 /// painting, a card with its branch, pull requests, issues and machines.
-export function ProjectRail({ project, index, label, running, past, current, card, back }: {
-  project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[]; current: string | null; card: RailCard | null; back(): void;
+export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back }: {
+  project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[];
+  hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void;
 }) {
   return <>
     <ProjectArt project={project} />
     <div className="cc-head" data-tauri-drag-region="" />
     <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button><SideToggle /></div>
-    <RailList running={running} past={past} current={current} more={() => go("projects", { project, tile: "agents" })} />
+    <RailList running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;
 }
 
-function RailList({ running, past, current, more }: {
-  running: readonly RunningAgent[]; past: readonly SessionRow[]; current: string | null; more(): void;
+function RailList({ running, past, hasMore, loadingMore, loadMore, current, more }: {
+  running: readonly RunningAgent[]; past: readonly SessionRow[]; hasMore: boolean; loadingMore: boolean; loadMore?(): void; current: string | null; more(): void;
 }) {
   const [filter, setFilter] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const needle = filter.trim().toLowerCase();
   // The painting shows clearer while no row reaches into it.
   const list = useRef<HTMLDivElement>(null), [clear, setClear] = useState(false);
@@ -114,7 +116,17 @@ function RailList({ running, past, current, more }: {
     if (matches(session)) (sessionIdle(session) ? idle : working).push(session);
   }
   const ended = past.filter(matches);
-  const shownPast = ended.slice(0, RAIL_PAST);
+  const shownPast = hasMore || expanded ? ended : ended.slice(0, RAIL_PAST);
+  const requestMore = () => {
+    if (!loadMore || loadingMore) return;
+    setExpanded(true);
+    loadMore();
+  };
+  const onScroll = () => {
+    const box = list.current;
+    if (!box || !hasMore || loadingMore || !loadMore || needle) return;
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 80) requestMore();
+  };
   useLayoutEffect(checkClear, [checkClear, working.length, idle.length, shownPast.length]);
 
   const group = (title: string, rows: RunningAgent[]) => rows.length > 0 && <>
@@ -124,12 +136,13 @@ function RailList({ running, past, current, more }: {
 
   return <>
     <input className="ip-field rail-filter" type="search" placeholder="Filter sessions" aria-label="Filter sessions" {...NO_AUTO} value={filter} onChange={e => setFilter(e.currentTarget.value)} />
-    <div className="rail-scroll" ref={list} data-clear={clear || undefined}>
+    <div className="rail-scroll" ref={list} data-clear={clear || undefined} onScroll={onScroll}>
       {group("Working", working)}
       {group("Idle", idle)}
-      {!!ended.length && <h4>Past<span className="n">{ended.length}</span></h4>}
+      {!!ended.length && <h4>Past<span className="n">{ended.length}{hasMore && !needle ? "+" : ""}</span></h4>}
       {shownPast.map(session => <RailPastRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}
-      {ended.length > RAIL_PAST && <Button look="quiet" className="rail-all" onClick={more}>All {ended.length} sessions</Button>}
+      {hasMore && loadMore && <Button look="quiet" className="rail-all" disabled={loadingMore} onClick={requestMore}>{loadingMore ? "Loading…" : "Load more"}</Button>}
+      {!hasMore && !expanded && ended.length > RAIL_PAST && <Button look="quiet" className="rail-all" onClick={more}>All {ended.length} sessions</Button>}
     </div>
   </>;
 }
@@ -202,9 +215,17 @@ export function LineCounts({ changes }: { changes: RunningAgent["changes"] }) {
 /// The past sessions the rail lists; the project's page has them all.
 const RAIL_PAST = 40;
 
-export interface RecentSessions { rows: SessionRow[] | null; empty: string | null; count: number; freshness: Freshness | null }
+export interface RecentSessions {
+  rows: SessionRow[] | null;
+  empty: string | null;
+  count: number;
+  freshness: Freshness | null;
+  more: boolean;
+  loadingMore: boolean;
+  loadMore(): void;
+}
 function RecentSessionsSection({ session }: { session: RecentSessions }) {
-  return <div id="sec-sessions"><div className="cc-sec"><h4>Past sessions{!!session.count && <span className="n">{session.count}</span>}{session.freshness && <FreshNote freshness={session.freshness} className=" ss-updating"/>}</h4></div>{session.rows ? <div style={{ display: "contents" }}><div className="cc-panel"><ProjectSessions rows={session.rows} all={false}/></div></div> : <EmptyPanel text={session.empty} />}</div>;
+  return <div id="sec-sessions"><div className="cc-sec"><h4>Past sessions{!!session.count && <span className="n">{session.count}{session.more ? "+" : ""}</span>}{session.freshness && <FreshNote freshness={session.freshness} className=" ss-updating"/>}</h4></div>{session.rows ? <div style={{ display: "contents" }}><div className="cc-panel"><ProjectSessions rows={session.rows} all={false} hasMore={session.more} loadingMore={session.loadingMore} loadMore={session.loadMore}/></div></div> : <EmptyPanel text={session.empty} />}</div>;
 }
 
 export function ProjectFallback({ session, machines, running, agents, routines }: { session: RecentSessions; machines: ReactElement; running: ReactElement; agents: ReactElement; routines: ReactElement }) {

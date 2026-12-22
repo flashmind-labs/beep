@@ -40,7 +40,7 @@ import { gitHistory } from "./tiles.tsx";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { openTile, projectShell, renderProjectShell } from "./tiles.tsx";
 import { sessionsHost, sessionsList } from "./loads.tsx";
-import { loadSessions } from "../../parts/project/sessionsload.ts";
+import { hasMoreSessions, loadSessions } from "../../parts/project/sessionsload.ts";
 import { sessionsDue } from "../../stores/center/state.ts";
 import { byRecent, type RunningAgent, runningKey } from "../../stores/agents/running-state.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
@@ -194,9 +194,10 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   if (team !== null) project.unshift({ key: "team", title: "Team", sub: team, detail: () => [viewPart("team", <TeamPage project={p.name} machines={p.machines.map(m => m.name)} running={running.length}/>)] });
   groups.push({ title: "", items: project });
   const past = sessions ? projectPastSessions(sessions, running, [...moveStore.getState().records.values()]).filter(sessionVisible) : [];
+  const pastCount = past.length ? `${past.length}${hasMoreSessions(p.name) ? "+" : ""} past` : null;
   groups.push({ title: "", items: [
     // Running agents have their own rows above; this keeps past sessions and the custom agents.
-    { key: "agents", title: "Sessions", sub: past.length ? `${past.length} past` : "None yet", detail: () => sessionTabs(p, running, rows) },
+    { key: "agents", title: "Sessions", sub: pastCount ?? "None yet", detail: () => sessionTabs(p, running, rows) },
     { key: "routines", title: "Routines", sub: routineCount ? plural(routineCount, "routine", "routines") : "None", detail: () => [viewPart("routines", <ProjectRoutines project={p.name} sessions={sessions ?? []}/>)] },
     { key: "branches", title: "Git", sub: "History and worktrees", detail: () => [] },
   ] });
@@ -266,7 +267,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
     { label: "Machines", text: machineTile(rows, sync).count || null, key: "machines" },
     { label: plural(prItems.length, "PR", "PRs"), text: "open", key: "prs" },
     { label: plural(issues?.length ?? 0, "issue", "issues"), text: mine ? `open, ${mine} yours` : "open", key: "issues" },
-    { label: "Sessions", text: past.length ? `${past.length} past` : null, key: "agents" },
+    { label: "Sessions", text: pastCount, key: "agents" },
     { label: "Routines", text: routineCount ? String(routineCount) : null, key: "routines" },
   ];
   renderProjectShell(currentShell);
@@ -301,7 +302,7 @@ function sessionTabs(p: Project, running: RunningAgent[], rows: WhereRow[]): Pag
   if (sessionTab === "agents") return [tabs, viewPart("custom-agents", customAgentsSection(rows))];
 
   const note = list.freshness && (list.freshness.spin || list.freshness.text) ? [viewPart("session-note", <FreshNote freshness={list.freshness} className=" ss-updating" />)] : [];
-  return [tabs, list.rows ? hostPart(sessionsHost(p.name, list.rows)) : viewPart("session-empty", <EmptyPanel text={list.empty ?? ""} />), ...note];
+  return [tabs, list.rows ? hostPart(sessionsHost(p.name, list.rows, list.more, list.loadingMore, list.loadMore)) : viewPart("session-empty", <EmptyPanel text={list.empty ?? ""} />), ...note];
 }
 
 /// The agent view with terminal `t`, one of project `name`, in a pane tab with the keys.

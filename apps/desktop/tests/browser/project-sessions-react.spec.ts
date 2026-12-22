@@ -200,3 +200,39 @@ test("cached past sessions from an unanswered machine stay visible until reconne
   await expect.poll(reads).toBeGreaterThan(before);
   await expect(page.getByText("Recovered remote session", { exact: true })).toBeVisible();
 });
+
+test("past sessions load older pages on demand in the Sessions tab and project rail", async ({ page }) => {
+  const row = (i: number) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1000 - i, external: false, question: null, assistant: false });
+  const firstPage = Array.from({ length: 20 }, (_, i) => row(i));
+  const secondPage = Array.from({ length: 20 }, (_, i) => row(20 + i));
+  const finalPage = Array.from({ length: 5 }, (_, i) => row(40 + i));
+
+  await openDesktop(page, false, {
+    project_sessions: { sessions: firstPage, more: true },
+    project_sessions_more: { sessions: [...firstPage, ...secondPage], more: true },
+  });
+  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
+  await expect(page.locator(".pj-det .pv-row")).toHaveCount(20);
+  await expect(page.locator('.pj-list .pj-li[title="Sessions"]')).toContainText("20+ past");
+  const loadMore = page.locator(".pj-det .pv-more").getByRole("button", { name: "Load more" });
+  await expect(loadMore).toBeVisible();
+
+  await loadMore.click();
+  await expect(page.locator(".pj-det .pv-row")).toHaveCount(40);
+  await expect(page.locator('.pj-list .pj-li[title="Sessions"]')).toContainText("40+ past");
+
+  // Open a session to test pagination inside the project rail.
+  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
+  const rail = page.locator("#rail");
+  await expect(rail.locator(".rail-scroll h4").filter({ hasText: "Past" })).toHaveText("Past40+");
+  const railMore = rail.getByRole("button", { name: "Load more" });
+  await expect(railMore).toBeVisible();
+
+  await page.evaluate(rows => {
+    window.__navigation.respond("project_sessions_more", { sessions: rows, more: false });
+  }, [...firstPage, ...secondPage, ...finalPage]);
+  await rail.locator(".rail-scroll").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(rail.locator(".pj-li").filter({ hasText: "Past session" })).toHaveCount(45);
+  await expect(rail.locator(".rail-scroll h4").filter({ hasText: "Past" })).toHaveText("Past45");
+  await expect(railMore).toHaveCount(0);
+});

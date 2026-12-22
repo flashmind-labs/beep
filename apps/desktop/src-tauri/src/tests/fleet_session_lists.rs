@@ -37,6 +37,18 @@ fn ids(rows: &[MachineSession]) -> Vec<String> {
     rows.iter().map(|row| row.id.to_string()).collect()
 }
 
+fn page(rows: Vec<MachineSession>, next: Option<HistoryCursor>) -> Option<HistoryPage> {
+    Some(HistoryPage { rows, next })
+}
+
+fn cursor(id: &str, last_activity: u64) -> HistoryCursor {
+    HistoryCursor {
+        last_activity,
+        agent: "codex".into(),
+        id: id.into(),
+    }
+}
+
 fn keys(moved: &[Asked]) -> Vec<MachineFolders> {
     moved.iter().map(|asked| asked.key.clone()).collect()
 }
@@ -67,12 +79,12 @@ fn a_list_holds_until_every_machine_answered_and_keeps_rows_on_failure() {
     // This Mac answers first: nothing is sent while the other machine is still asked.
     assert!(
         lists
-            .answered(mine, Some(vec![session("mine")]), now, keep)
+            .answered(mine, page(vec![session("mine")], None), now, keep)
             .sent
             .is_empty()
     );
     let sent = lists
-        .answered(theirs, Some(vec![session("theirs")]), now, keep)
+        .answered(theirs, page(vec![session("theirs")], None), now, keep)
         .sent;
     assert_eq!(sent.len(), 1);
     assert_eq!(ids(&sent[0].1.rows), ["mine", "theirs"]);
@@ -81,7 +93,10 @@ fn a_list_holds_until_every_machine_answered_and_keeps_rows_on_failure() {
     // A read asks this Mac again, not the fresh machine, and gets the whole list.
     let (rows, moved) = lists.want(list, "main", vec![local.clone(), remote.clone()], now, keep);
     assert_eq!(keys(&moved.fetch), [local]);
-    assert_eq!(ids(&rows.unwrap_or_default()), ["mine", "theirs"]);
+    assert_eq!(
+        ids(&rows.map(|sent| sent.rows).unwrap_or_default()),
+        ["mine", "theirs"]
+    );
 
     // The other machine fails: its rows stay and nothing changed, so nothing is sent.
     let moved = lists.stale(other);
@@ -122,7 +137,7 @@ fn a_failed_answer_is_asked_again_while_the_other_machine_stays_fresh() {
 
     assert!(
         lists
-            .answered(mine, Some(vec![session("mine")]), now, keep)
+            .answered(mine, page(vec![session("mine")], None), now, keep)
             .sent
             .is_empty()
     );
@@ -144,11 +159,11 @@ fn a_failed_answer_is_asked_again_while_the_other_machine_stays_fresh() {
     assert!(rows.is_none());
     assert_eq!(keys(&moved.fetch), [local, remote]);
     let (mine_again, theirs_again) = (moved.fetch[0].clone(), moved.fetch[1].clone());
-    lists.answered(mine_again, Some(vec![session("mine")]), now, keep);
+    lists.answered(mine_again, page(vec![session("mine")], None), now, keep);
 
     // Even an empty real answer clears `unanswered` and sends the settled list.
     let sent = lists
-        .answered(theirs_again, Some(Vec::new()), now, keep)
+        .answered(theirs_again, page(Vec::new(), None), now, keep)
         .sent;
     assert_eq!(sent.len(), 1);
     assert_eq!(ids(&sent[0].1.rows), ["mine"]);
@@ -177,7 +192,7 @@ fn coming_online_asks_only_machines_waiting_on_a_failed_or_stale_answer() {
     );
     let (ask_off, ask_ok) = (moved.fetch[0].clone(), moved.fetch[1].clone());
     lists.answered(ask_off, None, now, keep);
-    lists.answered(ask_ok, Some(vec![session("ok")]), now, keep);
+    lists.answered(ask_ok, page(vec![session("ok")], None), now, keep);
 
     assert!(lists.online(&HashSet::from([me, healthy])).fetch.is_empty());
     let moved = lists.online(&HashSet::from([me, offline, healthy]));
@@ -199,7 +214,7 @@ fn an_answer_from_before_a_delete_is_asked_again() {
     let sent = lists
         .answered(
             first,
-            Some(vec![session("kept"), session("gone")]),
+            page(vec![session("kept"), session("gone")], None),
             now,
             keep,
         )
@@ -215,7 +230,7 @@ fn an_answer_from_before_a_delete_is_asked_again() {
 
     let moved = lists.answered(
         before,
-        Some(vec![session("kept"), session("gone")]),
+        page(vec![session("kept"), session("gone")], None),
         now,
         keep,
     );
@@ -239,11 +254,14 @@ fn a_move_asks_only_the_answers_it_can_change() {
         let (_, moved) = lists.want(ListId::Home, "main", vec![key.clone()], now, keep);
         lists.answered(
             moved.fetch[0].clone(),
-            Some(if *key == holds {
-                vec![session("moving")]
-            } else {
-                Vec::new()
-            }),
+            page(
+                if *key == holds {
+                    vec![session("moving")]
+                } else {
+                    Vec::new()
+                },
+                None,
+            ),
             now,
             keep,
         );
@@ -273,21 +291,21 @@ fn a_list_goes_with_its_last_window_and_never_while_one_shows_it() {
     let keep = |_: &[MachineFolders], rows: Vec<MachineSession>| rows;
     let mut lists = Lists::new(me);
     let now = Instant::now();
-    let page = ListId::Project("acme/widget".into());
+    let list = ListId::Project("acme/widget".into());
 
-    let (_, moved) = lists.want(page.clone(), "main", vec![key("/srv/a")], now, keep);
+    let (_, moved) = lists.want(list.clone(), "main", vec![key("/srv/a")], now, keep);
     let asked = moved.fetch[0].clone();
-    lists.drop_list(&page, "main");
+    lists.drop_list(&list, "main");
     assert!(lists.answers.is_empty());
     // The answer that was out comes back to nothing.
-    let moved = lists.answered(asked, Some(vec![session("late")]), now, keep);
+    let moved = lists.answered(asked, page(vec![session("late")], None), now, keep);
     assert!(moved.sent.is_empty() && moved.fetch.is_empty());
     assert!(lists.answers.is_empty());
 
     // Two windows show it: one letting go, or closing, leaves the list to the other.
-    lists.want(page.clone(), "main", vec![key("/srv/a")], now, keep);
-    lists.want(page.clone(), "second", vec![key("/srv/a")], now, keep);
-    lists.drop_list(&page, "main");
+    lists.want(list.clone(), "main", vec![key("/srv/a")], now, keep);
+    lists.want(list.clone(), "second", vec![key("/srv/a")], now, keep);
+    lists.drop_list(&list, "main");
     assert_eq!(lists.lists.len(), 1);
     lists.closed("main");
     assert_eq!(lists.lists.len(), 1);
@@ -295,7 +313,7 @@ fn a_list_goes_with_its_last_window_and_never_while_one_shows_it() {
     assert!(lists.lists.is_empty() && lists.answers.is_empty());
 
     // An open page keeps its list without asking again, and so does Home.
-    lists.want(page, "main", vec![key("/srv/a")], now, keep);
+    lists.want(list, "main", vec![key("/srv/a")], now, keep);
     lists.want(ListId::Home, "main", vec![key("/srv/b")], now, keep);
     let later = now + Duration::from_secs(24 * 3600);
     lists.want(ListId::Home, "main", vec![key("/srv/b")], later, keep);
@@ -377,21 +395,26 @@ fn a_machine_that_pushes_its_history_is_not_read_on_each_ask() {
     let sent = lists
         .answered(
             moved.fetch[0].clone(),
-            Some(vec![session("old")]),
+            page(vec![session("old")], None),
             long_ago,
             keep,
         )
         .sent;
     assert_eq!(ids(&sent[0].1.rows), ["old"]);
 
-    let sent = lists.fed(remote.clone(), vec![session("new")], keep).sent;
+    let sent = lists
+        .fed(remote.clone(), vec![session("new")], None, keep)
+        .sent;
     assert_eq!(ids(&sent[0].1.rows), ["new"]);
 
     // Long past `FRESH`, a read of the list asks nobody.
     let later = long_ago + FRESH * 4;
     let (rows, moved) = lists.want(list.clone(), "main", vec![remote.clone()], later, keep);
     assert!(moved.fetch.is_empty());
-    assert_eq!(ids(&rows.unwrap_or_default()), ["new"]);
+    assert_eq!(
+        ids(&rows.map(|sent| sent.rows).unwrap_or_default()),
+        ["new"]
+    );
 
     // The push ends: the machine is read now, and again when asked.
     assert_eq!(lists.unfed(&remote).fetch.len(), 1);
@@ -399,5 +422,127 @@ fn a_machine_that_pushes_its_history_is_not_read_on_each_ask() {
     assert!(
         moved.fetch.is_empty(),
         "the read already out is not asked twice"
+    );
+}
+
+/// Paginating loads older pages on demand, preserves them across live pushes, retries failed
+/// page reads, and clears `more` once every machine reaches the end.
+#[test]
+fn paginating_appends_older_pages_and_keeps_them_across_top_pushes() {
+    let me = machine(1);
+    let other = machine(2);
+    let remote = (other, vec!["/srv/project".to_owned()]);
+    let list = ListId::Project("project".into());
+    let keep = |_: &[MachineFolders], rows: Vec<MachineSession>| rows;
+    let mut lists = Lists::new(me);
+    let now = Instant::now();
+
+    let (_, moved) = lists.want(list.clone(), "main", vec![remote.clone()], now, keep);
+    let sent = lists
+        .answered(
+            moved.fetch[0].clone(),
+            page(
+                vec![session("p1-a"), session("p1-b")],
+                Some(cursor("p1-b", 100)),
+            ),
+            now,
+            keep,
+        )
+        .sent;
+    assert_eq!(ids(&sent[0].1.rows), ["p1-a", "p1-b"]);
+    assert!(sent[0].1.more);
+
+    // Asking for more returns one page request and deduplicates concurrent asks.
+    let fetch = lists.more(&list);
+    assert_eq!(fetch.len(), 1);
+    assert_eq!(fetch[0].before, cursor("p1-b", 100));
+    assert!(lists.more(&list).is_empty());
+
+    // A failed page read leaves the cursor intact for a retry.
+    assert!(
+        lists
+            .more_answered(fetch[0].clone(), None, keep)
+            .sent
+            .is_empty()
+    );
+    let retry = lists.more(&list);
+    assert_eq!(retry, fetch);
+
+    let sent = lists
+        .more_answered(
+            retry[0].clone(),
+            page(
+                vec![session("p2-a"), session("p2-b")],
+                Some(cursor("p2-b", 50)),
+            ),
+            keep,
+        )
+        .sent;
+    assert_eq!(ids(&sent[0].1.rows), ["p1-a", "p1-b", "p2-a", "p2-b"]);
+    assert!(sent[0].1.more);
+
+    // A live push updates the top page without discarding older pages or resetting the cursor,
+    // and deduplicates a session that became active again.
+    let sent = lists
+        .fed(
+            remote.clone(),
+            vec![session("p2-a"), session("p1-a")],
+            Some(cursor("p1-a", 90)),
+            keep,
+        )
+        .sent;
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p2-b"]);
+    assert!(sent[0].1.more);
+
+    // Deleting a session removes it from loaded older pages too.
+    let sent = lists.forget(other, &"p2-b".into(), keep).sent;
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a"]);
+
+    // Loading the final page clears `more`.
+    let last = lists.more(&list);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].before, cursor("p2-b", 50));
+    let sent = lists
+        .more_answered(last[0].clone(), page(vec![session("p3-a")], None), keep)
+        .sent;
+    assert_eq!(ids(&sent[0].1.rows), ["p2-a", "p1-a", "p3-a"]);
+    assert!(!sent[0].1.more);
+    assert!(lists.more(&list).is_empty());
+}
+
+/// `top_page` truncates an extra probe row and sets a cursor only when more history exists.
+#[test]
+fn top_page_sets_cursor_only_when_extra_row_proves_more_history() {
+    let host = listing::Host {
+        id: "machine-a".into(),
+        name: "build-box".into(),
+    };
+    let make = |n: usize| -> Vec<ExternalSession> {
+        (0..n)
+            .map(|i| ExternalSession {
+                id: SessionId::from(format!("s-{i:02}")),
+                agent: "codex".into(),
+                cwd: "/srv/project".into(),
+                last_activity: 1000 - u64::try_from(i).unwrap(),
+                ..ExternalSession::default()
+            })
+            .collect()
+    };
+
+    let mut exact = make(PROJECT_HISTORY_PAGE);
+    let (rows, next) = top_page(&host, &mut exact);
+    assert_eq!(rows.len(), PROJECT_HISTORY_PAGE);
+    assert!(next.is_none());
+
+    let mut more = make(PROJECT_HISTORY_PAGE + 1);
+    let (rows, next) = top_page(&host, &mut more);
+    assert_eq!(rows.len(), PROJECT_HISTORY_PAGE);
+    assert_eq!(
+        next,
+        Some(HistoryCursor {
+            last_activity: 1000 - u64::try_from(PROJECT_HISTORY_PAGE - 1).unwrap(),
+            agent: "codex".into(),
+            id: SessionId::from(format!("s-{:02}", PROJECT_HISTORY_PAGE - 1)),
+        })
     );
 }

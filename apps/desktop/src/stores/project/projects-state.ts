@@ -127,6 +127,26 @@ export interface SessionList {
   sessions: SessionRow[];
   /// Machines with a checkout whose history could not be read on this pass.
   unanswered?: string[];
+  /// True when at least one machine still has older past sessions to load.
+  more?: boolean;
+}
+
+/// One page returned by `project_sessions` or `project_sessions_more`.
+export interface SessionsPage {
+  sessions: SessionRow[];
+  more: boolean;
+}
+
+/// Parses a `project_sessions` / `project_sessions_more` response, accepting both the paged
+/// payload and a bare row array from older mocks.
+export function parseSessionsPage(raw: unknown): SessionsPage | null {
+  if (raw === null || raw === undefined) return null;
+  if (Array.isArray(raw)) return { sessions: raw as SessionRow[], more: false };
+  if (typeof raw === "object" && "sessions" in raw && Array.isArray(raw.sessions)) {
+    const more = "more" in raw && typeof raw.more === "boolean" ? raw.more : false;
+    return { sessions: raw.sessions as SessionRow[], more };
+  }
+  return null;
 }
 
 /// Whether `cwd` is `folder` or inside it.

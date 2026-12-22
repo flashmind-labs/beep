@@ -9,11 +9,14 @@ use super::{
     session_mirror::{Rows, SessionMirror},
 };
 use crate::{beep::epoch_ms, markdown, store::on_screen::emit_to_holders};
-use beep_mesh::machine::listing::{self, MAX_PROJECT_SESSIONS};
+use beep_mesh::machine::listing::{self, HistoryPage, PROJECT_HISTORY_PAGE};
 use beep_proto::{
     AccountName, AgentQuestion, MachineSession, ModelId, SessionId,
     node::{
-        agent::{LineChanges, Persona, SessionsReply, SessionsRequest, WorkPlace},
+        agent::{
+            ExternalSession, HistoryCursor, LineChanges, Persona, SessionsReply, SessionsRequest,
+            WorkPlace,
+        },
         events::{Read, Value},
     },
     watched,
@@ -21,6 +24,7 @@ use beep_proto::{
 use iroh::EndpointId;
 use serde::Serialize;
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
@@ -53,6 +57,13 @@ pub(crate) enum ListId {
 /// A machine and the project folders asked of it.
 pub(crate) type MachineFolders = (EndpointId, Vec<String>);
 
+/// One project's loaded sessions and whether any machine has older pages left.
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionsPage {
+    pub(crate) sessions: Vec<SessionRow>,
+    pub(crate) more: bool,
+}
+
 /// What the windows hear when a list changes.
 #[derive(Clone, Serialize)]
 struct Update {
@@ -60,6 +71,8 @@ struct Update {
     sessions: Vec<SessionRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unanswered: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    more: bool,
 }
 
 /// The handle the commands and session changes use.
@@ -73,11 +86,25 @@ enum Ask {
         /// The label of the window that shows the list.
         holder: String,
         places: Vec<Place>,
-        reply: oneshot::Sender<Option<Vec<SessionRow>>>,
+        reply: oneshot::Sender<Option<SessionsPage>>,
+    },
+    /// Load the next page of older history for `list` from every machine that still has more.
+    More {
+        list: ListId,
+        reply: oneshot::Sender<Option<SessionsPage>>,
+    },
+    /// Read the current merged page for `list` once its in-flight page fetches settle.
+    Snapshot {
+        list: ListId,
+        reply: oneshot::Sender<Option<SessionsPage>>,
     },
     Answered {
         asked: Asked,
-        rows: Option<Vec<MachineSession>>,
+        page: Option<HistoryPage>,
+    },
+    MoreAnswered {
+        asked: AskedMore,
+        page: Option<HistoryPage>,
     },
     Forget {
         machine: EndpointId,
@@ -101,13 +128,14 @@ enum Ask {
     },
     /// The mirror's rows changed: the lists send again what differs.
     Mirrored,
-    /// A machine pushed its history in a list's folders.
+    /// A machine pushed its newest page of history in a list's folders.
     Fed {
         key: MachineFolders,
         rows: Vec<MachineSession>,
+        next: Option<HistoryCursor>,
     },
     /// The push of a machine's history in a list's folders ended or cannot serve the list: it
-    /// is read again, in pages, when asked for.
+    /// is read again when asked for.
     Unfed(MachineFolders),
     /// The machines of the mesh online now: any listed one waiting on a failed or stale read is
     /// asked again.
@@ -139,7 +167,7 @@ impl SessionLists {
         list: ListId,
         holder: &str,
         places: Vec<Place>,
-    ) -> Option<Vec<SessionRow>> {
+    ) -> Option<SessionsPage> {
         let (reply, answer) = oneshot::channel();
         self.asks
             .send(Ask::Want {
@@ -149,6 +177,14 @@ impl SessionLists {
                 reply,
             })
             .ok()?;
+        answer.await.ok().flatten()
+    }
+
+    /// Reads the next page of older history for `list` from every machine that still has more,
+    /// returning the updated list once those reads settle.
+    pub(crate) async fn more(&self, list: ListId) -> Option<SessionsPage> {
+        let (reply, answer) = oneshot::channel();
+        self.asks.send(Ask::More { list, reply }).ok()?;
         answer.await.ok().flatten()
     }
 
@@ -232,14 +268,38 @@ async fn serve(
                 places,
                 reply,
             } => {
-                let (rows, moved) = lists.want(list, &holder, keys(&places), now, shown);
-                let _ = reply.send(rows.map(session_rows));
+                let (sent, moved) = lists.want(list, &holder, keys(&places), now, shown);
+                let _ = reply.send(sent.map(sessions_page));
                 started = true;
                 moved
             }
-            Ask::Fed { key, rows } => lists.fed(key, rows, shown),
+            Ask::More { list, reply } => {
+                let fetch_more = lists.more(&list);
+                if fetch_more.is_empty() {
+                    let _ = reply.send(lists.snapshot(&list, shown).map(sessions_page));
+                } else {
+                    let fleet = fleet.clone();
+                    let asks = asks.clone();
+                    tauri::async_runtime::spawn(async move {
+                        futures::future::join_all(
+                            fetch_more
+                                .into_iter()
+                                .map(|asked| ask_machine_more(fleet.clone(), asks.clone(), asked)),
+                        )
+                        .await;
+                        let _ = asks.send(Ask::Snapshot { list, reply });
+                    });
+                }
+                Moved::default()
+            }
+            Ask::Snapshot { list, reply } => {
+                let _ = reply.send(lists.snapshot(&list, shown).map(sessions_page));
+                Moved::default()
+            }
+            Ask::Fed { key, rows, next } => lists.fed(key, rows, next, shown),
             Ask::Unfed(key) => lists.unfed(&key),
-            Ask::Answered { asked, rows } => lists.answered(asked, rows, now, shown),
+            Ask::Answered { asked, page } => lists.answered(asked, page, now, shown),
+            Ask::MoreAnswered { asked, page } => lists.more_answered(asked, page, shown),
             Ask::Forget { machine, session } => lists.forget(machine, &session, shown),
             Ask::Stale { machine } => lists.stale(machine),
             Ask::Drop { list, holder } => {
@@ -301,6 +361,7 @@ async fn serve(
                     list,
                     sessions,
                     unanswered: sent.unanswered,
+                    more: sent.more,
                 },
             ) {
                 log::warn!("could not send a session list: {e}");
@@ -309,13 +370,12 @@ async fn serve(
     }
 }
 
-/// Holds `key`'s history read, which the machine's node pushes as it changes, and sends each
-/// value to the lists. Waits for the machine's stream to connect, and follows it again after
-/// it ends, telling the lists each time. Ends, telling them, when the history is too long for
-/// one read, the read fails, the machine pushes something else, or no stream can carry it.
+/// Holds `key`'s newest history page, which the machine's node pushes as it changes, and sends
+/// each value to the lists. Requests one extra row to detect whether older pages remain while
+/// keeping live pushes active for the top page.
 async fn feed(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, key: MachineFolders) {
     let (machine, folders) = key.clone();
-    let limit = u32::try_from(MAX_PROJECT_SESSIONS).unwrap_or(u32::MAX);
+    let limit = u32::try_from(PROJECT_HISTORY_PAGE + 1).unwrap_or(u32::MAX);
     let read = Read::Sessions(Box::new(SessionsRequest::InFolders { folders, limit }));
     let _hold = fleet.reach().snapshots().hold(machine, &read);
     let host = fleet.host_of(machine);
@@ -329,18 +389,14 @@ async fn feed(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, key: MachineF
         loop {
             match watched::read(&current, Clone::clone) {
                 Some(Ok(Value::Sessions(reply))) => match *reply {
-                    SessionsReply::External { sessions }
-                        if sessions.len() < MAX_PROJECT_SESSIONS =>
-                    {
-                        let rows = sessions
-                            .into_iter()
-                            .map(|session| listing::past_session(&host, session))
-                            .collect();
+                    SessionsReply::External { mut sessions } => {
+                        let (rows, next) = top_page(&host, &mut sessions);
 
                         if asks
                             .send(Ask::Fed {
                                 key: key.clone(),
                                 rows,
+                                next,
                             })
                             .is_err()
                         {
@@ -371,20 +427,77 @@ async fn feed(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, key: MachineF
     let _ = asks.send(Ask::Unfed(key));
 }
 
-/// One machine's sessions in its folders; `None` when it is offline, failed or did not answer
-/// in time.
+/// Orders `sessions` to match `InFoldersPage`, truncates to `PROJECT_HISTORY_PAGE`, and derives
+/// the cursor for older pages when an extra row proved more history exists.
+fn top_page(
+    host: &listing::Host,
+    sessions: &mut Vec<ExternalSession>,
+) -> (Vec<MachineSession>, Option<HistoryCursor>) {
+    sessions.sort_by(|a, b| {
+        (Reverse(a.last_activity), a.agent.as_str(), a.id.as_ref()).cmp(&(
+            Reverse(b.last_activity),
+            b.agent.as_str(),
+            b.id.as_ref(),
+        ))
+    });
+    let has_more = sessions.len() > PROJECT_HISTORY_PAGE;
+    sessions.truncate(PROJECT_HISTORY_PAGE);
+    let next = has_more
+        .then(|| {
+            sessions.last().map(|last| HistoryCursor {
+                last_activity: last.last_activity,
+                agent: last.agent.clone(),
+                id: last.id.clone(),
+            })
+        })
+        .flatten();
+    let rows = sessions
+        .drain(..)
+        .map(|session| listing::past_session(host, session))
+        .collect();
+    (rows, next)
+}
+
+/// One machine's newest page of sessions in its folders; `None` when it is offline, failed or did
+/// not answer in time.
 async fn ask_machine(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, asked: Asked) {
     let (machine, folders) = asked.key.clone();
-    let rows = if machine == fleet.id() || fleet.online().contains(&machine) {
+    let limit = u32::try_from(PROJECT_HISTORY_PAGE).unwrap_or(u32::MAX);
+    let page = if machine == fleet.id() || fleet.online().contains(&machine) {
         let read = async {
             let client = fleet.client(machine).await.ok()?;
-            listing::project_history_rows(&client, &fleet.host_of(machine), folders).await
+            listing::project_history_page(&client, &fleet.host_of(machine), folders, limit, None)
+                .await
         };
         timeout(ANSWER_LIMIT, read).await.ok().flatten()
     } else {
         None
     };
-    let _ = asks.send(Ask::Answered { asked, rows });
+    let _ = asks.send(Ask::Answered { asked, page });
+}
+
+/// One machine's next older page of sessions after `asked.before`.
+async fn ask_machine_more(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, asked: AskedMore) {
+    let (machine, folders) = asked.key.clone();
+    let before = asked.before.clone();
+    let limit = u32::try_from(PROJECT_HISTORY_PAGE).unwrap_or(u32::MAX);
+    let page = if machine == fleet.id() || fleet.online().contains(&machine) {
+        let read = async {
+            let client = fleet.client(machine).await.ok()?;
+            listing::project_history_page(
+                &client,
+                &fleet.host_of(machine),
+                folders,
+                limit,
+                Some(before),
+            )
+            .await
+        };
+        timeout(ANSWER_LIMIT, read).await.ok().flatten()
+    } else {
+        None
+    };
+    let _ = asks.send(Ask::MoreAnswered { asked, page });
 }
 
 /// The rows as the windows read them.
@@ -491,6 +604,13 @@ fn session_rows(rows: Vec<MachineSession>) -> Vec<SessionRow> {
     rows.into_iter().map(SessionRow::from).collect()
 }
 
+fn sessions_page(sent: SentList) -> SessionsPage {
+    SessionsPage {
+        sessions: session_rows(sent.rows),
+        more: sent.more,
+    }
+}
+
 /// Each machine's folders among `places`, sorted, once.
 fn keys(places: &[Place]) -> Vec<MachineFolders> {
     let mut keys: Vec<MachineFolders> = Vec::new();
@@ -565,23 +685,52 @@ pub(crate) struct Lists {
 
 #[derive(Default)]
 struct Answer {
-    /// `None` until the machine answered or failed once.
+    /// The newest page (`None` until the machine answered or failed once).
     rows: Option<Vec<MachineSession>>,
+    /// Older pages loaded on demand for this key.
+    older: Vec<MachineSession>,
+    /// Cursor for the next older page, if the machine has more history.
+    next: Option<HistoryCursor>,
     /// Whether `rows` holds an answer from the machine rather than a failed first read.
     answered: bool,
     at: Option<Instant>,
     asking: bool,
-    /// Its node pushes the history, so it is not read again when a window asks.
+    /// Whether a load-more page request is currently in flight for this key.
+    loading_more: bool,
+    /// Its node pushes the newest page, so it is not read again when a window asks.
     fed: bool,
     /// Raised when its sessions change here, so an answer asked before is dropped.
     generation: u64,
 }
 
-/// A list's rows and the machines among its keys that have not answered yet.
+impl Answer {
+    /// The newest page plus any older pages loaded on demand, deduplicated by `(agent, id)`.
+    fn all_rows(&self) -> Option<Vec<MachineSession>> {
+        let top = self.rows.as_ref()?;
+        if self.older.is_empty() {
+            return Some(top.clone());
+        }
+
+        let mut rows = top.clone();
+        let seen: HashSet<(&str, &SessionId)> = top
+            .iter()
+            .map(|row| (row.agent.as_str(), &row.id))
+            .collect();
+        for row in &self.older {
+            if !seen.contains(&(row.agent.as_str(), &row.id)) {
+                rows.push(row.clone());
+            }
+        }
+        Some(rows)
+    }
+}
+
+/// A list's rows, unanswered machines, and whether any machine has older pages left.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SentList {
     pub(crate) rows: Vec<MachineSession>,
     pub(crate) unanswered: Vec<String>,
+    pub(crate) more: bool,
 }
 
 struct Listed {
@@ -592,11 +741,18 @@ struct Listed {
     holders: HashSet<String>,
 }
 
-/// A machine asked for its sessions, and the generation of its answer then.
+/// A machine asked for its newest page of sessions, and the generation of its answer then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Asked {
     pub(crate) key: MachineFolders,
     generation: u64,
+}
+
+/// A machine asked for its next older page of sessions after `before`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AskedMore {
+    pub(crate) key: MachineFolders,
+    pub(crate) before: HistoryCursor,
 }
 
 /// What a change leads to: the lists to send and the machines to ask.
@@ -627,7 +783,7 @@ impl Lists {
         keys: Vec<MachineFolders>,
         now: Instant,
         finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
-    ) -> (Option<Vec<MachineSession>>, Moved) {
+    ) -> (Option<SentList>, Moved) {
         let mut moved = Moved::default();
 
         for key in &keys {
@@ -639,10 +795,16 @@ impl Lists {
         }
 
         let unanswered = self.unanswered(&keys);
-        let rows = unanswered
+        let more = self.has_more(&keys);
+        let sent = unanswered
             .is_empty()
             .then(|| self.merged(&keys).map(|rows| finish(&keys, rows)))
-            .flatten();
+            .flatten()
+            .map(|rows| SentList {
+                rows,
+                unanswered: Vec::new(),
+                more,
+            });
         let mut holders = self
             .lists
             .remove(&list)
@@ -652,25 +814,60 @@ impl Lists {
         self.lists.insert(
             list,
             Listed {
-                sent: rows.clone().map(|rows| SentList {
-                    rows,
-                    unanswered: Vec::new(),
-                }),
+                sent: sent.clone(),
                 keys,
                 holders,
             },
         );
 
-        (rows, moved)
+        (sent, moved)
     }
 
-    /// A machine answered, or failed with `None`, which keeps what it said before and is asked
-    /// again on the next want. An answer asked before its sessions changed here is dropped and
-    /// the machine asked again.
+    /// The machines of `list` that still have older pages and are not already loading one.
+    pub(crate) fn more(&mut self, list: &ListId) -> Vec<AskedMore> {
+        let Some(keys) = self.lists.get(list).map(|listed| listed.keys.clone()) else {
+            return Vec::new();
+        };
+        let mut fetch = Vec::new();
+
+        for key in keys {
+            let Some(answer) = self.answers.get_mut(&key) else {
+                continue;
+            };
+            if answer.loading_more {
+                continue;
+            }
+            if let Some(before) = answer.next.clone() {
+                answer.loading_more = true;
+                fetch.push(AskedMore { key, before });
+            }
+        }
+
+        fetch
+    }
+
+    /// The current merged rows and pagination state for `list`, when every machine has answered.
+    pub(crate) fn snapshot(
+        &self,
+        list: &ListId,
+        finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
+    ) -> Option<SentList> {
+        let listed = self.lists.get(list)?;
+        let rows = finish(&listed.keys, self.merged(&listed.keys)?);
+        Some(SentList {
+            rows,
+            unanswered: self.unanswered(&listed.keys),
+            more: self.has_more(&listed.keys),
+        })
+    }
+
+    /// A machine answered its newest page, or failed with `None`, which keeps what it said before
+    /// and is asked again on the next want. An answer asked before its sessions changed here is
+    /// dropped and the machine asked again.
     pub(crate) fn answered(
         &mut self,
         asked: Asked,
-        rows: Option<Vec<MachineSession>>,
+        page: Option<HistoryPage>,
         now: Instant,
         finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
     ) -> Moved {
@@ -695,16 +892,61 @@ impl Lists {
             };
         }
 
-        match rows {
-            Some(rows) => {
+        match page {
+            Some(page) => {
                 answer.answered = true;
                 answer.at = Some(now);
-                answer.rows = Some(rows);
+                answer.rows = Some(page.rows);
+                if answer.older.is_empty() {
+                    answer.next = page.next;
+                }
             }
             None => {
                 answer.rows.get_or_insert_with(Vec::new);
             }
         }
+
+        Moved {
+            sent: self.changed(|keys| keys.contains(&asked.key), &finish),
+            fetch: Vec::new(),
+        }
+    }
+
+    /// A machine answered an older history page. Failed reads leave `next` in place so the user
+    /// can retry.
+    pub(crate) fn more_answered(
+        &mut self,
+        asked: AskedMore,
+        page: Option<HistoryPage>,
+        finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
+    ) -> Moved {
+        if !self.listed(&asked.key) {
+            self.answers.remove(&asked.key);
+            return Moved::default();
+        }
+
+        let answer = self.answers.entry(asked.key.clone()).or_default();
+        answer.loading_more = false;
+
+        let Some(page) = page else {
+            return Moved::default();
+        };
+
+        if answer.next.as_ref() != Some(&asked.before) {
+            return Moved::default();
+        }
+
+        let mut seen: HashSet<(String, SessionId)> = answer
+            .older
+            .iter()
+            .map(|row| (row.agent.clone(), row.id.clone()))
+            .collect();
+        for row in page.rows {
+            if seen.insert((row.agent.clone(), row.id.clone())) {
+                answer.older.push(row);
+            }
+        }
+        answer.next = page.next;
 
         Moved {
             sent: self.changed(|keys| keys.contains(&asked.key), &finish),
@@ -720,12 +962,13 @@ impl Lists {
             .collect()
     }
 
-    /// The machine pushed its history for `key`: it is the answer, and a read that was out
-    /// is dropped.
+    /// The machine pushed its newest history page for `key`: it replaces the top page, keeps any
+    /// older pages already loaded, and drops any initial read that was out.
     pub(crate) fn fed(
         &mut self,
         key: MachineFolders,
         rows: Vec<MachineSession>,
+        next: Option<HistoryCursor>,
         finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
     ) -> Moved {
         if !self.listed(&key) {
@@ -738,6 +981,9 @@ impl Lists {
         answer.generation += 1;
         answer.at = Some(Instant::now());
         answer.rows = Some(rows);
+        if answer.older.is_empty() {
+            answer.next = next;
+        }
 
         Moved {
             sent: self.changed(|keys| keys.contains(&key), &finish),
@@ -777,6 +1023,7 @@ impl Lists {
             if let Some(rows) = &mut answer.rows {
                 rows.retain(|row| row.id != *session);
             }
+            answer.older.retain(|row| row.id != *session);
         }
 
         Moved {
@@ -935,7 +1182,12 @@ impl Lists {
                 continue;
             };
             let unanswered = self.unanswered(&listed.keys);
-            let next = SentList { rows, unanswered };
+            let more = self.has_more(&listed.keys);
+            let next = SentList {
+                rows,
+                unanswered,
+                more,
+            };
             let Some(listed) = self.lists.get_mut(&id) else {
                 continue;
             };
@@ -946,6 +1198,12 @@ impl Lists {
         }
 
         sent
+    }
+
+    /// Whether any machine among `keys` still has older history pages to load.
+    fn has_more(&self, keys: &[MachineFolders]) -> bool {
+        keys.iter()
+            .any(|key| self.answers.get(key).is_some_and(|a| a.next.is_some()))
     }
 
     /// The machines among `keys` whose history has not answered yet.
@@ -961,7 +1219,7 @@ impl Lists {
         let mut rows = Vec::new();
 
         for key in keys {
-            rows.extend(self.answers.get(key)?.rows.clone()?);
+            rows.extend(self.answers.get(key)?.all_rows()?);
         }
 
         Some(rows)

@@ -5,7 +5,7 @@ use crate::{
     fleet::{
         Fleet, Machines, files as direct,
         projects::{FleetState, desk},
-        session_lists::{ListId, SessionLists, SessionRow},
+        session_lists::{ListId, SessionLists, SessionRow, SessionsPage},
         session_mirror::SessionMirror,
         view_signal::{Change, View, ring},
     },
@@ -30,19 +30,29 @@ fn recorded_places(fleet: &Fleet, project: &str) -> Result<Vec<direct::Place>> {
     Ok(recorded)
 }
 
-/// The sessions coding agents ran in `project`'s folders, newest first. `None` until every
-/// machine with a checkout answered once; the list then comes as a `session-list` event.
+/// The sessions coding agents ran in `project`'s folders, newest first (one page per machine).
+/// `None` until every machine with a checkout answered once; the list then comes as a
+/// `session-list` event.
 #[tauri::command]
 pub async fn project_sessions(
     lists: State<'_, SessionLists>,
     fleet: Machines<'_>,
     window: Window,
     project: String,
-) -> Result<Option<Vec<SessionRow>>> {
+) -> Result<Option<SessionsPage>> {
     let places = recorded_places(&fleet, &project)?;
     Ok(lists
         .want(ListId::Project(project), window.label(), places)
         .await)
+}
+
+/// Loads the next page of older past sessions for `project` from each machine that still has more.
+#[tauri::command]
+pub async fn project_sessions_more(
+    lists: State<'_, SessionLists>,
+    project: String,
+) -> Result<Option<SessionsPage>> {
+    Ok(lists.more(ListId::Project(project)).await)
 }
 
 /// This window no longer shows `project`'s sessions: once no window does, the list is not
@@ -69,7 +79,10 @@ pub async fn projects_sessions(
         .map(|(machine, folder)| direct::Place { machine, folder })
         .collect();
 
-    Ok(lists.want(ListId::Home, window.label(), places).await)
+    Ok(lists
+        .want(ListId::Home, window.label(), places)
+        .await
+        .map(|page| page.sessions))
 }
 
 /// What a project's page reads that a topic's views carry.

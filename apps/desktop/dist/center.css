@@ -1112,6 +1112,7 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 /* Under a project and in Home's review a reply is plain text. */
 :is(.bd-projects, .bd-deck) .rail-reply :is(b, strong, code) { font: inherit; color: inherit }
 .rail-scroll > .rail-all { margin-top: 6px; justify-content: flex-start }
+.pv-more { display: flex; justify-content: center; padding: 8px 12px; border-top: 1px solid var(--border) }
 /* A phone has no window buttons to clear: the rail is as narrow as its icons. */
 html[data-phone] .cwin.side-collapsed { grid-template-columns: 32px minmax(0, 1fr) }
 html[data-phone] .side-collapsed .cc-side { padding-inline: 0 }

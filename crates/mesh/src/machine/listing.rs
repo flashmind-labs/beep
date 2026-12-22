@@ -9,8 +9,8 @@ use beep_proto::{
     node::{
         Capability,
         agent::{
-            self, AnswerOption, ExternalSession, ModelList, OptionKind, ParentLink, PlanStatus,
-            Presence, Question, SessionInfo, State, Status,
+            self, AnswerOption, ExternalSession, HistoryCursor, ModelList, OptionKind, ParentLink,
+            PlanStatus, Presence, Question, SessionInfo, State, Status,
         },
     },
 };
@@ -27,8 +27,17 @@ pub const NODE_LIMIT: Duration = Duration::from_secs(3);
 /// The agents whose outside sessions are listed, and how many of each.
 const EXTERNAL_AGENTS: [&str; 3] = ["claude", "codex", "flsh"];
 const EXTERNAL_LIMIT: u32 = 20;
-/// The page size used when asking each machine for project history.
+/// The page size used when draining every page of project history.
 pub const MAX_PROJECT_SESSIONS: usize = 50;
+/// The page size used when reading project history one page at a time.
+pub const PROJECT_HISTORY_PAGE: usize = 20;
+
+/// One page of a machine's project history, with the cursor for the next page when more exist.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryPage {
+    pub rows: Vec<MachineSession>,
+    pub next: Option<HistoryCursor>,
+}
 
 /// A session Beep runs, and the session that started it when an agent did.
 #[derive(Debug, Clone)]
@@ -139,6 +148,32 @@ pub async fn project_history_rows<S: Sessions + ?Sized>(
     }
 }
 
+/// One page of a node's session history in `folders`, newest first, older than `before` when
+/// given. Older nodes without `InFoldersPage` answer `InFolders` for the first page with no
+/// further cursor. `None` when the node's history could not be read, so a caller keeps what it
+/// had.
+pub async fn project_history_page<S: Sessions + ?Sized>(
+    node: &S,
+    host: &Host,
+    folders: Vec<String>,
+    limit: u32,
+    before: Option<HistoryCursor>,
+) -> Option<HistoryPage> {
+    match project_metadata_page(node, folders, limit, before).await {
+        Ok((found, next)) => Some(HistoryPage {
+            rows: found
+                .into_iter()
+                .map(|session| past_session(host, session))
+                .collect(),
+            next,
+        }),
+        Err(e) => {
+            tracing::info!("project sessions not listed; node={} error={e:#}", host.id);
+            None
+        }
+    }
+}
+
 /// `past`, a node's history rows, with the sessions Beep owns: a row of an owned session is
 /// replaced by the owned one of the same machine, which knows its state now; one with none
 /// shows as ended. Background children and reviewers are left out.
@@ -181,6 +216,51 @@ pub fn merge_owned(past: Vec<MachineSession>, owned: Vec<Linked>) -> Vec<Machine
             past
         })
         .collect()
+}
+
+/// Read one bounded metadata page, skipping pages whose rows were all filtered out while the
+/// cursor advances. Old nodes still answer `InFolders` for the first page.
+async fn project_metadata_page<S: Sessions + ?Sized>(
+    node: &S,
+    folders: Vec<String>,
+    limit: u32,
+    mut before: Option<HistoryCursor>,
+) -> Result<(Vec<ExternalSession>, Option<HistoryCursor>), crate::MeshError> {
+    let mut seen = HashSet::new();
+
+    loop {
+        let page = sessions::in_folders_page(node, folders.clone(), limit, before.clone()).await?;
+        let Some(page) = page else {
+            if before.is_none() {
+                let sessions = sessions::in_folders(node, folders, limit).await?;
+                return Ok((sessions, None));
+            }
+            return Err(super::said(
+                "the node stopped answering session history pages",
+            ));
+        };
+        let mut found = Vec::new();
+        for session in page.sessions {
+            if seen.insert((session.agent.clone(), session.id.clone())) {
+                found.push(session);
+            }
+        }
+        if let Some(next) = &page.next
+            && let Some(previous) = &before
+            && (Reverse(next.last_activity), &next.agent, &next.id)
+                <= (
+                    Reverse(previous.last_activity),
+                    &previous.agent,
+                    &previous.id,
+                )
+        {
+            return Err(super::said("the session history cursor did not advance"));
+        }
+        if !found.is_empty() || page.next.is_none() {
+            return Ok((found, page.next));
+        }
+        before = page.next;
+    }
 }
 
 /// Read bounded metadata pages. Old nodes still answer their original list.

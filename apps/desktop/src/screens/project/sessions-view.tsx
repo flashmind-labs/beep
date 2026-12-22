@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { base, formatAgo } from "../../ui/format.ts";
 import { HarnessIcon } from "../../ui/icons.tsx";
+import { Button } from "../../ui/kit.tsx";
 import { placeOf } from "../../stores/agents/place.ts";
 import { placeSub } from "../../stores/agents/place-state.ts";
 import { agentLabel, type SessionRow } from "../../stores/project/projects-state.ts";
@@ -12,43 +13,84 @@ import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 
 /// A project's past sessions: five rows tall in a scroll box, or `all` of
 /// them, virtual once there are many. Each opens its agent.
-export function ProjectSessions({ rows, all }: { rows: SessionRow[]; all: boolean }) {
+export function ProjectSessions({ rows, all, hasMore = false, loadingMore = false, loadMore }: {
+  rows: SessionRow[]; all: boolean; hasMore?: boolean; loadingMore?: boolean; loadMore?(): void;
+}) {
   const open = (row: SessionRow) => go("pane", { agent: { kind: "agent", ...row } });
   const menu = (event: MouseEvent, row: SessionRow) => void sessionMenu(event, row, selected => go("pane", { agent: selected }), true);
 
   // Keep the selected rendering mode for this mounted list so a refresh cannot
   // replace a focused row when the list crosses the threshold.
   const [virtual] = useState(() => all && rows.length > 100);
-  return virtual ? <VirtualSessions rows={rows} open={open} menu={menu}/> : <SessionList rows={rows} all={all} open={open} menu={menu}/>;
+  return virtual
+    ? <VirtualSessions rows={rows} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>
+    : <SessionList rows={rows} all={all} open={open} menu={menu} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/>;
 }
 
-type SessionProps = { rows: SessionRow[]; open: (row: SessionRow) => void; menu: (event: MouseEvent, row: SessionRow) => void };
+type SessionProps = {
+  rows: SessionRow[];
+  open: (row: SessionRow) => void;
+  menu: (event: MouseEvent, row: SessionRow) => void;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadMore?: () => void;
+};
 const sessionKey = (row: SessionRow) => `${row.machine_id}:${row.agent}:${row.id}`;
+const LOAD_MORE_MARGIN = 120;
+
+function LoadMoreFooter({ hasMore, loadingMore, loadMore, footerRef }: {
+  hasMore: boolean; loadingMore: boolean; loadMore?: () => void; footerRef?: RefObject<HTMLDivElement | null>;
+}) {
+  if (!hasMore || !loadMore) return null;
+  return <div className="pv-more" ref={footerRef}><Button look="quiet" small disabled={loadingMore} onClick={loadMore}>{loadingMore ? "Loading…" : "Load more"}</Button></div>;
+}
+
+function useScrollLoadMore(container: HTMLElement | null, hasMore: boolean, loadingMore: boolean, loadMore?: () => void) {
+  useEffect(() => {
+    if (!container || !hasMore || loadingMore || !loadMore) return;
+    const onScroll = () => {
+      if (container.scrollTop + container.clientHeight >= container.scrollHeight - LOAD_MORE_MARGIN) loadMore();
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => container.removeEventListener("scroll", onScroll);
+  }, [container, hasMore, loadingMore, loadMore]);
+}
 
 function SessionRowView({ row: s, open, menu, index }: { row: SessionRow; open: SessionProps["open"]; menu: SessionProps["menu"]; index?: number }) {
   const worktree = placeSub(placeOf(s), s.machine_name);
   return <button data-index={index} className="pv-row" {...sessionDrag(s)} data-key={`${s.machine_id}:${s.id}`} onClick={() => open(s)} onContextMenu={e => menu(e.nativeEvent, s)}><span className="t">{s.title || "Untitled session"}<RoutineMark machine={s.machine_id} session={s.id}/></span><span className="m"><HarnessIcon agent={s.agent} title={agentLabel(s.agent)} /><span data-st={s.status}>{s.status}</span>{(worktree ? [worktree] : [s.machine_name, base(s.cwd)]).filter(Boolean).map((text, i) => <span key={i}>{text}</span>)}</span>{s.last_activity ? <span className="ago">{formatAgo(s.last_activity, "short")}</span> : null}</button>;
 }
 
-function SessionList({ rows, all, open, menu }: SessionProps & { all: boolean }) {
+function SessionList({ rows, all, open, menu, hasMore, loadingMore, loadMore }: SessionProps & { all: boolean }) {
   const list = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
   // A short list shows five rows and scrolls the rest.
   const [maxHeight, setMaxHeight] = useState<number | null>(null);
   useLayoutEffect(() => {
+    if (all) {
+      setScrollParent(hasMore ? sentinel.current?.closest<HTMLElement>(".pj-det") ?? null : null);
+      return;
+    }
     const target = list.current;
-    if (!target || all) return;
+    setScrollParent(target);
+    if (!target) return;
     if (rows.length <= 5) { setMaxHeight(null); return; }
     const frame = requestAnimationFrame(() => {
       const height = [...target.children].slice(0, 5).reduce((sum, row) => sum + (row instanceof HTMLElement ? row.offsetHeight : 0), 0);
       if (height > 0) setMaxHeight(height);
     });
     return () => cancelAnimationFrame(frame);
-  }, [all, rows]);
+  }, [all, hasMore, rows]);
+  useScrollLoadMore(scrollParent, hasMore, loadingMore, loadMore);
   const content = rows.map(row => <SessionRowView key={sessionKey(row)} row={row} open={open} menu={menu}/>);
-  return all ? <>{content}</> : <div className="pj-scroll" ref={list} style={maxHeight === null ? undefined : { maxHeight }}>{content}</div>;
+  const footer = <LoadMoreFooter hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} footerRef={all ? sentinel : undefined}/>;
+  return all
+    ? <>{content}{footer}</>
+    : <div className="pj-scroll" ref={list} style={maxHeight === null ? undefined : { maxHeight }}>{content}{footer}</div>;
 }
 
-function VirtualSessions({ rows, open, menu }: SessionProps) {
+function VirtualSessions({ rows, open, menu, hasMore, loadingMore, loadMore }: SessionProps) {
   const list = useRef<HTMLDivElement>(null);
   const focusFrame = useRef<number | null>(null);
   const [parent, setParent] = useState<HTMLElement | null>(null);
@@ -117,7 +159,8 @@ function VirtualSessions({ rows, open, menu }: SessionProps) {
   }, [indices, pinned]);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => parent, estimateSize: () => 54,
     getItemKey, overscan: 8, scrollMargin: offset, rangeExtractor, anchorTo: "end", initialRect: { width: 0, height: 600 } });
-  return <div ref={list} style={{ height: virtual.getTotalSize(), position: "relative" }} onKeyDown={event => {
+  useScrollLoadMore(parent, hasMore, loadingMore, loadMore);
+  return <><div ref={list} style={{ height: virtual.getTotalSize(), position: "relative" }} onKeyDown={event => {
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || !(event.target instanceof HTMLButtonElement)) return;
     if (focusFrame.current !== null) { cancelAnimationFrame(focusFrame.current); focusFrame.current = null; }
     const index = Number(event.target.dataset.index), next = index + (event.shiftKey ? -1 : 1);
@@ -133,5 +176,5 @@ function VirtualSessions({ rows, open, menu }: SessionProps) {
       else if (remaining) focus(remaining - 1);
     }); };
     focus(8);
-  }}>{virtual.getVirtualItems().map(item => <div key={item.key} data-index={item.index} ref={virtual.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - offset}px)`, borderTop: item.index ? "1px solid var(--border)" : undefined, boxSizing: "border-box" }}><SessionRowView row={rows[item.index]} open={open} menu={menu} index={item.index}/></div>)}</div>;
+  }}>{virtual.getVirtualItems().map(item => <div key={item.key} data-index={item.index} ref={virtual.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${item.start - offset}px)`, borderTop: item.index ? "1px solid var(--border)" : undefined, boxSizing: "border-box" }}><SessionRowView row={rows[item.index]} open={open} menu={menu} index={item.index}/></div>)}</div><LoadMoreFooter hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore}/></>;
 }
