@@ -29,17 +29,22 @@ fn select_transcript_entries_filters_assistant_only_and_keeps_newest_order() {
         wire_entry(EntryKind::Tool, "trailing tool"),
     ];
 
-    let last_one = select_transcript_entries(entries.clone(), 1, true);
+    let (last_one, cut) = select_transcript_entries(entries.clone(), 1, true);
+    assert_eq!(cut, Some(5), "the next page ends before the kept reply");
     assert_eq!(last_one.len(), 1);
     assert_eq!(last_one[0].kind, EntryKind::Agent);
     assert_eq!(last_one[0].text, "final answer");
 
-    let last_two = select_transcript_entries(entries.clone(), 2, true);
+    let (last_two, cut) = select_transcript_entries(entries.clone(), 2, true);
+    assert_eq!(cut, Some(3));
     assert_eq!(last_two.len(), 2);
     assert_eq!(last_two[0].text, "second answer");
     assert_eq!(last_two[1].text, "final answer");
 
-    let unfiltered = select_transcript_entries(entries, 2, false);
+    let (all, cut) = select_transcript_entries(entries.clone(), 3, true);
+    assert_eq!((all.len(), cut), (3, None), "no older reply was left out");
+
+    let (unfiltered, _) = select_transcript_entries(entries, 2, false);
     assert_eq!(unfiltered.len(), 2);
     assert_eq!(unfiltered[0].text, "final answer");
     assert_eq!(unfiltered[1].text, "trailing tool");

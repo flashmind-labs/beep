@@ -1031,8 +1031,12 @@ impl Companion {
                 earlier,
                 at_start,
             } => {
-                let entries = select_transcript_entries(entries, last as usize, assistant_only);
-                let next_before = (!at_start && earlier > 0).then_some(u64::from(earlier));
+                let (entries, cut) =
+                    select_transcript_entries(entries, last as usize, assistant_only);
+                let next_before = match cut {
+                    Some(oldest) => Some(u64::from(earlier).saturating_add(oldest as u64)),
+                    None => (!at_start && earlier > 0).then_some(u64::from(earlier)),
+                };
                 Ok(TranscriptPage {
                     machine: target.name,
                     session: SessionId::from(session_id),
@@ -2285,22 +2289,28 @@ fn settled_after_turn(
     }
 }
 
+/// The newest `limit` entries, and the index of the oldest one kept when the
+/// limit left out older entries that the next page must still return.
 fn select_transcript_entries(
     entries: Vec<beep_proto::node::agent::Entry>,
     limit: usize,
     assistant_only: bool,
-) -> Vec<TranscriptEntry> {
+) -> (Vec<TranscriptEntry>, Option<usize>) {
     // Spend the byte budget from newest entry backward so the most recent
     // reply is never wiped out by an earlier giant tool output.
     let mut used = 0usize;
     let mut reversed = Vec::with_capacity(entries.len().min(limit));
-    for entry in entries.into_iter().rev() {
+    let mut oldest = 0;
+    let mut cut = None;
+    for (index, entry) in entries.into_iter().enumerate().rev() {
         if assistant_only && entry.kind != EntryKind::Agent {
             continue;
         }
         if reversed.len() >= limit {
+            cut = Some(oldest);
             break;
         }
+        oldest = index;
         let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
         let (text, truncated) = truncate_utf8(entry.text, remaining);
         used = used.saturating_add(text.len());
@@ -2311,7 +2321,8 @@ fn select_transcript_entries(
         });
     }
     reversed.reverse();
-    reversed
+
+    (reversed, cut)
 }
 
 fn truncate_utf8(mut text: String, limit: usize) -> (String, bool) {

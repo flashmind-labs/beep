@@ -1590,8 +1590,8 @@ async fn shutdown_signal() {
 /// and returns a non-zero exit code when a foreground command did not complete cleanly.
 fn remote_run_exit_code(command: &str, output: &str) -> Option<i32> {
     let prefix = format!("{command}: ");
-    let first_line = output.lines().next()?;
-    let state = first_line.strip_prefix(&prefix)?;
+    // The command itself can span lines, so the state is found after all of it.
+    let state = output.strip_prefix(&prefix)?.lines().next()?;
     if state == "completed" {
         return None;
     }
@@ -1650,8 +1650,20 @@ async fn wait_for_target_host(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, SettingsCommand};
+    use super::{Cli, Command, SettingsCommand, remote_run_exit_code};
     use clap::Parser;
+
+    #[test]
+    fn a_failed_command_of_several_lines_gives_its_exit_code() {
+        let command = "cd /srv/project\nfalse";
+        let output = format!("{command}: failed (exit code 3)\nsome output");
+
+        assert_eq!(remote_run_exit_code(command, &output), Some(3));
+        assert_eq!(
+            remote_run_exit_code(command, &format!("{command}: completed")),
+            None
+        );
+    }
 
     #[test]
     fn cli_parses_all_parity_subcommands_and_backwards_compatible_forms() {
