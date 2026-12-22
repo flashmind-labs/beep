@@ -98,7 +98,6 @@ pub struct TerminalPane {
     cols: u16,
     rows: u16,
     open: bool,
-    exit_code: Option<u32>,
     spawn_error: Option<String>,
     generation: u64,
     scroll_line_carry: f32,
@@ -143,7 +142,6 @@ impl TerminalPane {
             cols,
             rows,
             open: false,
-            exit_code: None,
             spawn_error: None,
             generation: 0,
             scroll_line_carry: 0.0,
@@ -275,7 +273,6 @@ impl TerminalPane {
             return;
         }
         self.pty = None;
-        self.exit_code = None;
         self.spawn_error = None;
         self.scroll_line_carry = 0.0;
         self.open = true;
@@ -357,7 +354,6 @@ impl TerminalPane {
     fn spawn_shell(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let session_gen = self.generation;
-        self.exit_code = None;
         self.spawn_error = None;
 
         let pty_system = native_pty_system();
@@ -501,7 +497,7 @@ impl TerminalPane {
 
         if let Some(code) = exited {
             self.pty = None;
-            self.exit_code = code;
+            self.open = false;
             cx.emit(TerminalPaneEvent::Exited(code));
         }
 
@@ -817,21 +813,6 @@ impl TerminalPane {
             grid_rows = grid_rows.child(render_terminal_row(
                 row, row_idx, cursor, is_focused, palette,
             ));
-        }
-
-        if self.pty.is_none()
-            && let Some(code) = self.exit_code
-        {
-            grid_rows = grid_rows.child(
-                div()
-                    .pt(px(4.0))
-                    .font_family(mono_font())
-                    .text_size(px(11.5))
-                    .text_color(palette.muted)
-                    .child(SharedString::from(format!(
-                        "[Process exited with code {code}. Click Restart to open a new shell.]"
-                    ))),
-            );
         }
 
         let weak = cx.entity().downgrade();

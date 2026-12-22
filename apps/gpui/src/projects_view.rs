@@ -466,6 +466,8 @@ struct CachedProjectBoardModel {
     needs_you: Vec<CachedBoardCard>,
     working: Vec<CachedBoardCard>,
     ready_to_review: Vec<CachedBoardCard>,
+    idle: Vec<CachedBoardCard>,
+    idle_count_label: SharedString,
     done_today: Vec<CachedBoardCard>,
     needs_you_count_label: SharedString,
     working_count_label: SharedString,
@@ -495,6 +497,13 @@ impl CachedProjectBoardModel {
                 ProjectBoardLaneKind::ReadyToReview,
                 &self.ready_count_label,
                 self.ready_to_review.as_slice(),
+            ));
+        }
+        if !self.idle.is_empty() {
+            out.push((
+                ProjectBoardLaneKind::Idle,
+                &self.idle_count_label,
+                self.idle.as_slice(),
             ));
         }
         if !self.done_today.is_empty() {
@@ -662,6 +671,7 @@ pub enum ProjectBoardLaneKind {
     NeedsYou,
     Working,
     ReadyToReview,
+    Idle,
     DoneToday,
 }
 
@@ -671,6 +681,7 @@ impl ProjectBoardLaneKind {
             Self::NeedsYou => "NEEDS YOU",
             Self::Working => "WORKING",
             Self::ReadyToReview => "READY TO REVIEW",
+            Self::Idle => "IDLE",
             Self::DoneToday => "DONE TODAY",
         }
     }
@@ -860,6 +871,7 @@ pub struct ProjectBoardLanes<'a> {
     pub needs_you: Vec<FoldedSessionRow<'a>>,
     pub working: Vec<FoldedSessionRow<'a>>,
     pub ready_to_review: Vec<FoldedSessionRow<'a>>,
+    pub idle: Vec<FoldedSessionRow<'a>>,
     pub done_today: Vec<FoldedSessionRow<'a>>,
 }
 
@@ -878,6 +890,9 @@ impl<'a> ProjectBoardLanes<'a> {
                 ProjectBoardLaneKind::ReadyToReview,
                 self.ready_to_review.as_slice(),
             ));
+        }
+        if !self.idle.is_empty() {
+            out.push((ProjectBoardLaneKind::Idle, self.idle.as_slice()));
         }
         if !self.done_today.is_empty() {
             out.push((ProjectBoardLaneKind::DoneToday, self.done_today.as_slice()));
@@ -1821,6 +1836,7 @@ pub fn partition_project_board_lanes<'a>(
     let mut working = Vec::new();
     let mut unread_pool = Vec::new();
     let mut idle_pool = Vec::new();
+    let mut idle = Vec::new();
 
     for entry in sorted {
         match entry.row.status {
@@ -1836,6 +1852,8 @@ pub fn partition_project_board_lanes<'a>(
             RowStatus::Idle => {
                 if entry.row.is_running {
                     working.push(entry);
+                } else if entry.row.is_idle {
+                    idle.push(entry);
                 } else {
                     idle_pool.push(entry);
                 }
@@ -1889,6 +1907,7 @@ pub fn partition_project_board_lanes<'a>(
         needs_you,
         working,
         ready_to_review,
+        idle,
         done_today,
     }
 }
@@ -2241,6 +2260,7 @@ fn build_cached_board_card(
         ProjectBoardLaneKind::NeedsYou => "needs",
         ProjectBoardLaneKind::Working => "work",
         ProjectBoardLaneKind::ReadyToReview => "review",
+        ProjectBoardLaneKind::Idle => "idle",
         ProjectBoardLaneKind::DoneToday => "done",
     };
     let footer_text = match lane_kind {
@@ -2270,9 +2290,9 @@ fn build_cached_board_card(
             })
             .unwrap_or(&row.updated_label)
             .to_owned(),
-        ProjectBoardLaneKind::ReadyToReview | ProjectBoardLaneKind::DoneToday => {
-            row.updated_label.clone()
-        }
+        ProjectBoardLaneKind::Idle
+        | ProjectBoardLaneKind::ReadyToReview
+        | ProjectBoardLaneKind::DoneToday => row.updated_label.clone(),
     };
 
     CachedBoardCard {
@@ -2317,6 +2337,7 @@ fn cached_project_board_model(
     let mut working_entries = Vec::new();
     let mut unread_pool = Vec::new();
     let mut idle_pool = Vec::new();
+    let mut idle = Vec::new();
 
     for entry in sorted {
         let row = &sessions[entry.session_idx];
@@ -2333,6 +2354,8 @@ fn cached_project_board_model(
             RowStatus::Idle => {
                 if row.is_running {
                     working_entries.push(entry);
+                } else if row.is_idle {
+                    idle.push(entry);
                 } else {
                     idle_pool.push(entry);
                 }
@@ -2393,6 +2416,11 @@ fn cached_project_board_model(
             build_cached_board_card(ProjectBoardLaneKind::ReadyToReview, idx, e, sessions)
         })
         .collect();
+    let idle: Vec<_> = idle
+        .into_iter()
+        .enumerate()
+        .map(|(idx, e)| build_cached_board_card(ProjectBoardLaneKind::Idle, idx, e, sessions))
+        .collect();
     let done_today: Vec<CachedBoardCard> = done_entries
         .into_iter()
         .enumerate()
@@ -2403,10 +2431,12 @@ fn cached_project_board_model(
         needs_you_count_label: SharedString::from(needs_you.len().to_string()),
         working_count_label: SharedString::from(working.len().to_string()),
         ready_count_label: SharedString::from(ready_to_review.len().to_string()),
+        idle_count_label: SharedString::from(idle.len().to_string()),
         done_count_label: SharedString::from(done_today.len().to_string()),
         needs_you,
         working,
         ready_to_review,
+        idle,
         done_today,
     });
 
@@ -2438,6 +2468,7 @@ pub fn cached_project_board_lanes<'a>(
         needs_you: to_rows(&model.needs_you),
         working: to_rows(&model.working),
         ready_to_review: to_rows(&model.ready_to_review),
+        idle: to_rows(&model.idle),
         done_today: to_rows(&model.done_today),
     }
 }
@@ -4989,6 +5020,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .window_control_area(WindowControlArea::Drag);
 
     let back_cb = props.on_back_to_projects;
+    let can_go_back = back_cb.is_some();
     let back_btn = div()
         .id("project-rail-back-btn")
         .min_w_0()
@@ -5007,7 +5039,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 cb(window, cx);
             }
         })
-        .child(render_arrow_left_glyph(11.5, palette.muted))
+        .children(can_go_back.then(|| render_arrow_left_glyph(11.5, palette.muted)))
         .child(project_badge(project.color_index, 13.0, 11.0))
         .child(
             div()
@@ -6000,7 +6032,9 @@ fn render_project_board_overview(
             let is_done_log = lane_kind == ProjectBoardLaneKind::DoneToday;
             let lane_target_tab = match lane_kind {
                 ProjectBoardLaneKind::Working => Some(ProjectTab::Running),
-                ProjectBoardLaneKind::DoneToday => Some(ProjectTab::Sessions),
+                ProjectBoardLaneKind::Idle | ProjectBoardLaneKind::DoneToday => {
+                    Some(ProjectTab::Sessions)
+                }
                 ProjectBoardLaneKind::NeedsYou | ProjectBoardLaneKind::ReadyToReview => None,
             };
 
@@ -6033,6 +6067,7 @@ fn render_project_board_overview(
                 if let (Some(tab), Some(cb)) = (lane_target_tab, on_select_tab.clone()) {
                     let heading_id = match lane_kind {
                         ProjectBoardLaneKind::Working => "board-lane-head-working",
+                        ProjectBoardLaneKind::Idle => "board-lane-head-idle",
                         ProjectBoardLaneKind::DoneToday => "board-lane-head-done",
                         _ => "board-lane-head",
                     };
@@ -6370,7 +6405,9 @@ fn render_project_board_card(
                     .child(card.footer_text.clone()),
             )
             .into_any_element(),
-        ProjectBoardLaneKind::ReadyToReview | ProjectBoardLaneKind::DoneToday => div()
+        ProjectBoardLaneKind::Idle
+        | ProjectBoardLaneKind::ReadyToReview
+        | ProjectBoardLaneKind::DoneToday => div()
             .w_full()
             .min_h(px(22.0))
             .flex()
@@ -8558,6 +8595,15 @@ mod tests {
 
         let mut stale = sample_session("s-old", "p1", "m1", None, RowStatus::Idle, false);
         stale.updated_ms = now_ms - 3 * 86_400_000;
+        stale.is_idle = true;
+        let live = fold_project_sessions(&[&stale]);
+        assert_eq!(
+            partition_project_board_lanes(&live.top_level, now_ms)
+                .idle
+                .len(),
+            1
+        );
+        stale.is_idle = false;
 
         let mut all = Vec::new();
         all.push(needs);

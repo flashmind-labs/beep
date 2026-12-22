@@ -270,6 +270,7 @@ fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
         }
         let workspace = cx.new(|cx| {
             let mut ws = BeepWorkspace::new(controller, rx, window, cx);
+            ws.set_detached(!saved.main);
             ws.restore_window(saved.target, cx);
             ws
         });

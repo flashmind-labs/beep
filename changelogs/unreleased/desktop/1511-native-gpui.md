@@ -32,3 +32,6 @@
 - Desktop: Replace the right panel close button with a collapse chevron and reopen the selected tab.
 - Desktop: Restore thinking levels and give each transcript page its own loading deadline.
 - Desktop: Fix the button that docks terminals below the conversation, including the last terminal tab.
+- Desktop: Close exited terminals, hide the arrow for an empty right dock, and remember dismissed PR notifications.
+- Desktop: Click the project name in the chat header to open the project.
+- Desktop: Show idle chats in the project overview and keep detached windows in their project.

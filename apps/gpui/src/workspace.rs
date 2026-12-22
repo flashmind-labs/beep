@@ -733,6 +733,8 @@ impl gpui_kit::EventEmitter<WorkspaceWindowEvent> for BeepWorkspace {}
 
 /// Root 3-pane Beep workspace view.
 pub struct BeepWorkspace {
+    detached: bool,
+    project_scope: Option<String>,
     pending_window: Option<WindowTarget>,
     controller: ControllerHandle,
     screen: MainScreen,
@@ -1201,10 +1203,10 @@ impl BeepWorkspace {
         subscriptions.push(cx.subscribe(
             &terminal,
             |this, _term, event: &TerminalPaneEvent, cx| match event {
-                TerminalPaneEvent::Closed => {
-                    this.close_dock_mode(RightDockMode::Terminal, cx);
+                TerminalPaneEvent::Closed | TerminalPaneEvent::Exited(_) => {
+                    this.close_tab(DockTabKind::Terminal, cx);
                 }
-                TerminalPaneEvent::Restarted | TerminalPaneEvent::Exited(_) => {
+                TerminalPaneEvent::Restarted => {
                     cx.notify();
                 }
             },
@@ -1265,14 +1267,17 @@ impl BeepWorkspace {
             .first()
             .map(|tab| tab.to_dock_mode());
 
+        let dismissed_notifications = Self::load_dismissals(controller.paths().root());
         let mut workspace = Self {
+            detached: false,
+            project_scope: None,
             pending_window: None,
             controller,
             screen: initial_screen,
             home_view,
             top_bar_popover: None,
             usage_popover_state: UsagePopoverState::default(),
-            dismissed_notifications: HashSet::new(),
+            dismissed_notifications,
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
             project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
@@ -1486,6 +1491,9 @@ impl BeepWorkspace {
         .unwrap_or_default()
     }
 
+    pub fn set_detached(&mut self, detached: bool) {
+        self.detached = detached;
+    }
     pub fn restore_window(&mut self, target: WindowTarget, cx: &mut Context<Self>) {
         self.pending_window = Some(target);
         self.resolve_pending_window(cx);
@@ -1504,6 +1512,9 @@ impl BeepWorkspace {
                     .iter()
                     .find(|p| &p.name == name)
                 {
+                    if self.detached {
+                        self.project_scope = Some(project.id.clone());
+                    }
                     self.open_project_view(project.id.clone(), cx);
                 } else {
                     self.pending_window = Some(target);
@@ -1568,6 +1579,12 @@ impl BeepWorkspace {
 
     /// Switches to a top-level `MainScreen`.
     pub fn navigate(&mut self, screen: MainScreen, cx: &mut Context<Self>) {
+        if matches!(screen, MainScreen::Home | MainScreen::Projects)
+            && let Some(id) = self.project_scope.clone()
+        {
+            self.open_project_view(id, cx);
+            return;
+        }
         self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
         if screen == MainScreen::Machines {
@@ -1801,6 +1818,13 @@ impl BeepWorkspace {
     /// Opens a single project's workspace view inside `MainScreen::Projects`.
     pub fn open_project_view(&mut self, project_id: String, cx: &mut Context<Self>) {
         self.sync_current_nav_substate(cx);
+        if self
+            .project_scope
+            .as_ref()
+            .is_some_and(|id| id != &project_id)
+        {
+            return;
+        }
         if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
             self.project_tab = ProjectTab::Overview;
             self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
@@ -1820,6 +1844,13 @@ impl BeepWorkspace {
         tab: ProjectTab,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .project_scope
+            .as_ref()
+            .is_some_and(|id| id != &project_id)
+        {
+            return;
+        }
         self.sync_current_nav_substate(cx);
         if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
             self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
@@ -1860,6 +1891,10 @@ impl BeepWorkspace {
     }
 
     fn toggle_sidebar_for_shortcut(&mut self, cx: &mut Context<Self>) {
+        if self.project_scope.is_some() {
+            self.toggle_sidebar(cx);
+            return;
+        }
         if self.screen == MainScreen::Session && self.has_resolved_session_project() {
             if self.sidebar_collapsed {
                 self.sidebar_collapsed = false;
@@ -2128,6 +2163,17 @@ impl BeepWorkspace {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some(scope) = &self.project_scope
+            && self
+                .controller
+                .sessions_arc()
+                .iter()
+                .find(|row| row.machine_id == machine_id && row.id == session_id)
+                .and_then(|row| row.project_id.as_ref())
+                .is_some_and(|id| id != scope)
+        {
+            return;
+        }
         self.selected_artifact = None;
         self.worktree_menu_open = false;
         self.sync_current_nav_substate(cx);
@@ -2160,6 +2206,9 @@ impl BeepWorkspace {
                         .map(|p| p.id.clone())
                 })
             });
+            if self.detached && self.project_scope.is_none() {
+                self.project_scope.clone_from(&self.project_id);
+            }
             session_cwd = row.cwd.clone();
         }
 
@@ -4109,6 +4158,9 @@ impl BeepWorkspace {
     }
 
     fn close_project_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_scope.is_some() {
+            return;
+        }
         self.sync_current_nav_substate(cx);
         self.projects_view_selection = None;
         self.project_tab = ProjectTab::Overview;
@@ -4650,6 +4702,30 @@ impl BeepWorkspace {
         }
     }
 
+    fn load_dismissals(root: &Path) -> HashSet<String> {
+        std::fs::read(root.join("dismissed-notices.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_dismissals(&mut self) {
+        let root = self.controller.paths().root();
+        self.dismissed_notifications
+            .extend(Self::load_dismissals(root));
+        let notices: Vec<_> = self
+            .dismissed_notifications
+            .iter()
+            .filter(|id| id.starts_with("forge:"))
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&notices)
+            && let Err(error) = std::fs::write(root.join("dismissed-notices.json"), bytes)
+        {
+            self.last_error = Some(error.to_string());
+        }
+        self.cached_attention_key = None;
+    }
+
     fn handle_popover_action(
         &mut self,
         action: PopoverAction,
@@ -4688,7 +4764,7 @@ impl BeepWorkspace {
             }
             PopoverAction::DismissNotification(id) => {
                 self.dismissed_notifications.insert(id);
-                self.cached_attention_key = None;
+                self.save_dismissals();
                 cx.notify();
             }
             PopoverAction::ClearNotifications => {
@@ -4698,7 +4774,7 @@ impl BeepWorkspace {
                     self.dismissed_notifications
                         .insert(notification_item_id(item));
                 }
-                self.cached_attention_key = None;
+                self.save_dismissals();
                 cx.notify();
             }
             PopoverAction::OpenHome => {
@@ -6695,7 +6771,7 @@ impl Render for BeepWorkspace {
                                 draft_machine_name,
                                 draft_agent: Some(draft_agent_owned.as_str()),
                                 new_session_mode: false,
-                                dock_open: self.right_dock_open(),
+                                dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                                 diff_open: self.is_dock_mode_open(RightDockMode::Diff),
                                 files_open: self.is_dock_mode_open(RightDockMode::Files),
                                 devices_open: self.is_dock_mode_open(RightDockMode::Devices),
@@ -6975,14 +7051,18 @@ impl Render for BeepWorkspace {
                             });
                         }
                     })),
-                    on_back_to_projects: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.close_project_selection(window, cx);
-                            });
-                        }
-                    })),
+                    on_back_to_projects: if self.project_scope.is_some() {
+                        None
+                    } else {
+                        Some(Rc::new({
+                            let workspace = workspace.clone();
+                            move |window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.close_project_selection(window, cx);
+                                });
+                            }
+                        }))
+                    },
                     on_new_session: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |project_id, window, cx| {
@@ -7035,6 +7115,16 @@ impl Render for BeepWorkspace {
                 let top_bar = render_session_top_bar(SessionTopBarProps {
                     sidebar_reopen: (cfg!(target_os = "macos") && self.sidebar_collapsed)
                         .then(|| render_sidebar_reopen_button(&palette, cx)),
+                    on_project: Rc::new({
+                        let workspace = workspace.clone();
+                        move |window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                if let Some(id) = this.project_id.clone() {
+                                    this.select_or_detach(id, window, cx);
+                                }
+                            });
+                        }
+                    }),
                     on_move: Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
@@ -7050,7 +7140,7 @@ impl Render for BeepWorkspace {
                     draft_machine_name,
                     draft_agent: Some(draft_agent_owned.as_str()),
                     new_session_mode: self.new_session_mode,
-                    dock_open: self.right_dock_open(),
+                    dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                     usage: Some(usage.as_ref()),
                     bell_count: attention_count,
                     palette: &palette,
@@ -7132,7 +7222,7 @@ impl Render for BeepWorkspace {
                         draft_machine_name,
                         draft_agent: Some(draft_agent_owned.as_str()),
                         new_session_mode: self.new_session_mode,
-                        dock_open: self.right_dock_open(),
+                        dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                         diff_open: self.is_dock_mode_open(RightDockMode::Diff),
                         files_open: self.is_dock_mode_open(RightDockMode::Files),
                         devices_open: self.is_dock_mode_open(RightDockMode::Devices),
@@ -7848,6 +7938,9 @@ impl BeepWorkspace {
                         .map(|p| p.id.clone())
                 })
             });
+            if self.detached && self.project_scope.is_none() {
+                self.project_scope.clone_from(&self.project_id);
+            }
             session_cwd = row.cwd.clone();
         }
 
@@ -15663,6 +15756,20 @@ mod tests {
             }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn detached_project_keeps_selection_on_back(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                let project = ws.controller.projects_arc()[0].clone();
+                ws.set_detached(true);
+                ws.restore_window(super::WindowTarget::Project(project.name.clone()), cx);
+                ws.close_project_selection(window, cx);
+                ws.navigate(MainScreen::Projects, cx);
+                assert_eq!(ws.projects_view_selection.as_ref(), Some(&project.id));
+            });
         });
     }
 

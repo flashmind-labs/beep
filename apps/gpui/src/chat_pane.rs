@@ -365,6 +365,7 @@ fn entry_matches_lower_query(entry: &ChatEntry, needle_lower: &str) -> bool {
 /// Props for the unified full-width `42px` Beep session top bar spanning Chat + Right Dock.
 pub struct SessionTopBarProps<'a> {
     pub sidebar_reopen: Option<AnyElement>,
+    pub on_project: ChatAction,
     pub on_move: ChatAction,
     pub detail: Option<&'a SessionDetail>,
     pub draft_project_name: Option<&'a str>,
@@ -1415,6 +1416,7 @@ fn resolve_session_header_meta<'a>(
 fn session_identity(
     meta: &SessionHeaderMeta<'_>,
     palette: &BeepPalette,
+    on_project: Option<ChatAction>,
     on_move: Option<ChatAction>,
 ) -> gpui_kit::Div {
     div()
@@ -1456,7 +1458,14 @@ fn session_identity(
                                 .text_size(px(11.))
                                 .line_height(px(14.))
                                 .text_color(palette.muted)
-                                .child(meta.location_label.clone()),
+                                .id("session-project")
+                                .child(meta.location_label.clone())
+                                .when_some(on_project, |label, action| {
+                                    label
+                                        .cursor_pointer()
+                                        .hover(|s| s.underline())
+                                        .on_click(move |_, window, cx| action(window, cx))
+                                }),
                         )
                         .when_some(on_move, |row, action| {
                             row.child(
@@ -1587,6 +1596,9 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
             &meta,
             &palette,
             detail
+                .filter(|d| d.row.project_name.is_some())
+                .map(|_| props.on_project),
+            detail
                 .is_some_and(|d| d.row.project_name.is_some())
                 .then_some(props.on_move),
         ));
@@ -1678,7 +1690,7 @@ fn render_header(
         draft_agent,
         new_session_mode,
     );
-    let left = session_identity(&meta, &palette, None);
+    let left = session_identity(&meta, &palette, None, None);
     let mut right = session_stats(&meta, palette);
     if !dock_open {
         let on_reopen = Rc::clone(&handlers.on_reopen_dock);
@@ -4079,6 +4091,7 @@ mod tests {
                         on_open_usage: Rc::new(|_, _| {}),
                         palette: &BeepPalette::dark(),
                         on_reopen_dock: Rc::new(|_, _| {}),
+                        on_project: Rc::new(|_, _| {}),
                         on_move: Rc::new(|_, _| {}),
                         on_toggle_diff: Rc::new(|_, _| {}),
                         on_open_notifications: Rc::new(|_, _| {}),

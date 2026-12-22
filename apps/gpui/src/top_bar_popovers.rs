@@ -2055,7 +2055,7 @@ pub fn notification_item_id(item: NotificationItem<'_>) -> String {
         NotificationItem::Session(session) => {
             format!("session:{}:{}", session.machine_id, session.id)
         }
-        NotificationItem::Notice(notice) => notice.id.clone(),
+        NotificationItem::Notice(notice) => format!("forge:{}:{}", notice.id, notice.updated_ms),
     }
 }
 
@@ -2807,14 +2807,22 @@ mod tests {
         let visible_all = visible_notification_items(&sessions, &notices, &dismissed);
         assert_eq!(visible_all.len(), 3);
         assert_eq!(notification_item_id(visible_all[0]), "session:m2:s1");
-        assert_eq!(notification_item_id(visible_all[1]), "n-approval");
-        assert_eq!(notification_item_id(visible_all[2]), "n-pr");
+        assert_eq!(notification_item_id(visible_all[1]), "forge:n-approval:100");
+        assert_eq!(notification_item_id(visible_all[2]), "forge:n-pr:90");
 
-        dismissed.insert("n-pr".to_owned());
+        dismissed.insert("forge:n-pr:89".to_owned());
+        assert_eq!(
+            visible_notification_items(&sessions, &notices, &dismissed).len(),
+            3
+        );
+        dismissed.insert("forge:n-pr:90".to_owned());
         dismissed.insert("session:m2:s1".to_owned());
         let visible_filtered = visible_notification_items(&sessions, &notices, &dismissed);
         assert_eq!(visible_filtered.len(), 1);
-        assert_eq!(notification_item_id(visible_filtered[0]), "n-approval");
+        assert_eq!(
+            notification_item_id(visible_filtered[0]),
+            "forge:n-approval:100"
+        );
 
         // Relative age formatter matches original Beep `formatAgo(..., "since")`.
         let now_ms = 1_800_000_000_000;
