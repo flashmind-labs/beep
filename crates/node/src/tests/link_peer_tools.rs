@@ -28,6 +28,27 @@ fn run_on() -> Request {
 }
 
 #[tokio::test]
+async fn a_node_that_may_not_run_commands_here_gets_no_files_sent() {
+    let lending_off = Caller {
+        commands_off: Some("Let Beep use this computer is off".to_owned()),
+        ..caller(Table::Peer(iroh::SecretKey::generate().public()))
+    };
+    let send = Request {
+        session: SessionId::from("a3f9c1"),
+        tool: Tool::SendFilesFrom,
+        args: r#"{"machine":"box-b","paths":["/etc/hosts"]}"#.to_owned(),
+        approved: Default::default(),
+    };
+    let Reply::Done { text, failed } = answer(send, lending_off).await else {
+        panic!("not done");
+    };
+    assert!(
+        failed && text.contains("Let Beep use this computer is off"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
 async fn a_nodes_file_and_sync_requests_reach_the_transfer_handlers() {
     let table = Table::Peer(iroh::SecretKey::generate().public());
     let receiving = caller(table);
