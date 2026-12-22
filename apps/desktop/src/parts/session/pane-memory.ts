@@ -1,9 +1,10 @@
 // What the pane remembers of a session: its tabs, docks and layout, kept for
 // the next time the session shows. Below the tabs, which ask it to save.
 import { getItem, setItem } from "../../ui/storage.ts";
+import { defaultPaneDock, type PaneDockDefault } from "../../ui/skin.ts";
 import { readWindowPreference, writeWindowPreference, windowPreferenceKey } from "../../ui/window-layout.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
-import { readLayout, withFolded, type PaneLayout } from "../../stores/agentpane/media-state.ts";
+import { readLayout, withDefaultDock, withFolded, type PaneLayout } from "../../stores/agentpane/media-state.ts";
 import { paneModel, openTabs } from "./media-layout.ts";
 import { P, type MediaTab } from "../../stores/agentpane/pane-state.ts";
 import { PANE } from "../../stores/bar/core.ts";
@@ -75,13 +76,31 @@ export function rememberTerminal(key: string, tab: MediaTab, row: TerminalRow) {
 window.addEventListener("pagehide", rememberPane);
 
 export function loadLayout(): PaneLayout {
-  try { return readLayout(readWindowPreference(KEY)); } catch { return readLayout(null); }
+  const fallback = defaultPaneDock();
+  try {
+    const layout = readLayout(readWindowPreference(KEY), fallback);
+    return layout.dock === fallback && layout.customDock === false
+      ? layout
+      : { ...layout, dock: fallback, customDock: false };
+  } catch {
+    return { ...readLayout(null, fallback), customDock: false };
+  }
+}
+
+/// Keeps a previously stored window layout aligned when the default dock changes while no session is open.
+export function syncWindowDefaultDock(to: PaneDockDefault) {
+  const key = windowPreferenceKey(KEY);
+  const raw = getItem(key);
+  if (raw === null) return;
+  setItem(key, JSON.stringify(withDefaultDock(readLayout(raw, to), to)));
 }
 
 /// The layout to keep: a narrow window's fold of the right pane is not kept.
 function keptLayout(): PaneLayout {
   const { layout, wideFolded } = paneModel.getState();
-  return wideFolded === null ? layout : withFolded(layout, "right", wideFolded);
+  const base = wideFolded === null ? layout : withFolded(layout, "right", wideFolded);
+  const customDock = base.customDock ?? base.dock !== defaultPaneDock();
+  return { ...base, customDock };
 }
 
 /// Pins this window's layout preference on first open so a later fold in the

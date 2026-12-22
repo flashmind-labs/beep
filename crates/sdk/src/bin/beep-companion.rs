@@ -51,7 +51,7 @@ enum SettingsCommand {
         key: String,
         /// New JSON value (e.g. `true`, `null`, `"tokyo"`, `'["--flag"]'`). Plain unquoted strings are accepted when not valid JSON literals.
         value: String,
-        /// Target desktop name for desktop-local settings (`theme`, `theme.system`, `layout.project`).
+        /// Target desktop name for desktop-local settings (`theme`, `theme.system`, `layout.project`, `layout.pane`).
         #[arg(long)]
         desktop: Option<String>,
     },

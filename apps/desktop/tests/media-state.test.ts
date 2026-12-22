@@ -18,6 +18,7 @@ import {
   resolvePath,
   splitTabs,
   tabDock,
+  withDefaultDock,
   withFolded,
   withTabOrder,
   withWindowFold,
@@ -189,4 +190,24 @@ test("the right dock starts narrow and respects a saved width when space allows"
   assert.equal(paneSize("right", null, 1172), 340);
   assert.equal(paneSize("right", 540, 1172), 540);
   assert.equal(paneSize("right", 540, 800), 440);
+});
+
+test("default pane dock applies to unset and non-custom layouts while preserving explicit overrides", () => {
+  assert.equal(readLayout(null, "bottom").dock, "bottom");
+  assert.equal(readLayout('{"dock":"right"}', "bottom").dock, "bottom");
+  assert.equal(readLayout('{"dock":"bottom"}', "right").dock, "bottom");
+  assert.deepEqual(readLayout('{"dock":"bottom","customDock":false}', "right").dock, "right");
+  assert.deepEqual(readLayout('{"dock":"right","customDock":true}', "bottom").dock, "right");
+  assert.deepEqual(readLayout('{"dock":"bottom","customDock":true}', "right").dock, "bottom");
+
+  const split = { ...moveTab(moveTab(DEFAULT_LAYOUT, "changes", "rightBottom"), "term:a", "bottom"), customDock: true };
+  const toBottom = withDefaultDock(split, "bottom");
+  assert.equal(toBottom.dock, "bottom");
+  assert.equal(toBottom.customDock, false);
+  assert.deepEqual(toBottom.tabs, {});
+
+  const toRight = withDefaultDock(split, "right");
+  assert.equal(toRight.dock, "right");
+  assert.equal(toRight.customDock, false);
+  assert.deepEqual(toRight.tabs, { changes: "rightBottom" });
 });

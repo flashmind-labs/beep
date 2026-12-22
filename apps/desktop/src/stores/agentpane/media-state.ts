@@ -128,6 +128,8 @@ export const isRightDock = (d: Dock): d is "right" | "rightBottom" => d === "rig
 /// The pane's place in one window.
 export interface PaneLayout {
   dock: Dock;
+  /// Whether `dock` was chosen explicitly for this session rather than following the default.
+  customDock?: boolean;
   right: number | null;
   rightBottom: number | null;
   bottom: number | null;
@@ -173,10 +175,10 @@ export const keepable = (id: string) => !id.startsWith("data:") && id.length <= 
 
 /// A stored layout, read back; anything that does not read is the default.
 /// One from before tabs had docks folds all docks or none.
-export function readLayout(raw: string | null): PaneLayout {
+export function readLayout(raw: string | null, defaultDock: "right" | "bottom" = "right"): PaneLayout {
   let v: unknown;
   try { v = raw ? JSON.parse(raw) : null; } catch { v = null; }
-  if (!v || typeof v !== "object" || Array.isArray(v)) return copyLayout(DEFAULT_LAYOUT);
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { ...copyLayout(DEFAULT_LAYOUT), dock: defaultDock };
   const o = v as Record<string, unknown>;
   const size = (x: unknown) => typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : null;
   const folded = o.hidden && typeof o.hidden === "object" ? o.hidden as Record<string, unknown> : null;
@@ -193,8 +195,16 @@ export function readLayout(raw: string | null): PaneLayout {
     }
   }
 
+  const customDock = typeof o.customDock === "boolean" ? o.customDock : undefined;
+  const dock: Dock = customDock === true
+    ? (o.dock === "bottom" ? "bottom" : "right")
+    : customDock === false
+      ? defaultDock
+      : (o.dock === "bottom" ? "bottom" : defaultDock);
+
   return {
-    dock: o.dock === "bottom" ? "bottom" : "right",
+    dock,
+    ...(customDock !== undefined ? { customDock } : {}),
     right: size(o.right),
     rightBottom: size(o.rightBottom),
     bottom: size(o.bottom),
@@ -208,6 +218,17 @@ export function readLayout(raw: string | null): PaneLayout {
 
 function copyLayout(l: PaneLayout): PaneLayout {
   return { ...l, hidden: { ...l.hidden }, tabs: { ...l.tabs }, order: [...l.order] };
+}
+
+/// `l` moved to follow default dock `to`, clearing tab placements that contradict it.
+export function withDefaultDock(l: PaneLayout, to: "right" | "bottom"): PaneLayout {
+  const out = copyLayout(l);
+  out.dock = to;
+  out.customDock = false;
+  out.tabs = to === "bottom"
+    ? {}
+    : Object.fromEntries(Object.entries(out.tabs).filter(([, dock]) => dock === "rightBottom"));
+  return out;
 }
 
 /// `l` with dock `d` folded or shown.

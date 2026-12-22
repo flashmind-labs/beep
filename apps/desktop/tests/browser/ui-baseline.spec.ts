@@ -743,8 +743,11 @@ for (const section of [null, "Agents", "Appearance"] as const) {
       await nav.getByRole("button", { name: section, exact: true }).click();
       await expect(nav.getByRole("button", { name: section, exact: true })).toHaveAttribute("aria-current", "true");
     }
-    // The Board and List pick loads on its own: the page is whole once it shows.
-    if (section === "Appearance") await expect(page.getByRole("radiogroup", { name: "Projects layout" })).toBeVisible();
+    // The Board/List and Right/Bottom picks load on their own: the page is whole once they show.
+    if (section === "Appearance") {
+      await expect(page.getByRole("radiogroup", { name: "Projects layout" })).toBeVisible();
+      await expect(page.getByRole("radiogroup", { name: "Session panel layout" })).toBeVisible();
+    }
 
     await baseline(page, name);
   });

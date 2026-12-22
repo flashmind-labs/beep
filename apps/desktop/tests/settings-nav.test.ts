@@ -37,6 +37,8 @@ test("search finds pages by name or search word, and subpages by name", () => {
   // A row's title comes before a page found only by its search words.
   assert.deepEqual(find("prompt"), ["Prompt marks", "instr"]);
   assert.deepEqual(find("system theme"), ["System theme", "appearance"]);
+  assert.deepEqual(find("panel"), ["Session panel", "appearance"]);
+  assert.deepEqual(searchEntries(ALL, FIRST_PAGE, "panel", subs, () => "Codex", true).map(e => e.setting ?? e.page), ["appearance"]);
   assert.deepEqual(find("codex"), ["codex"]);
   assert.deepEqual(find("accounts"), ["agents"]);
   assert.deepEqual(find("xyz"), []);

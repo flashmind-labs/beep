@@ -99,7 +99,7 @@ fn get(settings: &Settings, key: Option<&str>) -> Result<Reply, String> {
     Ok(json_of(&json!({
         "settings": shown,
         "keys": keys,
-        "note": "theme, theme.system and layout.project belong to each desktop: set them, not read. \
+        "note": "theme, theme.system, layout.project and layout.pane belong to each desktop: set them, not read. \
                  Environment values are write-only.",
     })))
 }

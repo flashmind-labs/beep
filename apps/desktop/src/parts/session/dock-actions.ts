@@ -18,6 +18,7 @@ import { togglePreview } from "./read.ts";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { writeClipboard } from "../../ui/clipboard.ts";
 import { onPhone } from "../../ui/platform.ts";
+import { defaultPaneDock } from "../../ui/skin.ts";
 
 /// Moves single tab `id` to dock `to`, promoting `rightBottom` into `right`
 /// if `right` lost its last visible tab.
@@ -139,11 +140,12 @@ export function moveDock(d: Dock) {
   }
 
   const to: Dock = d === "right" ? "bottom" : "right", on = paneModel.getState().on[d];
+  const customDock = to !== defaultPaneDock();
   // Moving the whole pane also places tabs that only appear in other sessions.
   paneModel.setState(s => {
-    if (to === "bottom") return { layout: { ...s.layout, dock: "bottom", tabs: {} } };
+    if (to === "bottom") return { layout: { ...s.layout, dock: "bottom", customDock, tabs: {} } };
     const keptRightBottom = Object.fromEntries(Object.entries(s.layout.tabs).filter(([, dock]) => dock === "rightBottom"));
-    return { layout: { ...s.layout, dock: "right", tabs: keptRightBottom } };
+    return { layout: { ...s.layout, dock: "right", customDock, tabs: keptRightBottom } };
   });
   if (to === "bottom") P.moved.clear();
   else for (const [id, dock] of P.moved) if (dock === "bottom") P.moved.delete(id);

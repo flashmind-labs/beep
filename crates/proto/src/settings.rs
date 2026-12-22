@@ -52,6 +52,9 @@ pub const SKINS: &[&str] = &[
 /// How a project's front page lays out, as `skin.ts` lists them.
 pub const LAYOUTS: &[&str] = &["board", "list"];
 
+/// Where the session panel opens by default on desktop, as `skin.ts` lists them.
+pub const PANE_LAYOUTS: &[&str] = &["right", "bottom"];
+
 /// The settings every machine shares, as the mesh holds them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -88,7 +91,10 @@ pub enum Changed {
 impl Settings {
     /// Whether `key` is kept by each desktop on its own, not in the mesh.
     pub fn is_local(key: &str) -> bool {
-        matches!(key, "theme" | "theme.system" | "layout.project")
+        matches!(
+            key,
+            "theme" | "theme.system" | "layout.project" | "layout.pane"
+        )
     }
 
     /// Every key with the values it takes, for an agent to read.
@@ -170,6 +176,7 @@ impl Settings {
             ("theme", format!("one of {}", SKINS.join(", "))),
             ("theme.system", "true or false".to_owned()),
             ("layout.project", LAYOUTS.join(" or ")),
+            ("layout.pane", PANE_LAYOUTS.join(" or ")),
         ];
 
         rows.into_iter()
@@ -379,6 +386,15 @@ impl Settings {
 
                 if !LAYOUTS.contains(&layout.as_str()) {
                     return Err(format!("A layout is {}.", LAYOUTS.join(" or ")));
+                }
+
+                Ok(Changed::Local)
+            }
+            "layout.pane" => {
+                let layout: String = take(key, value)?;
+
+                if !PANE_LAYOUTS.contains(&layout.as_str()) {
+                    return Err(format!("A pane layout is {}.", PANE_LAYOUTS.join(" or ")));
                 }
 
                 Ok(Changed::Local)

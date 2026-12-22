@@ -5,7 +5,7 @@
 /// words its search also finds them by.
 const SETTINGS_PAGES = [
   ["general", "General", "name updates version"],
-  ["appearance", "Appearance", "skin theme colors paintings motion dark light system"],
+  ["appearance", "Appearance", "skin theme colors paintings motion dark light system layout panel pane dock right bottom"],
   ["mac", "This computer", "control screen recording accessibility"],
   ["machines", "Machines", "nodes devices"],
   ["agents", "Agents", "accounts login sign in models coding agents"],
@@ -56,6 +56,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
   ["voice", "Voice dictation"],
   ["appearance", "System theme"],
   ["appearance", "Projects"],
+  ["appearance", "Session panel"],
   ["appearance", "Conversation scrollbar"],
   ["appearance", "Prompt marks"],
   ["mac", "Let Beep use this computer"],
@@ -63,7 +64,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
 ];
 
 /// Rows a phone does not draw, so its search does not offer them.
-const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Voice dictation"]);
+const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Voice dictation", "Session panel"]);
 
 /// A subpage, by what it shows: a machine, or a coding agent's settings.
 export type SettingsSub =

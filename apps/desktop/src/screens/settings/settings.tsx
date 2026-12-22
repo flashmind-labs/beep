@@ -15,7 +15,7 @@ import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection,
 import { conversationAppearance, setConversationAppearance } from "../../ui/conversation-appearance.ts";
 import { Button, Switch } from "../../ui/kit.tsx";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
-import { SKINS, frontLayout, pluginSkinId, setFrontLayout, setSkin, setSystemSkin, skinPlugins, skinPreference, type FrontLayout, type FrontPage } from "../../ui/skin.ts";
+import { SKINS, frontLayout, paneDockPreference, pluginSkinId, setDefaultPaneDock, setFrontLayout, setSkin, setSystemSkin, skinPlugins, skinPreference, type FrontLayout, type FrontPage, type PaneDockDefault } from "../../ui/skin.ts";
 import { agentAccountsContent, credentialsContent, renderCreds, CRED, ensureAgentAccounts, loadCreds } from "./accounts.tsx";
 import { bar, embedInWindow, PANE, toWindow, windowRequests, setView } from "../../stores/bar/core.ts";
 import { type BarPageSlot, openBarPage } from "../../stores/bar/bar-page.ts";
@@ -35,13 +35,21 @@ import { toggleShortcuts } from "../../ui/shortcutsheet.tsx";
 import { SET, onSettingsChanged, setShown } from "../../stores/settings/settings-state.ts";
 
 const LAYOUTS: readonly { id: FrontLayout; label: string }[] = [{ id: "board", label: "Board" }, { id: "list", label: "List" }];
+const PANE_LAYOUTS: readonly { id: PaneDockDefault; label: string }[] = [{ id: "right", label: "Right" }, { id: "bottom", label: "Bottom" }];
 const FRONT_PAGES: readonly { page: FrontPage; name: string; note: string }[] = [{ page: "project", name: "Projects", note: "A project's front page" }];
 const LayoutSegmented = lazy(() => import("../../ui/aria-kit.tsx").then(({ Segmented }) => ({ default: Segmented<FrontLayout> })));
+const PaneLayoutSegmented = lazy(() => import("../../ui/aria-kit.tsx").then(({ Segmented }) => ({ default: Segmented<PaneDockDefault> })));
 
 function LayoutPick({ page, name, note }: { page: FrontPage; name: string; note: string }) {
   const [layout, setLayout] = useState(() => frontLayout(page));
   return <SettingRow title={name} note={note}>
     <Suspense fallback={null}><LayoutSegmented label={`${name} layout`} options={LAYOUTS} value={layout} onChange={next => { setFrontLayout(page, next); setLayout(next); }}/></Suspense></SettingRow>;
+}
+
+function PaneLayoutPick() {
+  const dock = useStore(paneDockPreference);
+  return <SettingRow title="Session panel" note="Default position for files, changes and terminals">
+    <Suspense fallback={null}><PaneLayoutSegmented label="Session panel layout" options={PANE_LAYOUTS} value={dock} onChange={setDefaultPaneDock} /></Suspense></SettingRow>;
 }
 
 function AppearanceView() {
@@ -59,6 +67,7 @@ function AppearanceView() {
     <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
     {groups.map(group => <div className="dskins" key={group.label}><small>{group.label}</small><div>{group.skins.map(skin => <button className="dskin" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)} onClick={() => setSkin(skin.id)}><i style={{ background: skin.swatch }} />{skin.name}</button>)}</div></div>)}
     {FRONT_PAGES.map(front => <LayoutPick key={front.page} {...front}/>)}
+    {!onPhone() && <PaneLayoutPick />}
     <SettingRow title="Conversation scrollbar" note="Show the scrollbar beside agent conversations"><Switch label="Conversation scrollbar" on={appearance.scrollbar} flip={() => setConversationAppearance("scrollbar", !appearance.scrollbar)} /></SettingRow>
     <SettingRow title="Prompt marks" note="Mark your messages in the conversation scrollbar"><Switch label="Prompt marks" on={appearance.promptMarks} flip={() => setConversationAppearance("promptMarks", !appearance.promptMarks)} /></SettingRow>
   </>;

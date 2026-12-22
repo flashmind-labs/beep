@@ -278,14 +278,15 @@ export function followSkin() {
   void readPluginSkins();
 }
 
-/// Applies a setting the desktop took from an agent: `{ key, value }` for `theme`, `theme.system`
-/// or `layout.project`. A value this build does not know changes nothing.
+/// Applies a setting the desktop took from an agent: `{ key, value }` for `theme`, `theme.system`,
+/// `layout.project` or `layout.pane`. A value this build does not know changes nothing.
 function takeSetting(payload: unknown) {
   if (typeof payload !== "object" || payload === null || !("key" in payload) || !("value" in payload)) return;
   const { key, value } = payload;
   if (key === "theme" && typeof value === "string" && SKINS.some(s => s.id === value)) setSkin(value);
   else if (key === "theme.system" && typeof value === "boolean") setSystemSkin(value);
   else if (key === "layout.project" && (value === "board" || value === "list")) setFrontLayout("project", value);
+  else if (key === "layout.pane" && (value === "right" || value === "bottom")) setDefaultPaneDock(value);
 }
 
 let skinReads = 0;
@@ -329,4 +330,23 @@ onStorageChange(key => {
   if (next === layouts.project) return;
   layouts.project = next;
   for (const draw of layoutChanged) draw();
+});
+
+/// Where the session panel opens by default on desktop. Picked in Settings, under Appearance.
+export type PaneDockDefault = "right" | "bottom";
+const PANE_LAYOUT_KEY = "beep.layout.pane";
+const readPaneDock = (): PaneDockDefault => getItem(PANE_LAYOUT_KEY) === "bottom" ? "bottom" : "right";
+export const paneDockPreference = createStore<PaneDockDefault>(() => readPaneDock());
+export const defaultPaneDock = (): PaneDockDefault => paneDockPreference.getState();
+
+export function setDefaultPaneDock(next: PaneDockDefault) {
+  if (next === paneDockPreference.getState()) return;
+  setItem(PANE_LAYOUT_KEY, next);
+  paneDockPreference.setState(next);
+}
+
+onStorageChange(key => {
+  if (key !== null && key !== PANE_LAYOUT_KEY) return;
+  const next = readPaneDock();
+  if (next !== paneDockPreference.getState()) paneDockPreference.setState(next);
 });
