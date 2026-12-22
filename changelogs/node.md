@@ -2,6 +2,12 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.21] - 2026-12-22
+
+### Fixed
+
+- Beep node: the model picker no longer falls back to an older model list after an agent adapter update.
+
 ## [0.9.20] - 2026-12-22
 
 ### Fixed

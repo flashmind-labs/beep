@@ -7,6 +7,20 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.31] - 2026-12-22
+
+### Added
+
+- Desktop: choose the default session panel position (Right or Bottom) in Settings under Appearance.
+
+### Changed
+
+- Desktop: split the combined PRs and issues tab into separate PRs and Issues Home tabs.
+
+### Fixed
+
+- The model picker no longer opens shifted left and cut off in the session composer, and no longer shows a second scrollbar around the model and thinking columns.
+
 ## [0.11.30] - 2026-12-22
 
 ### Fixed
