@@ -10,7 +10,7 @@
 - Node: A session that could not resume after a restart is tried again at the next restart, with its waiting messages. A message sent during a turn is not lost when the node restarts.
 - Node: Typing a number or "no" in an agent's form answers the field instead of skipping the form.
 - Node: Stopping during a retry keeps the messages you queued for the next turn.
-- Node: Spend totals count pi subagents. Forked pi sessions are not counted twice, and forked Codex subagents and archived Codex sessions keep their spend.
+- Node: Spend counts pi subagents. A forked pi session or Codex subagent read from now on counts only its own requests, and an archived Codex session keeps its spend.
 - Node: An update whose connection dropped no longer blocks the next update.
 - Node: Installing the Claude Code hooks keeps a linked settings.json and its permissions.
 - Node: One unreadable Claude Code transcript no longer hides all sessions.

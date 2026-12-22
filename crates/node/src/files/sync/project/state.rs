@@ -186,6 +186,9 @@ impl Summary {
 pub(super) struct StoredState {
     pub(super) summary: Summary,
     pub(super) loaded: Option<State>,
+    /// `loaded` is empty and only stands in for a file that could not be read:
+    /// it is never saved, and the file is read again at the next chance.
+    stands_in: bool,
     pub(super) on_disk: bool,
     pub(super) epoch: u64,
 }
@@ -197,6 +200,7 @@ impl StoredState {
             return Self {
                 summary,
                 loaded: None,
+                stands_in: false,
                 on_disk: true,
                 epoch: 0,
             };
@@ -205,6 +209,7 @@ impl StoredState {
         Self {
             summary: Summary::default(),
             loaded: Some(state),
+            stands_in: false,
             on_disk,
             epoch: 0,
         }
@@ -213,20 +218,42 @@ impl StoredState {
     pub(super) fn install(&mut self, state: State, on_disk: bool) {
         self.summary.have = Box::default();
         self.loaded = Some(state);
+        self.stands_in = false;
         self.on_disk = on_disk;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    /// Puts an empty state in place while the file cannot be read.
+    pub(super) fn stand_in(&mut self) {
+        self.loaded = Some(State::new(Saved::default()));
+        self.stands_in = true;
+    }
+
     pub(super) fn is_loaded(&self) -> bool {
-        self.loaded.is_some()
+        self.loaded.is_some() && !self.stands_in
     }
 
     pub(super) fn unsaved(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|state| state.unsaved)
+        self.is_loaded() && self.loaded.as_ref().is_some_and(|state| state.unsaved)
+    }
+
+    /// What to save, once after each change.
+    pub(super) fn snapshot(&mut self) -> Option<Saved> {
+        if !self.is_loaded() {
+            return None;
+        }
+
+        self.loaded.as_mut().and_then(State::snapshot)
     }
 
     /// Drops `map` and `seen` from memory once the state on disk is current.
     pub(super) fn evict(&mut self) -> bool {
+        if self.stands_in {
+            self.loaded = None;
+            self.stands_in = false;
+            return true;
+        }
+
         if !self.on_disk {
             return false;
         }

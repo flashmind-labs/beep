@@ -217,11 +217,14 @@ impl Shared {
 
         if guard.loaded.is_none() {
             let counts = guard.summary.counts;
-            let (saved, on_disk) = read_saved(&self.file, Some(counts)).unwrap_or_else(|e| {
-                log::error!("{}: starting over: {e:#}", self.name);
-                (Saved::default(), false)
-            });
-            guard.install(State::new(saved), on_disk);
+
+            match read_saved(&self.file, Some(counts)) {
+                Ok((saved, on_disk)) => guard.install(State::new(saved), on_disk),
+                Err(e) => {
+                    log::error!("{}: its state cannot be read: {e:#}", self.name);
+                    guard.stand_in();
+                }
+            }
         }
 
         StateGuard(guard)
@@ -265,10 +268,7 @@ impl Shared {
     }
 
     pub(super) fn snapshot_for_save(&self) -> Option<Saved> {
-        crate::lock(&self.state)
-            .loaded
-            .as_mut()
-            .and_then(State::snapshot)
+        crate::lock(&self.state).snapshot()
     }
 
     pub(super) fn mark_persisted(&self) {

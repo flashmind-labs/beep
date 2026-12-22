@@ -1448,6 +1448,10 @@ async fn state_that_cannot_be_read_back_is_not_replaced() {
     project.task.apply().await;
     project.task.send_deletes().await;
     assert!(!crate::lock(&project.task.shared.state).is_loaded());
+    // Whatever still changes the state meanwhile is not saved over the file.
+    project.task.shared.lock().unsaved = true;
+    project.task.save(true).await;
+    assert!(state.is_dir());
 
     fs::remove_dir(&state).unwrap();
     fs::rename(&away, &state).unwrap();
