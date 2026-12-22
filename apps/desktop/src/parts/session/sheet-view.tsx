@@ -982,10 +982,10 @@ export default function SheetView({
       <span className="meta mono" title={rel || tab.name}>{tab.note ?? meta}</span>
       <span className="sp" />
       {writable && (conflict ? <>
-        <Button data-sreload="1" onClick={reloadSheet}>Reload</Button>
+        <Button data-sreload="1" disabled={saving} onClick={reloadSheet}>Reload</Button>
         <Button data-soverwrite="1" look="primary" disabled={saving} onClick={() => void saveSheet(true)}>Overwrite</Button>
       </> : <>
-        {dirty && <Button data-sdiscard="1" onClick={reloadSheet}>Discard</Button>}
+        {dirty && <Button data-sdiscard="1" disabled={saving} onClick={reloadSheet}>Discard</Button>}
         <Button data-ssave="1" look="primary" disabled={saving || !dirty} onClick={() => void saveSheet(false)}>Save</Button>
       </>)}
       {rel && <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))}>Mention</Button>}

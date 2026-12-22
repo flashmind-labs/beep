@@ -14,7 +14,7 @@ import { bytesOf } from "../../stores/agentpane/media-state.ts";
 import { uploadDropped } from "./workdrop.ts";
 import { StartFiles } from "../../stores/agents/start-files.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
-import { ERROR_SHOWN_MS, MN, attachReads, currentMentions, mentionImages, releaseFile, setAttachError, setAttached, setMentionImages, type MentionState } from "../../stores/agents/mentions.ts";
+import { MN, attachReads, currentMentions, mentionImages, releaseFile, setAttachError, setAttached, setMentionImages, type MentionState } from "../../stores/agents/mentions.ts";
 import { disposeQueue, showAgentQueue } from "./composer-ui.tsx";
 import { type AgentSession, type OpenAgent, type SentImage, type Started, type Steer, AG, sentImage, where } from "../../stores/agents/agents-state.ts";
 import { sendError } from "../../stores/agents/reconnect-state.ts";
@@ -138,10 +138,8 @@ export function restoreDraft(draft: Draft, state: MentionState, session: OpenAge
 /// Keeps a message the machine refused after the user left session `o`: it is in the field
 /// when `o` opens again.
 function keepRefused(draft: Draft, state: MentionState, o: OpenAgent) {
-  const message = "The last message was not sent.";
-  state.error = message;
+  state.error = "The last message was not sent.";
   restoreDraft(draft, state, o);
-  setTimeout(() => { if (state.error === message) state.error = ""; }, ERROR_SHOWN_MS);
 }
 
 async function sendBackground(session: OpenAgent, draft: Waiting, state: MentionState, ended: boolean) {

@@ -22,7 +22,7 @@ import { openLinked } from "./pane-open.ts";
 import { followsAfterScroll, gapOf, markPlace, pinWait, returnScroll } from "../../stores/agents/logscroll.ts";
 import { loadOlder } from "./older.ts";
 import { bindMentionMenu } from "./mentionmenu.ts";
-import { MN, activateMentions, rememberMentionImages, setAttachError } from "../../stores/agents/mentions.ts";
+import { MN, activateMentions, currentMentions, rememberMentionImages, setAttachError } from "../../stores/agents/mentions.ts";
 import { agentBack } from "./agents-list.ts";
 import { type AgentRow, type OpenAgent, AG, AGENT_ACTIVE, sessionUsage, canTakeOver, openOf, where } from "../../stores/agents/agents-state.ts";
 import { stopPending } from "../../stores/agents/agentqueue.ts";
@@ -200,6 +200,9 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
   drawAgentHeading();
   MN.redraw = drawAgentAttached;
   MN.error = agentAttachError;
+  // What went wrong while another session showed is said once, for as long as any such note.
+  const mentions = currentMentions();
+  if (mentions.error) { const { error } = mentions; mentions.error = ""; agentAttachError(error); }
   const place = { ...s, project: project?.name, sendReview: sendPrompt };
   if (inPlace) rebindPane(place); else startPane(place, false);
   drawMove();

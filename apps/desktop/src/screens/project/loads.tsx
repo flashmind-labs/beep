@@ -257,8 +257,6 @@ export function checkoutItems(p: Project, m: WhereRow, path: string): MenuItem[]
 const pushedMachines = new Map<string, ProjectMachineRow[]>();
 const pushedPlaces = new Map<string, SyncthingPlace[]>();
 export const readingWhere = new Set<string>();
-/// How many pushes brought each project's checkouts: a read that was out meanwhile is older.
-const wherePushes = new Map<string, number>();
 
 /// Takes the checkouts an update pushed for the projects native follows. A project it pushed
 /// nothing for stays marked changed, and reads when opened.
@@ -269,7 +267,6 @@ function takeWhere(data: unknown) {
     if (typeof args.project !== "string") continue;
     if ("error" in pushed) { console.warn("project machines:", pushed.error); continue; }
     pushedMachines.set(args.project, pushed.value);
-    wherePushes.set(args.project, (wherePushes.get(args.project) ?? 0) + 1);
     names.add(args.project);
   }
 
@@ -302,7 +299,7 @@ async function readWhere(name: string) {
   readingWhere.add(name);
   whereDue.delete(name);
   whereChanges.read(name);
-  const before = whereOf(name), pushes = wherePushes.get(name);
+  const before = whereOf(name), machinesBefore = pushedMachines.get(name), placesBefore = pushedPlaces.get(name);
   // A kept list shows a spinner in its header meanwhile.
   if (before && state.picked === name) queueMicrotask(() => projectChanged.notify());
   let got: ProjectMachineRow[] | null = null;
@@ -312,12 +309,14 @@ async function readWhere(name: string) {
       invoke<ProjectMachineRow[]>("project_machines", { project: name }),
       invoke<SyncthingPlace[]>("project_syncthing", { project: name }).catch(e => { console.warn("project syncthing:", e); return []; }),
     ]);
-    // Rows pushed while this read was out are newer than its own.
-    if (wherePushes.get(name) === pushes) pushedMachines.set(name, machines);
-    got = withSyncthing(pushedMachines.get(name) ?? machines, places);
+    // What was pushed while this read was out is newer than its own.
+    if (pushedMachines.get(name) === machinesBefore) pushedMachines.set(name, machines);
+    if (pushedPlaces.get(name) === placesBefore) pushedPlaces.set(name, places);
+    got = withSyncthing(pushedMachines.get(name) ?? machines, pushedPlaces.get(name) ?? places);
   } catch (e) {
     console.warn("project machines:", e);
     whereChanges.changed();
+    if (pushedMachines.get(name) !== machinesBefore) got = whereOf(name) ?? null;
   } finally {
     readingWhere.delete(name);
   }

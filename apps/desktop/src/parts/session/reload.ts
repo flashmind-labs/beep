@@ -42,6 +42,8 @@ interface Held { stamp: Stamp | null; stale: boolean; loaded: string[] }
 const held = new Map<string, Held>();
 /// The stamps of the tabs that went off screen with edits: their files may change meanwhile.
 const left = new Map<string, Stamp>();
+/// Two sessions can show the same file, each with its own edits.
+const leftKey = (key: string) => `${P.session?.machine_id}\n${P.session?.id}\n${key}`;
 /// The watch of each machine's folder that a followed file is in.
 const watches = new Map<string, () => void>();
 /// The most paths one ask hashes, as the node takes them (`MAX_HASH_PATHS`).
@@ -59,8 +61,8 @@ export function followFiles() {
   for (const key of held.keys()) if (!keys.has(key)) held.delete(key);
 
   const added = follows.filter(f => !held.has(f.key));
-  const first = added.map((f): [string, Held] => [f.key, { stamp: left.get(f.key) ?? null, stale: left.has(f.key), loaded: [] }]);
-  for (const [key, h] of first) { held.set(key, h); left.delete(key); }
+  const first = added.map((f): [string, Held] => [f.key, { stamp: left.get(leftKey(f.key)) ?? null, stale: left.has(leftKey(f.key)), loaded: [] }]);
+  for (const [key, h] of first) { held.set(key, h); left.delete(leftKey(key)); }
   if (added.length) void stampAll(added).then(stamps => { for (const [key, h] of first) h.stamp ??= stamps.get(key) ?? null; });
 
   watchFolders(follows);
@@ -70,7 +72,7 @@ export function followFiles() {
 /// Lets go of every watch as the pane goes. The files of `edited`, tabs with unsaved edits, are
 /// checked against what they were when the tabs show again.
 export function unfollowFiles(edited: readonly MediaTab[]) {
-  for (const [key, { stamp }] of held) if (stamp && edited.some(tab => key.startsWith(`${tab.id}\n`))) left.set(key, stamp);
+  for (const [key, { stamp }] of held) if (stamp && edited.some(tab => key.startsWith(`${tab.id}\n`))) left.set(leftKey(key), stamp);
   for (const stop of watches.values()) stop();
   watches.clear();
   held.clear();

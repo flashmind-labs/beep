@@ -62,6 +62,7 @@ test("a message refused after its session was left is in the field again on retu
   await page.evaluate(() => window.__navigation.release("agent_steer"));
   await show(page, "notice-one");
   await expect(field).toHaveValue("Do not lose me");
+  await expect(page.getByText("The last message was not sent.")).toBeVisible();
 });
 
 test("the file menu stays closed after Escape when the folder changes", async ({ page }) => {
