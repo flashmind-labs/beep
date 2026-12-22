@@ -81,14 +81,15 @@ export function flshDraft(s: FlshSettings): FlshDraft {
   for (const m of s.models) {
     const vendor = openRouterVendorWildcard(m.model);
     const only = m.only && m.only.length > 0 ? [...m.only] : null;
-    const unknownOnly = vendor !== null
+    const unknownVendor = vendor !== null
       && m.inherits_compaction
       && m.quantizations !== null
       && m.quantizations.length === 1
-      && m.quantizations[0] === "unknown"
-      && only === null;
-    if (unknownOnly) {
+      && m.quantizations[0] === "unknown";
+    if (unknownVendor) {
+      // The chip holds the quantization; a provider list keeps its card too.
       unknown_vendors.push(vendor.toLowerCase());
+      if (only !== null) routing.push({ model: m.model, quantizations: null, only });
       continue;
     }
 
@@ -206,7 +207,7 @@ export function routingProblem(d: RoutingDraft): string {
     const problem = nameProblem(name, seen);
     if (problem) return problem;
     const wildcardVendor = openRouterVendorWildcard(name);
-    if (wildcardVendor !== null && d.unknown_vendors.includes(wildcardVendor.toLowerCase())) return `${name} is already listed under Allow unknown for vendors.`;
+    if (wildcardVendor !== null && d.unknown_vendors.includes(wildcardVendor.toLowerCase()) && m.quantizations?.length && !m.quantizations.includes("unknown")) return `${name} leaves out unknown, but Allow unknown for vendors includes ${wildcardVendor}.`;
     if ((m.quantizations !== null || (m.only !== null && m.only.length > 0)) && !/^openrouter:/i.test(name)) return `${name} is not an OpenRouter model, so it has no OpenRouter routing options.`;
     if (m.only !== null) {
       if (m.only.length > MAX_PROVIDERS_PER_RULE) return `At most ${MAX_PROVIDERS_PER_RULE} providers can be whitelisted for ${name}.`;
@@ -274,6 +275,13 @@ export function flshInput(d: FlshDraft): FlshSettings {
     });
   }
 
+  // A vendor's chip and its card are one rule.
+  for (const vendor of orderedVendors(d.routing.unknown_vendors)) {
+    const model = `openrouter:${vendor}/*`;
+    const rule = rules.get(model) ?? { model, inherits_compaction: true, enabled: true, tokens: null, quantizations: null, only: null };
+    rules.set(model, { ...rule, quantizations: rule.quantizations ?? ["unknown"] });
+  }
+
   return {
     zdr: d.routing.zdr,
     quantizations: ordered(d.routing.quantizations),
@@ -281,17 +289,7 @@ export function flshInput(d: FlshDraft): FlshSettings {
     stream_idle_timeout_secs: d.compact.idle_seconds.trim() ? Number(d.compact.idle_seconds) : null,
     allow_fallbacks: d.routing.allow_fallbacks,
     autocompact: d.compact.compact_on && tokens === null ? null : { enabled: d.compact.compact_on, tokens },
-    models: [
-      ...rules.values(),
-      ...orderedVendors(d.routing.unknown_vendors).map(vendor => ({
-        model: `openrouter:${vendor}/*`,
-        inherits_compaction: true,
-        enabled: true,
-        tokens: null,
-        quantizations: ["unknown"],
-        only: null,
-      })),
-    ],
+    models: [...rules.values()],
   };
 }
 

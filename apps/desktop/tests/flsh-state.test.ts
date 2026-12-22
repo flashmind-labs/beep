@@ -97,6 +97,18 @@ test("bad values are named before saving", () => {
   assert.match(routing({ model: "vendor/model" }), /provider:model/);
 });
 
+test("a vendor's unknown chip and its provider card save as one rule", () => {
+  const d = flshDraft(EMPTY);
+  const card = { ...NEW_ROUTING_MODEL, model: "openrouter:anthropic/*", only: ["google-vertex/global"] };
+  const routing = { ...d.routing, unknown_vendors: ["anthropic"], models: [card] };
+  assert.equal(routingProblem(routing), "");
+
+  const saved = flshInput({ ...d, routing });
+  assert.deepEqual(saved.models.map(m => [m.model, m.quantizations, m.only]), [["openrouter:anthropic/*", ["unknown"], ["google-vertex/global"]]]);
+  assert.deepEqual(flshDraft(saved).routing.unknown_vendors, ["anthropic"]);
+  assert.deepEqual(flshDraft(saved).routing.models, [card]);
+});
+
 test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {
   const withVendors: FlshSettings = {
     ...EMPTY,

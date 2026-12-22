@@ -10,11 +10,14 @@ use crate::{
 use beep_proto::{
     FlshAutoCompact, FlshModel, FlshModelRule, FlshQuantization, FlshSettings, FlshSort,
 };
+use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
-use std::{num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
 const ENDPOINTS_TIMEOUT: Duration = Duration::from_secs(15);
 const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
+/// How many of a vendor's models are asked for their endpoints at once.
+const VENDOR_REQUESTS: usize = 8;
 
 /// The settings as the page reads and writes them. Null or empty means
 /// flsh's own default.
@@ -192,8 +195,8 @@ pub async fn flsh_settings_save(fleet: FleetState<'_>, settings: FlshView) -> Re
 ///
 /// For a concrete model (`openrouter:vendor/model`), queries OpenRouter's
 /// `/models/{vendor}/{model}/endpoints` API. For a vendor wildcard
-/// (`openrouter:vendor/*`) or blank model, returns OpenRouter's full
-/// `/providers` catalog so the checklist always has selectable options.
+/// (`openrouter:vendor/*`), joins those of each of the vendor's models. For
+/// a blank model, returns OpenRouter's full `/providers` catalog.
 #[tauri::command]
 pub async fn flsh_openrouter_model_providers(model: String) -> Result<Vec<OpenRouterEndpointView>> {
     fetch_openrouter_endpoints(OPENROUTER_API_BASE, &model).await
@@ -210,6 +213,17 @@ struct RawProvider {
     slug: String,
     #[serde(default)]
     name: String,
+}
+
+#[derive(Deserialize)]
+struct ModelsResponse {
+    #[serde(default)]
+    data: Vec<RawModel>,
+}
+
+#[derive(Deserialize)]
+struct RawModel {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +296,7 @@ fn parse_openrouter_slug(model: &str) -> Result<(&str, &str)> {
 
 enum ProviderQuery<'a> {
     Model(&'a str, &'a str),
+    Vendor(&'a str),
     AllProviders,
 }
 
@@ -297,6 +312,12 @@ fn classify_provider_query(model: &str) -> Result<ProviderQuery<'_>> {
         .get(..11)
         .filter(|prefix| prefix.eq_ignore_ascii_case("openrouter:"))
         .map_or(trimmed, |_| &trimmed[11..]);
+    if let Some(vendor) = without_provider.strip_suffix("/*")
+        && !vendor.is_empty()
+        && !vendor.contains(['/', '*', '?', '#'])
+    {
+        return Ok(ProviderQuery::Vendor(vendor));
+    }
     if without_provider.contains('*') {
         return Ok(ProviderQuery::AllProviders);
     }
@@ -317,37 +338,12 @@ async fn fetch_openrouter_endpoints(
     let base = base_url.trim_end_matches('/');
 
     match query {
-        ProviderQuery::Model(author, slug) => {
-            let url = format!("{base}/models/{author}/{slug}/endpoints");
-            let resp = client.get(&url).send().await.map_err(|e| {
-                DesktopError::Other(anyhow::anyhow!("OpenRouter endpoints request failed: {e}"))
-            })?;
-            let status = resp.status();
-            if !status.is_success() {
-                return Err(DesktopError::BadRequest(format!(
-                    "OpenRouter returned {status} for {author}/{slug}."
-                )));
-            }
-            let parsed: EndpointsResponse = resp.json().await.map_err(|e| {
-                DesktopError::Other(anyhow::anyhow!(
-                    "Invalid OpenRouter endpoints response: {e}"
-                ))
-            })?;
-            Ok(parsed
-                .data
-                .endpoints
-                .into_iter()
-                .map(|endpoint| OpenRouterEndpointView {
-                    tag: endpoint.tag,
-                    provider_name: endpoint.provider_name,
-                    quantization: endpoint.quantization,
-                    prompt_price: endpoint.pricing.prompt,
-                    completion_price: endpoint.pricing.completion,
-                    cache_read_price: endpoint.pricing.input_cache_read,
-                    status: endpoint.status,
-                })
-                .collect())
-        }
+        ProviderQuery::Model(author, slug) => model_endpoints(&client, base, author, slug)
+            .await?
+            .ok_or_else(|| {
+                DesktopError::BadRequest(format!("OpenRouter has no model {author}/{slug}."))
+            }),
+        ProviderQuery::Vendor(vendor) => vendor_endpoints(&client, base, vendor).await,
         ProviderQuery::AllProviders => {
             let url = format!("{base}/providers");
             let resp = client.get(&url).send().await.map_err(|e| {
@@ -391,6 +387,100 @@ async fn fetch_openrouter_endpoints(
             Ok(items)
         }
     }
+}
+
+/// The endpoints of one model; `None` when OpenRouter does not have it.
+async fn model_endpoints(
+    client: &reqwest::Client,
+    base: &str,
+    author: &str,
+    slug: &str,
+) -> Result<Option<Vec<OpenRouterEndpointView>>> {
+    let url = format!("{base}/models/{author}/{slug}/endpoints");
+    let resp = client.get(&url).send().await.map_err(|e| {
+        DesktopError::Other(anyhow::anyhow!("OpenRouter endpoints request failed: {e}"))
+    })?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(DesktopError::BadRequest(format!(
+            "OpenRouter returned {status} for {author}/{slug}."
+        )));
+    }
+    let parsed: EndpointsResponse = resp.json().await.map_err(|e| {
+        DesktopError::Other(anyhow::anyhow!(
+            "Invalid OpenRouter endpoints response: {e}"
+        ))
+    })?;
+
+    Ok(Some(
+        parsed
+            .data
+            .endpoints
+            .into_iter()
+            .map(|endpoint| OpenRouterEndpointView {
+                tag: endpoint.tag,
+                provider_name: endpoint.provider_name,
+                quantization: endpoint.quantization,
+                prompt_price: endpoint.pricing.prompt,
+                completion_price: endpoint.pricing.completion,
+                cache_read_price: endpoint.pricing.input_cache_read,
+                status: endpoint.status,
+            })
+            .collect(),
+    ))
+}
+
+/// Every provider that serves one of `vendor`'s models, each tag once. The
+/// quantization, prices and status differ per model, so they are left out.
+async fn vendor_endpoints(
+    client: &reqwest::Client,
+    base: &str,
+    vendor: &str,
+) -> Result<Vec<OpenRouterEndpointView>> {
+    let failed = |e: reqwest::Error| {
+        DesktopError::Other(anyhow::anyhow!("OpenRouter models request failed: {e}"))
+    };
+    let resp = client
+        .get(format!("{base}/models"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(failed)?;
+    let models: ModelsResponse = resp.json().await.map_err(failed)?;
+    let requests: Vec<_> = models
+        .data
+        .iter()
+        .filter_map(|model| model.id.split_once('/'))
+        .filter(|(author, _)| author.eq_ignore_ascii_case(vendor))
+        .map(|(_, slug)| model_endpoints(client, base, vendor, slug))
+        .collect();
+
+    let found: Vec<_> = stream::iter(requests)
+        .buffer_unordered(VENDOR_REQUESTS)
+        .try_collect()
+        .await?;
+    let by_tag: BTreeMap<String, String> = found
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|endpoint| (endpoint.tag, endpoint.provider_name))
+        .collect();
+
+    Ok(by_tag
+        .into_iter()
+        .map(|(tag, provider_name)| OpenRouterEndpointView {
+            tag,
+            provider_name,
+            quantization: None,
+            prompt_price: None,
+            completion_price: None,
+            cache_read_price: None,
+            status: None,
+        })
+        .collect())
 }
 
 #[cfg(test)]

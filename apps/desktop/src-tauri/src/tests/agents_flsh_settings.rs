@@ -102,7 +102,7 @@ fn parse_openrouter_slug_validates_model_names() {
     assert!(parse_openrouter_slug("no-slash").is_err());
     assert!(matches!(
         classify_provider_query("openrouter:anthropic/*").unwrap(),
-        ProviderQuery::AllProviders
+        ProviderQuery::Vendor("anthropic")
     ));
     assert!(matches!(
         classify_provider_query("").unwrap(),
@@ -158,11 +158,53 @@ async fn fetch_openrouter_endpoints_builds_tls_client_and_parses_both_routes() {
         r#"{"data":[{"slug":"amazon-bedrock","name":"Amazon Bedrock"},{"slug":"google-vertex","name":"Google"}]}"#,
     )
     .await;
-    let providers = fetch_openrouter_endpoints(&base, "openrouter:anthropic/*")
+    let providers = fetch_openrouter_endpoints(&base, "")
         .await
         .expect("fetches full provider catalog");
     assert!(server.await.unwrap().starts_with("GET /providers "));
     assert_eq!(providers.len(), 2);
     assert_eq!(providers[0].tag, "amazon-bedrock");
     assert_eq!(providers[1].tag, "google-vertex");
+}
+
+#[tokio::test]
+async fn a_vendor_lists_only_the_providers_of_its_models() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let (status, body) = match req.split(' ').nth(1).unwrap() {
+                "/models" => (
+                    "200 OK",
+                    r#"{"data":[{"id":"anthropic/a"},{"id":"anthropic/b"},{"id":"anthropic/gone"},{"id":"openai/c"}]}"#,
+                ),
+                "/models/anthropic/a/endpoints" => (
+                    "200 OK",
+                    r#"{"data":{"endpoints":[{"tag":"google-vertex/global","provider_name":"Google"},{"tag":"anthropic","provider_name":"Anthropic"}]}}"#,
+                ),
+                "/models/anthropic/b/endpoints" => (
+                    "200 OK",
+                    r#"{"data":{"endpoints":[{"tag":"google-vertex/global","provider_name":"Google"}]}}"#,
+                ),
+                _ => ("404 Not Found", ""),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let providers = fetch_openrouter_endpoints(&base, "openrouter:anthropic/*")
+        .await
+        .expect("fetches the vendor's endpoints");
+    let tags: Vec<&str> = providers.iter().map(|p| p.tag.as_str()).collect();
+    assert_eq!(tags, ["anthropic", "google-vertex/global"]);
 }

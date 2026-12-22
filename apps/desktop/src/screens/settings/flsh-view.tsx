@@ -3,7 +3,7 @@ import { Button as AriaButton } from "react-aria-components/Button";
 import { Dialog, DialogTrigger } from "react-aria-components/Dialog";
 import { Popover } from "react-aria-components/Popover";
 import { useStore } from "zustand";
-import { NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, isOpenRouterSingleModel, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type CatalogModelChoice, type CompactDraft, type CompactModelDraft, type ModelCompact, type OpenRouterEndpoint, type RoutingDraft, type RoutingModelDraft, type Sort } from "../../stores/settings/flsh-state.ts";
+import { NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, isOpenRouterSingleModel, openRouterVendorWildcard, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type CatalogModelChoice, type CompactDraft, type CompactModelDraft, type ModelCompact, type OpenRouterEndpoint, type RoutingDraft, type RoutingModelDraft, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
 import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
 import { cap, reason, spoken } from "../../ui/format.ts";
@@ -287,8 +287,9 @@ function ProviderChecklistPicker({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const singleModel = isOpenRouterSingleModel(model);
-  const queryKey = singleModel ? model : "";
+  const vendor = openRouterVendorWildcard(model);
+  const scoped = vendor !== null || isOpenRouterSingleModel(model);
+  const queryKey = scoped ? model : "";
 
   const fetchList = async (force = false) => {
     if (loading) return;
@@ -355,7 +356,7 @@ function ProviderChecklistPicker({
           <input
             className="fl-prov-search"
             value={filter}
-            placeholder={singleModel ? "Filter or add provider…" : "Search OpenRouter providers…"}
+            placeholder={scoped ? "Filter or add provider…" : "Search OpenRouter providers…"}
             aria-label={`Filter ${label}`}
             autoFocus
             {...NO_AUTO}
@@ -402,7 +403,7 @@ function ProviderChecklistPicker({
           </button>}
         </div>
         <div className="fl-prov-foot">
-          <span className="fl-prov-note">{singleModel ? "Model endpoints" : "All OpenRouter providers"}</span>
+          <span className="fl-prov-note">{vendor !== null ? `${vendor} endpoints` : scoped ? "Model endpoints" : "All OpenRouter providers"}</span>
           <span className="fl-prov-acts">
             {selected.length > 0 && <Button small look="quiet" onClick={onClear}>Clear</Button>}
             <Button small look="quiet" disabled={loading} onClick={() => void fetchList(true)}>{loading ? <Spinner /> : "Refresh"}</Button>
