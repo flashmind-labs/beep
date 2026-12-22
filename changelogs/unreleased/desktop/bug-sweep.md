@@ -11,7 +11,7 @@
 - Desktop: Load more in the session list no longer loses a session when new ones arrive.
 - Desktop: The split session tab follows a streaming reply.
 - Desktop: A closed @ or / menu stays closed until you type again.
-- Desktop: Instructions are not saved over a newer version that another device saved while your draft was open. The save is refused instead.
+- Desktop: Saving instructions says when another device saved a newer version since you began your draft. Save again to replace it.
 - Desktop: Local dictation works when you retry a cancelled model download. Closing a window while dictation starts now ends dictation.
 - Desktop: Moving a session from a subfolder or worktree on a Windows machine now works from macOS and Linux desktops.
 - Desktop: A left project folder is kept when its machine does not say which folders are home or shared.
