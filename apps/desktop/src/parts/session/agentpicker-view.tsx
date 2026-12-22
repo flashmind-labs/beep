@@ -75,14 +75,18 @@ function usePlacement(content: string, anchor: () => HTMLElement | null) {
     if (place || !pick || !pill) return;
     const a = pill.getBoundingClientRect();
     // The unplaced picker sits at the fixed origin. With an iPhone's keyboard up the window
-    // is scrolled, and client rects are off from that origin by the scroll.
-    const origin = pick.getBoundingClientRect();
+    // is scrolled, and client rects are off from that origin by the scroll. The pop-in
+    // scales it from its bottom right corner, so measure from that corner, which stays put.
+    const box = pick.getBoundingClientRect();
+    const origin = { left: box.right - pick.offsetWidth, top: box.bottom - pick.offsetHeight };
     const frame = frameOf(pill);
     const at = placePopover({ top: a.top - frame.top, left: a.left - frame.left, width: a.width, height: a.height }, { width: pick.offsetWidth, height: pick.offsetHeight }, frame);
     setPlace({ ...at, top: at.top + frame.top - origin.top, left: at.left + frame.left - origin.left });
   }, [place]);
   useEffect(() => {
-    const again = () => setPlace(null);
+    // A scroll inside the picker leaves it where it is: placing it again
+    // lifts its height for a frame, and WebKit then clamps the list's scroll.
+    const again = (e: Event) => { if (!(e.target instanceof Node && node.current?.contains(e.target))) setPlace(null); };
     window.addEventListener("resize", again);
     window.addEventListener("scroll", again, { capture: true, passive: true });
     return () => {

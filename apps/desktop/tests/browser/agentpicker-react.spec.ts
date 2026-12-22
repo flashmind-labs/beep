@@ -286,3 +286,29 @@ test("⇧⌘M then `opus 5.5 h` and Enter picks the model and thinking across ha
   await expect(pill).toContainText("High Opus 5.5");
   await expect(pill.locator(".cc-ag.claude")).toBeVisible();
 });
+
+test("session picker in a narrow pane stays inside it and only its columns scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 700 });
+  const many = { pick: "listed", current: "m0", models: Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, name: `Model ${i}`, description: null })) };
+  await openDesktop(page, true, { agent_hosts: hosts, agent_models: many });
+  await page.evaluate(() => window.__navigation.open({ agent: {
+    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
+    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
+  } }));
+  await page.locator("#agmodelb").click();
+  const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
+  await expect(picker).toBeVisible();
+  // The pop-in scales the picker, so measure once it has settled.
+  await picker.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const { box, main, scrolls } = await picker.evaluate(el => {
+    const r = el.getBoundingClientRect(), m = document.querySelector(".cc-main")!.getBoundingClientRect();
+    return { box: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, main: { left: m.left, right: m.right, top: m.top, bottom: m.bottom }, scrolls: el.scrollHeight > el.clientHeight };
+  });
+  expect(box.left).toBeGreaterThanOrEqual(main.left);
+  expect(box.right).toBeLessThanOrEqual(main.right);
+  expect(box.top).toBeGreaterThanOrEqual(main.top);
+  expect(box.bottom).toBeLessThanOrEqual(main.bottom);
+  expect(scrolls).toBe(false);
+  await expect(picker.locator(".agc-models")).toHaveJSProperty("scrollTop", 0);
+  expect(await picker.locator(".agc-models").evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+});
