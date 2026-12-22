@@ -300,6 +300,20 @@ fn turning_pickup_off_is_remembered() {
 }
 
 #[test]
+fn turning_pickup_off_after_a_restart_drops_the_saved_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo: TeamRepo = "github.com/org/repo".parse().unwrap();
+    let mut state = pickup(&[], &[]);
+    state.queued = set(&[7]);
+    Pickups::new(dir.path().to_owned()).save(&repo, &state);
+
+    let mut restarted = Pickups::new(dir.path().to_owned());
+    restarted.off(&repo);
+
+    assert!(restarted.take(&repo).queued.is_empty());
+}
+
+#[test]
 fn live_issues_come_from_branches_and_automatic_sessions() {
     let card = |id: &str, lane: Lane, issue: Option<u64>| Card {
         id: id.to_owned(),

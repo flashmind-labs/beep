@@ -263,7 +263,12 @@ fn describe_picked<'a>(
         let newest = newest_in_folder
             .get(folder_of(transcript))
             .is_some_and(|id| **id == transcript.id);
-        sessions.push(describe(store, transcript, newest, snapshot)?);
+
+        match describe(store, transcript, newest, snapshot) {
+            Ok(session) => sessions.push(session),
+            // Removed since, or not ours to read: the others still show.
+            Err(e) => log::debug!("transcript {} not read: {e}", transcript.id),
+        }
     }
 
     Ok(sessions)

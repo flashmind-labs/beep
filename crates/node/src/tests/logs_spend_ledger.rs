@@ -51,6 +51,7 @@ fn a_repeated_running_total_counts_once() {
             id: "t1".into(),
             cwd: "/srv/project".into(),
             provider: Some("openrouter".into()),
+            forked_at: None,
         },
         accounts,
     );
@@ -103,4 +104,44 @@ fn a_report_joins_a_session_across_logs() {
         session: "s1".into(),
     };
     assert!(ledger.report(&other, 0).is_none());
+}
+
+fn header(id: &str, forked_at: Option<u64>) -> Line {
+    Line::Session {
+        id: id.into(),
+        cwd: "/srv/project".into(),
+        provider: None,
+        forked_at,
+    }
+}
+
+/// A request in the log of the session its header names.
+fn spent(at: u64) -> Line {
+    let Line::Request(request) = request("", at, None, 1_000_000) else {
+        unreachable!()
+    };
+    Line::Request(Request {
+        session: None,
+        ..request
+    })
+}
+
+#[test]
+fn a_fork_does_not_count_what_it_copied() {
+    let accounts = &mut Accounts::default();
+    let mut log = LogFile::new(Agent::Pi);
+    log.take(header("fork", Some(100)), accounts);
+
+    assert_eq!(log.take(spent(99), accounts), None);
+    assert_eq!(log.take(spent(101), accounts), Some("fork".into()));
+}
+
+#[test]
+fn a_forked_codex_subagent_keeps_its_own_spend() {
+    let accounts = &mut Accounts::default();
+    let mut log = LogFile::new(Agent::Codex);
+    log.take(header("child", None), accounts);
+    log.take(header("parent", None), accounts);
+
+    assert_eq!(log.take(spent(100), accounts), Some("child".into()));
 }

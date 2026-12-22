@@ -110,6 +110,11 @@ impl Live {
             HookEvent::UserPromptSubmit => {
                 tracked.state = LiveState::Working;
                 tracked.error = None;
+                // A stop was for the turn before, which the user may have
+                // ended at the terminal: no `Stop` comes for that.
+                tracked
+                    .queued
+                    .take_if(|steer| matches!(steer, Steer::Stop {}));
                 None
             }
             HookEvent::PreToolUse => {

@@ -56,3 +56,27 @@ fn the_command_quotes_its_paths() {
         &json!({ "command": hook_command(Path::new("/opt/beep-node"), Path::new("/x")) })
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn install_keeps_a_linked_settings_file_and_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles.json");
+    let link = dir.path().join("settings.json");
+    fs::write(&real, "{}").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    install(&link, "beep-node hook").unwrap();
+
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(
+        fs::read_to_string(&real)
+            .unwrap()
+            .contains("beep-node hook")
+    );
+    let mode = fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

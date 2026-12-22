@@ -141,6 +141,9 @@ pub(crate) struct LogFile {
     /// The latest message keys, to drop Claude Code's copies.
     pub(crate) recent: VecDeque<u64>,
     pub(crate) parts: BTreeMap<SessionId, Part>,
+    /// When it was forked from another session, in Unix seconds, for pi.
+    #[serde(default)]
+    pub(crate) forked_at: Option<u64>,
 }
 
 impl LogFile {
@@ -155,7 +158,19 @@ impl LogFile {
     /// `accounts`; the session it added to, if any.
     pub(crate) fn take(&mut self, line: Line, accounts: &mut Accounts) -> Option<SessionId> {
         match line {
-            Line::Session { id, cwd, provider } => {
+            Line::Session {
+                id,
+                cwd,
+                provider,
+                forked_at,
+            } => {
+                // A forked subagent's log repeats its parent's header after
+                // its own.
+                if self.agent == Some(Agent::Codex) && self.session.is_some() {
+                    return None;
+                }
+
+                self.forked_at = forked_at;
                 self.session = Some(id);
                 if !cwd.is_empty() {
                     self.cwd = Some(cwd);
@@ -170,6 +185,11 @@ impl LogFile {
                 None
             }
             Line::Request(request) => {
+                // Copied from the session it was forked from, which has it.
+                if self.forked_at.is_some_and(|forked| request.at < forked) {
+                    return None;
+                }
+
                 if let Some(key) = request.key {
                     if self.recent.contains(&key) {
                         return None;

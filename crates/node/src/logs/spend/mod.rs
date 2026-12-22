@@ -25,6 +25,9 @@ pub(crate) enum Line {
         id: SessionId,
         cwd: String,
         provider: Option<String>,
+        /// When it was forked from another session, in Unix seconds: what is
+        /// older was copied from there.
+        forked_at: Option<u64>,
     },
     /// The model the next requests run on.
     Model(String),

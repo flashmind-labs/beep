@@ -277,9 +277,13 @@ impl Pickups {
     pub(super) fn off(&mut self, repo: &TeamRepo) {
         self.queued.remove(repo);
 
-        if let Some(mut state) = self.states.remove(repo)
-            && !state.queued.is_empty()
-        {
+        // After a restart the queue is on disk alone.
+        let mut state = self
+            .states
+            .remove(repo)
+            .unwrap_or_else(|| note::read(&self.file(repo)));
+
+        if !state.queued.is_empty() {
             state.queued.clear();
             self.save(repo, &state);
         }

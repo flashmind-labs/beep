@@ -144,10 +144,24 @@ fn list_logs(roots: &Roots, since: u64) -> Vec<Listed> {
 
     if let Some(root) = &roots.codex {
         collect(Agent::Codex, root, 3, &is_rollout, since, &mut out);
+        // Codex moves a session it archives out of `sessions`, flat.
+        let archived = root.with_file_name("archived_sessions");
+        collect(Agent::Codex, &archived, 0, &is_rollout, since, &mut out);
     }
 
     if let Some(root) = &roots.pi {
         collect(Agent::Pi, root, 1, &is_jsonl, since, &mut out);
+
+        // A session's subagents: `<time>_<id>/forks/<child>.jsonl` and
+        // `<time>_<id>/<run>/run-<n>/session.jsonl`.
+        for session in subfolders(root)
+            .iter()
+            .flat_map(|project| subfolders(project))
+        {
+            for depth in 1..=2 {
+                collect(Agent::Pi, &session, depth, &is_jsonl, since, &mut out);
+            }
+        }
     }
 
     out
@@ -411,12 +425,13 @@ fn read_databases(ledger: &mut Ledger, roots: &Roots, since: u64, accounts: &mut
             agent: Some(*agent),
             ..Database::default()
         });
-        entry.stamp = stamp;
-        entry.billed_stamp = billed_stamp;
         ledger.changed = true;
 
         match read {
             Ok(parts) => {
+                // Only now: a database that was locked is read on the next pass.
+                entry.stamp = stamp;
+                entry.billed_stamp = billed_stamp;
                 entry.separates_historical_usage = *agent == Agent::Flsh;
                 let changed = changed_sessions(&entry.parts, &parts);
                 entry.parts = parts;

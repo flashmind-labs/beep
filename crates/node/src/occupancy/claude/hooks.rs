@@ -2,6 +2,7 @@
 //! node: `install` adds them to Claude Code's settings, and each runs
 //! `beep-node hook` (`forward`), which hands the event over `socket_path`.
 
+use crate::fs::note;
 use crate::run::local_socket as socket;
 use crate::text::cut;
 use anyhow::{Context, Result, bail};
@@ -216,8 +217,9 @@ fn read_settings(path: &Path) -> Result<Value> {
     }
 }
 
-/// Saves `settings` to `path` through a temporary file, after copying the
-/// old file beside it. Returns the copy's path.
+/// Saves `settings` to `path` in one rename, after copying the old file
+/// beside it. A link to the file stays one, and the file keeps its mode: it
+/// can hold keys. Returns the copy's path.
 fn write_settings(path: &Path, settings: &Value) -> Result<Option<PathBuf>> {
     let backup = if path.exists() {
         let backup = path.with_extension("json.beep-backup");
@@ -230,11 +232,10 @@ fn write_settings(path: &Path, settings: &Value) -> Result<Option<PathBuf>> {
 
         None
     };
-    let temp = path.with_extension("json.beep-tmp");
     let mut text = serde_json::to_string_pretty(settings)?;
     text.push('\n');
-    fs::write(&temp, text).with_context(|| format!("writing {}", temp.display()))?;
-    fs::rename(&temp, path).with_context(|| format!("replacing {}", path.display()))?;
+    let file = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    note::replace(&file, text.as_bytes(), note::private)?;
     Ok(backup)
 }
 
