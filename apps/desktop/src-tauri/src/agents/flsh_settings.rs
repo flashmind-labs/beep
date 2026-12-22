@@ -10,7 +10,7 @@ use crate::{
 use beep_proto::{
     FlshAutoCompact, FlshModel, FlshModelRule, FlshQuantization, FlshSettings, FlshSort,
 };
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
@@ -455,17 +455,30 @@ async fn vendor_endpoints(
         .iter()
         .filter_map(|model| model.id.split_once('/'))
         .filter(|(author, _)| author.eq_ignore_ascii_case(vendor))
-        .map(|(_, slug)| model_endpoints(client, base, vendor, slug))
+        .map(|(author, slug)| model_endpoints(client, base, author, slug))
         .collect();
 
-    let found: Vec<_> = stream::iter(requests)
+    // One failed model does not cost the list; it is an error only when
+    // nothing else answered.
+    let answers: Vec<_> = stream::iter(requests)
         .buffer_unordered(VENDOR_REQUESTS)
-        .try_collect()
-        .await?;
+        .collect()
+        .await;
+    let mut found = Vec::new();
+    let mut failure = None;
+    for answer in answers {
+        match answer {
+            Ok(endpoints) => found.extend(endpoints.into_iter().flatten()),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if found.is_empty()
+        && let Some(failure) = failure
+    {
+        return Err(failure);
+    }
     let by_tag: BTreeMap<String, String> = found
         .into_iter()
-        .flatten()
-        .flatten()
         .map(|endpoint| (endpoint.tag, endpoint.provider_name))
         .collect();
 
