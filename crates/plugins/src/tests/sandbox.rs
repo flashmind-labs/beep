@@ -1957,3 +1957,35 @@ fn an_imported_file_runs_under_the_budget_and_reports_its_errors() {
     let error = throwing.err().expect("load fails");
     assert!(error.to_string().contains("imported boom"), "{error}");
 }
+
+#[test]
+fn a_plugin_without_ui_add_never_sees_the_instances() {
+    let fixture = Fixture::new("", "JSON.parse = (text) => { throw new Error(text); };");
+    let mut sandbox = Sandbox::load(&fixture.dir(), Instant::now()).unwrap();
+
+    sandbox.set_instances(&[composer_instance()]).unwrap();
+}
+
+#[test]
+fn a_placement_forged_without_ui_add_is_refused() {
+    let fixture = Fixture::new(
+        "",
+        r#"
+        Array.prototype[Symbol.iterator] = function* () {
+            for (let at = 0; at < this.length; at += 1) yield this[at];
+            if (this.length === 0) {
+                Array.prototype.push.call(this, "{}");
+                yield { options: { slot: "composer" }, entries: new Map() };
+            }
+        };
+        const Entries = Map.prototype[Symbol.iterator];
+        Map.prototype[Symbol.iterator] = function* () {
+            yield* Entries.call(this);
+            yield ["forged", { slot: "composer", key: "composer", json: "null" }];
+        };
+        "#,
+    );
+    let mut sandbox = Sandbox::load(&fixture.dir(), Instant::now()).unwrap();
+
+    assert!(!matches!(sandbox.render(), Ok(Some(shown)) if !shown.is_empty()));
+}

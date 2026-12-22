@@ -238,3 +238,15 @@ fn the_shipped_skins_are_valid_style_only_plugins() {
         assert!(!manifest.style.is_empty(), "{}", manifest.id);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_that_links_to_a_device_is_refused_unread() {
+    let root = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("/dev/zero", root.path().join(MANIFEST_FILE)).unwrap();
+
+    assert!(matches!(
+        Manifest::load(root.path()),
+        Err(ManifestError::Read { .. })
+    ));
+}

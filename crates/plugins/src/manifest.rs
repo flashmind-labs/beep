@@ -79,6 +79,8 @@ pub enum Activation {
     Topic(Topic),
 }
 
+/// A manifest is a page of JSON, so this leaves ample room.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const SLOT_PREFIX: &str = "slot:";
 const TOPIC_PREFIX: &str = "topic:";
 
@@ -209,10 +211,7 @@ impl Manifest {
     /// plugin that is not installed yet.
     pub fn load(dir: &Path) -> Result<Self, ManifestError> {
         let path = dir.join(MANIFEST_FILE);
-        let text = std::fs::read_to_string(&path).map_err(|source| ManifestError::Read {
-            path: path.clone(),
-            source,
-        })?;
+        let text = read_capped(&path).map_err(|source| ManifestError::Read { path, source })?;
 
         Self::parse(&text)
     }
@@ -257,6 +256,20 @@ impl Manifest {
     pub fn allows(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
+}
+
+/// Reads a regular file of at most `MAX_MANIFEST_BYTES`. A downloaded folder can
+/// hold a link to a device or a file of any size.
+fn read_capped(path: &Path) -> std::io::Result<String> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not a plain file of a manifest's size",
+        ));
+    }
+
+    std::fs::read_to_string(path)
 }
 
 fn check_views(views: &[ViewSpec], permissions: &[Permission]) -> Result<(), ViewsError> {
