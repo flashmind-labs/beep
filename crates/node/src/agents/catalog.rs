@@ -74,7 +74,14 @@ impl Installs {
     /// The right to install or update `name`'s adapter; `None` while another
     /// does, so installs of one agent never overlap.
     pub(in crate::agents) fn claim(&self, name: &'static str) -> Option<Claim<'_>> {
-        crate::lock(&self.busy).insert(name).then_some(Claim {
+        // The guard goes before any `Claim` exists: dropping one locks `busy`.
+        let claimed = crate::lock(&self.busy).insert(name);
+
+        if !claimed {
+            return None;
+        }
+
+        Some(Claim {
             installs: self,
             name,
         })
