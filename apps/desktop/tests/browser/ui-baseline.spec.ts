@@ -657,6 +657,35 @@ test("settings agents configuration routing", async ({ page }) => {
   await baseline(page, "settings-agents-configuration");
 });
 
+test("per-model routing cards reorder by drag and by arrow keys", async ({ page }) => {
+  const rule = (model: string) => ({ model, inherits_compaction: true, enabled: true, tokens: null, quantizations: [], only: null });
+  const models = ["openrouter:v/a", "openrouter:v/b", "openrouter:v/c"].map(rule);
+  await openDesktop(page, false, { ...settingsResponses, flsh_settings_get: { ...EMPTY, models } });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Agents", exact: true }).click();
+  await settings.getByRole("tab", { name: "Configuration", exact: true }).click();
+  const names = settings.locator("#set-agent-overview .fl-model-val");
+  await expect(names).toHaveText(["openrouter:v/a", "openrouter:v/b", "openrouter:v/c"]);
+
+  const first = settings.getByRole("button", { name: "Move model 1" });
+  await first.scrollIntoViewIfNeeded();
+  const from = await first.boundingBox(), to = await settings.getByRole("button", { name: "Move model 3" }).boundingBox();
+  if (!from || !to) throw new Error("no grip");
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, to.y + 40, { steps: 8 });
+  await page.screenshot({ path: "test-results/reorder-drag.png" });
+  await page.mouse.up();
+  await expect(names).toHaveText(["openrouter:v/b", "openrouter:v/c", "openrouter:v/a"]);
+
+  await settings.getByRole("button", { name: "Move model 3" }).press("ArrowUp");
+  await expect(names).toHaveText(["openrouter:v/b", "openrouter:v/a", "openrouter:v/c"]);
+  await expect(settings.getByRole("button", { name: "Move model 2" })).toBeFocused();
+  await expect(settings.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+  await page.screenshot({ path: "test-results/reorder-after.png" });
+});
+
 test("settings flsh stream idle timeout", async ({ page }) => {
   await openDesktop(page, false, { ...settingsResponses, flsh_settings_get: EMPTY });
   await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();

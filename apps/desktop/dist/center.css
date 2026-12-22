@@ -756,6 +756,13 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .fl-list { display: grid; gap: 10px; margin-top: 10px }
 .fl-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--fg) 2%, transparent); box-shadow: inset 0 1px 0 var(--lit) }
 .fl-card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center }
+.fl-card-head.sortable { grid-template-columns: auto minmax(0, 1fr) auto }
+.fl-grip { padding: 6px 2px; border: 0; background: none; color: var(--muted); cursor: grab; touch-action: none }
+.fl-list[data-dragging] > .fl-card { transition: transform var(--dur-move) var(--ease-in-out) }
+.fl-list[data-dragging] > .fl-card[data-dragged] { position: relative; z-index: 1; background: color-mix(in srgb, var(--fg) 5%, var(--bg)); transition: none }
+.fl-list[data-dragging] .fl-grip { cursor: grabbing }
+@media (hover: hover) and (pointer: fine) { .fl-grip:hover { color: var(--fg) } }
+@media (prefers-reduced-motion: reduce) { .fl-list[data-dragging] > .fl-card { transition: none } }
 .fl-opt { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 10px; align-items: center }
 .fl-lbl { font: 500 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); white-space: nowrap }
 .fl-val { display: flex; align-items: center; gap: 8px; min-width: 0 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMPTY, NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, flshInput, flshPartInput, routingCatalog, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { EMPTY, NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, flshInput, flshPartInput, routingCatalog, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type FlshSettings, dropIndex, moved } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -108,6 +108,21 @@ test("a vendor's unknown chip and its provider card save as one rule", () => {
   assert.deepEqual(saved.models.map(m => [m.model, m.quantizations, m.only]), [["openrouter:anthropic/*", ["unknown"], ["google-vertex/global"]]]);
   assert.deepEqual(flshDraft(saved).routing.unknown_vendors, ["anthropic"]);
   assert.deepEqual(flshDraft(saved).routing.models, [card]);
+});
+
+test("a dragged card lands past the middles it crosses, and its new order saves", () => {
+  const boxes = [{ top: 0, height: 100 }, { top: 110, height: 200 }, { top: 320, height: 100 }];
+  assert.equal(dropIndex(boxes, 0, 100), 0);
+  assert.equal(dropIndex(boxes, 0, 120), 1);
+  assert.equal(dropIndex(boxes, 0, 400), 2);
+  assert.equal(dropIndex(boxes, 2, -120), 1);
+  assert.equal(dropIndex(boxes, 2, -400), 0);
+
+  const d = flshDraft(EMPTY);
+  const models = ["a", "b", "c"].map(name => ({ ...NEW_ROUTING_MODEL, model: `openrouter:v/${name}`, quantizations: [] }));
+  const saved = flshInput({ ...d, routing: { ...d.routing, models: moved(models, 2, 0) } });
+  assert.deepEqual(saved.models.map(m => m.model), ["openrouter:v/c", "openrouter:v/a", "openrouter:v/b"]);
+  assert.equal(flshChanged(flshInput({ ...d, routing: { ...d.routing, models } }), "routing", flshDraft(saved).routing), true);
 });
 
 test("unknown vendor shortcuts map to openrouter:vendor/* rules", () => {

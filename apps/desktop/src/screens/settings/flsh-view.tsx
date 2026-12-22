@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button as AriaButton } from "react-aria-components/Button";
 import { Dialog, DialogTrigger } from "react-aria-components/Dialog";
 import { Popover } from "react-aria-components/Popover";
 import { useStore } from "zustand";
-import { NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, compactProblem, flshCatalogModels, flshChanged, flshDraft, isOpenRouterSingleModel, openRouterVendorWildcard, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type CatalogModelChoice, type CompactDraft, type CompactModelDraft, type ModelCompact, type OpenRouterEndpoint, type RoutingDraft, type RoutingModelDraft, type Sort } from "../../stores/settings/flsh-state.ts";
+import { NEW_COMPACT_MODEL, NEW_ROUTING_MODEL, QUANTIZATIONS, SORTS, UNKNOWN_VENDORS, addProvider, addUnknownVendor, compactProblem, dropIndex, flshCatalogModels, flshChanged, flshDraft, isOpenRouterSingleModel, moved, openRouterVendorWildcard, routingProblem, toggleProvider, toggleQuantization, toggleUnknownVendor, type CatalogModelChoice, type CompactDraft, type CompactModelDraft, type ModelCompact, type OpenRouterEndpoint, type RoutingDraft, type RoutingModelDraft, type Sort } from "../../stores/settings/flsh-state.ts";
 import type { FlshPanel } from "../../stores/settings/flsh.ts";
 import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
+import { dragHandle, type Drag } from "../../ui/drag.ts";
 import { cap, reason, spoken } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
@@ -45,10 +46,85 @@ export function RoutingView({ panel, catalog }: { panel: FlshPanel; catalog: Cat
     <SettingField label="Sort providers by" help="Default: OpenRouter balances price and uptime."><Chips label="Sort providers by" values={sorts} selected={v => draft.sort === v} onPick={v => set({ sort: v })} /></SettingField>
     <SettingField label="Allow fallbacks" help="Try other providers when the first ones fail."><Chips label="Allow fallbacks" values={[["On (OpenRouter default)", null], ["Off", false]]} selected={v => (draft.allow_fallbacks === true ? null : draft.allow_fallbacks) === v} onPick={v => set({ allow_fallbacks: v })} /></SettingField>
     <h4>Per model</h4><div className="hv-note">Overrides for one model, or an OpenRouter vendor (openrouter:vendor/*).</div>
-    {draft.models.length > 0 && <div className="fl-list">{draft.models.map((m, i) => <RoutingCard key={i} m={m} n={i + 1} catalog={catalog} listProviders={panel.listProviders} change={value => models(draft.models.map((model, index) => index === i ? { ...model, ...value } : model))} remove={() => models(draft.models.filter((_, index) => index !== i))} />)}</div>}
+    {draft.models.length > 0 && <RoutingList models={draft.models} set={models} catalog={catalog} listProviders={panel.listProviders} />}
     <div className="fl-foot"><span className="hv-note">{summaryParts.length ? summaryParts.join(" · ") : "No model has its own settings."}</span><Button small onClick={() => models([...draft.models, NEW_ROUTING_MODEL])}>Add model</Button></div>
     <div className="hv-acts"><Button look="primary" disabled={state.saving || !changed || !!problem} onClick={() => void panel.save("routing")}>{state.saving ? "Saving…" : "Save"}</Button><Button look="quiet" hidden={!changed} onClick={() => panel.discard("routing")}>Discard</Button><span className="derr">{problem || state.errors.routing}</span></div>
   </section>;
+}
+
+/// The per-model cards, moved by dragging a card's grip or with its arrow keys.
+function RoutingList({ models, set, catalog, listProviders }: { models: RoutingModelDraft[]; set: (models: RoutingModelDraft[]) => void; catalog: Catalog; listProviders: FlshPanel["listProviders"] }) {
+  // A key follows its card through a move, so a card's open state does not stay with the slot.
+  const ids = useRef<number[]>([]);
+  const nextId = useRef(0);
+  while (ids.current.length < models.length) ids.current.push(nextId.current++);
+  ids.current.length = models.length;
+
+  const move = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= models.length) return;
+    ids.current = moved(ids.current, from, to);
+    set(moved(models, from, to));
+  };
+
+  return <div className="fl-list">{models.map((m, i) => <RoutingCard key={ids.current[i]} m={m} n={i + 1} catalog={catalog} listProviders={listProviders}
+    move={models.length > 1 ? to => move(i, to) : null}
+    change={value => set(models.map((model, index) => index === i ? { ...model, ...value } : model))}
+    remove={() => { ids.current.splice(i, 1); set(models.filter((_, index) => index !== i)); }} />)}</div>;
+}
+
+/// Drags `card` among its list's cards. Cards follow by transform alone, and
+/// `drop` gets the new place on release.
+function dragCard(card: HTMLElement, e: PointerEvent, drop: (to: number) => void): Drag | void {
+  const list = card.parentElement;
+  if (!list) return;
+  const cards = Array.from(list.querySelectorAll<HTMLElement>(":scope > .fl-card"));
+  const from = cards.indexOf(card);
+  const boxes = cards.map(c => ({ top: c.offsetTop, height: c.offsetHeight }));
+  const shift = card.offsetHeight + (parseFloat(getComputedStyle(list).rowGap) || 0);
+  // Measured from the list, so scrolling while dragging keeps the card under the pointer.
+  const grab = e.clientY - list.getBoundingClientRect().top;
+  let to = from;
+  list.dataset.dragging = "";
+  card.dataset.dragged = "";
+
+  return {
+    move: ev => {
+      const dy = ev.clientY - list.getBoundingClientRect().top - grab;
+      to = dropIndex(boxes, from, dy);
+      cards.forEach((c, i) => {
+        const y = c === card ? dy : i > from && i <= to ? -shift : i < from && i >= to ? shift : 0;
+        c.style.transform = y ? `translateY(${y}px)` : "";
+      });
+    },
+    end: () => {
+      delete list.dataset.dragging;
+      delete card.dataset.dragged;
+      for (const c of cards) c.style.transform = "";
+      drop(to);
+    },
+  };
+}
+
+/// A card's handle: drag it, or press the up and down arrows on it.
+function Grip({ n, move }: { n: number; move: (to: number) => void }) {
+  const [grip, setGrip] = useState<HTMLButtonElement | null>(null);
+  const latest = useRef(move);
+  latest.current = move;
+
+  useEffect(() => {
+    if (!grip) return;
+    dragHandle(grip, e => {
+      const card = grip.closest<HTMLElement>(".fl-card");
+      return card ? dragCard(card, e, to => latest.current(to)) : undefined;
+    });
+  }, [grip]);
+
+  return <button type="button" ref={setGrip} className="fl-grip" aria-label={`Move model ${n}`} title="Drag to reorder"
+    onKeyDown={e => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      move(n - 1 + (e.key === "ArrowUp" ? -1 : 1));
+    }}><Icon name="grip" /></button>;
 }
 
 /// flsh's stream idle timeout and auto-compact, for all models and per model.
@@ -92,7 +168,7 @@ function CompactCard({ m, n, catalog, change, remove }: { m: CompactModelDraft; 
 
 /// One model's routing as a stacked card: model id on top, quantization and
 /// provider rows underneath without squeezing controls onto wrapped lines.
-function RoutingCard({ m, n, catalog, listProviders, change, remove }: { m: RoutingModelDraft; n: number; catalog: Catalog; listProviders: FlshPanel["listProviders"]; change: (value: Partial<RoutingModelDraft>) => void; remove: () => void }) {
+function RoutingCard({ m, n, catalog, listProviders, move, change, remove }: { m: RoutingModelDraft; n: number; catalog: Catalog; listProviders: FlshPanel["listProviders"]; move: ((to: number) => void) | null; change: (value: Partial<RoutingModelDraft>) => void; remove: () => void }) {
   const [picking, setPicking] = useState(false);
   const trimmed = m.model.trim();
   const openRouter = !trimmed || /^openrouter:/i.test(trimmed) || m.quantizations !== null || (m.only !== null && m.only.length > 0);
@@ -115,7 +191,8 @@ function RoutingCard({ m, n, catalog, listProviders, change, remove }: { m: Rout
     change(patch);
   };
   return <div className="fl-card">
-    <div className="fl-card-head">
+    <div className={move ? "fl-card-head sortable" : "fl-card-head"}>
+      {move && <Grip n={n} move={move} />}
       <ModelPicker value={m.model} label={`Model ${n}`} catalog={catalog} onChange={onModelChange} />
       <Button look="quiet" small aria-label={`Remove ${m.model || `model ${n}`}`} onClick={remove}>×</Button>
     </div>

@@ -303,6 +303,28 @@ export function flshChanged(saved: FlshSettings, part: FlshPart, d: FlshDraft[Fl
   return JSON.stringify(flshPartInput(saved, part, d)) !== JSON.stringify(flshInput(flshDraft(saved)));
 }
 
+/// `list` with the item at `from` taken to `to`.
+export function moved<T>(list: readonly T[], from: number, to: number): T[] {
+  const next = [...list];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+
+/// Where the card at `from`, dragged down by `dy`, lands: past each card
+/// whose middle its leading edge has crossed.
+export function dropIndex(boxes: readonly { top: number; height: number }[], from: number, dy: number): number {
+  const dragged = boxes[from];
+  if (!dragged) return from;
+  const top = dragged.top + dy, bottom = top + dragged.height;
+  let to = from;
+  boxes.forEach((box, i) => {
+    const middle = box.top + box.height / 2;
+    if (i > from && bottom > middle) to = Math.max(to, i);
+    if (i < from && top < middle) to = Math.min(to, i);
+  });
+  return to;
+}
+
 export function toggleQuantization(list: string[], q: string): string[] {
   return list.includes(q) ? list.filter(x => x !== q) : ordered([...list, q]);
 }
