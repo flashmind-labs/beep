@@ -11,6 +11,7 @@ fn has(programs: &'static [&'static str]) -> impl Fn(&str) -> bool {
 
 fn own() -> adapters::Installed {
     adapters::Installed {
+        version: None,
         node: PathBuf::from("/srv/node/agent-adapters/node/bin/node"),
         script: PathBuf::from("/srv/node/agent-adapters/claude/node_modules/a/dist/index.js"),
         current: true,

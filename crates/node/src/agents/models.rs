@@ -96,6 +96,29 @@ impl ModelCache {
             return list;
         }
 
+        self.ask(agent, find).await
+    }
+
+    /// Asks `agent` again whatever is kept: waits for a probe in flight, so
+    /// that one's list cannot be the answer. The list before and the one now.
+    pub(super) async fn refresh(
+        &self,
+        agent: &str,
+        find: impl Future<Output = ModelList>,
+    ) -> (Option<ModelList>, ModelList) {
+        let finding = lock(&self.finding)
+            .entry(agent.to_owned())
+            .or_default()
+            .clone();
+        let _finding = finding.lock().await;
+        let old = lock(&self.found).remove(agent).map(|found| found.list);
+
+        (old, self.ask(agent, find).await)
+    }
+
+    /// Asks the agent, with the agent's `finding` lock held, and keeps what
+    /// it says.
+    async fn ask(&self, agent: &str, find: impl Future<Output = ModelList>) -> ModelList {
         let _probe = self.probes.acquire().await;
         let list = find.await;
         self.keep(agent, list.clone(), Instant::now());
@@ -162,6 +185,16 @@ pub(super) async fn find(kind: AgentKind) -> ModelList {
     };
 
     list_of(&kind, offered).await
+}
+
+/// Starts `kind` and asks it for a session, as a probe does: whether it
+/// works, for an adapter not yet in use.
+pub(super) async fn works(kind: &AgentKind) -> Result<()> {
+    let home = dirs::home_dir().context("this machine has no home folder")?;
+    tokio::time::timeout(PROBE_TIMEOUT, probe(kind, &home))
+        .await
+        .context("it did not answer in time")??;
+    Ok(())
 }
 
 /// The list the models `kind` offered make, whether a probe or a started

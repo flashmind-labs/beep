@@ -1,7 +1,11 @@
 //! Where the adapters the node installs live in its folder:
 //!
 //! - `agent-adapters/node`: the Node.js the node downloaded.
-//! - `agent-adapters/<agent>`: an npm prefix holding that agent's adapter.
+//! - `agent-adapters/<agent>/<version>`: an npm prefix holding that
+//!   version of the agent's adapter. Each version is installed whole into
+//!   its own folder and never changed, so a session running one is not
+//!   disturbed by a newer one. Older nodes installed `agent-adapters/<agent>`
+//!   itself as the prefix; it is used only while no version folder exists.
 //! - `agent-adapters/.stage-<what>`: an install on its way, renamed into
 //!   place only once it is complete.
 
@@ -22,9 +26,34 @@ const DIR: &str = "agent-adapters";
 pub(crate) struct Installed {
     pub(crate) node: PathBuf,
     pub(crate) script: PathBuf,
+    /// The adapter's version, when its `package.json` says one.
+    pub(crate) version: Option<Version>,
     /// At least the version the node asks for: an older one is installed
     /// again.
     pub(crate) current: bool,
+}
+
+impl Installed {
+    /// The adapter of `known` at `script`, run by `node`.
+    pub(super) fn new(
+        node: PathBuf,
+        script: PathBuf,
+        version: Option<Version>,
+        known: &Known,
+    ) -> Self {
+        let current = match known.adapter {
+            Adapter::Npm { min, .. } => {
+                Version::parse(min).is_ok_and(|min| version.as_ref().is_some_and(|v| *v >= min))
+            }
+            Adapter::Flags(_) => false,
+        };
+        Self {
+            node,
+            script,
+            version,
+            current,
+        }
+    }
 }
 
 /// The adapters' folder in the node's folder `node_dir`.
@@ -56,9 +85,14 @@ pub(super) fn npm_script(node_root: &Path, os: &str) -> PathBuf {
     }
 }
 
-/// The npm prefix that holds `agent`'s adapter.
-pub(super) fn prefix(root: &Path, agent: &str) -> PathBuf {
+/// The folder of `agent`'s adapters: one folder per version.
+pub(super) fn agent_dir(root: &Path, agent: &str) -> PathBuf {
     root.join(agent)
+}
+
+/// The npm prefix that holds `version` of `agent`'s adapter.
+pub(super) fn prefix(root: &Path, agent: &str, version: &Version) -> PathBuf {
+    agent_dir(root, agent).join(version.to_string())
 }
 
 /// The folder an install of `what` is staged in.
@@ -66,26 +100,51 @@ pub(super) fn stage(root: &Path, what: &str) -> PathBuf {
     root.join(format!(".stage-{what}"))
 }
 
+/// The version folders of `known`'s adapter that are whole, newest first.
+pub(super) fn versions(root: &Path, known: &Known) -> Vec<(Version, PathBuf)> {
+    let Adapter::Npm { bin, package, .. } = known.adapter else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(agent_dir(root, known.name)) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(Version, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let version = Version::parse(entry.file_name().to_str()?).ok()?;
+            let path = entry.path();
+            script_in(&path, package, bin)?;
+            Some((version, path))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+}
+
 /// The adapter of `known` the node installed in `node_dir`, when it is
-/// there whole: its Node and its script.
+/// there whole: its Node and its script. The newest version folder, else
+/// the flat install of older nodes.
 pub(crate) fn installed(node_dir: &Path, known: &Known) -> Option<Installed> {
-    let Adapter::Npm { bin, package, min } = known.adapter else {
+    installed_in(&root(node_dir), known)
+}
+
+/// `installed` for the adapters' folder `root`.
+pub(super) fn installed_in(root: &Path, known: &Known) -> Option<Installed> {
+    let Adapter::Npm { bin, package, .. } = known.adapter else {
         return None;
     };
-    let root = root(node_dir);
-    let node = node_program(&node_root(&root), env::consts::OS);
+    let node = node_program(&node_root(root), env::consts::OS);
 
     if !node.is_file() {
         return None;
     }
 
-    let (script, version) = script_in(&prefix(&root, known.name), package, bin)?;
-    let current = Version::parse(min).is_ok_and(|min| version.is_some_and(|v| v >= min));
-    Some(Installed {
-        node,
-        script,
-        current,
-    })
+    let prefix = versions(root, known)
+        .into_iter()
+        .next()
+        .map_or_else(|| agent_dir(root, known.name), |(_, path)| path);
+    let (script, version) = script_in(&prefix, package, bin)?;
+    Some(Installed::new(node, script, version, known))
 }
 
 /// The script that runs `bin` of `package`, installed under `prefix`, and

@@ -4,6 +4,7 @@
 
 use super::{
     acp::Offered,
+    adapters,
     harnesses::{self, Latest, Settings},
     kinds::{AgentKind, Detection},
     mcp_launch::Launch,
@@ -23,7 +24,7 @@ use beep_proto::node::harness::{AgentSettings, HarnessReport};
 use beep_proto::watched;
 use beep_proto::{AccountName, AgentHost};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -44,6 +45,22 @@ pub(crate) struct Installs {
     pub(in crate::agents) states: watch::Sender<BTreeMap<&'static str, Install>>,
     /// Wakes the worker for a detection now rather than in an hour.
     pub(in crate::agents) again: Notify,
+    /// The adapters' folder, once the node's folder is known.
+    pub(in crate::agents) root: Mutex<Option<PathBuf>>,
+    /// The agents whose adapter is being installed or updated.
+    busy: Mutex<BTreeSet<&'static str>>,
+}
+
+/// An agent's adapter being installed, until dropped.
+pub(in crate::agents) struct Claim<'a> {
+    installs: &'a Installs,
+    name: &'static str,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        crate::lock(&self.installs.busy).remove(self.name);
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -54,6 +71,22 @@ pub(crate) enum Install {
 }
 
 impl Installs {
+    /// The right to install or update `name`'s adapter; `None` while another
+    /// does, so installs of one agent never overlap.
+    pub(in crate::agents) fn claim(&self, name: &'static str) -> Option<Claim<'_>> {
+        crate::lock(&self.busy).insert(name).then_some(Claim {
+            installs: self,
+            name,
+        })
+    }
+
+    /// Whether `name` runs on the adapter the node installed.
+    pub(in crate::agents) fn is_own(&self, name: &str) -> bool {
+        watched::read_sent(&self.states, |states| {
+            matches!(states.get(name), Some(Install::Done))
+        })
+    }
+
     pub(in crate::agents) fn set(&self, name: &'static str, install: Install) {
         self.states.send_modify(|states| {
             states.insert(name, install);
@@ -171,14 +204,18 @@ impl Catalog {
         mcp: Option<Arc<Launch>>,
         skills_dir: Option<PathBuf>,
     ) -> Self {
-        let detector = node_dir.map(|dir| Self::host_detector(dir, extra_agents));
-        Self {
+        let catalog = Self {
             kinds: watch::Sender::new(Arc::new(kinds)),
-            detector: Mutex::new(detector),
             mcp,
             skills_dir,
             ..Self::default()
+        };
+
+        if let Some(dir) = node_dir {
+            catalog.set_detector(dir, extra_agents);
         }
+
+        catalog
     }
 
     pub(super) fn host_detector(node_dir: PathBuf, extra: Vec<AgentKind>) -> Detector {
@@ -186,6 +223,7 @@ impl Catalog {
     }
 
     pub(super) fn set_detector(&self, node_dir: PathBuf, extra: Vec<AgentKind>) {
+        *crate::lock(&self.adapters.root) = Some(adapters::layout::root(&node_dir));
         *crate::lock(&self.detector) = Some(Self::host_detector(node_dir, extra));
     }
 
@@ -354,14 +392,17 @@ impl Catalog {
     /// The models the agent `name` can run on here; `None` when this node
     /// has no such agent.
     pub(crate) async fn models(&self, name: &str) -> Option<ModelList> {
-        let kind = self.named(name)?;
-        let kind = self
-            .settings
-            .configured(&kind)
-            .unwrap_or_else(|_| kind.clone());
+        let kind = self.configured(name)?;
         let list = self.models.get(name, models::find(kind.clone())).await;
 
         Some(with_default(&kind, list))
+    }
+
+    /// The agent `name` with the user's settings, when this node has it.
+    pub(super) fn configured(&self, name: &str) -> Option<AgentKind> {
+        let kind = self.named(name)?;
+
+        Some(self.settings.configured(&kind).unwrap_or(kind))
     }
 
     /// The list kept for the agent `name`, if any: what a pushed read gives, so a

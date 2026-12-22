@@ -138,6 +138,7 @@ impl Starter {
         mut begin: Begin,
     ) -> Result<Arc<Session>> {
         let kind = &self.catalog.settings.configured(kind)?;
+        self.catalog.check_adapter(&kind.name);
         signs_in(&kind.name, begin.account.as_ref())?;
         let (cwd, brief) = in_project(cwd, begin.resume.is_some(), begin.brief.take())?;
         let brief = match begin.instructions.take() {
