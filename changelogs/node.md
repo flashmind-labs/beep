@@ -2,6 +2,20 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.18] - 2026-12-22
+
+### Added
+
+- Node: Added `SessionsRequest::Csv` with a streaming disk-backed sparse row index, seek-based row paging, and grep-style streaming search so large `.csv` and `.tsv` files can be browsed and searched without loading the whole file into memory.
+
+### Changed
+
+- Node: the Claude Code and Codex model lists update every time a session starts, and desktops are told when a list changes.
+
+### Fixed
+
+- Node: Recognize Antigravity CLI 1.6+ lazy `call_mcp_tool` invocations (`ServerName`, `ToolName`, `Arguments`) for Beep MCP tools like `remote_run`, `start_agent`, and `send_files`, showing the target machine and command in live sessions and replayed history, and format other `call_mcp_tool` calls as `mcp__<server>__<tool>`.
+
 ## [0.9.17] - 2026-12-20
 
 ### Added

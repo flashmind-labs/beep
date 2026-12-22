@@ -7,6 +7,16 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.29] - 2026-12-22
+
+### Added
+
+- Desktop: type a model id in the model picker to use one Claude Code does not list, such as a model released after the list was read.
+
+### Changed
+
+- Desktop: the Claude Code and Codex model lists refresh when a session starts, without waiting up to an hour.
+
 ## [0.11.28] - 2026-12-21
 
 ### Added
