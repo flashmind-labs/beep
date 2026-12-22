@@ -151,10 +151,13 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
   await page.getByRole("tab", { name: /^Issues/ }).click();
   const section = page.locator("#sec-issues"), rows = section.locator(".it"), group = (name: string) => section.getByRole("region", { name });
 
-  await expect(section.locator(".pl-row.repo")).toHaveCount(12);
+  const quiet = section.getByRole("button", { name: /^10 quiet repositories/ });
+  await expect(section.locator(".pl-row.repo")).toHaveCount(3);
   await expect(group("example/busy").locator(".it")).toHaveCount(3);
   await expect(group("example/mine")).toContainText("1 needs you");
   await expect(rows).toHaveCount(4);
+  await quiet.click();
+  await expect(section.locator(".pl-row.repo")).toHaveCount(13);
   await group("example/quiet-0").getByRole("button", { name: /^example\/quiet-0/ }).click();
   await expect(rows).toHaveCount(5);
 

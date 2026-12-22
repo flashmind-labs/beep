@@ -94,11 +94,19 @@ export function RepoSection({ id, title, note, repos, sort, open }: { id: string
   </Fold>;
 }
 
-/// Home's open PRs or issues in one list, a group per repository. `filter` names what
-/// narrows the list, so what is folded in one search stays out of the next.
+/// Home's open PRs or issues in one list, a group per repository. Those that start folded
+/// share one line at the end. `filter` names what narrows the list, so what is folded in
+/// one search stays out of the next.
 export function RepoGroups({ repos, sort, filter, open }: { repos: RepoLine[]; sort: GitSort; filter: string; open(url: string): void }) {
-  const limit = itemsShown(repos.length);
-  return <div className="cc-panel pl rp-groups">{repos.map(repo => <section key={`${filter} ${repo.key}`} aria-label={repo.name}><RepoLines repo={repo} sort={sort} foldKey={`home:${filter}:${repo.key}`} limit={limit} open={open} /></section>)}</div>;
+  const [quietShown, toggleQuiet] = useFold(`home:${filter}:quiet`, false);
+  const quiet = repos.filter(repo => !repo.open), limit = itemsShown(repos.length);
+  const group = (repo: RepoLine) => <section key={`${filter} ${repo.key}`} aria-label={repo.name}><RepoLines repo={repo} sort={sort} foldKey={`home:${filter}:${repo.key}`} limit={limit} open={open} /></section>;
+
+  return <div className="cc-panel pl rp-groups">
+    {repos.filter(repo => repo.open).map(group)}
+    {quiet.length > 0 && <div className="pl-row repo" onClick={toggleQuiet}><button type="button" className="t" aria-expanded={quietShown}><span className="twist"><Icon name="twist" /></span><b>{plural(quiet.length, "quiet repository", "quiet repositories")}</b><span className="dim">{counts(quiet.flatMap(repo => repo.items))} · no activity in 30 days</span></button></div>}
+    {quietShown && quiet.map(group)}
+  </div>;
 }
 
 export function FoundSection({ rows, importing, error, importOne, add }: { rows: FoundRow[]; importing: string | null; error: { name: string; message: string } | null; importOne(row: FoundRow): void; add(): void }) {
