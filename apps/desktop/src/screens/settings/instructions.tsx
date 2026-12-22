@@ -96,11 +96,23 @@ export function instructionsPage(deps: InstructionsDeps): CenterView<"instructio
       st.versions = undefined;
     } catch (e) {
       st.error = fail(e);
+      await noteNewer();
     } finally {
       st.saving = false;
     }
 
     draw();
+  }
+
+  /// After a refused save: when another device saved meanwhile, says so, and the next Save is one
+  /// over that version.
+  async function noteNewer() {
+    const newest = await invoke<VersionRow | null>("instructions_get").catch(() => null);
+    if (!newest || newest.version <= (st.base ?? 0)) return;
+    st.newest = newest;
+    st.base = newest.version;
+    st.versions = undefined;
+    st.error = `Version ${newest.version} was saved on another device. See it in History, or save again to replace it.`;
   }
 
   async function loadVersions() {

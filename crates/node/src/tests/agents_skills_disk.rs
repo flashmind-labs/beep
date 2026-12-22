@@ -170,3 +170,27 @@ fn a_script_of_a_skill_can_be_run() {
     assert_ne!(mode("run.sh"), 0);
     assert_eq!(mode("SKILL.md"), 0);
 }
+
+#[test]
+fn a_hidden_file_the_new_version_has_no_room_for_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("notes/data")).unwrap();
+    fs::write(dir.path().join("notes/data/.env"), "mine").unwrap();
+    let files = [SkillFile {
+        path: "data".into(),
+        data: ByteBuf::from("a file now"),
+    }];
+
+    write_skill(dir.path(), "notes", &files).unwrap();
+    write_skill(dir.path(), "notes", &files).unwrap();
+
+    let kept = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().contains("beep-kept"))
+        .expect("the old folder is kept");
+    assert_eq!(
+        fs::read_to_string(kept.path().join("data/.env")).unwrap(),
+        "mine"
+    );
+}

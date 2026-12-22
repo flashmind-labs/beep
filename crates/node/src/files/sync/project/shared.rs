@@ -764,30 +764,27 @@ impl Shared {
         Ok(())
     }
 
-    /// Merges what a peer sent, and where it got to.
+    /// Merges what a peer sent, and where it got to. An error leaves the cursor, and the peer
+    /// has moved on: only a new pull gets these again.
     pub(in crate::files::sync) async fn merge_from(
         &self,
         peer: &EndpointId,
         entries: &[Entry],
         cursor: Cursor,
-    ) {
+    ) -> Result<()> {
         if entries.is_empty() && self.cursor(peer) == cursor {
             self.merged.notify_one();
-            return;
+            return Ok(());
         }
 
-        if let Err(e) = self.ensure_loaded().await {
-            // The cursor stays, so the peer sends these again.
-            log::warn!("{}: a peer's changes wait: {e:#}", self.name);
-            return;
-        }
+        self.ensure_loaded().await?;
         let allowed_git = crate::read_lock(&self.rules).syncs_git();
         let mut state = self.lock();
         let copies_git =
             allowed_git && matches!(state.saved.git_copy, Some(GitCopy::Pending { .. }));
         if copies_git && let Some(GitCopy::Pending { peer: donor }) = &mut state.saved.git_copy {
             match donor {
-                Some(donor) if donor != &peer.to_string() => return,
+                Some(donor) if donor != &peer.to_string() => return Ok(()),
                 None if entries.iter().any(|entry| gitdir::in_git(&entry.path)) => {
                     *donor = Some(peer.to_string());
                     state.unsaved = true;
@@ -835,6 +832,8 @@ impl Shared {
         }
 
         self.merged.notify_one();
+
+        Ok(())
     }
 
     pub(super) fn publish(&self, update: impl FnOnce(&mut ProjectStatus)) {

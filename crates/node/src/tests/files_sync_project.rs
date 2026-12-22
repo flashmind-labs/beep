@@ -1445,6 +1445,9 @@ async fn state_that_cannot_be_read_back_is_not_replaced() {
     assert!(project.task.shared.ensure_loaded().await.is_err());
     project.task.scan(Reason::Changes).await;
     assert!(project.task.scan_failed);
+    project.task.apply().await;
+    project.task.send_deletes().await;
+    assert!(!crate::lock(&project.task.shared.state).is_loaded());
 
     fs::remove_dir(&state).unwrap();
     fs::rename(&away, &state).unwrap();

@@ -638,46 +638,57 @@ function encodeCellXml(ns: string, row: number, col: number, raw: string, styleI
   return cell(' t="inlineStr"', `<${ns}is><${ns}t xml:space="preserve">${escapeXml(raw)}</${ns}t></${ns}is>`);
 }
 
+/// The last column and row a sheet has: `YTD2024` is a name, not a cell.
+const LAST_COL = lettersToCol("XFD"), LAST_ROW = 1_048_576;
+
 /// `formula` as it reads `rows` further down and `cols` further right: relative references move,
-/// `$` ones, text and quoted sheet names stay.
+/// `$` ones, names, text and quoted sheet names stay.
 export function shiftFormula(formula: string, rows: number, cols: number): string {
+  const real = (col: string, row: string) => (!col || lettersToCol(col) <= LAST_COL) && (!row || (Number(row) >= 1 && Number(row) <= LAST_ROW));
   const column = (fixed: string, name: string) => fixed ? fixed + name : colToLetters(Math.max(0, lettersToCol(name) + cols));
   const line = (fixed: string, name: string) => fixed ? fixed + name : String(Math.max(1, Number(name) + rows));
-  const parts = /"(?:[^"]|"")*"|'(?:[^']|'')*'|(?<![\w.$])(?:(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)(\d{1,7}):(\$?)(\d{1,7}))(?![\w.(!])/g;
+  const parts = /"(?:[^"]|"")*"|'(?:[^']|'')*'|(?<![\p{L}\p{N}_.$\\])(?:(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})|(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)(\d{1,7}):(\$?)(\d{1,7}))(?![\p{L}\p{N}_.(!])/gu;
 
   return formula.replace(parts, (whole, c$, c, r$, r, a$, a, b$, b, m$, m, n$, n) => {
-    if (c) return column(c$, c) + line(r$, r);
-    if (a) return `${column(a$, a)}:${column(b$, b)}`;
-    if (m) return `${line(m$, m)}:${line(n$, n)}`;
+    if (c) return real(c, r) ? column(c$, c) + line(r$, r) : whole;
+    if (a) return real(a, "") && real(b, "") ? `${column(a$, a)}:${column(b$, b)}` : whole;
+    if (m) return real("", m) && real("", n) ? `${line(m$, m)}:${line(n$, n)}` : whole;
     return whole;
   });
 }
 
-/// Cells filled from one formula name it by number, and the first of them holds it. When that one
-/// is edited, the next one that stays takes the formula over, moved to where it is.
-function moveSharedFormulas(ns: string, inner: string, edited: (row: number, col: number) => boolean): string {
+/// Cells filled from one formula name it by number, and only the first of them holds it. When
+/// that one is edited, each of the others gets the formula written out, as it reads there.
+function writeOutSharedFormulas(ns: string, inner: string, edited: (row: number, col: number) => boolean): string {
   if (!/\bt="shared"/.test(inner)) return inner;
 
-  const orphaned = new Map<string, { row: number; col: number; ref: string; formula: string }>();
-  let out = "", copied = 0;
+  const masters = new Map<string, { row: number; col: number; formula: string }>();
+  let out = "", copied = 0, row = -1;
 
-  for (const range of extractTagRanges(inner, "c")) {
-    const at = range.attrs.r ? parseCellRef(range.attrs.r) : null;
-    const xml = inner.slice(range.start, range.end), f = at && extractTagRanges(xml, "f")[0];
-    if (!f || f.attrs.t !== "shared" || !f.attrs.si) continue;
+  for (const line of extractTagRanges(inner, "row")) {
+    const number = Number(line.attrs.r);
+    row = Number.isInteger(number) && number >= 1 ? number - 1 : row + 1;
+    const cells = line.selfClosing ? "" : inner.slice(line.openEnd, line.end);
+    let col = -1;
 
-    if (edited(at.row, at.col)) {
-      const formula = f.selfClosing ? "" : decodeXmlEntities(xml.slice(f.openEnd, xml.lastIndexOf("<", f.end - 1)));
-      if (f.attrs.ref && formula) orphaned.set(f.attrs.si, { ...at, ref: f.attrs.ref, formula });
-      continue;
+    for (const range of extractTagRanges(cells, "c")) {
+      col = (range.attrs.r ? parseCellRef(range.attrs.r)?.col : undefined) ?? col + 1;
+      const xml = cells.slice(range.start, range.end), f = extractTagRanges(xml, "f")[0];
+      if (!f || f.attrs.t !== "shared" || !f.attrs.si) continue;
+
+      if (f.attrs.ref) {
+        const formula = f.selfClosing ? "" : decodeXmlEntities(xml.slice(f.openEnd, xml.lastIndexOf("<", f.end - 1)));
+        if (edited(row, col) && formula) masters.set(f.attrs.si, { row, col, formula });
+        else masters.delete(f.attrs.si);
+        continue;
+      }
+
+      const from = masters.get(f.attrs.si);
+      if (!from || edited(row, col)) continue;
+      const at = line.openEnd + range.start;
+      out += `${inner.slice(copied, at + f.start)}<${ns}f>${escapeXml(shiftFormula(from.formula, row - from.row, col - from.col))}</${ns}f>`;
+      copied = at + f.end;
     }
-
-    const from = orphaned.get(f.attrs.si);
-    if (!from || f.attrs.ref) continue;
-    orphaned.delete(f.attrs.si);
-    const formula = escapeXml(shiftFormula(from.formula, at.row - from.row, at.col - from.col));
-    out += `${inner.slice(copied, range.start + f.start)}<${ns}f t="shared" ref="${from.ref}" si="${f.attrs.si}">${formula}</${ns}f>`;
-    copied = range.start + f.end;
   }
 
   return out + inner.slice(copied);
@@ -729,7 +740,7 @@ function patchWorksheetXml(xml: string, sheet: SheetData): string {
   const sd = sdRanges[0];
   // Some writers prefix every tag of the sheet.
   const ns = /^<([\w.-]+:)/.exec(xml.slice(sd.start, sd.openEnd))?.[1] ?? "";
-  const inner = moveSharedFormulas(ns, sd.selfClosing ? "" : xml.slice(sd.openEnd, xml.lastIndexOf("<", sd.end - 1)), (row, col) => dirtyByRow.get(row + 1)?.has(col) ?? false);
+  const inner = writeOutSharedFormulas(ns, sd.selfClosing ? "" : xml.slice(sd.openEnd, xml.lastIndexOf("<", sd.end - 1)), (row, col) => dirtyByRow.get(row + 1)?.has(col) ?? false);
 
   const rawRows = new Map<number, RawRowSlice>();
   let nextRowNum = 1;

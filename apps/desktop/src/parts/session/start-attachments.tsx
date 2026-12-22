@@ -80,6 +80,9 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
       if (!stillImages()) reveals = [...reveals, ...dropped.filter(file => file.type.startsWith("image/")).map(file => ({ id: crypto.randomUUID(), file }))];
       files.add(dropped);
       for (const file of dropped) if (file.type.startsWith("image/") && files.pending.some(entry => entry.file === file)) await attachPreview(images, file, file);
+      // Taken off while its preview was made, as when the bar went to another project.
+      const gone = images.findLastIndex(image => image.original instanceof File && !files.pending.some(entry => entry.file === image.original));
+      if (gone >= 0) images.splice(gone, 1);
       draw();
     }).catch(e => error(String(e))).finally(() => { reading--; changed(); });
     return serial;

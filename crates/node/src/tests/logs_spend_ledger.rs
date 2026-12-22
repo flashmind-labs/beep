@@ -145,3 +145,41 @@ fn a_forked_codex_subagent_keeps_its_own_spend() {
 
     assert_eq!(log.take(spent(100), accounts), Some("child".into()));
 }
+
+#[test]
+fn an_archived_codex_session_keeps_what_was_counted() {
+    use crate::logs::spend::{Roots, scan::pass};
+
+    let home = tempfile::tempdir().unwrap();
+    let day = home.path().join("sessions/2026/11/02");
+    let name = "rollout-2026-11-02T10-00-00-s1.jsonl";
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::create_dir_all(home.path().join("archived_sessions")).unwrap();
+    std::fs::write(
+        day.join(name),
+        concat!(
+            r#"{"timestamp":"2026-11-02T10:00:00.000Z","type":"session_meta","payload":{"id":"s1","cwd":"/srv/project"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-02T10:15:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let roots = Roots {
+        codex: Some(home.path().join("sessions")),
+        ..Roots::default()
+    };
+    let mut ledger = Ledger::default();
+    pass(&mut ledger, &roots, 0);
+    let read = ledger.logs[&day.join(name)].clone();
+    assert!(read.parts.contains_key("s1"));
+
+    let archived = home.path().join("archived_sessions").join(name);
+    std::fs::rename(day.join(name), &archived).unwrap();
+    // Marked as counted elsewhere, as a session moved here is: it stays so.
+    ledger.logs.get_mut(&day.join(name)).unwrap().parts.clear();
+    pass(&mut ledger, &roots, 0);
+
+    assert_eq!(ledger.logs.len(), 1);
+    assert!(ledger.logs[&archived].parts.is_empty());
+}

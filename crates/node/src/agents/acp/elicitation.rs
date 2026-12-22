@@ -166,12 +166,20 @@ impl Form {
 }
 
 impl Field {
-    /// Whether `reply` asks to skip the form: Skip by name, or by its number
-    /// where the field numbers other options too.
+    /// Whether `reply`, read as Skip, does skip the form: Skip by name, or by
+    /// its number where the field numbers other options too, or a "no" the
+    /// field cannot hold as its answer.
     fn is_skipped_by(&self, reply: &str) -> bool {
         let reply = reply.trim();
+        let holds = match self.value {
+            Value::Integer => reply.parse::<i64>().is_ok(),
+            Value::Number => reply.parse::<f64>().is_ok(),
+            Value::Picks => self.custom.is_some(),
+            Value::Pick | Value::Text | Value::Boolean => true,
+        };
 
-        reply.eq_ignore_ascii_case(SKIP)
+        !holds
+            || reply.eq_ignore_ascii_case(SKIP)
             || self.question.options.len() > 1 && reply.parse::<usize>().is_ok()
     }
 

@@ -1019,7 +1019,8 @@ impl Companion {
                 &SessionsRequest::Transcript {
                     session: SessionId::from(session_id),
                     last: ask_last,
-                    thoughts: false,
+                    // Left out below: a page without them does not say where each entry is.
+                    thoughts: assistant_only,
                     before,
                 },
             )

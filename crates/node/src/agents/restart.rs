@@ -165,6 +165,11 @@ impl Reopen {
     /// is deleted.
     pub(super) fn forget_saved(&self, id: &SessionId) {
         crate::lock(&self.saved).retain(|kept| kept.info.id != *id);
+        self.forget_failed(id);
+    }
+
+    /// No longer resumes session `id` at the next start: it is deleted, or runs elsewhere.
+    pub(in crate::agents) fn forget_failed(&self, id: &SessionId) {
         crate::lock(&self.failed).retain(|open| open.session != *id);
     }
 

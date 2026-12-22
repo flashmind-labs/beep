@@ -345,8 +345,12 @@ fn branch_worktree(at: &Checkout, branch: &str) -> Result<Made> {
         if tree.is_dir() {
             return Ok(made(at.inside(tree), Start::OwnWorktree, None));
         }
-        // Its folder was deleted by hand; Git still counts it as checked out.
-        git(&at.top, &["worktree", "prune"])?;
+        // Its folder was deleted by hand; Git still counts it as checked out. Only this one is
+        // let go of: another can be missing with its disk.
+        let path = tree
+            .to_str()
+            .context("the worktree's folder is not UTF-8")?;
+        git(&at.top, &["worktree", "remove", "--force", path])?;
     }
     // A branch only in this checkout is fine without a remote.
     let fetched = git(&at.top, &["fetch", "--quiet", "origin", branch]);

@@ -269,6 +269,7 @@ function takeWhere(data: unknown) {
     if (typeof args.project !== "string") continue;
     if ("error" in pushed) { console.warn("project machines:", pushed.error); continue; }
     pushedMachines.set(args.project, pushed.value);
+    wherePushes.set(args.project, (wherePushes.get(args.project) ?? 0) + 1);
     names.add(args.project);
   }
 
@@ -281,7 +282,6 @@ function takeWhere(data: unknown) {
   for (const name of names) {
     const machines = pushedMachines.get(name);
     if (!machines) continue;
-    wherePushes.set(name, (wherePushes.get(name) ?? 0) + 1);
     whereChanges.read(name);
     settleWhere(name, withSyncthing(machines, pushedPlaces.get(name) ?? []), whereOf(name));
   }
@@ -312,7 +312,9 @@ async function readWhere(name: string) {
       invoke<ProjectMachineRow[]>("project_machines", { project: name }),
       invoke<SyncthingPlace[]>("project_syncthing", { project: name }).catch(e => { console.warn("project syncthing:", e); return []; }),
     ]);
-    got = withSyncthing(machines, places);
+    // Rows pushed while this read was out are newer than its own.
+    if (wherePushes.get(name) === pushes) pushedMachines.set(name, machines);
+    got = withSyncthing(pushedMachines.get(name) ?? machines, places);
   } catch (e) {
     console.warn("project machines:", e);
     whereChanges.changed();
@@ -320,7 +322,6 @@ async function readWhere(name: string) {
     readingWhere.delete(name);
   }
 
-  if (wherePushes.get(name) !== pushes) got = whereOf(name) ?? got;
   settleWhere(name, got, before);
 }
 

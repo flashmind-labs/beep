@@ -524,9 +524,16 @@ pub(crate) fn swap(partial: &Path, dir: &Path, name: &str) -> Result<()> {
     }
 
     // A link's own folder stays as it is, so nothing is taken from it.
-    if fs::symlink_metadata(&aside).is_ok_and(|meta| meta.is_dir()) {
-        carry_unlisted(&aside, &place)?;
+    if fs::symlink_metadata(&aside).is_ok_and(|meta| meta.is_dir())
+        && let Err(e) = carry_unlisted(&aside, &place)
+    {
+        // The new skill is in place; what it has no room for stays in the old folder.
+        let kept = dir.join(format!(".{name}.beep-kept-{}", uuid::Uuid::new_v4()));
+        log::warn!("files of the old {name} stay in {}: {e:#}", kept.display());
+
+        return fs::rename(&aside, &kept).with_context(|| format!("keeping {}", kept.display()));
     }
+
     remove_entry(&aside)
 }
 

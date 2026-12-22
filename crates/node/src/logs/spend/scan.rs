@@ -72,6 +72,9 @@ impl Roots {
     }
 }
 
+/// Where Codex moves the sessions it archives, beside `sessions`.
+const ARCHIVED: &str = "archived_sessions";
+
 /// A log file found, and how it stands.
 struct Listed {
     agent: Agent,
@@ -85,10 +88,35 @@ fn retain_paths<V>(map: &mut BTreeMap<PathBuf, V>, keep: &HashSet<&Path>, change
     *changed |= map.len() != before;
 }
 
+/// Keeps what was read of a Codex log that moved to the archive, so it is not read, and counted,
+/// from its start again.
+fn follow_archived(ledger: &mut Ledger, listed: &[Listed]) {
+    let archived = listed.iter().filter(|log| {
+        log.agent == Agent::Codex && log.path.parent().is_some_and(|dir| dir.ends_with(ARCHIVED))
+    });
+
+    for log in archived {
+        if ledger.logs.contains_key(&log.path) {
+            continue;
+        }
+
+        let before = ledger
+            .logs
+            .keys()
+            .find(|path| path.file_name() == log.path.file_name())
+            .cloned();
+        if let Some(read) = before.and_then(|path| ledger.logs.remove(&path)) {
+            ledger.logs.insert(log.path.clone(), read);
+            ledger.changed = true;
+        }
+    }
+}
+
 /// Reads what changed, logs written since `since` (Unix seconds) only.
 pub(crate) fn pass(ledger: &mut Ledger, roots: &Roots, since: u64) {
     let accounts = &mut Accounts::read(&roots.accounts);
     let mut listed = list_logs(roots, since);
+    follow_archived(ledger, &listed);
     let paths: HashSet<&Path> = listed.iter().map(|log| log.path.as_path()).collect();
     retain_paths(&mut ledger.logs, &paths, &mut ledger.changed);
     listed.retain(|log| ledger.logs.get(&log.path).map(|read| read.stamp) != Some(log.stamp));
@@ -145,7 +173,7 @@ fn list_logs(roots: &Roots, since: u64) -> Vec<Listed> {
     if let Some(root) = &roots.codex {
         collect(Agent::Codex, root, 3, &is_rollout, since, &mut out);
         // Codex moves a session it archives out of `sessions`, flat.
-        let archived = root.with_file_name("archived_sessions");
+        let archived = root.with_file_name(ARCHIVED);
         collect(Agent::Codex, &archived, 0, &is_rollout, since, &mut out);
     }
 

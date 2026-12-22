@@ -180,15 +180,20 @@ test("editing a sheet whose tags have a prefix keeps the prefix", () => {
   assert.ok(savedSheet(xml, 2, 0, "hi").includes('<x:row r="3"><x:c r="A3" t="inlineStr"><x:is><x:t xml:space="preserve">hi</x:t></x:is></x:c></x:row></x:sheetData>'));
 });
 
-test("editing the first cell of a filled formula hands the formula to the next one", () => {
+test("editing the first cell of a filled formula writes the formula out in the others", () => {
   const xml = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*$C$1&amp;"A1"</f><v>1</v></c></row><row r="2"><c r="B2"><f t="shared" si="0"/><v>2</v></c></row><row r="3"><c r="B3"><f t="shared" si="0"/><v>3</v></c></row></sheetData></worksheet>';
   const saved = savedSheet(xml, 0, 1, "9");
   assert.ok(saved.includes('<c r="B1"><v>9</v></c>'));
-  assert.ok(saved.includes('<c r="B2"><f t="shared" ref="B1:B3" si="0">A2*$C$1&amp;&quot;A1&quot;</f><v>2</v></c>'), saved);
-  assert.ok(saved.includes('<c r="B3"><f t="shared" si="0"/><v>3</v></c>'));
+  assert.ok(saved.includes('<c r="B2"><f>A2*$C$1&amp;&quot;A1&quot;</f><v>2</v></c>'), saved);
+  assert.ok(saved.includes('<c r="B3"><f>A3*$C$1&amp;&quot;A1&quot;</f><v>3</v></c>'), saved);
+
+  // Some writers leave the cells' own references out.
+  const bare = savedSheet(xml.replaceAll(/<c r="B\d">/g, "<c>").replaceAll("B1:B3", "A1:A3"), 0, 0, "9");
+  assert.ok(bare.includes("<c><f>A3*$C$1&amp;&quot;A1&quot;</f><v>3</v></c>"), bare);
 });
 
 test("shiftFormula moves relative references only", () => {
   assert.equal(shiftFormula("SUM(A1:B$2)+LOG10($C3)+'Q1 A1'!D4+Q1!E5", 2, 1), "SUM(B3:C$2)+LOG10($C5)+'Q1 A1'!E6+Q1!F7");
   assert.equal(shiftFormula("SUM(A:A)+SUM(1:$1)", 1, 1), "SUM(B:B)+SUM(2:$1)");
+  assert.equal(shiftFormula("A1*YTD2024+Sätze24+XFD1", 1, 0), "A2*YTD2024+Sätze24+XFD2");
 });

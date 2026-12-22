@@ -14,8 +14,9 @@ fn a_typed_number_or_no_answers_a_field_instead_of_skipping_the_form() {
         StringPropertySchema::new(),
     ));
 
+    assert!(!count.is_skipped_by("1"));
+    assert!(count.is_skipped_by("no"), "no number, so no answer");
     for reply in ["1", "no", "n", "deny"] {
-        assert!(!count.is_skipped_by(reply), "{reply}");
         assert!(!words.is_skipped_by(reply), "{reply}");
         assert!(words.no().is_none());
     }

@@ -561,6 +561,7 @@ impl Task {
 
     async fn try_send_deletes(&mut self, held: BTreeSet<String>) -> Result<()> {
         self.shared.check_ignored().await?;
+        self.shared.ensure_loaded().await?;
         let (saved, seen_any) = self.saved_root();
         let folder = self.shared.root.clone();
         let checked = {
@@ -616,6 +617,7 @@ impl Task {
     /// is scanned or written. One that lost its marker is left to the
     /// scan, which writes it again only if no file is missing.
     pub(super) async fn check_root(&self) -> Result<Checked> {
+        self.shared.ensure_loaded().await?;
         let (saved, seen_any) = self.saved_root();
         let folder = self.shared.root.clone();
         let checked =

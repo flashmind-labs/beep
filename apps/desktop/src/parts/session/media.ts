@@ -173,12 +173,12 @@ export function restorePane() {
 export function closePaneTabs() {
   paneGen++;
   rememberPane();
+  const edited = openTabs().filter(t => t.edit?.dirty || t.sheet?.dirty);
   if (!memory.released && P.session) {
-    const edited = openTabs().filter(t => t.edit?.dirty || t.sheet?.dirty);
     if (edited.length) editedTabs.set(viewKey(P.session.machine_id, P.session.id), edited);
   }
   memory.released = true;
-  unfollowFiles();
+  unfollowFiles(edited);
   stopWorktrees();
   for (const t of openTabs()) {
     dropTab(t);

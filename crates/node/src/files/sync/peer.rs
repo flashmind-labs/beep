@@ -456,7 +456,7 @@ async fn pull_loop(
 
                 shared
                     .merge_from(&peer.id, &entries, Cursor { replica, seq: upto })
-                    .await;
+                    .await?;
 
                 if last.is_some_and(|last| upto >= last) {
                     last = None;

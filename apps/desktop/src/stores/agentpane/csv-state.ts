@@ -77,7 +77,7 @@ export function detectCsvDelimiter(text: string, hintExt?: string): string {
 /// Parses RFC-4180 CSV/TSV text (handling BOM, quoted newlines, and `""` escapes).
 export function parseCsvText(text: string, explicitDelimiter?: string, hintExt?: string): { rows: string[][]; lines: string[]; delimiter: string; eol: string } {
   const stripped = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  const eol = stripped.includes("\r\n") ? "\r\n" : "\n";
+  const eol = stripped.includes("\r\n") ? "\r\n" : stripped.includes("\r") && !stripped.includes("\n") ? "\r" : "\n";
   const delimiter = explicitDelimiter ?? detectCsvDelimiter(stripped, hintExt);
   const rows: string[][] = [];
   // The source of each row with its line end, to write an unchanged one back as it was.

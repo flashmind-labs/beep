@@ -60,7 +60,7 @@ interface ParsedSource {
 }
 
 /// A file as it is open: its workbook takes the edits, with what undoes them.
-interface OpenSource { parsed: ParsedSource; undo: SheetUndoEntry[]; redo: SheetUndoEntry[] }
+interface OpenSource { parsed: ParsedSource; undo: SheetUndoEntry[]; redo: SheetUndoEntry[]; saving: boolean }
 
 /// By the bytes it was read from, so edits not saved yet outlive the view: the tab can move to
 /// another dock, or its session can go off screen.
@@ -69,7 +69,7 @@ const openSources = new WeakMap<ArrayBuffer, OpenSource>();
 function openSource(bytes: ArrayBuffer | null, name: string, isCsv: boolean): OpenSource {
   const open = bytes && openSources.get(bytes);
   if (open) return open;
-  const source = { parsed: parseSource(bytes, name, isCsv), undo: [], redo: [] };
+  const source: OpenSource = { parsed: parseSource(bytes, name, isCsv), undo: [], redo: [], saving: false };
   if (bytes) openSources.set(bytes, source);
   return source;
 }
@@ -125,7 +125,7 @@ export default function SheetView({
 
   const [reloadSeq, setReloadSeq] = useState(0);
   const source = useMemo(() => openSource(bytes, tab.name, isCsv), [bytes, tab.name, isCsv, reloadSeq]);
-  const { parsed } = source;
+  const { parsed, saving } = source;
   const workbook = parsed.workbook;
   const [activeIndex, setActiveIndex] = useState(0);
   const [selected, setSelected] = useState<CellPos>({ row: 0, col: 0 });
@@ -133,7 +133,6 @@ export default function SheetView({
   const [formulaDraft, setFormulaDraft] = useState("");
   const [formulaFocused, setFormulaFocused] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [, setRev] = useState(0);
 
@@ -469,7 +468,7 @@ export default function SheetView({
 
   const saveSheet = useCallback(async (overwrite = false, pendingEdit?: InlineEdit | null) => {
     const session = P.session;
-    if (!session || !workbook || !tab.rel || !editable || saving) return;
+    if (!session || !workbook || !tab.rel || !editable || source.saving) return;
 
     if (pendingEdit) {
       applyChanges(sheetIndex, [{ row: pendingEdit.row, col: pendingEdit.col, raw: pendingEdit.value }]);
@@ -477,7 +476,7 @@ export default function SheetView({
     }
 
     const root = tab.root ?? session.cwd;
-    setSaving(true);
+    source.saving = true;
     noteTab(tab, `Saving ${tab.name}…`);
 
     try {
@@ -538,10 +537,10 @@ export default function SheetView({
     } catch (error) {
       noteTab(tab, readError(error));
     } finally {
-      setSaving(false);
+      source.saving = false;
       touchTab(tab);
     }
-  }, [workbook, tab, editable, saving, applyChanges, sheetIndex, isCsv, parsed.csvDelimiter, parsed.csvEol]);
+  }, [source, workbook, tab, editable, applyChanges, sheetIndex, isCsv, parsed.csvDelimiter, parsed.csvEol]);
 
   const reloadSheet = useCallback(() => {
     const run = () => {

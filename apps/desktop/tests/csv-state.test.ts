@@ -96,3 +96,10 @@ test("saving a CSV changes only the rows that were edited", () => {
   sheet.cells.set(cellKey(6, 0), { kind: "string", raw: "new", display: "new", styleIndex: null });
   assert.equal(serializeCsvSheet(sheet, delimiter, eol), text.replace(" 007 ", "true").replace('"kept"', "") + "\r\nnew\r\n");
 });
+
+test("a CSV with old Mac line ends keeps its rows", () => {
+  const { workbook, delimiter, eol } = csvTextToWorkbook("a\rb\r", "old.csv", "csv");
+  workbook.sheets[0].cells.set(cellKey(3, 0), { kind: "string", raw: "d", display: "d", styleIndex: null });
+  const saved = serializeCsvSheet(workbook.sheets[0], delimiter, eol);
+  assert.deepEqual(parseCsvText(saved).rows.map(row => row[0]), ["a", "b", "", "d"]);
+});
