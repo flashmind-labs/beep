@@ -1,12 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { HazeArt } from "../../ui/painted-art.tsx";
-import { Input } from "react-aria-components/Input";
-import { SearchField } from "react-aria-components/SearchField";
-import { commandKey } from "../../ui/platform.ts";
 import { plural } from "../../ui/format.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
-import { Segmented } from "../../ui/aria-kit.tsx";
+import { FindField, Segmented } from "../../ui/aria-kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
 import { openFromMain } from "../../parts/center/nav.ts";
@@ -15,7 +12,6 @@ import { PROJECT_FILTERS, PROJECT_SORTS, searchOverview, type ProjectFilter, typ
 import { OverviewCardView, overviewCardModel } from "./overview-card.tsx";
 import { editGroup, groupMenu, removeGroup, renameGroup, startRename } from "./groups.tsx";
 import { state } from "../../stores/center/state.ts";
-import { dialogOpen } from "../../ui/parts.tsx";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { Button, NO_AUTO, useLazyCount } from "../../ui/kit.tsx";
 
@@ -34,8 +30,6 @@ const openProjectCard = (name: string) => openFromMain({ view: "projects", arg: 
 export function ProjectsOverview({ groups: all, active, sync, editing, add, sort, changeSort, filter, changeFilter }: { sort: ProjectSort; changeSort(sort: ProjectSort): void; filter: ProjectFilter; changeFilter(filter: ProjectFilter): void; groups: Group[]; active: ReactNode; sync(name: string): string | null; editing: { id: string; draft: string } | null; add(): void }) {
   const [query, setQuery] = useState(kept);
   const groups = useMemo(() => searchOverview(all, query), [all, query]);
-  const field = useRef<HTMLInputElement>(null);
-  useSearchKeys(field);
   const { count, height, end, first } = useLazyCount<HTMLElement>(groups.length, () => typeof IntersectionObserver === "undefined" ? groups.length : 1, 1);
   const search = (text: string) => { kept = text; setQuery(text); };
   const [shut, setShut] = useState(folded);
@@ -54,10 +48,7 @@ export function ProjectsOverview({ groups: all, active, sync, editing, add, sort
   return <>
     <HazeArt />
     <div className="pj-toolbar">
-      <SearchField className="pj-find" aria-label="Search projects" value={query} onChange={search}>
-        <Input ref={field} placeholder="Search projects" {...NO_AUTO}/>
-        {!query && <kbd className="pj-find-key" aria-hidden="true">/</kbd>}
-      </SearchField>
+      <FindField label="Search projects" value={query} onChange={search}/>
       <div className="pj-tools">
         <Segmented label="Filter projects" options={PROJECT_FILTERS} value={filter} onChange={changeFilter}/>
         <Dropdown label="Sort projects" options={PROJECT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/>
@@ -69,28 +60,6 @@ export function ProjectsOverview({ groups: all, active, sync, editing, add, sort
     {count < groups.length && <div ref={end} style={{ flex: "none", gridColumn: "1 / -1", height: height ? `${(groups.length - count) * height}px` : undefined }}/>}
     <div className="cc-panel cc-row pj-add" style={{ flex: "none" }}><span className="t"><b>Add a project</b><span>A folder or a repository to clone.</span></span><Button onClick={add}>Add</Button></div>
   </>;
-}
-/// `/` or Cmd/Ctrl+F focuses the search while the overview shows and no
-/// field, dialog or other handler has the key.
-function useSearchKeys(field: React.RefObject<HTMLInputElement | null>) {
-  useEffect(() => {
-    const keys = (event: KeyboardEvent) => {
-      const input = field.current;
-      if (!input || event.defaultPrevented || event.isComposing || event.altKey || !input.checkVisibility() || dialogOpen()) return;
-
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      const typing = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-      const find = commandKey(event) && !event.shiftKey && event.key.toLowerCase() === "f";
-      const slash = event.key === "/" && !event.metaKey && !event.ctrlKey && !typing;
-      if (!find && !slash) return;
-
-      event.preventDefault();
-      input.focus();
-      input.select();
-    };
-    document.addEventListener("keydown", keys);
-    return () => document.removeEventListener("keydown", keys);
-  }, [field]);
 }
 
 function OverviewGroupView({ group, sync, editing, folded, fold }: { group: Group; sync: (name: string) => string | null; editing: { id: string; draft: string } | null; folded: boolean; fold(): void }) {

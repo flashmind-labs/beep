@@ -107,6 +107,29 @@ export function inPeriod<T extends Pick<GitItemRow, "updated_at" | "opened_at">>
   return items.filter(item => { const at = itemTime(sort, item); return at >= from && at < to; });
 }
 
+/// Whether every word of `query` is in the item's number, title, repository or labels.
+export function matchesQuery(item: Pick<GitItemRow, "number" | "title" | "repo" | "labels">, query: string) {
+  const text = `#${item.number} ${item.title} ${item.repo} ${(item.labels ?? []).join(" ")}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every(word => text.includes(word));
+}
+
+/// The rows Home's list shares between its repositories, and the fewest each one shows.
+const ROWS_SHARED = 30;
+const ROWS_LEAST = 3;
+/// How long a repository goes without activity before a crowded list folds it.
+const QUIET_MS = 30 * 86_400_000;
+
+/// How many items each of `repos` repositories shows before "Show more".
+export function itemsShown(repos: number) {
+  return Math.max(ROWS_LEAST, Math.floor(ROWS_SHARED / Math.max(1, repos)));
+}
+
+/// Whether a repository starts folded: the list is crowded, nothing in it waits on
+/// you and nothing changed for a month.
+export function startsFolded(row: Pick<OpenRow<unknown>, "last" | "waiting">, repos: number, now: number) {
+  return repos * ROWS_LEAST > ROWS_SHARED && !row.waiting && now - row.last > QUIET_MS;
+}
+
 /// The day `back` days before today: Today, Yesterday, then its date.
 export function dayLabel(back: number, now: number) {
   if (back < 2) return back ? "Yesterday" : "Today";

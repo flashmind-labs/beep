@@ -124,89 +124,97 @@ body.cbody
                 span.n "3"
               button [aria-selected="false" role="tab" type="button"] "Machines"
           div#sec-prs.cc-git
-            div.home-sort
-              div.hv-seg [aria-label="Period" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
-                button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
-                button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "This week"
-                button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
-              span.sp
-              button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs Recent activity" data-focused="true" data-rac data-react-aria-pressable="true" tabindex="0" type="button"] (focused)
-                svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-                span "Recent activity"
-                svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
-            div.bd-projects
-              section.cc-panel.pl
+            div.pj-toolbar
+              div.pj-find [data-empty="true" data-rac]
+                input#<id>.react-aria-Input [aria-label="Search pull requests" autocapitalize="off" autocomplete="off" autocorrect="off" data-rac placeholder="Search pull requests" spellcheck="false" tabindex="0" title type="search" value] value=""
+                kbd.pj-find-key [aria-hidden="true"] "/"
+              div.pj-tools
+                button.dbtn.dchip [aria-pressed="false" type="button"] "Needs you 1"
+                div.hv-seg [aria-label="Period" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
+                  button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
+                  button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "This week"
+                  button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
+                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs Recent activity" data-focused="true" data-rac data-react-aria-pressable="true" tabindex="0" type="button"] (focused)
+                  svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+                  span "Recent activity"
+                  svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
+            div.cc-panel.pl.rp-groups
+              section [aria-label="agent/plugins"]
                 div.pl-row.repo
-                  span.t
-                    b [title="agent/plugins"] "agent/plugins"
+                  button.t [aria-expanded="true" title="agent/plugins" type="button"]
+                    span.twist
+                      svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                    b "agent/plugins"
                     span.dim "2 PRs"
+                    span.chip.wait "1 need s you"
                   span.r
                     span.age "3 h"
                     span.acts
                       button.dbtn.small [type="button"] "Import project"
-                div.pl-body
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/agent/plugins/412" type="button"]
-                      span.num "# 412"
-                      b "feat: add background and foreground task switch"
-                      i.pj-tag "plugins"
-                    span.r
-                      span.age "3 h"
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/agent/plugins/398" type="button"]
-                      span.num "# 398"
-                      b "fix: keep a session's model when it resumes"
-                    span.r
-                      span.bad.chip "checks failing"
-                      span.age "1 d"
-              section.cc-panel.pl
+                div.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  button.t [title="https://example.test/agent/plugins/412" type="button"]
+                    span.num "# 412"
+                    b "feat: add background and foreground task switch"
+                    i.pj-tag [title="plugins"] "plugins"
+                  span.r
+                    span.age "3 h"
+                div.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  button.t [title="https://example.test/agent/plugins/398" type="button"]
+                    span.num "# 398"
+                    b "fix: keep a session's model when it resumes"
+                  span.r
+                    span.bad.chip "checks failing"
+                    span.age "1 d"
+              section [aria-label="docs/handbook"]
                 div.pl-row.repo
-                  span.t
-                    b [title="docs/handbook"] "docs/handbook"
+                  button.t [aria-expanded="true" title="docs/handbook" type="button"]
+                    span.twist
+                      svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                    b "docs/handbook"
                     span.dim "2 PRs"
                   span.r
                     span.age "1 d"
                     span.acts
                       button.dbtn.small [type="button"] "Import project"
-                div.pl-body
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/docs/handbook/88" type="button"]
-                      span.num "# 88"
-                      b "docs: a shorter README and a manual"
-                    span.r
-                      span.age "1 d"
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/docs/handbook/85" type="button"]
-                      span.num "# 85"
-                      b "docs: sync, explained in one page"
-                    span.r
-                      span.age "2 d"
-              section.cc-panel.pl
+                div.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  button.t [title="https://example.test/docs/handbook/88" type="button"]
+                    span.num "# 88"
+                    b "docs: a shorter README and a manual"
+                  span.r
+                    span.age "1 d"
+                div.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  button.t [title="https://example.test/docs/handbook/85" type="button"]
+                    span.num "# 85"
+                    b "docs: sync, explained in one page"
+                  span.r
+                    span.age "2 d"
+              section [aria-label="cli/runner"]
                 div.pl-row.repo
-                  span.t
-                    b [title="cli/runner"] "cli/runner"
+                  button.t [aria-expanded="true" title="cli/runner" type="button"]
+                    span.twist
+                      svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                    b "cli/runner"
                     span.dim "1 PR"
                   span.r
                     span.age "2 d"
                     span.acts
                       button.dbtn.small [type="button"] "Import project"
-                div.pl-body
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/cli/runner/31" type="button"]
-                      span.num "# 31"
-                      b "fix: timeouts other than the default are honoured"
-                    span.r
-                      span.age "2 d"
+                div.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  button.t [title="https://example.test/cli/runner/31" type="button"]
+                    span.num "# 31"
+                    b "fix: timeouts other than the default are honoured"
+                  span.r
+                    span.age "2 d"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

@@ -294,7 +294,7 @@ body.cbody
                   button.t [title="https://example.test/agent/plugins/412" type="button"]
                     span.num "# 412"
                     b "feat: add background and foreground task switch"
-                    i.pj-tag "plugins"
+                    i.pj-tag [title="plugins"] "plugins"
                   span.r
                     span.age "3 h"
                 div.it.pl-row

@@ -6,7 +6,7 @@ import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-v
 import { Button, WindowMark } from "../../ui/kit.tsx";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { isMobile } from "../../ui/platform.ts";
-import { itemChips, itemTime, type GitItemRow, type GitSort } from "../../stores/center/openitems-state.ts";
+import { itemChips, itemTime, itemsShown, type GitItemRow, type GitSort } from "../../stores/center/openitems-state.ts";
 import { agentLabel, foundSessions, type FoundRow } from "../../stores/project/projects-state.ts";
 
 /// The folders the Found list shows before "All".
@@ -29,8 +29,9 @@ function Fold({ id, title, count, note, children }: { id: string; title: string;
 }
 
 /// A repository's line: `open` unfolds its items at first, `action` is its one button.
+/// `waiting` counts the items that need you, null where the list does not say.
 /// `start` starts an agent on an item; only a project's items have it.
-export interface RepoLine { key: string; name: string; failed: string | null; last: number; open: boolean; items: GitItemRow[]; action: { project?: string; windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
+export interface RepoLine { key: string; name: string; failed: string | null; last: number; waiting: number | null; open: boolean; items: GitItemRow[]; action: { project?: string; windowProps?: ProjectWindowProps; label: string; primary?: boolean; disabled?: boolean; run(): void }; start: ItemStart | null }
 /// Continue and Review, agent buttons that start at once, and the item's menu.
 interface ItemStart { continue(item: GitItemRow): AgentButtonItem; review(item: GitItemRow): AgentButtonItem; menu(item: GitItemRow): MenuItem[] }
 
@@ -39,16 +40,31 @@ function counts(items: GitItemRow[]) {
   return [prs && plural(prs, "PR", "PRs"), items.length > prs && plural(items.length - prs, "issue", "issues")].filter(Boolean).join(" · ");
 }
 
-function RepoLines({ repo, open }: { repo: RepoLine; open(url: string): void }) {
-  const [shown, toggle] = useFold(`repo:${repo.key}`, repo.open);
+/// A repository's line and its items. `foldKey` keeps whether it is open; past `limit`
+/// items, the rest wait behind a button.
+function RepoLines({ repo, sort = "default", foldKey = `repo:${repo.key}`, limit = Infinity, open }: { repo: RepoLine; sort?: GitSort; foldKey?: string; limit?: number; open(url: string): void }) {
+  const [shown, toggle] = useFold(foldKey, repo.open);
+  const [all, toggleAll] = useFold(`${foldKey}:all`, false);
   const otherWindow = useOpensInOtherWindow(repo.action.project);
+  const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
+  const hidden = items.length - limit;
+
   return <>
     <div className="pl-row repo" onClick={toggle}>
-      <button type="button" className="t" aria-expanded={shown} title={repo.name}><span className="twist"><Icon name="twist" /></span><b>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></button>
+      <button type="button" className="t" aria-expanded={shown} title={repo.name}><span className="twist"><Icon name="twist" /></span><b>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span>{!!repo.waiting && <span className="chip wait">{repo.waiting} need{repo.waiting === 1 ? "s" : ""} you</span>}</button>
       <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={event => act(event, repo.action.run)}>{repo.action.label}{otherWindow && <WindowMark />}</Button></span></span>
     </div>
-    {shown && repo.items.map(item => <ItemLine key={item.url} item={item} repo={null} at={item.updated_at} start={repo.start} open={open} />)}
+    {shown && (all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}
+    {shown && hidden > 0 && <Button className="pl-more" look="quiet" small aria-label={`${all ? "Show fewer" : `Show ${hidden} more`} in ${repo.name}`} onClick={toggleAll}>{all ? "Show fewer" : `Show ${hidden} more`}</Button>}
   </>;
+}
+
+/// The labels a row shows before "+N".
+const LABELS_SHOWN = 2;
+
+function Labels({ labels }: { labels: string[] }) {
+  const rest = labels.slice(LABELS_SHOWN);
+  return <>{labels.slice(0, LABELS_SHOWN).map(label => <i key={label} className="pj-tag" title={label}>{label}</i>)}{rest.length > 0 && <i className="pj-tag" title={rest.join(", ")}>+{rest.length}</i>}</>;
 }
 
 /// An open PR or issue, with its age from `at`. `repo` names its repository when the list mixes them.
@@ -61,7 +77,7 @@ function ItemLine({ item, repo, at, start, open }: { item: GitItemRow; repo: str
 
   return <div className={repo ? "pl-row it flat" : "pl-row it"} onClick={() => open(item.url)} onPointerEnter={showActs} onMouseEnter={showActs} onFocus={showActs}>
     <span className="ic"><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>
-    <button type="button" className="t" title={item.url}>{repo && <span className="dim">{repo}</span>}<span className="num">#{item.number}</span><b>{item.title}</b>{item.labels?.map(label => <i key={label} className="pj-tag">{label}</i>)}</button>
+    <button type="button" className="t" title={item.url}>{repo && <span className="dim">{repo}</span>}<span className="num">#{item.number}</span><b>{item.title}</b><Labels labels={item.labels ?? []} /></button>
     <span className="r">{itemChips(item).map((chip, index) => <span className={chip.cls ? `chip ${chip.cls}` : "chip"} key={`${chip.text}:${index}`}>{chip.text}</span>)}<span className="age">{at ? formatAgo(at, "short") : ""}</span>{renderActs && <span className="acts">{item.kind === "pull_request" && <span style={{ display: "contents" }} onClick={event => event.stopPropagation()}>{item.authored && <AgentButton item={start.continue(item)} />}<AgentButton item={start.review(item)} /></span>}<Button look="quiet" small aria-label={`More for #${item.number}`} aria-haspopup="menu" onClick={event => act(event, () => openMenu(event.nativeEvent, `#${item.number}`, start.menu(item)))}>&#8943;</Button></span>}</span>
   </div>;
 }
@@ -78,23 +94,11 @@ export function RepoSection({ id, title, note, repos, sort, open }: { id: string
   </Fold>;
 }
 
-function RepoCard({ repo, sort, open }: { repo: RepoLine; sort: GitSort; open(url: string): void }) {
-  const otherWindow = useOpensInOtherWindow(repo.action.project);
-  const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
-
-  return <section className="cc-panel pl">
-    <div className="pl-row repo">
-      <span className="t"><b title={repo.name}>{repo.name}</b><span className="dim">{repo.failed ?? counts(repo.items)}</span></span>
-      <span className="r"><span className="age">{formatAgo(repo.last, "short")}</span><span className="acts"><Button {...repo.action.windowProps?.clicks} {...repo.action.windowProps?.menu} look={repo.action.primary ? "primary" : "secondary"} small disabled={repo.action.disabled} onClick={repo.action.run}>{repo.action.label}{otherWindow && <WindowMark />}</Button></span></span>
-    </div>
-    <div className="pl-body">{items.map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}</div>
-  </section>;
-}
-
-/// Open PRs and issues as a card per repository, packed into two columns: its name, counts
-/// and button, then its items, newest first by `sort`. A card with many scrolls them.
-export function RepoCards({ repos, sort, open }: { repos: RepoLine[]; sort: GitSort; open(url: string): void }) {
-  return <div className="bd-projects">{repos.map(repo => <RepoCard key={repo.key} repo={repo} sort={sort} open={open} />)}</div>;
+/// Home's open PRs or issues in one list, a group per repository. `filter` names what
+/// narrows the list, so what is folded in one search stays out of the next.
+export function RepoGroups({ repos, sort, filter, open }: { repos: RepoLine[]; sort: GitSort; filter: string; open(url: string): void }) {
+  const limit = itemsShown(repos.length);
+  return <div className="cc-panel pl rp-groups">{repos.map(repo => <section key={`${filter} ${repo.key}`} aria-label={repo.name}><RepoLines repo={repo} sort={sort} foldKey={`home:${filter}:${repo.key}`} limit={limit} open={open} /></section>)}</div>;
 }
 
 export function FoundSection({ rows, importing, error, importOne, add }: { rows: FoundRow[]; importing: string | null; error: { name: string; message: string } | null; importOne(row: FoundRow): void; add(): void }) {

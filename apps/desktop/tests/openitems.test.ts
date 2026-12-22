@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectStart, projectsWithOpen, waitsOnYou } from "../src/stores/center/openitems-state.ts";
+import { itemsShown, matchesQuery, projectStart, projectsWithOpen, startsFolded, waitsOnYou } from "../src/stores/center/openitems-state.ts";
 import type { GitItemRow } from "../src/stores/center/openitems-state.ts";
 
 const item = (over: Partial<GitItemRow> = {}): GitItemRow => ({
@@ -38,6 +38,22 @@ test("items group by project, waiting ones first, with counts", () => {
   assert.equal(widget.last, 5000);
   assert.equal(widget.project!.name, "acme/widget");
   assert.deepEqual(widget.items.map(i => i.number), [3, 2]);
+});
+
+test("a search matches every word in an item's number, title, repository or labels", () => {
+  const found = item({ number: 42, title: "Encrypt the wallet", labels: ["enhancement"] });
+  for (const query of ["", "#42", "WALLET encrypt", "acme/widget", "enhance wallet"]) assert.equal(matchesQuery(found, query), true, query);
+  for (const query of ["#43", "wallet bug"]) assert.equal(matchesQuery(found, query), false, query);
+  assert.equal(matchesQuery(item(), "bug"), false);
+});
+
+test("repositories share the list's rows, and only a crowded list folds the quiet ones", () => {
+  assert.deepEqual([0, 1, 5, 10, 40].map(itemsShown), [30, 30, 6, 3, 3]);
+  const day = 86_400_000, now = 100 * day, quiet = { last: now - 31 * day, waiting: 0 };
+  assert.equal(startsFolded(quiet, 11, now), true);
+  assert.equal(startsFolded(quiet, 10, now), false);
+  assert.equal(startsFolded({ ...quiet, waiting: 1 }, 11, now), false);
+  assert.equal(startsFolded({ ...quiet, last: now - 29 * day }, 11, now), false);
 });
 
 test("an agent starts in the project, on an online machine with its checkout when one has it", () => {

@@ -115,6 +115,10 @@ body.mobile .pl-head .note { flex-basis: 100%; margin: -6px 0 6px 20px }
 body.mobile .pl-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px }
 body.mobile .pl-row.found { grid-template-columns: minmax(0, 1fr); gap: 4px }
 body.mobile .pl-row.found .r { justify-content: space-between }
+/* A repository's name keeps a line of its own, over its counts. */
+body.mobile .rp-groups .pl-row.repo .t { flex-wrap: wrap; gap: 2px 8px }
+body.mobile .rp-groups .pl-row.repo .t > b { flex: 1 0 calc(100% - 18px); width: 0 }
+body.mobile .rp-groups .pl-row.repo .t > .dim { margin-left: 18px }
 body.mobile .pl-row.it { grid-template-columns: 16px minmax(0, 1fr); padding-left: 12px }
 body.mobile .pl-row.it .t { flex-wrap: wrap; gap: 4px 6px }
 body.mobile .pl-row.it .r { grid-column: 2; flex-wrap: wrap; justify-content: flex-start }

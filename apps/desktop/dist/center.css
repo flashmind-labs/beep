@@ -1250,10 +1250,9 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 
 /* Home's tabs and the open tab's switch: one row on the desktop, the switch under the tabs on a phone. */
 .cc-tabbar { display: contents }
-/* Home's boxes, a project's sessions or a repository's open items, packed into two columns where they fit. */
+/* Home's boxes, a project's sessions, packed into two columns where they fit. */
 .bd-projects { columns: 2 420px; column-gap: 12px }
 .bd-projects > * { break-inside: avoid; margin: 0 0 18px }
-.bd-projects > .pl { margin-bottom: 12px }
 .pj-open { flex: none; container-type: inline-size }
 .pj-open > .cc-sec { justify-content: flex-start; gap: 18px; margin-bottom: 12px }
 .pj-open > .cc-sec .dchip { margin-left: auto }
@@ -1284,9 +1283,13 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .pj-active-name > span { flex: none; max-width: 42cqi }
 .pj-active-name > b { font: inherit; color: var(--fg) }
 .pj-active .cc-line .t > span:empty { display: none }
-.bd-projects .pl > .pl-row { margin: 6px 6px 0 }
-/* A repository's card shows six of its items and part of the next, and scrolls the rest. */
-.bd-projects .pl-body { max-height: 196px; overflow-y: auto }
+/* Home's open PRs and issues: one list, a group per repository, an unfolded one set apart by space. */
+.rp-groups { margin-top: 0; padding: 6px }
+.rp-groups > section:has(.it):not(:last-child) { margin-bottom: 10px }
+.pl-more { margin: 2px 0 0 54px }
+.cc-note.git-err { width: 100%; min-width: 0; font-family: inherit; text-align: left; cursor: default }
+.git-err > span:last-child { min-width: 0; overflow-wrap: anywhere }
+.git-err[aria-expanded="false"] > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 /* Timeline (#781): hidden by default; shown on desktop above/beside the conversation. */
 .tline-host, .tline-div { display: none }
