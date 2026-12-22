@@ -1,5 +1,5 @@
 use super::*;
-use crate::fleet::view_signal::changed_paths;
+use crate::fleet::view_signal::{changed_paths, ignored_paths};
 
 fn key(root: &str) -> (EndpointId, Topic) {
     let machine = iroh::SecretKey::from_bytes(&[7; 32]).public();
@@ -88,6 +88,26 @@ fn the_update_that_waits_names_the_paths_of_those_it_replaced() {
     assert!(!held.begin(at.clone(), listing(5, &[])));
     assert!(!held.begin(at.clone(), listing(6, &["b.txt"])));
     assert!(changed_paths(&held.next(&at).expect("the last update waits")).is_empty());
+}
+
+#[test]
+fn the_update_that_waits_keeps_the_ignored_paths_of_those_it_replaced() {
+    let listing = |revision, path: &str| Update {
+        data: Some(
+            json!({ "Sessions": { "Tree": { "tree": {}, "changed": [path], "ignored": [path] } } }),
+        ),
+        ..update(revision)
+    };
+    let mut held = Held::default();
+    let at = key("/srv/project");
+
+    assert!(held.begin(at.clone(), listing(1, "a.log")));
+    assert!(!held.begin(at.clone(), listing(2, "b.log")));
+    assert!(!held.begin(at.clone(), listing(3, "c.log")));
+    assert_eq!(
+        ignored_paths(&held.next(&at).expect("the last update waits")),
+        ["b.log", "c.log"]
+    );
 }
 
 #[test]

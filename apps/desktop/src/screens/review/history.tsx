@@ -8,7 +8,7 @@ import { CheckoutBranch, HistoryNavigation } from "./history-navigation.tsx";
 import { HistoryPath, HistorySessions, SessionLink } from "./history-sessions.tsx";
 import { TreeNode } from "./history-tree.tsx";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
-import { changedIn, touchesRepo } from "../../stores/agentpane/touched.ts";
+import { changedIn, ignoredIn, touchesRepo } from "../../stores/agentpane/touched.ts";
 // The project's Git navigator and its selected commit or worktree diff.
 import { reason } from "../../ui/format.ts";
 import type { invoke as Invoke } from "../../ui/tauri.ts";
@@ -77,7 +77,7 @@ export function makeGitHistory(deps: HistoryDeps) {
     watched = key;
     // Each push is read once, when it says a file or Git's HEAD, index or refs changed.
     unfollow = subscribeEach(roots.map(root => topic("files", root)), async event => {
-      if (event.query != null || !touchesRepo(changedIn(event.data))) return;
+      if (event.query != null || !touchesRepo(changedIn(event.data), ignoredIn(event.data))) return;
       await refresh(p.name);
     }, { machine: p.data.machine_id, when: () => p.nav.isConnected && p.detail.isConnected });
   }

@@ -262,8 +262,9 @@ fn file_watcher(offers: &Offers) -> Result<FileWatcher> {
 }
 
 /// Which paths of `root` the `moved` paths touch: those under it by their path in it, and a
-/// change in its Git metadata outside it as `.git`. Unknown when `moved` is, or when the root
-/// itself or a folder above it changed.
+/// change in its Git metadata outside it as `.git`, or as `.git/worktrees` when it is another
+/// worktree's, whose HEAD and index change nothing the folder's diff reads. Unknown when `moved`
+/// is, or when the root itself or a folder above it changed.
 fn touched_of(root: &Path, git: &[PathBuf], moved: Option<&[PathBuf]>) -> Touched {
     let Some(moved) = moved else {
         return Touched::All;
@@ -281,8 +282,12 @@ fn touched_of(root: &Path, git: &[PathBuf], moved: Option<&[PathBuf]>) -> Touche
                 .map(|part| part.as_os_str().to_string_lossy())
                 .collect();
             named.push(parts.join("/"));
-        } else if git.iter().any(|dependency| path.starts_with(dependency)) {
-            named.push(".git".to_owned());
+        } else if let Some(dependency) = git.iter().find(|d| path.starts_with(d)) {
+            // The first Git path is this checkout's own HEAD.
+            let own = git.first().and_then(|head| head.parent());
+            let other = dependency.ends_with("worktrees")
+                && !own.is_some_and(|own| own.starts_with(dependency) && path.starts_with(own));
+            named.push(if other { ".git/worktrees" } else { ".git" }.to_owned());
         } else if root.starts_with(path) {
             return Touched::All;
         }

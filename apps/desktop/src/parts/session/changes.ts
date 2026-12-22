@@ -14,13 +14,13 @@ import { dockOf, drawPaneNow, paneModel, place, setOn, shell } from "./media-lay
 import { openWorkFile, setFolded } from "./pane-open.ts";
 import { saveLayout } from "./pane-memory.ts";
 import { localFileItems } from "./localfile.ts";
-import { touchesRepo } from "../../stores/agentpane/touched.ts";
+import { ignoredIn, touchesRepo } from "../../stores/agentpane/touched.ts";
 import { paneLinked, paneRoot, removedBranch, watchRoot, worktreesReady, worktreesSettled } from "../../stores/agentpane/worktree.ts";
 import { reviewHeading } from "../../stores/agentpane/worktree-state.ts";
 import { homeShort } from "../../stores/project/projects-state.ts";
 import { viewKey } from "../../stores/agentpane/view-memory.ts";
 import { invoke } from "../../ui/tauri.ts";
-import { paneShown } from "../../ui/active.ts";
+import { SLOW_MS, ambient, paneShown } from "../../ui/active.ts";
 import { createStore } from "zustand";
 
 /// How many sessions keep their diff, and the diff lines all of them may hold.
@@ -173,8 +173,8 @@ function hide() {
 
 function watch(entry: Kept) {
   entry.unwatch();
-  entry.unwatch = watchRoot(entry.machine, entry.root, (_, paths) => {
-    if (!touchesRepo(paths)) return;
+  entry.unwatch = watchRoot(entry.machine, entry.root, (data, paths) => {
+    if (!touchesRepo(paths, ignoredIn(data))) return;
     entry.dirty = true;
     if (shown === entry) changed();
   });
@@ -182,9 +182,19 @@ function watch(entry: Kept) {
 
 /// The diff's tab is picked (a view behind another keeps its layout) in a dock not folded.
 const changesShown = () => !!shown?.view.el.offsetParent && !shown.view.el.parentElement?.hidden && paneShown();
-/// A change to the folder's checkout while its diff shows reads it again, once per push.
+/// When a change last read the diff again.
+let readAt = 0;
+const reread = ambient(() => {
+  if (!shown?.dirty || !changesShown()) return;
+  readAt = Date.now();
+  shown.view.reload();
+}, SLOW_MS, changesShown);
+
+/// A change to the folder's checkout while its diff shows reads it again: at once after a quiet
+/// spell, else at most every `SLOW_MS`. An agent writing pushes several changes a second, and
+/// each read runs Git over the whole checkout.
 function changed() {
-  if (shown?.dirty && changesShown()) shown.view.reload();
+  reread(Date.now() - readAt >= SLOW_MS);
 }
 
 /// The diff lines of a read, a cheap measure of what the view holds.

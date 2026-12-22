@@ -96,7 +96,7 @@ test("a 600 file diff opens, scrolls and updates without long tasks", async ({ p
   await takeLongTasks(page);
   const update = await page.evaluate(async () => {
     const start = performance.now();
-    Reflect.get(window, "updateLargeDiff")();
+    document.querySelector<HTMLButtonElement>(".dv-head [aria-label='Refresh']")?.click();
     while (document.querySelector(".dv-head [aria-label='Refresh']:disabled")) await new Promise(done => setTimeout(done, 5));
     await new Promise(done => setTimeout(done, 50));
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));

@@ -7,6 +7,8 @@ import { Icon } from "../../ui/icons.tsx";
 interface DiffToolbarProps {
   view: DiffView | null;
   loading: boolean;
+  /// A read the Refresh button asked for runs.
+  asked: boolean;
   filter: string;
   /// The places the filter finds, and which of them is current, or -1.
   found: number;
@@ -75,8 +77,8 @@ export function DiffToolbar(props: DiffToolbarProps) {
       </button>
       <button type="button" className="dv-btn icon" title={foldTitle} aria-label={foldTitle} disabled={none}
         onClick={event => { event.stopPropagation(); props.onFold(); }}><span className="dv-pm">{props.allFolded ? "+" : "−"}</span></button>
-      <button type="button" className="dv-btn icon" title={props.loading ? "Reading…" : "Read the changes again"}
-        aria-label="Refresh" disabled={props.loading} onClick={event => { event.stopPropagation(); props.onRefresh(); }}>
+      <button type="button" className="dv-btn icon" title={props.asked ? "Reading…" : "Read the changes again"}
+        aria-label="Refresh" disabled={props.asked || props.loading && !props.view} onClick={event => { event.stopPropagation(); props.onRefresh(); }}>
         <span style={{ display: "grid" }}><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
           <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>
         </svg></span>

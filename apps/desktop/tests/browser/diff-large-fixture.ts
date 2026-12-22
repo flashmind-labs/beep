@@ -95,7 +95,6 @@ Reflect.set(window, "showHiddenLargeDiff", () => {
 });
 Reflect.set(window, "saveLargeDiffDraft", (draft: readonly ReviewComment[]) => saveDraft("large-diff", draft));
 Reflect.set(window, "prepareLargeDiff", (variant: number) => { view = largeDiff(variant); ready = structuredClone(view); });
-Reflect.set(window, "updateLargeDiff", () => current?.reload());
 Reflect.set(window, "largeDiffStats", () => {
   const files = view.files;
   return { files: files.length, lines: files.reduce((n, f) => n + f.additions + f.deletions, 0) };

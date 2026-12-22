@@ -114,10 +114,19 @@ const MAX_CHANGED: usize = 256;
 /// The paths the node says changed in the folder, from the listing a `files` update carries;
 /// empty when it does not say.
 pub(crate) fn changed_paths(update: &Update) -> Vec<String> {
+    tree_paths(update, "changed")
+}
+
+/// Those of the changed paths Git ignores, as the node says.
+pub(crate) fn ignored_paths(update: &Update) -> Vec<String> {
+    tree_paths(update, "ignored")
+}
+
+fn tree_paths(update: &Update, field: &str) -> Vec<String> {
     update
         .data
         .as_ref()
-        .and_then(|data| data.pointer("/Sessions/Tree/changed"))
+        .and_then(|data| data.pointer(&format!("/Sessions/Tree/{field}")))
         .and_then(|paths| serde_json::from_value(paths.clone()).ok())
         .unwrap_or_default()
 }
@@ -125,21 +134,30 @@ pub(crate) fn changed_paths(update: &Update) -> Vec<String> {
 /// Gives `update` the paths of `earlier` too; unknown when either is.
 pub(crate) fn join_changed(earlier: &Update, update: &mut Update) {
     let (before, now) = (changed_paths(earlier), changed_paths(update));
-    let mut joined: Vec<String> = before.into_iter().chain(now.iter().cloned()).collect();
-    joined.sort();
-    joined.dedup();
+    let unknown = before.is_empty() || now.is_empty();
+    let mut changed = union(before, now);
+    let ignored = union(ignored_paths(earlier), ignored_paths(update));
 
-    if changed_paths(earlier).is_empty() || now.is_empty() || joined.len() > MAX_CHANGED {
-        joined.clear();
+    if unknown || changed.len() > MAX_CHANGED {
+        changed.clear();
     }
 
-    if let Some(slot) = update
-        .data
-        .as_mut()
-        .and_then(|data| data.pointer_mut("/Sessions/Tree/changed"))
-    {
-        *slot = json!(joined);
+    for (field, paths) in [("changed", changed), ("ignored", ignored)] {
+        if let Some(slot) = update
+            .data
+            .as_mut()
+            .and_then(|data| data.pointer_mut(&format!("/Sessions/Tree/{field}")))
+        {
+            *slot = json!(paths);
+        }
     }
+}
+
+fn union(mut paths: Vec<String>, more: Vec<String>) -> Vec<String> {
+    paths.extend(more);
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// What changed, in the order it was rung.

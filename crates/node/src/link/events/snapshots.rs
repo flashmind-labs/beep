@@ -235,6 +235,8 @@ struct Completed {
     generation: u64,
     key: Key,
     result: Result<(Value, usize, [u8; 32])>,
+    /// The changed paths of a folder's listing that Git ignores.
+    ignored: Vec<String>,
 }
 
 pub(super) struct Snapshots {
@@ -652,12 +654,22 @@ impl Snapshots {
             let generation = self.generation;
             let stream = self.stream;
             let listed = key.clone();
+            // The paths a folder's own listing will name, to ask Git which of them it ignores.
+            let moved = match (&source, key.1) {
+                (Projected::Read(Read::Sessions(request)), None) => match request.as_ref() {
+                    SessionsRequest::Folder { root, .. } => {
+                        Some((PathBuf::from(root), entry.reading.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
             tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), "subscription snapshot scheduled");
             self.reads.spawn(async move {
                 let started = Instant::now();
                 tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), "subscription snapshot read started");
                 let result = timeout(Duration::from_secs(60), async {
-                    match source {
+                    let value = match source {
                         Projected::Read(read) => read_value(offers, caller, read).await,
                         Projected::Agent(session) => {
                             Ok(Value::Sessions(Box::new(SessionsReply::Sessions {
@@ -733,12 +745,28 @@ impl Snapshots {
                             .events
                             .current(&key.0)
                             .context("no state has been published for this topic"),
-                    }
+                    }?;
+                    let ignored = match moved {
+                        Some((root, Touched::Some(paths))) => {
+                            tokio::task::spawn_blocking(move || {
+                                crate::fs::git_read::ignored(&root, &paths)
+                            })
+                            .await
+                            .context("asking Git what it ignores stopped")?
+                        }
+                        _ => Vec::new(),
+                    };
+
+                    anyhow::Ok((value, ignored))
                 })
                 .await
                 .context("snapshot read timed out")
                 .and_then(|r| r);
                 tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), success = result.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "subscription snapshot source completed");
+                let (result, ignored) = match result {
+                    Ok((value, ignored)) => (Ok(value), ignored),
+                    Err(error) => (Err(error), Vec::new()),
+                };
                 let result = match result {
                     Ok(value) => tokio::task::spawn_blocking(move || {
                         let value = shown(&listed, value);
@@ -759,6 +787,7 @@ impl Snapshots {
                     generation,
                     key,
                     result,
+                    ignored,
                 }
             });
         }
@@ -784,6 +813,7 @@ impl Snapshots {
             generation,
             key,
             result,
+            ignored,
         } = match result {
             Ok(completed) => completed,
             Err(error) if error.is_cancelled() => return Ok(None),
@@ -868,7 +898,7 @@ impl Snapshots {
                     .checked_add(1)
                     .context("snapshot revision exhausted")?;
                 entry.sent = self.revision;
-                let value = named(delta.unwrap_or(value), touched);
+                let value = named(delta.unwrap_or(value), touched, ignored);
                 let sent = match &value {
                     Value::SessionsDelta(_) | Value::ExternalDelta(_) => measure_encoded(&value)?,
                     _ => bytes,
@@ -903,12 +933,17 @@ impl Snapshots {
     }
 }
 
-/// `value`, a folder's listing, with the paths that changed since the one before it.
-fn named(value: Value, touched: Touched) -> Value {
+/// `value`, a folder's listing, with the paths that changed since the one before it and those
+/// of them Git ignores.
+fn named(value: Value, touched: Touched, unseen: Vec<String>) -> Value {
     match value {
         Value::Sessions(mut reply) => {
-            if let SessionsReply::Tree { changed, .. } = reply.as_mut() {
+            if let SessionsReply::Tree {
+                changed, ignored, ..
+            } = reply.as_mut()
+            {
                 *changed = touched.into_list();
+                *ignored = unseen;
             }
 
             Value::Sessions(reply)

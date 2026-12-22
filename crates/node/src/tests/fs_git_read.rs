@@ -222,3 +222,38 @@ fn a_head_is_kept_until_a_commit_and_a_missing_one_is_not() {
     assert_ne!(second, first);
     assert_eq!(asks.get(), 4);
 }
+
+#[test]
+fn only_what_git_ignores_is_named_ignored() {
+    if !has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+
+    let root = tempfile::tempdir().expect("a temp folder");
+    let repo = root.path();
+    run(repo, &["init", "-q"]);
+    fs::create_dir_all(repo.join("dist")).expect("a folder");
+    fs::write(repo.join(".gitignore"), "dist/*.js\nlogs/\n").expect("a file");
+    fs::write(repo.join("dist/kept.js"), "a").expect("a file");
+    run(repo, &["add", "-f", ".gitignore", "dist/kept.js"]);
+    fs::create_dir_all(repo.join("logs")).expect("a folder");
+
+    let asked: Vec<String> = [
+        ".git/index",
+        "dist/chunk-gone.js",
+        "dist/kept.js",
+        "logs/run.log",
+        "new file.rs",
+    ]
+    .map(str::to_owned)
+    .into();
+
+    assert_eq!(
+        ignored(repo, &asked),
+        ["dist/chunk-gone.js", "logs/run.log"]
+    );
+    assert!(ignored(repo, &asked[4..]).is_empty(), "nothing ignored");
+    let outside = tempfile::tempdir().expect("a temp folder");
+    assert!(ignored(outside.path(), &asked).is_empty());
+}

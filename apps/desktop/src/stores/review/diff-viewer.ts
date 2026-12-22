@@ -35,6 +35,8 @@ export interface DiffState {
   /// stay in it with no height, so a hidden open editor keeps its place.
   list: readonly DiffFile[];
   loading: boolean;
+  /// A read the Refresh button asked for runs.
+  asked: boolean;
   error: string;
   sending: boolean;
   /// A short line in the header, for two seconds.
@@ -137,7 +139,7 @@ export class Viewer {
     }
 
     this.store = createStore<DiffState>(() => ({
-      view: null, list: [], loading: false, error: "", sending: false, flash: "", filter, hit: null, split: loadFlag(SPLIT_KEY, false), files: loadFlag(FILES_KEY, true), narrow: false,
+      view: null, list: [], loading: false, asked: false, error: "", sending: false, flash: "", filter, hit: null, split: loadFlag(SPLIT_KEY, false), files: loadFlag(FILES_KEY, true), narrow: false,
       uncommitted: false, folded, closedFolders: new Set(), filteredClosedFolders: new Set(), pending: new Set(), cur: null, revealTree: 0,
       draft: src.readOnly ? [] : loadDraft(src.review.key), editors: new Map(), orphaned: new Set(),
     }));

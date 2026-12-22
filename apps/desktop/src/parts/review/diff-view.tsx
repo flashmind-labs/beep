@@ -82,7 +82,7 @@ function useRootEvents(v: Viewer) {
 
 const Toolbar = memo(function Toolbar({ v, files }: { v: Viewer; files: Files }) {
   const s = useStore(v.store, useShallow(s => ({
-    view: s.view, loading: s.loading, filter: s.filter, split: s.split, uncommitted: s.uncommitted, flash: s.flash,
+    view: s.view, loading: s.loading, asked: s.asked, filter: s.filter, split: s.split, uncommitted: s.uncommitted, flash: s.flash,
     comments: s.draft.length, sending: s.sending, allFolded: allFolded(shown(s), s.folded),
     found: hits(s).length, foundAt: hits(s).findIndex(hit => sameHit(hit, s.hit)),
   })));
@@ -103,7 +103,7 @@ const Toolbar = memo(function Toolbar({ v, files }: { v: Viewer; files: Files })
       keepCurrent(v, () => { v.set({ split }); remeasure(v); });
     }}
     onUncommitted={() => { v.set({ uncommitted: !v.state.uncommitted }); void load(v); }}
-    onFold={() => foldAll(v, !allFolded(shown(v.state), v.state.folded))} onRefresh={() => void load(v)} onSend={() => void sendReview(v)} />;
+    onFold={() => foldAll(v, !allFolded(shown(v.state), v.state.folded))} onRefresh={() => { v.set({ asked: true }); void load(v).finally(() => v.set({ asked: false })); }} onSend={() => void sendReview(v)} />;
 });
 
 const Tree = memo(function Tree({ v, scroller }: { v: Viewer; scroller: HTMLElement }) {

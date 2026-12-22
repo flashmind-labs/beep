@@ -454,7 +454,9 @@ fn a_folder_update_kept_for_a_hidden_window_names_the_paths_of_those_it_replaced
     let machine = iroh::SecretKey::generate().public();
     let mut latest = Latest::default();
     let listing = |paths: &[&str]| Update {
-        data: Some(serde_json::json!({ "Sessions": { "Tree": { "tree": {}, "changed": paths } } })),
+        data: Some(
+            serde_json::json!({ "Sessions": { "Tree": { "tree": {}, "changed": paths, "ignored": [] } } }),
+        ),
         ..update(machine, 1, "files")
     };
 

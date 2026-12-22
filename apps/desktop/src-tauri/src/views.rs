@@ -8,7 +8,7 @@ use crate::{
         Fleet,
         outbox::WindowOutbox,
         session_mirror::Rows,
-        view_signal::{Change, LiveRow, Update, View, Wants, changed_paths},
+        view_signal::{Change, LiveRow, Update, View, Wants, changed_paths, ignored_paths},
     },
     machines::terminals,
 };
@@ -228,6 +228,7 @@ fn files_heard(app: &AppHandle, machine: EndpointId, update: Update) {
 async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
     loop {
         let changed = changed_paths(&update);
+        let ignored = ignored_paths(&update);
         let views = files_live::read(&app, machine, &update.topic, &changed).await;
         let events = app.state::<WindowOutbox>();
 
@@ -236,7 +237,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
                 machine,
                 update.topic.clone(),
                 update.revision,
-                json!({ "views": views, "changed": changed }),
+                json!({ "views": views, "changed": changed, "ignored": ignored }),
             );
         } else if !update.initial {
             // Nothing to read: the windows still hear that the folder changed.

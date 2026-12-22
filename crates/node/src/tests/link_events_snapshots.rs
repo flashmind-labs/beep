@@ -66,6 +66,7 @@ async fn session_process_topics_read_children_and_follow_process_changes() {
             generation,
             key,
             result: Ok((result, bytes, digest)),
+            ignored: Vec::new(),
         }
     });
     let Some(Reply::Snapshot(changed)) = stepped_snapshot(&mut snapshots).await else {
@@ -191,6 +192,7 @@ async fn recovery_after_a_read_error_resends_identical_state() {
             generation: 0,
             key: failed,
             result: Err(anyhow::anyhow!("temporary read failure")),
+            ignored: Vec::new(),
         }
     });
     assert!(matches!(
@@ -208,6 +210,7 @@ async fn recovery_after_a_read_error_resends_identical_state() {
             generation: 0,
             key,
             result: Ok((restored, bytes, digest)),
+            ignored: Vec::new(),
         }
     });
     let Some(Reply::Snapshot(snapshot)) = snapshots.next().await.unwrap().map(|(_, reply)| reply)
@@ -417,6 +420,7 @@ async fn a_failing_git_read_backs_off_until_it_succeeds() {
             generation,
             key: completed,
             result: Ok((value, bytes, digest)),
+            ignored: Vec::new(),
         }
     });
     assert!(matches!(
@@ -659,6 +663,7 @@ async fn heard(snapshots: &mut Snapshots, value: Value) -> Option<Reply> {
             generation,
             key,
             result: Ok((value, bytes, digest)),
+            ignored: Vec::new(),
         }
     });
 
@@ -818,6 +823,7 @@ async fn a_minute_of_running_sessions_sends_far_fewer_agents_bytes() {
                     generation,
                     key: completed,
                     result: Ok((value, bytes, digest)),
+                    ignored: Vec::new(),
                 }
             });
 
@@ -934,6 +940,7 @@ async fn external_query_sends_deltas_only_when_follower_opts_in() {
                 generation,
                 key,
                 result: Ok((value, bytes, digest)),
+                ignored: Vec::new(),
             }
         });
     };

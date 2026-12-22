@@ -841,6 +841,9 @@ pub enum SessionsReply {
         tree: crate::WorkTree,
         #[serde(default)]
         changed: Vec<String>,
+        /// The `changed` paths Git ignores: no diff or history reads them.
+        #[serde(default)]
+        ignored: Vec<String>,
     },
     /// The answer to `WriteFile` (relative to its root), or `UploadFile`
     /// (an absolute path on the host).

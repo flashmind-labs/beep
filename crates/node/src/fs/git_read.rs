@@ -15,9 +15,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{LazyLock, Mutex},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -369,6 +371,49 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
         .env("LC_ALL", "C")
         .stdin(Stdio::null());
     command
+}
+
+/// Which of `paths`, relative to `dir`, Git ignores, a removed file included; a tracked one
+/// never is. None when Git cannot say, as outside a checkout or for a path in a submodule.
+pub(crate) fn ignored<'a>(dir: &Path, paths: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let asked: Vec<&str> = paths
+        .into_iter()
+        .map(String::as_str)
+        .filter(|path| *path != ".git" && !path.starts_with(".git/"))
+        .collect();
+    if asked.is_empty() || git_dir(dir).is_none() {
+        return Vec::new();
+    }
+
+    let run = || -> std::io::Result<std::process::Output> {
+        let mut child = git_command(dir, &["check-ignore", "-z", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdin = child.stdin.take();
+
+        // Written from its own thread: git answers while it reads.
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                if let Some(mut stdin) = stdin {
+                    // A git that stopped early says so by its status.
+                    let _ = stdin.write_all(asked.join("\0").as_bytes());
+                }
+            });
+            child.wait_with_output()
+        })
+    };
+    let out = run();
+    crate::process::finished("git", &out);
+
+    match out {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .split_terminator('\0')
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The bytes `git <args>` printed in `dir`; its error output when it failed.

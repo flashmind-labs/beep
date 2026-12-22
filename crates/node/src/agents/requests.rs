@@ -980,6 +980,7 @@ async fn folder_reply(
             SessionsReply::Tree {
                 tree,
                 changed: Vec::new(),
+                ignored: Vec::new(),
             }
         })
     })
