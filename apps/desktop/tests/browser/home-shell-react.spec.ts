@@ -26,7 +26,7 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
   const item = (number: number, title: string) => ({ host: "example.test", repo: "org/repo", number, title, kind: "issue", url: `https://example.test/org/repo/issues/${number}`, updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
   const git = { hosts: [{ error: null }], items: [item(1, "First issue"), item(2, "Second issue")] };
   await openDesktop(page, false, { git_items: git });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
+  await page.getByRole("tab", { name: /^Issues/ }).click();
   const second = page.getByRole("button", { name: /Second issue/ });
   await expect(second).toBeVisible();
   await second.focus();
@@ -39,7 +39,7 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
 test("Git issue list loads more rows while scrolling", async ({ page }) => {
   const items = Array.from({ length: 40 }, (_, index) => ({ host: "example.test", repo: "org/repo", number: index + 1, title: `Issue ${index + 1}`, kind: "issue", url: `https://example.test/org/repo/issues/${index + 1}`, updated_at: 100 - index, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] }));
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items } });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
+  await page.getByRole("tab", { name: /^Issues/ }).click();
   await expect(page.getByRole("button", { name: /Issue 1(?:\s|$)/ })).toBeVisible();
   await expect.poll(async () => {
     await page.locator("#view").evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -47,42 +47,49 @@ test("Git issue list loads more rows while scrolling", async ({ page }) => {
   }).toBe(1);
 });
 
-test("Home lists pull requests and issues as a card per repository, with their buttons under the pointer", async ({ page }) => {
+test("Home lists pull requests and issues in separate tabs as a card per repository, with their buttons under the pointer", async ({ page }) => {
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
   const many = Array.from({ length: 12 }, (_, index) => item(10 + index, "issue", "other/long"));
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
-  const cards = page.locator("#sec-git .bd-projects > .pl"), card = cards.filter({ hasText: "example/widget" });
-  await expect(cards).toHaveCount(2);
-  await expect(card.locator(".pl-row.repo")).toContainText("1 PR · 2 issues");
-  await expect(card.locator(".it")).toHaveCount(3);
 
-  const row = card.locator(".it", { hasText: "Change 1" }), review = row.getByRole("button", { name: "Review", exact: true });
+  await page.getByRole("tab", { name: /^PRs\s+1$/ }).click();
+  const prCards = page.locator("#sec-prs .bd-projects > .pl"), prCard = prCards.filter({ hasText: "example/widget" });
+  await expect(prCards).toHaveCount(1);
+  await expect(prCard.locator(".pl-row.repo")).toContainText("1 PR");
+  await expect(prCard.locator(".it")).toHaveCount(1);
+
+  const row = prCard.locator(".it", { hasText: "Change 1" }), review = row.getByRole("button", { name: "Review", exact: true });
   await expect(review).toHaveCount(0);
   await row.hover();
   await expect(review).toBeVisible();
 
+  await page.getByRole("tab", { name: /^Issues\s+14$/ }).click();
+  const issueCards = page.locator("#sec-issues .bd-projects > .pl"), issueCard = issueCards.filter({ hasText: "example/widget" });
+  await expect(issueCards).toHaveCount(2);
+  await expect(issueCard.locator(".pl-row.repo")).toContainText("2 issues");
+  await expect(issueCard.locator(".it")).toHaveCount(2);
+
   // A card with many items keeps its height and scrolls them.
-  const long = cards.filter({ hasText: "other/long" }).locator(".pl-body");
+  const long = issueCards.filter({ hasText: "other/long" }).locator(".pl-body");
   await expect(long.locator(".it")).toHaveCount(12);
   expect(await long.evaluate(body => body.scrollHeight > body.clientHeight)).toBe(true);
 });
 
-test("Home PRs and issues defers desktop PR session lookups until hover and handles many authored PRs on phone without freezing", async ({ page }) => {
+test("Home PRs defers desktop PR session lookups until hover and handles many authored PRs on phone without freezing", async ({ page }) => {
   const prs = Array.from({ length: 24 }, (_, index) => ({
     host: "example.test", repo: "example/widget", number: index + 1, title: `Authored PR ${index + 1}`,
     kind: "pull_request", url: `https://example.test/example/widget/pull/${index + 1}`, updated_at: 1000 - index,
     authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [],
   }));
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
-  await expect(page.locator("#sec-git .it")).toHaveCount(24);
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+  await expect(page.locator("#sec-prs .it")).toHaveCount(24);
 
   // Desktop does not start PR session lookups for unhovered rows.
   const lookups = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_find_prompts").map(call => call.args.query));
   expect(await lookups()).toEqual([]);
 
-  const first = page.locator("#sec-git .it", { hasText: "Authored PR 1" }).first();
+  const first = page.locator("#sec-prs .it", { hasText: "Authored PR 1" }).first();
   await first.hover();
   await expect(first.getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
   expect(await lookups()).toEqual(["https://example.test/example/widget/pull/1"]);
@@ -90,9 +97,9 @@ test("Home PRs and issues defers desktop PR session lookups until hover and hand
   // Phone layout mounts row actions up front and resolves all 24 authored PRs without an exponential redraw storm.
   await page.setViewportSize({ width: 390, height: 844 });
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
-  await expect(page.locator("#sec-git .it")).toHaveCount(24);
-  await expect(page.locator("#sec-git .it").first().getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+  await expect(page.locator("#sec-prs .it")).toHaveCount(24);
+  await expect(page.locator("#sec-prs .it").first().getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
   expect((await lookups()).length).toBe(24);
 });
 
@@ -102,8 +109,11 @@ test("Home keeps pull requests and issues to this week or one day, a day back at
   await page.clock.setFixedTime(now);
   const item = (number: number, ago: number) => ({ host: "example.test", repo: "example/widget", number, title: `Change ${number}`, kind: "issue", url: `https://example.test/example/widget/${number}`, updated_at: now - ago, authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
   await openDesktop(page, false, { git_items: { hosts: [], items: [item(1, hour), item(2, 26 * hour), item(3, 72 * hour), item(4, 240 * hour)] }, agent_hosts: [] });
-  await page.getByRole("tab", { name: "PRs and issues" }).click();
-  const rows = page.locator("#sec-git .it"), period = (name: string | RegExp) => page.getByRole("radio", { name });
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+  await expect(page.locator("#sec-prs")).toContainText("No open pull requests.");
+
+  await page.getByRole("tab", { name: /^Issues/ }).click();
+  const rows = page.locator("#sec-issues .it"), period = (name: string | RegExp) => page.getByRole("radio", { name });
   await expect(rows).toHaveCount(4);
 
   await period("This week").click();
@@ -121,7 +131,7 @@ test("Home keeps pull requests and issues to this week or one day, a day back at
   await page.getByRole("button", { name: "Previous day" }).click();
   await expect(period(/Jan 13/)).toHaveAttribute("aria-checked", "true");
   await expect(rows).toHaveCount(0);
-  await expect(page.locator("#sec-git")).toContainText("No pull request or issue changed in that time.");
+  await expect(page.locator("#sec-issues")).toContainText("No issue changed in that time.");
 
   await page.getByRole("button", { name: "Next day" }).click();
   await expect(rows).toContainText("Change 2");

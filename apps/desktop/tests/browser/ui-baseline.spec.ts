@@ -323,19 +323,25 @@ test("home machines", async ({ page }) => {
 
 test("home PRs and issues sorted", async ({ page }) => {
   const items = gitItems.map(item => ({ ...item, opened_at: NOW - item.number * 3_600_000 }));
-  const sortBy = async (label: string) => {
-    await page.getByRole("button", { name: /Sort PRs and issues/ }).click();
+  const sortBy = async (kind: RegExp, label: string) => {
+    await page.getByRole("button", { name: kind }).click();
     await page.getByRole("menuitemradio", { name: label }).click();
   };
   await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] } });
-  await page.getByRole("tab", { name: /PRs and issues/ }).click();
-  await expect(page.locator("#sec-git .pl-row.repo")).toHaveCount(4);
+  await page.getByRole("tab", { name: /^PRs\s+5$/ }).click();
+  await expect(page.locator("#sec-prs .pl-row.repo")).toHaveCount(3);
   // The sort orders the cards, then each card's items.
-  await sortBy("Recent activity");
-  await expect(page.locator("#sec-git .pl-row.it .num")).toHaveText(["#412", "#398", "#377", "#88", "#85", "#31", "#14", "#12"]);
+  await sortBy(/Sort PRs/, "Recent activity");
+  await expect(page.locator("#sec-prs .pl-row.it .num")).toHaveText(["#412", "#398", "#88", "#85", "#31"]);
   await baseline(page, "home-git-activity");
-  await sortBy("Newest");
-  await expect(page.locator("#sec-git .pl-row.it .num")).toHaveText(["#12", "#14", "#31", "#85", "#88", "#377", "#398", "#412"]);
+  await sortBy(/Sort PRs/, "Newest");
+  await expect(page.locator("#sec-prs .pl-row.it .num")).toHaveText(["#31", "#85", "#88", "#398", "#412"]);
+
+  await page.getByRole("tab", { name: /^Issues\s+3$/ }).click();
+  await expect(page.locator("#sec-issues .pl-row.repo")).toHaveCount(3);
+  await expect(page.locator("#sec-issues .pl-row.it .num")).toHaveText(["#12", "#14", "#377"]);
+  await sortBy(/Sort issues/, "Recent activity");
+  await expect(page.locator("#sec-issues .pl-row.it .num")).toHaveText(["#14", "#377", "#12"]);
 });
 
 test("sidebar groups folded and collapsed", async ({ page }) => {

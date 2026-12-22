@@ -41,27 +41,31 @@ function ConnectingView({ stuck: isStuck, text, retry, log }: { stuck: boolean; 
   return <div className="cc-conn stuck">{pulse}<b>Still connecting to your machines</b><span className="why">{text}</span><div className="acts"><Button look="primary" onClick={retry}>Retry now</Button><Button onClick={log}>Show log</Button></div></div>;
 }
 
-function HomeGit({ view }: { view: GitItemsView }) {
+function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; items: GitItemRow[]; hosts: GitItemsView["hosts"] }) {
   const [sort, setSort] = useState(() => parseGitSort(getItem(SORT_KEY)));
   const changeSort = (value: GitSort) => { setSort(value); setItem(SORT_KEY, value); };
   const [period, setPeriod] = useState(keptPeriod);
   const changePeriod = (next: GitPeriod) => { keptPeriod = next; setPeriod(next); };
   const now = Date.now(), back = period.kind === "day" ? period.back : 0;
   const periods = [{ id: "all", label: "All" }, { id: "week", label: "This week" }, { id: "day", label: dayLabel(back, now) }] as const;
-  const items = inPeriod(view.items, period, sort, now);
+  const items = inPeriod(allItems, period, sort, now);
+  const isPr = kind === "pull_request";
+  const empty = period.kind === "all"
+    ? (isPr ? "No open pull requests." : "No open issues.")
+    : (isPr ? "No pull request changed in that time." : "No issue changed in that time.");
 
-  return <div className="cc-git" id="sec-git">{[state.gitError, ...view.hosts.map(host => host.error)].filter(Boolean).map((error, index) => <div className="cc-note" key={index}><span className="ddot bad" /><span>{error}</span></div>)}
+  return <div className="cc-git" id={isPr ? "sec-prs" : "sec-issues"}>{[state.gitError, ...hosts.map(host => host.error)].filter(Boolean).map((error, index) => <div className="cc-note" key={index}><span className="ddot bad" /><span>{error}</span></div>)}
     <div className="home-sort">
-      <Segmented label="Period" options={periods} value={period.kind} onChange={kind => changePeriod(kind === "day" ? { kind, back } : { kind })}/>
+      <Segmented label="Period" options={periods} value={period.kind} onChange={periodKind => changePeriod(periodKind === "day" ? { kind: periodKind, back } : { kind: periodKind })}/>
       {period.kind === "day" && <>
         <Button look="quiet" small aria-label="Previous day" onClick={() => changePeriod({ kind: "day", back: back + 1 })}><Icon name="back" size={12}/></Button>
         <Button look="quiet" small aria-label="Next day" disabled={back === 0} onClick={() => changePeriod({ kind: "day", back: back - 1 })}><Icon name="chev" size={12}/></Button>
       </>}
       <span className="sp"/>
-      <Dropdown label="Sort PRs and issues" options={GIT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/>
+      <Dropdown label={isPr ? "Sort PRs" : "Sort issues"} options={GIT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/>
     </div>
     {items.length ? <RepoCards repos={repoLines({ items }, sort)} sort={sort} open={openUrl} />
-      : <div className="cc-empty"><span>{period.kind === "all" ? "No open pull requests or issues." : "No pull request or issue changed in that time."}</span></div>}
+      : <div className="cc-empty"><span>{empty}</span></div>}
   </div>;
 }
 
@@ -86,7 +90,7 @@ export let homeTab: HomeTab = "overview";
 /// The tab each section Home can jump to sits on.
 const TAB_OF: Record<string, HomeTab> = {
   "sec-needs": "overview", "sec-running": "overview",
-  "sec-git": "git", "sec-machines": "machines",
+  "sec-prs": "prs", "sec-issues": "issues", "sec-machines": "machines",
 };
 
 /// The phone's tab bar lights Machines for Home's Machines tab. An event, since the bar's
@@ -123,9 +127,13 @@ let lowDiskIds: ReadonlySet<string> = new Set();
 function page(home: HomeView) {
   const { machines, running } = home;
   const projects = projectRows() || [], git = state.git;
+  const gitOn = !!git?.hosts?.length || projects.length > 0 || !!state.gitError;
+  const prs = git?.items.filter(item => item.kind === "pull_request") ?? [];
+  const issues = git?.items.filter(item => item.kind === "issue") ?? [];
   const tabs: { key: HomeTab; label: string; count: number | null; on: boolean }[] = [
     { key: "overview", label: "Board", count: null, on: true },
-    { key: "git", label: "PRs and issues", count: git?.items.length ?? 0, on: !!git?.hosts?.length || projects.length > 0 || !!state.gitError },
+    { key: "prs", label: "PRs", count: prs.length, on: gitOn },
+    { key: "issues", label: "Issues", count: issues.length, on: gitOn },
     { key: "machines", label: "Machines", count: null, on: !!machines },
   ];
   const shownTabs = tabs.filter(t => t.on);
@@ -141,7 +149,10 @@ function page(home: HomeView) {
     useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low,
     // The board's switch shows while a session is open: without one there is nothing to review.
     tools: tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
-    content: tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} /> : tab.key === "git" ? <HomeGit view={git || { items: [], hosts: [] }} /> : machines ? <HomeMachines machines={machines} /> : null,
+    content: tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} />
+      : tab.key === "prs" ? <HomeGit kind="pull_request" items={prs} hosts={git?.hosts ?? []} />
+      : tab.key === "issues" ? <HomeGit kind="issue" items={issues} hosts={git?.hosts ?? []} />
+      : machines ? <HomeMachines machines={machines} /> : null,
     tabs: shownTabs, selected: tab.key, open: openHomeTab };
 }
 

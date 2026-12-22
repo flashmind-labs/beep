@@ -30,7 +30,8 @@ test("the tab bar lights the tab that owns the page", () => {
 
 test("Back goes up one step and is absent on a tab's first page", () => {
   assert.equal(backTo(at({})), null);
-  assert.equal(backTo(at({ homeTab: "git" })), "overview");
+  assert.equal(backTo(at({ homeTab: "prs" })), "overview");
+  assert.equal(backTo(at({ homeTab: "issues" })), "overview");
   assert.equal(backTo(at({ page: "projects" })), null);
   assert.equal(backTo(at({ page: "projects", picked: "x" })), "projects");
   assert.equal(backTo(at({ page: "projects", picked: "x", tile: true })), "tile");

@@ -1,4 +1,4 @@
-// Home's Open PRs and issues tab, and importing a repo from it.
+// Home's PRs and Issues tabs, and importing a repo from them.
 import { reason } from "../../ui/format.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { importFound } from "../../stores/addproject/addproject-state.ts";

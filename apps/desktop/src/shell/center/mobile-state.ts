@@ -41,7 +41,7 @@ export function backTo(at: MobileAt): BackTo | null {
   if (!at.page) return null;
 
   switch (at.page) {
-    case "home": return at.homeTab === "git" ? "overview" : null;
+    case "home": return at.homeTab === "prs" || at.homeTab === "issues" ? "overview" : null;
     case "projects": return at.tile ? "tile" : at.picked ? "projects" : null;
     case "terminals": return at.terminal ? "terminals" : null;
     case "pane": return at.paneView === "agents" ? null : "history";

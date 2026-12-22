@@ -118,17 +118,19 @@ body.cbody
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="false" role="tab" type="button"] "Board"
-              button [aria-selected="true" role="tab" type="button"] "PRs and issues"
-                span.n "8"
+              button [aria-selected="true" role="tab" type="button"] "PRs"
+                span.n "5"
+              button [aria-selected="false" role="tab" type="button"] "Issues"
+                span.n "3"
               button [aria-selected="false" role="tab" type="button"] "Machines"
-          div#sec-git.cc-git
+          div#sec-prs.cc-git
             div.home-sort
               div.hv-seg [aria-label="Period" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
                 button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
                 button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "This week"
                 button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
               span.sp
-              button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs and issues Recent activity" data-focused="true" data-rac data-react-aria-pressable="true" tabindex="0" type="button"] (focused)
+              button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs Recent activity" data-focused="true" data-rac data-react-aria-pressable="true" tabindex="0" type="button"] (focused)
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                 span "Recent activity"
                 svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
@@ -137,7 +139,7 @@ body.cbody
                 div.pl-row.repo
                   span.t
                     b [title="agent/plugins"] "agent/plugins"
-                    span.dim "2 PRs · 1 issue"
+                    span.dim "2 PRs"
                   span.r
                     span.age "3 h"
                     span.acts
@@ -161,14 +163,6 @@ body.cbody
                     span.r
                       span.bad.chip "checks failing"
                       span.age "1 d"
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/agent/plugins/377" type="button"]
-                      span.num "# 377"
-                      b "Tool calls should be shown in one place"
-                    span.r
-                      span.age "4 d"
               section.cc-panel.pl
                 div.pl-row.repo
                   span.t
@@ -199,7 +193,7 @@ body.cbody
                 div.pl-row.repo
                   span.t
                     b [title="cli/runner"] "cli/runner"
-                    span.dim "1 PR · 1 issue"
+                    span.dim "1 PR"
                   span.r
                     span.age "2 d"
                     span.acts
@@ -213,32 +207,6 @@ body.cbody
                       b "fix: timeouts other than the default are honoured"
                     span.r
                       span.age "2 d"
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/cli/runner/14" type="button"]
-                      span.num "# 14"
-                      b "Exit code is lost in a pipe"
-                    span.r
-                      span.age "3 d"
-              section.cc-panel.pl
-                div.pl-row.repo
-                  span.t
-                    b [title="lib/parser"] "lib/parser"
-                    span.dim "1 issue"
-                  span.r
-                    span.age "7 d"
-                    span.acts
-                      button.dbtn.small [type="button"] "Import project"
-                div.pl-body
-                  div.it.pl-row
-                    span.ic
-                      svg [fill="none" height="13" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    button.t [title="https://example.test/lib/parser/12" type="button"]
-                      span.num "# 12"
-                      b "Tables break on nested pipes"
-                    span.r
-                      span.age "7 d"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

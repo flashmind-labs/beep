@@ -5,7 +5,7 @@ import { Button } from "../../ui/kit.tsx";
 import { HazeArt } from "../../ui/painted-art.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
-export type HomeTab = "overview" | "git" | "machines";
+export type HomeTab = "overview" | "prs" | "issues" | "machines";
 
 interface HomeShellProps {
   machines: MachineCard[] | null;
