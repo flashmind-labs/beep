@@ -46,6 +46,19 @@ fn live() -> Live {
     )
 }
 
+fn live_agent(agent: &str) -> Live {
+    Live::new(
+        SessionInfo {
+            id: "a3f9c1".into(),
+            agent: agent.into(),
+            cwd: "/srv/project".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    )
+}
+
 fn thought(text: &str) -> SessionUpdate {
     update(json!({"sessionUpdate": "agent_thought_chunk",
         "content": {"type": "text", "text": text}}))
@@ -932,6 +945,34 @@ fn a_codex_subagent_shows_on_its_spawn_and_takes_its_rollouts_steps() {
         live.transcript(10).0[1].text,
         "sleep_test [completed]\n[steps] 0"
     );
+}
+
+#[test]
+fn a_codex_subagent_woken_past_a_full_tail_still_ends() {
+    let mut live = live_agent("codex");
+    let activity = |id: &str, kind: &str| {
+        update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "sleep_test",
+            "kind": "other", "status": "completed",
+            "rawInput": {"agentThreadId": "t1", "agentPath": "/root/sleep_test",
+                "activityKind": kind}
+        }))
+    };
+    live.apply(&activity("start", "started"));
+    live.apply(&activity("end1", "completed"));
+
+    for at in 0..=TAIL_ENTRIES {
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": format!("read{at}"),
+            "title": "Read README.md", "kind": "read", "status": "completed"
+        })));
+    }
+
+    live.apply(&activity("wake", "interacted"));
+    assert_eq!(live.info.state.subagents, 1);
+
+    live.apply(&activity("end2", "completed"));
+    assert_eq!(live.info.state.subagents, 0);
 }
 
 #[test]

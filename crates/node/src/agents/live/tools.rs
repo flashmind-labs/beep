@@ -316,8 +316,6 @@ impl Live {
         {
             tool.title = title;
         }
-        self.register_codex_threads(&call.tool_call_id, subagent.as_ref());
-
         tool.subagent = subagent;
         let pictures = self.tool_output(&mut tool, &call.content);
         if self.open_thought.is_none() {
@@ -352,6 +350,7 @@ impl Live {
                 if let Some(fallen) = fallen {
                     self.tools.remove(&fallen);
                 }
+                self.register_codex_threads(&call.tool_call_id, tool.subagent.as_ref());
                 self.tools.insert(call.tool_call_id.clone(), tool);
                 self.write_tool(&parent);
             }
@@ -403,6 +402,9 @@ impl Live {
                 if let Some(entry) = self.entry_mut(tool.entry) {
                     entry.tool = Some(tool.details.clone());
                 }
+                // Pushing its entry can prune the threads of calls `tools`
+                // does not hold, so its own are named after that.
+                self.register_codex_threads(&call.tool_call_id, tool.subagent.as_ref());
                 self.tools.insert(call.tool_call_id.clone(), tool);
                 self.write_tool(&call.tool_call_id);
             }
