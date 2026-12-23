@@ -55,7 +55,7 @@ look for them by hand.
 import argparse, html, json, os, re, subprocess, sys
 from pathlib import Path
 
-SKIP = {"target", "node_modules", ".git", ".worktrees", "dist", "build", "gen", "__pycache__", ".venv", "venv"}
+SKIP = {"target", "node_modules", ".git", ".worktrees", "dist", "build", "gen", "__pycache__", ".venv", "venv", "patches"}
 
 
 # ---------- reading imports ----------

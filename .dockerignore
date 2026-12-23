@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates/
 crates/*/target/
+!patches/
 # A workspace member: cargo reads its manifest and sources, never builds it here.
 !apps/
 apps/*

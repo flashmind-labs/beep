@@ -219,3 +219,8 @@ opt-level = 3
 
 [profile.dev.package.zlib-rs]
 opt-level = 3
+
+# netwatch 0.20.2 plus a retry after a failed UDP rebind (#1706). Drop it once
+# iroh pulls a release with n0-computer/net-tools#200 fixed.
+[patch.crates-io]
+netwatch = { path = "patches/netwatch" }
