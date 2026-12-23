@@ -7,6 +7,13 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.33] - 2026-12-23
+
+### Fixed
+
+- Desktop recovers by itself after a network change. If it could not reopen its network port at once, it stayed on a slow relay and kept losing the connection until restart. It now keeps retrying until the connection is back.
+- A long Codex session on this computer no longer shows as working after Beep restarts when a subagent it reused has finished.
+
 ## [0.11.32] - 2026-12-22
 
 ### Added
