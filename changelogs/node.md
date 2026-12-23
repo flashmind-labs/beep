@@ -2,6 +2,13 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.23] - 2026-12-23
+
+### Fixed
+
+- The node recovers by itself after a network change. If it could not reopen its network port at once, it stayed on a slow relay and kept losing the connection until restart. It now keeps retrying until the connection is back.
+- A long Codex session no longer shows as working after its node restarts when a subagent it reused has finished.
+
 ## [0.9.22] - 2026-12-22
 
 ### Added
