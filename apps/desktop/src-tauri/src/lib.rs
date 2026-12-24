@@ -180,10 +180,12 @@ pub fn run() {
             {
                 bar::hide(window.app_handle());
             }
+            // The command center hears these too: it pauses the page and brings the links back.
             #[cfg(mobile)]
-            WindowEvent::Suspended => platform::notify::set_foreground(false),
-            #[cfg(mobile)]
-            WindowEvent::Resumed => platform::notify::set_foreground(true),
+            WindowEvent::Suspended | WindowEvent::Resumed => {
+                platform::notify::set_foreground(matches!(event, WindowEvent::Resumed));
+                center::window::on_window_event(window, event);
+            }
             WindowEvent::CloseRequested { api, .. } => {
                 #[cfg(desktop)]
                 if !platform::update::relaunching(window.app_handle()) {

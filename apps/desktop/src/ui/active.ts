@@ -1,3 +1,5 @@
+import { onPhone } from "./platform.ts";
+
 // Whether this window's page is on screen, and whether the bar's views are,
 // which the command center draws in a pane it mounts and unmounts. Timers
 // and previews stop while either is off. Rust says when a command center
@@ -192,8 +194,9 @@ if (typeof window !== "undefined") {
   // `event.listen` would also hear other windows hiding and pause this one.
   const own = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.();
   if (own) {
+    // A phone app that shows has the focus: its page may hear `focus` before a late `center-hidden`.
     for (const [name, hidden] of [["center-hidden", true], ["center-shown", false], ["bar-hidden", true], ["bar-shown", false]] as const) {
-      void own.listen(name, () => { nativeHidden = hidden; setHidden(hidden, name); if (hidden) setFocused(false); });
+      void own.listen(name, () => { nativeHidden = hidden; setHidden(hidden, name); if (hidden) setFocused(false); else if (onPhone()) setFocused(true); });
     }
   }
 

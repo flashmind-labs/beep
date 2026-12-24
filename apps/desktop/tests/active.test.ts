@@ -51,6 +51,18 @@ test("interaction resumes a session even while WebKit reports hidden and unfocus
   }
 });
 
+test("a phone app that shows again has the focus, a desktop window may not", t => {
+  t.after(() => { Reflect.deleteProperty(window, "__BEEP_PHONE__"); });
+
+  for (const phone of [false, true]) {
+    Reflect.set(window, "__BEEP_PHONE__", phone);
+    events.dispatchEvent(new Event("focus"));
+    native.get("center-hidden")!();
+    native.get("center-shown")!();
+    assert.equal(windowFocused(), phone);
+  }
+});
+
 test("a shown window only resumes the session when its pane is mounted", () => {
   native.get("center-shown")!();
   const changes: boolean[] = [];

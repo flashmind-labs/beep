@@ -141,8 +141,10 @@ async fn dial(inner: Arc<Inner>, peer: EndpointId) -> EndpointId {
     // Our own addresses: a change means the network came back or moved.
     let mut ours = inner.endpoint.watch_addr();
     let mut network = true;
+    let mut redial = inner.redial.subscribe();
 
     loop {
+        watched::read_and_update(&mut redial, |_| ());
         let notified = inner.wake.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -177,10 +179,12 @@ async fn dial(inner: Arc<Inner>, peer: EndpointId) -> EndpointId {
         let started = Instant::now();
         let connect = timeout(OPEN_TIMEOUT, inner.endpoint.connect(addr, PEER_ALPN));
         tokio::pin!(connect);
-        // Unrelated changes wake us; only a link that appeared cancels the dial.
+        // Unrelated changes wake us; only a link that appeared or a redial, as
+        // this one may be on a dead path, cancels the dial.
         let dialed = loop {
             tokio::select! {
                 dialed = &mut connect => break Some(dialed),
+                _ = redial.changed() => break None,
                 () = &mut notified => {
                     if inner.live(peer).is_some() {
                         break None;
@@ -216,7 +220,8 @@ async fn dial(inner: Arc<Inner>, peer: EndpointId) -> EndpointId {
         }
         // A member that stays away is tried with exponential backoff up to
         // `MAX_RETRY`. One that comes back dials us itself, and a new address
-        // for it or for us, as after a sleep or a Wi-Fi drop, ends the wait early.
+        // for it or for us, as after a sleep or a Wi-Fi drop, or a redial ends
+        // the wait early.
         let pause = sleep(backoff);
         tokio::pin!(pause);
         let mut timed_out = false;
@@ -252,6 +257,10 @@ async fn dial(inner: Arc<Inner>, peer: EndpointId) -> EndpointId {
                 }
                 () = &mut moved => {}
                 () = &mut woke => {}
+                _ = redial.changed() => {
+                    backoff = RETRY;
+                    break;
+                }
                 changed = ours.updated(), if network => {
                     if changed.is_ok() {
                         backoff = RETRY;
@@ -276,9 +285,19 @@ async fn dial(inner: Arc<Inner>, peer: EndpointId) -> EndpointId {
 async fn watch_sleep(inner: Arc<Inner>) {
     let mut wall = SystemTime::now();
     let mut mono = Instant::now();
+    let mut redial = inner.redial.subscribe();
 
     loop {
-        sleep(TICK).await;
+        tokio::select! {
+            () = sleep(TICK) => {}
+            // A phone app back from the background has just dialed every peer
+            // again: the same sleep must not cut the new links.
+            _ = redial.changed() => {
+                (wall, mono) = (SystemTime::now(), Instant::now());
+                continue;
+            }
+        }
+
         let (wall_now, mono_now) = (SystemTime::now(), Instant::now());
         let passed = wall_now
             .duration_since(wall)
@@ -315,7 +334,7 @@ impl Inner {
         }
 
         self.reset_channels();
-        self.addr_wake.notify_waiters();
+        self.redial.send_modify(|n| *n = n.wrapping_add(1));
         self.bump();
     }
 }
