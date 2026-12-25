@@ -79,7 +79,7 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
     let page = done(&pages, &src);
     assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], PAGE_CSP);
     assert!(PAGE_CSP.contains("script-src"));
-    assert!(PAGE_CSP.contains("font-src data: https: beepview:"));
+    assert!(PAGE_CSP.contains(concat!("font-src data: https: ", preview_origin!())));
     assert!(PAGE_CSP.ends_with("sandbox allow-scripts"));
     let url = url::Url::parse(&src).expect("preview URL");
     let asset = url.join("../mermaid.js").expect("relative URL");
@@ -134,7 +134,7 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
         .expect("ASCII");
     assert!(csp.ends_with("sandbox allow-scripts"), "{csp}");
     assert!(
-        csp.contains("img-src data: blob: https: beepview:"),
+        csp.contains(concat!("img-src data: blob: https: ", preview_origin!())),
         "{csp}"
     );
     // The URL without its slash still finds the page.
@@ -142,7 +142,7 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
         done(&pages, src.trim_end_matches('/')).status(),
         StatusCode::OK
     );
-    let missing = |path: &str| done(&pages, &format!("beepview://localhost{path}")).status();
+    let missing = |path: &str| done(&pages, &format!("{}{path}", preview_origin!())).status();
     assert_eq!(missing("/not-a-token"), StatusCode::NOT_FOUND);
     assert_eq!(
         missing(&format!("/{}", Uuid::new_v4())),
@@ -193,7 +193,11 @@ async fn a_page_lists_the_files_it_loaded_once_each() {
             "/srv/project/reports/css/site.css"
         ]
     );
-    assert!(pages.loaded("beepview://localhost/not-a-token/").is_empty());
+    assert!(
+        pages
+            .loaded(concat!(preview_origin!(), "/not-a-token/"))
+            .is_empty()
+    );
 }
 
 #[test]

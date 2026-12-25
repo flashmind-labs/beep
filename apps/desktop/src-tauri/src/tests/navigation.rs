@@ -43,9 +43,13 @@ fn links_cannot_replace_the_ui() {
 fn sandboxed_artifact_frames_can_load() {
     assert!(allowed(&Url::parse("about:blank").unwrap()));
     assert!(allowed(
-        &Url::parse("beepview://localhost/example/").unwrap()
+        &Url::parse(concat!(preview_origin!(), "/example/")).unwrap()
     ));
-    assert!(!allowed(
-        &Url::parse("beepview://example.com/example/").unwrap()
-    ));
+    for other in [
+        "beepview://example.com/example/",
+        "http://beepview.localhost.example.com/example/",
+        "https://beepview.localhost/example/",
+    ] {
+        assert!(!allowed(&Url::parse(other).unwrap()), "{other}");
+    }
 }

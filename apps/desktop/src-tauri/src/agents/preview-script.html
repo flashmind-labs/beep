@@ -18,10 +18,10 @@
     if (!link || link.hasAttribute("download")) return;
 
     const href = link.getAttribute("href").trim();
-    // A protocol-relative web link has no HTTP scheme to inherit from beepview.
+    // A protocol-relative web link must not inherit the preview's own scheme.
     let url;
     try {
-      url = new URL(href.startsWith("//") && location.protocol === "beepview:" ? "https:" + href : href, document.baseURI);
+      url = new URL(href.startsWith("//") ? "https:" + href : href, document.baseURI);
     } catch {
       return;
     }

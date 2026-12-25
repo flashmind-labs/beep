@@ -27,7 +27,7 @@ use crate::{
     error::{DesktopError, Result},
     fleet::{Fleet, Machines, files as direct},
     markdown,
-    navigation::SCHEME,
+    navigation::preview_origin,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::{AGENT_FILE_CHUNK, ReadWorkFile};
@@ -71,12 +71,22 @@ const MAX_REL_DEPTH: usize = 16;
 /// What an HTML artifact's own response allows: its scripts and styles,
 /// inline, from the web or from beside it, and nothing of Beep's.
 /// `sandbox` repeats the frame's.
-const PAGE_CSP: &str = "default-src 'none'; \
-    script-src 'unsafe-inline' 'unsafe-eval' https: beepview:; \
-    style-src 'unsafe-inline' https: beepview:; img-src data: blob: https: beepview:; \
-    font-src data: https: beepview:; media-src data: blob: https: beepview:; \
-    connect-src https: beepview: blob: data:; frame-src 'none'; form-action 'none'; \
-    base-uri 'none'; sandbox allow-scripts";
+const PAGE_CSP: &str = concat!(
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: ",
+    preview_origin!(),
+    "; style-src 'unsafe-inline' https: ",
+    preview_origin!(),
+    "; img-src data: blob: https: ",
+    preview_origin!(),
+    "; font-src data: https: ",
+    preview_origin!(),
+    "; media-src data: blob: https: ",
+    preview_origin!(),
+    "; connect-src https: ",
+    preview_origin!(),
+    " blob: data:; frame-src 'none'; form-action 'none'; ",
+    "base-uri 'none'; sandbox allow-scripts",
+);
 
 const PANE_SCRIPT: &[u8] = include_bytes!("preview-script.html");
 
@@ -293,7 +303,7 @@ impl Pages {
         }
         drop(kept);
 
-        let mut url = url::Url::parse(&format!("{SCHEME}://localhost/{token}/"))
+        let mut url = url::Url::parse(&format!("{}/{token}/", preview_origin!()))
             .expect("the fixed preview URL is valid");
         if !entry.is_empty() {
             url.path_segments_mut()

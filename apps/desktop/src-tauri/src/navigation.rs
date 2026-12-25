@@ -6,6 +6,22 @@ use url::Url;
 /// The scheme HTML artifacts are served from.
 pub const SCHEME: &str = "beepview";
 
+/// The origin of [`SCHEME`]'s pages, as a literal for `concat!`. Android's
+/// WebView and WebView2 have no custom schemes, so wry serves them over http.
+#[cfg(any(target_os = "windows", target_os = "android"))]
+macro_rules! preview_origin {
+    () => {
+        "http://beepview.localhost"
+    };
+}
+#[cfg(not(any(target_os = "windows", target_os = "android")))]
+macro_rules! preview_origin {
+    () => {
+        "beepview://localhost"
+    };
+}
+pub(crate) use preview_origin;
+
 pub(crate) fn guard<'a, R: Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
@@ -22,7 +38,10 @@ fn allowed(url: &Url) -> bool {
     // own origin and are sandboxed without top navigation or popup access.
     // Hidden previews navigate to about:blank to stop their scripts.
     if url.as_str() == "about:blank"
-        || (url.scheme() == SCHEME && url.host_str() == Some("localhost"))
+        || url
+            .as_str()
+            .strip_prefix(preview_origin!())
+            .is_some_and(|path| path.starts_with('/'))
     {
         return true;
     }
