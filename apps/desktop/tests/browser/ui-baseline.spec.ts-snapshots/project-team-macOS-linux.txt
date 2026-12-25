@@ -253,7 +253,7 @@ body.cbody
                 span.choices [data-composer="extra"]
               span.sp
               button.pill [aria-expanded="false" disabled title="Harness, model and thinking" type="button"] "Coding agent"
-              button.dbtn.quiet [aria-label="Attach files" title="Attach files" type="button"]
+              button.dbtn.quiet [aria-haspopup="menu" aria-label="Attach files" title="Attach files" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
               button.dbtn.pri [disabled type="submit"] "Start"
                 kbd "⏎"

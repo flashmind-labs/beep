@@ -184,8 +184,8 @@ body.mobile:not(.pw) .us-track > span { flex: none }
    under it, with no border of its own around the field. */
 body.mobile .dinput.small { flex-wrap: wrap; gap: 6px; margin: 4px 10px 8px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface) }
 body.mobile .dinput textarea { order: -1; flex: 1 1 100%; min-height: 38px; max-height: 120px; padding: 9px 0; border: 0; background: none }
-/* Its attach, mode and model controls show while typing, leaving the log the room. */
-body.mobile #agfield:not(:has(textarea:focus)) > :not(textarea, #agstop, #agsend, #agmodel, #agnativeparent, [data-agent-attachment-slot]) { display: none }
+/* Its mode and other controls show while typing, leaving the log the room. */
+body.mobile #agfield:not(:has(textarea:focus)) > :not(textarea, #agstop, #agsend, #agmodel, #agnativeparent, [data-agent-attachment-slot], [aria-label="Attach files"]) { display: none }
 /* The model shows as its agent's mark; the picker names it. */
 body.mobile #agmodel .agc-pill.agm { font-size: 0; gap: 2px }
 body.mobile #agfield:not(:has(textarea:focus)) textarea { flex: 1 1 0 }
@@ -303,3 +303,10 @@ body.mobile .cc-top .tools:has(> .dbtn:only-child) { flex: none }
 /* Room under the last row so the floating new-agent button never covers it. */
 body.mobile:has(.cc-top .pj-tool.fab) :is(.cc-view:not(.split), .cc-view.split .pj-board, .pj-split > .pj-det) { padding-bottom: calc(88px + env(safe-area-inset-bottom)) }
 body.mobile .vo-btn { display: none }
+
+/* On a phone, folded or not, the drawing takes the whole screen. */
+:is(body.mobile, html[data-phone] body) .am-scrim.dw-scrim { padding: 0; background: var(--surface) }
+:is(body.mobile, html[data-phone] body) .dw-sheet { width: 100%; height: 100dvh; padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px); border: 0; border-radius: 0; box-shadow: none }
+:is(body.mobile, html[data-phone] body) .dw-head .dbtn { width: 40px; height: 40px }
+:is(body.mobile, html[data-phone] body) .dw-pen { width: 40px; height: 40px }
+:is(body.mobile, html[data-phone] body) .dw-foot .dbtn { flex: 1; min-height: 44px; justify-content: center }

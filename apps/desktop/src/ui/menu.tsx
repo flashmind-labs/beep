@@ -3,7 +3,7 @@
 import { focusBack, openSheet } from "./parts.tsx";
 import { flushSync } from "react-dom";
 import { createDocumentScope } from "./document-root.tsx";
-import { ConfirmView, MenuBox, RenameView } from "./menu-views.tsx";
+import { ConfirmView, MenuBox, RenameView, type MenuPlace } from "./menu-views.tsx";
 import type { IconName } from "./icons.tsx";
 
 /// A line that does something; `warn` reads it in red. Untagged, as most
@@ -58,7 +58,7 @@ function menuLines(items: readonly MenuItem[]): MenuLine[] {
   });
 }
 
-let open: { close: () => void } | null = null;
+let open: { close: () => void; escape: () => void; by: HTMLElement | null } | null = null;
 
 /// Opens a menu titled `title` where `e` was clicked, in place of the system's. The
 /// returned function swaps in a fuller list while the menu is still open.
@@ -70,21 +70,33 @@ export function openMenu(
 ) {
   e.preventDefault?.();
   e.stopPropagation?.();
+  return showMenu({ x: e.clientX, y: e.clientY }, title, items, subtitle);
+}
+
+/// Opens a menu above the button `by`, or closes the one it opened.
+export function openMenuBy(by: HTMLElement, title: string, items: readonly MenuItem[]) {
+  if (open?.by === by) open.escape();
+  else showMenu(by, title, items);
+}
+
+function showMenu(at: MenuPlace, title: string, items: readonly MenuItem[], subtitle?: string) {
   closeMenu();
   const back = document.activeElement;
   const owner = createDocumentScope<"menu">();
-  const at = { x: e.clientX, y: e.clientY };
   let current = items;
   let MenuView: typeof import("./context-menu-view.tsx").ContextMenu | null = null;
-  const mine = { close: () => { owner.dispose(); if (open === mine) open = null; } };
+  const mine = {
+    by: at instanceof HTMLElement ? at : null,
+    close: () => { owner.dispose(); if (open === mine) open = null; },
+    escape: () => { mine.close(); focusBack(back); },
+  };
   const choose = (index: number) => {
     const item = menuLines(current)[index];
     if (item) { mine.close(); item.on(); }
   };
-  const escape = () => { mine.close(); focusBack(back); };
   const draw = () => {
     const View = MenuView;
-    owner.set([{ slot: "menu", host: document.body, content: <MenuBox at={at} close={mine.close} escape={escape}>{View ? <View title={title} subtitle={subtitle} items={current} choose={choose} /> : null}</MenuBox> }]);
+    owner.set([{ slot: "menu", host: document.body, content: <MenuBox at={at} close={mine.close} escape={mine.escape}>{View ? <View title={title} subtitle={subtitle} items={current} choose={choose} /> : null}</MenuBox> }]);
   };
 
   draw();

@@ -4,10 +4,13 @@ import type { ConfirmOptions, RenameOptions } from "./menu.tsx";
 import { Button, Checkbox, NO_AUTO, SheetHead } from "./kit.tsx";
 import { useDialogRef } from "./parts.tsx";
 
-/// The box of a right-click menu at `at`, kept inside the window. A click
-/// outside it, leaving the window or the user scrolling closes it; Esc also
-/// gives focus back.
-export function MenuBox({ at, close, escape, children }: { at: { x: number; y: number }; close(): void; escape(): void; children?: ReactNode }) {
+/// Where a menu opens: at a click, or above the button that opened it.
+export type MenuPlace = { x: number; y: number } | HTMLElement;
+
+/// The box of a menu at `at`, kept inside the window. A click outside it,
+/// leaving the window or the user scrolling closes it; Esc also gives focus
+/// back. One above a button follows it, as when a phone's keyboard closes.
+export function MenuBox({ at, close, escape, children }: { at: MenuPlace; close(): void; escape(): void; children?: ReactNode }) {
   const menuBox = useRef<HTMLDivElement>(null);
   const dialog = useDialogRef(menuBox);
   const [place, setPlace] = useState<CSSProperties>({});
@@ -17,6 +20,14 @@ export function MenuBox({ at, close, escape, children }: { at: { x: number; y: n
 
     const fit = () => {
       const w = box.offsetWidth, h = box.offsetHeight;
+      if (at instanceof HTMLElement) {
+        // Held by its bottom edge, so it grows up from the button as its lines land. The page's
+        // height, not the window's: iOS shrinks the window alone while the keyboard is up.
+        const button = at.getBoundingClientRect(), page = document.documentElement.clientHeight;
+        const left = Math.max(4, Math.min(button.left, innerWidth - w - 4)), bottom = Math.max(4, Math.min(page - button.top + 6, page - h - 4));
+        const origin = `${Math.max(0, button.left + button.width / 2 - left)}px 100%`;
+        return setPlace(was => was.left === left && was.bottom === bottom && was.transformOrigin === origin ? was : { left, bottom, transformOrigin: origin });
+      }
       setPlace(was => {
         // A list that shrinks, as a search narrows it, stays where it is.
         const x = typeof was.left === "number" ? was.left : at.x, y = typeof was.top === "number" ? was.top : at.y;
@@ -30,10 +41,16 @@ export function MenuBox({ at, close, escape, children }: { at: { x: number; y: n
     // Lines can land after this pass, and a wider list must still fit.
     const resized = new ResizeObserver(fit);
     resized.observe(box);
-    return () => resized.disconnect();
+    if (at instanceof HTMLElement) {
+      if (at.parentElement) resized.observe(at.parentElement);
+      window.addEventListener("resize", fit);
+    }
+    return () => { resized.disconnect(); window.removeEventListener("resize", fit); };
   }, [at, children]);
   useEffect(() => {
-    const away = (event: Event) => { if (!(event.target instanceof Node) || !menuBox.current?.contains(event.target)) close(); };
+    // Its own button closes it on the click, not before.
+    const own = (target: EventTarget | null) => target instanceof Node && (menuBox.current?.contains(target) || at instanceof HTMLElement && at.contains(target));
+    const away = (event: Event) => { if (!own(event.target)) close(); };
     const keys = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
       escape();
@@ -54,7 +71,7 @@ export function MenuBox({ at, close, escape, children }: { at: { x: number; y: n
       window.removeEventListener("wheel", away, true);
       window.removeEventListener("touchmove", away, true);
     };
-  }, [close, escape]);
+  }, [at, close, escape]);
 
   return <div className="cc-menu" ref={dialog} style={place}>{children}</div>;
 }

@@ -87,7 +87,9 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
     }).catch(e => error(String(e))).finally(() => { reading--; changed(); });
     return serial;
   };
-  const drawPicker = () => c.update({ uploadPicker: <FilePicker attach={add} disabled={locked()} /> });
+  // A start waits for its attachments to be read.
+  const sendWith = (picked: File[]) => add(picked).then(() => { if (c.form.isConnected) c.form.requestSubmit(); });
+  const drawPicker = () => c.update({ uploadPicker: <FilePicker attach={add} send={sendWith} disabled={locked()} /> });
   drawPicker();
   return {
     add, images, files,

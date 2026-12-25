@@ -16,7 +16,7 @@ test("both start layouts accept file drops and protect pending files while start
       assert.equal(input.multiple, true); assert.equal(input.hidden, true);
       const button = c.form.querySelector<HTMLButtonElement>('[aria-label="Attach files"]'); assert.ok(button);
       assert.equal(button.type, "button");
-      let picked = 0; input.click = () => { picked++; }; button.click(); assert.equal(picked, 1);
+      assert.equal(button.getAttribute("aria-haspopup"), "menu");
       const drop = new env.dom.window.Event("drop", { bubbles: true, cancelable: true });
       Object.defineProperty(drop, "dataTransfer", { value: { files: [new File(["video"], "screen recording.mov", { type: "video/quicktime" })] } });
       c.form.dispatchEvent(drop); assert.equal(drop.defaultPrevented, true);

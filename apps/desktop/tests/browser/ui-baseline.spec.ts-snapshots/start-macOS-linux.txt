@@ -126,7 +126,7 @@ body.cbody
                   div.row
                     span.sp
                     button#agpillb.pill [aria-expanded="false" disabled title="Harness, model and thinking" type="button"] "No agent"
-                    button.dbtn.quiet [aria-label="Attach files" title="Attach files" type="button"]
+                    button.dbtn.quiet [aria-haspopup="menu" aria-label="Attach files" title="Attach files" type="button"]
                       svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                     button#aggo.agc-send [aria-label="Start" disabled title="Pick a machine first" type="submit"]
                       svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="16"]

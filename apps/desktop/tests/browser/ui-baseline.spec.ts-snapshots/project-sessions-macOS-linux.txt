@@ -184,6 +184,10 @@ body.cbody
                   span.n "6"
                 button [aria-selected="false" role="tab" type="button"] "Agents"
               div.cc-panel
+                div.pv-search
+                  span.pv-search-ic [aria-hidden="true"]
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  input [aria-label="Search sessions" autocomplete="off" autocorrect="off" placeholder="Search all sessions across machines…" spellcheck="false" type="search" value] value=""
                 button.pv-row [data-key="build-box:past-0" draggable="true"]
                   span.t "Past session 1"
                   span.m
@@ -252,7 +256,7 @@ body.cbody
                 span.choices [data-composer="extra"]
               span.sp
               button.pill [aria-expanded="false" disabled title="Harness, model and thinking" type="button"] "Coding agent"
-              button.dbtn.quiet [aria-label="Attach files" title="Attach files" type="button"]
+              button.dbtn.quiet [aria-haspopup="menu" aria-label="Attach files" title="Attach files" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
               button.dbtn.pri [disabled type="submit"] "Start"
                 kbd "⏎"

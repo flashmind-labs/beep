@@ -338,3 +338,23 @@ button.rp-row[aria-current="true"] { background: color-mix(in srgb, var(--fg) 5%
 .rm-push-note.ok { color: var(--ok) }
 .rm-push-note.muted { color: var(--muted) }
 .rm-push-note.bad { color: var(--err) }
+
+/* The page a drawing is made on. The paper is white in every skin: it is what gets sent. */
+.am-scrim.dw-scrim { align-content: center; padding: 24px; overflow: hidden }
+.dw-sheet { box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; width: min(880px, 100%); height: min(720px, calc(100dvh - 48px)); padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: 0 20px 60px color-mix(in srgb, var(--shade) 50%, transparent); color: var(--fg); -webkit-user-select: none; user-select: none }
+@media (prefers-reduced-motion: no-preference) { .dw-sheet { animation: sheet-in var(--dur-pop) var(--ease-out) } }
+.dw-head { flex: none; display: flex; align-items: center; gap: 2px }
+.dw-head b { flex: 1; min-width: 0; padding: 0 4px; font: 500 14px/20px var(--body) }
+.dw-head .dbtn:last-child { margin-left: 10px }
+.dw-paper { flex: 1; min-height: 0; position: relative; overflow: hidden; outline: none; border-radius: var(--radius-sm); background: #fff; box-shadow: inset 0 0 0 1px var(--border); cursor: crosshair; touch-action: none }
+.dw-paper canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+.dw-hint { position: absolute; inset: 0; display: grid; place-items: center; color: #767676; font-size: 13px; pointer-events: none }
+.dw-pens { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px }
+.dw-pens > div { display: flex; gap: 2px }
+.dw-pen { all: unset; box-sizing: border-box; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius); color: var(--muted) }
+@media (hover: hover) and (pointer: fine) { .dw-pen:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
+.dw-pen:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+.dw-pen[aria-pressed="true"] { color: var(--fg); box-shadow: inset 0 0 0 2px var(--accent) }
+.dw-pen i { display: block; width: 18px; height: 18px; border-radius: 50%; box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 25%, transparent) }
+.dw-pen i.dot { background: currentColor; box-shadow: none }
+.dw-foot { flex: none; display: flex; justify-content: flex-end; gap: 8px }
