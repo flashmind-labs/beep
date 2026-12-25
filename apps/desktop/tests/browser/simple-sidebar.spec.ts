@@ -124,7 +124,16 @@ test("Back leaves a conversation the window opened on for Home", async ({ page }
   const running = [chat("one", "Deploy notes", "idle")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running, center_pending: { agent: running[0] } });
   await expect(page.locator("#agshell")).toBeVisible();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  // The arrow is in the middle of its button, which is as large as Show sidebar beside it.
+  const offset = await back.evaluate(button => {
+    const box = button.getBoundingClientRect(), arrow = button.querySelector("path")?.getBoundingClientRect();
+    return arrow ? [box.x + box.width / 2 - arrow.x - arrow.width / 2, box.y + box.height / 2 - arrow.y - arrow.height / 2] : [];
+  });
+  expect(offset.map(by => Math.abs(by) < 0.5)).toEqual([true, true]);
+  const size = (button: typeof back) => button.evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+  expect(await size(back)).toEqual(await size(page.getByRole("button", { name: "Show sidebar", exact: true })));
+  await back.click();
   await expect(page.locator("#title")).toHaveText("Home");
   await expect(page.locator("#side")).toBeVisible();
 });
