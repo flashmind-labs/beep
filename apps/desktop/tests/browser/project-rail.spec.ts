@@ -223,12 +223,12 @@ test("a project window's rail keeps following the project and updates Actions fr
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project", "follow_project"]);
 });
 
-test("leaving a project's page for All work stops following the project", async ({ page }) => {
+test("leaving a project's page for the board stops following the project", async ({ page }) => {
   await openDesktop(page);
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const follows = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "follow_project" || call.command === "unfollow_project").map(call => call.command));
   await expect.poll(follows).toEqual(["follow_project"]);
-  await page.locator("#side").getByRole("button", { name: "All work", exact: true }).click();
+  await page.locator("#side").getByRole("button", { name: "Board", exact: true }).click();
   await expect.poll(follows).toEqual(["follow_project", "unfollow_project"]);
 });
 

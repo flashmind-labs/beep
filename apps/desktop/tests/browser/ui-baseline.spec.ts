@@ -879,7 +879,7 @@ test("another screen keeps its title after a session was open", async ({ page })
   await expect(page.locator("#title")).toBeHidden();
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.locator("#title")).toBeVisible();
-  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator("#title")).toHaveText("Board");
 });
 
 test("agent question", async ({ page }) => {

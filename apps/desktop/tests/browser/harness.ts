@@ -16,9 +16,9 @@ import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 /// The start composer's one button, which holds everything a start can change but its project and task.
 export const startButton = 'button[title="Agent, machine and checkout"]';
 
-/// Waits for All work to show what the window read.
+/// Waits for the board to show what the window read.
 export async function homeShown(page: Page) {
-  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator("#title")).toHaveText("Board");
   await expect(page.locator(".cc-conn")).toHaveCount(0);
 }
 

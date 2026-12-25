@@ -180,8 +180,9 @@ function page(home: HomeView) {
     tabs: phone ? shownTabs : [], selected: tab.key, open: openHomeTab };
 }
 
-/// Whether Home shows the machines: their tab is picked, and they were read.
-export const onMachines = () => homeTab === "machines" && !!state.home?.machines;
+/// Whether Home shows the machines, or will once it loads: their tab is picked, and a Home that was
+/// read has them.
+export const onMachines = () => homeTab === "machines" && (!state.home || !!state.home.machines);
 
 /// Whether Home draws as a phone's, whose tabs and strip stand in for the desktop's sidebar.
 const phoneHome = () => onPhone() || isMobile();
@@ -219,7 +220,7 @@ onClosing(() => draw());
 let gitReadAt: number | null = null;
 
 export const homeView: CenterView<"home"> = {
-  title: () => ({ title: phoneHome() ? "Home" : onMachines() ? "Machines" : "All work", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
+  title: () => ({ title: phoneHome() ? "Home" : onMachines() ? "Machines" : "Board", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
   mount() {
     draw();
     ensureHome();
@@ -233,7 +234,7 @@ export const homeView: CenterView<"home"> = {
       void refreshGit();
     }
   },
-  // A desktop has no tabs to come back to: All work opens on the board.
+  // A desktop has no tabs to come back to: Board opens the board.
   unmount() { if (!phoneHome()) homeTab = "overview"; },
 };
 

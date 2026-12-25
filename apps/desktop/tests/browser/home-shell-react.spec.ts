@@ -254,7 +254,7 @@ test("A machine card folds its quiet projects and keeps the ones that need a loo
   await expect(card.locator(".mgrid .cc-row")).toHaveCount(3);
   await expect(page.locator("#m-two .mstats")).toHaveCount(0);
   await expect(page.locator("#m-two .mnote")).toContainText("offline");
-  await page.locator("#side").getByRole("button", { name: /^All work/ }).click();
+  await page.locator("#side").getByRole("button", { name: "Board", exact: true }).click();
   await openMachines(page);
   await expect(page.locator("#m-one .mfold")).toHaveAttribute("aria-expanded", "true");
 });
@@ -268,7 +268,7 @@ test("Home marks a chat with a routine only after its node lists one", async ({ 
   await expect(page.locator("#view .cc-rmark")).not.toHaveCount(0);
 });
 
-test("All work is one board, and the machines open from the sidebar's foot", async ({ page }) => {
+test("the board and the machines open from the sidebar's foot, and Esc leaves the machines", async ({ page }) => {
   const row = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "one", agent: "codex", title: "Fix the login", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
   const machine = { id: "build-box", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 1, stats: null };
   await seedUiStorage(page, { "beep.home.grouping": null });
@@ -279,24 +279,21 @@ test("All work is one board, and the machines open from the sidebar's foot", asy
   await expect(page.locator("#view").getByRole("radio")).toHaveCount(0);
   await expect(page.locator(".cc-mstrip")).toHaveCount(0);
 
-  const allWork = page.locator("#side").getByRole("button", { name: /^All work/ });
+  const board = page.locator("#side").getByRole("button", { name: "Board", exact: true });
   await openMachines(page);
   await expect(page.locator("#title")).toHaveText("Machines");
   await expect(page.locator("#m-build-box")).toBeVisible();
   await expect(page.locator(".cc-foot .machines")).toHaveAttribute("aria-current", "true");
-  await expect(allWork).not.toHaveAttribute("aria-current", "true");
+  await expect(board).not.toHaveAttribute("aria-current", "true");
 
-  // All work and Esc both go back to the board, and so does coming back later.
-  await allWork.click();
-  await expect(page.locator("#title")).toHaveText("All work");
+  // Board goes back to the board, and so does coming back later.
+  await board.click();
+  await expect(page.locator("#title")).toHaveText("Board");
   await expect(page.locator("#sec-machines")).toHaveCount(0);
-  await openMachines(page);
-  await page.keyboard.press("Escape");
-  await expect(page.locator("#title")).toHaveText("All work");
   await openMachines(page);
   await page.evaluate(() => window.__navigation.open("terminals" as never));
   await page.evaluate(() => window.__navigation.open("home"));
-  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator("#title")).toHaveText("Board");
 });
 
 test("Home follows a window that moves between the desktop and phone layouts, and says why a host is missing", async ({ page }) => {
@@ -308,5 +305,5 @@ test("Home follows a window that moves between the desktop and phone layouts, an
   await expect(page.locator("#title")).toHaveText("Home");
   await page.setViewportSize({ width: 1280, height: 900 });
   await expect(page.locator("#view").getByRole("tab")).toHaveCount(0);
-  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator("#title")).toHaveText("Board");
 });

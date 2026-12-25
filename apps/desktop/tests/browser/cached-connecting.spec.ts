@@ -36,7 +36,7 @@ test("Home kept from before says its machines are connecting until Home is read"
 
   await page.evaluate(() => (Reflect.get(window, "release") as () => void)());
   await expect(row).not.toContainText("connecting");
-  await expect(page.locator(".cc-foot")).toContainText("1 of 1 machine online");
+  await expect(page.locator(".cc-foot")).toContainText("1 of 1 online");
 });
 
 test("a machine the mesh still dials reads connecting, then online once reached", async ({ page }) => {
@@ -47,7 +47,7 @@ test("a machine the mesh still dials reads connecting, then online once reached"
   await expect(page.getByText("is offline.")).toHaveCount(0);
 
   await page.evaluate(view => { window.__navigation.respond("center_home", view); window.__navigation.notify("home"); }, home(true, false));
-  await expect(foot).toContainText("1 of 1 machine online");
+  await expect(foot).toContainText("1 of 1 online");
 });
 
 test("a session drawn from what was kept says it is connecting until the first live update", async ({ page }) => {

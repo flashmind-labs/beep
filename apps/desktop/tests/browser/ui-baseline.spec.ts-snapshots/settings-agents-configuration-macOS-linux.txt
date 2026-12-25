@@ -20,10 +20,6 @@ body.cbody
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Search"
             kbd [data-key="⌘K"]
-          button.cc-si [aria-current="true" aria-label="All work" title="All work" type="button"]
-            span.sidebar-icon style(display)
-              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "All work"
         div.cc-grp.projects
           h3
             button.cc-gt [type="button"] "Projects"
@@ -54,12 +50,14 @@ body.cbody
           svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         button.dbtn.quiet [aria-label="Timeline" title="Timeline" type="button"]
           svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-        button.machines [title="Machines" type="button"]
+        button.dbtn.quiet [aria-current="true" aria-label="Board" title="Board" type="button"]
+          svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        button.machines [aria-label="Machines: No machines linked" title="Machines" type="button"]
           span "No machines linked"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
       div.cc-top
-        h2#title "All work"
+        h2#title "Board"
         span#scope
         small#date "Thursday, January 15"
         span#tools.tools

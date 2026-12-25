@@ -30,7 +30,8 @@ impl PaletteAction {
     fn title(self) -> &'static str {
         match self {
             Self::NewSession => "New session",
-            Self::Home => "Home",
+            Self::Home if cfg!(mobile) => "Home",
+            Self::Home => "Board",
             Self::Projects => "Projects",
             Self::Terminals => "Terminals",
             Self::Timeline => "Timeline",

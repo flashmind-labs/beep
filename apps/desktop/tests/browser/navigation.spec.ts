@@ -89,10 +89,10 @@ test("sidebar toggle preserves width and stays available across navigation", asy
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".cc-side-list")).toBeVisible();
-  const home = page.locator("#side").getByRole("button", { name: "All work", exact: true });
+  const home = page.locator("#side").getByRole("button", { name: "Board", exact: true });
   await expect(home).toBeVisible();
-  await expect(home.locator(".tt")).toBeHidden();
-  await expect(home).toHaveAttribute("title", "All work");
+  await expect(page.locator("#side .cc-search .tt")).toBeHidden();
+  await expect(home).toHaveAttribute("title", "Board");
   await home.click();
   await expect(home).toHaveAttribute("aria-current", "true");
   await expect(page.locator("#side").getByRole("button", { name: "Settings", exact: true })).toBeVisible();

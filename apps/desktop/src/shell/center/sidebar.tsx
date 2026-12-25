@@ -27,6 +27,8 @@ import { SidebarChatRow, SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { HOME_TAB_EVENT, jump, onMachines } from "../../screens/center/home.tsx";
+import { openAsking } from "../../screens/center/needs.ts";
+import type { NeedsYou } from "../../stores/center/home-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
 import { runningKey, runningWhen, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
@@ -103,13 +105,15 @@ document.addEventListener("keydown", e => {
 }, true);
 
 export function drawSide() {
-  const home = state.home, location = currentLocation()?.view;
+  const home = state.home, location = currentLocation()?.view, phone = onPhone() || isMobile();
+  const asking = home?.needs_you ?? [];
   const links: SideLink[] = [
     { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: shortcut("Ctrl+N", "⌘N") },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
-    { svg: IC.grid, label: "All work", count: home?.needs_you.length ?? 0, current: location === "home" && !onMachines(), hot: true, open: () => jump() },
   ];
-  if (!onPhone() && !isMobile()) {
+  if (phone) links.push({ svg: IC.grid, label: "Home", count: asking.length, current: location === "home" && !onMachines(), hot: true, open: () => jump() });
+  else if (asking.length) links.push({ svg: IC.chat, label: "Needs you", count: asking.length, hot: true, open: openNextAsking });
+  if (!phone) {
     for (const view of pluginsStore.getState().views) {
       if (view.shortcut !== "home") continue;
       const active = location === "plugin" && state.pluginView?.plugin === view.plugin && state.pluginView?.view === view.id;
@@ -125,11 +129,33 @@ export function drawSide() {
 
   const tools: SideTool[] = [{ svg: IC.gear, label: "Settings", current: false, open: () => go("pane", "settings") }];
   if (home?.machines && allTerms.list(ALL)) tools.push({ svg: IC.term, label: "Terminals", current: location === "terminals", open: () => go("terminals") });
-  if (home?.machines && !onPhone() && !isMobile()) tools.push({ svg: IC.timeline, label: "Timeline", current: location === "timeline", open: () => go("timeline") });
+  if (home?.machines && !phone) tools.push({ svg: IC.timeline, label: "Timeline", current: location === "timeline", open: () => go("timeline") });
+  if (!phone) tools.push({ svg: IC.grid, label: "Board", current: location === "home" && !onMachines(), open: () => jump() });
 
   drawRail();
   placeWindowParts({ sidebar: <SidebarShell links={links} groups={side} tools={tools} footer={footer(home?.machines)} machines={{ current: location === "home" && onMachines(), open: () => jump("sec-machines") }} /> });
   if (currentLocation()?.view === "pane") drawTop();
+}
+
+const askingKey = (need: NeedsYou) => runningKey({ machine_id: need.machine_id, id: need.session });
+let lastAsked: string | null = null;
+
+/// Opens the next conversation that asks, so clicking again walks them all. One in its project's own
+/// window leaves this one as it is, so the walk goes on from the last it opened.
+function openNextAsking() {
+  const asking = state.home?.needs_you ?? [], open = openKey();
+  const after = (key: string | null) => {
+    const at = asking.findIndex(need => askingKey(need) === key);
+    return asking.at((at + 1) % asking.length);
+  };
+  const from = asking.some(need => askingKey(need) === lastAsked) ? lastAsked : open;
+  let next = after(from);
+  // The one on screen needs no opening.
+  if (next && askingKey(next) === open) next = after(open);
+  if (!next) return;
+
+  lastAsked = askingKey(next);
+  openAsking(next);
 }
 
 function footer(machines: MachineCard[] | null | undefined): SideFooter {
@@ -138,7 +164,7 @@ function footer(machines: MachineCard[] | null | undefined): SideFooter {
   if (!machines.length) return { dot: null, text: "No machines linked" };
   const dialing = machines.filter(m => m.connecting).map(m => m.name);
   if (dialing.length) return { dot: "dial", text: `Connecting to ${dialing[0]}${dialing.length > 1 ? ` and ${dialing.length - 1} more` : ""}…`, title: dialing.join(", ") };
-  return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${plural(machines.length, "machine", "machines")} online` };
+  return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${machines.length} online` };
 }
 
 type SideRow = { kind: "project"; row: SidebarProject } | { kind: "chat"; project: string; chat: RunningAgent } | { kind: "more"; project: string; count: number } | { kind: "all"; count: number };

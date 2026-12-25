@@ -18,10 +18,10 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Search"
-          button.cc-si [aria-current="true" aria-label="All work" title="All work" type="button"]
+          button.cc-si [aria-current="true" aria-label="Home" title="Home" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "All work"
+            span.tt "Home"
         div.cc-grp.projects
           h3
             button.cc-gt [type="button"] "Projects"
@@ -70,9 +70,9 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         button.dbtn.quiet [aria-label="Terminals" title="Terminals" type="button"]
           svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-        button.machines [title="Machines" type="button"]
+        button.machines [aria-label="Machines: 1 of 2 online" title="Machines" type="button"]
           span.ddot
-          span "of 2 machines online"
+          span "of 2 online"
             b "1"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main

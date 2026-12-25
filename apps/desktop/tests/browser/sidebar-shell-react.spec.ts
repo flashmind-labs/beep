@@ -3,22 +3,22 @@ import { openDesktop, pushHome } from "./harness.ts";
 
 test("sidebar navigation keeps focus and scroll during Home updates", async ({ page }) => {
   await openDesktop(page);
-  const home = page.locator("#side").getByRole("button", { name: "All work", exact: true });
-  await expect(home).toBeVisible();
+  const search = page.locator("#side").getByRole("button", { name: "Search", exact: true });
+  await expect(search).toBeVisible();
   const scroll = await page.locator("#side-content").evaluate(element => { element.style.maxHeight = "80px"; element.scrollTop = 30; return element.scrollTop; });
   expect(scroll).toBeGreaterThan(0);
-  await home.evaluate(element => (element as HTMLElement).focus({ preventScroll: true }));
-  await home.evaluate(element => { (window as any).__sidebarHome = element; });
+  await search.evaluate(element => (element as HTMLElement).focus({ preventScroll: true }));
+  await search.evaluate(element => { (window as any).__sidebarSearch = element; });
   await pushHome(page);
-  await expect(home).toBeFocused();
+  await expect(search).toBeFocused();
   expect(await page.locator("#side-content").evaluate(element => element.scrollTop)).toBe(scroll);
-  expect(await home.evaluate(element => element === (window as any).__sidebarHome)).toBe(true);
+  expect(await search.evaluate(element => element === (window as any).__sidebarSearch)).toBe(true);
   const toggle = page.getByRole("button", { name: "Collapse sidebar" });
   await toggle.click();
   await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
-  await expect(home.locator("svg")).toBeVisible();
+  await expect(search.locator("svg")).toBeVisible();
   await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await expect(home.getByText("All work")).toBeVisible();
+  await expect(search.getByText("Search")).toBeVisible();
 });
 
 test("sidebar conversations and foot buttons keep focus on refresh", async ({ page }) => {
@@ -41,11 +41,11 @@ test("the foot's machines button keeps focus when a machine changes", async ({ p
   await openDesktop(page, false, { center_home: null });
   await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, home);
   const button = page.locator("#side .cc-foot .machines");
-  await expect(button).toHaveText("2 of 2 machines online");
+  await expect(button).toHaveText("2 of 2 online");
   await button.focus();
   await button.evaluate(element => { (window as any).__sidebarMachine = element; });
   await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [{ ...home.machines[0], online: false }, home.machines[1]] });
-  await expect(button).toHaveText("1 of 2 machines online");
+  await expect(button).toHaveText("1 of 2 online");
   await expect(button).toBeFocused();
   expect(await button.evaluate(element => element === (window as any).__sidebarMachine)).toBe(true);
 });
@@ -81,7 +81,7 @@ test("project conflict counts line up with the counts of the links above", async
     project_sync: [{ project: project.name, machine_id: "build-box", status: "in_sync", files: 18, pending: 0, error: null }],
     project_sync_detail: { project: project.name, pinned: false, paused: false, machines: [machine] },
   });
-  const link = page.locator("#side .cc-si", { hasText: "All work" }).locator(".n");
+  const link = page.locator("#side .cc-si", { hasText: "Needs you" }).locator(".n");
   const count = page.locator("#side .cc-chat .n").first();
   await expect(count).toBeVisible();
   const right = async (n: typeof link) => Math.round((await n.boundingBox())!.x + (await n.boundingBox())!.width);

@@ -12,7 +12,7 @@ import { openTile } from "../../screens/project/tiles.tsx";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { draw as drawHome, HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
 import { currentLocation, drawTop, go, goHistory, asBack } from "../../parts/center/nav.ts";
-import { drawRail, paneOn } from "./sidebar.tsx";
+import { drawSide, paneOn } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
 import { openSettings } from "../settings/sheet.ts";
 import { activeTab, backTo, fullScreen, TABS, type MobileAt, type MobileTab } from "./mobile-state.ts";
@@ -102,7 +102,7 @@ function apply() {
   document.body.classList.toggle("mobile", on);
   watchPage(on);
   syncMobile();
-  drawRail();
+  drawSide();
   // Home has tabs in one layout and none in the other; Projects has cards or a list.
   drawTop();
   drawHome();
