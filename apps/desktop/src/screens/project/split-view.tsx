@@ -11,6 +11,7 @@ import type { LabelFilter, SplitGroup, SplitItem } from "./split.tsx";
 import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner, ProjectLabel } from "../../ui/kit.tsx";
 import { HarnessIcon, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { ProjectArt } from "../../ui/painted-art.tsx";
+import { SideToggle } from "../../parts/center/side-toggle.tsx";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
@@ -72,17 +73,18 @@ export function RunningStatus({ row, doing = false }: { row: RunningAgent; doing
 }
 
 /// A project's sessions in place of the sidebar while one of them shows. Its head mirrors the
-/// sidebar's: the project's name, which goes back to its page, and the toggle back to the
-/// sidebar. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
+/// sidebar's: the project's name, which goes back to its page. The main window adds a way to `all` the
+/// projects, the button that hides the column and a new conversation in this project. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
 /// painting, a card with its branch, pull requests, issues and machines.
-export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back }: {
+export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back, all }: {
   project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[];
-  hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void;
+  hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void; all: { open(): void; start(): void } | null;
 }) {
   return <>
     <ProjectArt project={project} />
     <div className="cc-head" data-tauri-drag-region="" />
-    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button></div>
+    {all && <div className="cc-brand"><Button look="quiet" className="rail-back all" onClick={all.open}><Icon name="back" size={14} />All projects</Button><SideToggle /></div>}
+    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button>{all && <Button look="quiet" className="ibtn" title={`New conversation in ${label}`} aria-label={`New conversation in ${label}`} onClick={all.start}><Icon name="plus" size={14} /></Button>}</div>
     <RailList running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;

@@ -34,7 +34,7 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-conv .cc-ag { flex: none; display: grid; place-items: center; width: 15px; height: 15px; font-size: 8px }
 .cc-conv .cc-ag svg { width: 14px; height: 14px }
 .cc-conv .n { flex: none }
-.cc-si.cc-conv .n.asks { color: var(--hot) }
+.cc-si:is(.cc-conv, .cc-chat) .n.asks { color: var(--hot) }
 .cc-star { display: flex; align-items: center; margin: auto 8px 0; border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 14%, transparent) }
 .cc-star .dbtn { flex: none; min-height: 32px; padding: 0 6px; border-color: transparent; white-space: nowrap }
 .cc-star .dbtn.open.quiet { flex: 1; min-width: 0; justify-content: flex-start; padding-left: 10px; color: var(--fg); font-size: 11px }
@@ -362,12 +362,11 @@ button.pv-row .cc-ag { width: 16px; height: 16px; border-radius: var(--radius-sm
 .pl-row.repo { grid-template-columns: minmax(0, 1fr) auto }
 .pl-row.it { grid-template-columns: 16px minmax(0, 1fr) auto; min-height: 30px; padding-left: 28px }
 /* One list of every repository: a column for the repository, so the titles line up. */
-.pl-run { container-type: inline-size }
 .pl-row.it.flat { grid-template-columns: 16px minmax(0, 210px) minmax(0, 1fr) auto; padding-left: 8px }
 .pl-row .in { display: flex; align-items: center; gap: 8px; min-width: 0 }
-.pl-row .in > .pj-active-name:first-child { margin-left: 16px }
+body:not(.mobile) .pl-row .in > .pj-active-name:first-child { margin-left: 16px }
 .pl-row .in .pj-active-name > span { max-width: 90px }
-@container (max-width: 760px) { .pl-row.it.flat { grid-template-columns: 16px minmax(0, 130px) minmax(0, 1fr) auto } .pl-row .in .pj-active-name > span { display: none } }
+@container (max-width: 792px) { .pl-row.it.flat { grid-template-columns: 16px minmax(0, 130px) minmax(0, 1fr) auto } body:not(.mobile) .pl-row .in .pj-active-name > span { display: none } }
 .pl-row .n { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .pl-row .t { all: unset; display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: default }
 .cc-line .t:focus-visible, .pl-row .t:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
@@ -1131,13 +1130,14 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 .rail-card-li > svg { width: 14px; height: 14px; flex: none; color: var(--muted) }
 .rail-card-li > small.bad { color: var(--hot) }
 .cc-rail .rail-back { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; padding-inline: 0; margin-right: auto }
+.cc-rail .rail-back.all { gap: 4px; margin-left: -5px; font-weight: 400 }
 .cc-rail > .rail-filter { margin: 10px 0 4px; width: auto; flex: none }
 .rail-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; scrollbar-width: none }
 .rail-scroll::-webkit-scrollbar { display: none }
 .rail-scroll > h4 { padding: 16px 7px 6px }
 .cc-rail .pj-li { flex: none; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 7px; padding: 6px 7px; border-radius: var(--radius-sm) }
 .cc-rail .pj-li .lead svg, .cc-rail .pj-li .lead > * { width: 14px; height: 14px }
-.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot .machines, .side-collapsed .cc-chat, .side-collapsed .cc-si.more, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-ag) { display: none }
+.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot .machines, .side-collapsed .cc-chat, .side-collapsed .cc-si.more, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon) { display: none }
 .cc-rail .pj-li .t b { font-weight: 400 }
 .cc-rail .pj-li .r { font-size: 11px }
 .rail-live { display: grid; grid-template-columns: minmax(0, 1fr) }

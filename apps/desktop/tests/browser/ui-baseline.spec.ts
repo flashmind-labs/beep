@@ -1255,7 +1255,7 @@ test("agent split session", async ({ page }) => {
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("The query string now survives the redirect.")).toBeVisible();
   await showSide(page);
-  await page.locator("#side").getByRole("button", { name: /Update the changelog/ }).click({ button: "right" });
+  await page.locator("#rail .pj-li").filter({ hasText: "Update the changelog" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
   await expect(page.locator("#agpane-right .agsplit")).toContainText("Changelog updated for 0.9.0.");
   await baseline(page, "agent-split-session");

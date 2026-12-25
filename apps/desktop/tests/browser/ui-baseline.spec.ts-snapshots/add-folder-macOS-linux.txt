@@ -31,28 +31,20 @@ body.cbody
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
           div style(display)
             div.cc-chat.cc-si
-              button.open [aria-label="example/gadget" title="example/gadget build-box: /srv/example/gadget" type="button"]
+              button.open [aria-label="example/gadget 1 conversation" title="example/gadget 1 conversation build-box: /srv/example/gadget" type="button"]
                 span.tt "gadget"
                   span.org "example/"
+                span.n "1"
               button.pa [aria-label="New conversation in example/gadget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            button.cc-conv.cc-si.idle [title="Update the changelog build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "Update the changelog"
-              span.n "10m"
             div.cc-chat.cc-si
-              button.open [aria-label="example/widget" title="example/widget build-box: /srv/example/widget" type="button"]
+              button.open [aria-label="example/widget 1 conversation" title="example/widget 1 conversation build-box: /srv/example/widget" type="button"]
                 span.tt "widget"
                   span.org "example/"
+                span.drun.n [aria-label="Working" role="img"]
+                  svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            button.cc-conv.cc-si.working [title="Fix the login redirect build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "Fix the login redirect"
-              span.drun.n [aria-label="Working" role="img"]
-                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
             div.cc-chat.cc-si
               button.open [aria-label="tools/delta" title="tools/delta build-box: /srv/tools/delta" type="button"]
                 span.tt "delta"

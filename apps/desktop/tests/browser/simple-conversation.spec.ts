@@ -77,6 +77,11 @@ test("the start page shows no side pane until the user opens one", async ({ page
   await page.locator("#agpane-bottom").getByRole("button", { name: "Hide the pane" }).click();
   await expect(page.locator("#agpane-bottom")).toBeHidden();
   await expect(page.locator("#agpane-right")).toBeVisible();
+
+  // One opened and folded again leaves its strip.
+  await page.locator("#agpane-right").getByRole("button", { name: "Hide the pane" }).click();
+  await expect(page.locator("#agpane-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
 });
 
 test("an unfolded phone folds the pane", async ({ page }) => {

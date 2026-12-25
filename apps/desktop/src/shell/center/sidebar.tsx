@@ -23,17 +23,16 @@ import { goPrevious } from "../../parts/session/leave.ts";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
-import { railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
+import { railProject, setRail, shell, type Rail } from "../../parts/center/window-shell.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink, type SideTool } from "./sidebar-shell.tsx";
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
-import { ProjectChat } from "../../parts/session/chat-row.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { HOME_TAB_EVENT, jump, onMachines } from "../../screens/center/home.tsx";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
-import { runningKey, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { runningKey } from "../../stores/agents/running-state.ts";
 import { sidebarProjects, type SidebarProject } from "../../stores/center/sidebar-state.ts";
 import { pluginsStore } from "../../stores/plugins/plugins-state.ts";
 
@@ -71,7 +70,16 @@ const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocatio
 /// it is laid out once, at the width it keeps.
 export function openingChat(on: boolean | null) {
   chatOpening = on;
-  setRail(shell.getState().side.rail, inChat());
+  setRail(railNow(), inChat());
+}
+
+/// The project whose sessions take the left column: a project window's own, or that of the conversation
+/// on screen. The phone layout has no column for them.
+function railNow(): Rail | null {
+  if (onPhone() || isMobile()) return null;
+  const project = aloneProject() ?? (inChat() ? projectHere()?.project ?? null : null);
+
+  return project ? { kind: "project", project } : null;
 }
 
 /// Leaves the conversation the window is given to, beside the button that shows the sidebar.
@@ -82,32 +90,27 @@ function ChatBack() {
 
 placeWindowParts({ "chat-back": <ChatBack /> });
 
-/// Draws a project window's sessions in its left column: that window has no sidebar. The main
-/// window lists every project's conversations in the sidebar instead, which steps aside for an open
-/// conversation. Their reads redraw only this.
+/// Draws the project's sessions in the left column, in place of the sidebar, or the sidebar again.
+/// Their reads redraw only this.
 export function drawRail() {
-  const project = onPhone() || isMobile() ? null : aloneProject();
-  setRail(project ? { kind: "project", project } : null, inChat());
+  const rail = railNow();
+  setRail(rail, inChat());
   syncProjectFollow();
-  placeWindowParts({ rail: project ? projectRail(project, openKey()) : null });
+  placeWindowParts({ rail: rail ? projectRail(rail.project, openKey()) : null });
 }
 
 sessionsRead.add(() => {
   if (currentLocation()?.view === "pane") drawRail();
 });
 
-/// The sidebar's projects and their conversations; null until Home has loaded.
+/// The sidebar's projects; null until Home has loaded.
 function listedProjects() {
   const rows = projectRows();
   if (!rows) return null;
   const here = projectHere()?.project ?? (currentLocation()?.view === "projects" ? state.picked : null);
 
-  return sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here, openKey(), Date.now());
+  return sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here);
 }
-
-/// The conversations of `project` listed in this window: by the rail in the project's own, else by the sidebar.
-const listedChats = (project: string): readonly RunningAgent[] => (aloneProject() ? railSessions(project)?.running
-  : listedProjects()?.shown.find(row => row.project.name === project)?.chats) ?? [];
 
 /// The running key of the session on screen; null for a draft or none.
 const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.machine_id, id: AG.open.session }) : null;
@@ -116,7 +119,7 @@ const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.ma
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
-  const project = projectHere()?.project, running = project ? listedChats(project) : [];
+  const project = projectHere()?.project, running = project ? railSessions(project)?.running ?? [] : [];
   if (!running.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -164,9 +167,9 @@ function footer(machines: MachineCard[] | null | undefined): SideFooter {
   return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${machines.length} online` };
 }
 
-type SideRow = { kind: "project"; row: SidebarProject } | { kind: "chat"; project: string; chat: RunningAgent } | { kind: "all"; count: number };
+type SideRow = { kind: "project"; row: SidebarProject } | { kind: "all"; count: number };
 
-// The projects in use, each over its open conversations. It shows once Home has loaded, empty or not.
+// The projects in use. It shows once Home has loaded, empty or not.
 registerSidebarGroup<SideRow>("projects", {
   order: 5,
   title: "Projects",
@@ -177,32 +180,24 @@ registerSidebarGroup<SideRow>("projects", {
     const listed = listedProjects();
     if (!listed) return null;
     const { shown, hidden } = listed;
-    const items = shown.flatMap((row): SideRow[] => [
-      { kind: "project", row },
-      ...row.chats.map((chat): SideRow => ({ kind: "chat", project: row.project.name, chat })),
-    ]);
+    const items = shown.map((row): SideRow => ({ kind: "project", row }));
 
     return hidden ? [...items, { kind: "all", count: hidden }] : items;
   },
   key: item => {
     switch (item.kind) {
       case "project": return `project:${item.row.project.name}`;
-      case "chat": return runningKey(item.chat);
       case "all": return "all";
     }
   },
   render: item => {
     switch (item.kind) {
       case "project": {
-        const { project, chats, open } = item.row, page = { view: "projects", arg: { project: project.name } } as const;
-        return <SidebarProjectRow project={project} chats={open > chats.length ? open : 0} conflicts={conflictList(fsync.detail(project.name)).length}
+        const { project } = item.row, page = { view: "projects", arg: { project: project.name } } as const;
+        return <SidebarProjectRow row={item.row} conflicts={conflictList(fsync.detail(project.name)).length}
           current={currentLocation()?.view === "projects" && state.picked === project.name}
           open={() => openFromMain(page, project.name)} start={() => go("pane", { draft: { project: project.name, machine: null } })}
           windowProps={projectWindowProps(project.name)} />;
-      }
-      case "chat": {
-        const { chat, project } = item;
-        return <ProjectChat chat={chat} project={project} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)} />;
       }
       case "all": return <button type="button" className="cc-si more all" onClick={() => openProjects()}>{plural(item.count, "more project", "more projects")}</button>;
     }

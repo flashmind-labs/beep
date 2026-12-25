@@ -24,7 +24,7 @@ import { localProjectId, projectRef } from "../../stores/project/localid.ts";
 import { machineTile } from "./board.ts";
 import { state, pages, keep, pageFresh, whereOf, sessionsOf, gitOf, sessionsDue, projectLoaded } from "../../stores/center/state.ts";
 import { refreshGit } from "../../parts/center/openitems.ts";
-import { currentLocation, go } from "../../parts/center/nav.ts";
+import { aloneProject, currentLocation, go } from "../../parts/center/nav.ts";
 import { projectHover } from "../../parts/project/projectops.ts";
 import { projectRows, projectPlaces, recentProjects } from "../../stores/project/projectrows.ts";
 import { sessionChanges, loadSessions, readingSessions, railSessions, hasMoreSessions, loadingMoreSessions, loadMoreSessions } from "../../parts/project/sessionsload.ts";
@@ -361,7 +361,8 @@ export function projectRail(name: string, current: string | null) {
   const sessions = railSessions(name);
   if (!sessions) return null;
 
-  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => void openProjects(name)} />;
+  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => void openProjects(name)}
+    all={aloneProject() ? null : { open: () => void openProjects(), start: () => void go("pane", { draft: { project: name, machine: null } }) }} />;
 }
 
 /// What the rail's card shows of a project, as its page's rows count them: open pull requests

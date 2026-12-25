@@ -254,10 +254,10 @@ test("Cmd+Shift+N detaches the current project conversation and opens it directl
   // The main window keeps its current conversation open.
   await expect(page.locator("#agmsg")).toBeVisible();
 
-  // Right-clicking the conversation in the sidebar also offers Open in New Window.
+  // Right-clicking the conversation in the left column also offers Open in New Window.
   const before = (await opened(page)).length;
   await showSide(page);
-  await page.locator("#side .cc-conv").first().click({ button: "right" });
+  await page.locator("#rail .pj-li").first().click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Open in New Window" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Open in New Window" }).click();
   await expect.poll(() => opened(page)).toHaveLength(before + 1);

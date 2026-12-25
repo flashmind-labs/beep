@@ -31,28 +31,20 @@ body.cbody
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
           div style(display)
             div.cc-chat.cc-si
-              button.open [aria-label="example/gadget" title="example/gadget build-box: /srv/example/gadget" type="button"]
+              button.open [aria-label="example/gadget 1 conversation" title="example/gadget 1 conversation build-box: /srv/example/gadget" type="button"]
                 span.tt "gadget"
                   span.org "example/"
+                span.n "1"
               button.pa [aria-label="New conversation in example/gadget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            button.cc-conv.cc-si.idle [title="Update the changelog build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "Update the changelog"
-              span.n "10m"
             div.cc-chat.cc-si
-              button.open [aria-label="example/widget" title="example/widget build-box: /srv/example/widget" type="button"]
+              button.open [aria-label="example/widget 1 conversation" title="example/widget 1 conversation build-box: /srv/example/widget" type="button"]
                 span.tt "widget"
                   span.org "example/"
+                span.drun.n [aria-label="Working" role="img"]
+                  svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            button.cc-conv.cc-si.working [title="Fix the login redirect build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "Fix the login redirect"
-              span.drun.n [aria-label="Working" role="img"]
-                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
             div.cc-chat.cc-si
               button.open [aria-label="tools/delta" title="tools/delta build-box: /srv/tools/delta" type="button"]
                 span.tt "delta"
@@ -126,11 +118,11 @@ body.cbody
                 div.flat.it.pl-row
                   span.ic
                     svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                  span.in [title="agent/plugins"]
+                  span#repo-https://example.test/agent/plugins/412.in [title="agent/plugins"]
                     span.pj-active-name
                       span "agent/"
                       b "plugins"
-                  button.t [title="https://example.test/agent/plugins/412" type="button"]
+                  button.t [aria-describedby="repo-https://example.test/agent/plugins/412" title="https://example.test/agent/plugins/412" type="button"]
                     span.num "# 412"
                     b "feat: add background and foreground task switch"
                     i.pj-tag [title="plugins"] "plugins"
@@ -139,11 +131,11 @@ body.cbody
                 div.flat.it.pl-row
                   span.ic
                     svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                  span.in [title="agent/plugins"]
+                  span#repo-https://example.test/agent/plugins/398.in [title="agent/plugins"]
                     span.pj-active-name
                       span "agent/"
                       b "plugins"
-                  button.t [title="https://example.test/agent/plugins/398" type="button"]
+                  button.t [aria-describedby="repo-https://example.test/agent/plugins/398" title="https://example.test/agent/plugins/398" type="button"]
                     span.num "# 398"
                     b "fix: keep a session's model when it resumes"
                   span.r
@@ -152,11 +144,11 @@ body.cbody
                 div.flat.it.pl-row
                   span.ic
                     svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                  span.in [title="docs/handbook"]
+                  span#repo-https://example.test/docs/handbook/88.in [title="docs/handbook"]
                     span.pj-active-name
                       span "docs/"
                       b "handbook"
-                  button.t [title="https://example.test/docs/handbook/88" type="button"]
+                  button.t [aria-describedby="repo-https://example.test/docs/handbook/88" title="https://example.test/docs/handbook/88" type="button"]
                     span.num "# 88"
                     b "docs: a shorter README and a manual"
                   span.r
@@ -164,11 +156,11 @@ body.cbody
                 div.flat.it.pl-row
                   span.ic
                     svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                  span.in [title="cli/runner"]
+                  span#repo-https://example.test/cli/runner/31.in [title="cli/runner"]
                     span.pj-active-name
                       span "cli/"
                       b "runner"
-                  button.t [title="https://example.test/cli/runner/31" type="button"]
+                  button.t [aria-describedby="repo-https://example.test/cli/runner/31" title="https://example.test/cli/runner/31" type="button"]
                     span.num "# 31"
                     b "fix: timeouts other than the default are honoured"
                   span.r
@@ -176,11 +168,11 @@ body.cbody
                 div.flat.it.pl-row
                   span.ic
                     svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                  span.in [title="docs/handbook"]
+                  span#repo-https://example.test/docs/handbook/85.in [title="docs/handbook"]
                     span.pj-active-name
                       span "docs/"
                       b "handbook"
-                  button.t [title="https://example.test/docs/handbook/85" type="button"]
+                  button.t [aria-describedby="repo-https://example.test/docs/handbook/85" title="https://example.test/docs/handbook/85" type="button"]
                     span.num "# 85"
                     b "docs: sync, explained in one page"
                   span.r

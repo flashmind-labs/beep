@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName, showSide } from "./harness.ts";
+import { openDesktop, projectName } from "./harness.ts";
 
 const responses = { settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false }, mac_control: { id: "one", name: "build-box", enabled: true, status: "connected", error: null, permissions: { screen_recording: false, accessibility: false } }, list_machines: [] };
 test("Appearance keeps the chosen control focused across refresh", async ({ page }) => {
@@ -183,7 +183,7 @@ test("Session panel layout in Appearance moves the open panel, applies to new se
 
   await openDesktop(page, false, responses);
   const openAppearance = async () => {
-    await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+    await page.keyboard.press("Meta+Comma");
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Appearance", exact: true }).click();
     return settings;
@@ -193,7 +193,6 @@ test("Session panel layout in Appearance moves the open panel, applies to new se
   const bottomPane = page.locator("#agpane-bottom");
   await expect(rightPane).toBeVisible();
   await expect(bottomPane).toBeHidden();
-  await showSide(page);
 
   const settings = await openAppearance();
   const group = settings.getByRole("radiogroup", { name: "Session panel layout" });

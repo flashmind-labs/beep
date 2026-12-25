@@ -20,7 +20,9 @@ test("the window opens on Home, and New conversation starts one with the task fi
   await expect(page.locator("#agdraft .agc-intro")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Task for a coding agent" })).toBeFocused();
   await showSide(page);
-  await expect(side.getByRole("button", { name: "New conversation", exact: true })).toHaveAttribute("aria-current", "true");
+  await page.locator("#rail").getByRole("button", { name: "All projects", exact: true }).click();
+  await expect(page.locator("#title")).toHaveText("Projects");
+  await expect(side).toBeVisible();
 });
 
 test("with no projects New conversation leads to Home, which offers to add one", async ({ page }) => {
@@ -69,37 +71,49 @@ test("with many projects the heading offers the last used, and all of them behin
   await expect(page.locator(".agc-project")).toHaveText("team/p37");
 });
 
-test("the sidebar lists conversations under their project, and opening one gives it the window", async ({ page }) => {
-  const running = [chat("asks", "Deploy notes", "asking"), chat("other", "Other work", "working", "/srv/other")];
-  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running });
+test("the sidebar lists the projects with the state of their conversations, and one that is open has its project's beside it", async ({ page }) => {
+  const running = [chat("asks", "Deploy notes", "asking"), chat("idle", "Fix the build", "idle"), chat("other", "Other work", "working", "/srv/other")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running, project_sessions: running.slice(0, 2) });
   const rows = page.locator("#side .cc-grp.projects > div > .cc-si");
-  await expect(rows.locator(".tt")).toHaveText([projectName, "Deploy notes", "team/other", "Other work"]);
-  const asks = page.locator("#side .cc-conv").filter({ hasText: "Deploy notes" });
-  await expect(asks).toContainText("Asks you");
-  await expect(asks).not.toHaveAttribute("aria-current", "true");
+  await expect(rows.locator(".tt")).toHaveText([projectName, "team/other"]);
+  await expect(rows.first().locator(".n")).toHaveText("1 asks you");
+  await expect(page.locator("#side").getByRole("button", { name: `${projectName} 2 conversations 1 asks you`, exact: true })).toBeVisible();
+  await expect(rows.nth(1).getByRole("img", { name: "Working" }).or(rows.nth(1).locator(".drun"))).toBeVisible();
 
-  await asks.click();
+  const rail = page.locator("#rail");
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[1]);
   await expect(page.locator("#agshell")).toBeVisible();
   await expect(page.locator("#side")).toBeHidden();
-  await expect(page.locator("#rail")).toBeHidden();
+  await expect(rail).toBeHidden();
   await showSide(page);
-  await expect(asks).toHaveAttribute("aria-current", "true");
+  await expect(rail.locator(".pj-li .t b")).toHaveText(["Deploy notes", "Fix the build"]);
+  await expect(rail.locator('.pj-li[aria-current="true"]')).toContainText("Fix the build");
+
+  // Its plus starts another in the project, and All projects brings the sidebar back.
+  await rail.getByRole("button", { name: `New conversation in ${projectName}`, exact: true }).click();
+  await expect(page.locator(".agc-project")).toHaveAttribute("title", projectName);
+  await expect(rail).toBeVisible();
+  await rail.getByRole("button", { name: "All projects", exact: true }).click();
+  await expect(page.locator("#title")).toHaveText("Projects");
+  await expect(page.locator("#side")).toBeVisible();
+  await expect(rail).toBeHidden();
 });
 
 test("a sidebar brought back beside a conversation stays for the next, until it is hidden there", async ({ page }) => {
   const running = [chat("one", "Deploy notes", "idle"), chat("two", "Fix the build", "idle")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
-  const side = page.locator("#side"), row = (title: string) => side.locator(".cc-conv").filter({ hasText: title });
-  await row("Deploy notes").click();
-  await expect(side).toBeHidden();
+  const side = page.locator("#side"), rail = page.locator("#rail"), row = (title: string) => rail.locator(".pj-li").filter({ hasText: title });
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[0]);
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect(rail).toBeHidden();
   await showSide(page);
   await row("Fix the build").click();
   await expect(row("Fix the build")).toHaveAttribute("aria-current", "true");
-  await expect(side).toBeVisible();
+  await expect(rail).toBeVisible();
 
   // Its own button hides it here; the other pages keep theirs.
-  await side.getByRole("button", { name: "Hide sidebar", exact: true }).click();
-  await expect(side).toBeHidden();
+  await rail.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+  await expect(rail).toBeHidden();
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(side).toBeVisible();
   await expect(side.getByRole("button", { name: "Collapse sidebar", exact: true })).toBeVisible();
@@ -144,15 +158,15 @@ test("Back leaves a conversation the window opened on for Home", async ({ page }
 test("the sidebar slides away and back, and leaves nothing behind when stopped halfway", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await openNewConversation(page, { agent_hosts: hosts });
-  const side = page.locator("#side"), main = page.locator("#main");
-  const slides = () => page.evaluate(() => ["side", "main"].map(id => document.getElementById(id)?.getAnimations().filter(a => a instanceof Animation && !(a instanceof CSSTransition)).length));
+  const side = page.locator("#rail"), main = page.locator("#main");
+  const slides = () => page.evaluate(() => ["rail", "main"].map(id => document.getElementById(id)?.getAnimations().filter(a => a instanceof Animation && !(a instanceof CSSTransition)).length));
   const press = () => page.keyboard.press("Meta+Shift+E");
   await expect.poll(slides).toEqual([0, 0]);
   // Shown, hidden and shown again, each before the last slide ends and from where that one stands.
   const running = await page.evaluate(() => [1, 2, 3].map(() => {
     const left = () => Math.round(document.getElementById("main")?.getBoundingClientRect().left ?? NaN), before = left();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "E", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    const slides = ["side", "main"].map(id => document.getElementById(id)?.getAnimations() ?? []), jump = left() - before;
+    const slides = ["rail", "main"].map(id => document.getElementById(id)?.getAnimations() ?? []), jump = left() - before;
     for (const slide of slides.flat()) slide.currentTime = 60;
     return [...slides.map(on => on.length), jump];
   }));
@@ -173,7 +187,7 @@ test("the sidebar slides away and back, and leaves nothing behind when stopped h
 test("the list of every session keeps the sidebar, also after a conversation", async ({ page }) => {
   const running = [chat("one", "Deploy notes", "idle")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
-  await page.locator("#side .cc-conv").first().click();
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[0]);
   await expect(page.locator("#side")).toBeHidden();
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.locator("#side")).toBeVisible();
@@ -208,18 +222,11 @@ test("Home in the sidebar comes back to the tab it was left on", async ({ page }
   await expect(tab).toHaveAttribute("aria-selected", "true");
 });
 
-// A working conversation counts as used now; one that asks keeps its last use.
-test("a project's conversations list the busy ones first, then the idle, each by last use", async ({ page }) => {
-  const at = (id: string, status: string, used: number) => ({ ...chat(id, id, status), last_activity: used });
-  const running = [at("Old idle", "idle", now - 200), at("Old busy", "working", now - 400), at("New idle", "idle", now - 100), at("New busy", "asking", now - 300)];
-  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
-  await expect(page.locator("#side .cc-conv .tt")).toHaveText(["Old busy", "New busy", "New idle", "Old idle"]);
-});
-
-test("middle-click closes an idle conversation and not a working one, and a refused close keeps it", async ({ page }) => {
+test("middle-click on a project card closes an idle conversation and not a working one, and a refused close keeps it", async ({ page }) => {
   const running = [chat("busy", "Busy work", "working"), chat("idle", "Idle work", "idle")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running, agent_steer: [] });
-  const busy = page.locator("#side .cc-conv").filter({ hasText: "Busy work" }), idle = page.locator("#side .cc-conv").filter({ hasText: "Idle work" });
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  const busy = page.locator(".pj-box .cc-conv").filter({ hasText: "Busy work" }), idle = page.locator(".pj-box .cc-conv").filter({ hasText: "Idle work" });
   await busy.click({ button: "middle" });
   expect(await closes(page)).toEqual([]);
 
@@ -234,14 +241,10 @@ test("middle-click closes an idle conversation and not a working one, and a refu
   expect(await closes(page)).toEqual([["idle", "close"], ["idle", "close"]]);
 });
 
-test("project names and idle conversations read at full strength", async ({ page }) => {
-  const running = [chat("busy", "Busy work", "working"), chat("idle", "Idle work", "idle")];
-  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
-  const title = (text: string) => page.locator("#side .cc-grp.projects .tt").filter({ hasText: text }).evaluate(el => getComputedStyle(el).color);
+test("project names read at full strength", async ({ page }) => {
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")]) });
   const strong = await page.evaluate(() => getComputedStyle(document.body).color);
-
-  expect(await title(projectName)).toBe(strong);
-  expect(await title("Idle work")).toBe(await title("Busy work"));
+  await expect(page.locator("#side .cc-grp.projects .tt")).toHaveCSS("color", strong);
 });
 
 test("the sidebar follows a window that moves between the phone layout and the desktop's", async ({ page }) => {

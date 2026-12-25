@@ -349,10 +349,7 @@ body:not(.mobile) .cc-brand > b { font-family: var(--chrome); font-weight: 600; 
 
 /* The sidebar's conversations: a mark, a title and a state, under their project's bold name. Titles
    read at full strength whatever their state, which the mark at the row's end tells. */
-body:not(.mobile) .cc-grp.projects .cc-chat { margin-top: 10px; color: var(--fg); font-weight: 600 }
-body:not(.mobile) .cc-grp.projects > div > .cc-chat:first-child { margin-top: 0 }
-/* Projects with nothing listed stand close together. */
-body:not(.mobile) .cc-grp.projects .cc-chat + .cc-chat { margin-top: 0 }
+body:not(.mobile) .cc-grp.projects .cc-chat { color: var(--fg); font-weight: 500 }
 .cc-chat :is(.org, .n:not(.hot)) { color: var(--muted); font-weight: 400 }
 body:not(.mobile) .cc-chat .open { font-size: 12.5px }
 body:not(.mobile) .cc-conv .n:not(.asks) { color: var(--muted) }

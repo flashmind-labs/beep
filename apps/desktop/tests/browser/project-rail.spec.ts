@@ -273,10 +273,11 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   expect((btnBox?.x ?? 0) + (btnBox?.width ?? 0)).toBeLessThanOrEqual((headBox?.x ?? 0) + 2);
 
   await show.click();
-  await expect(side).toBeVisible();
+  await expect(page.locator("#rail")).toBeVisible();
+  await expect(side).toBeHidden();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   await page.keyboard.press(`${modifier}+Shift+E`);
-  await expect(side).toBeHidden();
+  await expect(page.locator("#rail")).toBeHidden();
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 });
 
@@ -289,7 +290,7 @@ test("⇧⌘E hides and restores a detached project window's sessions rail @wind
 
   await page.keyboard.press(`${modifier}+Shift+E`);
   await expect(rail).toBeHidden();
-  const showAlone = page.getByRole("button", { name: "Show the project's sessions" });
+  const showAlone = page.getByRole("button", { name: "Show sidebar" });
   await expect(showAlone).toBeVisible();
   expect((await showAlone.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
 

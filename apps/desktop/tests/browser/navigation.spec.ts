@@ -157,16 +157,13 @@ test("mouse side buttons go back and forward", async ({ page }) => {
   await expect.poll(path).toBe("/projects");
 });
 
-test("a collapsed sidebar keeps the conversations and the foot's pages as marks", async ({ page }) => {
-  const side = page.locator("#side"), chat = side.locator(".cc-conv").first();
-  await expect(chat).toBeVisible();
+test("a collapsed sidebar keeps its pages as marks", async ({ page }) => {
+  const side = page.locator("#side");
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-  await expect(chat.locator(".tt")).toBeHidden();
-  await expect(chat.locator(".cc-ag")).toBeVisible();
   await expect(side.getByRole("button", { name: projectName, exact: true })).toBeHidden();
   await expect(side.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-  await chat.click();
-  await expect(page.locator("#agshell")).toBeVisible();
+  await side.getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
 });

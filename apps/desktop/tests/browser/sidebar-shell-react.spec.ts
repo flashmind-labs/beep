@@ -21,11 +21,11 @@ test("sidebar navigation keeps focus and scroll during Home updates", async ({ p
   await expect(home.getByText("Home")).toBeVisible();
 });
 
-test("sidebar conversations and foot buttons keep focus on refresh", async ({ page }) => {
+test("sidebar projects and foot buttons keep focus on refresh", async ({ page }) => {
   await openDesktop(page);
-  const conversation = page.locator("#side .cc-conv").filter({ hasText: "Second notification" });
+  const project = page.locator("#side .cc-grp.projects .open").first();
   const settings = page.locator("#side .cc-foot").getByRole("button", { name: "Settings", exact: true });
-  for (const [control, sentinel] of [[conversation, "team/sentinel"], [settings, "team/second-sentinel"]] as const) {
+  for (const [control, sentinel] of [[project, "team/sentinel"], [settings, "team/second-sentinel"]] as const) {
     await expect(control).toBeVisible();
     await control.focus();
     await control.evaluate(element => { (window as any).__sidebarRow = element; });

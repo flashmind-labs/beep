@@ -130,10 +130,10 @@ export async function openStartForm(page: Page): Promise<void> {
   await expect(page.locator("#agprompt")).toBeVisible();
 }
 
-/// Brings back the sidebar, which a conversation hides.
+/// Brings back the left column, which a conversation hides: its project's sessions, or the sidebar outside a project.
 export async function showSide(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
-  await expect(page.locator("#side")).toBeVisible();
+  await expect(page.locator("#side, #rail").filter({ visible: true })).toHaveCount(1);
 }
 
 /// Opens the window with `responses`, then a new conversation from the sidebar.
@@ -154,6 +154,7 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
 /// Pushes the projects pinned to the top and waits until the sidebar lists them.
 export async function pushPinned(page: Page, names: string[]): Promise<void> {
   await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
+  await page.evaluate(() => new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn))));
   // They come first.
   const listed = page.locator("#side .cc-grp.projects .cc-chat .tt");
   await expect.poll(async () => (await listed.allTextContents()).slice(0, names.length).sort()).toEqual([...names].sort());

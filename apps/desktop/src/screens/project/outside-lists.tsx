@@ -68,12 +68,12 @@ function ItemLine({ item, repo, at, start, open }: { item: GitItemRow; repo: Pic
   // avoids launching PR session lookups and review scans for hundreds of untouched rows.
   const [activated, setActivated] = useState(false);
   const showActs = start && !activated ? () => setActivated(true) : undefined;
-  const renderActs = !!start && (activated || isMobile());
+  const renderActs = !!start && (activated || isMobile()), id = `repo-${item.url}`;
 
   return <div className={repo ? "pl-row it flat" : "pl-row it"} onClick={() => open(item.url)} onPointerEnter={showActs} onMouseEnter={showActs} onFocus={showActs}>
     <span className="ic"><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>
-    {repo && <span className="in" title={repo.name}><ProjectLabel name={repo.name} color={repo.color} /></span>}
-    <button type="button" className="t" title={item.url}><span className="num">#{item.number}</span><b>{item.title}</b><Labels labels={item.labels ?? []} /></button>
+    {repo && <span className="in" id={id} title={repo.name}><ProjectLabel name={repo.name} color={repo.color} /></span>}
+    <button type="button" className="t" title={item.url} aria-describedby={repo ? id : undefined}><span className="num">#{item.number}</span><b>{item.title}</b><Labels labels={item.labels ?? []} /></button>
     <span className="r">{itemChips(item).map((chip, index) => <span className={chip.cls ? `chip ${chip.cls}` : "chip"} key={`${chip.text}:${index}`}>{chip.text}</span>)}<span className="age">{at ? formatAgo(at, "short") : ""}</span>{renderActs && <span className="acts">{item.kind === "pull_request" && <span style={{ display: "contents" }} onClick={event => event.stopPropagation()}>{item.authored && <AgentButton item={start.continue(item)} />}<AgentButton item={start.review(item)} /></span>}<Button look="quiet" small aria-label={`More for #${item.number}`} aria-haspopup="menu" onClick={event => act(event, () => openMenu(event.nativeEvent, `#${item.number}`, start.menu(item)))}>&#8943;</Button></span>}</span>
   </div>;
 }

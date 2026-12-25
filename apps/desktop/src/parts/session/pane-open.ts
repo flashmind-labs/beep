@@ -1,7 +1,7 @@
 // Opening and showing the pane's tabs: the file, picture and folder tabs, and the Files tab. The
 // tabs call these directly; media.ts, which lays the docks out, draws what they change.
 import { hasPreview } from "../../stores/agentpane/html-preview-state.ts";
-import { FILES, baseName, type Dock, DOCKS, isRightDock, mediaKind, resolvePath, type FileRef } from "../../stores/agentpane/media-state.ts";
+import { FILES, baseName, type Dock, isRightDock, mediaKind, resolvePath, type FileRef } from "../../stores/agentpane/media-state.ts";
 import { paneRoot, checkoutTop } from "../../stores/agentpane/worktree.ts";
 import type { LspLocation } from "../../stores/agentpane/lsp-state.ts";
 import { load, loadText, startTerminal, togglePreview } from "./read.ts";
@@ -19,7 +19,7 @@ export function addTab(tab: MediaTab) {
 /// wide layout's choice as it was.
 export function setFolded(d: Dock, folded: boolean) {
   setHidden(d, folded);
-  paneModel.setState(s => ({ asked: !folded || DOCKS.some(other => other !== d && s.places[other].shown) }));
+  paneModel.setState({ asked: true });
   if (isRightDock(d) && !folded) {
     if (d === "rightBottom") setHidden("right", false);
     if (paneModel.getState().wideFolded !== null) paneModel.setState({ wideFolded: false });

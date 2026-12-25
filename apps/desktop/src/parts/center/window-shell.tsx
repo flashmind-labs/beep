@@ -28,7 +28,7 @@ interface Shell {
   side: Side;
 }
 
-/// What takes the sidebar's place in a project's own window: its sessions.
+/// What takes the sidebar's place beside a conversation and in a project's own window: the project's sessions.
 export type Rail = { kind: "project"; project: string };
 
 /// The left column: the sidebar folded to its icons, hidden altogether by the user, or a rail in its
@@ -172,9 +172,8 @@ function RailAside() {
 
 function SideShow() {
   const hidden = useStore(shell, s => sideHidden(s.side));
-  const rail = useStore(shell, s => !!s.side.rail);
   if (!hidden) return null;
-  const label = rail ? "Show the project's sessions" : "Show sidebar";
+  const label = "Show sidebar";
   const key = WINDOWS ? "Ctrl+Shift+E" : "⇧⌘E";
   return <button type="button" className="cc-side-toggle cc-side-show" title={`${label} (${key})`} aria-label={label} aria-expanded={false} onClick={toggleSideHidden}><SideIcon /></button>;
 }

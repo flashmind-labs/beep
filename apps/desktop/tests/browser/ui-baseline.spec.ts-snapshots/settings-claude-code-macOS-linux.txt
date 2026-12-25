@@ -31,23 +31,13 @@ body.cbody
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
           div style(display)
             div.cc-chat.cc-si
-              button.open [aria-label="example/widget" title="example/widget build-box: /srv/project" type="button"]
+              button.open [aria-label="example/widget 2 conversations" title="example/widget 2 conversations build-box: /srv/project" type="button"]
                 span.tt "widget"
                   span.org "example/"
+                span.drun.n [aria-label="Working" role="img"]
+                  svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            button.cc-conv.cc-si.working [title="First notification build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "First notification"
-              span.drun.n [aria-label="Working" role="img"]
-                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-            button.cc-conv.cc-si.working [title="Second notification build-box" type="button"]
-              span.cc-ag.codex.mark
-                svg [aria-hidden="true" viewBox="0 0 24 24"]
-              span.tt "Second notification"
-              span.drun.n [aria-label="Working" role="img"]
-                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
       div.cc-foot
         button.dbtn.quiet [aria-label="Settings" title="Settings" type="button"]
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
