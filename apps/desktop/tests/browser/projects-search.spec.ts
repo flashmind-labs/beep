@@ -54,7 +54,8 @@ test("a card lists four conversations, those that ask first, and starts one in i
   await expect(card.locator(".cc-conv .tt")).toHaveText(["Five", "Four", "One", "Three"]);
   await expect(card.getByRole("button", { name: "2 more" })).toBeVisible();
   await card.locator(".cc-conv").first().click();
-  await expect(page.locator(".ag-head")).toContainText("Five");
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_follow" && call.args.session === "Five"))).toBe(true);
 
   // Back leaves the conversation for the page it was opened from.
   await page.getByRole("button", { name: "Back", exact: true }).click();

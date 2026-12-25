@@ -136,11 +136,14 @@ test("the sidebar slides away and back, and leaves nothing behind when stopped h
   const slides = () => page.evaluate(() => ["side", "main"].map(id => document.getElementById(id)?.getAnimations().filter(a => a instanceof Animation && !(a instanceof CSSTransition)).length));
   const press = () => page.keyboard.press("Meta+Shift+E");
   await expect.poll(slides).toEqual([0, 0]);
-  await press();
-  expect(await slides()).toEqual([1, 1]);
-  await press();
-  expect(await slides()).toEqual([1, 1]);
-  await press();
+  // Shown, hidden and shown again, each before the last slide ends.
+  const running = await page.evaluate(() => [1, 2, 3].map(() => {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "E", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    const slides = ["side", "main"].map(id => document.getElementById(id)?.getAnimations() ?? []);
+    for (const slide of slides.flat()) slide.currentTime = 60;
+    return slides.map(on => on.length);
+  }));
+  expect(running).toEqual([[1, 1], [1, 1], [1, 1]]);
   await expect.poll(slides).toEqual([0, 0]);
   await expect(side).toBeVisible();
   expect(await side.getAttribute("style")).toBeFalsy();

@@ -187,6 +187,8 @@ export async function sessionSettled(page: Page): Promise<void> {
 
     return Boolean(agent && toolsKept && sized);
   }), { message: "the session's layout settles" }).toBe(true);
+  // The sidebar may still be sliding away beside it.
+  await page.evaluate(() => Promise.allSettled((document.getElementById("main")?.getAnimations() ?? []).map(slide => slide.finished)).then(() => undefined));
 }
 
 async function serveDist(page: Page): Promise<void> {
