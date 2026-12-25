@@ -1,6 +1,6 @@
 // What the sidebar lists: the projects in use, each with its open conversations.
 import { projectOf, runningAt, runningKey, sessionIdle, type RunningAgent } from "../agents/running-state.ts";
-import { projectRunning, splitOnTop, type Placed, type Project, type ProjectRow } from "../project/projects-state.ts";
+import { chatsByProject, splitOnTop, type Placed, type Project, type ProjectRow } from "../project/projects-state.ts";
 
 /// Up to this many projects are all listed, in use or not.
 const FEW_PROJECTS = 8;
@@ -20,18 +20,10 @@ export interface SidebarProject {
 /// conversation in the deepest project that holds it. The conversation `open` (its running key) is
 /// always listed.
 export function sidebarProjects(rows: readonly Project[], running: readonly RunningAgent[], folders: readonly ProjectRow[], pinned: readonly string[], current: string | null, open: string | null): { shown: SidebarProject[]; hidden: number } {
-  const chatsOf = new Map<string, RunningAgent[]>();
-
-  for (const row of running) {
-    const name = projectOf(row, folders)?.name;
-    if (name === undefined) continue;
-    const chats = chatsOf.get(name);
-    if (chats) chats.push(row); else chatsOf.set(name, [row]);
-  }
-
+  const chatsOf = chatsByProject(rows, running, folders);
   const { onTop, rest } = splitOnTop(rows, pinned);
   const row = (project: Placed<Project>, pinned: boolean): SidebarProject => {
-    const chats = projectRunning(project, chatsOf.get(project.name), null).toSorted(byUse);
+    const chats = (chatsOf.get(project.name) ?? []).toSorted(byUse);
     const busy = chats.filter(chat => !sessionIdle(chat)), idle = chats.filter(sessionIdle);
     const listed = idle.filter((chat, i) => i < IDLE_SHOWN || runningKey(chat) === open);
 

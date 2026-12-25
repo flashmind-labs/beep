@@ -6,8 +6,8 @@ import { nextSessions, type SessionList, type SessionRow } from "../../stores/pr
 import { currentLocation } from "../../parts/center/nav.ts";
 
 // The Done today lane: the sessions of every project, ended ones included, which the
-// running list drops; and every session, for the Assistant list. Read when they changed,
-// while Home shows, seldom: they are not live.
+// running list drops; and when each project was last used, for the Projects page. Read when they changed,
+// while Home or a project's page shows, seldom: they are not live.
 const DONE_REREAD_MS = 5000;
 let projectSessions: SessionRow[] = [];
 let sessionsStale = true;
@@ -18,7 +18,7 @@ const readSessions = ambient(() => {
   const pushes = listsPushed;
   // A list pushed while the read is out is newer than its answer.
   return invoke<SessionRow[] | null>("projects_sessions").then(rows => { if (rows && pushes === listsPushed) showSessions(rows); }, e => { sessionsStale = true; console.warn("sessions:", e); });
-}, DONE_REREAD_MS, () => currentLocation()?.view === "home");
+}, DONE_REREAD_MS, () => currentLocation()?.view === "home" || currentLocation()?.view === "projects");
 let listsPushed = 0;
 listen<SessionList>("session-list", ({ payload }) => {
   if (payload.list === "home") {

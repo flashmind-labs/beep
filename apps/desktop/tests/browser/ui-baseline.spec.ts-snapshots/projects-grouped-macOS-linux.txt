@@ -72,7 +72,7 @@ body.cbody
       div.cc-top
         h2#title "Projects"
         span#scope
-        small#date "3 projects in 1 group and 2 orgs, 2 open sessions"
+        small#date "3 projects"
         span#tools.tools
           button.dbtn.pj-tool.small [aria-label="New group" type="button"] "New group"
             span style(display)
@@ -99,64 +99,6 @@ body.cbody
               div.pj-find [data-empty="true" data-rac]
                 input#<id>.react-aria-Input [aria-label="Search projects" autocapitalize="off" autocomplete="off" autocorrect="off" data-rac placeholder="Search projects" spellcheck="false" tabindex="0" title type="search" value] value=""
                 kbd.pj-find-key [aria-hidden="true"] "/"
-              div.pj-tools
-                div.hv-seg [aria-label="Filter projects" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
-                  button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
-                  button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
-                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort projects Default" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
-                  svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-                  span "Default"
-                  svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
-            div.pj-open
-              div.cc-sec
-                h4 "Open sessions"
-                small "1 working"
-                button.dbtn.dchip [aria-pressed="false" type="button"] "Previews"
-                  svg [fill="none" height="11" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="11"]
-              div.bd-projects
-                div
-                  section.pj-active style(order)
-                    h4
-                      button.pj-fold [aria-expanded="true" aria-label="example/widget" title="example/widget" type="button"]
-                        span.open.twist
-                          svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                        span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
-                        span.pj-active-name
-                          span "example/"
-                          b "widget"
-                        small "1"
-                      button.dbtn.pj-visit.quiet.small [aria-label="Open example/widget" title="Open example/widget" type="button"]
-                        svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    div.cc-line.cc-row [draggable="true"]
-                      span.cc-ag.codex.mark
-                        svg [aria-hidden="true" viewBox="0 0 24 24"]
-                      button.t [title="Fix the login redirect" type="button"]
-                        b "Fix the login redirect"
-                        span
-                      span.r
-                        span.cc-running "now"
-                          span.drun [aria-label="Working" role="img"]
-                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                div
-                  section.pj-active style(order)
-                    h4
-                      button.pj-fold [aria-expanded="true" aria-label="example/gadget" title="example/gadget" type="button"]
-                        span.open.twist
-                          svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                        span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
-                        span.pj-active-name
-                          span "example/"
-                          b "gadget"
-                        small "1"
-                      button.dbtn.pj-visit.quiet.small [aria-label="Open example/gadget" title="Open example/gadget" type="button"]
-                        svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    div.cc-line.cc-row [draggable="true"]
-                      span.cc-ag.codex.mark
-                        svg [aria-hidden="true" viewBox="0 0 24 24"]
-                      button.t [title="Update the changelog" type="button"]
-                        b "Update the changelog"
-                        span
-                      span.r "10m ago"
             section.pj-org style(flex-basis,flex-grow,flex-shrink)
               h3.gp
                 button.pj-fold [aria-expanded="true" type="button"]
@@ -164,7 +106,7 @@ body.cbody
                     svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
                   svg [fill="none" height="12" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="12"]
                   span.nm [title="Client work"] "Client work"
-                  small "0 repos"
+                  small "0"
                 span.gp-paths [title="Matched on every machine"] "~/srv/example"
                 span.gp-acts
                   button.dbtn.quiet [type="button"] "Rename"
@@ -176,53 +118,51 @@ body.cbody
                 button.pj-fold [aria-expanded="true" type="button"]
                   span.open.twist
                     svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
-                  span.nm [title="example/"] "example/"
-                  small "2 repos"
-              div.pj-grid
-                div.pj-card [data-live role="button" tabindex="0" title="example/widget"]
-                  div.h
-                    span.pj-swatch style(--c)
-                    b [title="example/widget"] "widget"
-                    button.pa [aria-label="Pin to top" type="button"]
-                      svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
-                    small.run "1 agent"
-                      i
-                  div.f
+                  span.nm [title="This week"] "This week"
+                  small "2"
+              div.pj-lines
+                div.cc-line.cc-row
+                  span.pj-swatch style(--c)
+                  button.t [title="example/widget" type="button"]
+                    b "example/widget"
+                    span
+                  span.r
+                    span.now
+                      b.works "1 working"
+                    span.at [title="build-box"] "build-box"
                     span.ago "just now"
-                    span.at [title="build-box"] "build-box"
-                div.pj-card [data-live role="button" tabindex="0" title="example/gadget"]
-                  div.h
-                    span.pj-swatch style(--c)
-                    b [title="example/gadget"] "gadget"
-                    button.pa [aria-label="Pin to top" type="button"]
+                    button.pa [aria-label="Pin example/widget" title="Pin to top" type="button"]
                       svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
-                    small.run "1 agent"
-                      i
-                  div.f
-                    span.ago "10 min ago"
+                div.cc-line.cc-row
+                  span.pj-swatch style(--c)
+                  button.t [title="example/gadget" type="button"]
+                    b "example/gadget"
+                    span
+                  span.r
+                    span.now "1 open"
                     span.at [title="build-box"] "build-box"
+                    span.ago "10 min ago"
+                    button.pa [aria-label="Pin example/gadget" title="Pin to top" type="button"]
+                      svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
             section.pj-org style(flex-basis,flex-grow,flex-shrink)
               h3
                 button.pj-fold [aria-expanded="true" type="button"]
                   span.open.twist
                     svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
-                  span.nm [title="tools/"] "tools/"
-                  small "1 repo"
-              div.pj-grid
-                div.pj-card [role="button" tabindex="0" title="tools/delta"]
-                  div.h
-                    span.pj-swatch style(--c)
-                    b [title="tools/delta"] "delta"
-                    button.pa [aria-label="Pin to top" type="button"]
-                      svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
-                  div.f
-                    span.ago.never "No activity"
+                  span.nm [title="Other projects"] "Other projects"
+                  small "1"
+              div.pj-lines
+                div.cc-line.cc-row
+                  span.pj-swatch style(--c)
+                  button.t [title="tools/delta" type="button"]
+                    b "tools/delta"
+                    span
+                  span.r
+                    span.now
                     span.at [title="build-box"] "build-box"
-            div.cc-panel.cc-row.pj-add style(flex-basis,flex-grow,flex-shrink)
-              span.t
-                b "Add a project"
-                span "A folder or a repository to clone."
-              button.dbtn [type="button"] "Add"
+                    span.ago
+                    button.pa [aria-label="Pin tools/delta" title="Pin to top" type="button"]
+                      svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

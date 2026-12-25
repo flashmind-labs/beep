@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterOverviewSince, overviewGroups, parseProjectFilter, parseProjectSort, projectActivity, projectSortTime, searchOverview, startOfToday } from "../src/stores/project/overview-state.ts";
+import { filterOverviewSince, lastUses, openWork, overviewByUse, overviewGroups, parseProjectFilter, parseProjectSort, projectActivity, projectSortTime, searchOverview, startOfToday } from "../src/stores/project/overview-state.ts";
+import { chatsByProject } from "../src/stores/project/projects-state.ts";
 import { runningActiveSince } from "../src/stores/agents/running-state.ts";
 
 const row = (name: string, folder: string, url: string | null = null) => ({ name, url, machines: [{ id: "m", name: "build-box", folder }] });
@@ -92,4 +93,28 @@ test("today filter keeps projects active since local midnight and running sessio
   assert.equal(runningActiveSince({ status: "working", started_at: yesterday, last_activity: yesterday }, midnight, now), true);
   assert.equal(runningActiveSince({ status: "idle", subagents: 1, started_at: yesterday, last_activity: yesterday }, midnight, now), true);
   assert.equal(runningActiveSince({ status: "idle", started_at: yesterday, last_activity: yesterday }, 0, now), true);
+});
+
+test("the desktop lists projects by use: pinned, the user's groups, this week, earlier, then the others", () => {
+  const now = 100 * 86_400_000, days = (n: number) => now - n * 86_400_000;
+  const all = [...rows, row("acme/omega", "/srv/acme/omega"), row("lab", "/srv/lab")];
+  const activity = new Map([["acme/alpha", days(9)], ["acme/beta", days(6)], ["lab", days(1)], ["other/delta", days(1)]]);
+  const sections = overviewByUse(overviewGroups(all, ["acme/omega"], [{ id: "g", name: "Work", paths: ["/srv/work"] }, { id: "e", name: "Empty", paths: ["/none"] }], activity), activity, now);
+  assert.deepEqual(sections.map(s => [s.label, s.cards.map(c => c.repo)]), [
+    ["Pinned", ["acme/omega"]], ["Work", ["other/delta"]], ["Empty", []], ["This week", ["lab", "acme/beta"]], ["Earlier", ["acme/alpha"]], ["Other projects", ["acme/gamma"]],
+  ]);
+});
+
+test("open work counts each project's conversations by what they do", () => {
+  const chat = (id: string, cwd: string, status: string) => ({ kind: "agent" as const, machine_id: "m", machine_name: "m", id, agent: "codex", title: id, cwd, status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
+  const folder = (name: string, path: string) => ({ name, display_name: null, url: "", machine_id: "m", machine_name: "m", folder: path, cloned: true });
+  const folders = [folder("x", "/srv/x"), folder("z", "/srv/z")], places = [{ ...row("x", "/srv/x"), machines: [{ id: "m", name: "m", folder: "/srv/x" }] }];
+  const chats = [chat("a", "/srv/x", "working"), chat("b", "/srv/x/.worktrees/y", "asking"), chat("c", "/srv/x", "idle"), { ...chat("c", "/srv/x", "idle"), external: true }, chat("d", "/elsewhere", "idle")];
+  assert.deepEqual([...openWork(chatsByProject(places, chats, folders))], [["x", { asks: 1, working: 1, open: 3 }]]);
+});
+
+test("a project was last used with its latest conversation, ended or not", () => {
+  const folder = (name: string, path: string) => ({ name, display_name: null, url: "", machine_id: "m", machine_name: "m", folder: path, cloned: true });
+  const session = (cwd: string, last_activity: number) => ({ machine_id: "m", cwd, last_activity });
+  assert.deepEqual([...lastUses([session("/srv/x", 5), session("/srv/x/sub", 9), session("/other", 20)], [folder("x", "/srv/x"), folder("z", "/srv/z")])], [["x", 9]]);
 });

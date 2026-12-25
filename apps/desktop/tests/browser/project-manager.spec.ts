@@ -46,7 +46,7 @@ test("closing a manager from the project's Running list asks before its agents s
   await expect.poll(() => calls(page, "agent_steer")).toEqual([expect.objectContaining({ session: "manager-one", steer: "close" })]);
 });
 
-test("project managers show on Home and Projects overview with the manager tag", async ({ page }) => {
+test("project managers show on Home with the manager tag", async ({ page }) => {
   const project = { name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
   const workingManager = { ...manager, title: "Build coordinator" };
   const idleManager = { ...manager, id: "manager-two", title: "Release coordinator", status: "idle", doing: null, reply_html: "Waiting on checks", started_at: 1, last_activity: Date.now() - 60_000 };
@@ -56,9 +56,6 @@ test("project managers show on Home and Projects overview with the manager tag",
   await openDesktop(page, false, { center_home: home, agent_sessions: rows, projects_sessions: [] });
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
-
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator(".bd-projects .cc-line").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
 });
 
 test("a phone shows no manager tag", async ({ page }) => {

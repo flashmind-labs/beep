@@ -3,14 +3,16 @@ import { projectChanged } from "../../stores/project/barstate.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { removeWindowPart, showWindowParts } from "../../parts/center/window-root.tsx";
 import { ProjectsOverview } from "./overview-view.tsx";
+import { ProjectsList } from "./projects-list.tsx";
+import { isMobile, onPhone } from "../../ui/platform.ts";
 import { ProjectFallback, RoutinesBox } from "./split-view.tsx";
 import { moveStore } from "../../stores/agents/move-store.ts";
 // The Projects page's overview: the list, groups and cards of every
 // project, and a picked project's detail sections.
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
-import { projectRunning, whereRows, syncedBy, type Project } from "../../stores/project/projects-state.ts";
-import { filterOverviewSince, projectActivity, projectSortTime, overviewGroups, startOfToday, type ProjectFilter, type ProjectSort } from "../../stores/project/overview-state.ts";
+import { chatsByProject, projectRunning, whereRows, syncedBy, type Project, type ProjectRow, type SessionRow } from "../../stores/project/projects-state.ts";
+import { filterOverviewSince, lastUses, openWork, overviewByUse, projectActivity, projectSortTime, overviewGroups, startOfToday, type ProjectFilter, type ProjectSort } from "../../stores/project/overview-state.ts";
 import { state, whereOf, peekSessions, sessionsOf, gitOf } from "../../stores/center/state.ts";
 import { addProject } from "../../parts/project/addflow.ts";
 import { splitOn, projectSplit } from "./split.tsx";
@@ -18,11 +20,12 @@ import { disposeProjectShell } from "./tiles.tsx";
 import { hostPart, retainedHost, viewPart, type PagePart } from "./page-view.tsx";
 import { agentsSection, customAgentsSection, whereSection } from "./detailsections.tsx";
 import { whereDue, loadWhere, gitDue, loadGit, sessionsList } from "./loads.tsx";
+import { homeSessions } from "../center/homesessions.ts";
 import { OpenProjects, openProjectSessions } from "../center/home-overview.tsx";
 import { homeForDisplay } from "../../stores/center/home-state.ts";
 
-/// Every project as a card, grouped by org: its agents, when it was last
-/// active and where it lives. It stays in one host while the
+/// Every project with its open work, when it was last active and where it
+/// lives: a line each on a desktop, a card on a phone. It stays in one host while the
 /// Projects page is mounted, so opening a project and coming back keeps its groups drawn.
 let overviewHost: HTMLElement | null = null;
 
@@ -35,20 +38,44 @@ export function disposeOverview() {
 
 export function overviewSection(listed: Project[]): PagePart[] {
   leaveProject();
-  // A card shows when something last happened, as Recent activity sorts it.
-  const rows = listed.map(p => ({ ...p, last: projectActivity(p, peekSessions(p.name), null) || null }));
+  // When something last happened, as Recent activity sorts it. On a desktop a project that works is active now.
   const home = state.home ? homeForDisplay(state.home) : null;
   const now = Date.now();
+  const work = openWork(chatsByProject(listed, (home?.running ?? []).filter(sessionVisible), home?.projects ?? []));
+  const used = phone() ? null : usedAt(home?.projects ?? []);
+  const rows = listed.map(p => ({ ...p, last: used && work.get(p.name)?.working ? now : projectActivity(p, peekSessions(p.name), used?.get(p.name)) || null }));
+  const byActivity = overviewOrder(rows);
+  const sync = (name: string) => syncedBy(name, state.sync, whereOf(name));
+  overviewHost ??= retainedHost(null);
+
+  if (!phone()) {
+    showWindowParts([{ part: "project-overview", host: overviewHost, content: <ProjectsList sections={overviewByUse(overviewGroups(rows, state.top, state.groups, byActivity), byActivity, now)}
+      work={work} editing={state.renaming} sync={sync}
+    /> }]);
+    return [hostPart(overviewHost)];
+  }
+
   const since = projectFilter === "today" ? startOfToday(now) : 0;
   const activeSessions = home ? openProjectSessions(home, since, now) : [];
   const activeProjects = since > 0 ? new Set(activeSessions.flatMap(row => projectOf(row, home?.projects || [])?.name ?? [])) : undefined;
-  const groups = filterOverviewSince(overviewGroups(rows, state.top, state.groups, overviewOrder(rows)), since, activeProjects);
-  overviewHost ??= retainedHost(null);
+  const groups = filterOverviewSince(overviewGroups(rows, state.top, state.groups, byActivity), since, activeProjects);
   showWindowParts([{ part: "project-overview", host: overviewHost, content: <ProjectsOverview groups={groups} active={home && activeSessions.length ? <OpenProjects home={home} since={since} /> : null} editing={state.renaming} sort={projectSort} changeSort={changeSort} filter={projectFilter} changeFilter={changeFilter}
-    sync={(name: string) => syncedBy(name, state.sync, whereOf(name))} add={addProject}
+    sync={sync} add={addProject}
   /> }]);
   return [hostPart(overviewHost)];
 }
+
+/// When each project was last used, by every session its machines know. Kept until those or the folders change.
+let uses: { sessions: readonly SessionRow[]; folders: readonly ProjectRow[]; at: Map<string, number> } | null = null;
+function usedAt(folders: readonly ProjectRow[]) {
+  const sessions = homeSessions();
+  if (uses?.sessions !== sessions || uses.folders !== folders) uses = { sessions, folders, at: lastUses(sessions, folders) };
+
+  return uses.at;
+}
+
+/// A phone lists the open sessions over cards by org, with a filter and a sort.
+const phone = () => onPhone() || isMobile();
 
 let projectSort = readProjectSort();
 let projectFilter = readProjectFilter();
@@ -76,12 +103,13 @@ const RANK_MS = 60_000;
 const HOVERS = matchMedia("(hover: hover)");
 
 function overviewOrder(rows: readonly Project[]) {
-  const names = rows.map(p => p.name).join("\n");
+  const sort = phone() ? projectSort : "activity";
+  const names = [sort, ...rows.map(p => p.name)].join("\n");
   const box = overviewHost;
   const busy = HOVERS.matches && !!box && (box.matches(":hover") || box.contains(document.activeElement));
-  if (ranked && ranked.names === names && (busy || Date.now() - ranked.at < RANK_MS)) return ranked.activity;
+  if (ranked && ranked.names === names && (busy || phone() && Date.now() - ranked.at < RANK_MS)) return ranked.activity;
 
-  const activity = new Map(rows.map(p => [p.name, projectSortTime(projectSort, p, peekSessions(p.name) ?? null, lastProjectVisit(p.name))]));
+  const activity = new Map(rows.map(p => [p.name, projectSortTime(sort, p, peekSessions(p.name) ?? null, lastProjectVisit(p.name))]));
   ranked = { names, at: Date.now(), activity };
   return activity;
 }

@@ -204,20 +204,13 @@ test("items whose project already has a window open show an open-window icon and
   await expect(page.getByRole("option", { name: /^Widget session/ }).locator(".cc-win-ic")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // Projects overview marks the active project group, its session row, and its overview card, and hands off card clicks.
+  // The Projects page marks the project's row, and hands off a click on it.
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const activeWidget = page.locator(".pj-active").filter({ hasText: projectName });
-  const activeOther = page.locator(".pj-active").filter({ hasText: otherProject });
-  await expect(activeWidget.locator(".pj-visit .cc-win-ic")).toBeVisible();
-  await expect(activeWidget.locator(".cc-line .cc-win-ic")).toBeVisible();
-  await expect(activeOther.locator(".cc-win-ic")).toHaveCount(0);
+  const rows = page.locator(".pj-lines .cc-line"), widgetRow = rows.filter({ hasText: projectName });
+  await expect(widgetRow.locator(".cc-win-ic")).toBeVisible();
+  await expect(rows.filter({ hasText: otherProject }).locator(".cc-win-ic")).toHaveCount(0);
 
-  const widgetCard = page.locator('.pj-card[title="example/widget"]');
-  const otherCard = page.locator('.pj-card[title="other/repo"]');
-  await expect(widgetCard.locator(".cc-win-ic")).toBeVisible();
-  await expect(otherCard.locator(".cc-win-ic")).toHaveCount(0);
-
-  await widgetCard.click();
+  await widgetRow.click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").at(-1)?.args.project)).toBe(projectName);
   await expect(page.locator(".pj-strip")).toHaveCount(0);
 

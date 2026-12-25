@@ -535,6 +535,30 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 /* A right-click menu, and the group sheet's folders. */
 .gp-path { display: flex; gap: 8px; align-items: center; padding: 6px 0; font-size: 12.5px; font-family: var(--mono); border-top: 1px solid var(--border) }
 .gp-path span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* The desktop's projects, a line each: the name, what its conversations do, where it lives, when it
+   was last used and its pin, in columns that line up down the page. */
+.pj-lines { display: grid; margin: 0 -8px; container-type: inline-size }
+.pj-lines .cc-line { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px; padding: 6px 8px; border: 0; border-radius: var(--radius-sm) }
+.pj-lines .cc-line .t b { font-size: 13px; font-weight: 500 }
+.pj-lines .cc-line .t > span:empty { display: none }
+.pj-lines .cc-line .r { grid-template-columns: 82px 124px 76px 20px; justify-items: stretch; gap: 14px; font-size: 12px; color: var(--muted); white-space: nowrap }
+.pj-lines .r > * { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.pj-lines .r b { font-weight: 500 }
+.pj-lines .works { color: var(--fg) }
+.pj-lines .asks { color: var(--hot) }
+.pj-lines .ago { text-align: right; font-variant-numeric: tabular-nums }
+.pj-lines .pa { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted) }
+.pj-lines .pa:not(.on, :focus-visible) { opacity: 0 }
+.pj-lines .pa:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.pj-lines .pa svg { width: 13px; height: 13px }
+@media (hover: hover) and (pointer: fine) {
+  .pj-lines .cc-line:hover .pa { opacity: 1 }
+  .pj-lines .pa:hover { color: var(--fg) }
+}
+@container (max-width: 560px) {
+  .pj-lines .cc-line .r { grid-template-columns: 82px 76px 20px }
+  .pj-lines .at { display: none }
+}
 .pj-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 8px }
 .mstat, .pj-grid > *, .hv-name { min-width: 0 }
 .pj-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 9px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: color-mix(in srgb, var(--fg) 3%, transparent); text-align: left; font-size: 12.5px; color: var(--fg); cursor: default }

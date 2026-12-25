@@ -2,7 +2,8 @@ import { projectName } from "./projects-state.ts";
 // The Projects overview: every project as a card, grouped as the sidebar
 // groups them, as pure functions so they can be tested without Tauri.
 import { plural } from "../../ui/format.ts";
-import { groupOf, type Groupable, type Placed, type Project, type ProjectGroup, type SessionRow } from "./projects-state.ts";
+import { groupOf, type Groupable, type Placed, type Project, type ProjectGroup, type ProjectRow, type SessionRow } from "./projects-state.ts";
+import { projectOf, sessionIdle, type RunningAgent } from "../agents/running-state.ts";
 
 export const PROJECT_SORTS = [
   { id: "default", label: "Default" },
@@ -75,6 +76,63 @@ export function overviewGroups<T extends Groupable>(rows: readonly T[] | null | 
   return [...inGroups, ...inOrgs.filter(g => g.org), ...inOrgs.filter(g => !g.org)];
 }
 
+/// A section of the desktop's list: the projects pinned, in one of the user's groups, or by when
+/// something last happened in them.
+export interface UseSection<T> {
+  key: string;
+  label: string;
+  group: ProjectGroup | null;
+  cards: OverviewCardRow<T>[];
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+/// `groups` as the desktop lists them, by use rather than by org: the pinned projects, the user's
+/// groups (even one with no projects yet), then the rest by the week, earlier, and those whose last use is
+/// not known, each the latest by `activity` first. Every row carries its whole name.
+export function overviewByUse<T extends Groupable>(groups: readonly OverviewGroup<T>[], activity: ReadonlyMap<string, number>, now: number): UseSection<T>[] {
+  const at = (card: OverviewCardRow<T>) => activity.get(card.name) ?? 0;
+  const rest = groups.filter(section => !section.group).flatMap(section => section.cards)
+    .map(card => ({ ...card, repo: projectName(card) }))
+    .sort((a, b) => at(b) - at(a) || a.repo.localeCompare(b.repo));
+  const part = (key: string, label: string, keep: (card: OverviewCardRow<T>) => boolean): UseSection<T> => ({ key, label, group: null, cards: rest.filter(keep) });
+  const own = groups.flatMap(({ group, cards }): UseSection<T>[] => group ? [{ key: `group:${group.id}`, label: group.name, group, cards }] : []);
+
+  return [
+    part("use:pinned", "Pinned", card => card.pinned),
+    ...own,
+    part("use:week", "This week", card => !card.pinned && at(card) >= now - WEEK_MS),
+    part("use:earlier", "Earlier", card => !card.pinned && at(card) > 0 && at(card) < now - WEEK_MS),
+    part("use:other", "Other projects", card => !card.pinned && !at(card)),
+  ].filter(section => section.group || section.cards.length);
+}
+
+/// What a project's open conversations are doing.
+export interface OpenWork {
+  asks: number;
+  working: number;
+  open: number;
+}
+
+/// What each project's `chats` are doing.
+export function openWork(chats: ReadonlyMap<string, readonly RunningAgent[]>): Map<string, OpenWork> {
+  return new Map([...chats].map(([name, open]) => {
+    const asks = open.filter(chat => chat.status === "asking").length;
+    return [name, { asks, working: open.filter(chat => !sessionIdle(chat)).length - asks, open: open.length }];
+  }));
+}
+
+/// When a conversation of each project was last active, by name, ended ones included.
+export function lastUses(sessions: readonly Pick<SessionRow, "machine_id" | "cwd" | "last_activity">[], folders: readonly ProjectRow[]): Map<string, number> {
+  const last = new Map<string, number>();
+  for (const session of sessions) {
+    const name = projectOf(session, folders)?.name;
+    if (name !== undefined && session.last_activity > (last.get(name) ?? 0)) last.set(name, session.last_activity);
+  }
+
+  return last;
+}
+
 /// When something last happened in a project, in milliseconds, 0 for never:
 /// the latest of its agents' activity (running or in its session list) and
 /// the user's last visit.
@@ -100,7 +158,7 @@ export function filterOverviewSince<T extends { name: string; last?: number | nu
 /// `groups` with only the cards whose name, folder on any machine or remote
 /// holds `query`, ignoring case; groups left without a card go. An empty
 /// query keeps everything.
-export function searchOverview<T extends { name: string; display_name?: string | null; url?: string | null; machines?: readonly { folder: string }[] | null }>(groups: readonly OverviewGroup<T>[], query: string): OverviewGroup<T>[] {
+export function searchOverview<T extends { name: string; display_name?: string | null; url?: string | null; machines?: readonly { folder: string }[] | null }, G extends { cards: T[] }>(groups: readonly G[], query: string): G[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...groups];
 

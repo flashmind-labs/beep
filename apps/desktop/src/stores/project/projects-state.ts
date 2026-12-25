@@ -2,7 +2,7 @@ import { agentKind } from "../agents/agent-kind.ts";
 import { dedupe, type MoveRecord } from "../agents/move-state.ts";
 import { became } from "../agents/starting-state.ts";
 import { plural } from "../../ui/format.ts";
-import type { AgentQuestion, RunningAgent } from "../agents/running-state.ts";
+import { projectOf, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
 import type { HostRow } from "../../parts/project/runs.tsx";
 import type { Persona } from "../agents/agents-state.ts";
 // Projects as the window lists them, their sessions, machines and groups,
@@ -222,6 +222,20 @@ export function lookingText(machines: readonly { online: boolean }[] | null | un
   const n = (machines || []).filter(m => m.online).length;
   const on = n === 1 ? "1 machine" : n ? `${n} machines` : "your machines";
   return `Looking through Claude Code, Codex, pi, flsh, OpenCode and Antigravity sessions on ${on}…`;
+}
+
+/// The conversations of each of `rows`, listed once each. `folders` places each in the deepest
+/// project that holds it.
+export function chatsByProject(rows: readonly Pick<Project, "name" | "machines">[], running: readonly RunningAgent[], folders: readonly ProjectRow[]): Map<string, RunningAgent[]> {
+  const placed = new Map<string, RunningAgent[]>();
+  for (const chat of running) {
+    const name = projectOf(chat, folders)?.name;
+    if (name === undefined) continue;
+    const chats = placed.get(name);
+    if (chats) chats.push(chat); else placed.set(name, [chat]);
+  }
+
+  return new Map(rows.map(row => [row.name, projectRunning(row, placed.get(row.name), null)]));
 }
 
 /// The project's running sessions, including live rows read from its history

@@ -15,9 +15,10 @@ import { openProjectHarnesses } from "../../parts/project/project-harnesses.tsx"
 import { editorsFor } from "../../parts/project/editors.ts";
 import { ProjectEditors } from "../../parts/project/header-view.tsx";
 import { type ReactNode } from "react";
+import { plural } from "../../ui/format.ts";
 import { NEW_WINDOW } from "../../stores/project/projectwindow.ts";
 import { localProjectId } from "../../stores/project/localid.ts";
-import { type CenterView, state, whereOf, projectLoaded, sessionsChanged } from "../../stores/center/state.ts";
+import { type CenterView, state, whereOf, homeDataChanged, projectLoaded, sessionsChanged } from "../../stores/center/state.ts";
 import { openUrl } from "../../ui/tauri.ts";
 import { boxOf, currentLocation, drawPage, drawTop, go, windowAlone } from "../../parts/center/nav.ts";
 import { setProjectOnTop, openProjectWindow, removeProject } from "../../parts/project/projectops.ts";
@@ -38,6 +39,7 @@ import { ensureHome } from "../../parts/center/refresh.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, EmptyPanel } from "../../ui/kit.tsx";
 import { openTeamJoin } from "./teamjoin.tsx";
+import { readHomeSessionsIfStale } from "../center/homesessions.ts";
 
 let focusComposer = false;
 
@@ -54,6 +56,8 @@ projectChanged.follow(() => { if (currentLocation()?.view === "projects") drawPr
 projectLoaded.follow(() => {
   if (currentLocation()?.view === "projects") { drawProjects(); drawTop(); }
 });
+// Every project's last use comes with Home's sessions.
+homeDataChanged.follow(() => { if (currentLocation()?.view === "projects" && !state.picked) drawProjects(); });
 sessionsChanged.follow(project => {
   if (project !== null && currentLocation()?.view === "projects" && state.picked === project) drawProjects();
 });
@@ -146,10 +150,11 @@ export const projectsView: CenterView<"projects"> = {
   title() {
     if (!state.picked) {
       const rows = projectRows();
-      const sub = rows?.length ? overviewSub(overviewGroups(rows, state.top, state.groups)) : "Repositories on your machines";
+      const phone = isMobile() || onPhone();
+      const sub = rows?.length ? phone ? overviewSub(overviewGroups(rows, state.top, state.groups)) : plural(rows.length, "project", "projects") : "Repositories on your machines";
       // Group controls follow mesh support.
       const tools = [state.groups ? <Button key="group" small className="pj-tool" aria-label="New group" onClick={() => editGroup()}><span style={{ display: "contents" }}><Icon name="folder" /></span> New group</Button> : null,
-        !isMobile() && !onPhone() ? <Button key="join" small className="pj-tool" aria-label="Join team" onClick={() => openTeamJoin(null)}><span style={{ display: "contents" }}><Icon name="group" /></span> Join team</Button> : null,
+        !phone ? <Button key="join" small className="pj-tool" aria-label="Join team" onClick={() => openTeamJoin(null)}><span style={{ display: "contents" }}><Icon name="group" /></span> Join team</Button> : null,
         <Button key="add" small className="pj-tool fab" aria-label="Add a project" onClick={addProject}><span style={{ display: "contents" }}><Icon name="plus" /></span> Add a project</Button>];
       return { title: "Projects", sub, reactTools: tools };
     }
@@ -217,7 +222,10 @@ export const projectsView: CenterView<"projects"> = {
     drawProjects();
 
     if (state.picked) revalidate(state.picked);
-    else revalidateOverview();
+    else {
+      revalidateOverview();
+      if (!isMobile() && !onPhone()) readHomeSessionsIfStale();
+    }
 
     releaseSessions(state.picked);
     ensureHome();

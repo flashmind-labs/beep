@@ -10,8 +10,9 @@ const home = {
   needs_you: [],
 };
 
-test("the Projects page lists the active projects on top, and a row opens its session", async ({ page }) => {
-  await openDesktop(page, false, { center_home: home });
+test("a phone's Projects page lists the active projects on top, and a row opens its session", async ({ page }) => {
+  await asPhone(page);
+  await openDesktop(page, false, { mobile_paired: true, center_home: home });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   const boxes = page.locator(".pj-active"), box = boxes.filter({ hasText: projectName });
 
@@ -51,11 +52,12 @@ test("the Projects page lists the active projects on top, and a row opens its se
   await expect(page.locator(".pj-card")).toHaveCount(0);
 });
 
-test("project groups fold independently and stack on narrow screens", async ({ page }) => {
+test("a phone's open projects fold independently and stack on narrow screens", async ({ page }) => {
+  await asPhone(page);
   const others = Array.from({ length: 7 }, (_, i) => ({
     ...row(`other-${i}`, `Task ${i}`, "idle", null, "/srv/example/gadget"), subagents: i === 0 ? 1 : 0,
   }));
-  await openDesktop(page, false, { center_home: { ...home, running: [...home.running, ...others] } });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running: [...home.running, ...others] } });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   const widget = page.locator(".pj-active").filter({ hasText: projectName });
   const gadget = page.locator(".pj-active").filter({ hasText: "example/gadget" });

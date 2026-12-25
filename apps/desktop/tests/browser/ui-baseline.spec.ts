@@ -363,7 +363,7 @@ const groups = [{ id: "g", name: "Client work", paths: ["srv/example"] }];
 test("projects overview grouped", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, project_groups: groups });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator(".pj-card")).toHaveCount(3);
+  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(3);
   await baseline(page, "projects-grouped");
 });
 
@@ -386,7 +386,7 @@ test("projects overview search", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   await page.getByRole("searchbox", { name: "Search projects" }).fill("gadget");
-  await expect(page.locator(".pj-card")).toHaveCount(1);
+  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(1);
   await baseline(page, "projects-search");
   await page.getByRole("searchbox", { name: "Search projects" }).fill("nothing");
   await expect(page.getByText("No projects match.")).toBeVisible();

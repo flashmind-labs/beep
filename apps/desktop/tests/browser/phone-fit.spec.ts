@@ -107,9 +107,11 @@ for (const [layout, width] of [["phone", 402], ["desktop", 1280]] as const) {
     await page.setViewportSize({ width, height: 874 });
     await openDesktop(page, false, responses);
     await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-    const head = page.locator(".pj-org .pj-fold", { hasText: "example/" });
-    const cards = page.locator(".pj-card");
-    await expect(cards).toHaveCount(projects.length);
+    const head = page.locator(".pj-org .pj-fold", { hasText: layout === "phone" ? "example/" : "Other projects" });
+    const cards = layout === "phone" ? page.locator(".pj-card") : page.locator(".pj-org", { hasText: "Other projects" }).locator(".cc-line");
+    // On a desktop the project with the open sessions is under This week.
+    const count = layout === "phone" ? projects.length : projects.length - 1;
+    await expect(cards).toHaveCount(count);
 
     await head.click();
     await expect(head).toHaveAttribute("aria-expanded", "false");
@@ -127,7 +129,7 @@ for (const [layout, width] of [["phone", 402], ["desktop", 1280]] as const) {
     await expect(head).toHaveAttribute("aria-expanded", "false");
     await expect(cards).toHaveCount(0);
     await head.click();
-    await expect(cards).toHaveCount(projects.length);
+    await expect(cards).toHaveCount(count);
   });
 }
 
