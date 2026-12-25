@@ -7,6 +7,20 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.34] - 2026-12-25
+
+### Added
+
+- Desktop: artifact previews open full screen.
+
+### Changed
+
+- Desktop: common toolbar actions such as Edit, Download, Copy, Refresh and Stop are icons with tooltips.
+
+### Fixed
+
+- Desktop: dragging the left panel's edge resizes it again.
+
 ## [0.11.33] - 2026-12-23
 
 ### Fixed
