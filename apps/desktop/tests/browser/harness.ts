@@ -133,6 +133,12 @@ export async function openStartForm(page: Page): Promise<void> {
   await expect(page.locator("#agprompt")).toBeVisible();
 }
 
+/// Brings back the sidebar, which a conversation hides.
+export async function showSide(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  await expect(page.locator("#side")).toBeVisible();
+}
+
 /// Opens the window with `responses`, then a new conversation from the sidebar.
 export async function openNewConversation(page: Page, responses: Record<string, unknown> = {}): Promise<void> {
   await openDesktop(page, false, responses);

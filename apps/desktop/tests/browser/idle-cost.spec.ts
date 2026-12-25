@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, showSide } from "./harness.ts";
 
 /// Counts timer and frame callbacks from now on, and the animations running.
 function countCallbacks() {
@@ -96,6 +96,7 @@ test("running session badges settle while the agent keeps working", async ({ pag
     await openDesktop(target, false, { project_sessions: [past], center_window_alone: alone });
     await target.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
     await target.locator(".pj-det .pv-row").filter({ hasText: "Past session" }).click();
+    if (!alone) await showSide(target);
     const badge = target.locator(badges).first();
     await expect(badge).toBeVisible();
     await expect(badge).toHaveCSS("animation-iteration-count", "2");

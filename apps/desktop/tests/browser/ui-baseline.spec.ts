@@ -20,7 +20,7 @@
 
 import { EMPTY } from "../../src/stores/settings/flsh-state.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
+import { openDesktop, openStartForm, projectName, seedUiStorage, showSide } from "./harness.ts";
 import { audit, auditing } from "./ui-audit.ts";
 
 /// The frozen wall clock every state renders at.
@@ -789,7 +789,7 @@ for (const section of [null, "Agents", "Appearance"] as const) {
 // Agent session
 
 test("a narrow window folds the right pane away and opens it over the conversation", async ({ page }) => {
-  await page.setViewportSize({ width: 1000, height: 832 });
+  await page.setViewportSize({ width: 780, height: 832 });
   await openAgent(page);
   const pane = page.locator("#agpane-right");
   await expect(pane).toBeHidden();
@@ -1255,6 +1255,7 @@ test("agent split session", async ({ page }) => {
   });
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("The query string now survives the redirect.")).toBeVisible();
+  await showSide(page);
   await page.locator("#side").getByRole("button", { name: /Update the changelog/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
   await expect(page.locator("#agpane-right .agsplit")).toContainText("Changelog updated for 0.9.0.");

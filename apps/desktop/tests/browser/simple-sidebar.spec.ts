@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openNewConversation, projectName } from "./harness.ts";
+import { openDesktop, openNewConversation, projectName, showSide } from "./harness.ts";
 
 const project = (name: string, folder: string) => ({ display_name: null, name, url: `https://example.test/${name}`, machine_id: "build-box", machine_name: "build-box", folder, cloned: true });
 const chat = (id: string, title: string, status: string, cwd = "/srv/project") => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd, status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
@@ -18,6 +18,7 @@ test("the window opens on Home, and New conversation starts one with the task fi
   await side.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.locator("#agdraft .agc-intro")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Task for a coding agent" })).toBeFocused();
+  await showSide(page);
   await expect(side.getByRole("button", { name: "New conversation", exact: true })).toHaveAttribute("aria-current", "true");
 });
 
@@ -65,7 +66,7 @@ test("with many projects the heading offers the last used, and all of them behin
   await expect(page.locator(".agc-project")).toHaveText("p37");
 });
 
-test("the sidebar lists conversations under their project, and opening one keeps the sidebar", async ({ page }) => {
+test("the sidebar lists conversations under their project, and opening one gives it the window", async ({ page }) => {
   const running = [chat("asks", "Deploy notes", "asking"), chat("other", "Other work", "working", "/srv/other")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running });
   const rows = page.locator("#side .cc-grp.projects > div > .cc-si");
@@ -76,9 +77,29 @@ test("the sidebar lists conversations under their project, and opening one keeps
 
   await asks.click();
   await expect(page.locator("#agshell")).toBeVisible();
-  await expect(page.locator("#side")).toBeVisible();
+  await expect(page.locator("#side")).toBeHidden();
   await expect(page.locator("#rail")).toBeHidden();
+  await showSide(page);
   await expect(asks).toHaveAttribute("aria-current", "true");
+});
+
+test("a sidebar brought back beside a conversation stays for the next, until it is hidden there", async ({ page }) => {
+  const running = [chat("one", "Deploy notes", "idle"), chat("two", "Fix the build", "idle")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
+  const side = page.locator("#side"), row = (title: string) => side.locator(".cc-conv").filter({ hasText: title });
+  await row("Deploy notes").click();
+  await expect(side).toBeHidden();
+  await showSide(page);
+  await row("Fix the build").click();
+  await expect(row("Fix the build")).toHaveAttribute("aria-current", "true");
+  await expect(side).toBeVisible();
+
+  // Its own button hides it here; the other pages keep theirs.
+  await side.getByRole("button", { name: "Hide sidebar", exact: true }).click();
+  await expect(side).toBeHidden();
+  await page.evaluate(() => window.__navigation.open("home"));
+  await expect(side).toBeVisible();
+  await expect(side.getByRole("button", { name: "Collapse sidebar", exact: true })).toBeVisible();
 });
 
 // A working conversation counts as used now; one that asks keeps its last use.

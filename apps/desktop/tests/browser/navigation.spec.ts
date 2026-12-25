@@ -167,6 +167,7 @@ test("a collapsed sidebar keeps the conversations and the foot's pages as marks"
   await expect(side.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
   await chat.click();
   await expect(page.locator("#agshell")).toBeVisible();
+  await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
 });
 

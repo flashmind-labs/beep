@@ -8,7 +8,7 @@ import { S, type View, windowRequests } from "../../stores/bar/core.ts";
 import { ALL } from "../../stores/terminals/terminal-list.ts";
 import { state, stuck, type SidebarGroup, groups, listsChanged, sessionsChanged, syncChanged } from "../../stores/center/state.ts";
 import { allTerms, termsChanged } from "../../parts/center/allterms.ts";
-import { currentLocation, go, drawTop, aloneProject, openFromMain } from "../../parts/center/nav.ts";
+import { currentLocation, go, drawTop, aloneProject, openFromMain, windowAlone } from "../../parts/center/nav.ts";
 import { fsync, syncProjectFollow } from "../../parts/project/sections.ts";
 import { conflictList } from "../../parts/project/filesync.ts";
 import { projectRail } from "../../screens/project/loads.tsx";
@@ -61,10 +61,12 @@ export function projectHere() {
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
 /// Draws a project window's sessions in its left column: that window has no sidebar. The main
-/// window lists every project's conversations in the sidebar instead. Their reads redraw only this.
+/// window lists every project's conversations in the sidebar instead, which steps aside for an open
+/// conversation. Their reads redraw only this.
 export function drawRail() {
   const project = onPhone() || isMobile() ? null : aloneProject();
-  setRail(project ? { kind: "project", project } : null);
+  const inChat = !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && S.view === "agent";
+  setRail(project ? { kind: "project", project } : null, inChat);
   syncProjectFollow();
   placeWindowParts({ rail: project ? projectRail(project, openKey()) : null });
 }

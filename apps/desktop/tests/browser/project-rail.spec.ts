@@ -258,14 +258,11 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 
-  // A session keeps the sidebar, which hides and returns the same way, its button beside the title.
+  // A session hides the sidebar on its own, its button beside the title, and keeps the choice made there.
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
   await expect(page.locator(".ag-head")).toBeVisible();
-  await expect(side).toBeVisible();
   await expect(page.locator("#rail")).toBeHidden();
-
-  await page.keyboard.press(`${modifier}+Shift+E`);
   await expect(side).toBeHidden();
   await expect(grip).toBeHidden();
   const show = page.getByRole("button", { name: "Show sidebar" });
@@ -278,6 +275,9 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await show.click();
   await expect(side).toBeVisible();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
+  await page.keyboard.press(`${modifier}+Shift+E`);
+  await expect(side).toBeHidden();
+  expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 });
 
 test("⇧⌘E hides and restores a detached project window's sessions rail @windows", async ({ page }, info) => {

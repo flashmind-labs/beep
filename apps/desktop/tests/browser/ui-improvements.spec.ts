@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, showSide } from "./harness.ts";
 
 const machineId = "build-box";
 const machine = { id: machineId, name: machineId, online: true, can_host: true, seen_at: 1_000, version: "0.9.0", env: null, apps: [], gpus: [], capabilities: [], agents: 2, stats: null };
@@ -142,6 +142,7 @@ test("Open beside mounts a second session in the right dock and sends messages",
 
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("Primary ready.")).toBeVisible();
+  await showSide(page);
 
   const secondRow = page.locator("#side .cc-conv").filter({ hasText: "Secondary session" });
   await expect(secondRow).toBeVisible();
@@ -168,6 +169,7 @@ test("a split session follows the push stream and never reads the session", asyn
   await page.setViewportSize({ width: 1440, height: 900 });
   await openDesktop(page, true);
   await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/example/widget", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await showSide(page);
   await page.locator("#side .cc-conv").filter({ hasText: "Second notification" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
 

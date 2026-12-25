@@ -28,7 +28,7 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
     { keys: "⌥⇧Tab", does: "Previous active conversation" },
     { keys: "⌃Tab", does: "Next running session in this project" },
     { keys: "⌃⇧Tab", does: "Previous running session in this project" },
-    { keys: "⌘E", does: "Fold the sidebar" },
+    { keys: "⌘E", does: "Fold the sidebar; in a conversation, hide or show it" },
     { keys: "⇧⌘E", does: "Hide or show the left panel" },
     { keys: "⌘,", does: "Settings" },
     { keys: "⌘/", does: "Keyboard shortcuts" },

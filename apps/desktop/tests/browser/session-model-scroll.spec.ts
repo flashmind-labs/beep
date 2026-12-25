@@ -223,7 +223,7 @@ test("conversation scrollbar preferences apply immediately and survive reload", 
   await openDesktop(page, false, { agent_view: view(), settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false } });
   const openSession = () => page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
   const openAppearance = async () => {
-    await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+    await page.evaluate(() => window.__navigation.open("settings"));
     await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Appearance", exact: true }).click();
   };
   await openSession();

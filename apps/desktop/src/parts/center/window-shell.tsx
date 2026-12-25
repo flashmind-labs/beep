@@ -29,17 +29,19 @@ interface Shell {
 /// What takes the sidebar's place in a project's own window: its sessions.
 export type Rail = { kind: "project"; project: string };
 
-/// The left column: the sidebar folded to its icons, hidden altogether by the user, or a rail in its place.
-interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null }
+/// The left column: the sidebar folded to its icons, hidden altogether by the user, or a rail in its
+/// place. A conversation has the window to itself: while `inChat`, the sidebar hides unless the user
+/// brought it back there, which `inChatShown` keeps.
+interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null; inChat: boolean; inChatShown: boolean }
 
-const SIDE_HIDDEN_KEY = "beep.sideHidden";
+const SIDE_HIDDEN_KEY = "beep.sideHidden", CHAT_SIDE_KEY = "beep.chatSide";
 
-function loadSideHidden(): boolean {
-  try { return readWindowPreference(SIDE_HIDDEN_KEY) === "1"; } catch { return false; }
+function loadFlag(key: string): boolean {
+  try { return readWindowPreference(key) === "1"; } catch { return false; }
 }
 
-function saveSideHidden(hidden: boolean) {
-  try { writeWindowPreference(SIDE_HIDDEN_KEY, hidden ? "1" : "0"); } catch { /* kept for this launch only */ }
+function saveFlag(key: string, on: boolean) {
+  try { writeWindowPreference(key, on ? "1" : "0"); } catch { /* kept for this launch only */ }
 }
 
 const sameRail = (a: Rail | null, b: Rail | null) =>
@@ -48,44 +50,49 @@ const sameRail = (a: Rail | null, b: Rail | null) =>
 /// The project whose sessions the rail shows, if any.
 export const railProject = (rail: Rail | null) => rail?.project ?? null;
 
-export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null } }));
+export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadFlag(SIDE_HIDDEN_KEY), rail: null, inChat: false, inChatShown: loadFlag(CHAT_SIDE_KEY) } }));
 
 onStorageChange(key => {
-  if (key !== null && key !== windowPreferenceKey(SIDE_HIDDEN_KEY) && key !== SIDE_HIDDEN_KEY) return;
-  const hidden = loadSideHidden();
-  if (shell.getState().side.hidden !== hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden } }));
+  if (key !== null && ![SIDE_HIDDEN_KEY, CHAT_SIDE_KEY].some(name => key === name || key === windowPreferenceKey(name))) return;
+  const hidden = loadFlag(SIDE_HIDDEN_KEY), inChatShown = loadFlag(CHAT_SIDE_KEY), now = shell.getState().side;
+  if (now.hidden !== hidden || now.inChatShown !== inChatShown) {
+    shell.setState(({ side }) => ({ side: { ...side, hidden, inChatShown } }));
   }
 });
 
-/// Whether the sidebar shows only its icons, as the user left it.
-export const sideCollapsed = ({ collapsed, rail }: Side) => !rail && collapsed;
+/// Whether the left column is hidden on the page showing.
+export const sideHidden = ({ hidden, inChat, inChatShown }: Side) => inChat ? !inChatShown : hidden;
 
-/// The sidebar's toggle: unhides the left column when hidden, else folds or unfolds the sidebar.
+/// Whether the sidebar shows only its icons, as the user left it. Beside a conversation it shows whole or not at all.
+export const sideCollapsed = ({ collapsed, rail, inChat }: Side) => !rail && !inChat && collapsed;
+
+/// The sidebar's toggle: unhides the left column when hidden and hides it beside a conversation, else folds or unfolds the sidebar.
 export function toggleSide() {
-  if (shell.getState().side.hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden: false } }));
-    saveSideHidden(false);
-    return;
-  }
+  const { side } = shell.getState();
+  if (side.inChat || side.hidden) return toggleSideHidden();
 
-  shell.setState(({ side }) => ({ side: { ...side, collapsed: !side.collapsed } }));
+  shell.setState({ side: { ...side, collapsed: !side.collapsed } });
 }
 
-/// Hides the left column altogether, or brings it back as it was (`⇧⌘E`).
+/// Hides the left column altogether, or brings it back as it was (`⇧⌘E`). Conversations keep a choice of their own.
 export function toggleSideHidden() {
-  const next = !shell.getState().side.hidden;
-  shell.setState(({ side }) => ({ side: { ...side, hidden: next } }));
-  saveSideHidden(next);
+  const { side } = shell.getState();
+  if (side.inChat) {
+    shell.setState({ side: { ...side, inChatShown: !side.inChatShown } });
+    return saveFlag(CHAT_SIDE_KEY, !side.inChatShown);
+  }
+
+  shell.setState({ side: { ...side, hidden: !side.hidden } });
+  saveFlag(SIDE_HIDDEN_KEY, !side.hidden);
 }
 
 export function SideIcon() {
   return <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg></span>;
 }
 
-/// Shows `rail` in place of the sidebar, or the sidebar again.
-export function setRail(rail: Rail | null) {
-  shell.setState(now => sameRail(now.side.rail, rail) ? now : { side: { ...now.side, rail } });
+/// Shows `rail` in place of the sidebar, or the sidebar again; `inChat` says a conversation shows beside the sidebar.
+export function setRail(rail: Rail | null, inChat: boolean) {
+  shell.setState(now => sameRail(now.side.rail, rail) && now.side.inChat === inChat ? now : { side: { ...now.side, rail, inChat } });
 }
 
 /// The window's elements other modules work in.
@@ -115,7 +122,7 @@ function SideEffects() {
   const side = useStore(shell, s => s.side);
   const view = useStore(shell, s => s.view);
   const timelineSplit = useStore(shell, s => s.timelineSplit);
-  const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = side.hidden;
+  const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = sideHidden(side);
 
   useLayoutEffect(() => {
     const win = hosts.get("side")?.parentElement;
@@ -145,19 +152,19 @@ function HiddenPartSpan({ name, id, className, spanRef }: { name: ShellPart; id:
 
 function SideAside() {
   const sidebar = useStore(shell, s => s.parts.sidebar);
-  const inert = useStore(shell, s => s.side.hidden || !!s.side.rail);
+  const inert = useStore(shell, s => sideHidden(s.side) || !!s.side.rail);
   return <aside className="cc-side" id="side" ref={refs.side} inert={inert}>{sidebar && <HazeArt />}{sidebar}</aside>;
 }
 
 function RailAside() {
   const railKind = useStore(shell, s => s.side.rail?.kind ?? null);
-  const inert = useStore(shell, s => s.side.hidden || !s.side.rail);
+  const inert = useStore(shell, s => sideHidden(s.side) || !s.side.rail);
   const content = useStore(shell, s => s.parts.rail);
   return <aside className="cc-rail pj-list" id="rail" aria-label="Project sessions" hidden={!railKind} inert={inert}>{railKind && content}</aside>;
 }
 
 function SideShow({ place }: { place: "top" | "agent" }) {
-  const hidden = useStore(shell, s => s.side.hidden);
+  const hidden = useStore(shell, s => sideHidden(s.side));
   const rail = useStore(shell, s => !!s.side.rail);
   if (!hidden) return null;
   const label = rail ? "Show the project's sessions" : "Show sidebar";

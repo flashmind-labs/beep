@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, showSide } from "./harness.ts";
 
 const opened = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_open_window").map(call => call.args.alone));
 
@@ -255,6 +255,7 @@ test("Cmd+Shift+N detaches the current project conversation and opens it directl
 
   // Right-clicking the conversation in the sidebar also offers Open in New Window.
   const before = (await opened(page)).length;
+  await showSide(page);
   await page.locator("#side .cc-conv").first().click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Open in New Window" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Open in New Window" }).click();
