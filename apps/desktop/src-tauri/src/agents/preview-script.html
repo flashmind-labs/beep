@@ -1,5 +1,9 @@
 <script>
 (() => {
+  function sendKey({ key, shiftKey, metaKey, ctrlKey, repeat }) {
+    parent.postMessage({ beep: "key", key, shiftKey, metaKey, ctrlKey, repeat }, "*");
+  }
+
   addEventListener("keydown", event => {
     const command = /Windows/.test(navigator.userAgent) ? event.ctrlKey : event.metaKey;
     const zoom = event.key === "Escape" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
@@ -8,9 +12,13 @@
 
     event.preventDefault();
     event.stopImmediatePropagation();
-    const { key, shiftKey, metaKey, ctrlKey, repeat } = event;
-    parent.postMessage({ beep: "key", key, shiftKey, metaKey, ctrlKey, repeat }, "*");
+    sendKey(event);
   }, true);
+
+  // Esc leaves full screen, unless the page used it.
+  addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.defaultPrevented && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) sendKey(event);
+  });
 
   function openLink(event) {
     if (!event.isTrusted || event.defaultPrevented || event.button !== (event.type === "auxclick" ? 1 : 0)) return;

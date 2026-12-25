@@ -11,6 +11,8 @@ import { S, windowRequests } from "../../stores/bar/core.ts";
 import { ARTS, type Dock, frameKey, onZoomKey, paneSize } from "../../stores/agentpane/media-state.ts";
 import { dockHolding, dockOf, docked, drawPaneNow, foldNarrow, main, paneModel, paneOf, place, rightCol, setHidden, shell, shellSize, shownDocks } from "./media-layout.ts";
 import { openPreviewExport, showTab } from "./media.ts";
+import { leaveFullScreen } from "./media.tsx";
+import { viewer } from "./viewer-overlay.tsx";
 import { rememberPane, saveLayout } from "./pane-memory.ts";
 import { P } from "../../stores/agentpane/pane-state.ts";
 
@@ -41,8 +43,8 @@ function toggleZoom() {
   }
 }
 
-// S.view can stay "agent" while the center shows another page.
-const sessionVisible = () => S.view === "agent" && !!P.session && shellSize().width > 0;
+// S.view can stay "agent" while the center shows another page or the viewer covers it.
+const sessionVisible = () => S.view === "agent" && !viewer.open && !!P.session && shellSize().width > 0;
 onZoomKey(sessionVisible, toggleZoom);
 
 let prefixUntil = 0;
@@ -86,7 +88,7 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
       const port = event.ports[0], dock = frame.closest("#viewer") ? dockOf(ARTS) : dockHolding(frame);
       if (port && dock) acceptPreviewExport(frame, port, dock);
     } else if ("url" in data && typeof data.url === "string" && /^beep:\/\/session\//i.test(data.url)) {
-      if (frame.closest("#viewer")) frame.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      leaveFullScreen();
       windowRequests.notify({ kind: "open-session-link", href: data.url });
     } else if ("url" in data && typeof data.url === "string" && /^https?:\/\//.test(data.url)) {
       void openMachineUrl(P.session?.machine_id, data.url);
@@ -96,6 +98,8 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
 
   const key = frameKey(data);
   const frame = key && [...document.querySelectorAll<HTMLIFrameElement>("iframe.agartframe")].find(f => f.contentWindow === event.source);
+  // In the pane, plain Esc stays the page's; full screen, it leaves.
+  if (key?.key === "Escape" && !key.shiftKey && !frame?.closest("#viewer")) return;
   if (frame) frame.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }));
 });
 
@@ -126,7 +130,9 @@ function acceptPreviewExport(frame: HTMLIFrameElement, port: MessagePort, dock: 
   port.onmessage = (event: MessageEvent<unknown>) => {
     close();
     void savePreviewExport(event.data).then(({ path, blob }) => {
-      if (P.session === session && shell()) openPreviewExport(path, blob, source);
+      if (P.session !== session || !shell()) return;
+      leaveFullScreen();
+      openPreviewExport(path, blob, source);
     }).catch(fail).finally(() => pendingExports.delete(frame));
   };
 }

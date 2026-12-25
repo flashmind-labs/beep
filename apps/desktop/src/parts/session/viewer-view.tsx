@@ -93,7 +93,7 @@ export function Viewer({ pictures, at, act, onKey }: { pictures: ViewerPic[]; at
 
 /// A file from a machine over the window: a picture, a player, its text, or
 /// a note to open it in this computer's app.
-export function FileViewer({ file, act, open }: { file: ViewerFile; act: (a: ViewerAct) => void; open: (file: ViewerFile) => void }) {
+export function FileViewer({ file, act, open, openLink }: { file: ViewerFile; act: (a: ViewerAct) => void; open: (file: ViewerFile) => void; openLink: (file: ViewerFile, url: string) => void }) {
   const close = useRef<HTMLButtonElement>(null), dialog = useDialogRef();
   useLayoutEffect(() => { close.current?.focus(); }, []);
   const { read } = file;
@@ -101,13 +101,19 @@ export function FileViewer({ file, act, open }: { file: ViewerFile; act: (a: Vie
     : read.kind === "failed" ? <div className="dmuted dcenter dfill">{read.error}</div>
     : read.kind === "elsewhere" ? <div className="dmuted dcenter dfill">No preview for this file. Open it in its app.</div>
     : read.kind === "text" ? <pre>{read.text}</pre>
-    : read.kind === "page" ? <div className="agartframe-box"><iframe className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={file.name} src={read.src} /></div>
-    : read.kind === "document" ? <div className="agartmd" dangerouslySetInnerHTML={{ __html: read.html }} />
+    : read.kind === "page" ? <div className="agartframe-box"><iframe key={read.src} className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={file.name} src={read.src} /></div>
+    : read.kind === "document" ? <div className="agartmd" dangerouslySetInnerHTML={{ __html: read.html }} onClick={event => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (/^https?:/i.test(link.getAttribute("href") ?? "")) openLink(file, link.href);
+    }} />
     : read.media === "image" ? <ViewerImage picture={{ url: read.url, caption: file.name }} />
     : read.media === "video" ? <video controls autoPlay playsInline src={read.url} />
     : <audio controls autoPlay src={read.url} />;
 
-  return <div ref={dialog} className={`dover dviewer dfile${file.full ? " full" : ""}`} id="viewer" role="dialog" aria-modal="true" aria-label={file.name} onKeyDown={event => {
+  return <div ref={dialog} className={`dover dviewer dfile${file.full ? " full" : ""}`} id="viewer" role="dialog" aria-modal="true" aria-label={file.name} tabIndex={-1} onKeyDown={event => {
     event.stopPropagation();
     if (event.key === "Escape") { event.preventDefault(); act("close"); }
   }}>

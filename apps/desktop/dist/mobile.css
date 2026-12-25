@@ -69,6 +69,7 @@ body.mobile .cc-view.split .pj-board { padding-bottom: calc(16px + env(safe-area
 /* A picture opened over the whole window keeps its Close below the status bar, where taps land. */
 body.mobile .dover { padding-bottom: env(safe-area-inset-bottom) }
 body.mobile .dover .vt { padding-top: calc(12px + env(safe-area-inset-top)) }
+body.mobile .dviewer.full .vt { padding-top: 6px }
 body.mobile .cc-mstrip { flex-wrap: nowrap; gap: 8px; margin: 0 -12px; padding: 0 12px; overflow-x: auto; border: 0; border-radius: 0; background: none; scrollbar-width: none }
 body.mobile .cc-mstrip::-webkit-scrollbar { display: none }
 body.mobile .cc-mstrip > .m { flex: none; min-width: 132px; min-height: 0; text-align: left; justify-items: start; align-content: center; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 2px 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface) }

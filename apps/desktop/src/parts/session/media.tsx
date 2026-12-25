@@ -3,6 +3,7 @@ import { FileViewer, Viewer } from "./viewer-view.tsx";
 import { baseName, mediaKind } from "../../stores/agentpane/media-state.ts";
 import { readError, readFile } from "../../stores/agentpane/read-file.ts";
 import type { TreeText } from "../../stores/agentpane/pane-state.ts";
+import { openMachineUrl } from "./running.ts";
 import { bar } from "../../stores/bar/core.ts";
 import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { savedIn } from "../../ui/platform.ts";
@@ -92,6 +93,18 @@ export function openFullScreen(file: Omit<ViewerFile, "full">) {
   drawViewer();
 }
 
+/// Shows the new version of the artifact that is full screen, when it is the one at `path`.
+export function refreshFullScreen(machine: string, path: string, read: FileRead) {
+  if (!V.file?.full || V.file.machine !== machine || V.file.path !== path) return;
+  V.file.read = read;
+  drawViewer();
+}
+
+/// Goes back to the pane from full screen, to show what opens there.
+export function leaveFullScreen() {
+  if (V.file?.full) closeViewer();
+}
+
 /// The start of a text file, as the pane reads it, or opened elsewhere when it is not text.
 async function readText(machine: string, cwd: string, path: string): Promise<FileRead> {
   const top = cwd.replace(/\/+$/, "");
@@ -105,10 +118,15 @@ function openFileElsewhere(file: ViewerFile) {
   invoke("agent_file_open", { machineId: file.machine, path: file.path, session: file.session }).catch(e => notice(readError(e), { bad: true }));
 }
 
+/// Opens a web link of the document the viewer shows, which the bar's own handler does not see.
+function openFileLink(file: ViewerFile, url: string) {
+  void openMachineUrl(file.machine, url, message => notice(message, { bad: true }));
+}
+
 /// The open picture over the whole bar, with arrows when there are more.
 function drawViewer() {
   viewer.open = true;
-  const content = V.file ? <FileViewer key={V.file.path} file={{ ...V.file }} act={viewerAct} open={openFileElsewhere} /> : <Viewer pictures={V.pics} at={V.at} act={viewerAct} onKey={viewerKeys} />;
+  const content = V.file ? <FileViewer key={V.file.path} file={{ ...V.file }} act={viewerAct} open={openFileElsewhere} openLink={openFileLink} /> : <Viewer pictures={V.pics} at={V.at} act={viewerAct} onKey={viewerKeys} />;
   overlays.set([{ slot: "viewer", host: viewer.host, content }]);
 }
 

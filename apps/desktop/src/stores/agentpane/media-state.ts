@@ -426,13 +426,13 @@ export function onZoomKey(allowed: () => boolean, toggle: () => void) {
 
 type FrameKey = Required<Pick<KeyboardEventInit, "key" | "shiftKey" | "metaKey" | "ctrlKey" | "repeat">>;
 
-/// Accept only the zoom and tab shortcuts forwarded by a focused HTML preview.
+/// Accept only Esc and the zoom and tab shortcuts forwarded by a focused HTML preview.
 export function frameKey(data: unknown): FrameKey | null {
   if (typeof data !== "object" || data === null || !("beep" in data && "key" in data && "shiftKey" in data && "metaKey" in data && "ctrlKey" in data && "repeat" in data)) return null;
   const { beep, key, shiftKey, metaKey, ctrlKey, repeat } = data;
   if (beep !== "key" || typeof key !== "string" || typeof shiftKey !== "boolean" || typeof metaKey !== "boolean" || typeof ctrlKey !== "boolean" || typeof repeat !== "boolean") return null;
   const init = { key, shiftKey, metaKey, ctrlKey, repeat };
-  const zoom = key === "Escape" && shiftKey && !metaKey && !ctrlKey;
+  const escape = key === "Escape" && !metaKey && !ctrlKey;
   const command = commandKey(init) && !shiftKey && /^[1-9w]$/i.test(key);
-  return zoom || command ? init : null;
+  return escape || command ? init : null;
 }

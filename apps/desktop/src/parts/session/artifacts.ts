@@ -7,7 +7,7 @@ import type { ArtifactAction, ArtifactPreview, ArtifactsModel } from "./artifact
 import { type Artifact, artifactVersion, goneArtifacts, goneMessage, KIND_NAMES, readPlace, relativeTo } from "../../stores/agentpane/artifacts-state.ts";
 import { errorText, isMissing, tooOld } from "../../stores/agentpane/read-file.ts";
 import { revealPath } from "./files.ts";
-import { fileSize, openFullScreen, type ViewerFile } from "./media.tsx";
+import { fileSize, openFullScreen, refreshFullScreen, type ViewerFile } from "./media.tsx";
 import { openPath } from "./pane-open.ts";
 import { paneSession, refollow } from "../../stores/agentpane/pane-state.ts";
 import { writeClipboard } from "../../ui/clipboard.ts";
@@ -49,7 +49,8 @@ const A = {
 const folded = new Set<string>();
 /// The sessions whose top artifacts list the user minimized, by `A.key`.
 const listFolded = new Set<string>();
-let preview: { key: number; value: ArtifactPreview } | null = null;
+/// `of` is the artifact it shows, which stays the last one while the picked one is read.
+let preview: { key: number; value: ArtifactPreview; of: Artifact } | null = null;
 let previewRevision = 0;
 /// Whether the last render let the page frame run.
 let drawnLive = false;
@@ -121,7 +122,7 @@ export function setArtifacts(list: Artifact[], turnStart: (turn: number) => numb
   render();
   const a = picked();
   if (a && artifactVersion(a) !== A.version) load(a);
-  else if (!a) drawShown(null);
+  else if (!a) clearShown();
 }
 
 /// How long a check of which artifacts are gone holds while the list stays.
@@ -241,7 +242,7 @@ async function load(a: Artifact) {
 
   if (A.gone.has(a.path)) {
     A.version = `gone:${version}`;
-    drawShown({ kind: "message", text: goneMessage(a.name, s.machine_name), error: false });
+    drawShown(a, { kind: "message", text: goneMessage(a.name, s.machine_name), error: false });
     note(about(a, null));
     return;
   }
@@ -249,35 +250,42 @@ async function load(a: Artifact) {
   A.version = version;
 
   if (a.kind === "pdf" || a.kind === "sheet") {
-    drawShown({ kind: a.kind, name: a.name });
+    drawShown(a, { kind: a.kind, name: a.name });
     note(about(a, null));
     return;
   }
 
   // A page, document or picture on show stays until the new version is read.
   const keep = preview?.value.kind === "html" || preview?.value.kind === "md" || preview?.value.kind === "image";
-  if (!keep) drawShown({ kind: "loading", name: a.name, machine: s.machine_name });
+  if (!keep) drawShown(a, { kind: "loading", name: a.name, machine: s.machine_name });
   note(about(a, null));
 
   try {
     const got = await readArtifact(s.machine_id, s.cwd, a.path);
     if (A.key !== key || A.picked !== a.path || A.version !== version) return;
-    drawShown(got.kind === "html" ? { kind: "html", name: a.name, path: a.path, src: got.src } : got.kind === "md" ? { kind: "md", html: got.html } : { kind: "image", name: a.name, mime: got.mime, data: got.data });
+    drawShown(a, got.kind === "html" ? { kind: "html", name: a.name, path: a.path, src: got.src } : got.kind === "md" ? { kind: "md", html: got.html } : { kind: "image", name: a.name, mime: got.mime, data: got.data });
     note(about(a, got.size));
   } catch (e) {
     if (A.key !== key || A.picked !== a.path || A.version !== version) return;
-    drawShown({ kind: "message", text: readError(e), error: true });
+    drawShown(a, { kind: "message", text: readError(e), error: true });
   }
 }
 
-function drawShown(value: ArtifactPreview | null) {
-  preview = value && { key: ++previewRevision, value };
+function drawShown(of: Artifact, value: ArtifactPreview) {
+  preview = { key: ++previewRevision, value, of };
+  render();
+  const s = paneSession(), read = fullRead(value);
+  if (s && read) refreshFullScreen(s.machine_id, of.path, read);
+}
+
+function clearShown() {
+  preview = null;
   render();
 }
 
 /// What the full screen view shows for `value`, or null for one it cannot show.
-function fullRead(value: ArtifactPreview | null): ViewerFile["read"] | null {
-  switch (value?.kind) {
+function fullRead(value: ArtifactPreview): ViewerFile["read"] | null {
+  switch (value.kind) {
     case "html": return { kind: "page", src: value.src };
     case "md": return { kind: "document", html: value.html };
     case "image": return { kind: "media", media: "image", url: `data:${value.mime};base64,${value.data}` };
@@ -310,8 +318,8 @@ function action(act: ArtifactAction) {
   const stillPicked = () => A.key === key && A.picked === a.path && A.version === version;
 
   if (act === "full") {
-    const read = fullRead(preview?.value ?? null);
-    if (read) openFullScreen({ machine: s.machine_id, session: s.id, path: a.path, name: a.name, read });
+    const read = preview && fullRead(preview.value);
+    if (preview && read) openFullScreen({ machine: s.machine_id, session: s.id, path: preview.of.path, name: preview.of.name, read });
   } else if (act === "pdf" || act === "sheet") openPath(a.path);
   else if (act === "claude" && a.url) invoke("open_url", { url: a.url }).catch(e => { if (stillPicked()) note(readError(e)); });
   else if (act === "file") {
