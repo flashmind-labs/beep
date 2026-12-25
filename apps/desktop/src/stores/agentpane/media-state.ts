@@ -133,8 +133,9 @@ export interface PaneLayout {
   right: number | null;
   rightBottom: number | null;
   bottom: number | null;
-  /// The docks folded to a strip.
-  hidden: Record<Dock, boolean>;
+  /// The docks folded away. Kept under a name of its own: layouts from before the pane waited
+  /// to be asked for, whose folds were called `hidden`, start folded.
+  folded: Record<Dock, boolean>;
   /// The dock each tab was dragged to, by the tab's id, oldest first.
   tabs: Record<string, Dock>;
   /// Explicit tab strip ordering, kept for tabs that persist across sessions.
@@ -146,7 +147,7 @@ export const DEFAULT_LAYOUT: PaneLayout = {
   right: null,
   rightBottom: null,
   bottom: null,
-  hidden: { right: true, rightBottom: false, bottom: false },
+  folded: { right: true, rightBottom: false, bottom: true },
   tabs: {},
   order: [],
 };
@@ -174,14 +175,13 @@ export const isDock = (x: unknown): x is Dock => x === "right" || x === "rightBo
 export const keepable = (id: string) => !id.startsWith("data:") && id.length <= 1024;
 
 /// A stored layout, read back; anything that does not read is the default.
-/// One from before tabs had docks folds all docks or none.
 export function readLayout(raw: string | null, defaultDock: "right" | "bottom" = "right"): PaneLayout {
   let v: unknown;
   try { v = raw ? JSON.parse(raw) : null; } catch { v = null; }
   if (!v || typeof v !== "object" || Array.isArray(v)) return { ...copyLayout(DEFAULT_LAYOUT), dock: defaultDock };
   const o = v as Record<string, unknown>;
   const size = (x: unknown) => typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : null;
-  const folded = o.hidden && typeof o.hidden === "object" ? o.hidden as Record<string, unknown> : null;
+  const folded = o.folded && typeof o.folded === "object" ? o.folded as Record<string, unknown> : null;
   const tabs: Record<string, Dock> = {};
 
   if (o.tabs && typeof o.tabs === "object" && !Array.isArray(o.tabs)) {
@@ -208,16 +208,16 @@ export function readLayout(raw: string | null, defaultDock: "right" | "bottom" =
     right: size(o.right),
     rightBottom: size(o.rightBottom),
     bottom: size(o.bottom),
-    hidden: folded
+    folded: folded
       ? { right: folded.right === true, rightBottom: folded.rightBottom === true, bottom: folded.bottom === true }
-      : typeof o.hidden === "boolean" ? { right: o.hidden, rightBottom: o.hidden, bottom: o.hidden } : { ...DEFAULT_LAYOUT.hidden },
+      : { ...DEFAULT_LAYOUT.folded },
     tabs,
     order: order.slice(-KEPT_TABS),
   };
 }
 
 function copyLayout(l: PaneLayout): PaneLayout {
-  return { ...l, hidden: { ...l.hidden }, tabs: { ...l.tabs }, order: [...l.order] };
+  return { ...l, folded: { ...l.folded }, tabs: { ...l.tabs }, order: [...l.order] };
 }
 
 /// `l` moved to follow default dock `to`, clearing tab placements that contradict it.
@@ -233,12 +233,12 @@ export function withDefaultDock(l: PaneLayout, to: "right" | "bottom"): PaneLayo
 
 /// `l` with dock `d` folded or shown.
 export function withFolded(l: PaneLayout, d: Dock, folded: boolean): PaneLayout {
-  return { ...l, hidden: { ...l.hidden, [d]: folded } };
+  return { ...l, folded: { ...l.folded, [d]: folded } };
 }
 
 /// `l` with each dock's folded state taken from `windowLayout`.
 export function withWindowFold(l: PaneLayout, windowLayout: PaneLayout): PaneLayout {
-  return { ...l, hidden: { ...windowLayout.hidden } };
+  return { ...l, folded: { ...windowLayout.folded } };
 }
 
 /// The dock tab `id` sits in, before the window's width has a say.
@@ -252,8 +252,8 @@ export function moveTab(l: PaneLayout, id: string, to: Dock): PaneLayout {
   const out = copyLayout(l);
   delete out.tabs[id];
   if (keepable(id)) out.tabs[id] = to;
-  out.hidden[to] = false;
-  if (to === "rightBottom") out.hidden.right = false;
+  out.folded[to] = false;
+  if (to === "rightBottom") out.folded.right = false;
   if (out.order.includes(id)) out.order = [...out.order.filter(x => x !== id), ...(keepable(id) ? [id] : [])].slice(-KEPT_TABS);
   out.tabs = Object.fromEntries(Object.entries(out.tabs).slice(-KEPT_TABS));
   return out;

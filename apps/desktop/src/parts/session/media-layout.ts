@@ -71,7 +71,17 @@ export function tabIds() {
 /// pane at a time, and an unfolded phone keeps the conversation full width with the dock under it.
 export function dockWidth(): number {
   if (!shell()) return SIDE_BY_SIDE_MIN;
-  return onPhone() || document.body.classList.contains("mobile") ? 0 : shellSize().width;
+  return onPhoneLayout() ? 0 : shellSize().width;
+}
+
+const onPhoneLayout = () => !!shell() && (onPhone() || document.body.classList.contains("mobile"));
+
+/// Whether dock `d` is folded away. A phone picks its panes from its own tabs, so none is. The
+/// start page keeps them all folded until the user opens one or a tab.
+export function isFolded({ layout, asked, tabs }: PaneModel, d: Dock): boolean {
+  if (onPhoneLayout()) return false;
+  if (P.session?.id === "" && !asked && !tabs.length) return true;
+  return layout.folded[d] || (d === "rightBottom" && layout.folded.right);
 }
 
 /// The tabs in each dock, as the shell's width lets them sit.
@@ -139,6 +149,8 @@ export interface PaneModel {
   layout: PaneLayout;
   /// The dock zoomed over the whole session by ⇧esc, remembered per session.
   zoom: Dock | null;
+  /// The user opened a dock here. The start page shows its docks only then.
+  asked: boolean;
   /// The wide layout's fold of the right pane while a narrow window keeps it folded.
   wideFolded: boolean | null;
   /// The session drew on a phone, which shows the conversation first.
@@ -172,7 +184,7 @@ export interface PaneModel {
 const HIDDEN: DockPlace = { shown: false, strip: false, size: null };
 
 export const paneModel = createStore<PaneModel>(() => ({
-  on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout: { ...DEFAULT_LAYOUT }, zoom: null, wideFolded: null, phoneShown: false,
+  on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout: { ...DEFAULT_LAYOUT }, zoom: null, asked: false, wideFolded: null, phoneShown: false,
   tabs: [], subs: [], subCount: 0, split: null, counts: { running: 0, artifacts: 0, device: false }, changes: false, entries: false, worktrees: null, places: { right: HIDDEN, rightBottom: HIDDEN, bottom: HIDDEN }, narrow: false, zoomed: null, resizing: null, drag: null, phone: null, log: false,
 }));
 
@@ -194,7 +206,7 @@ export function setOn(d: Dock, id: string) {
   paneModel.setState(s => ({ on: { ...s.on, [d]: id } }));
 }
 
-/// Folds dock `d` to its strip, or shows it, at the next draw.
+/// Folds dock `d` away, or shows it, at the next draw.
 export function setHidden(d: Dock, folded: boolean) {
   paneModel.setState(s => ({ layout: withFolded(s.layout, d, folded) }));
 }
@@ -224,7 +236,8 @@ export function moveTabToDock(id: string, to: Dock, insertIndex?: number) {
 }
 
 /// Lays the docks out for the shell's size: which show, their size,
-/// folded or not. A dock with no tabs goes.
+/// folded or not. A dock with no tabs goes, and so does a folded one with nothing the user
+/// opened: only their tabs leave a strip.
 let paneWasShown = false;
 
 export function place(extra: Partial<PaneModel> = {}) {
@@ -235,7 +248,8 @@ export function place(extra: Partial<PaneModel> = {}) {
   const { width, height, shellHeight } = shellSize();
   const narrow = dockWidth() < SIDE_BY_SIDE_MIN;
   const over = foldNarrow();
-  const { layout, zoom: asked } = paneModel.getState();
+  const model = paneModel.getState(), { layout, zoom: zoomedDock } = model;
+  const opened = (ids: string[]) => ids.some(id => model.tabs.some(tab => tab.id === id));
   const priorPlaces = paneModel.getState().places;
   const places = { ...priorPlaces };
   const rightTabs = [...split.right, ...split.rightBottom];
@@ -245,19 +259,19 @@ export function place(extra: Partial<PaneModel> = {}) {
     let has = false, shown = false, strip = false, total = height;
     if (d === "right") {
       has = !!P.session && rightTabs.length > 0;
-      shown = has && !layout.hidden.right;
-      strip = has && layout.hidden.right;
+      shown = has && !isFolded(model, d);
+      strip = has && !shown && opened(rightTabs);
       total = width;
     } else if (d === "rightBottom") {
-      const colShown = !!P.session && rightTabs.length > 0 && !layout.hidden.right;
+      const colShown = !!P.session && rightTabs.length > 0 && !isFolded(model, "right");
       has = colShown && split.rightBottom.length > 0;
-      shown = has && !layout.hidden.rightBottom;
-      strip = has && layout.hidden.rightBottom;
+      shown = has && !isFolded(model, d);
+      strip = has && !shown;
       total = shellHeight;
     } else {
       has = !!P.session && split.bottom.length > 0;
-      shown = has && !layout.hidden.bottom;
-      strip = has && layout.hidden.bottom;
+      shown = has && !isFolded(model, d);
+      strip = has && !shown && opened(split.bottom);
       total = height;
     }
     const size = shown ? paneSize(d, layout[d], total) : priorPlaces[d].size;
@@ -270,7 +284,7 @@ export function place(extra: Partial<PaneModel> = {}) {
 
   const shown = DOCKS.some(d => places[d].shown);
   // A zoomed dock that folded, emptied or moved away ends the zoom.
-  const zoom = asked && places[asked].shown ? asked : null;
+  const zoom = zoomedDock && places[zoomedDock].shown ? zoomedDock : null;
   // On a narrow window the right pane, when open, covers the conversation.
   const narrowOver = over && places.right.shown;
   const zoomed: Dock | "rightColumn" | null = narrowOver && !zoom ? (places.rightBottom.shown ? "rightColumn" : "right") : zoom;
@@ -288,7 +302,7 @@ export function place(extra: Partial<PaneModel> = {}) {
 export function foldNarrow(): boolean {
   const width = dockWidth(), over = width > 0 && width < SIDE_BY_SIDE_MIN;
   const { layout, wideFolded } = paneModel.getState();
-  if (over && wideFolded === null) paneModel.setState({ wideFolded: layout.hidden.right, layout: withFolded(layout, "right", true) });
+  if (over && wideFolded === null) paneModel.setState({ wideFolded: layout.folded.right, layout: withFolded(layout, "right", true) });
   else if (!over && wideFolded !== null) paneModel.setState({ layout: withFolded(layout, "right", wideFolded), wideFolded: null });
 
   return over;

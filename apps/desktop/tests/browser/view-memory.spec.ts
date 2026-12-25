@@ -15,6 +15,7 @@ test("a project draft keeps its terminal and dock mounted as its start, then as 
   await expect(page.locator(".pj-strip")).toBeVisible();
   await page.keyboard.press(info.project.name === "Windows" ? "Control+n" : "Meta+n");
   const draft = page.locator("#agdraft textarea"); await expect(draft).toBeFocused();
+  await page.keyboard.press(info.project.name === "Windows" ? "Control+2" : "Meta+2");
   await page.getByRole("button", { name: "+ Terminal", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "terminal_attach").length)).toBeGreaterThan(0);
   const tab = page.locator('[role="tab"][data-mtab^="term:"]');
@@ -115,11 +116,11 @@ test("returning to a session restores its expanded diff, zoom and window fold", 
   await open("notice-two");
   await page.getByRole("button", { name: "Hide the pane", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeVisible();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right").getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true");
-  await page.locator("#agpstrip-right").getByRole("tab", { name: "Changes", exact: true }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Changes" }).click();
   await expect(page.locator("#agpane-right")).toBeVisible();
   await open("notice-two");
   await expect(page.locator("#agpane-right")).toBeVisible();
@@ -287,19 +288,19 @@ test("hiding right panel and left sidebar persists on disk even when localStorag
   await expect(page.locator("#agpane-right")).toBeVisible();
   await page.getByRole("button", { name: "Hide the pane", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeVisible();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
 
   // Switching to another session and back keeps the right panel hidden.
   await open("notice-two");
   await expect(page.locator("#agpane-right")).toBeHidden();
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeVisible();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
 
   // Reloading keeps the hidden right panel state from disk UI storage.
   await page.reload();
   await page.waitForFunction(() => window.__navigation.ready());
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeVisible();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
 });

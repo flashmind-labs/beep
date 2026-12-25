@@ -354,7 +354,7 @@ test("the start button holds the machine, checkout and files, and names what is 
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("menuitem", { name: "Attach files" }).click();
   await (await chooser).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
-  await expect(form.locator(".att")).toHaveCount(1);
+  await expect(form.locator(".attachment-count")).toHaveText("1 file");
 });
 
 test("with no coding agent the start button opens installing one", async ({ page }) => {

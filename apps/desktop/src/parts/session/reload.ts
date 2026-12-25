@@ -13,7 +13,7 @@ import { isHtmlFile } from "../../stores/agentpane/html-preview-state.ts";
 import { type MediaTab, type TreeText, P, paneAsks } from "../../stores/agentpane/pane-state.ts";
 import { touchTab } from "./pane-tabs.ts";
 import { resolvePath } from "../../stores/agentpane/media-state.ts";
-import { dockOf, openTabs, paneModel } from "./media-layout.ts";
+import { dockOf, isFolded, openTabs, paneModel } from "./media-layout.ts";
 import { load, refreshPreview } from "./read.ts";
 import { type Followed, type Stamp, followedAt, folderStamp, hashedStamp, listedSize, nextStamp, splitPath, textStamp } from "../../stores/agentpane/reload-state.ts";
 import { takeText } from "./text-view.tsx";
@@ -110,8 +110,7 @@ function followed(): Follow[] {
 
   const tabs = openTabs().flatMap((t): Follow[] => {
     if (t.error) return [];
-    const d = dockOf(t.id), { hidden } = paneModel.getState().layout;
-    const shown = !t.viewHidden && !hidden[d] && !(d === "rightBottom" && hidden.right);
+    const shown = !t.viewHidden && !isFolded(paneModel.getState(), dockOf(t.id));
 
     if (t.kind === "text" && t.rel) {
       const root = t.root ?? s.cwd, path = t.rel;

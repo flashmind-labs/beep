@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, startButton, projectName } from "./harness.ts";
 
 test("stash panel retains row focus and scroll on refresh and pops a draft", async ({ page }) => {
   const entries = Array.from({ length: 12 }, (_, i) => ({ id: `entry-${i}`, text: `Saved draft ${i}`, images: [], files: i === 1 ? ['example.txt'] : [] }));
@@ -90,8 +90,8 @@ test("stash notice stays mounted through a composer redraw", async ({ page }) =>
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const field = page.getByRole("textbox", { name: "Task for a coding agent" });
   await field.fill("Message to save");
-  await page.getByText("Show more", { exact: true }).click();
-  await page.getByRole("button", { name: "Stash draft" }).click();
+  await page.locator(".cc-pjc:visible").locator(startButton).click();
+  await page.getByRole("menuitem", { name: "Stash draft" }).click();
   const note = page.locator(".prompt-stash-note");
   await expect(note).toHaveText("Message stashed");
   await note.evaluate(el => Reflect.set(window, "stashNotice", el));

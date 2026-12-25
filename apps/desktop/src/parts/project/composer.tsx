@@ -7,6 +7,7 @@ import { agentLabel, projectName } from "../../stores/project/projects-state.ts"
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
+import { stashAction } from "../session/stash.tsx";
 import { ComposerTask } from "./composer-choices.tsx";
 import { composeMessage, draftText, dropDraft, prependDraft } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
@@ -20,7 +21,7 @@ import { base, reason } from "../../ui/format.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
 import type { Started } from "../../stores/agents/agents-state.ts";
 import type { AgentStarted } from "../../stores/agents/starting-state.ts";
-import { commandKey, isMobile } from "../../ui/platform.ts";
+import { commandKey, isMobile, WINDOWS } from "../../ui/platform.ts";
 import { filterProjects } from "../../stores/project/projects-state.ts";
 import { openMenu } from "../../ui/menu.tsx";
 import { localProjectId } from "../../stores/project/localid.ts";
@@ -145,6 +146,7 @@ function openStartMenu() {
     ...(names.length ? [{ label: "Account", detail: startAccount(names, p.name, agent) ?? "Default", chevron: true, on: () => openAccountMenu(at) }] : []),
     { kind: "separator" },
     { label: "Attach files", on: () => files?.click() },
+    ...(projectComp().input.value.trim() ? [{ label: "Stash draft", detail: WINDOWS ? "Ctrl+S" : "⌃S", on: () => stashAction("save") }] : []),
   ]);
 }
 

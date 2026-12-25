@@ -467,7 +467,13 @@ body:not(.mobile) .dmach + .dmach { border-top-color: color-mix(in srgb, var(--f
 body:not(.mobile) :is(.dmnv, .dmag) { border-color: transparent; background: var(--ctl-fill) }
 body:not(.mobile) .dmt-t { border-radius: var(--radius-sm); background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 9%, transparent) }
 
-/* ----- Session usage in the header: a context meter, then tokens and spend as number and unit ----- */
+/* ----- The end of the header: the lines changed, the context once it runs full, and a menu with the rest ----- */
+body:not(.mobile) :is(.aghead-diff, .aghead-more) { display: inline-flex; flex: none; font-family: var(--chrome) }
+body:not(.mobile) .aghead-more { width: 26px; padding: 0; justify-content: center; color: var(--muted) }
+body:not(.mobile) .aguse > span:not(.ctx[data-level]) { display: none }
+/* The start page's heading names the project, so its header stays empty. */
+body:not(.mobile) .ag-head :is(.tt.agdraft-at, .agdraft-at ~ .agedit) { display: none }
+body:not(.mobile) .aghead-diff .rail-diff { display: inline-flex; gap: 6px }
 body:not(.mobile) .dhead .aguse { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; max-width: none; font-family: var(--chrome); font-size: 11px; white-space: nowrap }
 /* The usage keeps its width until the row is too narrow for the plugin (style.css), then it gives way to the state and the title. */
 @container aghead (max-width: 660px) { body:not(.mobile) .dhead .aguse { flex-shrink: 1; overflow: clip } }

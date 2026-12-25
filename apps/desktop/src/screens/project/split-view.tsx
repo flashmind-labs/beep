@@ -202,15 +202,6 @@ const ProjectCard = memo(function ProjectCard({ project, card }: { project: stri
 }, (prev, next) => prev.project === next.project && prev.card.prs === next.card.prs && prev.card.issues === next.card.issues
   && prev.card.actions === next.card.actions && prev.card.failed === next.card.failed && prev.card.machines === next.card.machines);
 
-/// The lines its checkout changed, green and red, as its last turn left them.
-export function LineCounts({ changes }: { changes: RunningAgent["changes"] }) {
-  if (!changes?.additions && !changes?.deletions) return null;
-  return <span className="rail-diff" title="Lines added and removed in its checkout">
-    {!!changes.additions && <i className="dv-plus">+{changes.additions}</i>}
-    {!!changes.deletions && <i className="dv-minus">-{changes.deletions}</i>}
-  </span>;
-}
-
 /// The past sessions the rail lists; the project's page has them all.
 const RAIL_PAST = 40;
 

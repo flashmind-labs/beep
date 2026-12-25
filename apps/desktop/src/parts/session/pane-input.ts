@@ -22,7 +22,7 @@ const ARROW_STEP = 24;
 /// or a terminal keeps its state and fits the new size on its own.
 function toggleZoom() {
   // Narrow, the open right pane already covers the conversation: it folds instead.
-  if (foldNarrow() && !paneModel.getState().layout.hidden.right) setHidden("right", true);
+  if (foldNarrow() && !paneModel.getState().layout.folded.right) setHidden("right", true);
   else if (paneModel.getState().zoom) paneModel.setState({ zoom: null });
   else {
     const shown = shownDocks();
@@ -64,8 +64,8 @@ window.addEventListener("keydown", e => {
     const dock = e.key === "ArrowRight" ? "right" : e.key === "ArrowDown" ? "bottom" : null;
     if (!dock) return;
 
-    const { shown, strip } = paneModel.getState().places[dock];
-    if (shown || strip) foldDock(dock, shown);
+    const split = docked(), tabs = dock === "right" ? [...split.right, ...split.rightBottom] : split.bottom;
+    if (tabs.length) foldDock(dock, paneModel.getState().places[dock].shown);
   }
 
   e.preventDefault();

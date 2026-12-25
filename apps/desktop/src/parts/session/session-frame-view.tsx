@@ -1,8 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { HintView } from "../bar/hints-view.tsx";
-import { StashActions, StashIndicator } from "./stash-hints.tsx";
-import { SHORTCUTS } from "../../ui/shortcuts.ts";
+import { StashIndicator } from "./stash-hints.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
 import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { PaneDock, PaneDropZone, PaneMain, PaneRight, PaneShell } from "./dock-view.tsx";
@@ -131,8 +130,7 @@ function sameRailView(prior: RailView, top: number, height: number, ticks: RailV
     && prior.ticks.every((tick, i) => tick.key === ticks[i].key && tick.top === ticks[i].top && tick.prompt === ticks[i].prompt);
 }
 
+/// Under the field, only what needs the user: the keys that answer a question, and the stash.
 const AgentHints = memo(function AgentHints({ value }: { value: AgentHintsModel }) {
-  const sections = SHORTCUTS.filter(section => ["Agent session", "Side pane", "Terminals"].includes(section.title));
-  return <div className="agkeys"><HintView value={value.value} slim /><StashIndicator project={value.project} /><details id="agshortcuts"><summary>Show more</summary><div className="agkeys-list">{sections.map(section => <section key={section.title}><b>{section.title}</b>{section.rows.map(row => <span key={`${row.keys}:${row.does}`}><kbd>{row.keys}</kbd>{row.does}</span>)}</section>)}<StashActions /></div></details></div>;
+  return <div className="agkeys">{!!value.value.items.length && <HintView value={value.value} slim />}<StashIndicator project={value.project} /></div>;
 });
-

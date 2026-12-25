@@ -121,7 +121,7 @@ test("leaving a session or opening a folder outside git drops worktree and menti
   });
 
   // Fold the right dock so only worktree and @-mention watches subscribe to `files`.
-  await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ hidden: { right: true, rightBottom: true, bottom: true } }) });
+  await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ folded: { right: true, rightBottom: true, bottom: true } }) });
   await openDesktop(page, true, { agent_tree: listing });
 
   await page.evaluate(([list, session]) => {

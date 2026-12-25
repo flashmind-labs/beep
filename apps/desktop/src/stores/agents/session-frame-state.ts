@@ -61,7 +61,7 @@ export function showSessionFrame(frame: Frame, _inPlace: boolean, release: () =>
   draw(owner);
 }
 
-const sameHints = (a: AgentHintsModel, b: AgentHintsModel) => a.project === b.project && a.value.window === b.value.window
+const sameHints = (a: AgentHintsModel, b: AgentHintsModel) => a.project === b.project
   && a.value.items.length === b.value.items.length && a.value.items.every((item, i) => item.join("\n") === b.value.items[i].join("\n"));
 
 export function updateSessionHints(hints: AgentHintsModel) {

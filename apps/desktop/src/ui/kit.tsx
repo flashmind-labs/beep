@@ -333,6 +333,15 @@ export function Group({ title, children }: { title: ReactNode; children: ReactNo
   </>;
 }
 
+/// The lines its checkout changed, green and red, as its last turn left them.
+export function LineCounts({ changes }: { changes: { additions: number; deletions: number } | null | undefined }) {
+  if (!changes?.additions && !changes?.deletions) return null;
+  return <span className="rail-diff" title="Lines added and removed in its checkout">
+    {!!changes.additions && <i className="dv-plus">+{changes.additions}</i>}
+    {!!changes.deletions && <i className="dv-minus">-{changes.deletions}</i>}
+  </span>;
+}
+
 /// A running row's second line: what it does, else the first line of its last reply, with
 /// its emphasis and code as notifications show them.
 export function workLine(session: { doing: string | null; reply_html?: string | null }) {

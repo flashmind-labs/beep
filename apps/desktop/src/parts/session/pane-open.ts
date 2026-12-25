@@ -19,6 +19,7 @@ export function addTab(tab: MediaTab) {
 /// wide layout's choice as it was.
 export function setFolded(d: Dock, folded: boolean) {
   setHidden(d, folded);
+  paneModel.setState({ asked: !folded });
   if (isRightDock(d) && !folded) {
     if (d === "rightBottom") setHidden("right", false);
     if (paneModel.getState().wideFolded !== null) paneModel.setState({ wideFolded: false });

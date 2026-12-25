@@ -9,7 +9,7 @@ import type { HintViewModel } from "../../parts/bar/hints-view.tsx";
 export type Hint = readonly string[];
 
 export function hintModel(items: readonly Hint[]): HintViewModel {
-  return { items: forPane(items), window: false };
+  return { items: forPane(items) };
 }
 
 /// The window does not hide, and ⌘K searches there.
@@ -23,7 +23,7 @@ function forPane(items: readonly Hint[]) {
 /// Opens agent session `session` in the window.
 export const openAgentInWindow = (session: AgentRow) => toWindow(mainTarget({ view: "pane", arg: { agent: session } }));
 
-/// What a button in the hint row does: the open session moves to the window.
+/// The open session moves to the window.
 export function openInWindow() {
   if (AG.page && !AG.draft) void openAgentInWindow(AG.page.session);
 }

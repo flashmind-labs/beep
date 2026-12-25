@@ -59,14 +59,6 @@ test("palette project results open a separate window and close search", async ({
 });
 
 
-test("draft project breadcrumbs support window gestures", { tag: "@windows" }, async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await expect(page.locator(".pj-strip")).toBeVisible();
-  await page.keyboard.press(test.info().project.name === "Windows" ? "Control+n" : "Meta+n");
-  await gestures(page, page.locator("#agproj"));
-});
-
 test("Git Open project buttons keep the repository list in place", async ({ page }) => {
   const item = { host: "example.test", repo: projectName, number: 1, title: "Example change", kind: "issue", url: "https://example.test/example/widget/issues/1", updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] };
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item] } });
@@ -158,7 +150,7 @@ test("each window remembers whether its tabs were collapsed or expanded", async 
   // Switching sessions and reloading the project window keeps its tabs collapsed, even with a saved file tab.
   await openIn(page, "notice-two");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeVisible();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
   await openIn(page, "notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
   await expect(page.locator("#agpstrip-right").getByRole("tab", { name: /^sample.ts Close/ })).toBeVisible();

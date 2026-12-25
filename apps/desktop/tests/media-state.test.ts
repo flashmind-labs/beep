@@ -40,23 +40,22 @@ test("a stored layout that does not read is the default", () => {
   assert.deepEqual(readLayout(null), DEFAULT_LAYOUT);
   assert.deepEqual(readLayout("not json"), DEFAULT_LAYOUT);
   assert.deepEqual(readLayout("[1]"), { ...DEFAULT_LAYOUT });
-  // One from before tabs had docks: folded is all docks folded.
-  assert.deepEqual(readLayout('{"dock":"bottom","right":412.4,"bottom":-3,"hidden":true}'),
-    { dock: "bottom", right: 412, rightBottom: null, bottom: null, hidden: { right: true, rightBottom: true, bottom: true }, tabs: {}, order: [] });
+  // One from before the pane waited to be asked for keeps its sizes and starts folded.
+  assert.deepEqual(readLayout('{"dock":"bottom","right":412.4,"bottom":-3,"hidden":{"right":false}}'), { ...DEFAULT_LAYOUT, dock: "bottom", right: 412 });
   assert.deepEqual(readLayout('{"dock":"left","right":"wide"}'), DEFAULT_LAYOUT);
-  assert.deepEqual(readLayout('{"hidden":{"bottom":true},"tabs":{"files":"right","changes":"rightBottom","term:a":"bottom","x":"left","data:image/png;base64,AA":"bottom"}}'),
-    { ...DEFAULT_LAYOUT, hidden: { right: false, rightBottom: false, bottom: true }, tabs: { files: "right", changes: "rightBottom", "term:a": "bottom" } });
+  assert.deepEqual(readLayout('{"folded":{"bottom":true},"tabs":{"files":"right","changes":"rightBottom","term:a":"bottom","x":"left","data:image/png;base64,AA":"bottom"}}'),
+    { ...DEFAULT_LAYOUT, folded: { right: false, rightBottom: false, bottom: true }, tabs: { files: "right", changes: "rightBottom", "term:a": "bottom" } });
   // What reads back is its own: changing it leaves the default alone.
-  readLayout(null).hidden.right = true;
-  assert.equal(DEFAULT_LAYOUT.hidden.right, true);
+  readLayout(null).folded.right = true;
+  assert.equal(DEFAULT_LAYOUT.folded.right, true);
 });
 
 test("a tab dragged to a dock stays there", () => {
-  const moved = moveTab({ ...DEFAULT_LAYOUT, hidden: { right: false, rightBottom: false, bottom: true } }, "term:fix-login", "bottom");
+  const moved = moveTab({ ...DEFAULT_LAYOUT, folded: { right: false, rightBottom: false, bottom: true } }, "term:fix-login", "bottom");
   assert.equal(tabDock(moved, "term:fix-login"), "bottom");
   assert.equal(tabDock(moved, "files"), "right");
   // The dock it went to unfolds.
-  assert.equal(moved.hidden.bottom, false);
+  assert.equal(moved.folded.bottom, false);
   assert.deepEqual(readLayout(JSON.stringify(moved)), moved);
   // Docks show their tabs, on a narrow window too, where the right pane folds to its
   // strip; a phone, laid out at width 0, shows them all at the bottom.
@@ -70,9 +69,9 @@ test("a tab dragged to a dock stays there", () => {
 });
 
 test("splitting the right column places tabs in rightBottom and promotes them if right empties", () => {
-  const split = moveTab({ ...DEFAULT_LAYOUT, hidden: { right: true, rightBottom: true, bottom: false } }, "changes", "rightBottom");
+  const split = moveTab({ ...DEFAULT_LAYOUT, folded: { right: true, rightBottom: true, bottom: false } }, "changes", "rightBottom");
   // Moving to rightBottom unfolds both rightBottom and the right column.
-  assert.deepEqual(split.hidden, { right: false, rightBottom: false, bottom: false });
+  assert.deepEqual(split.folded, { right: false, rightBottom: false, bottom: false });
   assert.deepEqual(splitTabs(split, ["files", "changes", "artifacts"], 1200), {
     right: ["files", "artifacts"],
     rightBottom: ["changes"],
@@ -172,17 +171,17 @@ test("Excel and CSV files use the sheet viewer and appear among media links", ()
 });
 
 test("folding a dock leaves the layout it came from as it was", () => {
-  const folded = withFolded(DEFAULT_LAYOUT, "right", true);
-  assert.deepEqual(folded.hidden, { right: true, rightBottom: false, bottom: false });
-  assert.deepEqual(DEFAULT_LAYOUT.hidden, { right: true, rightBottom: false, bottom: false });
+  const shown = withFolded(DEFAULT_LAYOUT, "right", false);
+  assert.deepEqual(shown.folded, { right: false, rightBottom: false, bottom: true });
+  assert.deepEqual(DEFAULT_LAYOUT.folded, { right: true, rightBottom: false, bottom: true });
 
   const sessionLayout = { ...moveTab(DEFAULT_LAYOUT, "term:shell", "bottom"), right: 420 };
-  const windowLayout = { ...DEFAULT_LAYOUT, hidden: { right: true, rightBottom: false, bottom: true } };
+  const windowLayout = { ...DEFAULT_LAYOUT, folded: { right: true, rightBottom: false, bottom: true } };
   const merged = withWindowFold(sessionLayout, windowLayout);
   assert.equal(merged.right, 420);
   assert.equal(tabDock(merged, "term:shell"), "bottom");
-  assert.deepEqual(merged.hidden, { right: true, rightBottom: false, bottom: true });
-  assert.deepEqual(sessionLayout.hidden, { right: true, rightBottom: false, bottom: false });
+  assert.deepEqual(merged.folded, { right: true, rightBottom: false, bottom: true });
+  assert.deepEqual(sessionLayout.folded, { right: true, rightBottom: false, bottom: false });
 });
 
 

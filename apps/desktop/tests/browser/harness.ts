@@ -245,7 +245,7 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
       }
     } catch { /* blank page */ }
     // The first-run screen was answered, the pane beside a session is open, and most flows look at Home's lanes.
-    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes", "beep.mediaPane.window": JSON.stringify({ hidden: { right: false } }) };
+    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes", "beep.mediaPane.window": JSON.stringify({ folded: { right: false } }) };
     const overrides = Reflect.get(window, "__BEEP_UI_STORAGE_OVERRIDES__") as Record<string, string | null>[] | undefined;
     if (Array.isArray(overrides)) {
       for (const patch of overrides) {

@@ -17,7 +17,7 @@ import { P, paneAsks, type MediaTab } from "../../stores/agentpane/pane-state.ts
 import { paneTabItem } from "./pane-tabs.ts";
 import { hasDeviceTab } from "./device.ts";
 import { hasFolderEntries } from "./files.ts";
-import { type DockModel, type DockView, type PaneCounts, type PaneModel, docked, foldNarrow, paneModel, paneOf, drawPaneNow, place, setOn, setPaneModel, shell } from "./media-layout.ts";
+import { type DockModel, type DockView, type PaneCounts, type PaneModel, docked, foldNarrow, isFolded, paneModel, paneOf, drawPaneNow, place, setOn, setPaneModel, shell } from "./media-layout.ts";
 
 // ----- Tabs -----
 
@@ -151,7 +151,7 @@ const docks: Record<Dock, { from: unknown[]; model: DockModel }> = {
 export function dockModel(s: PaneModel, d: Dock): DockModel | null {
   if (!s.split) return null;
   const ids = s.split[d], on = s.on[d];
-  const folded = s.layout.hidden[d] || (d === "rightBottom" && s.layout.hidden.right);
+  const folded = isFolded(s, d);
   const offset = d === "right" ? 0 : d === "rightBottom" ? s.split.right.length : s.split.right.length + s.split.rightBottom.length;
   const from = [s.tabs, s.subCount, s.counts, ids, on, folded, s.changes, s.worktrees, offset];
   const had = docks[d];
@@ -179,8 +179,7 @@ export function dockModel(s: PaneModel, d: Dock): DockModel | null {
 function syncDock(d: Dock, ids: string[]) {
   // The tab on screen went: the newest one here.
   if (!ids.includes(paneModel.getState().on[d])) setOn(d, ids.at(-1) ?? FILES);
-  const { on: shownTabs, layout } = paneModel.getState(), on = shownTabs[d];
-  const folded = layout.hidden[d] || (d === "rightBottom" && layout.hidden.right);
+  const on = paneModel.getState().on[d], folded = isFolded(paneModel.getState(), d);
   if (ids.includes(FILES)) filesTab(on === FILES, on === FILES && !folded);
   // The Changes view is made the first time it shows, as it runs git; shown
   // again, it reads only when the folder changed.
@@ -206,7 +205,7 @@ function syncDock(d: Dock, ids: string[]) {
       // Check now, since focus may have changed while this frame waited.
       const pane = paneOf(d);
       const now = paneModel.getState();
-      if (t.id === now.on[d] && !now.layout.hidden[d] && pane && (document.activeElement === pane || t.term?.screen.focused())) t.term?.screen.focus();
+      if (t.id === now.on[d] && !isFolded(now, d) && pane && (document.activeElement === pane || t.term?.screen.focused())) t.term?.screen.focus();
     });
   }
 }

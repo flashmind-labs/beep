@@ -64,6 +64,8 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
     { keys: "⇧⌘W", does: "Close session" },
     { keys: "⇧⌘M", does: "Pick the model, on the start form and in a conversation" },
     { keys: "↑ ↓", does: "Move through models, in the model search" },
+    { keys: "⌃S", does: "Stash the message" },
+    { keys: "⌃P", does: "Bring back the last stashed message" },
     { keys: "⌘U", does: "Open or fold thoughts" },
     { keys: "⌘Y", does: "Open or fold commands" },
     { keys: "⇧⌘Y", does: "Open or fold the last command" },

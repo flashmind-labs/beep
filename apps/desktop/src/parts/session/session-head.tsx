@@ -1,10 +1,9 @@
-// The open session's head and key hints: its title, folder, usage and the
+// The open session's head and answer keys: its title, folder, usage and the
 // editors that open its folder.
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
-import { state } from "../../stores/center/state.ts";
+import { homeDataChanged, state } from "../../stores/center/state.ts";
 import { agentMessage, setSessionEditors, updateSessionHints } from "../../stores/agents/session-frame-state.ts";
 import { updateSessionHead } from "./session-frame.tsx";
-import { PANE } from "../../stores/bar/core.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { hintModel, type Hint } from "../../stores/bar/hints.ts";
 import { type AgentRow, AG, openModes, sessionUsage } from "../../stores/agents/agents-state.ts";
@@ -16,31 +15,18 @@ import { invoke } from "../../ui/tauri.ts";
 import { onPlaces, placeOf } from "../../stores/agents/place.ts";
 import { placeName, placeRepo } from "../../stores/agents/place-state.ts";
 import { agentKey } from "../../stores/agents/conversation-state.ts";
-import { isNativeSession } from "../../stores/agents/native-session-state.ts";
-import { isStarting } from "../../stores/agents/starting-state.ts";
-import { continuePicks, followsOnly, hasModes, stoppingNow, turnRuns } from "./open-state.ts";
+import { runningKey } from "../../stores/agents/running-state.ts";
+import { continuePicks } from "./open-state.ts";
 
-/// The session's keys on one small line.
+/// The keys that answer an open question. The Keyboard shortcuts sheet has the others.
 export function agentHints() {
   const s = AG.page?.session, q = s?.question;
-  const slim = (items: readonly Hint[]) => {
-    const project = AG.draft ?? (s && sessionProject(s)?.name) ?? null;
-    return { value: { ...hintModel(items), window: !PANE && !!s && !AG.draft }, project };
-  };
-  if (AG.draft) return slim([["⌘T", "terminal"], ["⌘2", "files"], ["esc", "back"]]);
-  const mode: readonly Hint[] = hasModes() ? [["⇧Tab", "mode"]] : [];
-  if (q && openModes()?.plan != null) return slim([[`⌘${ICON.ret}`, "approve"], ["⌘D", "keep planning"], ...mode, ["esc", "back"]]);
-  if (q) return slim([[`⌘${ICON.ret}`, "allow"], ["⌘D", "deny"], ["esc", "back"]]);
-  if (s && isNativeSession(s.id)) return slim([["esc", "parent session"]]);
-  if (s && (followsOnly(s) || isStarting(s.id))) return slim([["esc", "back"]]);
-  if (s?.status === "ended") return slim([[ICON.ret, "continue"], ["esc", "back"]]);
+  const project = AG.draft ?? (s && sessionProject(s)?.name) ?? null;
+  const items: readonly Hint[] = AG.draft || !q ? []
+    : openModes()?.plan != null ? [[`⌘${ICON.ret}`, "approve"], ["⌘D", "keep planning"]]
+    : [[`⌘${ICON.ret}`, "allow"], ["⌘D", "deny"]];
 
-  if (turnRuns()) {
-    const stop: readonly Hint[] = stoppingNow() ? [] : [["⌘.", "stop"]];
-    return slim([...mode, ...stop, ["esc", "back"]]);
-  }
-
-  return slim([...mode, ["⌘U", "thoughts"], ["⌘Y", "commands"], ["esc", "back"]]);
+  return { value: hintModel(items), project };
 }
 
 /// Puts the session's key hints in place of those on screen.
@@ -101,8 +87,10 @@ export function drawAgentHeading() {
   void drawEditors(s.machine_id, s.cwd, () => !!AG.page && agentKey(AG.page.session) === agentKey(s));
 }
 onPlaces(drawAgentHeading);
+homeDataChanged.follow(drawAgentHeading);
 
-/// The head's title, the folder and worktree the session works in, and the custom agent it runs as.
+/// The head's title, the folder and worktree the session works in, the lines changed there, and
+/// the custom agent it runs as.
 export function headText(s: AgentRow) {
   const project = sessionProject(s), place = placeOf(s), name = agentKind(s.agent).name;
   return {
@@ -110,5 +98,6 @@ export function headText(s: AgentRow) {
     folder: project?.label || (place ? placeRepo(place) : shortCwd(s.cwd)) || name,
     branch: place?.linked ? placeName(place) : "",
     persona: s.persona ?? null,
+    changes: state.home?.running?.find(row => runningKey(row) === runningKey(s))?.changes ?? null,
   };
 }

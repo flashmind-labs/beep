@@ -67,7 +67,7 @@ export function startPane(s: PaneSession, drawNow = true) {
   const windowLayout = loadLayout();
   const savedLayout = saved && typeof saved === "object" && "layout" in saved ? readLayout(JSON.stringify(saved.layout), fallback) : null;
   const layout = inBar(savedLayout ? withWindowFold(savedLayout, windowLayout) : windowLayout);
-  paneModel.setState({ on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout, zoom: null, wideFolded: null, log: true, phoneShown: false, subs: [], subCount: 0 });
+  paneModel.setState({ on: { right: FILES, rightBottom: FILES, bottom: FILES }, layout, zoom: null, wideFolded: null, asked: false, log: true, phoneShown: false, subs: [], subCount: 0 });
   P.moved.clear();
   P.order = [];
   const el = shell();
@@ -132,7 +132,7 @@ export function startPane(s: PaneSession, drawNow = true) {
 
 /// The bar opens a session with its docks folded, the conversation first.
 function inBar(layout: PaneLayout): PaneLayout {
-  return PANE ? layout : { ...layout, hidden: { right: true, rightBottom: true, bottom: true } };
+  return PANE ? layout : { ...layout, folded: { right: true, rightBottom: true, bottom: true } };
 }
 
 /// The pane's session changes with its frame as it is: the empty view's place
@@ -360,7 +360,7 @@ paneDockPreference.subscribe((next, prev) => {
 
   const { layout, on, wideFolded } = paneModel.getState();
   const from: Dock = next === "bottom" ? "right" : "bottom";
-  const wasFolded = from === "right" && wideFolded !== null ? wideFolded : layout.hidden[from];
+  const wasFolded = from === "right" && wideFolded !== null ? wideFolded : layout.folded[from];
   const moved = withFolded(withDefaultDock(layout, next), next, wasFolded);
   if (next === "bottom") P.moved.clear();
   else for (const [id, dock] of P.moved) if (dock === "bottom") P.moved.delete(id);

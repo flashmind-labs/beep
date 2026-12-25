@@ -48,7 +48,6 @@ button { font: inherit; color: inherit; cursor: default }
 
 .dhints { flex: none; display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 16px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 35%, transparent); font-size: 11.5px; color: var(--muted) }
 .dhints span { display: inline-flex; align-items: center; gap: 6px }
-.dhints .win { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: default }
 .dhints .st { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; font: inherit; color: var(--fg) }
 kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 18px; text-align: center; padding: 0 5px; border-radius: var(--radius-sm); background: var(--elev); border: 1px solid var(--border); color: var(--fg); display: inline-flex; align-items: center; gap: 2px; justify-content: center }
 .ddot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); display: inline-block; flex: none }
@@ -91,7 +90,6 @@ pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !
 .dbtn[hidden] { display: none }
 .dbtn { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 11px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--elev); color: var(--fg); font-size: 12.5px; font-weight: 500; transition: scale var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out), background-color var(--dur-press) var(--ease-out), color var(--dur-press) var(--ease-out) }
 @media (hover: hover) and (pointer: fine) {
-  .dhints .win:hover { color: var(--fg) }
   .dbtn:hover { border-color: var(--border-hi) }
 }
 .dbody math { font-size: 1.1em }
@@ -170,6 +168,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 #agdraft > .cc-pjc { margin-inline: 16px }
 .dhead .aguse { flex: 0 1 auto; min-width: 0; max-width: 48%; margin: 0; font-size: 11px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; text-wrap: balance; overflow-wrap: anywhere }
 .dhead .aguse:empty { display: none }
+.aghead-diff, .aghead-more { display: none }
 .dhead .agedit { flex: none; display: flex; gap: 2px }
 .dhead .agedit:empty { display: none }
 .cc-menu { position: fixed; z-index: 40; min-width: 180px; width: max-content; max-width: min(360px, calc(100vw - 8px)); max-height: calc(100vh - 8px); padding: 4px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--elev); box-shadow: 0 12px 32px color-mix(in srgb, var(--shade) 50%, transparent); display: flex; flex-direction: column; transform-origin: top left }
@@ -1341,18 +1340,9 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agrunningerror { padding: 8px }
 
 /* Session shortcuts under the composer. */
-.agkeys { position: relative; flex: none; min-width: 0 }
-.agkeys .dhints.slim { padding-right: 84px }
+.agkeys { flex: none; display: flex; align-items: center; min-width: 0 }
 .agkeys .dhints span.lo { display: inline-flex }
-.agkeys details > summary { position: absolute; right: 16px; top: 2px; cursor: default; color: var(--dim); font-size: 11px; list-style: none }
-.agkeys details > summary::-webkit-details-marker { display: none }
-.chip.term, .agkeys details > summary:focus-visible { color: var(--fg) }
-.agkeys details[open] > summary { font-size: 0 }
-.agkeys details[open] > summary::after { content: "Show less"; font-size: 11px }
-.agkeys-list { max-height: 220px; overflow: auto; padding: 8px 16px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 16px; color: var(--dim); font-size: 11px }
-.agkeys-list section { display: grid; align-content: start; gap: 6px }
-.agkeys-list section > b { color: var(--fg) }
-.agkeys-list section > span { display: flex; align-items: center; gap: 6px }
+.chip.term { color: var(--fg) }
 
 .agtree:focus-visible .agtr[aria-selected="true"] { outline: 1px solid var(--accent); outline-offset: -1px }
 .agctx :is(button, [role="menuitem"]).warn { color: var(--hot) }
@@ -1403,12 +1393,11 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dhead .tt .agtitle-error { color: var(--coral); white-space: normal }
 
 /* Project prompt stash. */
-.prompt-stash-slot { position: absolute; right: 98px; top: 2px; color: var(--dim); font-size: 11px; line-height: 16px }
+.prompt-stash-slot { margin-left: auto; padding: 2px 16px 6px; color: var(--dim); font-size: 11px; line-height: 16px }
 .prompt-stash-count { all: unset; cursor: default }
 .prompt-stash-count:focus-visible { color: var(--fg); outline: 2px solid var(--accent); outline-offset: 3px }
-.agkeys:has(.prompt-stash-count) .dhints.slim { padding-right: 164px }
-.agkeys-list section > button { all: unset; display: flex; gap: 6px; align-items: center; cursor: default }
-.agkeys-list section > button:focus-visible, .prompt-stash-panel button:focus-visible { outline: 2px solid var(--accent) }
+.prompt-stash-slot:empty { display: none }
+.prompt-stash-panel button:focus-visible { outline: 2px solid var(--accent) }
 .prompt-stash-panel { position: fixed; z-index: 2000; overflow: auto; box-sizing: border-box; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; line-height: 16px }
 .prompt-stash-panel header { display: flex; justify-content: space-between; align-items: center; padding: 16px }
 .prompt-stash-panel header b { display: block; font-size: 14px; line-height: 20px; font-weight: 600 }
@@ -1495,7 +1484,7 @@ mark.chat-match.current { background:#f0c14b;color:#181818 }
 .dropdown-option { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 6px 9px; border-radius: var(--radius-sm); outline: none; cursor: default }
 .dropdown-option[data-focused] { background: color-mix(in srgb, var(--fg) 8%, transparent) }
 @media (hover: hover) and (pointer: fine) {
-  .ag-tasks:hover, .ag-plan:hover, .ag-steps button.it:hover, .agkeys details > summary:hover, .prompt-stash-count:hover, .agkeys-list section > button:hover, .dagfold:hover { color: var(--fg) }
+  .ag-tasks:hover, .ag-plan:hover, .ag-steps button.it:hover, .prompt-stash-count:hover, .dagfold:hover { color: var(--fg) }
   .ag-page button:hover { text-decoration: underline }
   .agwtm button:hover, .dropdown-option[data-hovered] { background: color-mix(in srgb, var(--fg) 8%, transparent) }
   .cm-row:hover { background: color-mix(in srgb, var(--accent) 16%, transparent) }
