@@ -89,13 +89,18 @@ test("blurring a window pauses infinite animations and paintings even while stil
 test("running session badges settle while the agent keeps working", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const past = { machine_id: "build-box", machine_name: "build-box", id: "past", agent: "codex", title: "Past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1, external: false, question: null, assistant: false };
-  await openDesktop(page, false, { project_sessions: [past] });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
-  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session" }).click();
-  const badge = page.locator("#rail .rail-live .drun").first();
-  await expect(badge).toBeVisible();
-  await expect(badge).toHaveCSS("animation-iteration-count", "2");
-  await badge.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
-  await expect(badge).toHaveCSS("opacity", "1");
-  await expect(badge).toBeVisible();
+  // The sidebar's conversations, then a project window's rail.
+  for (const [alone, badges] of [[null, "#side .cc-conv .drun"], [{ kind: "project", project: projectName }, "#rail .rail-live .drun"]] as const) {
+    const target = alone ? await page.context().newPage() : page;
+    await target.emulateMedia({ reducedMotion: "no-preference" });
+    await openDesktop(target, false, { project_sessions: [past], center_window_alone: alone });
+    await target.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
+    await target.locator(".pj-det .pv-row").filter({ hasText: "Past session" }).click();
+    const badge = target.locator(badges).first();
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveCSS("animation-iteration-count", "2");
+    await badge.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+    await expect(badge).toHaveCSS("opacity", "1");
+    await expect(badge).toBeVisible();
+  }
 });

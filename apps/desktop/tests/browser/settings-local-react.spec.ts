@@ -31,13 +31,13 @@ test("System theme adapts between chosen dark and light skins with system prefer
 
   const toggle = settings.getByRole("switch", { name: "System theme" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(settings.locator('[data-skin-pick="linear"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(settings.locator('[data-skin-pick="calm"]')).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator('[data-skin-pick="paper"]')).toHaveAttribute("aria-pressed", "false");
 
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(settings).toContainText("Switches between Linear and Light with the system appearance");
-  await expect(settings.locator('[data-skin-pick="linear"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(settings).toContainText("Switches between Calm and Light with the system appearance");
+  await expect(settings.locator('[data-skin-pick="calm"]')).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator('[data-skin-pick="paper"]')).toHaveAttribute("aria-pressed", "true");
   expect(await page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBeNull();
 
@@ -48,7 +48,7 @@ test("System theme adapts between chosen dark and light skins with system prefer
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(settings.locator('[data-skin-pick="warm"]')).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("warm");
-  await expect(settings).toContainText("Switches between Linear and Warm with the system appearance");
+  await expect(settings).toContainText("Switches between Calm and Warm with the system appearance");
 
   await settings.locator('[data-skin-pick="tokyo"]').click();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
@@ -183,7 +183,6 @@ test("Session panel layout in Appearance moves the open panel, applies to new se
 
   await openDesktop(page, false, responses);
   const openAppearance = async () => {
-    await page.locator("#rail .cc-side-toggle").click();
     await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await settings.getByRole("button", { name: "Appearance", exact: true }).click();

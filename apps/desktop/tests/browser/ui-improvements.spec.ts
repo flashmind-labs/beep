@@ -143,7 +143,7 @@ test("Open beside mounts a second session in the right dock and sends messages",
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("Primary ready.")).toBeVisible();
 
-  const secondRow = page.locator("#rail").getByRole("button", { name: /Secondary session/ });
+  const secondRow = page.locator("#side .cc-conv").filter({ hasText: "Secondary session" });
   await expect(secondRow).toBeVisible();
   await secondRow.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
@@ -168,7 +168,7 @@ test("a split session follows the push stream and never reads the session", asyn
   await page.setViewportSize({ width: 1440, height: 900 });
   await openDesktop(page, true);
   await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/example/widget", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await page.locator("#rail").getByRole("button", { name: /Second notification/ }).click({ button: "right" });
+  await page.locator("#side .cc-conv").filter({ hasText: "Second notification" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
 
   const split = page.locator("#agpane-right .agsplit");

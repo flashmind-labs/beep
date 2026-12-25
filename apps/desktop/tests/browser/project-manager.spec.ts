@@ -18,61 +18,15 @@ async function openProject(page: Page, responses: Record<string, unknown>) {
   return form;
 }
 
-test("Manager mode starts the project's manager with the bar's harness in its folder and opens it as a project session", async ({ page }) => {
-  const start = { ...manager, id: "start:one", status: "starting", doing: "Starting flsh on build-box" };
-  const form = await openProject(page, { agent_begin: { session: start, why: "" }, agent_view: view(start, "Ship the dock") });
-  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await expect(input).toHaveAttribute("placeholder", /Describe the task|task/i);
-
-  await form.getByRole("button", { name: "Manager", exact: true }).click();
-  await expect(input).toHaveAttribute("placeholder", `Describe a goal. The manager splits it into agents in ${projectName}`);
-  await expect(page.locator(".pm-bar")).toHaveCount(0);
-  expect(await form.ariaSnapshot()).toMatchSnapshot("manager-idle.txt");
-
-  await input.fill("Ship the dock");
-  await input.press("Enter");
-  await expect.poll(() => calls(page, "agent_begin")).toEqual([
-    { machineId: "build-box", agent: "codex", cwd: "/srv/project", prompt: "Ship the dock", images: [], model: null, effort: null, fast: null, checkout: null, assistant: true, account: null },
-  ]);
-  // The manager shows as the project's session: the Assistant's chats stay off.
-  await expect(page.locator("#agshell")).toBeVisible();
-  await expect(page.locator(".asst-list")).toBeHidden();
-});
-
-test("a running manager shows its bar and agents, and the next message goes to it", async ({ page }) => {
-  const form = await openProject(page, { agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents], agent_steer: [], agent_view: view(manager, "Ship the dock") });
-  const bar = page.locator(".pm-bar");
-  await expect(bar).toBeVisible();
-  await expect(bar).toContainText("2 agents");
-  await expect(bar).toContainText("Splitting the goal");
-  await expect(bar.locator(".pm-kid")).toHaveText(["Dock strip UI", "Manager brief"]);
-  expect(await bar.innerText()).toMatchSnapshot("manager-running.txt");
-
-  // The manager is no board card; its agents carry the tag.
-  await expect(page.locator(".bd-card").filter({ hasText: "Splitting the goal" })).toHaveCount(0);
+test("a running manager is no board card, and its agents carry the manager tag", async ({ page }) => {
+  await openProject(page, { agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents], agent_view: view(manager, "Ship the dock") });
   await expect(page.locator(".bd-card .pm-tag")).toHaveCount(2);
-
-  // Tab in the field switches to Manager, and back.
-  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  const managerMode = form.getByRole("button", { name: "Manager", exact: true });
-  await input.press("Tab");
-  await expect(managerMode).toHaveAttribute("aria-pressed", "true");
-  await expect(input).toBeFocused();
-  await input.press("Tab");
-  await expect(managerMode).toHaveAttribute("aria-pressed", "false");
-  await input.press("Tab");
-  await input.fill("Also add a browser test");
-  await input.press("Enter");
-  await expect.poll(() => calls(page, "agent_steer")).toEqual([
-    expect.objectContaining({ machineId: "build-box", agent: "flsh", session: "manager-one", steer: { steer: { text: "Also add a browser test" } } }),
-  ]);
-  expect(await calls(page, "agent_begin")).toHaveLength(0);
-  await expect(page.locator("#agshell")).toBeVisible();
+  await expect(page.locator(".bd-card").filter({ hasText: "Splitting the goal" })).toHaveCount(0);
 });
 
 test("opening one of the manager's agents keeps the project's framing", async ({ page }) => {
   await openProject(page, { agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents], agent_view: view(manager, "Ship the dock") });
-  await page.locator(".pm-bar .pm-kid").first().click();
+  await page.locator(".bd-card").filter({ hasText: "Dock strip UI" }).click();
   await expect(page.locator("#agshell")).toBeVisible();
   await expect(page.locator(".asst-list")).toBeHidden();
 });
@@ -90,26 +44,6 @@ test("closing a manager from the project's Running list asks before its agents s
 
   await sheet.getByRole("button", { name: "Stop and close" }).click();
   await expect.poll(() => calls(page, "agent_steer")).toEqual([expect.objectContaining({ session: "manager-one", steer: "close" })]);
-});
-
-test("a send while the manager is starting waits for its machine to name it", async ({ page }) => {
-  const start = { ...manager, id: "start:one", status: "starting", doing: "Starting flsh on build-box" };
-  const form = await openProject(page, { agent_sessions: [start], project_sessions: [start], agent_steer: [] });
-  await form.getByRole("button", { name: "Manager", exact: true }).click();
-  await expect(form.getByText("The manager is starting")).toBeVisible();
-  await expect(form.locator('button[type="submit"]')).toBeDisabled();
-
-  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await input.fill("Also add a test");
-  await input.press("Enter");
-  expect(await calls(page, "agent_steer")).toHaveLength(0);
-  expect(await calls(page, "agent_begin")).toHaveLength(0);
-
-  // Its machine names the session: the note goes and the message can be sent.
-  await page.evaluate(row => { window.__navigation.respond("agent_sessions", [row]); window.__navigation.notify("home"); }, { ...manager, doing: null });
-  await expect(form.getByText("The manager is starting")).toHaveCount(0);
-  await input.press("Enter");
-  await expect.poll(() => calls(page, "agent_steer")).toHaveLength(1);
 });
 
 test("project managers show on Home and Projects overview with the manager tag", async ({ page }) => {
@@ -132,11 +66,11 @@ test("project managers show on Home and Projects overview with the manager tag",
   await expect(page.locator(".bd-projects .cc-line").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
 });
 
-test("a phone shows no manager switch, bar or tag", async ({ page }) => {
+test("a phone shows no manager tag", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDesktop(page, false, { agent_hosts: [host], agent_sessions: [manager, ...agents], project_sessions: [manager, ...agents] });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator("body")).toHaveClass(/mobile/);
   await expect(page.locator(".cc-view[data-project]")).toBeVisible();
-  await expect(page.locator(".pm-mode:visible, .pm-bar:visible, .pm-tag:visible")).toHaveCount(0);
+  await expect(page.locator(".pm-tag:visible")).toHaveCount(0);
 });

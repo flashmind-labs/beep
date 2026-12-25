@@ -73,13 +73,13 @@ test("shortcut overlays snap open with no animation while menus scale in and fad
   ])).toEqual(["none", "none"]);
   await page.keyboard.press("Escape");
 
-  await page.locator(".cc-side .cc-org").first().click({ button: "right" });
+  await page.locator(".cc-side .cc-grp.projects .cc-chat .open").first().click({ button: "right" });
   await expect(page.locator(".cc-menu")).toBeVisible();
   expect(await page.locator(".cc-menu").evaluate(el => getComputedStyle(el).animationName)).toBe("pop-in");
   await page.keyboard.press("Escape");
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.locator(".cc-side .cc-org").first().click({ button: "right" });
+  await page.locator(".cc-side .cc-grp.projects .cc-chat .open").first().click({ button: "right" });
   await expect(page.locator(".cc-menu")).toBeVisible();
   expect(await page.locator(".cc-menu").evaluate(el => getComputedStyle(el).animationName)).toBe("dover");
   await page.keyboard.press("Escape");

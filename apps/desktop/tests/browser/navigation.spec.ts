@@ -89,10 +89,10 @@ test("sidebar toggle preserves width and stays available across navigation", asy
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".cc-side-list")).toBeVisible();
-  const home = page.locator("#side").getByRole("button", { name: "Home", exact: true });
+  const home = page.locator("#side").getByRole("button", { name: "All work", exact: true });
   await expect(home).toBeVisible();
   await expect(home.locator(".tt")).toBeHidden();
-  await expect(home).toHaveAttribute("title", "Home");
+  await expect(home).toHaveAttribute("title", "All work");
   await home.click();
   await expect(home).toHaveAttribute("aria-current", "true");
   await expect(page.locator("#side").getByRole("button", { name: "Settings", exact: true })).toBeVisible();
@@ -157,25 +157,16 @@ test("mouse side buttons go back and forward", async ({ page }) => {
   await expect.poll(path).toBe("/projects");
 });
 
-test("collapsed sidebar retains project colors and folder navigation", async ({ page }) => {
-  const project = page.locator("#side .projects").getByRole("button", { name: new RegExp(`^${projectName}\\b`) });
-  const folder = page.locator("#side .projects .cc-org").first();
-  await expect(folder).toBeVisible();
-  if (await folder.getAttribute("aria-expanded") === "false") await folder.click();
-  await expect(project).toBeVisible();
-  const dot = project.locator(".cc-pdot");
-  const color = await dot.evaluate(el => getComputedStyle(el).backgroundColor);
+test("a collapsed sidebar keeps the conversations and the foot's pages as marks", async ({ page }) => {
+  const side = page.locator("#side"), chat = side.locator(".cc-conv").first();
+  await expect(chat).toBeVisible();
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-  await expect(folder).toBeVisible();
-  await expect(dot).toBeVisible();
-  await expect(project.locator(".tt")).toBeHidden();
-  expect(await dot.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(color);
-  await folder.click();
-  await expect(project).toBeHidden();
-  await folder.click();
-  await expect(project).toBeVisible();
-  await project.click();
-  await expect(page.locator("#title")).toContainText("widget");
+  await expect(chat.locator(".tt")).toBeHidden();
+  await expect(chat.locator(".cc-ag")).toBeVisible();
+  await expect(side.getByRole("button", { name: projectName, exact: true })).toBeHidden();
+  await expect(side.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+  await chat.click();
+  await expect(page.locator("#agshell")).toBeVisible();
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
 });
 

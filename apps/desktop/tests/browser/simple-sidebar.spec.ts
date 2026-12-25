@@ -1,0 +1,86 @@
+import { expect, test, type Page } from "@playwright/test";
+import { openDesktop, projectName } from "./harness.ts";
+
+const project = (name: string, folder: string) => ({ display_name: null, name, url: `https://example.test/${name}`, machine_id: "build-box", machine_name: "build-box", folder, cloned: true });
+const chat = (id: string, title: string, status: string, cwd = "/srv/project") => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd, status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
+const home = (projects: unknown[], running: unknown[] = []) => ({ machines: [], projects, running, needs_you: [] });
+const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }];
+
+const closes = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").map(call => [call.args.session, call.args.steer]));
+
+test("the window opens on a new conversation with the task field focused", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, agent_hosts: hosts });
+  await expect(page.locator("#agdraft .agc-intro")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Task for a coding agent" })).toBeFocused();
+  await expect(page.locator("#side").getByRole("button", { name: "New conversation", exact: true })).toHaveAttribute("aria-current", "true");
+});
+
+test("with no projects the window opens on All work", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, center_home: home([]) });
+  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator("#agdraft")).toBeHidden();
+});
+
+test("picking another project in the heading keeps the typed task", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, agent_hosts: hosts, center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")]) });
+  const input = page.getByRole("textbox", { name: "Task for a coding agent" }), heading = page.locator(".agc-project");
+  await expect(heading).toHaveAttribute("title", projectName);
+  await input.fill("Fix the login");
+  await heading.click();
+  await page.getByRole("menuitem", { name: "team/other" }).click();
+  await expect(heading).toHaveAttribute("title", "team/other");
+  await expect(input).toHaveValue("Fix the login");
+});
+
+test("with many projects the heading offers the last used, and all of them behind a search", async ({ page }) => {
+  const many = Array.from({ length: 40 }, (_, i) => project(`team/p${i}`, `/srv/p${i}`));
+  await openDesktop(page, false, { center_pending: null, agent_hosts: hosts, center_home: home(many) });
+  await page.locator(".agc-project").click();
+  await expect(page.getByRole("menuitem")).toHaveCount(7);
+  await page.getByRole("menuitem", { name: /All projects/ }).click();
+  await page.getByRole("searchbox").fill("p37");
+  await page.getByRole("menuitem", { name: "team/p37" }).click();
+  await expect(page.locator(".agc-project")).toHaveText("p37");
+});
+
+test("the sidebar lists conversations under their project, and opening one keeps the sidebar", async ({ page }) => {
+  const running = [chat("asks", "Deploy notes", "asking"), chat("other", "Other work", "working", "/srv/other")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running });
+  const rows = page.locator("#side .cc-grp.projects > div > .cc-si");
+  await expect(rows.locator(".tt")).toHaveText([projectName, "Deploy notes", "team/other", "Other work"]);
+  const asks = page.locator("#side .cc-conv").filter({ hasText: "Deploy notes" });
+  await expect(asks).toContainText("Asks you");
+  await expect(asks).not.toHaveAttribute("aria-current", "true");
+
+  await asks.click();
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect(page.locator("#side")).toBeVisible();
+  await expect(page.locator("#rail")).toBeHidden();
+  await expect(asks).toHaveAttribute("aria-current", "true");
+});
+
+// A working conversation counts as used now; one that asks keeps its last use.
+test("a project's conversations list the busy ones first, then the idle, each by last use", async ({ page }) => {
+  const at = (id: string, status: string, used: number) => ({ ...chat(id, id, status), last_activity: used });
+  const running = [at("Old idle", "idle", 100), at("Old busy", "working", 50), at("New idle", "idle", 200), at("New busy", "asking", 80)];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
+  await expect(page.locator("#side .cc-conv .tt")).toHaveText(["Old busy", "New busy", "New idle", "Old idle"]);
+});
+
+test("middle-click closes an idle conversation and not a working one, and a refused close keeps it", async ({ page }) => {
+  const running = [chat("busy", "Busy work", "working"), chat("idle", "Idle work", "idle")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running, agent_steer: [] });
+  const busy = page.locator("#side .cc-conv").filter({ hasText: "Busy work" }), idle = page.locator("#side .cc-conv").filter({ hasText: "Idle work" });
+  await busy.click({ button: "middle" });
+  expect(await closes(page)).toEqual([]);
+
+  await page.evaluate(() => window.__navigation.rejectOnce("agent_steer", "Close refused"));
+  await idle.click({ button: "middle" });
+  await expect(page.getByRole("alert")).toContainText("Close refused");
+  await expect(idle).toBeVisible();
+
+  await idle.click({ button: "middle" });
+  await expect(idle).toHaveCount(0);
+  await expect(busy).toBeVisible();
+  expect(await closes(page)).toEqual([["idle", "close"], ["idle", "close"]]);
+});

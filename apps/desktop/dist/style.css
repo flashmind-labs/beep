@@ -497,7 +497,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agtree { flex: 1; min-height: 0; overflow: auto; padding: 4px; outline: 0 }
 .agtrows { position: relative } .agtrows > .agtr { position: absolute; top: 0; left: 0; right: 0 }
 .agtree.dropping { outline: 1px dashed var(--accent); outline-offset: -4px }
-.agtr { display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px calc(8px + var(--d) * 16px); border-radius: var(--radius-sm); font: 12px var(--chrome); color: var(--fg); cursor: default; user-select: none }
+.agtr { display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px calc(8px + var(--d) * 16px); border-radius: var(--radius-sm); font: 12px/15px var(--chrome); color: var(--fg); cursor: default; user-select: none }
 .agtr.on { background: color-mix(in srgb, var(--fg) 9%, transparent) }
 .agtr.drop { background: color-mix(in srgb, var(--ok) 14%, transparent); box-shadow: inset 0 0 0 1px var(--accent) }
 .agtr.ign { opacity: .5 } .agtr svg { flex: none; color: var(--muted) }

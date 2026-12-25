@@ -20,7 +20,7 @@ async function round(page: Page) {
   await expect(page.locator(".tl-list").getByRole("button", { name: /shell-one/ })).toBeVisible();
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".cc-view:visible .pj-board .bd-lanes")).toBeVisible();
-  await side.getByRole("button", { name: "Home", exact: true }).click();
+  await side.getByRole("button", { name: "All work", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
 }
 

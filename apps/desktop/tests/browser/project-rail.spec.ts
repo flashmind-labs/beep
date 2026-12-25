@@ -1,22 +1,19 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, seedUiStorage } from "./harness.ts";
 
-test("a project's session shows the project's sessions in the sidebar's column, with the sidebar over them on ⌘E", async ({ page }, info) => {
-  const modifier = info.project.name === "Windows" ? "Control" : "Meta";
+test("a project window lists the project's sessions beside one of them, in the order ⌃Tab steps through", async ({ page }) => {
   const sessions = Array.from({ length: 4 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
   const busy = { ...sessions[0], id: "busy", title: "Busy session", status: "working", doing: "Running the tests", started_at: 5, last_activity: 1 };
-  await openDesktop(page, false, { project_sessions: [...sessions, busy] });
+  await openDesktop(page, false, { project_sessions: [...sessions, busy], center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
-  const win = page.locator(".cwin"), rail = page.locator("#rail"), side = page.locator("#side"), main = page.locator("#main");
-  await expect(rail).toBeHidden();
+  const win = page.locator(".cwin"), rail = page.locator("#rail");
 
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 1" }).click();
   await expect(win).toHaveClass(/rail-on/);
-  await expect(side).toBeHidden();
+  await expect(page.locator("#side")).toBeHidden();
   const past = rail.locator(".pj-li").filter({ hasText: "Past session" });
   await expect(past).toHaveCount(4);
   await expect(rail.locator('.pj-li[aria-current="true"]')).toHaveText(/Past session 1/);
-  const at = await main.boundingBox();
 
   // The sessions take the sidebar's width, which the grip sets and keeps.
   expect(Math.round((await rail.boundingBox())?.width ?? 0)).toBe(300);
@@ -56,32 +53,13 @@ test("a project's session shows the project's sessions in the sidebar's column, 
 
   await rail.getByPlaceholder("Filter sessions").fill("session 3");
   await expect(past).toHaveText([/Past session 3/]);
-
-  // The toggle and ⌘E lay the sidebar over the sessions, in their column, and take it away.
-  await rail.locator(".cc-side-toggle").click();
-  await expect(win).toHaveClass(/side-over/);
-  await expect(side).toBeVisible();
-  expect(await main.boundingBox()).toEqual(at);
-  await side.locator(".cc-side-toggle").click();
-  await expect(win).not.toHaveClass(/side-over/);
-  await expect(side).toBeHidden();
-
-  await page.keyboard.press(`${modifier}+e`);
-  await expect(side).toBeVisible();
-  await page.keyboard.press(`${modifier}+e`);
-  await expect(side).toBeHidden();
-  await expect(rail).toBeVisible();
-
-  await rail.locator(".rail-back").click();
-  await expect(rail).toBeHidden();
-  await expect(side).toBeVisible();
 });
 
 test("the project sidebar groups single-line sessions under a fixed filter", async ({ page }) => {
   const sessions = Array.from({ length: 40 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
   const idle = { ...sessions[0], id: "idle", title: "Idle session", status: "idle", reply_html: "All <strong>42</strong> tests pass in <code>beep-node</code>.", started_at: 50, changes: { additions: 146, deletions: 21 } };
   const parent = { ...idle, id: "parent", title: "Active children", subagents: 1 };
-  await openDesktop(page, false, { project_sessions: [...sessions, idle, parent] });
+  await openDesktop(page, false, { project_sessions: [...sessions, idle, parent], center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 1" }).first().click();
   const rail = page.locator("#rail"), list = rail.locator(".rail-scroll"), filter = rail.getByPlaceholder("Filter sessions");
@@ -116,7 +94,7 @@ test("closing the current session opens the next running one, then the project o
   const project = { name: projectName, url: "https://example.test/example/widget", machine_id: past.machine_id, machine_name: past.machine_name, folder: past.cwd, cloned: true };
   const first = { ...past, kind: "agent", id: "notice-one", title: "First notification", status: "working" };
   const second = { ...first, id: "notice-two", title: "Second notification", status: "idle" };
-  await openDesktop(page, false, { project_sessions: [past], center_home: { machines: [], projects: [project], running: [first, second], needs_you: [] } });
+  await openDesktop(page, false, { project_sessions: [past], center_home: { machines: [], projects: [project], running: [first, second], needs_you: [] }, center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
   const rail = page.locator("#rail"), current = rail.locator('.pj-li[aria-current="true"]');
@@ -137,7 +115,7 @@ test("middle-click closes only an idle session and restores it on failure", asyn
   const past = { machine_id: "build-box", machine_name: "Build box", id: "past", agent: "codex", title: "Past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
   const idle = { ...past, id: "idle", title: "Idle session", status: "idle" };
   const external = { ...idle, id: "external", title: "External session", external: true };
-  await openDesktop(page, false, { project_sessions: [past, idle, external] });
+  await openDesktop(page, false, { project_sessions: [past, idle, external], center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session" }).click();
   const rail = page.locator("#rail");
@@ -165,7 +143,9 @@ test("middle-click closes only an idle session and restores it on failure", asyn
 
 test("the project's sessions end on its painting and a card of its pull requests, issues, Actions and machines", async ({ page }) => {
   const past = { machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false };
-  await openDesktop(page, false, { project_sessions: [past] });
+  // The default skin paints nothing.
+  await seedUiStorage(page, { "beep.skin": "linear" });
+  await openDesktop(page, false, { project_sessions: [past], center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
   const rail = page.locator("#rail"), card = rail.locator(".rail-card");
@@ -181,10 +161,10 @@ test("the project's sessions end on its painting and a card of its pull requests
   await card.getByRole("button", { name: /Pull requests/ }).click();
   await expect(page.locator(".pj-det")).toContainText("No open pull requests.");
   await expect(rail).toBeVisible();
-  // The project's name goes back to the sidebar.
+  // The project's name goes back to its page.
   await rail.locator(".rail-back").click();
-  await expect(rail).toBeHidden();
-  await expect(page.locator("#side")).toBeVisible();
+  await expect(page.locator(".pj-strip")).toBeVisible();
+  await expect(rail).toBeVisible();
 });
 
 test("a project window shows its sessions in the sidebar's place, and its Back clears the traffic lights without room for them", async ({ page }, info) => {
@@ -210,14 +190,14 @@ test("a project window shows its sessions in the sidebar's place, and its Back c
   expect((await back.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
 });
 
-test("a session's project rail keeps following the project and updates Actions from live snapshots", async ({ page }) => {
+test("a project window's rail keeps following the project and updates Actions from live snapshots", async ({ page }) => {
   const run = (id: number, state: string) => ({
     id, number: id, workflow: "CI", title: `Run ${id}`, branch: "main", event: "push", actor: "kim",
     state, url: `https://example.test/example/widget/actions/runs/${id}`, started_at: 1, finished_at: state === "running" ? null : 2, progress: null, host: "github.com",
   });
   const initialRuns = { runs: [run(1, "passed"), run(2, "passed")], checks: [], synced_at: 1, error: null, rate_limited_until: null, hosts: [] };
   const past = { machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false };
-  await openDesktop(page, false, { project_sessions: [past], center_project_runs: initialRuns });
+  await openDesktop(page, false, { project_sessions: [past], center_project_runs: initialRuns, center_window_alone: { kind: "project", project: projectName } });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
 
@@ -241,11 +221,15 @@ test("a session's project rail keeps following the project and updates Actions f
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project"]);
   await page.evaluate(() => window.__navigation.emit("center-shown", null));
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project", "follow_project"]);
+});
 
-  // Leaving for Home stops following.
-  await rail.locator(".cc-side-toggle").click();
-  await page.locator("#side").getByRole("button", { name: "Home", exact: true }).click();
-  await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project", "follow_project", "unfollow_project"]);
+test("leaving a project's page for All work stops following the project", async ({ page }) => {
+  await openDesktop(page);
+  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
+  const follows = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "follow_project" || call.command === "unfollow_project").map(call => call.command));
+  await expect.poll(follows).toEqual(["follow_project"]);
+  await page.locator("#side").getByRole("button", { name: "All work", exact: true }).click();
+  await expect.poll(follows).toEqual(["follow_project", "unfollow_project"]);
 });
 
 test("⇧⌘E hides the left panel completely on Home and in sessions, with a header button to restore it @windows", async ({ page }, info) => {
@@ -253,7 +237,7 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   const sessions = [{ machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false }];
   await openDesktop(page, false, { project_sessions: sessions });
   await page.evaluate(() => { document.documentElement.dataset.material = "vibrant"; });
-  const win = page.locator(".cwin"), side = page.locator("#side"), rail = page.locator("#rail"), grip = page.locator("#side-grip"), main = page.locator("#main");
+  const win = page.locator(".cwin"), side = page.locator("#side"), grip = page.locator("#side-grip"), main = page.locator("#main");
 
   // Home: hides the sidebar to 0px, clears traffic lights, and restores via the header icon button.
   await expect(side).toBeVisible();
@@ -274,23 +258,25 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
 
-  // Agent session: hides the project sessions rail and shows the restore icon beside the session title.
+  // A session keeps the sidebar, which hides and returns the same way, its button beside the title.
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
-  await expect(rail).toBeVisible();
+  await expect(page.locator(".ag-head")).toBeVisible();
+  await expect(side).toBeVisible();
+  await expect(page.locator("#rail")).toBeHidden();
 
   await page.keyboard.press(`${modifier}+Shift+E`);
-  await expect(rail).toBeHidden();
+  await expect(side).toBeHidden();
   await expect(grip).toBeHidden();
-  const showRail = page.getByRole("button", { name: "Show the project's sessions" });
-  await expect(showRail).toBeVisible();
-  expect((await showRail.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
+  const show = page.getByRole("button", { name: "Show sidebar" });
+  await expect(show).toBeVisible();
+  expect((await show.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
   const headBox = await page.locator(".ag-head").boundingBox();
-  const btnBox = await showRail.boundingBox();
+  const btnBox = await show.boundingBox();
   expect((btnBox?.x ?? 0) + (btnBox?.width ?? 0)).toBeLessThanOrEqual((headBox?.x ?? 0) + 2);
 
-  await showRail.click();
-  await expect(rail).toBeVisible();
+  await show.click();
+  await expect(side).toBeVisible();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
 });
 

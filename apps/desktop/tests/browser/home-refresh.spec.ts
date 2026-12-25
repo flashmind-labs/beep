@@ -33,11 +33,11 @@ test("a burst of Home changes draws the newest pushed Home and the sidebar once,
   const before = await reads(page);
   await watchSidebar(page);
 
-  // The question gives the sidebar's Home link a count, the one thing there that changes.
+  // The question gives the sidebar's All work link a count, the one thing there that changes.
   await burst(page, [approval]);
   expect(await reads(page)).toBe(before);
   await page.clock.runFor(1000);
-  await expect(page.locator("#side")).toContainText("Home 1");
+  await expect(page.locator("#side")).toContainText("All work 1");
   await expect(page.locator("#sec-running .bd-lane > h4", { hasText: "Working" })).toHaveText("Working1");
   await page.clock.runFor(2000);
   expect(await reads(page)).toBe(before);

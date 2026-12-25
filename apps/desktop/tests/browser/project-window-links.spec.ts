@@ -121,8 +121,9 @@ test("a restored project window returns to its conversation and divider size", a
   await other.setViewportSize({ width: 1600, height: 1000 });
   await openDesktop(other, false, { center_window_alone: { kind: "project", project: projectName } }, "project-other");
   await other.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  const seeded = await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"]);
   await other.locator("#agdiv-right").press("ArrowRight");
-  expect(await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"] ?? null)).toBeNull();
+  expect(await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"])).toBe(seeded);
   await page.addInitScript(() => { window.__BEEP_RESTORING_WINDOW__ = true; });
   await page.reload();
   await expect(divider).toBeVisible();
@@ -267,9 +268,9 @@ test("Cmd+Shift+N detaches the current project conversation and opens it directl
   // The main window keeps its current conversation open.
   await expect(page.locator("#agmsg")).toBeVisible();
 
-  // Right-clicking the session in the project rail also offers Open in New Window.
+  // Right-clicking the conversation in the sidebar also offers Open in New Window.
   const before = (await opened(page)).length;
-  await page.locator("#rail .pj-li").first().click({ button: "right" });
+  await page.locator("#side .cc-conv").first().click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Open in New Window" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Open in New Window" }).click();
   await expect.poll(() => opened(page)).toHaveLength(before + 1);

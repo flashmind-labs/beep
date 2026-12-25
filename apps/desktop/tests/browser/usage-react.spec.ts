@@ -226,7 +226,7 @@ test("the usage popup narrows spend to a harness or a project", async ({ page })
 test("long project filter labels wrap rows and truncate without overflowing into the table", async ({ page }) => {
   const longA = "acme-labs/acme-labs-platform";
   const longB = "acme-labs/desktop-client";
-  const overwide = "acme-labs/shared-observability-pipeline-worker-runtime-service";
+  const overwide = "acme-labs/shared-observability-pipeline-worker-runtime-service-deployment";
   const cells = [
     { project: longA, agent: "agy", model: "gemini-pro", subscription: true, cost_usd: 0, tokens: 484_500_000 },
     { project: longB, agent: "claude", model: "claude-sonnet", subscription: true, cost_usd: 0, tokens: 218_800_000 },

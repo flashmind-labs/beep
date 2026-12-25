@@ -20,7 +20,7 @@ test("hiding the window sends its UI timings once, with fixed labels and no cont
   const side = page.locator("#side");
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".pj-strip")).toBeVisible();
-  await side.getByRole("button", { name: "Home", exact: true }).click();
+  await side.getByRole("button", { name: "All work", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
 
   // A click whose handler blocks, and a long task with no input.
