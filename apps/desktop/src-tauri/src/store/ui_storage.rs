@@ -83,7 +83,8 @@ impl UiStorage {
 
     /// Initialization script that seeds `window.__BEEP_UI_STORAGE__` before page
     /// scripts run, so synchronous first-paint reads (skin, sidebar, layout) see
-    /// disk state immediately.
+    /// disk state immediately. Android and Windows run it in subframes too, where an
+    /// artifact's page must not read it.
     pub fn init_script(&self) -> String {
         let json = {
             let entries = self.lock();
@@ -93,7 +94,7 @@ impl UiStorage {
             .replace('<', "\\u003c")
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029");
-        format!("window.__BEEP_UI_STORAGE__ = {safe};")
+        format!("if (window === window.top) window.__BEEP_UI_STORAGE__ = {safe};")
     }
 
     /// Stores `value` under `key`. Returns `(changed, schedule_write)`.

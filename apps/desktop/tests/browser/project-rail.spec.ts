@@ -25,6 +25,13 @@ test("a project's session shows the project's sessions in the sidebar's column, 
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideWidth"])).toBe("316");
   await page.locator("#side-grip").press("ArrowLeft");
 
+  // A width read from disk after the first paint, as after an update, takes effect at once.
+  const width = (value: string) => page.evaluate(value => window.__navigation.emit("ui-storage-changed", { key: "beep.sideWidth", value }), value);
+  await width("180");
+  await expect.poll(async () => Math.round((await rail.boundingBox())?.width ?? 0)).toBe(180);
+  await width("300");
+  await expect.poll(async () => Math.round((await rail.boundingBox())?.width ?? 0)).toBe(300);
+
   await expect(rail.locator(".rail-back b")).toHaveText("widget");
   const label = rail.locator(".pj-active-name");
   await expect(label.locator("b")).toHaveCSS("font-size", await label.evaluate(el => getComputedStyle(el).fontSize));

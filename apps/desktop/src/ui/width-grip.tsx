@@ -1,6 +1,7 @@
 // A resizable column's width: dragged on its grip, moved with the arrow keys
 // there, reset by a double-click, and kept between launches.
-import { readWindowPreference, writeWindowPreference } from "./window-layout.ts";
+import { onStorageChange } from "./storage.ts";
+import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "./window-layout.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { dragHandle } from "./drag.ts";
 
@@ -28,6 +29,11 @@ export function WidthGrip({ column, id = null }: { column: Column; id?: string |
   current.current = width;
 
   useLayoutEffect(() => { grip.current?.parentElement?.style.setProperty(column.property, `${width}px`); }, [width, column]);
+
+  // The first launch after an update draws before the kept width is read from disk.
+  useEffect(() => onStorageChange(key => {
+    if (key === null || key === column.key || key === windowPreferenceKey(column.key)) setWidth(load(column));
+  }), [column]);
 
   useEffect(() => {
     const el = grip.current, parent = el?.parentElement;

@@ -88,7 +88,7 @@ fn init_script_escapes_script_breakers() {
     let storage = UiStorage::load(path);
     storage.set("k".into(), "</script>\u{2028}\u{2029}".into());
     let script = storage.init_script();
-    assert!(script.starts_with("window.__BEEP_UI_STORAGE__ = "));
+    assert!(script.starts_with("if (window === window.top) window.__BEEP_UI_STORAGE__ = "));
     assert!(!script.contains("</script>"));
     assert!(!script.contains('\u{2028}'));
     assert!(!script.contains('\u{2029}'));

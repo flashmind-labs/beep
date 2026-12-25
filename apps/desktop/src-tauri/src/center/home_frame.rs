@@ -16,6 +16,8 @@ const MAX_HTML: usize = 1024 * 1024;
 /// frame as JSON.
 #[cfg(desktop)]
 const SCRIPT: &str = r#"(() => {
+// Windows runs this in subframes too, where an artifact's page must not read it.
+if (window !== window.top) return;
 const frame = FRAME;
 const append = () => {
   if (frame.skin !== null) document.documentElement.dataset.skin = frame.skin;
