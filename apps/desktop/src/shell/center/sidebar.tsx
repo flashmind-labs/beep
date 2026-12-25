@@ -61,15 +61,15 @@ export function projectHere() {
 
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
-/// Whether the pane is loading a conversation, which shows once it has.
-let chatOpening = false;
+/// Whether the page being opened is a conversation, until the pane shows it; null once it does.
+let chatOpening: boolean | null = null;
 
 /// Whether a conversation shows beside the main window's sidebar, or is about to.
-const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && (chatOpening || S.view === "agent");
+const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && (chatOpening ?? S.view === "agent");
 
-/// The page wanted opens a conversation, or not: the sidebar steps aside before the page draws, so
+/// The page wanted opens a conversation, or not, and null once it shows: the sidebar steps aside before the page draws, so
 /// it is laid out once, at the width it keeps.
-export function openingChat(on: boolean) {
+export function openingChat(on: boolean | null) {
   chatOpening = on;
   setRail(shell.getState().side.rail, inChat());
 }

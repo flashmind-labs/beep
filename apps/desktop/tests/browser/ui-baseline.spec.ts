@@ -724,6 +724,8 @@ test("settings pi", async ({ page }) => {
   await expect(settings.getByRole("combobox", { name: "pi model" })).toHaveValue("vendor/model");
   await expect(settings.getByText("filtered")).toBeVisible();
   await settings.getByRole("heading", { name: "pi defaults" }).scrollIntoViewIfNeeded();
+  // The dropdowns load on their own.
+  await expect(page.getByRole("button", { name: "pi thinking level high" })).toBeVisible();
   await baseline(page, "settings-pi");
 });
 

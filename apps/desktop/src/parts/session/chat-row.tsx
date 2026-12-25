@@ -20,7 +20,7 @@ export function ProjectChat({ chat, project, current }: { chat: RunningAgent; pr
 /// rests. A middle click closes one that can be closed.
 const ChatRow = memo(function ChatRow({ chat, age, current, open, close, menu }: { chat: RunningAgent; age: string; current: boolean; open(): void; close: (() => void) | null; menu(event: MouseEvent): void }) {
   const title = chat.title || agentName(chat.agent);
-  return <button type="button" className={`cc-si cc-conv ${chat.status}`} title={`${title}\n${chat.machine_name}`} aria-current={current ? "true" : undefined} onClick={open} onAuxClick={event => { if (event.button === 1) close?.(); }} onContextMenu={menu}><HarnessIcon agent={chat.agent} /><span className="tt">{title}</span><ChatState chat={chat} age={age} /></button>;
+  return <button type="button" className={`cc-si cc-conv ${chat.status}`} title={`${title}\n${chat.machine_name}`} aria-current={current ? "true" : undefined} onClick={open} onAuxClick={event => { if (event.button === 1) close?.(); }} onContextMenu={event => { event.stopPropagation(); menu(event); }}><HarnessIcon agent={chat.agent} /><span className="tt">{title}</span><ChatState chat={chat} age={age} /></button>;
 }, (prev, next) => prev.current === next.current && !prev.close === !next.close && prev.chat.id === next.chat.id && prev.chat.title === next.chat.title && prev.chat.agent === next.chat.agent
   && prev.chat.status === next.chat.status && sessionRuns(prev.chat) === sessionRuns(next.chat) && prev.age === next.age);
 

@@ -39,32 +39,38 @@ export function withMove(move: Move, step: () => void) {
   document.startViewTransition(step).finished.then(done, done);
 }
 
-/// What slides the left column now, so the next slide starts from where it stands.
-let sliding: Animation[] = [];
+/// Stops the slide of the left column that plays now, if any, and leaves the column as the page lays it out.
+let stopSlide = () => {};
 
 /// Runs `step`, which shows or hides the left column `aside` at once, and slides it and `main`
 /// from where they stood to their new places. Only transforms move: `main` lays out once, at its new width.
 export function slideColumn(aside: HTMLElement | null, main: HTMLElement | null, step: () => void) {
   if (!aside || !main || !motionAllowed()) return step();
   const from = main.getBoundingClientRect().left, was = aside.getBoundingClientRect(), { display } = getComputedStyle(aside);
-  for (const running of sliding) running.cancel();
-  sliding = [];
+  stopSlide();
   step();
 
   const shift = from - main.getBoundingClientRect().left, now = aside.getBoundingClientRect();
   if (Math.abs(shift) < 1) return;
-  const timing = { duration: SLIDE_MS, easing: EASE_OUT };
-  sliding.push(main.animate([{ transform: `translateX(${shift}px)` }, { transform: "none" }], timing));
+  const timing = { duration: SLIDE_MS, easing: EASE_OUT }, slides: Animation[] = [];
+  const settle = () => { Object.assign(aside.style, { display: "", position: "", inset: "", width: "" }); };
+  stopSlide = () => {
+    stopSlide = () => {};
+    // A cancelled slide tells so a frame later, when the next one may have the column.
+    for (const slide of slides) { slide.onfinish = null; slide.cancel(); }
+    settle();
+  };
+  slides.push(main.animate([{ transform: `translateX(${shift}px)` }, { transform: "none" }], timing));
 
   if (now.width > 0) {
     const start = was.width > 0 ? was.left - now.left : -now.width;
-    sliding.push(aside.animate([{ transform: `translateX(${start}px)` }, { transform: "none" }], timing));
+    slides.push(aside.animate([{ transform: `translateX(${start}px)` }, { transform: "none" }], timing));
   } else if (was.width > 0) {
     // Gone from the layout, it stays drawn over it until it is out.
     Object.assign(aside.style, { display, position: "absolute", inset: "0 auto 0 0", width: `${was.width}px` });
     const out = aside.animate([{ transform: `translateX(${was.left}px)` }, { transform: `translateX(${-was.width}px)` }], timing);
-    out.onfinish = out.oncancel = () => Object.assign(aside.style, { display: "", position: "", inset: "", width: "" });
-    sliding.push(out);
+    out.onfinish = settle;
+    slides.push(out);
   }
 }
 

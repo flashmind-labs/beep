@@ -95,7 +95,7 @@ body.cbody
       div.cc-box
         div.cc-view [data-project]
           div style(display)
-            canvas.haze.painted-art [aria-hidden="true" height="33" width="243"]
+            canvas.haze.painted-art [aria-hidden="true"]
             div.pj-toolbar
               div.pj-find [data-rac]
                 input#<id>.react-aria-Input [aria-label="Search projects" autocapitalize="off" autocomplete="off" autocorrect="off" data-focus-visible="true" data-focused="true" data-rac placeholder="Search projects" spellcheck="false" tabindex="0" title type="search" value="gadget"] value="gadget" (focused)

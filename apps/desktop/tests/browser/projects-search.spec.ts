@@ -52,7 +52,13 @@ test("a card lists four conversations, those that ask first, and starts one in i
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   const card = page.getByRole("article", { name: "acme/alpha" });
   await expect(card.locator(".cc-conv .tt")).toHaveText(["Five", "Four", "One", "Three"]);
-  await expect(card.getByRole("button", { name: "2 more" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "2 more in acme/alpha" })).toBeVisible();
+
+  // A row has the conversation's menu, not the project's.
+  await card.locator(".cc-conv").first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy id" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
   await card.locator(".cc-conv").first().click();
   await expect(page.locator("#agshell")).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_follow" && call.args.session === "Five"))).toBe(true);

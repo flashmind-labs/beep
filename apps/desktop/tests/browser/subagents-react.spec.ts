@@ -56,6 +56,14 @@ test("Antigravity shows native and Beep children and opens the native transcript
   `);
   await pane.getByRole("button", { name: /Review fixtures/ }).click();
   await expect(page.getByText("I found the fixture.")).toBeVisible();
+
+  // Back goes to the parent, then to the page that opened it.
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  await back.click();
+  await expect(page.getByText("Check the tests and the docs")).toBeVisible();
+  await expect(page.getByText("I found the fixture.")).toBeHidden();
+  await back.click();
+  await expect(page.locator("#title")).toHaveText("Home");
 });
 
 test("a child started after the list was pushed is waited for through pushes that do not list it", async ({ page }) => {

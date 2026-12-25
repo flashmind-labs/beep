@@ -136,14 +136,15 @@ test("the sidebar slides away and back, and leaves nothing behind when stopped h
   const slides = () => page.evaluate(() => ["side", "main"].map(id => document.getElementById(id)?.getAnimations().filter(a => a instanceof Animation && !(a instanceof CSSTransition)).length));
   const press = () => page.keyboard.press("Meta+Shift+E");
   await expect.poll(slides).toEqual([0, 0]);
-  // Shown, hidden and shown again, each before the last slide ends.
+  // Shown, hidden and shown again, each before the last slide ends and from where that one stands.
   const running = await page.evaluate(() => [1, 2, 3].map(() => {
+    const left = () => Math.round(document.getElementById("main")?.getBoundingClientRect().left ?? NaN), before = left();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "E", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    const slides = ["side", "main"].map(id => document.getElementById(id)?.getAnimations() ?? []);
+    const slides = ["side", "main"].map(id => document.getElementById(id)?.getAnimations() ?? []), jump = left() - before;
     for (const slide of slides.flat()) slide.currentTime = 60;
-    return slides.map(on => on.length);
+    return [...slides.map(on => on.length), jump];
   }));
-  expect(running).toEqual([[1, 1], [1, 1], [1, 1]]);
+  expect(running).toEqual([[1, 1, 0], [1, 1, 0], [1, 1, 0]]);
   await expect.poll(slides).toEqual([0, 0]);
   await expect(side).toBeVisible();
   expect(await side.getAttribute("style")).toBeFalsy();
@@ -155,6 +156,23 @@ test("the sidebar slides away and back, and leaves nothing behind when stopped h
   await page.emulateMedia({ reducedMotion: "reduce" });
   await press();
   expect(await slides()).toEqual([0, 0]);
+});
+
+test("the list of every session keeps the sidebar, also after a conversation", async ({ page }) => {
+  const running = [chat("one", "Deploy notes", "idle")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
+  await page.locator("#side .cc-conv").first().click();
+  await expect(page.locator("#side")).toBeHidden();
+  await page.evaluate(() => window.__navigation.open("home"));
+  await expect(page.locator("#side")).toBeVisible();
+  await page.evaluate(() => {
+    Reflect.set(window, "__hid", 0);
+    new MutationObserver(() => { if (document.querySelector(".cwin.side-hidden")) Reflect.set(window, "__hid", 1); }).observe(document.querySelector(".cwin")!, { attributes: true, attributeFilter: ["class"] });
+  });
+  await page.locator("#sec-running h4 button").first().click();
+  await expect(page.locator("#title")).toHaveText("Coding agents");
+  await expect(page.locator("#side")).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(window, "__hid"))).toBe(0);
 });
 
 test("the button that shows or hides the sidebar hands its focus on", async ({ page }) => {

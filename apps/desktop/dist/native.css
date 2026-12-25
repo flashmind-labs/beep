@@ -389,7 +389,7 @@ body:not(.mobile) .rail-card > .rail-card-li { font-family: var(--body); font-si
 body:not(.mobile) .cc-side > .painted-art { display: var(--paintings); position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; opacity: .5; pointer-events: none; -webkit-mask-image: linear-gradient(#000, transparent 82%); mask-image: linear-gradient(#000, transparent 82%) }
 
 /* Calm keeps the paintings to empty screens. */
-html:not([data-skin]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *), html:not([data-skin]) body:not(.mobile) .haze { display: none }
+html:not([data-skin]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *), html:not([data-skin]) body:not(.mobile) .cc-view .painted-art.haze { display: none }
 
 /* ----- The start screen: the day's painting behind the headline (src/ui/painted-art.tsx), with the
    composer as frosted glass over its lower half. It is no wider than the draft area, which clips it,

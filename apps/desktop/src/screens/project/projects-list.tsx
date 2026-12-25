@@ -53,7 +53,7 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
     </header>
     {chats.length > 0 && <div className="chats">
       {chats.slice(0, CHATS_SHOWN).map(chat => <ProjectChat key={runningKey(chat)} chat={chat} project={name} current={false}/>)}
-      {more > 0 && <button type="button" className="cc-si more" onClick={() => openFromMain({ view: "projects", arg: { project: name, tile: "agents" } }, name)}>{more} more</button>}
+      {more > 0 && <button type="button" className="cc-si more" aria-label={`${more} more in ${box.repo}`} onClick={() => openFromMain({ view: "projects", arg: { project: name, tile: "agents" } }, name)}>{more} more</button>}
     </div>}
     <footer><span className="at">{box.where}</span><span className="ago">{box.ago}</span></footer>
   </article>;

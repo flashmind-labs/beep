@@ -170,13 +170,13 @@ function RailAside() {
   return <aside className="cc-rail pj-list" id="rail" aria-label="Project sessions" hidden={!railKind} inert={inert}>{railKind && content}</aside>;
 }
 
-function SideShow({ place }: { place: "top" | "agent" }) {
+function SideShow() {
   const hidden = useStore(shell, s => sideHidden(s.side));
   const rail = useStore(shell, s => !!s.side.rail);
   if (!hidden) return null;
   const label = rail ? "Show the project's sessions" : "Show sidebar";
   const key = WINDOWS ? "Ctrl+Shift+E" : "⇧⌘E";
-  return <button type="button" className={`cc-side-toggle cc-side-show in-${place}`} title={`${label} (${key})`} aria-label={label} aria-expanded={false} onClick={toggleSideHidden}><SideIcon /></button>;
+  return <button type="button" className="cc-side-toggle cc-side-show" title={`${label} (${key})`} aria-label={label} aria-expanded={false} onClick={toggleSideHidden}><SideIcon /></button>;
 }
 
 function HomeBox() {
@@ -322,10 +322,10 @@ export function CenterWindow() {
     <WidthGrip column={SIDEBAR} id="side-grip" />
     <RailAside />
     <div className="cc-main" id="main" ref={refs.main}>
-      <span className="cc-chat-nav"><SideShow place="agent" /><PartSlot name="chat-back" /></span>
+      <span className="cc-chat-nav"><SideShow /><PartSlot name="chat-back" /></span>
       <PartSlot name="project-back" />
       <div className="cc-top" data-tauri-drag-region="" ref={refs.top}>
-        <SideShow place="top" />
+        <SideShow />
         <PartSlot name="mobile-back" />
         <h2 data-tauri-drag-region="" id="title"><PartSlot name="title" /></h2>
         <span id="scope"><PartSlot name="scope" /></span>

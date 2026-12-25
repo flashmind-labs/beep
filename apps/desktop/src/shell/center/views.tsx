@@ -198,7 +198,7 @@ function openPage(target: Location): boolean {
   drawTop();
   if (samePaneSession && shell.getState().side.rail) drawRail(); else drawSide();
   if (previous && !(samePaneSession && !document.body.classList.contains("mobile")) && JSON.stringify(previous) !== JSON.stringify(next)) animateIn(box, nav.goingBack);
-  if (chat) void Promise.resolve(mounted).catch(() => {}).then(() => { if (nav.page === page) openingChat(false); });
+  void Promise.resolve(mounted).catch(() => {}).then(() => { if (nav.page === page) openingChat(null); });
   if (mounted) void mounted.then(() => afterMount(name === "pane" ? pageName(name, S.view) : undefined)).catch(e => console.warn("mounting page:", e));
   else afterMount();
   return true;
