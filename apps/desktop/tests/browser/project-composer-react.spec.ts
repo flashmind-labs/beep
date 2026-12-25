@@ -1,11 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, openStartPicker, projectName, startButton } from "./harness.ts";
 
 /// A start this device keeps, the session its machine names for it, and their pages.
 const kept = { machine_id: "build-box", machine_name: "build-box", agent: "codex", cwd: "/srv/project", external: false, question: null, started_at: 1, last_activity: 1, assistant: false };
 const start = { ...kept, id: "start:one", title: "Inspect the project", status: "starting", doing: "Waiting for build-box" };
 const named = { ...kept, id: "started", title: null, status: "starting", doing: null };
 const pageOf = (session: Omit<typeof start, "title" | "doing"> & { title: string | null; doing: string | null }, text: string | null, error: string | null) => ({ session, plan: [], entries: text === null ? [] : [{ kind: "user", text }], earlier: 0, error, queued: 0, queued_messages: [], turns: 0 });
+async function workIn(page: Page, checkout: string) {
+  await page.locator(".cc-pjc:visible").locator(startButton).click();
+  await page.getByRole("menuitem", { name: "Work in" }).click();
+  await page.getByRole("menu", { name: "Folder" }).getByRole("menuitem", { name: checkout, exact: true }).click();
+}
+/// The project with a checkout on two machines.
+const twoMachines = { machines: [], running: [], needs_you: [], projects: ["build-box", "studio"].map(machine => ({ display_name: null, name: projectName, url: "https://example.test/project", machine_id: machine, machine_name: machine, folder: "/srv/project", cloned: true })) };
 const calls = (page: Page, command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
 
 test("opening and revisiting a project focuses its composer without stealing focus on refresh", async ({ page }) => {
@@ -15,13 +22,13 @@ test("opening and revisiting a project focuses its composer without stealing foc
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
   await expect(input).toBeFocused();
 
-  const folder = form.locator('[data-composer="folder"]');
-  await expect(folder).toBeEnabled();
-  await folder.focus();
+  const start = form.locator(startButton);
+  await expect(start).toBeEnabled();
+  await start.focus();
   await page.evaluate(host => window.__navigation.notify("machines", [{ command: "agent_hosts", value: [host] }]),
     { machine_id: "build-box", machine_name: "build-box", agents: ["codex", "claude"], workspace: null, home: "/srv", capabilities: [] });
-  await expect(form.locator('[data-composer="machine"]')).toHaveText("build-box");
-  await expect(folder).toBeFocused();
+  await expect(start).toHaveText("Codex");
+  await expect(start).toBeFocused();
   expect(await calls(page, "agent_hosts")).toHaveLength(1);
 
   await page.evaluate(() => window.__navigation.open("home"));
@@ -40,16 +47,13 @@ test("project composer keeps draft, menu choices and issue branch across redraws
   const form = page.locator(".cc-pjc:visible");
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
   await input.fill("Keep this draft");
-  const machine = form.locator('[data-composer="machine"]');
-  const folder = form.locator('[data-composer="folder"]');
-  await expect(machine).toBeEnabled();
-  await expect(folder).toBeEnabled();
-  await machine.evaluate(el => { el.dataset.identity = "kept"; });
-  await folder.click();
-  await page.getByRole("menu", { name: "Folder" }).getByRole("menuitem", { name: "New worktree" }).click();
-  await expect(folder).toContainText("New worktree");
+  const start = form.locator(startButton);
+  await expect(start).toHaveText("Codex");
+  await start.evaluate(el => { el.dataset.identity = "kept"; });
+  await workIn(page, "New worktree");
+  await expect(start).toHaveText("CodexNew worktree");
   await expect(input).toHaveValue("Keep this draft");
-  await expect(machine).toHaveAttribute("data-identity", "kept");
+  await expect(start).toHaveAttribute("data-identity", "kept");
   await page.locator(".pj-strip button").filter({ hasText: "issue" }).click();
   await page.locator('.pj-det .pj-li[title="Example issue"]').click({ button: "right" });
   await page.getByRole("menu", { name: "#7 Example issue" }).getByRole("menuitem", { name: "Work on it" }).click();
@@ -75,10 +79,7 @@ for (const typed of ["Inspect the attachment", ""]) test(`project composer submi
   });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  const folder = form.locator('[data-composer="folder"]');
-  await expect(folder).toBeEnabled();
-  await folder.click();
-  await page.getByRole("menu", { name: "Folder" }).getByRole("menuitem", { name: "New worktree" }).click();
+  await workIn(page, "New worktree");
   await form.locator('input[type="file"]').setInputFiles({ name: "example.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
   await expect(form.locator(".attachment-count")).toHaveText("1 file");
   // The picture lands above the field at its top-left corner, then leaves its chip there.
@@ -200,32 +201,31 @@ test("project composer closes and reopens its model picker", async ({ page }) =>
   await openDesktop(page, false, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  const harness = form.locator('button[title="Harness, model and thinking"]');
+  const harness = form.locator(startButton);
   await expect(harness).toBeEnabled();
-  await harness.click();
+  await openStartPicker(page);
   await expect(harness).toHaveAttribute("aria-expanded", "true");
   await expect(form.locator(".pick .agc-search")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(harness).toHaveAttribute("aria-expanded", "false");
   await expect(form.locator(".pick .agc-search")).toHaveCount(0);
   await expect(harness).toBeFocused();
-  await harness.click();
+  await openStartPicker(page);
   await expect(form.locator(".pick .agc-search")).toBeVisible();
 });
 
 test("Shift+Enter keeps the focused draft without submitting", async ({ page }) => {
   const hosts = ["build-box", "studio"].map(name => ({ machine_id: name, machine_name: name, agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }));
-  const machines = ["build-box", "studio"].map(name => ({ id: name, name, online: true, folder: "/srv/project", checking: false, checked_at: 1 }));
-  await openDesktop(page, false, { agent_hosts: hosts, project_machines: machines });
+  await openDesktop(page, false, { agent_hosts: hosts, center_home: twoMachines });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  const machine = form.locator('[data-composer="machine"]');
-  await expect(machine).toHaveText("build-box");
+  const start = form.locator(startButton);
+  await expect(start).toContainText("build-box");
   await input.fill("First line");
   await input.press("Shift+Enter");
   await input.pressSequentially("Second line");
-  await expect(machine).toHaveText("build-box");
+  await expect(start).toContainText("build-box");
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("First line\nSecond line");
   expect(await calls(page, "agent_begin")).toEqual([]);
@@ -257,11 +257,11 @@ test("newer host availability wins over a delayed initial read", async ({ page }
   await input.fill("Keep the draft");
   await input.evaluate(el => { if (el instanceof HTMLTextAreaElement) el.setSelectionRange(2, 5); });
   await page.evaluate(host => window.__navigation.notify("machines", [{ command: "agent_hosts", value: [host] }]), host);
-  await expect(form.locator('[data-composer="machine"]')).toHaveText("build-box");
+  await expect(form.locator(startButton)).toHaveText("Codex");
   await page.evaluate(() => Reflect.get(window, "releaseOldHosts")());
   await expect.poll(() => page.evaluate(() => Reflect.get(window, "oldHostsDelivered"))).toBe(true);
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-  await expect(form.locator('[data-composer="machine"]')).toHaveText("build-box");
+  await expect(form.locator(startButton)).toHaveText("Codex");
   await expect(input).toHaveValue("Keep the draft");
   await expect(input).toBeFocused();
   await expect(input).toHaveJSProperty("selectionStart", 2);
@@ -272,7 +272,7 @@ test("the model shortcut returns focus to the project task after using the picke
   await openDesktop(page, false, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  const harness = form.locator('button[title="Harness, model and thinking"]');
+  const harness = form.locator(startButton);
   await expect(harness).toBeEnabled();
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
   await expect(input).toBeFocused();
@@ -298,7 +298,7 @@ test("⇧⌘M and the pill open the model picker in a project's new conversation
   const modifier = info.project.name === "Windows" ? "Control" : "Meta";
   await page.keyboard.press(`${modifier}+n`);
   await expect(page.locator("#agdraft textarea")).toBeFocused();
-  const harness = page.locator('#agdraft button[title="Harness, model and thinking"]');
+  const harness = page.locator("#agdraft").locator(startButton);
   await expect(harness).toBeEnabled();
 
   await page.keyboard.press(`${modifier}+Shift+m`);
@@ -308,7 +308,7 @@ test("⇧⌘M and the pill open the model picker in a project's new conversation
   await expect(harness).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#agdraft textarea")).toBeFocused();
 
-  await harness.click();
+  await openStartPicker(page);
   await expect(page.locator("#agdraft .pick .agc-search")).toBeVisible();
 });
 
@@ -320,17 +320,45 @@ test("the project bar starts as the account picked for the project", async ({ pa
   });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  const account = form.locator('[data-composer="account"]');
-  await expect(account).toHaveText("as default");
-  await account.click();
+  const button = form.locator(startButton);
+  await expect(button).toHaveText("Codex");
+  await button.click();
+  await page.getByRole("menuitem", { name: "Account" }).click();
   const menu = page.getByRole("menu", { name: "Account" });
   await expect(menu.getByRole("menuitemcheckbox", { name: "Default" })).toHaveAttribute("aria-checked", "true");
   await menu.getByRole("menuitemcheckbox", { name: "Work" }).click();
-  await expect(account).toHaveText("as Work");
+  await expect(button).toHaveText("CodexWork");
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
   await input.fill("Inspect the project");
   await input.press("Enter");
   await expect.poll(async () => (await calls(page, "agent_begin")).length).toBe(1);
   const [args] = await calls(page, "agent_begin");
   expect(args?.account).toBe("Work");
+});
+
+test("the start button holds the machine, checkout and files, and names what is not the default", async ({ page }) => {
+  const hosts = ["build-box", "studio"].map(name => ({ machine_id: name, machine_name: name, agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }));
+  await openDesktop(page, false, { center_pending: null, agent_hosts: hosts, center_home: twoMachines, agent_begin: { session: start, why: "" } });
+  const form = page.locator("#agdraft .cc-pjc"), button = form.locator(startButton);
+  await expect(button).toHaveText("Codexbuild-box");
+  // The project and this button are all there is around the field.
+  await expect(form.locator("button:visible")).toHaveCount(2);
+
+  await button.click();
+  await expect(page.getByRole("menuitem")).toHaveText([/Agent and model/, /Machine/, /Work in/, /Attach files/]);
+  await page.getByRole("menuitem", { name: "Machine" }).click();
+  await page.getByRole("menuitem", { name: "studio" }).click();
+  await expect(button).toHaveText("Codexstudio");
+
+  await button.click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Attach files" }).click();
+  await (await chooser).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+  await expect(form.locator(".att")).toHaveCount(1);
+});
+
+test("with no coding agent the start button opens installing one", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, agent_hosts: [] });
+  await expect(page.locator("#agdraft").locator(startButton)).toHaveText("Install a coding agent");
+  await expect(page.locator("#agdraft").locator(startButton)).toBeEnabled();
 });

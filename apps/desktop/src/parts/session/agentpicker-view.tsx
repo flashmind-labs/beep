@@ -112,8 +112,8 @@ function Check() {
   return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5 9-10"/></svg>;
 }
 
-export function AgentPillContent({ agent, detail }: { agent: string; detail: string }) {
-  return <><HarnessIcon agent={agent}/><span className="txt">{detail}</span><Icon name="caretDown" size={12} /></>;
+export function AgentPillContent({ agent, detail, where = "" }: { agent: string; detail: string; where?: string }) {
+  return <><HarnessIcon agent={agent}/><span className="txt">{detail}</span>{where && <small>{where}</small>}<Icon name="caretDown" size={12} /></>;
 }
 
 export function AgentPicker({ picked, model, offered, everywhere, allowed, machineName, machineId, searchAll, rows, note, loading, failed, onRetry, onQuery, onAgent, onModel, onEffort, onFast, anchor, search }: PickerProps) {

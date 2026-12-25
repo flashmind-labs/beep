@@ -13,6 +13,15 @@ import type { RunningContainer, RunningProcess } from "../../src/stores/agentpan
 import type { MeshEvent } from "../../src/ui/mesh-events.ts";
 import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 
+/// The start composer's one button, which holds everything a start can change but its project and task.
+export const startButton = 'button[title="Agent, machine and checkout"]';
+
+/// Opens the start composer's model picker from its button's menu.
+export async function openStartPicker(page: Page) {
+  await page.locator(".cc-pjc:visible").locator(startButton).click();
+  await page.getByRole("menuitem", { name: "Agent and model" }).click();
+}
+
 /// Bundles isolated component fixtures with the app's asset loaders.
 export async function bundleFixture(entry: string, production = false): Promise<string> {
   const bundle = await build({

@@ -32,8 +32,8 @@ export interface StartComposerState {
   stashLocked: boolean;
   harness: ReactNode; harnessDisabled: boolean; open: ComposerOpen;
   folderHidden: boolean; folderTitle: string | null;
-  /// The machine pill a caller draws itself, with `externalChoices`.
-  choiceView: ReactNode; machineView: ReactNode; choiceContents: ChoiceContents | null; attachmentView: ReactNode; uploadPicker: ReactNode;
+  /// What a caller that keeps its choices behind the harness button shows of them, with `externalChoices`.
+  choiceView: ReactNode; choiceContents: ChoiceContents | null; attachmentView: ReactNode; uploadPicker: ReactNode;
   notes: ReactNode; footer: ReactNode; /** On top of the field's box. */ above: ReactNode; under: ReactNode; extras: ReactNode; picker: ReactNode;
 }
 
@@ -118,8 +118,8 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   const sendLabel = state.centered ? state.busy ? "Starting" : "Start" : undefined;
   const heading = state.words.title ?? state.welcome;
   // Centered, the machine sits under the heading with the project; compact, it leads the choices.
-  const machine = externalChoices ? state.machineView : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
-  // A composer that can change its project names it in the heading, and keeps the machine with the choices.
+  const machine = externalChoices ? null : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
+  // A composer that can change its project names it in the heading.
   const { pickProject } = actions, asks = !!pickProject && !!state.project;
   return <>{state.centered && <section className="agc-intro"><DailyArt />{asks ? <h3>What should we do in <button type="button" className="agc-project" title={state.project ?? undefined} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}>{base(state.project ?? "")}<Icon name="chev" size={14} /></button></h3>
     : <><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></>}</section>}
@@ -130,12 +130,12 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
         onInput={event => { grow(); actions.input?.(event.currentTarget.value); }}
         onPaste={paste}
         onKeyDown={event => { actions.keyDown?.(event.nativeEvent); if (event.currentTarget.readOnly || event.key !== "Enter" || event.shiftKey || isMobile() || event.nativeEvent.isComposing || event.defaultPrevented) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.form?.requestSubmit(); }} />
-      <div className="row" ref={row}><span className="sp" /><button ref={refs.harness} id={id("agpillb")} className="pill" type="button" title="Harness, model and thinking" disabled={state.harnessDisabled} aria-expanded={expanded("pick")} onClick={actions.harness}>{state.harness}</button>{state.uploadPicker}<DictateButton field={input} host={box} /><button id={id("aggo")} className={state.centered ? "agc-send" : "dbtn pri"} type="submit" disabled={state.sendDisabled || state.stashLocked} title={state.sendTitle ?? undefined} aria-label={sendLabel}>{state.centered ? state.busy ? <Spinner /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg> : <>{state.busy ? "Starting" : "Start"}<kbd>⏎</kbd></>}</button></div>
+      <div className="row" ref={row}><span className="sp" /><button ref={refs.harness} id={id("agpillb")} className="pill" type="button" title={externalChoices ? "Agent, machine and checkout" : "Harness, model and thinking"} disabled={state.harnessDisabled} aria-haspopup={externalChoices ? "menu" : undefined} aria-expanded={expanded("pick")} onClick={actions.harness}>{state.harness}</button>{externalChoices ? <span hidden>{state.uploadPicker}</span> : state.uploadPicker}<DictateButton field={input} host={box} /><button id={id("aggo")} className={state.centered ? "agc-send" : "dbtn pri"} type="submit" disabled={state.sendDisabled || state.stashLocked} title={state.sendTitle ?? undefined} aria-label={sendLabel}>{state.centered ? state.busy ? <Spinner /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg> : <>{state.busy ? "Starting" : "Start"}<kbd>⏎</kbd></>}</button></div>
       <div className="pick" id={id("agpick")} ref={refs.pick}>{state.picker}</div>{state.under}<FieldMenu /></div>
     <span className={state.error ? "cc-err" : "cc-err cc-progress"} id={id("agerr")} role="status">{state.error || state.progress}</span>
     {state.notes}
     {state.footer}
-    {createPortal(<>{(!state.centered || asks) && machine}{externalChoices ? state.choiceView : <><button ref={refs.folder} id={id("agfoldb")} className="pill" type="button" title={state.folderTitle ?? "The checkout, a new worktree, or an existing worktree"} hidden={state.folderHidden} aria-expanded={expanded("folder")} onClick={choice("folder")}>{state.choiceContents?.folder}</button><span className="choices">{state.extras}</span></>}</>, choices)}
+    {createPortal(<>{!state.centered && machine}{externalChoices ? state.choiceView : <><button ref={refs.folder} id={id("agfoldb")} className="pill" type="button" title={state.folderTitle ?? "The checkout, a new worktree, or an existing worktree"} hidden={state.folderHidden} aria-expanded={expanded("folder")} onClick={choice("folder")}>{state.choiceContents?.folder}</button><span className="choices">{state.extras}</span></>}</>, choices)}
   </>;
 }
 

@@ -1369,7 +1369,8 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agc-where .pill::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); opacity: .6 }
 .cc-pjc.centered .box { border-radius: 16px; background: var(--surface); padding: 14px 14px 10px; gap: 8px }
 .cc-pjc.centered textarea { min-height: 58px }
-.cc-pjc.centered > .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; position: relative; padding: 0 6px }
+.cc-pjc.centered > .choices:empty { display: none }
+.cc-pjc.centered > .choices:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; position: relative; padding: 0 6px }
 .cc-pjc.centered .pill { border: 0; padding: 4px 8px; height: auto; gap: 8px; font-size: 13px }
 .cc-pjc.centered > .choices .pill { color: var(--muted); font-size: 12.5px }
 .cc-pjc.centered > .choices .pill small { color: var(--dim); font-size: 11.5px }

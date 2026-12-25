@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
+import { openDesktop, openStartForm, openStartPicker, projectName, seedUiStorage, startButton } from "./harness.ts";
 
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex", "claude"], workspace: "/srv/project", home: "/path/to/work", capabilities: [] }];
 const models = { pick: "listed", current: "alpha", models: [
@@ -25,9 +25,9 @@ test("project composer picker filters and selects a model", async ({ page }) => 
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: models });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  const pill = form.getByTitle("Harness, model and thinking");
+  const pill = form.locator(startButton);
   await expect(pill).toBeEnabled();
-  await pill.click();
+  await openStartPicker(page);
   await selectBeta(page);
   await expect(pill).toContainText("Beta");
   expect(errors.filter(message => message.includes("flushSync") || message.includes("unmount"))).toEqual([]);
@@ -75,9 +75,9 @@ test("model results preserve a typed query, caret and input identity", async ({ 
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: models });
   await page.evaluate(() => window.__navigation.hold("agent_models"));
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const pill = page.locator(".cc-pjc:visible").getByTitle("Harness, model and thinking");
+  const pill = page.locator(".cc-pjc:visible").locator(startButton);
   await expect(pill).toBeEnabled();
-  await pill.click();
+  await openStartPicker(page);
   const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
   const input = picker.locator(".agc-search");
   await input.fill("codex beta");
@@ -97,9 +97,9 @@ test("delayed model results clear the previous keyboard highlight", async ({ pag
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: updated });
   await page.evaluate(() => window.__navigation.hold("agent_models"));
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const pill = page.locator(".cc-pjc:visible").getByTitle("Harness, model and thinking");
+  const pill = page.locator(".cc-pjc:visible").locator(startButton);
   await expect(pill).toBeEnabled();
-  await pill.click();
+  await openStartPicker(page);
   const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
   const input = picker.locator(".agc-search");
   await expect(picker.locator('[data-agmo="alpha"]')).toBeVisible();
@@ -111,7 +111,7 @@ test("delayed model results clear the previous keyboard highlight", async ({ pag
   await expect(picker.locator(".hi")).toHaveCount(0);
   await input.press("Enter");
   await expect(picker).toHaveCount(0);
-  await pill.click();
+  await openStartPicker(page);
   await expect(picker.locator('[data-agmo=""]')).toHaveClass(/on/);
   await expect(picker.locator('[data-agmo="beta"]')).not.toHaveClass(/on/);
 });
@@ -177,9 +177,9 @@ test("model search keeps its query, focus and highlight while lists stream in (#
   // The project page is still reading its machines, git state and branches.
   await page.evaluate(() => { for (const command of ["project_machines", "project_git_state", "project_branches"]) window.__navigation.holdNext(command); });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const pill = page.locator(".cc-pjc:visible").getByTitle("Harness, model and thinking");
+  const pill = page.locator(".cc-pjc:visible").locator(startButton);
   await expect(pill).toBeEnabled();
-  await pill.click();
+  await openStartPicker(page);
   const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
   const input = picker.locator(".agc-search");
   await expect(input).toBeFocused();
@@ -217,7 +217,7 @@ test("model search keeps its query, focus and highlight while lists stream in (#
 test("model rows are no Tab stops: Tab from the search leaves the list", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: models });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await page.locator(".cc-pjc:visible").getByTitle("Harness, model and thinking").click();
+  await openStartPicker(page);
   const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
   const input = picker.locator(".agc-search");
   await expect(input).toBeFocused();
@@ -232,8 +232,8 @@ test("model rows are no Tab stops: Tab from the search leaves the list", async (
 test("a resting cursor highlights no model row; a moved one picks its row on Enter", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts, agent_models: models });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const pill = page.locator(".cc-pjc:visible").getByTitle("Harness, model and thinking");
-  await pill.click();
+  const pill = page.locator(".cc-pjc:visible").locator(startButton);
+  await openStartPicker(page);
   const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
   const beta = picker.locator('[data-agmo="beta"]');
   const box = await beta.boundingBox();
@@ -244,7 +244,7 @@ test("a resting cursor highlights no model row; a moved one picks its row on Ent
   // The picker opens from the keys, under a cursor already where Beta shows.
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await pill.focus();
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Meta+Shift+m");
   await expect(beta).toBeVisible();
   await expect(beta).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(picker.locator(".agc-models .hi")).toHaveCount(0);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, startButton } from "./harness.ts";
 
 const host = { machine_id: "build-box", machine_name: "build-box", agents: ["codex", "flsh"], workspace: null, home: "/srv", capabilities: [], assistant: true };
 const base = { machine_id: "build-box", machine_name: "build-box", cwd: "/srv/project", external: false, question: null, doing: null as string | null, started_at: 1, last_activity: 1 };
@@ -14,7 +14,7 @@ async function openProject(page: Page, responses: Record<string, unknown>) {
   await openDesktop(page, false, { agent_hosts: [host], ...responses });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
-  await expect(form.locator('[data-composer="folder"]')).toBeEnabled();
+  await expect(form.locator(startButton)).toBeEnabled();
   return form;
 }
 

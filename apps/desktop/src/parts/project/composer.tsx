@@ -7,7 +7,7 @@ import { agentLabel, projectName } from "../../stores/project/projects-state.ts"
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
-import { ComposerChoices, type ComposerChoicesState, ComposerMachine } from "./composer-choices.tsx";
+import { ComposerTask } from "./composer-choices.tsx";
 import { composeMessage, draftText, dropDraft, prependDraft } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
@@ -27,10 +27,11 @@ import { localProjectId } from "../../stores/project/localid.ts";
 import { addHosts, type BarPlace, type BarTarget, barCheckout, barPlace, barPrompt, barReadiness, blockedHosts, forgeOf, nextBarMachine, reviewPrompt, reviewTitled, type SessionTask, sessionIn, type TaskSession, taskSession, taskTitle, targetCheckout, targetFolders, targetPlan } from "../../stores/project/projectbar.ts";
 import { drawStartPicker, isMachineSwitchKey, keepMachine, lastMachine, loadProjectBranches, openAgents, openMachines, recordStartedSession } from "../session/agentnew.tsx";
 import { TASK_WORDS } from "../../stores/agents/assistant-state.ts";
-import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, startPlace } from "../../stores/agents/agentpick.ts";
+import { AGENT_ORDER, allowedOf, baseFor, byPreference, type CheckoutPick, DEFAULT_CHECKOUT, harnessFor, keepEffort, knownWorktrees, machineRows, type MachineRow, modelLabel, pillDetail, startPlace } from "../../stores/agents/agentpick.ts";
 import { BlockedHelp, NoAgentHelp } from "../session/start-composer-view.tsx";
-import { closedPicker, focusSearch, pillContent } from "../session/agentpicker.tsx";
-import { modelsOn } from "../../stores/agents/model-store.ts";
+import { AgentPillContent } from "../session/agentpicker-view.tsx";
+import { closedPicker, focusSearch } from "../session/agentpicker.tsx";
+import { knownModels, modelsOn } from "../../stores/agents/model-store.ts";
 import { projectHarnesses, readProjectHarnesses } from "./project-harnesses.tsx";
 import { AG, accountsOf, type AgentHost, ensureAgentHosts, loadAccountNames } from "../../stores/agents/agents-state.ts";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
@@ -69,22 +70,13 @@ let finishCopy: (() => void) | undefined;
 function makeProjectComp() {
   const composer = makeStartComposer({
     presentation: "compact", externalChoices: true, title: "Enter starts, Shift+Enter adds a line, Shift+Tab switches machines",
-    actions: { submit: () => void startFromBar(), harness: toggleBarPicker, keyDown: switchMachine, pickProject: openProjectPicker, files: files => barAttachments().take(files), images: files => barAttachments().add(files), removeLast: () => barAttachments().removeLast() },
+    actions: { submit: () => void startFromBar(), harness: openStartMenu, keyDown: switchMachine, pickProject: openProjectPicker, files: files => barAttachments().take(files), images: files => barAttachments().add(files), removeLast: () => barAttachments().removeLast() },
     place: barMenuPlace,
   });
   const { form, harness, pick } = composer;
-  const actions = {
-    machine: openMachineMenu,
-    folder: openFolderMenu,
-    account: openAccountMenu,
-    branch: (value: string) => { if (pc.target?.kind === "issue") pc.target.branch = value; },
-    clear: () => { pc.target = null; composer.setText(""); projectChanged.notify(); },
-  };
-  const renderChoices = (value: ComposerChoicesState) => {
-    composer.setMachine(<ComposerMachine value={value} open={actions.machine} />);
-    composer.setChoices(<ComposerChoices value={value} actions={actions} />);
-  };
-  renderChoices({ machine: "Machine", on: false, adding: false, machineDisabled: true, folder: "Current checkout", folderSub: "as it is", folderDisabled: true, branch: "", showBranch: false, showClear: false, account: null });
+  const rename = (value: string) => { if (pc.target?.kind === "issue") pc.target.branch = value; };
+  const clear = () => { pc.target = null; composer.setText(""); projectChanged.notify(); };
+  const setTask = (task: BarTarget | null) => composer.setChoices(task && <ComposerTask branch={task.kind === "issue" ? task.branch : null} rename={rename} clear={clear} />);
   // Esc or a click outside closes the picker.
   form.addEventListener("keydown", e => {
     // ⇧⌘M opens the model picker, as on the agent start page. ⌘M minimizes on macOS.
@@ -104,7 +96,7 @@ function makeProjectComp() {
   addEventListener("mousedown", e => {
     if (pc.open && e.target instanceof Node && !pick.contains(e.target) && !harness.contains(e.target)) closeBarPicker();
   }, true);
-  return Object.assign(composer, { renderChoices });
+  return Object.assign(composer, { setTask });
 }
 
 /// The bar mounts its view when first used: the window has its tree by then.
@@ -132,6 +124,33 @@ function switchMachine(e: KeyboardEvent) {
   projectComp().input.focus();
 }
 
+/// Where the start menu and the lists under it open.
+type MenuAt = Parameters<typeof openMenu>[0];
+
+/// Everything a start can change but its project and task, behind the bar's one button. A
+/// project with no machine to start on goes straight to picking one.
+function openStartMenu() {
+  if (pc.open) return toggleBarPicker();
+  const p = barProject(), hosts = AG.hosts ?? [], button = projectComp().harness.getBoundingClientRect();
+  const at = { clientX: button.left, clientY: button.bottom + 6 };
+  const place = p && barPlace(p.places, hosts, pc.machine), agent = barAgent();
+  if (!p || pc.adding) return;
+  if (!place || !agent) return openMachineMenu(at);
+
+  const names = accountsOf(agent), files = projectComp().form.querySelector<HTMLInputElement>('input[type="file"]');
+  openMenu(at, "Start with", [
+    { label: "Agent and model", detail: agentLabel(agent), chevron: true, on: toggleBarPicker },
+    ...(nextBarMachine(p.places, hosts, place.machine_id) ? [{ label: "Machine", detail: place.machine_name, chevron: true, on: () => openMachineMenu(at) }] : []),
+    { label: "Work in", detail: checkoutNow(p.name).label, chevron: true, on: () => openFolderMenu(at) },
+    ...(names.length ? [{ label: "Account", detail: startAccount(names, p.name, agent) ?? "Default", chevron: true, on: () => openAccountMenu(at) }] : []),
+    { kind: "separator" },
+    { label: "Attach files", on: () => files?.click() },
+  ]);
+}
+
+/// The checkout the bar starts in for project `name`: its task's, else the one picked.
+const checkoutNow = (name: string) => pc.target ? targetCheckout(pc.target) : barCheckout(pc.checkout, baseFor(null, pc.branches.get(name)));
+
 /// The start form's picker, here above the bar.
 function toggleBarPicker() {
   pc.open = !pc.open;
@@ -140,7 +159,7 @@ function toggleBarPicker() {
   if (!pc.open) projectComp().input.focus();
 }
 
-function openMachineMenu(e: MouseEvent) {
+function openMachineMenu(e: MenuAt) {
   const p = barProject(), hosts = AG.hosts ?? [];
   if (!p || pc.adding) return;
   if (!addHosts(hosts).length) return openAgents();
@@ -152,7 +171,7 @@ function openMachineMenu(e: MouseEvent) {
   openMenu(e, "Machine", able.map(m => ({ label: m.machine_name, on: () => { pc.machine = m.machine_id; keepMachine(p.name, m.machine_id); projectChanged.notify(); } })));
 }
 
-function openFolderMenu(e: MouseEvent) {
+function openFolderMenu(e: MenuAt) {
   const p = barProject(), place = p && barPlace(p.places, AG.hosts ?? [], pc.machine);
   if (!place) return;
   const trees = knownWorktrees(sessions, place.machine_id, place.cwd);
@@ -195,7 +214,7 @@ function openProjectPicker(e: MouseEvent) {
 }
 
 /// The bar's agent's accounts: the default one, then its named ones.
-function openAccountMenu(e: MouseEvent) {
+function openAccountMenu(e: MenuAt) {
   const p = barProject(), agent = barAgent();
   if (!p || !agent) return;
   const names = accountsOf(agent), picked = startAccount(names, p.name, agent);
@@ -359,31 +378,25 @@ export function drawProjectComp(name: string) {
   const readiness = p ? barReadiness(p.places, AG.hosts, pc.machine, blockedNow()) : { kind: "ready" as const };
   // Text set or cleared from code (Work on it, a start) fits once the page places the form.
   requestAnimationFrame(fitField);
-  const t = pc.target;
-  const co = t ? targetCheckout(t) : barCheckout(pc.checkout, baseFor(null, pc.branches.get(name)));
+  const checkout = checkoutNow(name).label;
   const { host, offered, agent } = barHarness(pc.adding ?? place ?? addHosts(AG.hosts ?? [])[0] ?? null);
-  const names = accountsOf(agent);
-  c.renderChoices({
-    machine: pc.adding?.machine_name ?? (place ? place.machine_name : readiness.kind === "no agent" ? "Install a coding agent" : AG.hosts ? "Add to a machine" : "Machine"),
-    on: !!place && !pc.adding, adding: !!pc.adding, machineDisabled: !!pc.adding || pc.starting,
-    folder: co.label, folderSub: co.sub, folderDisabled: !place || pc.starting,
-    branch: t?.kind === "issue" ? t.branch : "", showBranch: t?.kind === "issue",
-    showClear: !!t,
-    account: names.length ? { name: startAccount(names, name, agent) } : null,
-  });
+  c.setTask(pc.target);
 
-  if (agent && host) {
+  if (agent && host && place && !pc.adding) {
     modelsOn(host.machine_id, agent, () => { if (barOn(name)) projectChanged.notify(); });
-    c.setHarness(pillContent(agent, pc.picked.model, pc.picked.effort, host.machine_id));
+    // The button names what differs from a plain start on the project's only machine.
+    const where = [nextBarMachine(p.places, AG.hosts ?? [], place.machine_id) && place.machine_name, checkout !== "Current checkout" && checkout, startAccount(accountsOf(agent), name, agent)];
+    const detail = pc.picked.model || pc.picked.effort ? pillDetail(modelLabel(knownModels(host.machine_id, agent), pc.picked.model), agent, pc.picked.effort) : agentLabel(agent);
+    c.setHarness(<AgentPillContent agent={agent} detail={detail} where={where.filter(Boolean).join(" · ")} />);
   } else {
-    c.setHarness("Coding agent");
+    c.setHarness(pc.adding ? `Adding to ${pc.adding.machine_name}` : !AG.hosts ? "Coding agent" : readiness.kind === "no agent" ? "Install a coding agent" : "Add to a machine");
   }
 
   if (!agent) pc.open = false;
   c.update({
     placeholder: c.centered() && readiness.kind === "ready" ? TASK_WORDS.placeholder : barPrompt(name, pc.adding ? { kind: "no checkout" } : readiness),
     project: name,
-    harnessDisabled: !agent || pc.starting, open: pc.open ? "pick" : null,
+    harnessDisabled: !AG.hosts || !!pc.adding || pc.starting, open: pc.open ? "pick" : null,
     sendDisabled: pc.starting || barAttachments().reading || !place || !!pc.adding, busy: pc.starting,
     notes: readiness.kind === "no agent" ? <NoAgentHelp openAgents={openAgents} openMachines={openMachines} />
       : readiness.kind === "blocked" && !pc.adding ? <BlockedHelp host={readiness.host} open={() => windowRequests.notify({ kind: "machine-settings", id: readiness.host.machine_id })} /> : null,

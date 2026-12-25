@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, startButton } from "./harness.ts";
 
 test("command suggestions keep focus and insert the selected command", async ({ page }) => {
   const commands = [{ name: "review", description: "Review work", hint: "[path]" }, { name: "run", description: "Run checks", hint: "" }];
@@ -70,7 +70,7 @@ test("the project start field offers the commands of the harness picked", async 
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await expect(form.locator('[data-composer="machine"]')).toBeEnabled();
+  await expect(form.locator(startButton)).toBeEnabled();
   await input.fill("/simp");
   const menu = form.locator(".cm-menu");
   await expect(menu.getByRole("option")).toHaveCount(1);
@@ -90,7 +90,7 @@ test("the project start field asks a running session of the harness on another m
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   const form = page.locator(".cc-pjc:visible");
   const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await expect(form.locator('[data-composer="machine"]')).toBeEnabled();
+  await expect(form.locator(startButton)).toBeEnabled();
   await input.fill("/simp");
   await expect(form.locator(".cm-menu").getByRole("option")).toHaveCount(1);
   const asked = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_commands").map(call => call.args));
