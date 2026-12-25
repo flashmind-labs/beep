@@ -2,6 +2,7 @@
 // the pane and the pages. Modules draw into named places of it and reach its
 // elements through `windowHost`.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { createStore, useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
 import { WINDOWS } from "../../ui/platform.ts";
@@ -76,14 +77,13 @@ export function toggleSide() {
 
 /// Hides the left column altogether, or brings it back as it was (`⇧⌘E`). Conversations keep a choice of their own.
 export function toggleSideHidden() {
-  const { side } = shell.getState();
-  if (side.inChat) {
-    shell.setState({ side: { ...side, inChatShown: !side.inChatShown } });
-    return saveFlag(CHAT_SIDE_KEY, !side.inChatShown);
-  }
+  const { side } = shell.getState(), focused = !!document.activeElement?.closest(".cc-side-toggle");
+  const next = side.inChat ? { ...side, inChatShown: !side.inChatShown } : { ...side, hidden: !side.hidden };
+  flushSync(() => shell.setState({ side: next }));
+  if (side.inChat) saveFlag(CHAT_SIDE_KEY, next.inChatShown); else saveFlag(SIDE_HIDDEN_KEY, next.hidden);
 
-  shell.setState({ side: { ...side, hidden: !side.hidden } });
-  saveFlag(SIDE_HIDDEN_KEY, !side.hidden);
+  // The button pressed went with its column: focus goes on to the one that undoes it.
+  if (focused) [...document.querySelectorAll<HTMLElement>(".cc-side-toggle")].find(button => button.checkVisibility())?.focus();
 }
 
 export function SideIcon() {

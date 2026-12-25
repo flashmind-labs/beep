@@ -60,13 +60,25 @@ export function projectHere() {
 
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
+/// Whether the pane is loading a conversation, which shows once it has.
+let chatOpening = false;
+
+/// Whether a conversation shows beside the main window's sidebar, or is about to.
+const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && (chatOpening || S.view === "agent");
+
+/// The page wanted opens a conversation, or not: the sidebar steps aside before the page draws, so
+/// it is laid out once, at the width it keeps.
+export function openingChat(on: boolean) {
+  chatOpening = on;
+  setRail(shell.getState().side.rail, inChat());
+}
+
 /// Draws a project window's sessions in its left column: that window has no sidebar. The main
 /// window lists every project's conversations in the sidebar instead, which steps aside for an open
 /// conversation. Their reads redraw only this.
 export function drawRail() {
   const project = onPhone() || isMobile() ? null : aloneProject();
-  const inChat = !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && S.view === "agent";
-  setRail(project ? { kind: "project", project } : null, inChat);
+  setRail(project ? { kind: "project", project } : null, inChat());
   syncProjectFollow();
   placeWindowParts({ rail: project ? projectRail(project, openKey()) : null });
 }
@@ -109,7 +121,7 @@ export function drawSide() {
   const links: SideLink[] = [
     { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: shortcut("Ctrl+N", "⌘N") },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
-    { svg: IC.grid, label: "Home", count: home?.needs_you?.length ?? 0, current: location === "home" && !onMachines(), hot: true, open: () => jump() },
+    { svg: IC.home, label: "Home", count: home?.needs_you?.length ?? 0, current: location === "home" && !onMachines(), hot: true, open: () => onMachines() ? jump() : go("home") },
   ];
   if (!phone) {
     for (const view of pluginsStore.getState().views) {

@@ -19,9 +19,6 @@ export const startButton = 'button[title="Agent, machine and checkout"]';
 /// Opens the page as the phone app does.
 export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
 
-/// Opens the machines from the sidebar's foot.
-export const openMachines = (page: Page) => page.locator(".cc-foot .machines").click();
-
 /// Opens the start composer's model picker from its button's menu.
 export async function openStartPicker(page: Page) {
   await page.locator(".cc-pjc:visible").locator(startButton).click();

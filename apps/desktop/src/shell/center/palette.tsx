@@ -143,7 +143,7 @@ const GROUPS: Record<HitKind, string> = {
 const ICON_OF: Partial<Record<HitKind, keyof typeof ICONS | keyof typeof IC>> = { branch: "code", folder: "project", setting: "gear", action: "plus", terminal: "term" };
 
 const ACTION_ICONS: Record<string, keyof typeof ICONS | keyof typeof IC> = {
-  home: "grid",
+  home: "home",
   projects: "project",
   terminals: "term",
   timeline: "timeline",

@@ -102,6 +102,45 @@ test("a sidebar brought back beside a conversation stays for the next, until it 
   await expect(side.getByRole("button", { name: "Collapse sidebar", exact: true })).toBeVisible();
 });
 
+test("the first new conversation never shows beside the sidebar while it loads", async ({ page }) => {
+  await openDesktop(page, false, { agent_hosts: hosts });
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  // Every state the window passes through while the pane shows.
+  await page.evaluate(() => {
+    const seen: boolean[] = [], win = document.querySelector(".cwin"), pane = document.querySelector<HTMLElement>("#pane-box");
+    Reflect.set(window, "__sideSeen", seen);
+    const look = () => { if (pane && !pane.hidden) seen.push(!win?.classList.contains("side-hidden")); requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+  });
+  await page.locator("#side").getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
+  expect(await page.evaluate(() => (Reflect.get(window, "__sideSeen") as boolean[]).includes(true))).toBe(false);
+
+  await page.evaluate(() => window.__navigation.open("home"));
+  await expect(page.locator("#side")).toBeVisible();
+});
+
+test("the button that shows or hides the sidebar hands its focus on", async ({ page }) => {
+  await openNewConversation(page, { agent_hosts: hosts });
+  const show = page.getByRole("button", { name: "Show sidebar", exact: true }), hide = page.getByRole("button", { name: "Hide sidebar", exact: true });
+  await show.focus();
+  await page.keyboard.press("Enter");
+  await expect(hide).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(show).toBeFocused();
+});
+
+test("Home in the sidebar comes back to the tab it was left on", async ({ page }) => {
+  const item = { host: "example.test", repo: projectName, number: 1, title: "Example change", kind: "issue", url: "https://example.test/example/widget/issues/1", updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: null, checks: null, labels: [], comments: 0, author: "example" };
+  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item] } });
+  const tab = page.getByRole("tab", { name: /^Issues/ });
+  await tab.click();
+  await page.evaluate(() => window.__navigation.open("timeline"));
+  await expect(page.locator("#title")).toHaveText("Timeline");
+  await page.locator("#side").getByRole("button", { name: "Home", exact: true }).click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+});
+
 // A working conversation counts as used now; one that asks keeps its last use.
 test("a project's conversations list the busy ones first, then the idle, each by last use", async ({ page }) => {
   const at = (id: string, status: string, used: number) => ({ ...chat(id, id, status), last_activity: used });

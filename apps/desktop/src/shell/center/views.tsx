@@ -13,7 +13,7 @@ import { keepWindowSession, mainTarget, route, type Alone, type CenterTarget, ty
 import { sessions } from "../../stores/agents/sessions.ts";
 import { shortName } from "../../stores/project/agent.ts";
 import { type Location, type ViewHead, type CenterView, type ViewName } from "../../stores/center/state.ts";
-import { drawRail, drawSide } from "./sidebar.tsx";
+import { drawRail, drawSide, openingChat } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
@@ -189,13 +189,16 @@ function openPage(target: Location): boolean {
   perfView(perfViewOf(pageName(name, arg)));
   const samePaneSession = previous?.view === "pane" && next.view === "pane" && opensAgent(previous.arg) && opensAgent(next.arg);
   if (name === "timeline") setTimelinePane(true);
+  const chat = name === "pane" && !!arg && typeof arg === "object" && ("agent" in arg || "draft" in arg);
   show(name);
+  flushSync(() => openingChat(chat));
   const mounted = view.mount(box, arg);
   refreshTopicSubscriptions();
   shownChanged();
   drawTop();
   if (samePaneSession && shell.getState().side.rail) drawRail(); else drawSide();
   if (previous && !(samePaneSession && !document.body.classList.contains("mobile")) && JSON.stringify(previous) !== JSON.stringify(next)) animateIn(box, nav.goingBack);
+  if (chat) void Promise.resolve(mounted).catch(() => {}).then(() => { if (nav.page === page) openingChat(false); });
   if (mounted) void mounted.then(() => afterMount(name === "pane" ? pageName(name, S.view) : undefined)).catch(e => console.warn("mounting page:", e));
   else afterMount();
   return true;
