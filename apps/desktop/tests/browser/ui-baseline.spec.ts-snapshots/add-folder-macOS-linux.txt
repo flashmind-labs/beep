@@ -69,6 +69,7 @@ body.cbody
             b "2"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "Home"
         span#scope

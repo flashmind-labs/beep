@@ -10,10 +10,11 @@ import { SIDEBAR, WidthGrip } from "../../ui/width-grip.tsx";
 import { onStorageChange } from "../../ui/storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
 import { HazeArt } from "../../ui/painted-art.tsx";
+import { slideColumn } from "../../ui/motion.ts";
 import type { ViewName } from "../../stores/center/state.ts";
 
 /// The places of the window that modules fill.
-export type ShellPart = "sidebar" | "mobile-back" | "project-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
+export type ShellPart = "sidebar" | "mobile-back" | "project-back" | "chat-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
   | "mobile-settings" | "home" | "home-composer" | "voice" | "pages" | "mobile-tabs" | "palette" | "rail" | "timeline";
 
 interface Shell {
@@ -82,8 +83,8 @@ export function toggleSideHidden() {
   flushSync(() => shell.setState({ side: next }));
   if (side.inChat) saveFlag(CHAT_SIDE_KEY, next.inChatShown); else saveFlag(SIDE_HIDDEN_KEY, next.hidden);
 
-  // The button pressed went with its column: focus goes on to the one that undoes it.
-  if (focused) [...document.querySelectorAll<HTMLElement>(".cc-side-toggle")].find(button => button.checkVisibility())?.focus();
+  // The button pressed goes with its column, which may still be sliding out: focus goes on to the one that undoes it.
+  if (focused) [...document.querySelectorAll<HTMLElement>(".cc-side-toggle")].find(button => !button.closest("[inert]") && button.checkVisibility())?.focus();
 }
 
 export function SideIcon() {
@@ -125,10 +126,16 @@ function SideEffects() {
   const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = sideHidden(side);
 
   useLayoutEffect(() => {
-    const win = hosts.get("side")?.parentElement;
-    win?.classList.toggle("side-hidden", hidden);
-    win?.classList.toggle("side-collapsed", !hidden && collapsed);
-    win?.classList.toggle("rail-on", rail);
+    const side = hosts.get("side"), win = side?.parentElement;
+    if (!side || !win) return;
+    const draw = () => {
+      win.classList.toggle("side-hidden", hidden);
+      win.classList.toggle("side-collapsed", !hidden && collapsed);
+      win.classList.toggle("rail-on", rail);
+    };
+
+    if (win.classList.contains("side-hidden") === hidden) return draw();
+    slideColumn(rail ? win.querySelector<HTMLElement>("#rail") : side, hosts.get("main") ?? null, draw);
   }, [hidden, collapsed, rail]);
 
   useLayoutEffect(() => {
@@ -315,7 +322,7 @@ export function CenterWindow() {
     <WidthGrip column={SIDEBAR} id="side-grip" />
     <RailAside />
     <div className="cc-main" id="main" ref={refs.main}>
-      <SideShow place="agent" />
+      <span className="cc-chat-nav"><SideShow place="agent" /><PartSlot name="chat-back" /></span>
       <PartSlot name="project-back" />
       <div className="cc-top" data-tauri-drag-region="" ref={refs.top}>
         <SideShow place="top" />

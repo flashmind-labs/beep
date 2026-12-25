@@ -3,7 +3,7 @@ import { projectName } from "./projects-state.ts";
 // groups them, as pure functions so they can be tested without Tauri.
 import { plural } from "../../ui/format.ts";
 import { groupOf, type Groupable, type Placed, type Project, type ProjectGroup, type ProjectRow, type SessionRow } from "./projects-state.ts";
-import { projectOf, sessionIdle, type RunningAgent } from "../agents/running-state.ts";
+import { projectOf } from "../agents/running-state.ts";
 
 export const PROJECT_SORTS = [
   { id: "default", label: "Default" },
@@ -105,21 +105,6 @@ export function overviewByUse<T extends Groupable>(groups: readonly OverviewGrou
     part("use:earlier", "Earlier", card => !card.pinned && at(card) > 0 && at(card) < now - WEEK_MS),
     part("use:other", "Other projects", card => !card.pinned && !at(card)),
   ].filter(section => section.group || section.cards.length);
-}
-
-/// What a project's open conversations are doing.
-export interface OpenWork {
-  asks: number;
-  working: number;
-  open: number;
-}
-
-/// What each project's `chats` are doing.
-export function openWork(chats: ReadonlyMap<string, readonly RunningAgent[]>): Map<string, OpenWork> {
-  return new Map([...chats].map(([name, open]) => {
-    const asks = open.filter(chat => chat.status === "asking").length;
-    return [name, { asks, working: open.filter(chat => !sessionIdle(chat)).length - asks, open: open.length }];
-  }));
 }
 
 /// When a conversation of each project was last active, by name, ended ones included.

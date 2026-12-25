@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterOverviewSince, lastUses, openWork, overviewByUse, overviewGroups, parseProjectFilter, parseProjectSort, projectActivity, projectSortTime, searchOverview, startOfToday } from "../src/stores/project/overview-state.ts";
-import { chatsByProject } from "../src/stores/project/projects-state.ts";
+import { filterOverviewSince, lastUses, overviewByUse, overviewGroups, parseProjectFilter, parseProjectSort, projectActivity, projectSortTime, searchOverview, startOfToday } from "../src/stores/project/overview-state.ts";
+import { busyFirst, chatsByProject } from "../src/stores/project/projects-state.ts";
 import { runningActiveSince } from "../src/stores/agents/running-state.ts";
 
 const row = (name: string, folder: string, url: string | null = null) => ({ name, url, machines: [{ id: "m", name: "build-box", folder }] });
@@ -105,12 +105,13 @@ test("the desktop lists projects by use: pinned, the user's groups, this week, e
   ]);
 });
 
-test("open work counts each project's conversations by what they do", () => {
+test("a project's conversations are its own and its worktrees', the busy first", () => {
   const chat = (id: string, cwd: string, status: string) => ({ kind: "agent" as const, machine_id: "m", machine_name: "m", id, agent: "codex", title: id, cwd, status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
   const folder = (name: string, path: string) => ({ name, display_name: null, url: "", machine_id: "m", machine_name: "m", folder: path, cloned: true });
   const folders = [folder("x", "/srv/x"), folder("z", "/srv/z")], places = [{ ...row("x", "/srv/x"), machines: [{ id: "m", name: "m", folder: "/srv/x" }] }];
   const chats = [chat("a", "/srv/x", "working"), chat("b", "/srv/x/.worktrees/y", "asking"), chat("c", "/srv/x", "idle"), { ...chat("c", "/srv/x", "idle"), external: true }, chat("d", "/elsewhere", "idle")];
-  assert.deepEqual([...openWork(chatsByProject(places, chats, folders))], [["x", { asks: 1, working: 1, open: 3 }]]);
+  const placed = chatsByProject(places, chats, folders);
+  assert.deepEqual([...placed].map(([name, open]) => [name, busyFirst(open).map(row => row.id)]), [["x", ["a", "b", "c"]]]);
 });
 
 test("a project was last used with its latest conversation, ended or not", () => {

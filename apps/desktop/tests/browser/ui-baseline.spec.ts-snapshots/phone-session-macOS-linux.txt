@@ -56,6 +56,7 @@ body.cbody.mb-full.mobile
           span "No machines linked"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         button.mb-back [aria-label="Back" type="button"]
           svg [aria-hidden="true" fill="none" height="22" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="22"]

@@ -120,6 +120,40 @@ test("the first new conversation never shows beside the sidebar while it loads",
   await expect(page.locator("#side")).toBeVisible();
 });
 
+test("Back leaves a conversation the window opened on for Home", async ({ page }) => {
+  const running = [chat("one", "Deploy notes", "idle")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running, center_pending: { agent: running[0] } });
+  await expect(page.locator("#agshell")).toBeVisible();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.locator("#title")).toHaveText("Home");
+  await expect(page.locator("#side")).toBeVisible();
+});
+
+test("the sidebar slides away and back, and leaves nothing behind when stopped halfway", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openNewConversation(page, { agent_hosts: hosts });
+  const side = page.locator("#side"), main = page.locator("#main");
+  const slides = () => page.evaluate(() => ["side", "main"].map(id => document.getElementById(id)?.getAnimations().filter(a => a instanceof Animation && !(a instanceof CSSTransition)).length));
+  const press = () => page.keyboard.press("Meta+Shift+E");
+  await expect.poll(slides).toEqual([0, 0]);
+  await press();
+  expect(await slides()).toEqual([1, 1]);
+  await press();
+  expect(await slides()).toEqual([1, 1]);
+  await press();
+  await expect.poll(slides).toEqual([0, 0]);
+  await expect(side).toBeVisible();
+  expect(await side.getAttribute("style")).toBeFalsy();
+  await expect.poll(async () => (await main.boundingBox())?.x).toBe(300);
+  await press();
+  await expect(side).toBeHidden();
+  expect(await side.getAttribute("style")).toBeFalsy();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await press();
+  expect(await slides()).toEqual([0, 0]);
+});
+
 test("the button that shows or hides the sidebar hands its focus on", async ({ page }) => {
   await openNewConversation(page, { agent_hosts: hosts });
   const show = page.getByRole("button", { name: "Show sidebar", exact: true }), hide = page.getByRole("button", { name: "Hide sidebar", exact: true });

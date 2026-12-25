@@ -69,6 +69,7 @@ body.cbody
             b "1"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "Projects"
         span#scope
@@ -120,30 +121,46 @@ body.cbody
                     svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
                   span.nm [title="This week"] "This week"
                   small "2"
-              div.pj-lines
-                div.cc-line.cc-row
-                  span.pj-swatch style(--c)
-                  button.t [title="example/widget" type="button"]
-                    b "example/widget"
-                    span
-                  span.r
-                    span.now
-                      b.works "1 working"
-                    span.at [title="build-box"] "build-box"
-                    span.ago "just now"
+              div.pj-boxes
+                article.pj-box [aria-label="example/widget"]
+                  header
+                    span.pj-swatch style(--c)
+                    button.open [aria-label="example/widget" title="example/widget build-box" type="button"]
+                      span "example/"
+                      b "widget"
+                    button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
+                      svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                     button.pa [aria-label="Pin example/widget" title="Pin to top" type="button"]
                       svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
-                div.cc-line.cc-row
-                  span.pj-swatch style(--c)
-                  button.t [title="example/gadget" type="button"]
-                    b "example/gadget"
-                    span
-                  span.r
-                    span.now "1 open"
-                    span.at [title="build-box"] "build-box"
-                    span.ago "10 min ago"
+                  div.chats
+                    button.cc-conv.cc-si.working [title="Fix the login redirect build-box" type="button"]
+                      span.cc-ag.codex.mark
+                        svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      span.tt "Fix the login redirect"
+                      span.drun.n [aria-label="Working" role="img"]
+                        svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                  footer
+                    span.at "build-box"
+                    span.ago "just now"
+                article.pj-box [aria-label="example/gadget"]
+                  header
+                    span.pj-swatch style(--c)
+                    button.open [aria-label="example/gadget" title="example/gadget build-box" type="button"]
+                      span "example/"
+                      b "gadget"
+                    button.pa [aria-label="New conversation in example/gadget" title="New conversation" type="button"]
+                      svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                     button.pa [aria-label="Pin example/gadget" title="Pin to top" type="button"]
                       svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
+                  div.chats
+                    button.cc-conv.cc-si.idle [title="Update the changelog build-box" type="button"]
+                      span.cc-ag.codex.mark
+                        svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      span.tt "Update the changelog"
+                      span.n "10m"
+                  footer
+                    span.at "build-box"
+                    span.ago "10 min ago"
             section.pj-org style(flex-basis,flex-grow,flex-shrink)
               h3
                 button.pj-fold [aria-expanded="true" type="button"]
@@ -151,18 +168,20 @@ body.cbody
                     svg [fill="none" height="10" stroke-linecap="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
                   span.nm [title="Other projects"] "Other projects"
                   small "1"
-              div.pj-lines
-                div.cc-line.cc-row
-                  span.pj-swatch style(--c)
-                  button.t [title="tools/delta" type="button"]
-                    b "tools/delta"
-                    span
-                  span.r
-                    span.now
-                    span.at [title="build-box"] "build-box"
-                    span.ago
+              div.pj-boxes
+                article.pj-box [aria-label="tools/delta"]
+                  header
+                    span.pj-swatch style(--c)
+                    button.open [aria-label="tools/delta" title="tools/delta build-box" type="button"]
+                      span "tools/"
+                      b "delta"
+                    button.pa [aria-label="New conversation in tools/delta" title="New conversation" type="button"]
+                      svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                     button.pa [aria-label="Pin tools/delta" title="Pin to top" type="button"]
                       svg [fill="currentColor" height="12" viewBox="0 0 24 24" width="12"]
+                  footer
+                    span.at "build-box"
+                    span.ago
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

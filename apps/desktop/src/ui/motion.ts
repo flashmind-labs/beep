@@ -8,6 +8,9 @@ import { isTouchDevice } from "./platform.ts";
 export const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
 
+/// `--dur-move`, for what the script animates.
+const SLIDE_MS = 200;
+
 export type Move = "open" | "back" | "next";
 
 let playing: Move | null = null;
@@ -34,6 +37,35 @@ export function withMove(move: Move, step: () => void) {
   playing = move;
   root.dataset.move = move;
   document.startViewTransition(step).finished.then(done, done);
+}
+
+/// What slides the left column now, so the next slide starts from where it stands.
+let sliding: Animation[] = [];
+
+/// Runs `step`, which shows or hides the left column `aside` at once, and slides it and `main`
+/// from where they stood to their new places. Only transforms move: `main` lays out once, at its new width.
+export function slideColumn(aside: HTMLElement | null, main: HTMLElement | null, step: () => void) {
+  if (!aside || !main || !motionAllowed()) return step();
+  const from = main.getBoundingClientRect().left, was = aside.getBoundingClientRect(), { display } = getComputedStyle(aside);
+  for (const running of sliding) running.cancel();
+  sliding = [];
+  step();
+
+  const shift = from - main.getBoundingClientRect().left, now = aside.getBoundingClientRect();
+  if (Math.abs(shift) < 1) return;
+  const timing = { duration: SLIDE_MS, easing: EASE_OUT };
+  sliding.push(main.animate([{ transform: `translateX(${shift}px)` }, { transform: "none" }], timing));
+
+  if (now.width > 0) {
+    const start = was.width > 0 ? was.left - now.left : -now.width;
+    sliding.push(aside.animate([{ transform: `translateX(${start}px)` }, { transform: "none" }], timing));
+  } else if (was.width > 0) {
+    // Gone from the layout, it stays drawn over it until it is out.
+    Object.assign(aside.style, { display, position: "absolute", inset: "0 auto 0 0", width: `${was.width}px` });
+    const out = aside.animate([{ transform: `translateX(${was.left}px)` }, { transform: `translateX(${-was.width}px)` }], timing);
+    out.onfinish = out.oncancel = () => Object.assign(aside.style, { display: "", position: "", inset: "", width: "" });
+    sliding.push(out);
+  }
 }
 
 /// The way a two-finger swipe moves through the window's pages.

@@ -82,7 +82,7 @@ test("found project actions retain focus across overview refresh", async ({ page
 test("a project's row keeps focus through pin updates and opens by keyboard", async ({ page }) => {
   await openDesktop(page);
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const row = page.locator('.pj-lines .cc-line').filter({ hasText: projectName }), name = row.getByRole('button', { name: projectName, exact: true });
+  const row = page.locator('.pj-box').filter({ hasText: projectName }), name = row.getByRole('button', { name: projectName, exact: true });
   await expect(name).toBeVisible();
   await expect(page.locator('.pj-org h3')).not.toContainText('Pinned');
   await row.getByRole('button', { name: `Pin ${projectName}`, exact: true }).press('Enter');
@@ -109,7 +109,7 @@ test("group rename keeps its draft during refresh and saves on Enter", async ({ 
   await group.getByRole('button', { name: 'Rename' }).click();
   const input = page.getByRole('textbox', { name: 'Group name' });
   await input.fill('Updated group');
-  await page.locator('.pj-lines').first().getByRole('button', { name: /^Pin / }).first().evaluate(el => { if (el instanceof HTMLElement) el.click(); });
+  await page.locator('.pj-boxes').first().getByRole('button', { name: /^Pin / }).first().evaluate(el => { if (el instanceof HTMLElement) el.click(); });
   await expect(input).toHaveValue('Updated group');
   await expect(input).toBeFocused();
   await expect(second).toHaveAttribute('data-identity', 'kept');
@@ -180,13 +180,13 @@ test("folder group editor keeps its draft and retries a failed save", async ({ p
 test("the overview keeps its group rows through a visit to a project and back", async ({ page }) => {
   await openDesktop(page);
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const card = page.locator(".pj-lines .cc-line").first();
+  const card = page.locator(".pj-box").first();
   await expect(card).toBeVisible();
   await card.evaluate(el => { (el as HTMLElement).dataset.identity = "kept"; Reflect.set(window, "overviewCard", el); });
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".pj-strip")).toBeVisible();
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   // Opening a project can reorder the rows by recency, so the marked row is found by its marker.
-  await expect(page.locator('.pj-lines .cc-line[data-identity="kept"]')).toHaveCount(1);
+  await expect(page.locator('.pj-box[data-identity="kept"]')).toHaveCount(1);
   expect(await page.evaluate(() => { const card: unknown = Reflect.get(window, "overviewCard"); return card instanceof HTMLElement && card.isConnected; })).toBe(true);
 });

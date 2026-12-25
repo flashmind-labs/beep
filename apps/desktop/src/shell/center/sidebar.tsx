@@ -14,26 +14,27 @@ import { conflictList } from "../../parts/project/filesync.ts";
 import { projectRail } from "../../screens/project/loads.tsx";
 import { railSessions } from "../../parts/project/sessionsload.ts";
 import { openProjects, addProject } from "../../parts/project/addflow.ts";
-import { noteRecent, projectRows } from "../../stores/project/projectrows.ts";
+import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
-import { IC } from "../../ui/icons.tsx";
+import { IC, Icon } from "../../ui/icons.tsx";
+import { Button } from "../../ui/kit.tsx";
+import { useStore } from "zustand";
+import { goPrevious } from "../../parts/session/leave.ts";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink, type SideTool } from "./sidebar-shell.tsx";
-import { SidebarChatRow, SidebarProjectRow } from "./sidebar-rows.tsx";
+import { SidebarProjectRow } from "./sidebar-rows.tsx";
+import { ProjectChat } from "../../parts/session/chat-row.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { HOME_TAB_EVENT, jump, onMachines } from "../../screens/center/home.tsx";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
-import { runningKey, runningWhen, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { runningKey, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { sidebarProjects, type SidebarProject } from "../../stores/center/sidebar-state.ts";
-import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
-import { closeAgentSession } from "../../parts/session/session.tsx";
-import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { pluginsStore } from "../../stores/plugins/plugins-state.ts";
 
 function registerSidebarGroup<T>(name: string, group: SidebarGroup<T>) {
@@ -72,6 +73,14 @@ export function openingChat(on: boolean) {
   chatOpening = on;
   setRail(shell.getState().side.rail, inChat());
 }
+
+/// Leaves the conversation the window is given to, beside the button that shows the sidebar.
+function ChatBack() {
+  const on = useStore(shell, s => s.side.inChat);
+  return on && <Button look="quiet" className="ibtn" title={`Back${WINDOWS ? " (Ctrl+[)" : " (⌘[)"}`} aria-label="Back" onClick={goPrevious}><Icon name="back" size={16} /></Button>;
+}
+
+placeWindowParts({ "chat-back": <ChatBack /> });
 
 /// Draws a project window's sessions in its left column: that window has no sidebar. The main
 /// window lists every project's conversations in the sidebar instead, which steps aside for an open
@@ -195,10 +204,7 @@ registerSidebarGroup<SideRow>("projects", {
       }
       case "chat": {
         const { chat, project } = item;
-        return <SidebarChatRow chat={chat} age={runningWhen(chat).replace(/ ago$/, "")} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)}
-          open={() => { noteRecent(project); openFromMain({ view: "pane", arg: { agent: chat } }, project); }}
-          close={sessionIdle(chat) && sessionOffers(chat).close ? () => void closeAgentSession(chat) : null}
-          menu={event => void sessionMenu(event.nativeEvent, chat, picked => go("pane", { agent: picked }), true)} />;
+        return <ProjectChat chat={chat} project={project} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)} />;
       }
       case "more": return <button type="button" className="cc-si more" onClick={() => openFromMain({ view: "projects", arg: { project: item.project, tile: "agents" } }, item.project)}>{item.count} more</button>;
       case "all": return <button type="button" className="cc-si more all" onClick={() => openProjects()}>{plural(item.count, "more project", "more projects")}</button>;

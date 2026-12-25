@@ -69,6 +69,7 @@ body.cbody
             b "1"
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main [data-timeline="bottom"] style(--tline-pane-h,--tline-pane-w)
+      span.cc-chat-nav
       div.cc-top
         h2#title "Timeline"
         span#scope

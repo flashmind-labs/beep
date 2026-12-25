@@ -10,9 +10,9 @@ import { moveStore } from "../../stores/agents/move-store.ts";
 // The Projects page's overview: the list, groups and cards of every
 // project, and a picked project's detail sections.
 import { sessionVisible } from "../../stores/agents/closing.ts";
-import { projectOf } from "../../stores/agents/running-state.ts";
+import { projectOf, sessionIdle } from "../../stores/agents/running-state.ts";
 import { chatsByProject, projectRunning, whereRows, syncedBy, type Project, type ProjectRow, type SessionRow } from "../../stores/project/projects-state.ts";
-import { filterOverviewSince, lastUses, openWork, overviewByUse, projectActivity, projectSortTime, overviewGroups, startOfToday, type ProjectFilter, type ProjectSort } from "../../stores/project/overview-state.ts";
+import { filterOverviewSince, lastUses, overviewByUse, projectActivity, projectSortTime, overviewGroups, startOfToday, type ProjectFilter, type ProjectSort } from "../../stores/project/overview-state.ts";
 import { state, whereOf, peekSessions, sessionsOf, gitOf } from "../../stores/center/state.ts";
 import { addProject } from "../../parts/project/addflow.ts";
 import { splitOn, projectSplit } from "./split.tsx";
@@ -25,7 +25,7 @@ import { OpenProjects, openProjectSessions } from "../center/home-overview.tsx";
 import { homeForDisplay } from "../../stores/center/home-state.ts";
 
 /// Every project with its open work, when it was last active and where it
-/// lives: a line each on a desktop, a card on a phone. It stays in one host while the
+/// lives: a card each, which on a desktop lists its conversations. It stays in one host while the
 /// Projects page is mounted, so opening a project and coming back keeps its groups drawn.
 let overviewHost: HTMLElement | null = null;
 
@@ -41,16 +41,16 @@ export function overviewSection(listed: Project[]): PagePart[] {
   // When something last happened, as Recent activity sorts it. On a desktop a project that works is active now.
   const home = state.home ? homeForDisplay(state.home) : null;
   const now = Date.now();
-  const work = openWork(chatsByProject(listed, (home?.running ?? []).filter(sessionVisible), home?.projects ?? []));
+  const chats = chatsByProject(listed, (home?.running ?? []).filter(sessionVisible), home?.projects ?? []);
   const used = phone() ? null : usedAt(home?.projects ?? []);
-  const rows = listed.map(p => ({ ...p, last: used && work.get(p.name)?.working ? now : projectActivity(p, peekSessions(p.name), used?.get(p.name)) || null }));
+  const rows = listed.map(p => ({ ...p, last: used && chats.get(p.name)?.some(chat => !sessionIdle(chat) && chat.status !== "asking") ? now : projectActivity(p, peekSessions(p.name), used?.get(p.name)) || null }));
   const byActivity = overviewOrder(rows);
   const sync = (name: string) => syncedBy(name, state.sync, whereOf(name));
   overviewHost ??= retainedHost(null);
 
   if (!phone()) {
     showWindowParts([{ part: "project-overview", host: overviewHost, content: <ProjectsList sections={overviewByUse(overviewGroups(rows, state.top, state.groups, byActivity), byActivity, now)}
-      work={work} editing={state.renaming} sync={sync}
+      chats={chats} editing={state.renaming} sync={sync}
     /> }]);
     return [hostPart(overviewHost)];
   }

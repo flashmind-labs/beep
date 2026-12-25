@@ -2,7 +2,7 @@ import { agentKind } from "../agents/agent-kind.ts";
 import { dedupe, type MoveRecord } from "../agents/move-state.ts";
 import { became } from "../agents/starting-state.ts";
 import { plural } from "../../ui/format.ts";
-import { projectOf, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
+import { byUse, projectOf, sessionIdle, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
 import type { HostRow } from "../../parts/project/runs.tsx";
 import type { Persona } from "../agents/agents-state.ts";
 // Projects as the window lists them, their sessions, machines and groups,
@@ -237,6 +237,10 @@ export function chatsByProject(rows: readonly Pick<Project, "name" | "machines">
 
   return new Map(rows.map(row => [row.name, projectRunning(row, placed.get(row.name), null)]));
 }
+
+/// `chats` as a project lists them: those that ask or work, then the idle, each the one used last first.
+export const busyFirst = (chats: readonly RunningAgent[]): RunningAgent[] =>
+  chats.toSorted((a, b) => Number(sessionIdle(a)) - Number(sessionIdle(b)) || byUse(a, b));
 
 /// The project's running sessions, including live rows read from its history
 /// before Home has refreshed. Home supplies the full state when both have a row.

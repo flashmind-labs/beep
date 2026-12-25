@@ -55,6 +55,7 @@ body.cbody.pw
           span "Machines"
           small "1/1"
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "example/widget"
         span#scope

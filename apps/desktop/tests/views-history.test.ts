@@ -31,7 +31,7 @@ const stubs = new Map(Object.entries({
   "ui/tauri.ts": "export const invoke = async () => {}; export const listen = async () => () => {}; export const recordTiming = () => {}; export const buildCapabilities = async () => ({ metrics_recording: false });",
   "ui/mesh-events.ts": "export const refreshTopicSubscriptions = () => {};",
   "ui/active.ts": "export const SLOW_MS = 2000; export const shownChanged = () => {}; export const pageShown = () => true; export const onShownChange = () => () => {}; export const windowFocused = () => true; export const onFocusChange = () => () => {};",
-  "shell/center/sidebar.tsx": "export const drawSide = () => {}; export const drawRail = () => {};",
+  "shell/center/sidebar.tsx": "export const drawSide = () => {}; export const drawRail = () => {}; export const openingChat = () => {};",
   "parts/project/addflow.ts": "export const openProjects = () => {};",
   "shell/center/screens.ts": "",
   "parts/project/projectops.ts": "export const projectWindowProps = () => ({ clicks: {}, menu: {} });",

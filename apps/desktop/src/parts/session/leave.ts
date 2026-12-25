@@ -1,5 +1,5 @@
 // Leaving an agent view in the command center window: back to the page that opened it.
-import { goTo } from "../center/nav.ts";
+import { go, goHistory, goTo } from "../center/nav.ts";
 import type { Location } from "../../stores/center/state.ts";
 import { setHeroCard, withMove } from "../../ui/motion.ts";
 import { AG } from "../../stores/agents/agents-state.ts";
@@ -10,8 +10,14 @@ import { runningKey } from "../../stores/agents/running-state.ts";
 /// back into its card on the board.
 export function goBack(from: Location, move: boolean) {
   if (!move) return void goTo(from);
+  shrink(() => { goTo(from); });
+}
 
+/// The Back button of an agent view: the page before it, as ⌘[ goes, or Home when the window opened on it.
+export const goPrevious = () => shrink(() => { if (!goHistory(false)) go("home"); });
+
+function shrink(step: () => void) {
   const session = AG.page?.session;
   if (session) setHeroCard(runningKey(session));
-  withMove("back", () => { goTo(from); });
+  withMove("back", step);
 }

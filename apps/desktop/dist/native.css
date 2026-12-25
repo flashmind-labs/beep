@@ -120,8 +120,8 @@ body:not(.mobile) .cc-main:has(> #pw-back:not([hidden])):not(:has(> #pane-box:no
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 42px minmax(0, 1fr); align-items: center; border-color: transparent; background: transparent; overflow: visible }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > #pw-back:not([hidden]) { grid-area: 1 / 1; margin-right: 4px }
 body:not(.mobile) .cwin:not(.rail-on) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > #pw-back:not([hidden]) { margin-left: 84px }
-body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-side-show.in-agent { display: inline-flex; grid-area: 1 / 1; z-index: 3; margin-left: 2px }
-:is(html[data-material="vibrant"] body:not(.mobile), body:not(.mobile).pw) .cwin.side-hidden .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-side-show.in-agent { margin-left: 78px }
+body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-chat-nav:not(:empty) { display: inline-flex; grid-area: 1 / 1; z-index: 3; margin-left: 2px }
+:is(html[data-material="vibrant"] body:not(.mobile), body:not(.mobile).pw) .cwin.side-hidden .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-chat-nav:not(:empty) { margin-left: 78px }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > #pane-box, body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > #pane-box > .dbar[data-view="agent"] { grid-area: 1 / 1 / 3 / 4; display: grid; grid-template-columns: subgrid; grid-template-rows: subgrid; align-items: center }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-top { grid-area: 1 / 3; z-index: 3; height: 42px; min-height: 0; padding: 0 4px 0 2px; border: 0 }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-top > :not(#tools, #usage, #bell, .vo-btn), .dict-btn, .dict-canvas, .dict-status { display: none }
@@ -389,7 +389,7 @@ body:not(.mobile) .rail-card > .rail-card-li { font-family: var(--body); font-si
 body:not(.mobile) .cc-side > .painted-art { display: var(--paintings); position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; opacity: .5; pointer-events: none; -webkit-mask-image: linear-gradient(#000, transparent 82%); mask-image: linear-gradient(#000, transparent 82%) }
 
 /* Calm keeps the paintings to empty screens. */
-html:not([data-skin]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *) { display: none }
+html:not([data-skin]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *), html:not([data-skin]) body:not(.mobile) .haze { display: none }
 
 /* ----- The start screen: the day's painting behind the headline (src/ui/painted-art.tsx), with the
    composer as frosted glass over its lower half. It is no wider than the draft area, which clips it,

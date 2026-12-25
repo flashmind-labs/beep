@@ -14,12 +14,12 @@ const home = { machines: [], projects, running: [agent("old", "/srv/acme/alpha",
 async function openOverview(page: Page) {
   await openDesktop(page, false, { center_home: home });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(4);
+  await expect(page.locator(".pj-box")).toHaveCount(4);
 }
 
-const rows = (page: Page) => page.locator(".pj-lines .cc-line .t b").allTextContents();
+const rows = (page: Page) => page.locator(".pj-box .open").allTextContents();
 
-test("projects are listed by use, with what their conversations do and no conversation", async ({ page }) => {
+test("projects are cards by use, with their open conversations as rows", async ({ page }) => {
   const now = Date.now(), day = 86_400_000;
   const running = [
     agent("Busy work", "/srv/acme/alpha", now - 20 * day),
@@ -33,13 +33,36 @@ test("projects are listed by use, with what their conversations do and no conver
   const sections = page.locator(".pj-org");
   await expect(sections.locator("h3 .nm")).toHaveText(["Pinned", "This week", "Earlier", "Other projects"]);
   // One that works is in use now, whenever it last wrote.
-  await expect(sections.nth(1).locator(".cc-line .t b")).toHaveText(["acme/alpha", "acme/beta"]);
-  await expect(sections.nth(1).locator(".now")).toHaveText(["1 working", "Asks you"]);
-  await expect(sections.nth(2).locator(".now")).toHaveText(["1 open"]);
-  await expect(page.locator(".pj-org, .pj-open").filter({ hasText: "Busy work" })).toHaveCount(0);
+  await expect(sections.nth(1).locator(".pj-box .open")).toHaveText(["acme/alpha", "acme/beta"]);
+  const beta = page.getByRole("article", { name: "acme/beta" });
+  await expect(beta.locator(".cc-conv .tt")).toHaveText(["Waiting work", "Resting work"]);
+  await expect(beta.locator(".cc-conv .n")).toHaveText(["Asks you", "2d"]);
+  await expect(page.getByRole("article", { name: "tools/pinned" }).locator(".cc-conv")).toHaveCount(0);
 
-  await sections.nth(1).locator(".cc-line").first().click();
+  // The card opens its project wherever no row or button is, and a row its conversation.
+  const alpha = page.getByRole("article", { name: "acme/alpha" }), box = await alpha.boundingBox();
+  await alpha.click({ position: { x: 120, y: (box?.height ?? 0) - 6 } });
   await expect(page.locator(".cc-view[data-project]")).toHaveAttribute("data-project", "acme/alpha");
+});
+
+test("a card lists four conversations, those that ask first, and starts one in its project", async ({ page }) => {
+  const now = Date.now(), chat = (id: string, status: string, ago: number) => ({ ...agent(id, "/srv/acme/alpha", now - ago), status });
+  const running = [chat("One", "working", 1), chat("Two", "working", 2), chat("Three", "working", 3), chat("Four", "working", 4), chat("Five", "asking", 5), chat("Six", "idle", 6)];
+  await openDesktop(page, false, { center_home: { ...home, running }, agent_sessions: running });
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  const card = page.getByRole("article", { name: "acme/alpha" });
+  await expect(card.locator(".cc-conv .tt")).toHaveText(["Five", "Four", "One", "Three"]);
+  await expect(card.getByRole("button", { name: "2 more" })).toBeVisible();
+  await card.locator(".cc-conv").first().click();
+  await expect(page.locator(".ag-head")).toContainText("Five");
+
+  // Back leaves the conversation for the page it was opened from.
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(card).toBeVisible();
+  await expect(page.getByRole("button", { name: "Back", exact: true })).toHaveCount(0);
+  await card.hover();
+  await card.getByRole("button", { name: "New conversation in acme/alpha" }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
 });
 
 test("search filters across groups and keeps its text across pages", async ({ page }) => {
@@ -48,14 +71,14 @@ test("search filters across groups and keeps its text across pages", async ({ pa
   const reads = await page.evaluate(() => window.__navigation.calls().length);
 
   await field.fill("BETA");
-  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(1);
+  await expect(page.locator(".pj-box")).toHaveCount(1);
   expect(await rows(page)).toEqual(["acme/beta"]);
   await expect(page.locator(".pj-org")).toHaveCount(1);
 
   await field.fill("delta-remote");
   expect(await rows(page)).toEqual(["tools/delta"]);
   await field.fill("/srv/acme");
-  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(3);
+  await expect(page.locator(".pj-box")).toHaveCount(3);
   expect(await page.evaluate(() => window.__navigation.calls().length)).toBe(reads);
 
   await field.fill("nothing");
@@ -71,7 +94,7 @@ test("search filters across groups and keeps its text across pages", async ({ pa
   await field.focus();
   await field.press("Escape");
   await expect(field).toHaveValue("");
-  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(4);
+  await expect(page.locator(".pj-box")).toHaveCount(4);
   await expect(page.locator(".cc-view[data-project]")).toBeVisible();
 });
 
@@ -80,7 +103,7 @@ test("slash and the find shortcut focus the search", { tag: "@windows" }, async 
   const field = page.getByRole("searchbox", { name: "Search projects" });
   const key = page.locator(".pj-find-key");
   await expect(key).toHaveText("/");
-  await page.locator(".pj-lines .cc-line .t").first().focus();
+  await page.locator(".pj-box .open").first().focus();
   await page.keyboard.press("/");
   await expect(field).toBeFocused();
   await expect(field).toHaveValue("");
@@ -89,7 +112,7 @@ test("slash and the find shortcut focus the search", { tag: "@windows" }, async 
   await field.fill("");
   await expect(key).toBeVisible();
 
-  await page.locator(".pj-lines .cc-line .t").first().focus();
+  await page.locator(".pj-box .open").first().focus();
   await page.keyboard.press(info.project.name === "Windows" ? "Control+f" : "Meta+f");
   await expect(field).toBeFocused();
 });
@@ -98,11 +121,11 @@ test("the page follows the window between the desktop's list and the phone's car
   await openOverview(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".pj-card")).toHaveCount(4);
-  await expect(page.locator(".pj-lines")).toHaveCount(0);
+  await expect(page.locator(".pj-boxes")).toHaveCount(0);
   await expect(page.locator("#date")).toContainText("orgs");
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.locator(".pj-lines .cc-line")).toHaveCount(4);
+  await expect(page.locator(".pj-box")).toHaveCount(4);
   await expect(page.locator(".pj-card")).toHaveCount(0);
   await expect(page.locator("#date")).toHaveText("4 projects");
 });
@@ -112,7 +135,7 @@ test("a project whose conversations have all ended is listed by when they were",
   await openDesktop(page, false, { center_home: { ...home, running: [] }, projects_sessions: [ended], center_pending: null });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   const week = page.locator(".pj-org", { hasText: "This week" });
-  await expect(week.locator(".cc-line .t b")).toHaveText(["acme/beta"]);
+  await expect(week.locator(".pj-box .open")).toHaveText(["acme/beta"]);
   await expect(week.locator(".ago")).toHaveText("1 d ago");
-  await expect(week.locator(".now")).toHaveText("");
+  await expect(week.locator(".cc-conv")).toHaveCount(0);
 });

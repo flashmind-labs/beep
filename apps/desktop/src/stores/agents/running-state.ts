@@ -78,6 +78,13 @@ export function byRecent<T extends Parameters<typeof runningAt>[0]>(rows: readon
   return [...rows].sort((a, b) => runningAt(b) - runningAt(a));
 }
 
+/// The conversation used last first. Those at work are all used now, so they keep an order of their own.
+export function byUse(a: RunningAgent, b: RunningAgent) {
+  const used = activelyWorking(a) && activelyWorking(b) ? 0 : runningAt(b) - runningAt(a);
+
+  return used || a.id.localeCompare(b.id);
+}
+
 /// What names a Running now row across redraws.
 export const runningKey = (r: Pick<RunningAgent, "machine_id" | "id">) => `agent:${r.machine_id}:${r.id}`;
 
