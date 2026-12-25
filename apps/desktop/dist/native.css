@@ -330,7 +330,7 @@ body:not(.mobile) .cc-foot > button { padding: 0 5px }
 /* ----- On the macOS material the window is dark tinted glass: the desktop shows through only
    faintly, so the sidebar keeps the skin's own colour and its words stay readable. ----- */
 html[data-material="vibrant"] body:not(.mobile) .cwin { background: color-mix(in srgb, var(--deep) 78%, transparent) }
-html[data-material="vibrant"] body:not(.mobile) .cc-si:not(.pj-box .more) { color: var(--fg) }
+html[data-material="vibrant"] body:not(.mobile) .cc-si:not(.more) { color: var(--fg) }
 
 /* ===== The look: a dark, neutral window. Calm, the default (no `data-skin`), sets the chrome in the
    reading face with sentence-case labels and no glow. Every other skin keeps the Linear manner (#690):
@@ -351,6 +351,9 @@ body:not(.mobile) .cc-brand > b { font-family: var(--chrome); font-weight: 600; 
    read at full strength whatever their state, which the mark at the row's end tells. */
 body:not(.mobile) .cc-grp.projects .cc-chat { margin-top: 10px; color: var(--fg); font-weight: 600 }
 body:not(.mobile) .cc-grp.projects > div > .cc-chat:first-child { margin-top: 0 }
+/* Projects with nothing listed stand close together. */
+body:not(.mobile) .cc-grp.projects .cc-chat + .cc-chat { margin-top: 0 }
+.cc-chat :is(.org, .n:not(.hot)) { color: var(--muted); font-weight: 400 }
 body:not(.mobile) .cc-chat .open { font-size: 12.5px }
 body:not(.mobile) .cc-conv .n:not(.asks) { color: var(--muted) }
 

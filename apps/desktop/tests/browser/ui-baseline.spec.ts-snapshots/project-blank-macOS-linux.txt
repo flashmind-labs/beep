@@ -32,17 +32,20 @@ body.cbody
           div style(display)
             div.cc-chat.cc-si
               button.open [aria-label="example/gadget" title="example/gadget build-box: /srv/example/gadget" type="button"]
-                span.tt "example/gadget"
+                span.tt "gadget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/gadget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             div.cc-chat.cc-si
               button.open [aria-current="true" aria-label="example/widget" title="example/widget build-box: /srv/example/widget" type="button"]
-                span.tt "example/widget"
+                span.tt "widget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             div.cc-chat.cc-si
               button.open [aria-label="tools/delta" title="tools/delta build-box: /srv/tools/delta" type="button"]
-                span.tt "tools/delta"
+                span.tt "delta"
+                  span.org "tools/"
               button.pa [aria-label="New conversation in tools/delta" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div.cc-foot
@@ -97,9 +100,17 @@ body.cbody
         form.cc-pjc.centered
           section.agc-intro
             canvas.painted-art.sunrise [aria-hidden="true"]
-            h3 "What should we do in"
-              button.agc-project [aria-haspopup="menu" title="example/widget" type="button"] "widget"
-                svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            h3 [aria-label="What are we building today?"]
+              span [aria-hidden="true"]
+                span.agc-word style(--word) "What"
+                span.agc-word style(--word) "are"
+                span.agc-word style(--word) "we"
+                span.agc-word style(--word) "building"
+                span.agc-word style(--word) "today?"
+            p.agc-where
+              button.agc-project [aria-haspopup="menu" title="example/widget" type="button"]
+                b "example/widget"
+                svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
           div.box
             textarea.cx-field [aria-label="Task for a coding agent" autocapitalize="off" autocomplete="off" autocorrect="off" data-prompt-stash placeholder="Describe the task." rows="3" spellcheck="false" title="Enter starts, Shift+Enter adds a line, Shift+Tab switches machines"] style(height,overflow-y) value="" (focused)
             div.row

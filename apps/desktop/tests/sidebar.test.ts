@@ -12,20 +12,25 @@ const names = (rows: ReturnType<typeof sidebarProjects>) => rows.shown.map(row =
 test("conversations sit under the deepest project that holds them, busy ones first, then by use", () => {
   const rows = [project("api"), project("web", "/srv/api/web")], folders = [folder("api"), folder("web", "/srv/api/web")];
   const running = [chat("old", "/srv/api", "idle", 1), chat("new", "/srv/api", "idle", 2), chat("asks", "/srv/api", "asking", 0), chat("deep", "/srv/api/web/src", "idle", 3), chat("nowhere", "/tmp", "idle", 4)];
-  assert.deepEqual(names(sidebarProjects(rows, running, folders, [], null, null)), [["api", "asks", "new", "old"], ["web", "deep"]]);
+  assert.deepEqual(names(sidebarProjects(rows, running, folders, [], null, null, 5)), [["api", "asks", "new", "old"], ["web", "deep"]]);
 });
 
-test("idle conversations past the first four are counted, busy ones never", () => {
+test("busy conversations are all listed, idle ones only while recent, and the rest are counted", () => {
   const running = [...Array.from({ length: 6 }, (_, i) => chat(`idle${i}`, "/srv/api", "idle", i)), ...Array.from({ length: 6 }, (_, i) => chat(`asks${i}`, "/srv/api", "asking", i))];
-  const [row] = sidebarProjects([project("api")], running, [folder("api")], [], null, "agent:box:idle0").shown;
-  assert.equal(row.chats.length, 11);
+  const [row] = sidebarProjects([project("api")], running, [folder("api")], [], null, "agent:box:idle0", 5).shown;
+  assert.equal(row.chats.length, 10);
   assert.equal(row.chats.at(-1)?.id, "idle0", "the open one is listed however old");
-  assert.equal(row.more, 1);
+  assert.equal(row.open, 12);
+
+  const day = 86_400_000, aged = [2, 9, 3].map((age, i) => chat(`aged${i}`, "/srv/api", "idle", (30 - age) * day));
+  const listed = (chats: RunningAgent[]) => names(sidebarProjects([project("api")], chats, [folder("api")], [], null, null, 30 * day))[0].slice(1);
+  assert.deepEqual(listed(aged), ["aged0", "aged2"]);
+  assert.deepEqual(listed([aged[1]]), ["aged1"], "the latest is listed however old");
 });
 
 test("many projects list only the pinned, the current and those with a conversation", () => {
   const all = Array.from({ length: 12 }, (_, i) => `p${i}`);
-  const { shown, hidden } = sidebarProjects(all.map(name => project(name)), [chat("a", "/srv/p7", "idle", 1)], all.map(name => folder(name)), ["p9"], "p3", null);
+  const { shown, hidden } = sidebarProjects(all.map(name => project(name)), [chat("a", "/srv/p7", "idle", 1)], all.map(name => folder(name)), ["p9"], "p3", null, 5);
   assert.deepEqual(shown.map(row => [row.project.name, row.pinned]), [["p9", true], ["p3", false], ["p7", false]]);
   assert.equal(hidden, 9);
 });

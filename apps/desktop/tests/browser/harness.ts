@@ -151,12 +151,12 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
   await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: sentinel, exact: true })).toBeVisible();
 }
 
-/// Pushes the projects pinned to the top and waits until the sidebar marks exactly those with a pin.
+/// Pushes the projects pinned to the top and waits until the sidebar lists them.
 export async function pushPinned(page: Page, names: string[]): Promise<void> {
   await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
-  const pinned = page.locator("#side .cc-grp.projects .cc-chat > .open:has(> svg:not(.cc-win-ic))");
-  await expect(pinned).toHaveCount(names.length);
-  for (const name of names) await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name, exact: true }).and(pinned)).toBeVisible();
+  // They come first.
+  const listed = page.locator("#side .cc-grp.projects .cc-chat .tt");
+  await expect.poll(async () => (await listed.allTextContents()).slice(0, names.length).sort()).toEqual([...names].sort());
 }
 
 /// Collects the page's uncaught errors and console errors, without known browser warnings.

@@ -102,7 +102,7 @@ function listedProjects() {
   if (!rows) return null;
   const here = projectHere()?.project ?? (currentLocation()?.view === "projects" ? state.picked : null);
 
-  return sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here, openKey());
+  return sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here, openKey(), Date.now());
 }
 
 /// The conversations of `project` listed in this window: by the rail in the project's own, else by the sidebar.
@@ -164,7 +164,7 @@ function footer(machines: MachineCard[] | null | undefined): SideFooter {
   return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${machines.length} online` };
 }
 
-type SideRow = { kind: "project"; row: SidebarProject } | { kind: "chat"; project: string; chat: RunningAgent } | { kind: "more"; project: string; count: number } | { kind: "all"; count: number };
+type SideRow = { kind: "project"; row: SidebarProject } | { kind: "chat"; project: string; chat: RunningAgent } | { kind: "all"; count: number };
 
 // The projects in use, each over its open conversations. It shows once Home has loaded, empty or not.
 registerSidebarGroup<SideRow>("projects", {
@@ -180,7 +180,6 @@ registerSidebarGroup<SideRow>("projects", {
     const items = shown.flatMap((row): SideRow[] => [
       { kind: "project", row },
       ...row.chats.map((chat): SideRow => ({ kind: "chat", project: row.project.name, chat })),
-      ...(row.more ? [{ kind: "more", project: row.project.name, count: row.more } as const] : []),
     ]);
 
     return hidden ? [...items, { kind: "all", count: hidden }] : items;
@@ -189,15 +188,14 @@ registerSidebarGroup<SideRow>("projects", {
     switch (item.kind) {
       case "project": return `project:${item.row.project.name}`;
       case "chat": return runningKey(item.chat);
-      case "more": return `more:${item.project}`;
       case "all": return "all";
     }
   },
   render: item => {
     switch (item.kind) {
       case "project": {
-        const { project, pinned } = item.row, page = { view: "projects", arg: { project: project.name } } as const;
-        return <SidebarProjectRow project={project} pinned={pinned} conflicts={conflictList(fsync.detail(project.name)).length}
+        const { project, chats, open } = item.row, page = { view: "projects", arg: { project: project.name } } as const;
+        return <SidebarProjectRow project={project} chats={open > chats.length ? open : 0} conflicts={conflictList(fsync.detail(project.name)).length}
           current={currentLocation()?.view === "projects" && state.picked === project.name}
           open={() => openFromMain(page, project.name)} start={() => go("pane", { draft: { project: project.name, machine: null } })}
           windowProps={projectWindowProps(project.name)} />;
@@ -206,7 +204,6 @@ registerSidebarGroup<SideRow>("projects", {
         const { chat, project } = item;
         return <ProjectChat chat={chat} project={project} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)} />;
       }
-      case "more": return <button type="button" className="cc-si more" onClick={() => openFromMain({ view: "projects", arg: { project: item.project, tile: "agents" } }, item.project)}>{item.count} more</button>;
       case "all": return <button type="button" className="cc-si more all" onClick={() => openProjects()}>{plural(item.count, "more project", "more projects")}</button>;
     }
   },

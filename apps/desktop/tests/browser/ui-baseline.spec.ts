@@ -327,25 +327,21 @@ test("home PRs and issues sorted", async ({ page }) => {
     await page.getByRole("button", { name: kind }).click();
     await page.getByRole("menuitemradio", { name: label }).click();
   };
-  // The groups sit in two columns, each with its place in the sort as its order.
-  const numbers = (list: string) => page.locator(`#sec-${list} .pj-active`).evaluateAll(groups => groups
-    .sort((a, b) => Number(getComputedStyle(a).order) - Number(getComputedStyle(b).order))
-    .flatMap(group => [...group.querySelectorAll(".num")].map(number => number.textContent)));
+  const numbers = (list: string) => page.locator(`#sec-${list} .it .num`).allTextContents();
   await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] } });
   await page.getByRole("tab", { name: /^PRs\s+5$/ }).click();
-  await expect(page.locator("#sec-prs .pj-active")).toHaveCount(3);
-  // The sort orders the cards, then each card's items.
-  await sortBy(/Sort PRs/, "Recent activity");
-  await expect.poll(() => numbers("prs")).toEqual(["#412", "#398", "#88", "#85", "#31"]);
+  // One list across the repositories, by latest activity until another order is picked.
+  await expect.poll(() => numbers("prs")).toEqual(["#412", "#398", "#88", "#31", "#85"]);
   await baseline(page, "home-git-activity");
   await sortBy(/Sort PRs/, "Newest");
   await expect.poll(() => numbers("prs")).toEqual(["#31", "#85", "#88", "#398", "#412"]);
 
   await page.getByRole("tab", { name: /^Issues\s+3$/ }).click();
-  await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
   await expect.poll(() => numbers("issues")).toEqual(["#12", "#14", "#377"]);
   await sortBy(/Sort issues/, "Recent activity");
   await expect.poll(() => numbers("issues")).toEqual(["#14", "#377", "#12"]);
+  await sortBy(/Sort issues/, "By repository");
+  await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
 });
 
 test("sidebar collapsed", async ({ page }) => {
@@ -790,22 +786,23 @@ for (const section of [null, "Agents", "Appearance"] as const) {
 
 // Agent session
 
-test("a narrow window folds the right pane away and opens it over the conversation", async ({ page }) => {
+test("a narrow window folds the right pane to its tabs, which open it over the conversation", async ({ page }) => {
   await page.setViewportSize({ width: 780, height: 832 });
   await openAgent(page);
-  const pane = page.locator("#agpane-right");
+  const strip = page.locator("#agpstrip-right"), pane = page.locator("#agpane-right");
+  await expect(strip.getByRole("tab", { name: "Changes" })).toBeVisible();
+  await expect(strip.getByRole("tab", { name: "Files" })).toBeVisible();
   await expect(pane).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
   await baseline(page, "narrow-session");
 
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Changes" }).click();
+  await strip.getByRole("tab", { name: "Changes" }).click();
   await expect(page.locator('.dv-file[data-path="sample.ts"]')).toBeVisible();
   await expect(page.locator("#agshell")).toHaveClass(/zoomed/);
   await baseline(page, "narrow-session-changes");
 
   await pane.getByTitle("Hide the pane").click();
   await expect(pane).toBeHidden();
+  await expect(strip).toBeVisible();
 
   // Wide again, the pane is back beside the conversation as it was.
   await page.setViewportSize({ width: 1600, height: 832 });

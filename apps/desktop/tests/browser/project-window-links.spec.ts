@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
-import { openDesktop, projectName, showSide } from "./harness.ts";
+import { openDesktop, projectName, showSide, seedUiStorage } from "./harness.ts";
 
 const opened = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_open_window").map(call => call.args.alone));
 
@@ -60,6 +60,7 @@ test("palette project results open a separate window and close search", async ({
 
 
 test("Git Open project buttons keep the repository list in place", async ({ page }) => {
+  await seedUiStorage(page, { "beep.git.sort": "repository" });
   const item = { host: "example.test", repo: projectName, number: 1, title: "Example change", kind: "issue", url: "https://example.test/example/widget/issues/1", updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] };
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item] } });
   await page.getByRole("tab", { name: /^Issues/ }).click();
@@ -150,7 +151,7 @@ test("each window remembers whether its tabs were collapsed or expanded", async 
   // Switching sessions and reloading the project window keeps its tabs collapsed, even with a saved file tab.
   await openIn(page, "notice-two");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
   await openIn(page, "notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
   await expect(page.locator("#agpstrip-right").getByRole("tab", { name: /^sample.ts Close/ })).toBeVisible();

@@ -85,7 +85,7 @@ export interface UseSection<T> {
   cards: OverviewCardRow<T>[];
 }
 
-const WEEK_MS = 7 * 86_400_000;
+export const WEEK_MS = 7 * 86_400_000;
 
 /// `groups` as the desktop lists them, by use rather than by org: the pinned projects, the user's
 /// groups (even one with no projects yet), then the rest by the week, earlier, and those whose last use is

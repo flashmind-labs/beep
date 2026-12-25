@@ -32,12 +32,14 @@ body.cbody
           div style(display)
             div.cc-chat.cc-si
               button.open [aria-label="example/gadget" title="example/gadget build-box: /srv/example/gadget" type="button"]
-                span.tt "example/gadget"
+                span.tt "gadget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/gadget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             div.cc-chat.cc-si
               button.open [aria-label="example/widget" title="example/widget build-box: /srv/example/widget" type="button"]
-                span.tt "example/widget"
+                span.tt "widget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             button.cc-conv.cc-si.working [aria-current="true" title="Fix the login redirect build-box" type="button"]
@@ -53,7 +55,8 @@ body.cbody
               span.n "10m"
             div.cc-chat.cc-si
               button.open [aria-label="tools/delta" title="tools/delta build-box: /srv/tools/delta" type="button"]
-                span.tt "tools/delta"
+                span.tt "delta"
+                  span.org "tools/"
               button.pa [aria-label="New conversation in tools/delta" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div.cc-foot

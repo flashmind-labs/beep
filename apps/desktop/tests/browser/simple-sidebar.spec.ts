@@ -2,7 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { openDesktop, openNewConversation, projectName, showSide } from "./harness.ts";
 
 const project = (name: string, folder: string) => ({ display_name: null, name, url: `https://example.test/${name}`, machine_id: "build-box", machine_name: "build-box", folder, cloned: true });
-const chat = (id: string, title: string, status: string, cwd = "/srv/project") => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd, status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
+const now = Date.now();
+const chat = (id: string, title: string, status: string, cwd = "/srv/project") => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd, status, doing: null, started_at: 1, last_activity: now, external: false, question: null });
 const home = (projects: unknown[], running: unknown[] = []) => ({ machines: [], projects, running, needs_you: [] });
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }];
 
@@ -48,6 +49,8 @@ test("picking another project in the heading keeps the typed task", async ({ pag
   await openNewConversation(page, { agent_hosts: hosts, center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")]) });
   const input = page.getByRole("textbox", { name: "Task for a coding agent" }), heading = page.locator(".agc-project");
   await expect(heading).toHaveAttribute("title", projectName);
+  // One of the start sentences stands over it.
+  await expect(page.locator(".agc-intro h3")).toHaveText(/\S+ .+\?$/);
   await input.fill("Fix the login");
   await heading.click();
   await page.getByRole("menuitem", { name: "team/other" }).click();
@@ -63,7 +66,7 @@ test("with many projects the heading offers the last used, and all of them behin
   await page.getByRole("menuitem", { name: /All projects/ }).click();
   await page.getByRole("searchbox").fill("p37");
   await page.getByRole("menuitem", { name: "team/p37" }).click();
-  await expect(page.locator(".agc-project")).toHaveText("p37");
+  await expect(page.locator(".agc-project")).toHaveText("team/p37");
 });
 
 test("the sidebar lists conversations under their project, and opening one gives it the window", async ({ page }) => {
@@ -131,7 +134,7 @@ test("Back leaves a conversation the window opened on for Home", async ({ page }
     return arrow ? [box.x + box.width / 2 - arrow.x - arrow.width / 2, box.y + box.height / 2 - arrow.y - arrow.height / 2] : [];
   });
   expect(offset.map(by => Math.abs(by) < 0.5)).toEqual([true, true]);
-  const size = (button: typeof back) => button.evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+  const size = (button: typeof back) => button.evaluate(el => el instanceof HTMLElement ? [el.offsetWidth, el.offsetHeight] : []);
   expect(await size(back)).toEqual(await size(page.getByRole("button", { name: "Show sidebar", exact: true })));
   await back.click();
   await expect(page.locator("#title")).toHaveText("Home");
@@ -208,7 +211,7 @@ test("Home in the sidebar comes back to the tab it was left on", async ({ page }
 // A working conversation counts as used now; one that asks keeps its last use.
 test("a project's conversations list the busy ones first, then the idle, each by last use", async ({ page }) => {
   const at = (id: string, status: string, used: number) => ({ ...chat(id, id, status), last_activity: used });
-  const running = [at("Old idle", "idle", 100), at("Old busy", "working", 50), at("New idle", "idle", 200), at("New busy", "asking", 80)];
+  const running = [at("Old idle", "idle", now - 200), at("Old busy", "working", now - 400), at("New idle", "idle", now - 100), at("New busy", "asking", now - 300)];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
   await expect(page.locator("#side .cc-conv .tt")).toHaveText(["Old busy", "New busy", "New idle", "Old idle"]);
 });

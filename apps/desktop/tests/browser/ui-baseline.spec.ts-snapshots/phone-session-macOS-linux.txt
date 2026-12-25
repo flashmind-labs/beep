@@ -32,7 +32,8 @@ body.cbody.mb-full.mobile
           div style(display)
             div.cc-chat.cc-si
               button.open [aria-label="example/widget" title="example/widget build-box: /srv/project" type="button"]
-                span.tt "example/widget"
+                span.tt "widget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             button.cc-conv.cc-si.working [aria-current="true" title="First notification build-box" type="button"]

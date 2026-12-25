@@ -110,3 +110,14 @@ body
                     svg [fill="none" height="11" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="11"]
                 span "deny"
                   kbd "⌘D"
+        div#agpstrip-right.agpstrip.tabs [aria-orientation="vertical" data-dock="right" role="tablist"]
+          button.agtab.on [aria-selected="true" data-mtab="files" role="tab" title="Files (⌘2)" type="button"]
+            i style(display)
+              svg [fill="none" height="13" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+            span "Files"
+            kbd.agtab-key [aria-hidden="true" data-key="⌘2"]
+          button.agtab [aria-selected="false" data-mtab="changes" role="tab" title="Changes (⌘3)" type="button"]
+            i style(display)
+              svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+            span "Changes"
+            kbd.agtab-key [aria-hidden="true" data-key="⌘3"]

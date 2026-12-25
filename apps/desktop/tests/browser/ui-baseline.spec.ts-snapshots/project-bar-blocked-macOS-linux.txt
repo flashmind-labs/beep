@@ -32,7 +32,8 @@ body.cbody
           div style(display)
             div.cc-chat.cc-si
               button.open [aria-current="true" aria-label="example/widget" title="example/widget wsl-box: /srv/example/widget" type="button"]
-                span.tt "example/widget"
+                span.tt "widget"
+                  span.org "example/"
               button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div.cc-foot
