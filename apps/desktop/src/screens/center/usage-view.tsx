@@ -144,7 +144,7 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
   }, [view, open, period, allProjects, filter, place]);
   return <>
     <Button look="plain" className={`us-pill${plans.length ? " plans" : ""}`} title="Plan usage and cost" aria-label={label} aria-expanded={open} onClick={toggle}><span className="us-track">
-      {plans.map(plan => <span className="us-plan" key={`${plan.agent}:${plan.account ?? ""}:${plan.model ?? ""}`} title={plan.label}>
+      {plans.map(plan => <span className={`us-plan${plan.model ? " scoped" : ""}`} key={`${plan.agent}:${plan.account ?? ""}:${plan.model ?? ""}`} title={plan.label}>
         {plan.model ?? <Mark agent={plan.agent} />}{plan.account && !plan.model && <small>{plan.account}</small>}
         <span className="us-readings">{plan.windows.map(window => {
           const used = windowUsed(window);

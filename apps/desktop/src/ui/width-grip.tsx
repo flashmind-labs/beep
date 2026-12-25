@@ -4,6 +4,7 @@ import { onStorageChange } from "./storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "./window-layout.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { dragHandle } from "./drag.ts";
+import { onPhone } from "./platform.ts";
 
 /// A column the grip resizes: the custom property it sets on the grip's parent, where the
 /// width is kept, its bounds and the grip's label.
@@ -18,8 +19,8 @@ interface Column {
 
 const STEP = 16;
 
-/// The command center's sidebar.
-export const SIDEBAR: Column = { property: "--side-w", key: "beep.sideWidth", min: 180, max: 420, initial: 300, label: "Resize the sidebar" };
+/// The command center's sidebar, narrower to start on an unfolded phone.
+export const SIDEBAR: Column = { property: "--side-w", key: "beep.sideWidth", min: 180, max: 420, initial: onPhone() ? 180 : 300, label: "Resize the sidebar" };
 
 /// The grip on a column's right edge. It sets the column's property on the element it sits in.
 export function WidthGrip({ column, id = null }: { column: Column; id?: string | null }) {
@@ -49,8 +50,15 @@ export function WidthGrip({ column, id = null }: { column: Column; id?: string |
           parent.style.setProperty(column.property, `${last}px`);
           el.setAttribute("aria-valuenow", String(last));
         },
-        end: () => {
+        end: cancelled => {
           parent.classList.remove("resizing");
+          if (cancelled) {
+            // The browser took the touch for a scroll: the width stays as it was.
+            current.current = start;
+            parent.style.setProperty(column.property, `${start}px`);
+            el.setAttribute("aria-valuenow", String(start));
+            return;
+          }
           setWidth(last);
           save(column, last);
         },

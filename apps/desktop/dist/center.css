@@ -186,7 +186,8 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-skel { height: 10px; margin: 8px 10px; border-radius: var(--radius-sm); background: var(--elev) }
 
 /* The sidebar's right edge: drag it, or focus it and use the arrow keys. */
-.cc-grip { position: absolute; top: 0; bottom: 0; grid-column: 1; right: -3px; width: 6px; z-index: 5; cursor: col-resize; outline: 0 }
+.cc-grip { position: absolute; top: 0; bottom: 0; grid-column: 1 / 2; right: -3px; width: 6px; z-index: 5; cursor: col-resize; touch-action: pan-y; outline: 0 }
+@media (pointer: coarse) { .cc-grip { right: -10px; width: 20px } .cc-grip::after { left: 9px } }
 .cc-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background var(--dur-press) var(--ease-out) }
 .cc-grip:focus-visible::after, .resizing > .cc-grip::after { background: var(--accent) }
 @media (hover: hover) and (pointer: fine) { .cc-grip:hover::after { background: var(--accent) } }

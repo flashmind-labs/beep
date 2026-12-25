@@ -127,6 +127,11 @@ body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .p
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) > .cc-top > :not(#tools, #usage, #bell, .vo-btn), .dict-btn, .dict-canvas, .dict-status { display: none }
 /* Keep usage in the session header, with extra readings reachable on narrow windows. */
 body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) .us-pill { max-width: 44cqw; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none }
+/* Beside a narrow session (an unfolded phone), the pill keeps one reading a plan and any near its limit; its popover has the rest. */
+@container (max-width: 620px) {
+  body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) .us-pill { gap: 8px; padding-inline: 8px }
+  body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) :is(.us-reading:not(:first-child, :has(.warn)), .us-plan.scoped:not(:has(.warn)), .us-pill.plans .us-x) { display: none }
+}
 body:not(.mobile) .nt-bell { border: 0 }
 body:not(.mobile) .dhead.ag-head { grid-area: 1 / 2; min-width: 0; height: 42px; padding: 0 6px; gap: 8px; border-bottom: 0 }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) .agshell { grid-area: 2 / 1 / 3 / 4; align-self: stretch; min-height: 0 }
@@ -460,6 +465,11 @@ body:not(.mobile) .dmt-t { border-radius: var(--radius-sm); background: none; bo
 body:not(.mobile) .dhead .aguse { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; max-width: none; font-family: var(--mono); font-size: 11px; white-space: nowrap }
 /* The usage keeps its width until the row is too narrow for the plugin (style.css), then it gives way to the state and the title. */
 @container aghead (max-width: 660px) { body:not(.mobile) .dhead .aguse { flex-shrink: 1; overflow: clip } }
+@container aghead (max-width: 400px) { body:not(.mobile) .dhead .aguse { display: none } }
+@container aghead (max-width: 240px) {
+  body:not(.mobile) .ag-head .tt { min-width: 7em }
+  body:not(.mobile) .ag-head #agstate * { gap: 0; font-size: 0 }
+}
 .aguse > span { display: inline-flex; align-items: baseline; gap: 5px }
 body.mobile .aguse > span + span { margin-left: 10px }
 .aguse b { font-weight: 500; color: var(--fg) }
