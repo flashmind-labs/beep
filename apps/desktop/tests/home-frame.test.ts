@@ -9,7 +9,7 @@ test("a frame is an inert copy without the pane, media and typed drafts", () => 
   const win = document.createElement("div");
   win.className = "cwin";
   win.style.setProperty("--side-w", "240px");
-  win.innerHTML = `<aside id="side">Projects</aside><div id="pane-box"><div id="bar">chat</div></div>
+  win.innerHTML = `<aside id="side"><button aria-current="true">Projects</button></aside><div id="main" data-timeline="right"><div id="pane-box"><div id="bar">chat</div></div></div>
     <iframe src="about:blank"></iframe><textarea id="draft">old draft</textarea><input id="ask" value="old">`;
   const draft = win.querySelector<HTMLTextAreaElement>("textarea");
   const ask = win.querySelector<HTMLInputElement>("input");
@@ -29,7 +29,9 @@ test("a frame is an inert copy without the pane, media and typed drafts", () => 
   assert.equal(copy.getAttribute("aria-hidden"), "true");
   assert.equal(copy.getAttribute("style"), "--side-w: 240px;");
   assert.equal(copy.querySelector("#side")?.textContent, "Projects");
-  assert.equal(copy.querySelector("#pane-box")?.children.length, 0);
+  assert.equal(copy.querySelector("[aria-current]"), null);
+  assert.equal(copy.querySelector("#bar"), null);
+  assert.equal(copy.querySelector("#main")?.outerHTML, '<div id="main"><div class="cc-top"></div><div class="cc-box"></div></div>');
   assert.equal(copy.querySelector("iframe"), null);
   assert.equal(copy.querySelector("textarea")?.textContent, "");
   assert.equal(copy.querySelector("input")?.getAttribute("value"), null);

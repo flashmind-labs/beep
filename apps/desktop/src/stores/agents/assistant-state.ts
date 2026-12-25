@@ -1,5 +1,5 @@
 // Project manager sessions and shared composer wording.
-import type { AgentHost, AgentSession } from "./agents-state.ts";
+import type { AgentSession } from "./agents-state.ts";
 
 /// What a start composer says: its field to a screen reader, its heading (a new one drawn by
 /// lot each time when null), the line under it and the field's placeholder.
@@ -41,11 +41,4 @@ export const managerStarting = (manager: Pick<AgentSession, "id">) => manager.id
 /// The agents `manager` started, by their parent link, on any machine.
 export function managerAgents(rows: readonly AgentSession[], manager: Pick<AgentSession, "machine_id" | "id">): AgentSession[] {
   return rows.filter(row => row.parent?.machine_id === manager.machine_id && (row.parent.id === manager.id || (!!row.parent.key && row.parent.key === manager.id)));
-}
-
-/// The machine to start `agent` on among those that support project managers: `own` when it offers
-/// the harness, else the first that does.
-export function assistantHost<H extends Pick<AgentHost, "machine_id" | "agents" | "assistant">>(hosts: readonly H[], own: string | null, agent: string): H | null {
-  const offering = hosts.filter(host => host.assistant && host.agents.includes(agent));
-  return offering.find(host => host.machine_id === own) ?? offering[0] ?? null;
 }

@@ -53,7 +53,7 @@ body:not(.mobile) .dv-files { padding: 0; gap: 0 }
 body:not(.mobile) .dv-file { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: none }
 body:not(.mobile) .dv-file:first-child { margin-top: 0 }
 body:not(.mobile) .dv-fh, body:not(.mobile) .dv-file.closed .dv-fh { border-radius: 0 }
-body:not(.mobile) .dv-chip { padding: 0 5px; border: 0; border-radius: 3px; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; background: color-mix(in srgb, currentColor 14%, transparent) }
+body:not(.mobile) .dv-chip { padding: 0 5px; border: 0; border-radius: 3px; font-size: var(--label-size); font-weight: 600; letter-spacing: var(--label-track); text-transform: var(--label-case); background: color-mix(in srgb, currentColor 14%, transparent) }
 body:not(.mobile) .dv-l.hunk { background: none; border-block: 1px solid color-mix(in srgb, var(--border) 60%, transparent) }
 body:not(.mobile) .dv-g { border-right: 0 }
 body:not(.mobile) .dv-l.add { box-shadow: inset 2px 0 0 var(--dv-add-fg) }
@@ -75,8 +75,8 @@ body:not(.mobile) .cc-pjc .row > .dbtn.quiet { width: 26px; height: 26px; min-he
 
 /* ----- Sidebar: quiet section names, and the open row filled in the text's own colour ----- */
 /* The sidebar's section labels sit on its painting, so they take the items' colour to stay readable. */
-body:not(.mobile) .cc-grp h3 { font-family: var(--mono); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--fg) }
-body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])), body:not(.mobile) :is(.cc-pal .it, .dchat)[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent) }
+body:not(.mobile) .cc-grp h3 { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--fg) }
+body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])), body:not(.mobile) :is(.cc-pal .it, .dchat)[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent) }
 body:not(.mobile) .dv-l.hunk .dv-c, body:not(.mobile) .cc-si .n { color: var(--dim) }
 
 /* ----- Session rows: the title, when it last moved on the right, then one quiet line ----- */
@@ -202,18 +202,18 @@ body:not(.mobile) .cc-main[data-timeline] > #pane-box .agshell { flex: 1; min-he
 body:not(.mobile) .htl-card { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; outline: none }
 body:not(.mobile) .htl-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none }
 body:not(.mobile) .htl-bar-spacer { flex: 1; min-width: 8px }
-body:not(.mobile) .htl-loading-more { display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; color: var(--dim) }
+body:not(.mobile) .htl-loading-more { display: inline-flex; align-items: center; gap: 6px; font-family: var(--chrome); font-size: 11px; color: var(--dim) }
 body:not(.mobile) .htl-seg { display: inline-flex; border-radius: var(--radius-sm); background: var(--ctl-fill); overflow: hidden; flex: none }
-body:not(.mobile) .htl-seg button { height: var(--ctl-h); padding: 0 8px; border: 0; background: transparent; color: var(--muted); font-family: var(--mono); font-size: 11px; cursor: default; white-space: nowrap }
+body:not(.mobile) .htl-seg button { height: var(--ctl-h); padding: 0 8px; border: 0; background: transparent; color: var(--muted); font-family: var(--chrome); font-size: 11px; cursor: default; white-space: nowrap }
 body:not(.mobile) .htl-seg button[aria-pressed="true"] { background: var(--ctl-fill-hi); color: var(--fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 24%, transparent) }
 body:not(.mobile) .htl-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .htl-seg button:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
-body:not(.mobile) .htl-outdated { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px }
+body:not(.mobile) .htl-outdated { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--border); font-family: var(--chrome); font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px }
 body:not(.mobile) .htl-empty { flex: 1; min-height: 0; display: grid; place-items: center; padding: 14px }
 
 body:not(.mobile) .htl-body { flex: 1; min-height: 0; display: flex; overflow: hidden }
 body:not(.mobile) .htl-left { width: 248px; flex: none; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); background: var(--ink) }
-body:not(.mobile) .htl-corner { height: 28px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
+body:not(.mobile) .htl-corner { height: 28px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-bottom: 1px solid var(--border); font-family: var(--chrome); font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
 body:not(.mobile) .htl-left-rows { flex: 1; min-height: 0; overflow: hidden }
 body:not(.mobile) .htl-left-inner { position: relative }
 body:not(.mobile) .htl-srow { all: unset; box-sizing: border-box; width: 100%; height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); cursor: default }
@@ -224,8 +224,8 @@ body:not(.mobile) .htl-srow:focus-visible { outline: 2px solid var(--accent); ou
 body:not(.mobile) .htl-sbar { width: 3px; height: 22px; border-radius: 2px; flex: none }
 body:not(.mobile) .htl-sinfo { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px }
 body:not(.mobile) .htl-stitle { font-size: 12.5px; font-weight: 500; color: var(--fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-body:not(.mobile) .htl-smeta { font-family: var(--mono); font-size: 10.5px; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-body:not(.mobile) .htl-sbadge { font-family: var(--mono); font-size: 10px; flex: none; padding: 1px 5px; border-radius: var(--radius-sm) }
+body:not(.mobile) .htl-smeta { font-family: var(--chrome); font-size: 10.5px; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+body:not(.mobile) .htl-sbadge { font-family: var(--chrome); font-size: 10px; flex: none; padding: 1px 5px; border-radius: var(--radius-sm) }
 body:not(.mobile) .htl-sbadge.asking { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent) }
 body:not(.mobile) .htl-sbadge.working { color: var(--ok); background: color-mix(in srgb, var(--ok) 15%, transparent) }
 body:not(.mobile) .htl-sbadge.failed { color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent) }
@@ -234,9 +234,9 @@ body:not(.mobile) .htl-sbadge.stopped { color: var(--muted); background: var(--c
 body:not(.mobile) .htl-right { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden }
 body:not(.mobile) .htl-ruler-wrap { height: 28px; flex: none; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--ink) }
 body:not(.mobile) .htl-ruler { position: relative; height: 28px }
-body:not(.mobile) .htl-tick { position: absolute; bottom: 6px; transform: translateX(-50%); font-family: var(--mono); font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
-body:not(.mobile) .htl-gap-pill { position: absolute; top: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--elev); border: 1px solid var(--border); font-family: var(--mono); font-size: 9.5px; color: var(--muted); white-space: nowrap }
-body:not(.mobile) .htl-now-pill { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--fg); color: var(--ink); font-family: var(--mono); font-size: 10px; font-weight: 700 }
+body:not(.mobile) .htl-tick { position: absolute; bottom: 6px; transform: translateX(-50%); font-family: var(--chrome); font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap }
+body:not(.mobile) .htl-gap-pill { position: absolute; top: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--elev); border: 1px solid var(--border); font-family: var(--chrome); font-size: 9.5px; color: var(--muted); white-space: nowrap }
+body:not(.mobile) .htl-now-pill { position: absolute; bottom: 4px; transform: translateX(-50%); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--fg); color: var(--ink); font-family: var(--chrome); font-size: 10px; font-weight: 700 }
 
 body:not(.mobile) .htl-canvas-wrap { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin }
 body:not(.mobile) .htl-canvas { position: relative }
@@ -257,12 +257,12 @@ body:not(.mobile) .htl-dot { width: 7px; height: 7px; border-radius: 50%; flex: 
 body:not(.mobile) .htl-dot.hollow { background: var(--ink); border: 1.5px solid var(--bar-c, var(--muted)) }
 body:not(.mobile) .htl-spin { display: inline-grid; place-items: center; flex: none }
 body:not(.mobile) .htl-lbl { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; position: relative; z-index: 2 }
-body:not(.mobile) .htl-turn.auto .htl-lbl { font-family: var(--mono); font-size: 10.5px; color: var(--muted) }
-body:not(.mobile) .htl-meta { font-family: var(--mono); font-size: 10px; color: var(--muted); flex: none; margin-left: auto; position: relative; z-index: 2 }
+body:not(.mobile) .htl-turn.auto .htl-lbl { font-family: var(--chrome); font-size: 10.5px; color: var(--muted) }
+body:not(.mobile) .htl-meta { font-family: var(--chrome); font-size: 10px; color: var(--muted); flex: none; margin-left: auto; position: relative; z-index: 2 }
 body:not(.mobile) .htl-tick-mark { position: absolute; top: 0; width: 1px; height: 5px; background: var(--bar-c, var(--muted)); opacity: .68; pointer-events: none }
 body:not(.mobile) .htl-wait-bar { position: absolute; bottom: 0; height: 3px; background: var(--accent); pointer-events: none; z-index: 3 }
 body:not(.mobile) .htl-steer-dot { position: absolute; bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); transform: translateX(-50%); pointer-events: none; z-index: 4 }
-body:not(.mobile) .htl-foot { flex: none; display: flex; gap: 14px; padding: 6px 10px; border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--dim) }
+body:not(.mobile) .htl-foot { flex: none; display: flex; gap: 14px; padding: 6px 10px; border-top: 1px solid var(--border); font-family: var(--chrome); font-size: 11px; color: var(--dim) }
 body:not(.mobile) .htl-foot span { display: inline-flex; align-items: center; gap: 4px }
 body:not(.mobile) .htl-foot kbd { font: inherit; font-size: 10.5px; padding: 0 4px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--elev); color: var(--muted) }
 
@@ -270,13 +270,15 @@ body:not(.mobile) .htl-foot kbd { font: inherit; font-size: 10.5px; padding: 0 4
 body:not(.mobile) .htl-pop { position: fixed; z-index: 60; width: 288px; padding: 9px 11px; border-radius: var(--radius); border: 1px solid var(--border-hi); pointer-events: none; overflow: hidden; box-shadow: 0 12px 28px color-mix(in srgb, var(--shade) 42%, transparent) }
 body:not(.mobile) .htl-pop::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--lit), color-mix(in srgb, var(--elev) max(86%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
 body:not(.mobile) .htl-pop b { display: block; font-size: 12px; font-weight: 600; color: var(--fg); margin-bottom: 3px }
-body:not(.mobile) .htl-pop-meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-bottom: 5px }
-body:not(.mobile) .htl-pop-steer { font-family: var(--mono); font-size: 10.5px; color: var(--accent); margin-bottom: 4px }
+body:not(.mobile) .htl-pop-meta { font-family: var(--chrome); font-size: 10.5px; color: var(--muted); margin-bottom: 5px }
+body:not(.mobile) .htl-pop-steer { font-family: var(--chrome); font-size: 10.5px; color: var(--accent); margin-bottom: 4px }
 body:not(.mobile) .htl-pop-reply { font-size: 11.5px; color: color-mix(in srgb, var(--fg) 85%, transparent); line-height: 1.4 }
 
 /* ----- Controls: one family. A button is a quiet fill with no border, in one height and one
    text size; the main action alone takes the accent; a chosen state is a stronger fill. ----- */
-body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); --ctl-fill-hi: color-mix(in srgb, var(--fg) 13%, transparent); --radius: 4px; --radius-sm: 3px; --label-size: 10.5px; --label-track: .08em; --label-case: uppercase; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
+body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); --ctl-fill-hi: color-mix(in srgb, var(--fg) 13%, transparent); --radius: 10px; --radius-sm: 6px; --chrome: var(--body); --glow: transparent; --lit: linear-gradient(transparent, transparent) }
+/* Every skin but Calm: nearly square, small capitals in the mono face, a lit top edge. */
+html[data-skin] body:not(.mobile) { --radius: 4px; --radius-sm: 3px; --chrome: var(--mono); --glow: var(--accent); --label-size: 10.5px; --label-track: .08em; --label-case: uppercase; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
 body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--fg); font-size: 12.5px; font-weight: 500 }
 body:not(.mobile) .dbtn.small { min-height: 22px; padding: 0 8px; font-size: 12px }
 body:not(.mobile) .dbtn.pri { background: var(--accent); color: var(--on-accent); font-weight: 600 }
@@ -315,7 +317,7 @@ body:not(.mobile) :is(.dfield :is(input, textarea):focus, .dropdown-trigger.fiel
 body:not(.mobile) .dfield.err :is(input, textarea, .f) { border-color: var(--err) }
 
 /* Keys: one small tile. */
-body:not(.mobile) kbd { padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--muted); font: 500 10.5px/16px var(--mono) }
+body:not(.mobile) kbd { padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--muted); font: 500 10.5px/16px var(--chrome) }
 body:not(.mobile) .dbtn.pri kbd { background: color-mix(in srgb, var(--on-accent) 18%, transparent); color: var(--on-accent) }
 /* An icon alone is a quiet control, and keeps its own width. */
 body:not(.mobile) .dv-btn.icon { width: var(--ctl-h); padding: 0; background: none; color: var(--muted) }
@@ -328,28 +330,34 @@ body:not(.mobile) .cc-foot > button { padding: 0 5px }
 html[data-material="vibrant"] body:not(.mobile) .cwin { background: color-mix(in srgb, var(--deep) 78%, transparent) }
 html[data-material="vibrant"] body:not(.mobile) .cc-si { color: var(--fg) }
 
-/* ===== The look (#690): a dark, nearly one-colour window in the Linear manner. The chrome (labels,
-   tabs, buttons, statuses, numbers) is set in the mono face and the reading text in the sans;
-   corners are nearly square; glass is kept for layers that float; one soft glow of the accent
-   marks what matters now. ===== */
+/* ===== The look: a dark, neutral window. Calm, the default (no `data-skin`), sets the chrome in the
+   reading face with sentence-case labels and no glow. Every other skin keeps the Linear manner (#690):
+   mono chrome, small capitals, nearly square corners and one soft glow of the accent. ===== */
 
 /* A glow behind the title row, the one light in the window. */
-body:not(.mobile) .cwin::after { content: ""; position: absolute; z-index: -1; left: 32%; top: -300px; width: 760px; height: 440px; border-radius: 50%; pointer-events: none; background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 22%, transparent) 0%, color-mix(in srgb, var(--accent) 10%, transparent) 45%, transparent 100%) }
+html[data-skin] body:not(.mobile) .cwin::after { content: ""; position: absolute; z-index: -1; left: 32%; top: -300px; width: 760px; height: 440px; border-radius: 50%; pointer-events: none; background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 22%, transparent) 0%, color-mix(in srgb, var(--accent) 10%, transparent) 45%, transparent 100%) }
 
 /* Mono chrome. */
-body:not(.mobile) :is(.pj-list h4, .cc-sec h4, .cc-pal h5, :is(.cc-set, .dformcol) .dset-h, .agc-think h5, .bd-log > h5) { font-family: var(--mono); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
-body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .cc-tabs button, .agtab, .hv-seg button, .us-pill, .mvb, .agc-pill) { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0 }
-body:not(.mobile) :is(.cc-tabs button, .agtab) { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase }
+body:not(.mobile) :is(.pj-list h4, .cc-sec h4, .cc-pal h5, :is(.cc-set, .dformcol) .dset-h, .agc-think h5, .bd-log > h5) { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
+body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .cc-tabs button, .agtab, .hv-seg button, .us-pill, .mvb, .agc-pill) { font-family: var(--chrome); font-size: 11.5px; letter-spacing: 0 }
+body:not(.mobile) :is(.cc-tabs button, .agtab) { font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: var(--label-case) }
 body:not(.mobile) .agtab span { font: inherit }
-body:not(.mobile) :is(.cc-si .n, .pv-row .m, .pv-row .ago, .dcoderturn .hd, .dcoderturn .when, .aglocation, .cc-top small, .cc-pal .it .t small, .cc-pal .it .pal-hint, .cc-pal .foot, .dhead .tt small, .dchat .t small, .dchat .w, .dchat .run, .dhints, .agkeys, .cc-foot, .bd-card small, .mac-state) { font-family: var(--mono); font-size: 11px }
-body:not(.mobile) .cc-brand > b { font-family: var(--mono); font-weight: 600; font-size: 16px; letter-spacing: -.02em }
+body:not(.mobile) :is(.cc-si .n, .pv-row .m, .pv-row .ago, .dcoderturn .hd, .dcoderturn .when, .aglocation, .cc-top small, .cc-pal .it .t small, .cc-pal .it .pal-hint, .cc-pal .foot, .dhead .tt small, .dchat .t small, .dchat .w, .dchat .run, .dhints, .agkeys, .cc-foot, .bd-card small, .mac-state) { font-family: var(--chrome); font-size: 11px }
+body:not(.mobile) .cc-brand > b { font-family: var(--chrome); font-weight: 600; font-size: 16px; letter-spacing: -.02em }
+
+/* The sidebar's conversations: a mark, a title and a state, under their project's name. */
+body:not(.mobile) .cc-grp.projects .cc-chat { margin-top: 10px; color: var(--muted) }
+body:not(.mobile) .cc-grp.projects > div > .cc-chat:first-child { margin-top: 0 }
+body:not(.mobile) .cc-chat .open { font-size: 12.5px }
+body:not(.mobile) .cc-conv.idle:not([aria-current="true"]) { color: var(--muted) }
+body:not(.mobile) .cc-conv.idle:not([aria-current="true"]) .cc-ag { opacity: .55 }
 
 /* A status is a dot and a word; the running one glows. */
-body:not(.mobile) .dstate { font-family: var(--mono); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase }
-body:not(.mobile) .ag-head .dstate.run::before { box-shadow: 0 0 10px 1px currentColor }
+body:not(.mobile) .dstate { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
+html[data-skin] body:not(.mobile) .ag-head .dstate.run::before { box-shadow: 0 0 10px 1px currentColor }
 
 /* The open row in the sidebar carries the accent on its edge. */
-body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: inset 2px 0 0 var(--accent) }
+html[data-skin] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: inset 2px 0 0 var(--accent) }
 
 /* Cards have a lit top edge. */
 body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), body:not(.mobile) .agshell :is(.agconv, .agpane), body:not(.mobile) .tl-view > .tl > *, body:not(.mobile) .htl-card { background: var(--lit), var(--ink) }
@@ -367,9 +375,9 @@ body:not(.mobile) .agquote-pop { border-color: color-mix(in srgb, var(--fg) 16%,
 body:not(.mobile) #agfield#agfield.dinput.small::before, body:not(.mobile) .cc-pjc .box::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: color-mix(in srgb, var(--elev) max(72%, var(--glass-solid)), var(--ink)) }
 body:not(.mobile) .agquote-pop::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: color-mix(in srgb, var(--elev) max(72%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
 /* While you type, the field glows. */
-body:not(.mobile) #agfield#agfield.dinput.small:focus-within, body:not(.mobile) .cc-pjc .box:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 0 40px -6px color-mix(in srgb, var(--accent) 50%, transparent) }
+html[data-skin] body:not(.mobile) #agfield#agfield.dinput.small:focus-within, html[data-skin] body:not(.mobile) .cc-pjc .box:focus-within { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), 0 0 40px -6px color-mix(in srgb, var(--accent) 50%, transparent) }
 /* The main action glows too. */
-body:not(.mobile) .dbtn.pri:not(:disabled) { box-shadow: 0 0 20px -5px var(--accent) }
+html[data-skin] body:not(.mobile) .dbtn.pri:not(:disabled) { box-shadow: 0 0 20px -5px var(--accent) }
 
 body:not(.mobile) .dcard.dcoder:has(> .q) { border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 4%, var(--ink)) }
 
@@ -380,6 +388,9 @@ body:not(.mobile) .cc-rail:has(> .rail-scroll[data-clear]) > .painted-art, body:
 body:not(.mobile) .rail-card > .rail-card-li { font-family: var(--body); font-size: 12.5px }
 body:not(.mobile) .cc-side > .painted-art { display: var(--paintings); position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; opacity: .5; pointer-events: none; -webkit-mask-image: linear-gradient(#000, transparent 82%); mask-image: linear-gradient(#000, transparent 82%) }
 
+/* Calm keeps the paintings to empty screens. */
+html:not([data-skin]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *) { display: none }
+
 /* ----- The start screen: the day's painting behind the headline (src/ui/painted-art.tsx), with the
    composer as frosted glass over its lower half. It is no wider than the draft area, which clips it,
    so its mask fades out before the edges instead of being cut. ----- */
@@ -389,7 +400,7 @@ body:not(.mobile) .cc-side > .painted-art { display: var(--paintings); position:
 body:not(.mobile) .cc-pjc.centered { max-width: 800px; padding-inline: 20px }
 .agc-intro > .painted-art { display: var(--paintings); position: absolute; z-index: -1; left: 50%; top: -290px; width: min(1500px, 100cqw); height: 640px; opacity: .9; transform: translateX(-50%); pointer-events: none; -webkit-mask-image: radial-gradient(closest-side, #000 45%, transparent); mask-image: radial-gradient(closest-side, #000 45%, transparent) }
 .cc-pjc.centered .agc-intro h3 { text-shadow: 0 2px 24px var(--ink) }
-.cc-pjc.centered .agc-intro p { font-family: var(--mono); font-size: 12px; color: color-mix(in srgb, var(--fg) 78%, transparent); text-shadow: 0 1px 12px var(--ink) }
+.cc-pjc.centered .agc-intro p { font-family: var(--chrome); font-size: 12px; color: color-mix(in srgb, var(--fg) 78%, transparent); text-shadow: 0 1px 12px var(--ink) }
 /* Frosted glass: a light tint, a strong blur, a bright rim. */
 .cc-pjc.centered .box { border-color: color-mix(in srgb, var(--fg) 22%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg) 22%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 5%, transparent), 0 20px 50px -16px color-mix(in srgb, var(--shade) 80%, transparent) }
 /* The tint alone keeps the words readable: WebKit does not always blur what lies behind this layer. */
@@ -408,7 +419,7 @@ body:not(.mobile) #pane-box#pane-box > .dbar:has(.cc-pjc.centered) { width: 100%
 body:not(.mobile) .agphead { padding: 4px 6px }
 body:not(.mobile) .agpbtn { height: var(--ctl-h) }
 body:not(.mobile) .agpbtn:not(.agaddterm, .agwt) { width: var(--ctl-h) }
-body:not(.mobile) .agaddterm { font: 10.5px var(--mono) }
+body:not(.mobile) .agaddterm { font: 10.5px var(--chrome) }
 @container (max-width: 440px) {
   body:not(.mobile) .agphead .agtab-key, body:not(.mobile) .agaddterm span > span { display: none }
   body:not(.mobile) .agaddterm { width: var(--ctl-h); padding: 0; font-size: 15px }
@@ -420,33 +431,33 @@ body:not(.mobile) .agdevhead .dbtn { min-height: var(--ctl-h); padding: 0 8px; f
 
 /* ----- Work above the message field (running commands, queued messages): one quiet tray the field's width, resting on it ----- */
 body:not(.mobile) .ag-worklist:has(.ag-tasks, .ag-plan, .ag-queue .it) { box-sizing: border-box; width: calc(100% - 56px); max-width: 884px; margin: 0 auto 0 28px; padding: 2px 0; border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: color-mix(in srgb, var(--fg) 3%, transparent) }
-body:not(.mobile) :is(.ag-tasks, .ag-plan) { display: flex; box-sizing: border-box; width: 100%; height: 24px; margin: 0; padding: 0 10px; border: 0; border-radius: 0; background: none; font: 11px var(--mono); color: var(--muted) }
+body:not(.mobile) :is(.ag-tasks, .ag-plan) { display: flex; box-sizing: border-box; width: 100%; height: 24px; margin: 0; padding: 0 10px; border: 0; border-radius: 0; background: none; font: 11px var(--chrome); color: var(--muted) }
 body:not(.mobile) :is(.ag-queue, .ag-steps) .it { height: 24px; padding: 0 10px; border-top: 0; font-size: 12px }
-body:not(.mobile) .ag-queue :is(.lbl, .it > span:not(.t), button) { font: 11px var(--mono) }
+body:not(.mobile) .ag-queue :is(.lbl, .it > span:not(.t), button) { font: 11px var(--chrome) }
 
 /* ----- Attached files in the composers: a quiet count on its own line above the words ----- */
 body:not(.mobile) #agfield #agatt { order: -2; flex: 0 0 100% }
 body:not(.mobile) :is(#agfield #agatt, .cc-pjc .box > .ag-att) { gap: 6px; padding: 1px 0 3px }
-body:not(.mobile) :is(#agfield, .cc-pjc .box) .attachment-count { height: 22px; min-height: 0; padding: 0 8px; border-color: transparent; background: var(--ctl-fill); font: 11.5px var(--mono); color: var(--fg) }
+body:not(.mobile) :is(#agfield, .cc-pjc .box) .attachment-count { height: 22px; min-height: 0; padding: 0 8px; border-color: transparent; background: var(--ctl-fill); font: 11.5px var(--chrome); color: var(--fg) }
 
 /* ----- Settings: a glass sheet like the palette, the app's own navigation rows, lists as lit cards.
    It takes the main cards' colour, so the window reads as one surface. -----
    The blur sits on a layer behind, so menus opened inside stay placed against the window. */
-body:not(.mobile) .cc-set { position: relative; isolation: isolate; transform-origin: center; border-color: color-mix(in srgb, var(--fg) 16%, transparent); background: none; box-shadow: 0 30px 80px -10px color-mix(in srgb, var(--shade) 80%, transparent), 0 0 60px -20px color-mix(in srgb, var(--accent) 45%, transparent) }
+body:not(.mobile) .cc-set { position: relative; isolation: isolate; transform-origin: center; border-color: color-mix(in srgb, var(--fg) 16%, transparent); background: none; box-shadow: 0 30px 80px -10px color-mix(in srgb, var(--shade) 80%, transparent), 0 0 60px -20px color-mix(in srgb, var(--glow) 45%, transparent) }
 @media (prefers-reduced-motion: no-preference) { body:not(.mobile) .cc-set { animation: sheet-in var(--dur-pop) var(--ease-out) } }
 body:not(.mobile) .cc-set::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--lit), color-mix(in srgb, var(--ink) max(92%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
 body:not(.mobile) .cc-set .dset-nav { border-right: 0; background: color-mix(in srgb, var(--deep) 60%, transparent) }
 body:not(.mobile) .cc-set .dset-nav > b, body:not(.mobile) .cc-set .dset-top b { font-size: 14px }
 body:not(.mobile) .cc-set .dset-pages .cc-si { padding: 5px 10px; border-radius: var(--radius-sm) }
 body:not(.mobile) .cc-set .dset-pages .cc-si[aria-current="true"] { background: var(--ctl-fill-hi); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent) }
-body:not(.mobile) .cc-set .dset-pages .cc-si.sub { font-family: var(--mono); font-size: 11.5px }
+body:not(.mobile) .cc-set .dset-pages .cc-si.sub { font-family: var(--chrome); font-size: 11.5px }
 body:not(.mobile) .cc-set .dset-top { border-bottom: 0; padding-bottom: 6px }
-body:not(.mobile) .cc-set :is(.dset-ver, .dset-top kbd, .dmc-head .dmuted, .dmt .l1 .spec, .dmt .l1 .seen, .dsec) { font-family: var(--mono); font-size: 11px }
-body:not(.mobile) .cc-set :is(.dsec, .dskins > small) { font-family: var(--mono); color: var(--dim); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase }
+body:not(.mobile) .cc-set :is(.dset-ver, .dset-top kbd, .dmc-head .dmuted, .dmt .l1 .spec, .dmt .l1 .seen, .dsec) { font-family: var(--chrome); font-size: 11px }
+body:not(.mobile) .cc-set :is(.dsec, .dskins > small) { font-family: var(--chrome); color: var(--dim); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
 body:not(.mobile) .cc-set :is(.dset-box, .dbox) { border: 0; border-radius: var(--radius); background: var(--lit), color-mix(in srgb, var(--fg) 3.5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent) }
 body:not(.mobile) .cc-set .dbox { padding: 14px 16px }
 body:not(.mobile) .cc-set .dset-tabs { border-color: color-mix(in srgb, var(--fg) 7%, transparent); background: var(--ctl-fill) }
-body:not(.mobile) .cc-set .dset-tabs button { height: calc(var(--ctl-h) - 2px); padding: 0 11px; font-family: var(--mono); font-size: 11.5px }
+body:not(.mobile) .cc-set .dset-tabs button { height: calc(var(--ctl-h) - 2px); padding: 0 11px; font-family: var(--chrome); font-size: 11.5px }
 body:not(.mobile) .cc-set .dset-tabs button[aria-selected="true"] { background: var(--ctl-fill-hi) }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) :is(.mcp-servers, .cc-routines) .cc-line:not(:hover, :focus-within) .r, body:not(.mobile) .dnamed:not(:hover, :focus-within) .dbtn, body:not(.mobile) .pm-machine:has(> .pm-body):not(:hover, :focus-within) .pm-head > .pm-actions, body:not(.mobile) .ap-sheet :is(.ap-row:not(:hover, :focus-within, :focus-visible) .acts, .ap-rm:not(:hover, :focus-within, :focus-visible)) .dbtn, body:not(.mobile) .mcard:not(:hover, :focus-within) .act:not(.keep) { opacity: 0 }
@@ -457,7 +468,7 @@ body:not(.mobile) :is(.dmnv, .dmag) { border-color: transparent; background: var
 body:not(.mobile) .dmt-t { border-radius: var(--radius-sm); background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 9%, transparent) }
 
 /* ----- Session usage in the header: a context meter, then tokens and spend as number and unit ----- */
-body:not(.mobile) .dhead .aguse { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; max-width: none; font-family: var(--mono); font-size: 11px; white-space: nowrap }
+body:not(.mobile) .dhead .aguse { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 12px; max-width: none; font-family: var(--chrome); font-size: 11px; white-space: nowrap }
 /* The usage keeps its width until the row is too narrow for the plugin (style.css), then it gives way to the state and the title. */
 @container aghead (max-width: 660px) { body:not(.mobile) .dhead .aguse { flex-shrink: 1; overflow: clip } }
 .aguse > span { display: inline-flex; align-items: baseline; gap: 5px }
@@ -478,8 +489,8 @@ body:not(.mobile) .agpstrip[data-dock="right"] .agtab { width: var(--ctl-h); hei
 /* ----- Boards, the projects page and lists: lit cards without rules, mono labels and details ----- */
 body:not(.mobile) .cc-mstrip { gap: 4px; border: 0; background: none; overflow: visible }
 body:not(.mobile) .cc-mstrip > .m { height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill) }
-body:not(.mobile) .cc-mstrip > .m > span, body:not(.mobile) :is(.bd-card .sub, .bd-card .ft, .pj-card .f, .pj-card .h .run, .pj-org h3 small, .pj-li.nav .c, .pj-list .note, .tl-it small, .tl-m h5, .tl-empty, .tl-m > p, .bd-tag, .bd-deck > .meta, .bd-who, .tm-owners, .tm-note, .tm-step) { font-family: var(--mono); font-size: 11px }
-body:not(.mobile) .bd-lane > h4 { font-family: var(--mono); font-size: 10.5px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase }
+body:not(.mobile) .cc-mstrip > .m > span, body:not(.mobile) :is(.bd-card .sub, .bd-card .ft, .pj-card .f, .pj-card .h .run, .pj-org h3 small, .pj-li.nav .c, .pj-list .note, .tl-it small, .tl-m h5, .tl-empty, .tl-m > p, .bd-tag, .bd-deck > .meta, .bd-who, .tm-owners, .tm-note, .tm-step) { font-family: var(--chrome); font-size: 11px }
+body:not(.mobile) .bd-lane > h4 { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
 body:not(.mobile) :is(.bd-card, .pj-card) { border-color: transparent }
 body:not(.mobile) :is(.bd-card, .pj-card, .pm-machine, .mcard), body:not(.mobile) :is(.cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel) { background: var(--lit), var(--card-fill) }
 body:not(.mobile) :is(.bd-card, .bd-deck:not(.expanded)):focus-visible { border-color: transparent; background: var(--lit), var(--card-fill-hi) }
@@ -546,7 +557,7 @@ body:not(.mobile) .painted-empty > .painted-art { display: var(--paintings); pos
 body:not(.mobile) .painted-empty > .cc-empty { position: relative; isolation: isolate; width: min(340px, 100%); justify-items: start; gap: 8px; padding: 20px 22px; border: 0; border-radius: var(--radius); background: none; text-align: left }
 body:not(.mobile) .painted-empty > .cc-empty::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: color-mix(in srgb, var(--ink) max(80%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent), 0 24px 70px -12px color-mix(in srgb, var(--shade) 60%, transparent) }
 body:not(.mobile) .painted-empty > .cc-empty b { font-size: 16px; font-weight: 600 }
-body:not(.mobile) .painted-empty > .cc-empty > span { font-family: var(--mono); font-size: 11.5px; line-height: 1.5 }
+body:not(.mobile) .painted-empty > .cc-empty > span { font-family: var(--chrome); font-size: 11.5px; line-height: 1.5 }
 body:not(.mobile) .painted-empty > .cc-empty > :is(.dbtn, .pri) { margin-top: 6px }
 
 /* ----- Add a project: the three ways as tiles, then what the machines found as plain rows whose
@@ -555,19 +566,19 @@ body:not(.mobile) .ap-ways { display: grid; grid-template-columns: repeat(3, min
 body:not(.mobile) .ap-ways .dbtn { display: grid; justify-items: start; gap: 2px; height: auto; min-height: 0; padding: 10px 12px; border: 0; text-align: left; white-space: normal }
 body:not(.mobile) .ap-ways .dbtn b { font-family: var(--body); font-size: 13px; font-weight: 600 }
 body:not(.mobile) .ap-ways .dbtn span { display: block; font-size: 11px; font-weight: 400; color: var(--dim) }
-body:not(.mobile) .ap-sheet .am-label { margin: 18px 0 6px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
+body:not(.mobile) .ap-sheet .am-label { margin: 18px 0 6px; font-family: var(--chrome); font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
 body:not(.mobile) .ap-sheet .ap-remote .am-label { padding: 12px 10px 4px; background: none }
 body:not(.mobile) .ap-q { height: 30px; padding: 0 10px; border: 0; background: var(--ctl-fill); font-size: 12.5px }
-body:not(.mobile) .ap-q::placeholder { font-family: var(--mono); font-size: 11.5px }
-body:not(.mobile) .ap-bar { font-family: var(--mono); font-size: 11.5px }
+body:not(.mobile) .ap-q::placeholder { font-family: var(--chrome); font-size: 11.5px }
+body:not(.mobile) .ap-bar { font-family: var(--chrome); font-size: 11.5px }
 body:not(.mobile) .ap-results { border: 0; background: none }
 body:not(.mobile) .ap-sheet .ap-list { padding: 0; background: none }
 body:not(.mobile) .ap-sheet :is(.ap-row, .ap-rm) { padding: 7px 10px; border-top: 0; border-radius: var(--radius-sm) }
 body:not(.mobile) .ap-sheet :is(.ap-row, .ap-rm):is(:focus-within, :focus-visible, [aria-selected="true"]) { background: var(--ctl-fill) }
-body:not(.mobile) .ap-sheet .ap-row .m, body:not(.mobile) .ap-rm .m { font-family: var(--mono); font-size: 11px; color: var(--dim) }
+body:not(.mobile) .ap-sheet .ap-row .m, body:not(.mobile) .ap-rm .m { font-family: var(--chrome); font-size: 11px; color: var(--dim) }
 body:not(.mobile) .ap-sheet .ap-row .m b { color: var(--muted) }
-body:not(.mobile) .ap-results .am-sub, body:not(.mobile) .ap-results .am-wait { padding: 2px 0; font-family: var(--mono); font-size: 11.5px; color: var(--dim) }
-body:not(.mobile) .ap-sheet .ap-remote summary, body:not(.mobile) .ap-sync summary { padding: 6px 0; font-family: var(--mono); font-size: 11px; color: var(--dim) }
+body:not(.mobile) .ap-results .am-sub, body:not(.mobile) .ap-results .am-wait { padding: 2px 0; font-family: var(--chrome); font-size: 11.5px; color: var(--dim) }
+body:not(.mobile) .ap-sheet .ap-remote summary, body:not(.mobile) .ap-sync summary { padding: 6px 0; font-family: var(--chrome); font-size: 11px; color: var(--dim) }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) .ap-sheet :is(.ap-row, .ap-rm):hover { background: var(--ctl-fill) }
   body:not(.mobile) .ap-sheet .ap-remote summary:hover, body:not(.mobile) .ap-sync summary:hover { color: var(--fg) }
@@ -617,7 +628,7 @@ body:not(.mobile) .bd-answers .dbtn > span { min-width: 0; overflow: hidden; tex
 body:not(.mobile) .bd-lanes.spread > .bd-lane { flex: 1 1 0; max-width: none }
 body:not(.mobile) .bd-lanes.spread > .bd-lane.empty { flex: 0 0 180px }
 body:not(.mobile) .pj-org { gap: 6px; margin-bottom: 18px }
-body:not(.mobile) :is(.pj-org h3, .bd-projects .cc-sec h4) { font-family: var(--mono); font-size: 11.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--muted) }
+body:not(.mobile) :is(.pj-org h3, .bd-projects .cc-sec h4) { font-family: var(--chrome); font-size: 11.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--muted) }
 body:not(.mobile) .pj-org ~ .pj-add { display: none }
 /* A machine card's actions show when it is pointed at or focused. */
 @media (hover: hover) and (pointer: fine) {
@@ -637,7 +648,7 @@ body:not(.mobile) .pl-row.found .r .dim { min-width: 0; overflow: hidden; text-o
 }
 
 /* A project's team: the board's filter chips, the Team page and the join sheet. */
-body:not(.mobile) .tm-filter .dchip { min-height: 22px; padding: 0 8px; font-family: var(--mono); font-size: 11px; color: var(--muted) }
+body:not(.mobile) .tm-filter .dchip { min-height: 22px; padding: 0 8px; font-family: var(--chrome); font-size: 11px; color: var(--muted) }
 body:not(.mobile) .tm-filter .dchip[aria-pressed="true"] { color: var(--fg); box-shadow: none }
 body:not(.mobile) :is(.tm-invite, .tm-code) { background: var(--lit), var(--card-fill) }
 body:not(.mobile) .tm-code { background: color-mix(in srgb, var(--ink) 60%, transparent) }
@@ -655,7 +666,7 @@ body:not(.mobile) .dict-dots i { width: 3px; height: 3px; border-radius: 50%; ba
 body:not(.mobile) .dict-dots i:nth-child(2) { animation-delay: .15s }
 body:not(.mobile) .dict-dots i:nth-child(3) { animation-delay: .3s }
 body:not(.mobile) .dict-canvas:not([hidden]) { display: block; position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; border-radius: inherit }
-body:not(.mobile) .dict-status { display: inline-flex; align-items: center; gap: 6px; position: absolute; top: 7px; right: 10px; z-index: 3; max-width: 60%; padding: 1px 5px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--elev) 82%, transparent); font: 500 11.5px/1.2 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); pointer-events: none; opacity: 0; transform: translateY(-2px); transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), color var(--dur-pop) var(--ease-out) }
+body:not(.mobile) .dict-status { display: inline-flex; align-items: center; gap: 6px; position: absolute; top: 7px; right: 10px; z-index: 3; max-width: 60%; padding: 1px 5px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--elev) 82%, transparent); font: 500 11.5px/1.2 var(--chrome); font-variant-numeric: tabular-nums; color: var(--muted); pointer-events: none; opacity: 0; transform: translateY(-2px); transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), color var(--dur-pop) var(--ease-out) }
 body:not(.mobile) .dict-status.shown { opacity: 1; transform: none }
 body:not(.mobile) .dict-status .dot { flex: none; width: 5.5px; height: 5.5px; border-radius: 50%; background: var(--fg) }
 body:not(.mobile) .dict-status.listening .dot { animation: dict-pulse 1.4s var(--ease-in-out) infinite; will-change: transform, opacity }
@@ -683,13 +694,13 @@ body:not(.mobile) .dict-trigger { flex: none; height: var(--ctl-h); padding: 0 8
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .dict-trigger:hover:not([data-disabled]) { border-color: var(--border-hi); background: var(--elev) } }
 body:not(.mobile) .dict-trigger[data-pressed], body:not(.mobile) .dict-trigger[aria-expanded="true"], body:not(.mobile) .dict-trigger[data-focus-visible] { border-color: var(--accent) }
 body:not(.mobile) .dict-trigger[data-disabled] { opacity: .55 }
-body:not(.mobile) .dict-trigger .src { font: 500 10.5px/16px var(--mono); padding: 0 5px; border-radius: calc(var(--radius-sm) * .8); background: var(--ctl-fill); color: var(--muted) }
+body:not(.mobile) .dict-trigger .src { font: 500 10.5px/16px var(--chrome); padding: 0 5px; border-radius: calc(var(--radius-sm) * .8); background: var(--ctl-fill); color: var(--muted) }
 body:not(.mobile) .dict-trigger .src.local { color: color-mix(in srgb, var(--accent) 55%, var(--fg)); background: color-mix(in srgb, var(--accent) 16%, transparent) }
 body:not(.mobile) .dict-trigger > svg { flex: none; color: var(--muted) }
 body:not(.mobile) .dict-popover { position: relative; z-index: 60; width: 316px; max-width: calc(100vw - 24px); padding: 5px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--fg) 14%, var(--border)); color: var(--fg); box-shadow: inset 0 1px 0 var(--lit-edge), 0 16px 40px color-mix(in srgb, var(--shade) 55%, transparent); font: 12.5px var(--body); overflow: hidden; outline: none; transform-origin: var(--trigger-anchor-point, top left) }
 body:not(.mobile) .dict-popover::before { content: ""; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--elev) max(84%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
 body:not(.mobile) .dict-menu, body:not(.mobile) .dict-sec { outline: none }
-body:not(.mobile) .dict-sec-hd { padding: 7px 9px 4px 29px; font: 500 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
+body:not(.mobile) .dict-sec-hd { padding: 7px 9px 4px 29px; font: 500 var(--label-size)/1 var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
 body:not(.mobile) .dict-sep { height: 1px; margin: 4px 5px; border: 0; background: var(--border) }
 body:not(.mobile) .dict-opt { padding: 6px 9px; border-radius: var(--radius-sm); display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; column-gap: 6px; outline: none; cursor: default }
 body:not(.mobile) .dict-opt[data-focused] { background: color-mix(in srgb, var(--fg) 8%, transparent) }
@@ -700,7 +711,7 @@ body:not(.mobile) .dict-opt[data-selected] .chk { visibility: visible }
 body:not(.mobile) .dict-opt .main { min-width: 0; display: flex; align-items: baseline; gap: 6px }
 body:not(.mobile) .dict-opt .nm { font-size: 12.5px; font-weight: 500; color: var(--fg); white-space: nowrap }
 body:not(.mobile) .dict-opt .meta { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-body:not(.mobile) .dict-opt .tag { font: 500 10.5px/16px var(--mono); padding: 0 6px; border-radius: calc(var(--radius-sm) * .8); background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
+body:not(.mobile) .dict-opt .tag { font: 500 10.5px/16px var(--chrome); padding: 0 6px; border-radius: calc(var(--radius-sm) * .8); background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
 body:not(.mobile) .dict-opt .tag.ready { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
 body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim); padding-right: 2px }
 
@@ -712,7 +723,7 @@ body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim
 :root[data-skin="studio"] body:not(.mobile) .cc-brand > b { font-family: var(--body); font-weight: 600; letter-spacing: -.01em }
 :root[data-skin="studio"] body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])) { border-radius: 12px }
 :root[data-skin="studio"] body:not(.mobile) .cc-si { padding: 7px 10px; border-radius: var(--radius-sm) }
-:root[data-skin="studio"] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: none }
+:root[data-skin="studio"] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: none }
 :root[data-skin="studio"] body:not(.mobile) :is(.dchip, .chip) { border-radius: 999px }
 :root[data-skin="studio"] body:not(.mobile) .cc-mstrip { border-radius: 12px }
 :root[data-skin="studio"] body:not(.mobile) .pj-board { padding: 4px 20px 136px; gap: 16px }
@@ -731,7 +742,7 @@ body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim
    cards; elsewhere the solid base tokens keep contrast and readability intact. ----- */
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) { --radius: 11px; --radius-sm: 8px }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-si { border-radius: var(--radius-sm) }
-:root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .75), transparent), inset 2px 0 0 var(--accent) }
+:root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .75), transparent), inset 2px 0 0 var(--accent) }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(#agfield#agfield.dinput.small, .cc-pjc .box, .cc-pjc.centered .box) { border-radius: 12px; border-color: color-mix(in srgb, var(--fg) 16%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent), 0 12px 32px -10px color-mix(in srgb, var(--shade) 45%, transparent) }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .dcoderen.user { border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .55), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) { --pane-bg: transparent }
@@ -748,16 +759,9 @@ html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set .dset-box, .cc-set .dbox) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent) }
 
 /* Project manager: the Agent | Manager switch, the bar above the composer, and the card tag. */
-body:not(.mobile) .pm-mode:not([hidden]) { display: inline-flex; margin-right: 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden }
-body:not(.mobile) .pm-mode .dbtn { min-height: 22px; padding: 0 8px; border-radius: 0; background: none; font: 11.5px var(--mono); color: var(--muted) }
-body:not(.mobile) .pm-mode .dbtn[aria-pressed="true"] { background: var(--ctl-fill-hi); color: var(--fg) }
-body:not(.mobile) .pm-bar { display: block; margin: 0 10px; padding: 8px 12px 9px; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--ctl-fill); box-shadow: inset 0 1px 0 var(--lit) }
-body:not(.mobile) .pm-head { display: flex; align-items: center; gap: 8px; font: 11px var(--mono); color: var(--muted) }
-body:not(.mobile) .pm-head b { font-weight: 500; color: var(--fg) }
-body:not(.mobile) .pm-line { margin-top: 5px; font-family: var(--body); font-size: 12.5px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 body:not(.mobile) .pm-kids { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px }
-body:not(.mobile) .pm-kid { display: inline-flex; align-items: center; gap: 5px; max-width: 18em; min-height: 0; padding: 2px 7px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; font: 10px var(--mono); color: var(--accent); vertical-align: 1px }
+body:not(.mobile) .pm-kid { display: inline-flex; align-items: center; gap: 5px; max-width: 18em; min-height: 0; padding: 2px 7px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--muted); font: 11px var(--chrome); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+body:not(.mobile) .pm-tag { display: inline-block; margin-left: 6px; padding: 0 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; font: 10px var(--chrome); color: var(--accent); vertical-align: 1px }
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .pm-kid:hover { background: var(--ctl-fill-hi); color: var(--fg) } }
 
 /* A manager's activity log: one line per outcome. */
@@ -767,7 +771,7 @@ body:not(.mobile) .mrow.new { animation: mrow-in var(--dur-move) var(--ease-out)
 body:not(.mobile) :is(.mrow, .mphase) { --mgap: 12px; margin-block: calc(var(--mgap) / -2) }
 :root[data-skin="studio"] body:not(.mobile) :is(.mrow, .mphase) { --mgap: 18px }
 body:not(.mobile) .mrow { padding-block: calc(var(--mgap) / 2) }
-body:not(.mobile) .mphase { padding: calc(var(--mgap) / 2 + 8px) 0 calc(var(--mgap) / 2 - 3px); font: 11px var(--mono); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
+body:not(.mobile) .mphase { padding: calc(var(--mgap) / 2 + 8px) 0 calc(var(--mgap) / 2 - 3px); font: 11px var(--chrome); font-variant: small-caps; letter-spacing: .04em; color: var(--dim) }
 body:not(.mobile) .mphase:not(:has(.mt)) { padding: 0; min-height: var(--mgap) }
 @keyframes mrow-in { from { opacity: 0; transform: translateY(4px) } }
 body:not(.mobile) .ml { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: clip }
@@ -781,19 +785,19 @@ body:not(.mobile) .mw { color: var(--lc, var(--accent)); font-weight: 550 }
 body:not(.mobile) .mv { color: var(--muted) }
 body:not(.mobile) .mm { color: var(--fg) }
 body:not(.mobile) .mrow.failed :is(.mm, .mv) { color: var(--err) }
-body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--ctl-fill-hi); font: 11.5px var(--mono); color: var(--fg); transition: scale var(--dur-press) var(--ease-out) }
+body:not(.mobile) .mchip { all: unset; cursor: default; box-sizing: border-box; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); background: var(--ctl-fill-hi); font: 11.5px var(--chrome); color: var(--fg); transition: scale var(--dur-press) var(--ease-out) }
 body:not(.mobile) .mchip:active { scale: .97 }
 body:not(.mobile) .mchip:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px }
 body:not(.mobile) .mchip .ki { display: inline-flex; opacity: .8 }
-body:not(.mobile) .madd { color: var(--ok); font: 11.5px/20px var(--mono) } body:not(.mobile) .mdel { color: var(--err); font: 11.5px/20px var(--mono) }
-body:not(.mobile) .mbadge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); font: 11.5px var(--mono); color: var(--muted); background: var(--ctl-fill-hi) }
+body:not(.mobile) .madd { color: var(--ok); font: 11.5px/20px var(--chrome) } body:not(.mobile) .mdel { color: var(--err); font: 11.5px/20px var(--chrome) }
+body:not(.mobile) .mbadge { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: var(--radius-sm); font: 11.5px var(--chrome); color: var(--muted); background: var(--ctl-fill-hi) }
 body:not(.mobile) .mbadge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent) }
 body:not(.mobile) .mbadge.err { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent) }
-body:not(.mobile) .mn { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; font: 11px var(--mono); color: var(--dim) }
+body:not(.mobile) .mn { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; font: 11px var(--chrome); color: var(--dim) }
 body:not(.mobile) .mn svg { transition: transform var(--dur-move) var(--ease-out) }
 body:not(.mobile) .mrow.open .mn svg { transform: rotate(90deg) }
 body:not(.mobile) .mrow:not(.open, :focus-within) .mn svg { opacity: 0 }
-body:not(.mobile) .mrow > .entry-time { font: 11px var(--mono); color: var(--dim); padding-top: 2px }
+body:not(.mobile) .mrow > .entry-time { font: 11px var(--chrome); color: var(--dim); padding-top: 2px }
 body:not(.mobile) .msteps { grid-column: 1 / -1; margin: 4px 0 2px; padding-left: 10px; border-left: 1px solid var(--border) }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) .mrow:hover { background: var(--ctl-fill) }

@@ -1,41 +1,39 @@
-import { projectName, foldKey, parseFolded, sideProjects, splitOnTop, type GroupHeading, type OrgHeading, type Placed, type Project } from "../../stores/project/projects-state.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { WINDOWS, onPhone, isMobile } from "../../ui/platform.ts";
-// The sidebar: its groups (pinned, views, projects, machines).
-import { onClosing } from "../../stores/agents/closing.ts";
+// The sidebar: the projects in use with their conversations, and the pages around them.
+import { onClosing, sessionVisible } from "../../stores/agents/closing.ts";
 import { plural } from "../../ui/format.ts";
 import { openPalette } from "./palette.tsx";
-import { S, type View } from "../../stores/bar/core.ts";
-import { openMenu, type MenuItem } from "../../ui/menu.tsx";
+import { S, type View, windowRequests } from "../../stores/bar/core.ts";
 import { ALL } from "../../stores/terminals/terminal-list.ts";
 import { state, stuck, type SidebarGroup, groups, listsChanged, sessionsChanged, syncChanged } from "../../stores/center/state.ts";
 import { allTerms, termsChanged } from "../../parts/center/allterms.ts";
-import { currentLocation, go, drawTop, aloneProject, windowAlone, openFromMain } from "../../parts/center/nav.ts";
+import { currentLocation, go, drawTop, aloneProject, openFromMain } from "../../parts/center/nav.ts";
 import { fsync, syncProjectFollow } from "../../parts/project/sections.ts";
 import { conflictList } from "../../parts/project/filesync.ts";
-import { projectRail } from "../../screens/project/loads.tsx";
+import { noteRecent, projectRail } from "../../screens/project/loads.tsx";
 import { railSessions } from "../../parts/project/sessionsload.ts";
-import { openAddMachine, openProjects, addProject } from "../../parts/project/addflow.ts";
+import { openProjects, addProject } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
-import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
-import { IC, Icon } from "../../ui/icons.tsx";
+import { projectWindowProps } from "../../parts/project/projectops.ts";
+import { IC } from "../../ui/icons.tsx";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
-import { type Rail, railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
+import { railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
-import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink } from "./sidebar-shell.tsx";
-import { SidebarProjectRow } from "./sidebar-rows.tsx";
+import { SidebarShell, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink, type SideTool } from "./sidebar-shell.tsx";
+import { SidebarChatRow, SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
-import { useBuildCapabilities } from "../../ui/tauri.ts";
-import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
-import { SidebarMachine } from "../../screens/machines/sidebar-machine-view.tsx";
 import { jump } from "../../screens/center/home.tsx";
-import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
-import { runningKey } from "../../stores/agents/running-state.ts";
+import { runningKey, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { sidebarProjects, type SidebarProject } from "../../stores/center/sidebar-state.ts";
+import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
+import { closeAgentSession } from "../../parts/session/session.tsx";
+import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { pluginsStore } from "../../stores/plugins/plugins-state.ts";
 
 function registerSidebarGroup<T>(name: string, group: SidebarGroup<T>) {
@@ -62,18 +60,13 @@ export function projectHere() {
 
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
-/// Draws a project's sessions in place of the sidebar while one of them shows, or the sidebar again. The project's page opened from them keeps
-/// them beside it. A project window, which has no sidebar, shows its project's sessions on every
-/// page. The phone layout has no column for them. Their reads redraw only this.
+/// Draws a project window's sessions in its left column: that window has no sidebar. The main
+/// window lists every project's conversations in the sidebar instead. Their reads redraw only this.
 export function drawRail() {
-  const view = currentLocation()?.view, side = shell.getState().side, shown = railProject(side.rail);
-  const project = aloneProject() ?? (windowAlone ? null : view === "pane" ? projectHere()?.project ?? null
-    : view === "projects" && shown && !side.railHidden && state.picked === shown ? shown : null);
-  const rail: Rail | null = onPhone() || isMobile() ? null
-    : project ? { kind: "project", project } : null;
-  setRail(rail);
+  const project = onPhone() || isMobile() ? null : aloneProject();
+  setRail(project ? { kind: "project", project } : null);
   syncProjectFollow();
-  placeWindowParts({ rail: rail ? projectRail(rail.project, openKey()) : null });
+  placeWindowParts({ rail: project ? projectRail(project, openKey()) : null });
 }
 
 sessionsRead.add(() => {
@@ -99,12 +92,10 @@ document.addEventListener("keydown", e => {
 export function drawSide() {
   const home = state.home, location = currentLocation()?.view;
   const links: SideLink[] = [
+    { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: shortcut("Ctrl+N", "⌘N") },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
-    { svg: IC.home, label: "Home", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
+    { svg: IC.grid, label: "All work", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
   ];
-  const terms = allTerms.list(ALL);
-  if (home?.machines && terms) links.push({ svg: IC.term, label: "Terminals", count: terms.length, current: location === "terminals", open: () => go("terminals") });
-  if (home?.machines && !onPhone() && !isMobile()) links.push({ svg: IC.timeline, label: "Timeline", count: 0, current: location === "timeline", open: () => go("timeline") });
   if (!onPhone() && !isMobile()) {
     for (const view of pluginsStore.getState().views) {
       if (view.shortcut !== "home") continue;
@@ -119,76 +110,28 @@ export function drawSide() {
     if (items != null) side.push(<SidebarGroupView key={name} name={name} group={{ title: "", ...g, items }} />);
   }
 
+  const tools: SideTool[] = [{ svg: IC.gear, label: "Settings", current: false, open: () => go("pane", "settings") }];
+  if (home?.machines && allTerms.list(ALL)) tools.push({ svg: IC.term, label: "Terminals", current: location === "terminals", open: () => go("terminals") });
+  if (home?.machines && !onPhone() && !isMobile()) tools.push({ svg: IC.timeline, label: "Timeline", current: location === "timeline", open: () => go("timeline") });
+
   drawRail();
-  placeWindowParts({ sidebar: <SidebarShell links={links} groups={side} footer={footer(home?.machines)} addMachine={openAddMachine} /> });
+  placeWindowParts({ sidebar: <SidebarShell links={links} groups={side} tools={tools} footer={footer(home?.machines)} machines={() => jump("sec-machines")} /> });
   if (currentLocation()?.view === "pane") drawTop();
 }
 
 function footer(machines: MachineCard[] | null | undefined): SideFooter {
-  const action = machines ? "add" : null;
-  if (!state.home) return { dot: stuck() ? "bad" : "off", text: stuck() ? "Not connected" : "Connecting to your machines…", action };
-  if (!machines) return { dot: null, text: "Machines unavailable", action };
-  if (!machines.length) return { dot: null, text: "No machines linked", action };
+  if (!state.home) return { dot: stuck() ? "bad" : "off", text: stuck() ? "Not connected" : "Connecting to your machines…" };
+  if (!machines) return { dot: null, text: "Machines unavailable" };
+  if (!machines.length) return { dot: null, text: "No machines linked" };
   const dialing = machines.filter(m => m.connecting).map(m => m.name);
-  if (dialing.length) return { dot: "dial", text: `Connecting to ${dialing[0]}${dialing.length > 1 ? ` and ${dialing.length - 1} more` : ""}…`, title: dialing.join(", "), action };
-  return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${plural(machines.length, "machine", "machines")} online`, action };
+  if (dialing.length) return { dot: "dial", text: `Connecting to ${dialing[0]}${dialing.length > 1 ? ` and ${dialing.length - 1} more` : ""}…`, title: dialing.join(", ") };
+  return { dot: "on", count: machines.filter(m => m.online).length, text: ` of ${plural(machines.length, "machine", "machines")} online` };
 }
 
-/// The projects pinned to the top, the rows of the Pinned group.
-function pinnedProjects(): Placed<Project>[] {
-  const rows = projectRows();
-  if (!rows) return [];
-  return splitOnTop(rows, state.top).onTop;
-}
+type SideRow = { kind: "project"; row: SidebarProject } | { kind: "chat"; project: string; chat: RunningAgent } | { kind: "more"; project: string; count: number } | { kind: "all"; count: number };
 
-function projectReact(project: Placed<Project>, label: string, pinned: boolean, indented: boolean) {
-  return <SidebarProjectRow project={project} label={label} pinned={pinned} indented={indented} conflicts={conflictList(fsync.detail(project.name)).length}
-    current={currentLocation()?.view === "projects" && state.picked === project.name}
-    open={() => openFromMain({ view: "projects", arg: { project: project.name } }, project.name)} pin={() => { void setProjectOnTop(project.name, !pinned); }}
-    windowProps={projectWindowProps(project.name)} />;
-}
-registerSidebarGroup<Placed<Project>>("pinned", {
-  order: 2,
-  title: "Pinned",
-  load: pinnedProjects,
-  render: p => projectReact(p, projectName(p), true, false),
-  key: p => `project:${p.name}`,
-});
-
-registerSidebarGroup("views", {
-  order: 6,
-  title: "Beep",
-  load: () => ["settings" as const],
-  key: v => v,
-  render: v => <SidebarItem svg={IC.gear} label="Settings" shortcut={shortcut("Ctrl+,", "⌘,")} open={() => go("pane", v)} />,
-});
-
-/// The project headings folded in the sidebar, kept between launches. Only
-/// the main window has a sidebar.
-const FOLDED_KEY = "beep.sideFolded";
-let folded = parseFolded(getItem(FOLDED_KEY));
-onStorageChange(key => {
-  if (key !== null && key !== FOLDED_KEY) return;
-  folded = parseFolded(getItem(FOLDED_KEY));
-  drawSide();
-});
-
-/// Makes `head` fold the projects under it. Folded, it lights up while it
-/// holds the open project.
-function toggleFold(p: OrgHeading | GroupHeading) {
-  const key = foldKey(p);
-  if (!folded.delete(key)) folded.add(key);
-  setItem(FOLDED_KEY, JSON.stringify([...folded]));
-  drawSide();
-}
-
-function foldItem(p: OrgHeading | GroupHeading): MenuItem {
-  return { label: p.folded ? "Unfold" : "Fold", on: () => toggleFold(p) };
-}
-
-// Imported projects and the folders agents run in. It shows once Home has
-// loaded, empty or not.
-registerSidebarGroup("projects", {
+// The projects in use, each over its open conversations. It shows once Home has loaded, empty or not.
+registerSidebarGroup<SideRow>("projects", {
   order: 5,
   title: "Projects",
   onTitle: () => openProjects(),
@@ -196,53 +139,51 @@ registerSidebarGroup("projects", {
   empty: "No projects yet",
   load: () => {
     const rows = projectRows();
-    // Those pinned to the top show under Pinned instead.
-    return rows ? sideProjects(splitOnTop(rows, state.top).rest, state.groups, folded) : null;
-  },
-  key: p => p.group ? `group:${p.group.id}` : p.org !== undefined ? `org:${p.org}` : `project:${p.name}`,
-  render: p => {
-    if (!p.group && p.org === undefined) return projectReact(p, p.repo ?? projectName(p), false, !!p.repo);
-    const title = p.group ? p.group.name : `${p.org}/`;
-    const label = p.group ? <span className="sidebar-icon" style={{ display: "contents" }}><Icon name="folder" /></span> : null;
-    return <button type="button" className={`cc-org${p.group ? " gp" : ""}`}
-      title={p.group ? `${title}\n${p.group.paths.join(", ")} on every machine` : title} aria-label={title}
-      aria-expanded={!p.folded} aria-current={currentLocation()?.view === "projects" && state.picked && p.folded?.includes(state.picked) ? "true" : undefined}
-      onClick={() => toggleFold(p)} onContextMenu={(event: React.MouseEvent) => {
-        const native = event.nativeEvent;
-        if (p.group) { const grp = p.group; void import("../../screens/project/groups.tsx").then(m => m.groupMenu(native, grp, [foldItem(p)])); }
-        else openMenu(native, p.org ?? "", [foldItem(p)]);
-      }}>
-      <span className={`twist${p.folded ? "" : " open"}`}><Icon name="twist" /></span>{label}<span className="tt">{title}</span>
-    </button>;
-  },
+    if (!rows) return null;
+    const here = projectHere()?.project ?? (currentLocation()?.view === "projects" ? state.picked : null);
+    const { shown, hidden } = sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here);
+    const items = shown.flatMap((row): SideRow[] => [
+      { kind: "project", row },
+      ...row.chats.map((chat): SideRow => ({ kind: "chat", project: row.project.name, chat })),
+      ...(row.more ? [{ kind: "more", project: row.project.name, count: row.more } as const] : []),
+    ]);
 
-});
-
-// The machines Home lists, each with its online dot. It shows once Home has
-// loaded, empty or not.
-registerSidebarGroup<MachineCard | { thisMac: MacRow }>("machines", {
-  order: 5.5,
-  title: "Machines",
-  onTitle: () => jump("sec-machines"),
-  action: { label: "Add a machine", run: openAddMachine },
-  empty: "No machines yet",
-  load: () => {
-    const machines = state.home?.machines;
-    if (!machines) return null;
-    const mac = useBuildCapabilities.getState().local_host ? thisMacRow(MACHINES.mac, machines) : null;
-    return mac ? [...machines, { thisMac: mac }] : machines;
+    return hidden ? [...items, { kind: "all", count: hidden }] : items;
   },
-  key: m => "thisMac" in m ? "this-mac" : m.id,
-  render: m => <SidebarMachine machine={m} />,
+  key: item => {
+    switch (item.kind) {
+      case "project": return `project:${item.row.project.name}`;
+      case "chat": return runningKey(item.chat);
+      case "more": return `more:${item.project}`;
+      case "all": return "all";
+    }
+  },
+  render: item => {
+    switch (item.kind) {
+      case "project": {
+        const { project, pinned } = item.row, page = { view: "projects", arg: { project: project.name } } as const;
+        return <SidebarProjectRow project={project} pinned={pinned} conflicts={conflictList(fsync.detail(project.name)).length}
+          current={currentLocation()?.view === "projects" && state.picked === project.name}
+          open={() => openFromMain(page, project.name)} start={() => go("pane", { draft: { project: project.name, machine: null } })}
+          windowProps={projectWindowProps(project.name)} />;
+      }
+      case "chat": {
+        const { chat, project } = item;
+        return <SidebarChatRow chat={chat} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)}
+          open={() => { noteRecent(project); openFromMain({ view: "pane", arg: { agent: chat } }, project); }}
+          close={sessionIdle(chat) && sessionOffers(chat).close ? () => void closeAgentSession(chat) : null}
+          menu={event => void sessionMenu(event.nativeEvent, chat, picked => go("pane", { agent: picked }), true)} />;
+      }
+      case "more": return <button type="button" className="cc-si more" onClick={() => openFromMain({ view: "projects", arg: { project: item.project, tile: "agents" } }, item.project)}>{item.count} more</button>;
+      case "all": return <button type="button" className="cc-si more all" onClick={() => openProjects()}>{plural(item.count, "more project", "more projects")}</button>;
+    }
+  },
 });
 
 onClosing(() => drawSide());
 listsChanged.follow(drawSide);
 termsChanged.follow(drawSide);
 syncChanged.follow(drawSide);
-
-// This computer's row in the Machines group waits for the build to say it can host.
-useBuildCapabilities.subscribe(drawSide);
 
 // The project's sessions beside one of them or beside its page show its card.
 sessionsChanged.follow(project => {

@@ -722,11 +722,6 @@ export async function startAgent() {
   }
 }
 
-/// Starts a project's manager session in `cwd` and records what it started on and with.
-export async function startManagerSession(s: Omit<Start, "checkout" | "assistant" | "account">): Promise<Started> {
-  return start({ ...s, checkout: null, assistant: true, account: null });
-}
-
 /// What `agent_begin` takes.
 interface Start {
   machine: string | null;

@@ -61,6 +61,8 @@ import { dialogOpen } from "../../ui/parts.tsx";
 import { startupDrawn, startupStage } from "../../ui/perf.ts";
 import { dropKeptFrame, followHomeFrame } from "../../screens/center/home-frame.ts";
 import { loadViewMemory } from "../../stores/agentpane/view-memory.ts";
+import { noteRecent, recentProjects } from "../../screens/project/loads.tsx";
+import { startProject } from "../../stores/center/sidebar-state.ts";
 import { loadUiStorage } from "../../ui/storage.ts";
 
 const showShortcuts = () => void import("../../ui/shortcutsheet.tsx").then(m => m.toggleShortcuts());
@@ -226,12 +228,19 @@ function onWindowKey(e: KeyboardEvent) {
   }
 }
 
-/// ⌘N: in a project (its page, or one of its sessions) the agent view with an empty conversation
-/// and the project's start input, focused; elsewhere Projects, to pick the project to start in.
+/// ⌘N: the agent view with an empty conversation and the start input, focused, in the project on
+/// screen or the one used last. False without a project to start in.
+function newConversation(): boolean {
+  const to = projectHere(), rows = projectRows() ?? [];
+  const project = to?.project ?? startProject(rows, recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? []);
+  if (project === null) return false;
+  noteRecent(project);
+
+  return go("pane", { draft: { project, machine: to?.machine ?? null } });
+}
+
 function newAgentHere() {
-  const to = projectHere();
-  if (to) return void go("pane", { draft: { project: to.project, machine: to.machine } });
-  go("projects", { project: null });
+  if (!newConversation()) go("home");
 }
 windowRequests.follow(request => {
   switch (request.kind) {
@@ -285,7 +294,8 @@ function start(opening: Opening) {
   dropKeptFrame();
   document.title = windowTitle(opening.alone);
   if (!opening.alone) {
-    showPending(opening.pending, "home");
+    // The window opens ready to type; the phone keeps its Home tab.
+    if (opening.pending !== null || onPhone() || isMobile() || !newConversation()) showPending(opening.pending, "home");
     markCenterReady();
     return;
   }

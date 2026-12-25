@@ -1,62 +1,62 @@
 body.cbody
-  div.cwin.rail-on [aria-label="Beep" role="main"] style(--side-w)
-    div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
-    aside#rail.cc-rail.pj-list [aria-label="Project sessions"]
-      canvas.lilies.painted-art [aria-hidden="true" height="426" width="240"]
+  div.cwin [aria-label="Beep" role="main"] style(--side-w)
+    aside#side.cc-side
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
-        button.dbtn.quiet.rail-back [aria-label="example/widget" title="Back to example/widget" type="button"]
-          span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
-          span.pj-active-name
-            span "example/"
-            b "widget"
-        button.cc-side-toggle [aria-expanded="true" aria-label="Show the sidebar" title="Show the sidebar" type="button"]
+        b "Beep"
+        button.cc-side-toggle [aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar" type="button"]
           span
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
-      input.ip-field.rail-filter [aria-label="Filter sessions" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter sessions" spellcheck="false" type="search" value] value=""
-      div.rail-scroll [data-clear="true"]
-        h4 "Working"
-          span.n "2"
-        div.rail-live
-          button.pj-li [aria-current="true" draggable="true" title="First notification" type="button"]
-            span.lead
+      div#side-content.cc-side-list
+        div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
+          button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "Search"
+            kbd [data-key="⌘K"]
+          button.cc-si [aria-label="All work" title="All work" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "All work"
+        div.cc-grp.projects
+          h3
+            button.cc-gt [type="button"] "Projects"
+            button [aria-label="Add a project" title="Add a project" type="button"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+          div style(display)
+            div.cc-chat.cc-si
+              button.open [aria-label="example/widget" title="example/widget build-box: /srv/project" type="button"]
+                span.tt "example/widget"
+              button.pa [aria-label="New conversation in example/widget" title="New conversation" type="button"]
+                svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            button.cc-conv.cc-si.working [aria-current="true" title="First notification build-box" type="button"]
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
-            span.t
-              b "First notification"
-              span
-            span.r
-              span.cc-running "now"
-                span.drun [aria-label="Working" role="img"]
-                  svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-          button.pj-li [draggable="true" title="Second notification" type="button"]
-            span.lead
+              span.tt "First notification"
+              span.drun.n [aria-label="Working" role="img"]
+                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+            button.cc-conv.cc-si.working [title="Second notification build-box" type="button"]
               span.cc-ag.codex.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
-            span.t
-              b "Second notification"
-              span
-            span.r
-              span.cc-running "now"
-                span.drun [aria-label="Working" role="img"]
-                  svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-      div.rail-card
-        button.dbtn.quiet.rail-card-li [type="button"]
-          svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-          span "Pull requests"
-          small
-        button.dbtn.quiet.rail-card-li [type="button"]
-          svg [fill="none" height="13" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-          span "Issues"
-          small "0 open"
-        button.dbtn.quiet.rail-card-li [type="button"]
+              span.tt "Second notification"
+              span.drun.n [aria-label="Working" role="img"]
+                svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+      div.cc-foot
+        button.dbtn.quiet [aria-label="Settings" title="Settings" type="button"]
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-          span "Actions"
-          small
-        button.dbtn.quiet.rail-card-li [type="button"]
-          svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-          span "Machines"
-          small "1/1"
+        button.dbtn.quiet [aria-label="Terminals" title="Terminals" type="button"]
+          svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        button.dbtn.quiet [aria-label="Timeline" title="Timeline" type="button"]
+          svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        button.machines [title="Machines" type="button"]
+          span "No machines linked"
+    div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
       div.cc-top
         h2#title "Coding agents"

@@ -47,6 +47,8 @@ const RECENT_KEY = "beep.center.recentProjects";
 let recent: string[] = parseRecent(getItem(RECENT_KEY));
 onStorageChange(key => { if (key === null || key === RECENT_KEY) recent = parseRecent(getItem(RECENT_KEY)); });
 
+export const recentProjects = (): readonly string[] => recent;
+
 export function noteRecent(name: string) {
   recent = touchRecent(recent, name);
   setItem(RECENT_KEY, JSON.stringify(recent));

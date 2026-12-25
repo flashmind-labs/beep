@@ -126,12 +126,12 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
   await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: sentinel, exact: true })).toBeVisible();
 }
 
-/// Pushes the projects pinned to the top and waits until the sidebar's Pinned group lists exactly those.
+/// Pushes the projects pinned to the top and waits until the sidebar marks exactly those with a pin.
 export async function pushPinned(page: Page, names: string[]): Promise<void> {
   await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
-  const group = page.locator("#side .cc-grp.pinned");
-  if (!names.length) { await expect(group).toHaveCount(0); return; }
-  for (const name of names) await expect(group.getByRole("button", { name })).toBeVisible();
+  const pinned = page.locator("#side .cc-grp.projects .cc-chat > .open:has(> svg:not(.cc-win-ic))");
+  await expect(pinned).toHaveCount(names.length);
+  for (const name of names) await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name, exact: true }).and(pinned)).toBeVisible();
 }
 
 /// Collects the page's uncaught errors and console errors, without known browser warnings.
@@ -235,8 +235,8 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
         }
       }
     } catch { /* blank page */ }
-    // The first-run screen was answered, and most flows look at Home's lanes.
-    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes" };
+    // The first-run screen was answered, the pane beside a session is open, and most flows look at Home's lanes.
+    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes", "beep.mediaPane.window": JSON.stringify({ hidden: { right: false } }) };
     const overrides = Reflect.get(window, "__BEEP_UI_STORAGE_OVERRIDES__") as Record<string, string | null>[] | undefined;
     if (Array.isArray(overrides)) {
       for (const patch of overrides) {
@@ -293,7 +293,9 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     sync: ["project_sync"], usage: ["usage_get"], accounts: ["agent_accounts"], forge: ["git_items"],
   };
   const handlers = new Map<string, Set<NativeHandler>>();
-  let pending: CenterTarget | ProjectTileTarget | null = (data.responses.center_pending as CenterTarget | ProjectTileTarget | undefined) ?? null;
+  // Most flows start on Home, as the tray's Home opens it. `center_pending: null` opens the window as a launch does.
+  const main = data.windowLabel === "center" && !data.responses.center_window_alone;
+  let pending: CenterTarget | ProjectTileTarget | null = "center_pending" in data.responses ? data.responses.center_pending as CenterTarget | ProjectTileTarget | null : main ? "home" : null;
   let pendingReads = 0;
   const answers: Record<string, unknown> = {
     build_capabilities: { local_host: true, metrics_recording: true, autostart: true, image_clipboard: true, desktop_control: true, option_taps: true },

@@ -43,7 +43,7 @@ const activelyWorking = (r: { status?: string; subagents?: number }) =>
 
 /// When a Running now row last moved: now for an agent in a turn or waiting on
 /// subagents, else its last step or reply (its end, once it stopped).
-const runningAt = (r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number }) =>
+export const runningAt = (r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number }) =>
   activelyWorking(r) ? Date.now() : r.last_activity || r.started_at;
 
 /// Whether a running session has been active since `since` (milliseconds):

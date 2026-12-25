@@ -484,68 +484,8 @@ export function groupMatches(rows: readonly { machines?: readonly { folder: stri
   return (rows || []).filter(p => (p.machines || []).some(m => paths.some(path => inGroupPath(m.folder, path)))).length;
 }
 
-/// An org's heading among the sidebar's projects.
-export interface OrgHeading {
-  org: string;
-  /// Folded: the projects it hides.
-  folded?: string[];
-  group?: undefined;
-  name?: undefined;
-  repo?: undefined;
-  i?: undefined;
-}
-
-/// A group's heading among the sidebar's projects.
-export interface GroupHeading {
-  group: ProjectGroup;
-  /// Folded: the projects it hides.
-  folded?: string[];
-  org?: undefined;
-  name?: undefined;
-  repo?: undefined;
-  i?: undefined;
-}
-
-/// A project row in the sidebar: `repo` is what shows under its heading,
-/// the name after the org's slash, or the whole name under a group's.
-type SideProject<T> = Placed<T> & { repo?: string; org?: undefined; group?: undefined; folded?: undefined };
-
 /// A project row that groups can place: its name and where it is.
 export type Groupable = { name: string; i?: number; machines?: readonly { folder: string }[] | null };
-
-/// The sidebar's project rows: each group with projects in it, as a `{ group }`
-/// heading then its projects by full name, then by GitHub org or user, an `{
-/// org }` heading then that org's projects with `repo` set to the name after
-/// the slash. A heading whose `foldKey` is in `folded` stands alone, naming
-/// the projects it hides.
-export function sideProjects<T extends Groupable>(rows: readonly T[] | null | undefined, groups: readonly ProjectGroup[] | null | undefined = [], folded: ReadonlySet<string> = new Set()): (OrgHeading | GroupHeading | SideProject<T>)[] {
-  const inGroup = new Map<string, SideProject<T>[]>(), orgs = new Map<string, SideProject<T>[]>(), loose: SideProject<T>[] = [];
-  (rows || []).forEach((p, at) => {
-    const i = p.i ?? at;
-    const group = groupOf(p, groups);
-
-    if (group) {
-      if (!inGroup.has(group.id)) inGroup.set(group.id, []);
-      return inGroup.get(group.id)!.push({ ...p, i, repo: projectName(p) });
-    }
-
-    const label = projectName(p);
-    const cut = label.indexOf("/");
-    if (cut <= 0) return loose.push({ ...p, i });
-    const org = label.slice(0, cut);
-    if (!orgs.has(org)) orgs.set(org, []);
-    orgs.get(org)!.push({ ...p, i, repo: label.slice(cut + 1) });
-  });
-  const under = <H extends OrgHeading | GroupHeading>(head: H, list: SideProject<T>[]): (H | SideProject<T>)[] =>
-    folded.has(foldKey(head)) ? [{ ...head, folded: list.map(p => p.name) }] : [head, ...list];
-  const grouped = (groups || []).filter(g => inGroup.has(g.id)).flatMap(group => under({ group }, inGroup.get(group.id)!));
-  return [...grouped, ...[...orgs].flatMap(([org, list]) => under({ org }, list)), ...loose];
-}
-
-/// What remembers a heading as folded; a group's survives a rename.
-export function foldKey(head: OrgHeading | GroupHeading) {
-  return head.group ? `group:${head.group.id}` : `org:${head.org}`;
-}
 
 /// The folded headings as saved; anything unreadable folds nothing.
 export function parseFolded(text: string | null): Set<string> {

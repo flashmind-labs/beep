@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createStore, useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
-import { WINDOWS } from "../../ui/platform.ts";
+import { WINDOWS, isMobile, onPhone } from "../../ui/platform.ts";
 import { SIDEBAR, WidthGrip } from "../../ui/width-grip.tsx";
 import { onStorageChange } from "../../ui/storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
@@ -12,7 +12,7 @@ import { HazeArt } from "../../ui/painted-art.tsx";
 import type { ViewName } from "../../stores/center/state.ts";
 
 /// The places of the window that modules fill.
-export type ShellPart = "opening" | "sidebar" | "mobile-back" | "project-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
+export type ShellPart = "sidebar" | "mobile-back" | "project-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
   | "mobile-settings" | "home" | "home-composer" | "voice" | "pages" | "mobile-tabs" | "palette" | "rail" | "timeline";
 
 interface Shell {
@@ -206,13 +206,13 @@ function SideShow({ place }: { place: "top" | "agent" }) {
 
 function HomeBox() {
   const hidden = useStore(shell, s => s.view !== null && s.view !== "home");
-  const initial = useStore(shell, s => s.view === null);
-  const opening = useStore(shell, s => s.parts.opening);
+  // A desktop window does not open on Home, so Home stays out until it is asked for.
+  const waiting = useStore(shell, s => s.view === null) && !onPhone() && !isMobile();
   const home = useStore(shell, s => s.parts.home);
   const composer = useStore(shell, s => s.parts["home-composer"]);
   return <div className="cc-box" id="home-box" hidden={hidden} ref={refs.homeBox}>
-    <div className="cc-view" id="view" ref={refs.view}>{initial && opening ? opening : home}</div>
-    {(!initial || !opening) && composer}
+    <div className="cc-view" id="view" ref={refs.view}>{!waiting && home}</div>
+    {!waiting && composer}
   </div>;
 }
 

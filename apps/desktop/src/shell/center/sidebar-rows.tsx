@@ -1,23 +1,33 @@
-import { memo } from "react";
+import { memo, type MouseEvent } from "react";
 import { conflictCount } from "../../parts/project/filesync.ts";
-import { projectName } from "../../stores/project/projects-state.ts";
-import { spoken } from "../../ui/format.ts";
-import { Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
-import { WindowMark } from "../../ui/kit.tsx";
-import type { Placed, Project } from "../../stores/project/projects-state.ts";
+import { agentName, runningWhen, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { projectName, type Project } from "../../stores/project/projects-state.ts";
 import { useOpensInOtherWindow, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
-
-function Pin({ id, pinned, toggle }: { id: string; pinned: boolean; toggle(): void }) {
-  return <button type="button" className="pa" data-id={id} aria-label={pinned ? "Unpin" : "Pin to top"} onClick={event => { event.stopPropagation(); toggle(); }}><Icon name="pin" /></button>;
-}
+import { spoken } from "../../ui/format.ts";
+import { HarnessIcon, Icon } from "../../ui/icons.tsx";
+import { Spinner, WindowMark } from "../../ui/kit.tsx";
 
 const sameMachines = (a: Project["machines"], b: Project["machines"]) =>
   a === b || (a.length === b.length && a.every((m, i) => m.name === b[i].name && m.folder === b[i].folder));
 
-/// A project in the sidebar: its running agents, and its sync conflicts as a hot count.
-export const SidebarProjectRow = memo(function SidebarProjectRow({ project, label, pinned, indented, conflicts, current, open, pin, windowProps }: { project: Placed<Project>; label: string; pinned: boolean; indented: boolean; conflicts: number; current: boolean; open(): void; pin(): void; windowProps: ProjectWindowProps }) {
-  const otherWindow = useOpensInOtherWindow(project.name);
-  return <div className={`cc-si cc-chat${indented ? " pj-repo" : ""}`} onClick={open} {...windowProps.menu}><button {...windowProps.clicks} type="button" className="open" aria-label={spoken(projectName(project), project.agents, conflicts)} title={[projectName(project), ...project.machines.map(machine => `${machine.name}: ${machine.folder}`)].join("\n")} aria-current={current ? "true" : undefined}><span className="cc-pdot" style={{ background: PROJECT_COLORS[project.i % PROJECT_COLORS.length] }} /><span className="tt">{label}</span>{otherWindow && <WindowMark />}{!!project.agents && <>{" "}<span className="n">{project.agents}</span></>}{!!conflicts && <>{" "}<span className="n hot" title={conflictCount(conflicts)} style={{ marginLeft: project.agents ? 0 : undefined }}>{conflicts}</span></>}</button><Pin id={project.name} pinned={pinned} toggle={pin} /></div>;
-}, (prev, next) => prev.project.name === next.project.name && prev.project.agents === next.project.agents && prev.project.i === next.project.i
-  && prev.label === next.label && prev.pinned === next.pinned && prev.indented === next.indented && prev.conflicts === next.conflicts
-  && prev.current === next.current && sameMachines(prev.project.machines, next.project.machines));
+/// A project in the sidebar, over its conversations: its name opens its page, the plus starts a
+/// conversation in it, and its sync conflicts show as a hot count.
+export const SidebarProjectRow = memo(function SidebarProjectRow({ project, pinned, conflicts, current, open, start, windowProps }: { project: Project; pinned: boolean; conflicts: number; current: boolean; open(): void; start(): void; windowProps: ProjectWindowProps }) {
+  const otherWindow = useOpensInOtherWindow(project.name), name = projectName(project);
+  return <div className="cc-si cc-chat" {...windowProps.menu}><button {...windowProps.clicks} type="button" className="open" aria-label={spoken(name, conflicts)} title={[name, ...project.machines.map(machine => `${machine.name}: ${machine.folder}`)].join("\n")} aria-current={current ? "true" : undefined} onClick={open}><span className="tt">{name}</span>{pinned && <Icon name="pin" size={10} />}{otherWindow && <WindowMark />}{!!conflicts && <span className="n hot" title={conflictCount(conflicts)}>{conflicts}</span>}</button><button type="button" className="pa" title="New conversation" aria-label={`New conversation in ${name}`} onClick={start}><Icon name="plus" /></button></div>;
+}, (prev, next) => prev.project.name === next.project.name && projectName(prev.project) === projectName(next.project) && prev.pinned === next.pinned
+  && prev.conflicts === next.conflicts && prev.current === next.current && sameMachines(prev.project.machines, next.project.machines));
+
+/// A conversation under its project: its agent, its title, and whether it asks, works or since when it
+/// rests. A middle click closes one that can be closed.
+export const SidebarChatRow = memo(function SidebarChatRow({ chat, current, open, close, menu }: { chat: RunningAgent; current: boolean; open(): void; close: (() => void) | null; menu(event: MouseEvent): void }) {
+  const title = chat.title || agentName(chat.agent);
+  return <button type="button" className={`cc-si cc-conv ${chat.status}`} title={`${title}\n${chat.machine_name}`} aria-current={current ? "true" : undefined} onClick={open} onAuxClick={event => { if (event.button === 1) close?.(); }} onContextMenu={menu}><HarnessIcon agent={chat.agent} /><span className="tt">{title}</span><ChatState chat={chat} /></button>;
+}, (prev, next) => prev.current === next.current && !prev.close === !next.close && prev.chat.id === next.chat.id && prev.chat.title === next.chat.title && prev.chat.agent === next.chat.agent
+  && prev.chat.status === next.chat.status && sessionRuns(prev.chat) === sessionRuns(next.chat) && runningWhen(prev.chat) === runningWhen(next.chat));
+
+function ChatState({ chat }: { chat: RunningAgent }) {
+  if (chat.status === "asking") return <span className="n asks">Asks you</span>;
+  if (sessionRuns(chat)) return <Spinner dot className="n" label={chat.status === "starting" ? "Starting" : "Working"} />;
+  return <span className="n">{runningWhen(chat).replace(/ ago$/, "")}</span>;
+}

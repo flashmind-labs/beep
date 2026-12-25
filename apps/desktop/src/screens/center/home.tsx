@@ -1,4 +1,5 @@
 // Home: its tabs and the board.
+import { isMobile, onPhone } from "../../ui/platform.ts";
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
@@ -205,7 +206,7 @@ onClosing(() => draw());
 let gitReadAt: number | null = null;
 
 export const homeView: CenterView<"home"> = {
-  title: () => ({ title: "Home", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
+  title: () => ({ title: onPhone() || isMobile() ? "Home" : "All work", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
   mount() {
     draw();
     ensureHome();

@@ -48,7 +48,7 @@ test("a stored layout that does not read is the default", () => {
     { ...DEFAULT_LAYOUT, hidden: { right: false, rightBottom: false, bottom: true }, tabs: { files: "right", changes: "rightBottom", "term:a": "bottom" } });
   // What reads back is its own: changing it leaves the default alone.
   readLayout(null).hidden.right = true;
-  assert.equal(DEFAULT_LAYOUT.hidden.right, false);
+  assert.equal(DEFAULT_LAYOUT.hidden.right, true);
 });
 
 test("a tab dragged to a dock stays there", () => {
@@ -174,7 +174,7 @@ test("Excel and CSV files use the sheet viewer and appear among media links", ()
 test("folding a dock leaves the layout it came from as it was", () => {
   const folded = withFolded(DEFAULT_LAYOUT, "right", true);
   assert.deepEqual(folded.hidden, { right: true, rightBottom: false, bottom: false });
-  assert.deepEqual(DEFAULT_LAYOUT.hidden, { right: false, rightBottom: false, bottom: false });
+  assert.deepEqual(DEFAULT_LAYOUT.hidden, { right: true, rightBottom: false, bottom: false });
 
   const sessionLayout = { ...moveTab(DEFAULT_LAYOUT, "term:shell", "bottom"), right: 420 };
   const windowLayout = { ...DEFAULT_LAYOUT, hidden: { right: true, rightBottom: false, bottom: true } };
@@ -182,7 +182,7 @@ test("folding a dock leaves the layout it came from as it was", () => {
   assert.equal(merged.right, 420);
   assert.equal(tabDock(merged, "term:shell"), "bottom");
   assert.deepEqual(merged.hidden, { right: true, rightBottom: false, bottom: true });
-  assert.deepEqual(sessionLayout.hidden, { right: false, rightBottom: false, bottom: false });
+  assert.deepEqual(sessionLayout.hidden, { right: true, rightBottom: false, bottom: false });
 });
 
 

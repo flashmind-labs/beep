@@ -146,7 +146,7 @@ export const DEFAULT_LAYOUT: PaneLayout = {
   right: null,
   rightBottom: null,
   bottom: null,
-  hidden: { right: false, rightBottom: false, bottom: false },
+  hidden: { right: true, rightBottom: false, bottom: false },
   tabs: {},
   order: [],
 };
@@ -210,7 +210,7 @@ export function readLayout(raw: string | null, defaultDock: "right" | "bottom" =
     bottom: size(o.bottom),
     hidden: folded
       ? { right: folded.right === true, rightBottom: folded.rightBottom === true, bottom: folded.bottom === true }
-      : { right: o.hidden === true, rightBottom: o.hidden === true, bottom: o.hidden === true },
+      : typeof o.hidden === "boolean" ? { right: o.hidden, rightBottom: o.hidden, bottom: o.hidden } : { ...DEFAULT_LAYOUT.hidden },
     tabs,
     order: order.slice(-KEPT_TABS),
   };

@@ -24,14 +24,14 @@
 .mcp-fields { border: 0; padding: 0; margin: 0; min-width: 0 }
 .mcp-fields legend { padding: 0 }
 .mcp-fields input { flex: 1; min-width: 0 }
-.mcp-options > summary { cursor: pointer; font: 12px var(--mono); color: var(--muted) }
+.mcp-options > summary { cursor: pointer; font: 12px var(--chrome); color: var(--muted) }
 .mcp-options > .dform { padding: 8px 0 0 }
 .si-steps { display: grid; gap: 14px; margin-bottom: 14px; counter-reset: step }
 .si-steps:empty { display: none }
 .si-step { position: relative; display: grid; gap: 6px; padding-left: 30px; counter-increment: step }
-.si-step::before { content: counter(step); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-family: var(--mono); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--fg) 9%, transparent) }
+.si-step::before { content: counter(step); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-family: var(--chrome); font-size: 11px; color: var(--muted); background: color-mix(in srgb, var(--fg) 9%, transparent) }
 .si-step > b { font-size: 13px; font-weight: 600; line-height: 20px }
-.si-url { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.si-url { font-family: var(--chrome); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .si-acts { display: flex; align-items: center; gap: 8px }
 .am-sheet .si-acts input.am-code { margin: 0 }
 .si-code { font-family: var(--mono); font-size: 18px; letter-spacing: .12em; padding: 4px 10px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 7%, transparent) }
@@ -104,7 +104,7 @@
 .ip-dir:disabled { opacity: 1 }
 .ip-folder { position: relative; flex: 1; min-width: 0; display: flex }
 .ip-menu { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 3; max-height: 264px; overflow: auto; padding: 4px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--deep); box-shadow: 0 10px 30px color-mix(in srgb, var(--shade) 45%, transparent) }
-.ip-menu div { padding: 4px 11px; font-family: var(--mono); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default }
+.ip-menu div { padding: 4px 11px; font-family: var(--chrome); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default }
 @media (hover: hover) and (pointer: fine) { .ip-menu div:hover { background: color-mix(in srgb, var(--fg) 5%, transparent) } }
 .ip-menu div.on { background: color-mix(in srgb, var(--accent) 14%, transparent) }
 .cc-pal.fp { width: 640px }
@@ -117,7 +117,7 @@
 .fp h5 span { font-variant-numeric: tabular-nums }
 .fp .it:disabled { opacity: .6 }
 .cc-pal.fp .it b { flex: none; font-weight: inherit }
-.cc-pal.fp .it .w { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; font-family: var(--mono); color: var(--dim) }
+.cc-pal.fp .it .w { flex: 1; min-width: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; font-family: var(--chrome); color: var(--dim) }
 .fp .it > svg:last-child { color: var(--dim) }
 .fp .am-msg { margin: 0; padding: 8px 14px }
 .fp .am-msg:empty { display: none }
@@ -163,7 +163,7 @@
 .fr-card .dbtn.fr-way.first { box-shadow: inset 2px 0 0 var(--accent) }
 .fr-big { flex: 1; min-width: 0; display: grid; gap: 3px }
 .fr-big b { font-family: var(--body); font-size: 14px; font-weight: 600 }
-.fr-big span { font-family: var(--mono); font-size: 11.5px; font-weight: 400; line-height: 1.5; color: var(--muted) }
+.fr-big span { font-family: var(--chrome); font-size: 11.5px; font-weight: 400; line-height: 1.5; color: var(--muted) }
 .fr-way kbd { flex: none; color: var(--dim) }
 .fr-card .am-line, .fr-card .am-msg { margin-bottom: 0 }
 .fr-items { display: grid; gap: 2px }
@@ -171,19 +171,19 @@
 .fr-item:first-child { background: var(--lit, none), color-mix(in srgb, var(--fg) 4%, transparent) }
 .fr-item-name { display: grid; min-width: 0 }
 .fr-item-name b { font-size: 13px; font-weight: 600 }
-.fr-item-name > span { font-family: var(--mono); font-size: 11px; color: var(--dim) }
-.fr-item-state { display: flex; gap: 6px; align-items: center; font-family: var(--mono); font-size: 11.5px; color: var(--muted); white-space: nowrap }
+.fr-item-name > span { font-family: var(--chrome); font-size: 11px; color: var(--dim) }
+.fr-item-state { display: flex; gap: 6px; align-items: center; font-family: var(--chrome); font-size: 11.5px; color: var(--muted); white-space: nowrap }
 .fr-item-state > span:not(.dspin) { margin-right: 4px }
 .fr-item-state.ok { color: var(--ok) }
 .fr-item-state.bad { color: var(--err); white-space: normal; max-width: 260px }
 .fr-foot { display: flex; gap: 10px; align-items: center }
 .fr-foot .dbtn { flex: none }
-.fr-note { font-family: var(--mono); font-size: 11.5px; color: var(--muted) }
+.fr-note { font-family: var(--chrome); font-size: 11.5px; color: var(--muted) }
 .fr-end { margin-left: auto }
 /* Machine coding agent setup (Add a machine and Machine detail). */
 .am-setup { display: grid; gap: 10px }
 .am-setup > .am-sub { margin: 4px 0 2px }
-.am-setup-note { font-family: var(--mono); font-size: 11.5px; color: var(--dim) }
+.am-setup-note { font-family: var(--chrome); font-size: 11.5px; color: var(--dim) }
 .am-setup-foot { display: flex; gap: 8px; align-items: center; margin-top: 6px }
 .ms-head { display: flex; gap: 10px; align-items: center; min-width: 0 }
 .ms-ic { width: 18px; height: 18px; flex: none }
@@ -194,11 +194,11 @@
 .ms-box .ms-row, .ms-box .ms-row:first-child { background: transparent }
 .ms-box .ms-row + .ms-row { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); border-radius: 0 }
 .ms-row .fr-item-state.bad { white-space: nowrap; max-width: none }
-.ms-err { grid-column: 1 / -1; min-width: 0; padding: 8px 10px; margin: 2px 0 4px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--err) 7%, transparent); border: 1px solid color-mix(in srgb, var(--err) 22%, transparent); font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: var(--err); overflow-wrap: anywhere }
+.ms-err { grid-column: 1 / -1; min-width: 0; padding: 8px 10px; margin: 2px 0 4px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--err) 7%, transparent); border: 1px solid color-mix(in srgb, var(--err) 22%, transparent); font-family: var(--chrome); font-size: 11.5px; line-height: 1.5; color: var(--err); overflow-wrap: anywhere }
 .ms-err .fb-more { color: var(--fg) }
 .ms-err .fb-more summary { margin-top: 6px; cursor: default; color: var(--muted); font-size: 11.5px }
 .ms-err .fb-more pre { margin: 6px 0 0; max-height: 180px; overflow: auto; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--ink); border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; line-height: 15.5px; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere }
-.ms-note { padding: 8px 12px 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); font-family: var(--mono); font-size: 11.5px; color: var(--dim) }
+.ms-note { padding: 8px 12px 10px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); font-family: var(--chrome); font-size: 11.5px; color: var(--dim) }
 /* Report a problem. */
 .rp-ta { display: block; box-sizing: border-box; width: 100%; min-height: 84px; margin-bottom: 14px; padding: 9px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--deep); color: var(--fg); font: inherit; font-size: 13px; line-height: 18px; outline: 0; resize: vertical; caret-color: var(--accent); -webkit-user-select: text; user-select: text }
 .rp-ta:focus { border-color: var(--accent) }
@@ -270,7 +270,7 @@ button.rp-row[aria-current="true"] { background: color-mix(in srgb, var(--fg) 5%
 .np-repository { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: start }
 .np-repository button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .np-folder .np-m { width: 88px; flex: none; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.np-folder .np-to { flex: none; max-width: 40%; font-family: var(--mono); font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.np-folder .np-to { flex: none; max-width: 40%; font-family: var(--chrome); font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 .ap-sheet .am-head { margin-bottom: 12px }
 .ap-sheet .ap-bar { margin: 8px 0; min-height: 28px }
@@ -325,9 +325,9 @@ button.rp-row[aria-current="true"] { background: color-mix(in srgb, var(--fg) 5%
 .rm-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface) }
 .rm-row.editing { border-color: var(--accent) }
 .rm-info { flex: 1; min-width: 0; display: grid; gap: 3px }
-.rm-name { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--fg) }
-.rm-url { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere }
-.rm-conflict { font-family: var(--mono); font-size: 11px; color: var(--warn); overflow-wrap: anywhere }
+.rm-name { font-family: var(--chrome); font-size: 12px; font-weight: 600; color: var(--fg) }
+.rm-url { font-family: var(--chrome); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere }
+.rm-conflict { font-family: var(--chrome); font-size: 11px; color: var(--warn); overflow-wrap: anywhere }
 .rm-acts { flex: none; display: flex; gap: 4px }
 .rm-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px }
 .rm-editor-head .pr-label { margin-bottom: 0 }

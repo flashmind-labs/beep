@@ -348,13 +348,9 @@ test("home PRs and issues sorted", async ({ page }) => {
   await expect.poll(() => numbers("issues")).toEqual(["#14", "#377", "#12"]);
 });
 
-test("sidebar groups folded and collapsed", async ({ page }) => {
+test("sidebar collapsed", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
-  const projectsGroup = page.locator("#side .cc-grp.projects");
-  await expect(projectsGroup.getByRole("button", { name: "tools/delta", exact: true })).toBeVisible();
-  await projectsGroup.getByRole("button", { name: "example/", exact: true }).click();
-  await expect(projectsGroup.getByRole("button", { name: projectName, exact: true })).toHaveCount(0);
-  await baseline(page, "sidebar-folded");
+  await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: "tools/delta", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   await baseline(page, "sidebar-collapsed");
@@ -882,7 +878,7 @@ test("another screen keeps its title after a session was open", async ({ page })
   await expect(page.locator("#title")).toBeHidden();
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.locator("#title")).toBeVisible();
-  await expect(page.locator("#title")).toHaveText("Home");
+  await expect(page.locator("#title")).toHaveText("All work");
 });
 
 test("agent question", async ({ page }) => {
@@ -1161,16 +1157,18 @@ test("home with nothing running", async ({ page }) => {
   await baseline(page, "home-empty");
 });
 
-// The frozen clock is on a day of the sunrise. The paintings of the three days after it:
+// The frozen clock is on a day of the sunrise. The paintings of the three days after it, in a skin that shows them:
 for (const [day, scene] of [[1, "haystacks"], [2, "lilies"], [3, "parliament"]] as const) {
   test(`home with nothing running, under the ${scene}`, async ({ page }) => {
     await page.clock.setFixedTime(NOW + day * 86_400_000);
+    await seedUiStorage(page, { "beep.skin": "linear" });
     await openDesktop(page, false, { center_home: { ...home, running: [], needs_you: [] }, agent_sessions: [], project_sessions: [], projects_sessions: [] });
     await expect(page.locator(`.painted-empty > canvas.painted-art.${scene}`)).toBeVisible();
   });
 
   test(`start screen under the ${scene}`, async ({ page }) => {
     await page.clock.setFixedTime(NOW + day * 86_400_000);
+    await seedUiStorage(page, { "beep.skin": "linear" });
     await openDesktop(page, false, { center_home: home });
     await page.evaluate(() => { Math.random = () => 0; });
     await openStartForm(page);
@@ -1258,7 +1256,7 @@ test("agent split session", async ({ page }) => {
   });
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("The query string now survives the redirect.")).toBeVisible();
-  await page.locator("#rail").getByRole("button", { name: /Update the changelog/ }).click({ button: "right" });
+  await page.locator("#side").getByRole("button", { name: /Update the changelog/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
   await expect(page.locator("#agpane-right .agsplit")).toContainText("Changelog updated for 0.9.0.");
   await baseline(page, "agent-split-session");

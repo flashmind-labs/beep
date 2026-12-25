@@ -7,6 +7,8 @@ import { Button, Spinner } from "../../ui/kit.tsx";
 import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { FieldMenu } from "./composer-ui.tsx";
+import { base } from "../../ui/format.ts";
+import { Icon } from "../../ui/icons.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import type { ComposerWords } from "../../stores/agents/assistant-state.ts";
 
@@ -41,6 +43,8 @@ export interface StartComposerActions {
   /// A pill of the new-agent form's own choices.
   choice?(which: "host" | "folder"): void;
   keyDown?(event: KeyboardEvent): void;
+  /// Picks another project to start in, from its name in the heading.
+  pickProject?(event: MouseEvent): void;
   /// The task field changed.
   input?(value: string): void;
   /// Files pasted or dropped on the composer.
@@ -115,7 +119,10 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   const heading = state.words.title ?? state.welcome;
   // Centered, the machine sits under the heading with the project; compact, it leads the choices.
   const machine = externalChoices ? state.machineView : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
-  return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></section>}
+  // A composer that can change its project names it in the heading, and keeps the machine with the choices.
+  const { pickProject } = actions, asks = !!pickProject && !!state.project;
+  return <>{state.centered && <section className="agc-intro"><DailyArt />{asks ? <h3>What should we do in <button type="button" className="agc-project" title={state.project ?? undefined} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}>{base(state.project ?? "")}<Icon name="chev" size={14} /></button></h3>
+    : <><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></>}</section>}
     {state.above}
     <div className={`box${state.invalid ? " err" : ""}${state.dropping ? " dropping" : ""}`} id={id("agbox")} ref={refs.box}>
       <div className="ag-att" hidden={!state.attachmentView} ref={refs.att}>{state.attachmentView}</div>
@@ -128,7 +135,7 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
     <span className={state.error ? "cc-err" : "cc-err cc-progress"} id={id("agerr")} role="status">{state.error || state.progress}</span>
     {state.notes}
     {state.footer}
-    {createPortal(<>{!state.centered && machine}{externalChoices ? state.choiceView : <><button ref={refs.folder} id={id("agfoldb")} className="pill" type="button" title={state.folderTitle ?? "The checkout, a new worktree, or an existing worktree"} hidden={state.folderHidden} aria-expanded={expanded("folder")} onClick={choice("folder")}>{state.choiceContents?.folder}</button><span className="choices">{state.extras}</span></>}</>, choices)}
+    {createPortal(<>{(!state.centered || asks) && machine}{externalChoices ? state.choiceView : <><button ref={refs.folder} id={id("agfoldb")} className="pill" type="button" title={state.folderTitle ?? "The checkout, a new worktree, or an existing worktree"} hidden={state.folderHidden} aria-expanded={expanded("folder")} onClick={choice("folder")}>{state.choiceContents?.folder}</button><span className="choices">{state.extras}</span></>}</>, choices)}
   </>;
 }
 
