@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openNewConversation, projectName, showSide } from "./harness.ts";
+import { openDesktop, openNewConversation, projectName, seedUiStorage, showSide } from "./harness.ts";
 
 const project = (name: string, folder: string) => ({ display_name: null, name, url: `https://example.test/${name}`, machine_id: "build-box", machine_name: "build-box", folder, cloned: true });
 const now = Date.now();
@@ -99,8 +99,10 @@ test("the sidebar lists the projects with the state of their conversations, and 
   await expect(rail).toBeHidden();
 });
 
-test("a sidebar brought back beside a conversation stays for the next, until it is hidden there", async ({ page }) => {
+test("a sidebar brought back beside a conversation stays for the next one, and hides again when one opens from another page", async ({ page }) => {
   const running = [chat("one", "Deploy notes", "idle"), chat("two", "Fix the build", "idle")];
+  // An earlier build kept the choice for every conversation.
+  await seedUiStorage(page, { "beep.chatSide": "1" });
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
   const side = page.locator("#side"), rail = page.locator("#rail"), row = (title: string) => rail.locator(".pj-li").filter({ hasText: title });
   await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[0]);
@@ -111,7 +113,14 @@ test("a sidebar brought back beside a conversation stays for the next, until it 
   await expect(row("Fix the build")).toHaveAttribute("aria-current", "true");
   await expect(rail).toBeVisible();
 
+  await page.evaluate(() => window.__navigation.open("home"));
+  await expect(side).toBeVisible();
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[0]);
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect(rail).toBeHidden();
+
   // Its own button hides it here; the other pages keep theirs.
+  await showSide(page);
   await rail.getByRole("button", { name: "Hide sidebar", exact: true }).click();
   await expect(rail).toBeHidden();
   await page.evaluate(() => window.__navigation.open("home"));
