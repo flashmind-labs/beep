@@ -10,9 +10,6 @@ body.cbody.pw
           span.pj-active-name
             span "example/"
             b "widget"
-        button.cc-side-toggle [aria-expanded="true" aria-label="Show the sidebar" title="Show the sidebar" type="button"]
-          span
-            svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       input.ip-field.rail-filter [aria-label="Filter sessions" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter sessions" spellcheck="false" type="search" value] value=""
       div.rail-scroll
         h4 "Working"

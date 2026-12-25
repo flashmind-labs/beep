@@ -11,10 +11,10 @@ import { allTerms, termsChanged } from "../../parts/center/allterms.ts";
 import { currentLocation, go, drawTop, aloneProject, openFromMain } from "../../parts/center/nav.ts";
 import { fsync, syncProjectFollow } from "../../parts/project/sections.ts";
 import { conflictList } from "../../parts/project/filesync.ts";
-import { noteRecent, projectRail } from "../../screens/project/loads.tsx";
+import { projectRail } from "../../screens/project/loads.tsx";
 import { railSessions } from "../../parts/project/sessionsload.ts";
 import { openProjects, addProject } from "../../parts/project/addflow.ts";
-import { projectRows } from "../../stores/project/projectrows.ts";
+import { noteRecent, projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
 import { IC } from "../../ui/icons.tsx";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
@@ -29,7 +29,7 @@ import { projectChanged } from "../../stores/project/barstate.ts";
 import { jump } from "../../screens/center/home.tsx";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
-import { runningKey, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { runningKey, runningWhen, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { sidebarProjects, type SidebarProject } from "../../stores/center/sidebar-state.ts";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
 import { closeAgentSession } from "../../parts/session/session.tsx";
@@ -73,14 +73,27 @@ sessionsRead.add(() => {
   if (currentLocation()?.view === "pane") drawRail();
 });
 
+/// The sidebar's projects and their conversations; null until Home has loaded.
+function listedProjects() {
+  const rows = projectRows();
+  if (!rows) return null;
+  const here = projectHere()?.project ?? (currentLocation()?.view === "projects" ? state.picked : null);
+
+  return sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here, openKey());
+}
+
+/// The conversations of `project` listed in this window: by the rail in the project's own, else by the sidebar.
+const listedChats = (project: string): readonly RunningAgent[] => (aloneProject() ? railSessions(project)?.running
+  : listedProjects()?.shown.find(row => row.project.name === project)?.chats) ?? [];
+
 /// The running key of the session on screen; null for a draft or none.
 const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.machine_id, id: AG.open.session }) : null;
 
-// ⌃Tab in a project's session opens the next of its running sessions, in the rail's order and
+// ⌃Tab in a project's session opens the next of its running sessions, in the order listed beside it and
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
-  const project = projectHere()?.project, running = project ? railSessions(project)?.running ?? [] : [];
+  const project = projectHere()?.project, running = project ? listedChats(project) : [];
   if (!running.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -138,10 +151,9 @@ registerSidebarGroup<SideRow>("projects", {
   action: { label: "Add a project", run: addProject },
   empty: "No projects yet",
   load: () => {
-    const rows = projectRows();
-    if (!rows) return null;
-    const here = projectHere()?.project ?? (currentLocation()?.view === "projects" ? state.picked : null);
-    const { shown, hidden } = sidebarProjects(rows, (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [], state.top, here);
+    const listed = listedProjects();
+    if (!listed) return null;
+    const { shown, hidden } = listed;
     const items = shown.flatMap((row): SideRow[] => [
       { kind: "project", row },
       ...row.chats.map((chat): SideRow => ({ kind: "chat", project: row.project.name, chat })),
@@ -169,7 +181,7 @@ registerSidebarGroup<SideRow>("projects", {
       }
       case "chat": {
         const { chat, project } = item;
-        return <SidebarChatRow chat={chat} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)}
+        return <SidebarChatRow chat={chat} age={runningWhen(chat).replace(/ ago$/, "")} current={currentLocation()?.view === "pane" && openKey() === runningKey(chat)}
           open={() => { noteRecent(project); openFromMain({ view: "pane", arg: { agent: chat } }, project); }}
           close={sessionIdle(chat) && sessionOffers(chat).close ? () => void closeAgentSession(chat) : null}
           menu={event => void sessionMenu(event.nativeEvent, chat, picked => go("pane", { agent: picked }), true)} />;

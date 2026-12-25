@@ -35,7 +35,7 @@ import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, 
 import { drawSide, paneOn, projectHere } from "./sidebar.tsx";
 import { openProjects, addProject, openAddMachine } from "../../parts/project/addflow.ts";
 import { openProjectWindow } from "../../parts/project/projectops.ts";
-import { projectRows } from "../../stores/project/projectrows.ts";
+import { projectRows, recentProjects } from "../../stores/project/projectrows.ts";
 import { projectName } from "../../stores/project/projects-state.ts";
 import { projectRef } from "../../stores/project/localid.ts";
 import { shortName } from "../../stores/project/agent.ts";
@@ -61,8 +61,7 @@ import { dialogOpen } from "../../ui/parts.tsx";
 import { startupDrawn, startupStage } from "../../ui/perf.ts";
 import { dropKeptFrame, followHomeFrame } from "../../screens/center/home-frame.ts";
 import { loadViewMemory } from "../../stores/agentpane/view-memory.ts";
-import { noteRecent, recentProjects } from "../../screens/project/loads.tsx";
-import { startProject } from "../../stores/center/sidebar-state.ts";
+import { projectsByUse } from "../../stores/center/sidebar-state.ts";
 import { loadUiStorage } from "../../ui/storage.ts";
 
 const showShortcuts = () => void import("../../ui/shortcutsheet.tsx").then(m => m.toggleShortcuts());
@@ -232,9 +231,8 @@ function onWindowKey(e: KeyboardEvent) {
 /// screen or the one used last. False without a project to start in.
 function newConversation(): boolean {
   const to = projectHere(), rows = projectRows() ?? [];
-  const project = to?.project ?? startProject(rows, recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? []);
+  const project = to?.project ?? projectsByUse(rows, recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [])[0]?.name ?? null;
   if (project === null) return false;
-  noteRecent(project);
 
   return go("pane", { draft: { project, machine: to?.machine ?? null } });
 }

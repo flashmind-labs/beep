@@ -30,7 +30,7 @@ import { isStarting } from "../../stores/agents/starting-state.ts";
 import { canGoBack, syncMobile } from "./mobile.tsx";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import "./screens.ts";
-import { closeSideOver, shell } from "../../parts/center/window-shell.tsx";
+import { shell } from "../../parts/center/window-shell.tsx";
 import { EASE_OUT, movePlaying, swipePlaying, type Swipe } from "../../ui/motion.ts";
 
 let loadedProjects: typeof import("../../screens/project/page.tsx") | null = null;
@@ -154,7 +154,6 @@ const pageTiming = new PageTiming(() => performance.now(), callback => { request
 
 /// Shows `target`; what `goTo` runs.
 function openPage(target: Location): boolean {
-  closeSideOver();
   const page = withReturnTarget(target, currentLocation());
   const { view: name, arg } = page;
 

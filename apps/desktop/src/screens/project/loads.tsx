@@ -13,11 +13,10 @@ import { formatAgo, reason } from "../../ui/format.ts";
 import { copy } from "../../ui/clipboard.ts";
 import { type MenuItem } from "../../ui/menu.tsx";
 import { Changes, UNWATCHED_MS } from "../../ui/pagecache.ts";
-import { parseRecent, prefetchOrder, touchRecent } from "../../stores/project/projectloads.ts";
+import { prefetchOrder } from "../../stores/project/projectloads.ts";
 import { invoke, listen, openUrl } from "../../ui/tauri.ts";
 import { FoundSection, RepoSection } from "./outside-lists.tsx";
 import { ProjectRail, type RailCard, type RecentSessions } from "./split-view.tsx";
-import { hideRail } from "../../parts/center/window-shell.tsx";
 import { foundFor, withSyncthing, projectName, projectPastSessions, type Project, type ProjectMachineRow, type SessionRow, type SyncthingPlace, type WhereRow, whereRows } from "../../stores/project/projects-state.ts";
 import { repoFromRemote } from "../../stores/addproject/importproject-state.ts";
 import { outsideThreads } from "../../stores/review/branchwork.ts";
@@ -25,9 +24,9 @@ import { localProjectId, projectRef } from "../../stores/project/localid.ts";
 import { machineTile } from "./board.ts";
 import { state, pages, keep, pageFresh, whereOf, sessionsOf, gitOf, sessionsDue, projectLoaded } from "../../stores/center/state.ts";
 import { refreshGit } from "../../parts/center/openitems.ts";
-import { currentLocation, go, windowAlone } from "../../parts/center/nav.ts";
+import { currentLocation, go } from "../../parts/center/nav.ts";
 import { projectHover } from "../../parts/project/projectops.ts";
-import { projectRows, projectPlaces } from "../../stores/project/projectrows.ts";
+import { projectRows, projectPlaces, recentProjects } from "../../stores/project/projectrows.ts";
 import { sessionChanges, loadSessions, readingSessions, railSessions, hasMoreSessions, loadingMoreSessions, loadMoreSessions } from "../../parts/project/sessionsload.ts";
 import { importSheet, addProject, importFromPage, loadFound, openProjects } from "../../parts/project/addflow.ts";
 import { fsync, runs, repairButton } from "../../parts/project/sections.ts";
@@ -38,21 +37,8 @@ import { type RunningAgent } from "../../stores/agents/running-state.ts";
 import { agentCanFix, gitLine, movingLabel, moveKey, moveTitle, withRow, type GitMove, type GitRow } from "../../stores/project/gitsync-state.ts";
 import { openHandoff } from "./handoff.tsx";
 import { perfFresh } from "../../ui/perf.ts";
-import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 
 // ---------- Switching projects ----------
-
-/// The projects opened last, newest first, kept for next time.
-const RECENT_KEY = "beep.center.recentProjects";
-let recent: string[] = parseRecent(getItem(RECENT_KEY));
-onStorageChange(key => { if (key === null || key === RECENT_KEY) recent = parseRecent(getItem(RECENT_KEY)); });
-
-export const recentProjects = (): readonly string[] => recent;
-
-export function noteRecent(name: string) {
-  recent = touchRecent(recent, name);
-  setItem(RECENT_KEY, JSON.stringify(recent));
-}
 
 // What a project page shows changes with these topics, which the window
 // follows on every page. A section reads again on opening only after one
@@ -148,7 +134,7 @@ export function prefetchRecentSoon() {
 
     try {
       const names = new Set((projectRows() || []).map(r => r.name));
-      for (const name of prefetchOrder(recent, state.picked, n => names.has(n))) await prefetch(name);
+      for (const name of prefetchOrder(recentProjects(), state.picked, n => names.has(n))) await prefetch(name);
     } finally {
       prefetching = false;
     }
@@ -375,7 +361,7 @@ export function projectRail(name: string, current: string | null) {
   const sessions = railSessions(name);
   if (!sessions) return null;
 
-  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => { if (!windowAlone) hideRail(); void openProjects(name); }} />;
+  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => void openProjects(name)} />;
 }
 
 /// What the rail's card shows of a project, as its page's rows count them: open pull requests

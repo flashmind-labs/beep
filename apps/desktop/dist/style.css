@@ -81,7 +81,7 @@ kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 1
 .drun, .dmx.md { animation: dspark 1.8s var(--ease-in-out) 2 }
 @keyframes dspark { 0%, 100% { opacity: 1 } 50% { opacity: .42 } }
 /* Hidden/unfocused windows and concealed panels keep nothing moving (ui/active.ts sets data-hidden / data-unfocused). */
-:is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on:not(.side-over) > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dict-dots i, .dict-status .dot) { animation-play-state: paused; will-change: auto }
+:is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dict-dots i, .dict-status .dot) { animation-play-state: paused; will-change: auto }
 /* A Mermaid block not yet drawn announces itself to chat/diagrams.ts as it shows. */
 /* Found even with Reduce motion on, which removes every other animation. */
 pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !important }
@@ -188,6 +188,8 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .cc-menu-find input:focus-visible { border-color: var(--accent) }
 .cc-menu-find input::-webkit-search-cancel-button { display: none }
 .cc-menu-none { padding: 6px 10px; font-size: 12px; color: var(--dim) }
+/* A list long enough to search keeps to a part of the window. */
+.cc-menu:has([type="search"]) [role="menu"] { max-height: min(360px, 50vh) }
 .cc-menu [role="menu"] section { display: grid }
 .cc-menu [aria-disabled="true"], .dropdown-trigger[data-disabled], .dchip:disabled { opacity: .5 }
 .cc-menu [role="separator"] { height: 1px; margin: 4px 4px; border: 0; background: var(--border) }
@@ -1455,7 +1457,7 @@ mark.chat-match.current { background:#f0c14b;color:#181818 }
 .agwt-empty { padding: 8px }
 
 /* Compact checkbox, retaining native input semantics and keyboard support. */
-.dcheck { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 14px; height: 14px; flex: none; display: inline-grid; place-content: center; padding: 0; margin: 0; border: 1px solid var(--dim); border-radius: 2px; background: var(--deep); color: #fff; cursor: default; vertical-align: middle }
+.dcheck { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: 14px; height: 14px; flex: none; display: inline-grid; place-content: center; padding: 0; margin: 0; border: 1px solid var(--dim); border-radius: 2px; background: var(--deep); color: var(--on-accent); cursor: default; vertical-align: middle }
 .dcheck:checked, .dcheck:indeterminate { background: var(--accent); border-color: var(--accent) }
 .dcheck:checked::after { content: ""; width: 3px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg) }
 .dcheck:indeterminate::after { content: ""; width: 6px; height: 2px; background: currentColor; transform: none; border: 0 }

@@ -26,12 +26,11 @@ interface Shell {
   side: Side;
 }
 
-/// What takes the sidebar's place: a project's sessions while one of them shows.
+/// What takes the sidebar's place in a project's own window: its sessions.
 export type Rail = { kind: "project"; project: string };
 
-/// The sidebar: folded to its icons or hidden altogether by the user, and the rail that takes its
-/// place, unless the user unfolded the sidebar there; `over` lays the sidebar on top of the rail.
-interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null; railHidden: boolean; over: boolean }
+/// The left column: the sidebar folded to its icons, hidden altogether by the user, or a rail in its place.
+interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null }
 
 const SIDE_HIDDEN_KEY = "beep.sideHidden";
 
@@ -49,40 +48,34 @@ const sameRail = (a: Rail | null, b: Rail | null) =>
 /// The project whose sessions the rail shows, if any.
 export const railProject = (rail: Rail | null) => rail?.project ?? null;
 
-export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null, railHidden: false, over: false } }));
+export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null } }));
 
 onStorageChange(key => {
   if (key !== null && key !== windowPreferenceKey(SIDE_HIDDEN_KEY) && key !== SIDE_HIDDEN_KEY) return;
   const hidden = loadSideHidden();
   if (shell.getState().side.hidden !== hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden, over: false } }));
+    shell.setState(({ side }) => ({ side: { ...side, hidden } }));
   }
 });
 
-/// Whether the sidebar shows only its icons, as the user left it. Beside a project's session the
-/// sidebar and the project's sessions take turns in its full column, so the session stays put.
+/// Whether the sidebar shows only its icons, as the user left it.
 export const sideCollapsed = ({ collapsed, rail }: Side) => !rail && collapsed;
 
-/// The sidebar's toggle: unhides the left column when hidden, beside a rail lays the sidebar over
-/// it or takes it away, beside one standing aside shows the rail again, elsewhere folds the sidebar.
+/// The sidebar's toggle: unhides the left column when hidden, else folds or unfolds the sidebar.
 export function toggleSide() {
   if (shell.getState().side.hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden: false, over: false } }));
+    shell.setState(({ side }) => ({ side: { ...side, hidden: false } }));
     saveSideHidden(false);
     return;
   }
 
-  shell.setState(({ side }) => ({
-    side: !side.rail ? { ...side, collapsed: !side.collapsed }
-      : side.railHidden ? { ...side, railHidden: false, over: false }
-      : { ...side, over: !side.over },
-  }));
+  shell.setState(({ side }) => ({ side: { ...side, collapsed: !side.collapsed } }));
 }
 
 /// Hides the left column altogether, or brings it back as it was (`⇧⌘E`).
 export function toggleSideHidden() {
   const next = !shell.getState().side.hidden;
-  shell.setState(({ side }) => ({ side: { ...side, hidden: next, over: false } }));
+  shell.setState(({ side }) => ({ side: { ...side, hidden: next } }));
   saveSideHidden(next);
 }
 
@@ -90,30 +83,9 @@ export function SideIcon() {
   return <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg></span>;
 }
 
-/// Esc beside a rail: the sidebar laid over it goes. False when there is no such step left.
-export function stepOutOfRail(): boolean {
-  const { side } = shell.getState();
-  if (!side.over) return false;
-  shell.setState({ side: { ...side, over: false } });
-  return true;
-}
-
-/// Takes the sidebar laid over a rail away, as going to another page or clicking beside it does.
-export function closeSideOver() {
-  if (shell.getState().side.over) shell.setState(({ side }) => ({ side: { ...side, over: false } }));
-}
-
-/// Shows `rail` in place of the sidebar, or the sidebar again. Opening a session from elsewhere
-/// shows its rail again.
+/// Shows `rail` in place of the sidebar, or the sidebar again.
 export function setRail(rail: Rail | null) {
-  shell.setState(now => sameRail(now.side.rail, rail) ? now : {
-    side: { ...now.side, rail, railHidden: !!rail && !!now.side.rail && now.side.railHidden, over: false },
-  });
-}
-
-/// Shows the sidebar again in place of the rail, until one of its sessions opens.
-export function hideRail() {
-  shell.setState(({ side }) => ({ side: { ...side, railHidden: true } }));
+  shell.setState(now => sameRail(now.side.rail, rail) ? now : { side: { ...now.side, rail } });
 }
 
 /// The window's elements other modules work in.
@@ -143,15 +115,14 @@ function SideEffects() {
   const side = useStore(shell, s => s.side);
   const view = useStore(shell, s => s.view);
   const timelineSplit = useStore(shell, s => s.timelineSplit);
-  const collapsed = sideCollapsed(side), rail = !!side.rail && !side.railHidden, over = rail && side.over, hidden = side.hidden;
+  const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = side.hidden;
 
   useLayoutEffect(() => {
     const win = hosts.get("side")?.parentElement;
     win?.classList.toggle("side-hidden", hidden);
     win?.classList.toggle("side-collapsed", !hidden && collapsed);
     win?.classList.toggle("rail-on", rail);
-    win?.classList.toggle("side-over", !hidden && over);
-  }, [hidden, collapsed, rail, over]);
+  }, [hidden, collapsed, rail]);
 
   useLayoutEffect(() => {
     const main = hosts.get("main");
@@ -159,16 +130,6 @@ function SideEffects() {
     if (view === "timeline") main.dataset.timeline = timelineSplit;
     else delete main.dataset.timeline;
   }, [view, timelineSplit]);
-
-  // A click beside the sidebar laid over the rail takes it away. The session's bar is the page's
-  // own element moved in (`adoptBar`), outside React's tree, so the listener is the DOM's.
-  useEffect(() => {
-    const main = hosts.get("main");
-    if (!over || !main) return;
-
-    main.addEventListener("pointerdown", closeSideOver);
-    return () => main.removeEventListener("pointerdown", closeSideOver);
-  }, [over]);
 
   return null;
 }
@@ -184,20 +145,20 @@ function HiddenPartSpan({ name, id, className, spanRef }: { name: ShellPart; id:
 
 function SideAside() {
   const sidebar = useStore(shell, s => s.parts.sidebar);
-  const inert = useStore(shell, s => s.side.hidden || (!!s.side.rail && !s.side.railHidden && !s.side.over));
+  const inert = useStore(shell, s => s.side.hidden || !!s.side.rail);
   return <aside className="cc-side" id="side" ref={refs.side} inert={inert}>{sidebar && <HazeArt />}{sidebar}</aside>;
 }
 
 function RailAside() {
   const railKind = useStore(shell, s => s.side.rail?.kind ?? null);
-  const inert = useStore(shell, s => s.side.hidden || !(!!s.side.rail && !s.side.railHidden) || s.side.over);
+  const inert = useStore(shell, s => s.side.hidden || !s.side.rail);
   const content = useStore(shell, s => s.parts.rail);
   return <aside className="cc-rail pj-list" id="rail" aria-label="Project sessions" hidden={!railKind} inert={inert}>{railKind && content}</aside>;
 }
 
 function SideShow({ place }: { place: "top" | "agent" }) {
   const hidden = useStore(shell, s => s.side.hidden);
-  const rail = useStore(shell, s => !!s.side.rail && !s.side.railHidden);
+  const rail = useStore(shell, s => !!s.side.rail);
   if (!hidden) return null;
   const label = rail ? "Show the project's sessions" : "Show sidebar";
   const key = WINDOWS ? "Ctrl+Shift+E" : "⇧⌘E";

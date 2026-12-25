@@ -11,7 +11,6 @@ import type { LabelFilter, SplitGroup, SplitItem } from "./split.tsx";
 import { Button, EmptyPanel, LineRow, NO_AUTO, Section, SectionHead, Spinner, ProjectLabel } from "../../ui/kit.tsx";
 import { HarnessIcon, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { ProjectArt } from "../../ui/painted-art.tsx";
-import { SideToggle } from "../../parts/center/side-toggle.tsx";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { sessionDrag } from "../../parts/session/drop-overlay.tsx";
 import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
@@ -83,7 +82,7 @@ export function ProjectRail({ project, index, label, running, past, hasMore = fa
   return <>
     <ProjectArt project={project} />
     <div className="cc-head" data-tauri-drag-region="" />
-    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button><SideToggle /></div>
+    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button></div>
     <RailList running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;

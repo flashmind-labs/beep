@@ -1078,21 +1078,14 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .cwin.side-collapsed { grid-template-columns: 52px minmax(0, 1fr) }
 .side-collapsed .cc-side { padding-inline: 10px }
 .side-collapsed .cc-brand { padding: 0 }
+.side-collapsed .cc-foot { flex-direction: column; padding-block: 8px }
 html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
-/* Beside a project's session, the sidebar and the project's sessions take turns in the sidebar's
-   column, so the session stays put; the one going out fades while the other slides in
-   (window-shell.tsx). */
-.cwin > .cc-side, .cwin > .cc-rail { grid-column: 1; grid-row: 1; transition: opacity var(--dur-pop) var(--ease-out), translate var(--dur-pop) var(--ease-out), visibility 0s }
-.cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail { opacity: 0; visibility: hidden; transition: opacity var(--dur-pop) var(--ease-out), translate var(--dur-pop) var(--ease-out), visibility 0s var(--dur-pop) }
-.cwin.rail-on > .cc-side { translate: -12px 0 }
-.cwin:not(.rail-on) > .cc-rail { translate: 12px 0 }
-@starting-style { .cwin.rail-on > .cc-rail { opacity: 0; translate: 12px 0 } }
+/* A project window's sessions stand in the sidebar's column. */
+.cwin > .cc-side, .cwin > .cc-rail { grid-column: 1; grid-row: 1 }
+.cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail { visibility: hidden }
 @media (prefers-reduced-motion: reduce) {
-  .cwin > .cc-side, .cwin > .cc-rail { translate: none !important }
   :is(.mfold svg, .pl .twist svg, .bd-fold svg, .rr-chev, .tlg-grp-chev) { transition: none }
 }
-/* ⌘E lays the sidebar over the rail, in its column, until a page opens or a click lands beside it. */
-.cwin.rail-on.side-over > .cc-side { z-index: 3; opacity: 1; visibility: visible; translate: none; transition-delay: 0s; background: color-mix(in srgb, var(--ink) max(92%, var(--glass-solid)), transparent); box-shadow: 0 24px 70px -12px color-mix(in srgb, var(--shade) 60%, transparent) }
 .cc-rail:not([hidden]) { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 10px 8px 10px; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 55%, transparent) }
 .cc-rail > .cc-brand { container-type: inline-size; justify-content: space-between; padding-inline: 2px }
 .cc-rail { position: relative; isolation: isolate; contain: layout style paint }
@@ -1109,7 +1102,7 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 .rail-scroll > h4 { padding: 16px 7px 6px }
 .cc-rail .pj-li { flex: none; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 7px; padding: 6px 7px; border-radius: var(--radius-sm) }
 .cc-rail .pj-li .lead svg, .cc-rail .pj-li .lead > * { width: 14px; height: 14px }
-.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot):not(.open), .side-collapsed .cc-si .open > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot), .side-collapsed .cc-org > :not(svg):not(.sidebar-icon):not(.twist) { display: none }
+.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot .machines, .side-collapsed .cc-chat, .side-collapsed .cc-si.more, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-ag) { display: none }
 .cc-rail .pj-li .t b { font-weight: 400 }
 .cc-rail .pj-li .r { font-size: 11px }
 .rail-live { display: grid; grid-template-columns: minmax(0, 1fr) }

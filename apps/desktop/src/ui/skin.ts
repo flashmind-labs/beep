@@ -55,6 +55,8 @@ const SKIN_KEYS = new Set([KEY, SYSTEM_KEY, DARK_KEY, LIGHT_KEY]);
 const TOKENS_KEY = "beep.skin.tokens";
 /// A plugin skin's id in the pick.
 const PLUGIN = "plugin:";
+/// The skin a plugin skin's tokens go over, and were written for.
+const PLUGIN_BASE = "linear";
 
 interface SkinPreference {
   /// Whether the window switches between `dark` and `light` with the OS preference.
@@ -187,7 +189,7 @@ function syncWindowTheme(system: boolean, builtin: string) {
 function apply() {
   const system = systemSkin();
   const id = skinId();
-  const builtin = id.startsWith(PLUGIN) ? DEFAULT_SKIN : id;
+  const builtin = id.startsWith(PLUGIN) ? PLUGIN_BASE : id;
   if (builtin === ROOT_SKIN) delete document.documentElement.dataset.skin;
   else document.documentElement.dataset.skin = builtin;
 

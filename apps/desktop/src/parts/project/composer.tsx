@@ -1,14 +1,14 @@
 import { flushSync } from "react-dom";
 import { keepProjectAccount, keepProjectPick, lastProjectPick, type ProjectPick, startAccount } from "../../stores/agents/agentmodels.ts";
 import { pickPopover } from "../session/pick-popover.ts";
-import { reopened } from "../../stores/agents/closing.ts";
+import { reopened, sessionVisible } from "../../stores/agents/closing.ts";
 import type { AgentButtonItem, AgentState, PickButton } from "../review/feedback-view.tsx";
 import { agentLabel, projectName } from "../../stores/project/projects-state.ts";
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
 import { ComposerChoices, type ComposerChoicesState, ComposerMachine } from "./composer-choices.tsx";
-import { composeMessage, dropDraft } from "../session/compose.tsx";
+import { composeMessage, draftText, dropDraft, prependDraft } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
 import { AMBIENT_MS } from "../../ui/active.ts";
@@ -46,7 +46,8 @@ import { conflictPrompt, type Conflict } from "./filesync.ts";
 import { state, sessionsOf, gitOf, syncChanged, homeDataChanged } from "../../stores/center/state.ts";
 import { taskSessions } from "../../stores/project/task-session.ts";
 import { currentLocation, go } from "../center/nav.ts";
-import { projectRows } from "../../stores/project/projectrows.ts";
+import { projectRows, recentProjects } from "../../stores/project/projectrows.ts";
+import { projectsByUse } from "../../stores/center/sidebar-state.ts";
 import { barPlaced, pa, pc, projectChanged } from "../../stores/project/barstate.ts";
 import { loadSessions } from "./sessionsload.ts";
 import { projectPlaces } from "../../stores/project/projectrows.ts";
@@ -164,16 +165,33 @@ function openFolderMenu(e: MouseEvent) {
   ]);
 }
 
-/// The projects a new conversation can start in. Picking one takes the task along.
+/// The projects the heading's menu offers before "All projects".
+const PROJECTS_SHOWN = 6;
+
+/// The projects a new conversation can start in. Picking one takes the task along: its text goes
+/// before a draft already kept there, its files unless some are kept there too.
 function openProjectPicker(e: MouseEvent) {
   const start = (project: string) => {
-    if (project === pc.project) return projectComp().input.focus();
-    const text = projectComp().input.value;
-    projectComp().setText("");
+    const c = projectComp(), files = barAttachments();
+    if (project === pc.project) return c.input.focus();
+
+    const text = draftText(c.input.value);
+    if (text.trim()) {
+      c.setText("");
+      prependDraft(`project:${project}`, text);
+    }
+    if (files.count && !keptAttachments.has(project)) keptAttachments.set(project, files.hold());
     go("pane", { draft: { project, machine: null } });
-    if (text && !projectComp().input.value) projectComp().setText(text);
   };
-  openMenu(e, "Project", (projectRows() ?? []).map(row => ({ kind: "toggle", label: projectName(row), checked: row.name === pc.project, on: () => start(row.name) }) as const));
+  const rows = projectsByUse(projectRows() ?? [], recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? []).filter(row => row.name !== pc.project);
+  const lines = (shown: typeof rows) => shown.map(row => ({ label: projectName(row), on: () => start(row.name) }));
+  // Under the name, clear of the field below it.
+  const name = e.target instanceof Element ? e.target.closest("button")?.getBoundingClientRect() : null;
+  const at = { clientX: name?.left ?? e.clientX, clientY: (name?.bottom ?? e.clientY) + 6 };
+  if (rows.length <= PROJECTS_SHOWN + 1) return void openMenu(at, "Start in", lines(rows));
+
+  openMenu(at, "Start in", [...lines(rows.slice(0, PROJECTS_SHOWN)), { kind: "separator" },
+    { label: "All projects", detail: String(rows.length + 1), chevron: true, on: () => openMenu(at, "All projects", lines(rows.toSorted((a, b) => projectName(a).localeCompare(projectName(b))))) }]);
 }
 
 /// The bar's agent's accounts: the default one, then its named ones.

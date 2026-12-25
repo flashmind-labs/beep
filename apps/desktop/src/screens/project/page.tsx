@@ -21,7 +21,7 @@ import { type CenterView, state, whereOf, projectLoaded, sessionsChanged } from 
 import { openUrl } from "../../ui/tauri.ts";
 import { boxOf, currentLocation, drawPage, drawTop, go, windowAlone } from "../../parts/center/nav.ts";
 import { setProjectOnTop, openProjectWindow, removeProject } from "../../parts/project/projectops.ts";
-import { projectRows } from "../../stores/project/projectrows.ts";
+import { projectRows, noteRecent } from "../../stores/project/projectrows.ts";
 import { addProject } from "../../parts/project/addflow.ts";
 import { editGroup } from "./groups.tsx";
 import { disposeOverview, overviewSection, projectDetail } from "./projects.tsx";
@@ -32,7 +32,7 @@ import { runs, syncProjectFollow } from "../../parts/project/sections.ts";
 import { terms } from "../../parts/project/stores.ts";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { projectComp, drawProjectComp } from "../../parts/project/composer.tsx";
-import { noteRecent, revalidate, revalidateOverview, markDue, prefetchRecentSoon, whereDue, foundSection, elsewhereSection, disposeSessionPanel } from "./loads.tsx";
+import { revalidate, revalidateOverview, markDue, prefetchRecentSoon, whereDue, foundSection, elsewhereSection, disposeSessionPanel } from "./loads.tsx";
 import { releaseSessions } from "../../parts/project/sessionsload.ts";
 import { ensureHome } from "../../parts/center/refresh.ts";
 import { Icon } from "../../ui/icons.tsx";
