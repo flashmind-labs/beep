@@ -84,3 +84,13 @@ test("middle-click closes an idle conversation and not a working one, and a refu
   await expect(busy).toBeVisible();
   expect(await closes(page)).toEqual([["idle", "close"], ["idle", "close"]]);
 });
+
+test("project names and idle conversations read at full strength", async ({ page }) => {
+  const running = [chat("busy", "Busy work", "working"), chat("idle", "Idle work", "idle")];
+  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")], running), agent_sessions: running });
+  const title = (text: string) => page.locator("#side .cc-grp.projects .tt").filter({ hasText: text }).evaluate(el => getComputedStyle(el).color);
+  const strong = await page.evaluate(() => getComputedStyle(document.body).color);
+
+  expect(await title(projectName)).toBe(strong);
+  expect(await title("Idle work")).toBe(await title("Busy work"));
+});

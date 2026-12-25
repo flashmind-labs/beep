@@ -345,12 +345,12 @@ body:not(.mobile) .agtab span { font: inherit }
 body:not(.mobile) :is(.cc-si .n, .pv-row .m, .pv-row .ago, .dcoderturn .hd, .dcoderturn .when, .aglocation, .cc-top small, .cc-pal .it .t small, .cc-pal .it .pal-hint, .cc-pal .foot, .dhead .tt small, .dchat .t small, .dchat .w, .dchat .run, .dhints, .agkeys, .cc-foot, .bd-card small, .mac-state) { font-family: var(--chrome); font-size: 11px }
 body:not(.mobile) .cc-brand > b { font-family: var(--chrome); font-weight: 600; font-size: 16px; letter-spacing: -.02em }
 
-/* The sidebar's conversations: a mark, a title and a state, under their project's name. */
-body:not(.mobile) .cc-grp.projects .cc-chat { margin-top: 10px; color: var(--muted) }
+/* The sidebar's conversations: a mark, a title and a state, under their project's bold name. Titles
+   read at full strength whatever their state, which the mark at the row's end tells. */
+body:not(.mobile) .cc-grp.projects .cc-chat { margin-top: 10px; color: var(--fg); font-weight: 600 }
 body:not(.mobile) .cc-grp.projects > div > .cc-chat:first-child { margin-top: 0 }
 body:not(.mobile) .cc-chat .open { font-size: 12.5px }
-body:not(.mobile) .cc-conv.idle:not([aria-current="true"]) { color: var(--muted) }
-body:not(.mobile) .cc-conv.idle:not([aria-current="true"]) .cc-ag { opacity: .55 }
+body:not(.mobile) .cc-conv .n:not(.asks) { color: var(--muted) }
 
 /* A status is a dot and a word; the running one glows. */
 body:not(.mobile) .dstate { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
