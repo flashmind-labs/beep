@@ -13,14 +13,14 @@ import { commandKey } from "../../ui/platform.ts";
 const PICTURE_SIDE = 1536;
 
 /// Opens the drawing page over a composer. `attach` puts the picture in its message;
-/// `send` sends the message with it at once.
+/// `send` sends the message with it at once. Either answers false when it did not take it.
 export function openDrawing(attach: (files: File[]) => unknown, send: (files: File[]) => unknown) {
-  const give = (to: (files: File[]) => unknown) => {
-    const picture = drawingFile(drawing.getState().strokes);
+  const give = async (to: (files: File[]) => unknown) => {
+    const made = drawing.getState(), picture = drawingFile(made.strokes);
     if (!picture) return;
     sheet.close();
     forgetDrawing();
-    void to([picture]);
+    if (await to([picture]) === false && !drawing.getState().strokes.length) drawing.setState(made);
   };
 
   const sheet = openSheet("Draw", "dw-sheet", {
@@ -29,7 +29,7 @@ export function openDrawing(attach: (files: File[]) => unknown, send: (files: Fi
       if (!commandKey(event)) return;
       const key = event.key.toLowerCase();
       if (key === "z") { if (event.shiftKey) redo(); else undo(); }
-      else if (key === "enter") give(send);
+      else if (key === "enter") void give(send);
       else return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -39,7 +39,7 @@ export function openDrawing(attach: (files: File[]) => unknown, send: (files: Fi
   });
   // Another page has another message field: a drawing never goes to a session opened under it.
   const unfollow = windowHistory.history.subscribe(sheet.close);
-  sheet.render(<DrawPage close={sheet.close} add={() => give(attach)} send={() => give(send)} />);
+  sheet.render(<DrawPage close={sheet.close} add={() => void give(attach)} send={() => void give(send)} />);
 }
 
 /// The drawing as a picture, cropped to what is drawn; null when nothing is.
@@ -106,7 +106,9 @@ function Paper({ strokes, pen }: { strokes: readonly Stroke[]; pen: Pick<Stroke,
     const resized = new ResizeObserver(() => {
       const size = { width: el.clientWidth, height: el.clientHeight };
       setArea(size);
-      setScale(fitScale(drawing.getState().strokes, size));
+      // With what undo and redo can bring back.
+      const { strokes, past, future } = drawing.getState();
+      setScale(fitScale([strokes, ...past, ...future].flat(), size));
     });
     resized.observe(el);
     // A stroke is no swipe back and no long press, which the window hears on the document, and
@@ -118,8 +120,6 @@ function Paper({ strokes, pen }: { strokes: readonly Stroke[]; pen: Pick<Stroke,
 
   // Keys typed over the page must not reach the message field behind it.
   useEffect(() => { paper.current?.focus({ preventScroll: true }); }, []);
-  useEffect(() => { if (blank) setScale(1); }, [blank]);
-
   useLayoutEffect(() => {
     if (!area) return;
     for (const canvas of [made.current, top.current]) if (canvas) { canvas.width = Math.round(area.width * devicePixelRatio); canvas.height = Math.round(area.height * devicePixelRatio); }
@@ -177,7 +177,9 @@ function context(canvas: HTMLCanvasElement | null, scale: number) {
   if (!canvas || !cx) return null;
   cx.setTransform(1, 0, 0, 1, 0, 0);
   cx.clearRect(0, 0, canvas.width, canvas.height);
-  cx.setTransform(devicePixelRatio * scale, 0, 0, devicePixelRatio * scale, 0, 0);
+  // The ratio it was sized with: the window may have moved to another display since.
+  const ratio = canvas.width / (canvas.clientWidth || 1) * scale;
+  cx.setTransform(ratio, 0, 0, ratio, 0, 0);
   return cx;
 }
 

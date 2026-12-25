@@ -36,6 +36,12 @@ test("both start layouts accept file drops and protect pending files while start
       assert.equal(c.att.firstElementChild, firstChip, "presentation updates keep attachment controls");
       assert.equal(c.form.querySelector('[aria-label="Attach files"]'), button);
       assert.equal(attachments.count, 2); assert.equal(c.att.hidden, false);
+      let read: (files: File[]) => void = () => {};
+      const slow = attachments.add(new Promise<File[]>(done => { read = done; }));
+      c.update({ draft: "project:another" });
+      read([new File(["slow"], "slow.mov")]);
+      assert.equal(await slow, false, "files read after the field went to another task are not attached to it");
+      assert.equal(attachments.count, 2);
       attachments.removeLast();
       assert.equal(attachments.count, 1); attachments.clear(); assert.equal(c.att.hidden, true);
       c.dispose(); c.form.remove();

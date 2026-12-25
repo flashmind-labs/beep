@@ -68,8 +68,10 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
     reveals = reveals.filter(r => r !== reveal);
     draw();
   };
-  const add = (input: PastedFiles) => {
-    if (locked()) return Promise.resolve();
+  /// Attaches `input` once it is read; false when the field went to another task first.
+  const add = (input: PastedFiles): Promise<boolean> => {
+    if (locked()) return Promise.resolve(false);
+    let taken = false;
     const field = c.input;
     error("");
     reading++;
@@ -79,16 +81,22 @@ export function startAttachments(c: StartComposer, error: (text: string) => void
       if (!field.isConnected || !dropped.length) return;
       if (!stillImages()) reveals = [...reveals, ...dropped.filter(file => file.type.startsWith("image/")).map(file => ({ id: crypto.randomUUID(), file }))];
       files.add(dropped);
+      taken = true;
       for (const file of dropped) if (file.type.startsWith("image/") && files.pending.some(entry => entry.file === file)) await attachPreview(images, file, file);
       // Taken off while its preview was made, as when the bar went to another project.
       const gone = images.findLastIndex(image => image.original instanceof File && !files.pending.some(entry => entry.file === image.original));
       if (gone >= 0) images.splice(gone, 1);
       draw();
     }).catch(e => error(String(e))).finally(() => { reading--; changed(); });
-    return serial;
+    return serial.then(() => taken);
   };
-  // A start waits for its attachments to be read.
-  const sendWith = (picked: File[]) => add(picked).then(() => { if (c.form.isConnected) c.form.requestSubmit(); });
+  // A start waits for its attachments to be read. The form may show another project by then,
+  // with a field of its own: that one is not sent.
+  const sendWith = async (picked: File[]) => {
+    const field = c.input, taken = await add(picked);
+    if (taken && field.isConnected) c.form.requestSubmit();
+    return taken;
+  };
   const drawPicker = () => c.update({ uploadPicker: <FilePicker attach={add} send={sendWith} disabled={locked()} /> });
   drawPicker();
   return {

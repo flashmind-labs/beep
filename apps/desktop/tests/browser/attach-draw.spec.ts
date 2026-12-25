@@ -226,6 +226,19 @@ for (const [phone, viewport] of Object.entries(PHONES)) test.describe(`on ${phon
     await page.setViewportSize({ width: 360, height: 700 });
     await expect(page.locator(".dw-sheet")).toHaveCSS("width", "360px");
     await shot(page, `draw-${name}-to-360`);
+    // What Undo brings back after Clear fits the smaller paper too.
+    const ink = () => page.locator(".dw-paper canvas").first().evaluate(node => {
+      const canvas = node as HTMLCanvasElement, data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];
+      let drawn = 0;
+      for (let at = 3; at < data.length; at += 4) if (data[at]) drawn++;
+      return drawn;
+    });
+    await expect.poll(ink).toBeGreaterThan(0);
+    const fitted = await ink();
+    await page.getByRole("button", { name: "Clear" }).click();
+    await expect.poll(ink).toBe(0);
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(ink).toBe(fitted);
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
     expect(await sentImages(page)).toEqual([]);
