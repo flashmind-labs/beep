@@ -4,7 +4,7 @@ import { openDesktop } from "./harness.ts";
 const mac = (over: Record<string, unknown>) => ({ id: "mac-9", name: "Laptop", enabled: false, status: "off", error: null, permissions: { screen_recording: false, accessibility: false }, ...over });
 const reads = (page: import("@playwright/test").Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "mac_control").length);
 
-test("this computer comes from the machines push, to Machines and the Add a machine sheet alike", async ({ page }) => {
+test("this computer comes from the machines push, to Home's Machines and the Add a machine sheet alike", async ({ page }) => {
   await openDesktop(page, false, { mac_control: mac({}), list_machines: [] });
   await page.evaluate(() => window.__navigation.notify("machines"));
   await page.locator("#side .cc-foot .machines").click();

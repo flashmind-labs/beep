@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { homeShown, openDesktop, projectName, pushHome } from "./harness.ts";
+import { openDesktop, projectName, pushHome } from "./harness.ts";
 import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 
 const pageErrors = new WeakMap<Page, string[]>();
@@ -89,10 +89,10 @@ test("sidebar toggle preserves width and stays available across navigation", asy
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".cc-side-list")).toBeVisible();
-  const home = page.locator("#side").getByRole("button", { name: "Board", exact: true });
+  const home = page.locator("#side").getByRole("button", { name: "Home", exact: true });
   await expect(home).toBeVisible();
-  await expect(page.locator("#side .cc-search .tt")).toBeHidden();
-  await expect(home).toHaveAttribute("title", "Board");
+  await expect(home.locator(".tt")).toBeHidden();
+  await expect(home).toHaveAttribute("title", "Home");
   await home.click();
   await expect(home).toHaveAttribute("aria-current", "true");
   await expect(page.locator("#side").getByRole("button", { name: "Settings", exact: true })).toBeVisible();
@@ -135,7 +135,7 @@ test("route changes and history preserve retained scroll", { tag: "@windows" }, 
   await expect.poll(() => page.evaluate(() => (window as any).__TSR_ROUTER__?.state.resolvedLocation?.pathname)).toBe("/projects");
   const modifier = info.project.name === "Windows" ? "Control" : "Meta";
   await page.keyboard.press(`${modifier}+[`);
-  await homeShown(page);
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
   await expect(home).toHaveJSProperty("scrollTop", top);
   await page.keyboard.press(`${modifier}+]`);
   await expect(page.locator(".pj-strip")).toBeVisible();

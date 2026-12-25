@@ -10,6 +10,10 @@ div#side-content.cc-side-list
         svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       span.tt "Search"
       kbd [data-key="⌘K"]
+    button.cc-si [aria-current="true" aria-label="Home" title="Home" type="button"]
+      span.sidebar-icon style(display)
+        svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+      span.tt "Home"
   div.cc-grp.projects
     h3
       button.cc-gt [type="button"] "Projects"

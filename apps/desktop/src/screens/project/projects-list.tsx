@@ -13,7 +13,7 @@ import { overviewCardModel } from "./overview-card.tsx";
 import { GroupSection, useFolds, useProjectSearch } from "./overview-view.tsx";
 
 /// The desktop's Projects page: every project on a line of its own, by use. Their conversations are
-/// in the sidebar and on the board.
+/// in the sidebar and on Home.
 export function ProjectsList({ sections: all, work, sync, editing }: { sections: UseSection<Project>[]; work: ReadonlyMap<string, OpenWork>; sync(name: string): string | null; editing: { id: string; draft: string } | null }) {
   const { query, search } = useProjectSearch(), { shut, fold } = useFolds();
   const searching = !!query.trim(), sections = searchOverview(all, query);

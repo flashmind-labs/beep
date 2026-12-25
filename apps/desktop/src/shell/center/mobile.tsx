@@ -10,7 +10,7 @@ import { windowHost } from "../../parts/center/window-shell.tsx";
 import { allTerms } from "../../parts/center/allterms.ts";
 import { openTile } from "../../screens/project/tiles.tsx";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
-import { draw as drawHome, HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
+import { HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
 import { currentLocation, drawTop, go, goHistory, asBack } from "../../parts/center/nav.ts";
 import { drawSide, paneOn } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
@@ -103,9 +103,8 @@ function apply() {
   watchPage(on);
   syncMobile();
   drawSide();
-  // Home has tabs in one layout and none in the other; Projects has cards or a list.
+  // Projects has cards in one layout and a list in the other, each with its own head.
   drawTop();
-  drawHome();
   projectChanged.notify();
 }
 

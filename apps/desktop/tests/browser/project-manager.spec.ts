@@ -56,6 +56,11 @@ test("project managers show on Home with the manager tag", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, agent_sessions: rows, projects_sessions: [] });
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
+
+  await page.getByRole("radio", { name: "Review" }).click();
+  await expect(page.locator(".bd-runs .bd-card").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
+  await expect(page.locator(".bd-deck").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
+  await expect(page.locator(".bd-log .cc-line").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
 });
 
 test("a phone shows no manager tag", async ({ page }) => {

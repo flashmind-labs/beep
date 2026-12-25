@@ -84,7 +84,7 @@ test("conflict cards, the notice and the sidebar lead to the project's machines"
   await expect(conflict).toBeVisible();
 
   // The notice.
-  await side.getByRole("button", { name: "Board", exact: true }).click();
+  await side.getByRole("button", { name: "Home", exact: true }).click();
   await page.locator(".nt-bell").click();
   await page.locator(".nt-row").filter({ hasText: "Sync conflict" }).click();
   await expect(conflict).toBeVisible();

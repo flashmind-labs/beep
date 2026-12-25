@@ -1,6 +1,6 @@
-// The kept window frame: the copy of the window that is saved, without what must not show stale.
+// The kept Home frame: the copy of the window that is saved, without what must not show stale.
 
-/// What the window drew, as `keep_home_frame` takes it.
+/// What Home's window drew, as `keep_home_frame` takes it.
 export interface HomeFrame {
   skin: string | null;
   html: string;
@@ -15,17 +15,11 @@ export function frameOf(win: Element, skin: string | null): HomeFrame {
   copy.setAttribute("inert", "");
   copy.setAttribute("aria-hidden", "true");
 
-  // The window opens on a new conversation, so only the sidebar is kept beside an empty page. The
-  // real page also holds `#bar`, which the copy must not hold twice.
-  const main = copy.querySelector<HTMLElement>("#main");
-  if (main) {
-    delete main.dataset.timeline;
-    main.innerHTML = '<div class="cc-top"></div><div class="cc-box"></div>';
-  }
-  for (const el of copy.querySelectorAll("#side [aria-current]")) el.removeAttribute("aria-current");
+  // The real pane box holds the page's `#bar`; the copy must not hold a second one.
+  copy.querySelector("#pane-box")?.replaceChildren();
   for (const el of copy.querySelectorAll("iframe, video, audio, canvas")) el.remove();
 
-  // Typed text stays out of the file.
+  // A draft typed in Home's composer stays out of the file.
   for (const el of copy.querySelectorAll("input, textarea")) {
     if (el instanceof HTMLInputElement) {
       el.value = "";

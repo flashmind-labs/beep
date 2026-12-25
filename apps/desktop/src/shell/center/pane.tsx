@@ -84,9 +84,6 @@ async function takePending(fallback: "home" | null) {
   showPending(await readPending(), fallback);
 }
 
-/// Whether `target` opens over the page on screen, and needs one behind it.
-export const opensOver = (target: CenterTarget) => target === "settings" || target === "report" || target === "machines" || typeof target === "object" && "notice" in target;
-
 /// Shows `target`, read with `readPending`; `fallback` when nothing was waiting.
 export function showPending(target: CenterTarget | null, fallback: "home" | null) {
   if (target == null) return fallback && go(fallback);

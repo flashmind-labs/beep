@@ -28,7 +28,7 @@ import { mountNotices } from "../../screens/center/notices.tsx";
 import { pairing } from "../../screens/center/pairing.tsx";
 import { windowCommand } from "../../ui/windowkeys.ts";
 import { mountVoice } from "../../parts/voice/voice-button.tsx";
-import { state, pagesAccount, keepPagesFile, homeDataChanged, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
+import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
 import { openDetachedWindow } from "./views.tsx";
 import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openFromMain } from "../../parts/center/nav.ts";
@@ -49,7 +49,7 @@ import { runningKey } from "../../stores/agents/running-state.ts";
 import { itemScroll, setHeroCard, trackpadSwipe, withMove } from "../../ui/motion.ts";
 import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
-import { debugWithAgent, markCenterReady, opensOver, readPending, showPending } from "./pane.tsx";
+import { debugWithAgent, markCenterReady, readPending, showPending } from "./pane.tsx";
 import { homeCached, refresh } from "../../parts/center/refresh.ts";
 import { openSettings, embedView, unembedView, closeSettings, openMachineSettings } from "../settings/sheet.ts";
 import { openProjectSkills } from "../../screens/project/project-skills.tsx";
@@ -181,14 +181,12 @@ function onWindowKey(e: KeyboardEvent) {
   if (WINDOWS && e.ctrlKey && e.target instanceof Element && e.target.closest(".tm-term")) return;
   if (e.target instanceof Element && e.target.closest(".tm-term") && !isCloseKey(e) && !isNewKey(e)) return;
 
-  // Esc goes up one page: a project's open tile closes, then the Projects page. Above it a phone has Home,
-  // then its Overview tab, and a desktop a new conversation.
+  // Esc goes up one page: a project's open tile closes, then the Projects page, then Home, then its Overview tab.
   if (e.key === "Escape" && !(currentLocation()?.view === "terminals" && isZoomKey(e)) && !e.defaultPrevented) {
     const up = escUp({ page: currentLocation()?.view ?? null, picked: state.picked, tile: !!pa.tile, alone: !!windowAlone, homeTab: homeTab !== "overview" });
 
     if (up) {
       e.preventDefault();
-      if (up.to !== "tile" && up.to !== "projects" && !phoneLayout()) return newAgentHere();
       if (up.to === "overview") return jump();
       if (up.to === "tile") return void import("../../screens/project/tiles.tsx").then(m => m.openTile(null));
       return up.to === "home" ? go("home") : void openProjects();
@@ -229,20 +227,14 @@ function onWindowKey(e: KeyboardEvent) {
   }
 }
 
-const phoneLayout = () => onPhone() || isMobile();
-
 /// ⌘N: the agent view with an empty conversation and the start input, focused, in the project on
-/// screen or the one used last. False without a project to start in.
-function newConversation(): boolean {
+/// screen or the one used last; Home, which offers to add one, without a project.
+function newAgentHere() {
   const to = projectHere(), rows = projectRows() ?? [];
   const project = to?.project ?? projectsByUse(rows, recentProjects(), (state.home?.running ?? []).filter(sessionVisible), state.home?.projects ?? [])[0]?.name ?? null;
-  if (project === null) return false;
+  if (project === null) return jump();
 
-  return go("pane", { draft: { project, machine: to?.machine ?? null } });
-}
-
-function newAgentHere() {
-  if (!newConversation()) jump();
+  go("pane", { draft: { project, machine: to?.machine ?? null } });
 }
 windowRequests.follow(request => {
   switch (request.kind) {
@@ -296,30 +288,12 @@ function start(opening: Opening) {
   dropKeptFrame();
   document.title = windowTitle(opening.alone);
   if (!opening.alone) {
-    // The window opens ready to type; the phone keeps its Home tab.
-    if (phoneLayout() || opening.pending !== null && !opensOver(opening.pending)) showPending(opening.pending, "home");
-    else {
-      if (!newConversation()) startOnceKnown();
-      showPending(opening.pending, null);
-    }
+    showPending(opening.pending, "home");
     markCenterReady();
     return;
   }
   openDetachedWindow(opening.alone, opening.saved, opening.pending, target => showPending(target, null));
   markCenterReady();
-}
-
-/// Waits on the board until a project is known, as after an update, which keeps none of the last
-/// views, then starts a conversation, unless the user went elsewhere.
-function startOnceKnown() {
-  go("home");
-  const here = currentLocation();
-  let waiting = true;
-  homeDataChanged.follow(() => {
-    if (!waiting) return;
-    if (currentLocation() !== here || homeTab !== "overview" || phoneLayout()) waiting = false;
-    else if (!dialogOpen() && newConversation()) waiting = false;
-  });
 }
 
 /// Shows the views the app kept from its last answers, so the window

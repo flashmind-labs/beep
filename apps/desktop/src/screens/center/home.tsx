@@ -1,5 +1,4 @@
 // Home: its tabs and the board.
-import { isMobile, onPhone } from "../../ui/platform.ts";
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
@@ -13,7 +12,7 @@ import { GIT_SORTS, dayLabel, inPeriod, itemTime, matchesQuery, parseGitSort, pr
 import { type CenterView, OFFLINE_NOTE_MS, homeDataChanged, state, stuck, syncChanged } from "../../stores/center/state.ts";
 import { useThisMac, showMachineMenu, readSyncDetails } from "../machines/table.ts";
 import { continueButton, itemMenu, quickImport, refreshGit, reviewButton, rowImports } from "../../parts/center/openitems.ts";
-import { currentLocation, drawTop, go, openFromMain } from "../../parts/center/nav.ts";
+import { currentLocation, go, openFromMain } from "../../parts/center/nav.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps } from "../../parts/project/projectops.ts";
 import { ensureHome, refresh } from "../../parts/center/refresh.ts";
@@ -48,11 +47,6 @@ function HostError({ text }: { text: string }) {
   return <button type="button" className="cc-note git-err" aria-expanded={open} title={open ? undefined : text} onClick={() => setOpen(!open)}><span className="ddot bad" /><span>{text}</span></button>;
 }
 
-/// Why pull requests and issues of some hosts are missing.
-function HostErrors({ hosts }: { hosts: GitItemsView["hosts"] }) {
-  return [state.gitError, ...hosts.map(host => host.error)].filter(error => error !== null).map((error, index) => <HostError key={index} text={error} />);
-}
-
 function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; items: GitItemRow[]; hosts: GitItemsView["hosts"] }) {
   const [sort, setSort] = useState(() => parseGitSort(getItem(SORT_KEY)));
   const changeSort = (value: GitSort) => { setSort(value); setItem(SORT_KEY, value); };
@@ -72,7 +66,7 @@ function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; i
   const empty = query || waiting ? `No ${noun}s match.` : period.kind === "all" ? `No open ${noun}s.` : `No ${noun} changed in that time.`;
   const showAll = () => { setSearch(""); setWaiting(false); changePeriod({ kind: "all" }); };
 
-  return <div className="cc-git" id={isPr ? "sec-prs" : "sec-issues"}><HostErrors hosts={hosts} />
+  return <div className="cc-git" id={isPr ? "sec-prs" : "sec-issues"}>{[state.gitError, ...hosts.map(host => host.error)].filter(error => error !== null).map((error, index) => <HostError key={index} text={error} />)}
     <div className="pj-toolbar">
       <FindField label={`Search ${noun}s`} value={search} onChange={setSearch}/>
       <div className="pj-tools">
@@ -115,10 +109,10 @@ const TAB_OF: Record<string, HomeTab> = {
   "sec-prs": "prs", "sec-issues": "issues", "sec-machines": "machines",
 };
 
-/// The phone's tab bar and the desktop's sidebar light Machines for Home's Machines tab. An
-/// event, since their modules import this one.
+/// The phone's tab bar and the sidebar's foot light Machines for Home's Machines tab. An event,
+/// since their modules import this one.
 export const HOME_TAB_EVENT = "beep:home-tab";
-const homeTabChanged = () => { drawTop(); document.dispatchEvent(new Event(HOME_TAB_EVENT)); };
+const homeTabChanged = () => document.dispatchEvent(new Event(HOME_TAB_EVENT));
 
 /// How the board lays its sessions out: for review, or by lane.
 const GROUPINGS = [{ id: "review", label: "Review" }, { id: "lanes", label: "Lanes" }] as const;
@@ -144,10 +138,8 @@ function openHomeTab(tab: HomeTab) {
 /// The machines last drawn with a low disk, for the alert's gap between 5 and 10 GB.
 let lowDiskIds: ReadonlySet<string> = new Set();
 
-/// Home. On a desktop it is the board alone, or the machines when the sidebar's foot asks for
-/// them: pull requests and issues are on their project's page, and those that wait on the user
-/// are on the board. A phone has the machines strip, then one tab at a time; a tab with nothing
-/// in it is left out.
+/// Home: the machines strip, then one tab at a time. A tab with nothing in
+/// it is left out; Overview and Machines stay.
 function page(home: HomeView) {
   const { machines, running } = home;
   const projects = projectRows() || [], git = state.git;
@@ -160,7 +152,7 @@ function page(home: HomeView) {
     { key: "issues", label: "Issues", count: issues.length, on: gitOn },
     { key: "machines", label: "Machines", count: null, on: !!machines },
   ];
-  const phone = phoneHome(), shownTabs = tabs.filter(t => t.on && (phone || t.key === "overview" || t.key === "machines"));
+  const shownTabs = tabs.filter(t => t.on);
   if (homeTab === "machines" && machines) readSyncDetails();
   const tab = shownTabs.find(t => t.key === homeTab) || shownTabs[0];
   const offline = machines?.filter(m => m.can_host !== false && !m.online && !m.connecting && Date.now() - m.seen_at < OFFLINE_NOTE_MS).map(m => m.name) ?? [];
@@ -168,24 +160,21 @@ function page(home: HomeView) {
   const low = lowDisks(machines ?? [], lowDiskIds);
   lowDiskIds = new Set(low.map(disk => disk.id));
 
-  return { machines: phone ? machines : null, mac: machines ? thisMacRow(MACHINES.mac, machines) : null, jump,
+  return { machines, mac: machines ? thisMacRow(MACHINES.mac, machines) : null, jump,
     menu: (machine: NonNullable<typeof machines>[number], event: MouseEvent) => showMachineMenu(machine, () => [], event),
     useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low,
     // The board's switch shows while a session is open: without one there is nothing to review.
-    tools: phone && tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
-    content: tab.key === "overview" ? <>{!phone && <HostErrors hosts={git?.hosts ?? []} />}<HomeOverview home={home} review={phone && !!running?.length && grouping === "review"} filter={phone} /></>
+    tools: tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
+    content: tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} />
       : tab.key === "prs" ? <HomeGit kind="pull_request" items={prs} hosts={git?.hosts ?? []} />
       : tab.key === "issues" ? <HomeGit kind="issue" items={issues} hosts={git?.hosts ?? []} />
       : machines ? <HomeMachines machines={machines} /> : null,
-    tabs: phone ? shownTabs : [], selected: tab.key, open: openHomeTab };
+    tabs: shownTabs, selected: tab.key, open: openHomeTab };
 }
 
 /// Whether Home shows the machines, or will once it loads: their tab is picked, and a Home that was
 /// read has them.
 export const onMachines = () => homeTab === "machines" && (!state.home || !!state.home.machines);
-
-/// Whether Home draws as a phone's, whose tabs and strip stand in for the desktop's sidebar.
-const phoneHome = () => onPhone() || isMobile();
 
 /// Before Home first loads: the dots, then Retry and Show log once the wait is long.
 function drawConnecting() {
@@ -220,7 +209,7 @@ onClosing(() => draw());
 let gitReadAt: number | null = null;
 
 export const homeView: CenterView<"home"> = {
-  title: () => ({ title: phoneHome() ? "Home" : onMachines() ? "Machines" : "Board", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
+  title: () => ({ title: "Home", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
   mount() {
     draw();
     ensureHome();
@@ -234,8 +223,6 @@ export const homeView: CenterView<"home"> = {
       void refreshGit();
     }
   },
-  // A desktop has no tabs to come back to: Board opens the board.
-  unmount() { if (!phoneHome()) homeTab = "overview"; },
 };
 
 

@@ -1,7 +1,7 @@
 body.cbody
   div.cwin [aria-label="Beep" role="main"] style(--side-w)
     aside#side.cc-side
-      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
         b "Beep"
@@ -14,10 +14,12 @@ body.cbody
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
             span.tt "Search"
+            kbd [data-key="⌘K"]
           button.cc-si [aria-current="true" aria-label="Home" title="Home" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -59,6 +61,8 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         button.dbtn.quiet [aria-label="Terminals" title="Terminals" type="button"]
           svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        button.dbtn.quiet [aria-label="Timeline" title="Timeline" type="button"]
+          svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         button.machines [aria-label="Machines: 1 of 2 online" title="Machines" type="button"]
           span.ddot
           span "of 2 online"
@@ -80,7 +84,7 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div#home-box.cc-box
         div#view.cc-view
-          canvas.haze.painted-art [aria-hidden="true" height="15" width="243"]
+          canvas.haze.painted-art [aria-hidden="true"]
           div.cc-mstrip
             button.m [type="button"]
               span.busy.ddot [title="Online · 2 agents running"]

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { homeShown, openDesktop, openMachines, projectName } from "./harness.ts";
+import { openDesktop, projectName } from "./harness.ts";
 import type { PerfBatch } from "../../src/ui/perf-state.ts";
 
 const batches = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "desktop_ui_metrics").map(call => call.args.batch)) as Promise<PerfBatch[]>;
@@ -16,16 +16,16 @@ test("hiding the window sends its UI timings once, with fixed labels and no cont
   // Page fades under the blocked frames below would report long frames after the flush.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openDesktop(page);
-  await homeShown(page);
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
   const side = page.locator("#side");
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".pj-strip")).toBeVisible();
-  await side.getByRole("button", { name: "Board", exact: true }).click();
-  await homeShown(page);
+  await side.getByRole("button", { name: "Home", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
 
   // A click whose handler blocks, and a long task with no input.
   await page.evaluate(() => document.addEventListener("click", () => { const end = performance.now() + 600; while (performance.now() < end); }, { once: true }));
-  await openMachines(page);
+  await page.getByRole("tab", { name: "Board" }).click();
   await page.evaluate(() => { const end = performance.now() + 250; while (performance.now() < end); });
   await page.waitForTimeout(300);
 

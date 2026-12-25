@@ -16,13 +16,7 @@ import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 /// The start composer's one button, which holds everything a start can change but its project and task.
 export const startButton = 'button[title="Agent, machine and checkout"]';
 
-/// Waits for the board to show what the window read.
-export async function homeShown(page: Page) {
-  await expect(page.locator("#title")).toHaveText("Board");
-  await expect(page.locator(".cc-conn")).toHaveCount(0);
-}
-
-/// Opens the page as the phone app does, whose Home keeps its tabs for pull requests, issues and reviews.
+/// Opens the page as the phone app does.
 export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
 
 /// Opens the machines from the sidebar's foot.
@@ -137,6 +131,13 @@ export async function openStartForm(page: Page): Promise<void> {
   await page.getByRole("article", { name: machine, exact: true }).locator(".pm-head").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Start an agent here" }).click();
   await expect(page.locator("#agprompt")).toBeVisible();
+}
+
+/// Opens the window with `responses`, then a new conversation from the sidebar.
+export async function openNewConversation(page: Page, responses: Record<string, unknown> = {}): Promise<void> {
+  await openDesktop(page, false, responses);
+  await page.locator("#side").getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
 }
 
 /// Pushes Home (the fixture's when none is given) with one more project, and waits until the sidebar
@@ -314,9 +315,7 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
     sync: ["project_sync"], usage: ["usage_get"], accounts: ["agent_accounts"], forge: ["git_items"],
   };
   const handlers = new Map<string, Set<NativeHandler>>();
-  // Most flows start on Home, as the tray's Home opens it. `center_pending: null` opens the window as a launch does.
-  const main = data.windowLabel === "center" && !data.responses.center_window_alone;
-  let pending: CenterTarget | ProjectTileTarget | null = "center_pending" in data.responses ? data.responses.center_pending as CenterTarget | ProjectTileTarget | null : main ? "home" : null;
+  let pending: CenterTarget | ProjectTileTarget | null = (data.responses.center_pending as CenterTarget | ProjectTileTarget | undefined) ?? null;
   let pendingReads = 0;
   const answers: Record<string, unknown> = {
     build_capabilities: { local_host: true, metrics_recording: true, autostart: true, image_clipboard: true, desktop_control: true, option_taps: true },

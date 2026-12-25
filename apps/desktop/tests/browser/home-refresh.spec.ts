@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { homeShown, openDesktop } from "./harness.ts";
+import { openDesktop } from "./harness.ts";
 
 const session = (id: string) => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title: id, cwd: "/srv/project",
   status: "working", doing: null, started_at: 1, last_activity: 1, external: false, question: null });
@@ -26,18 +26,18 @@ async function burst(page: Page, needs: unknown[] = []) {
 
 test("a burst of Home changes draws the newest pushed Home and the sidebar once, with no read", async ({ page }) => {
   await openDesktop(page, false, { center_home: home(0) });
-  await homeShown(page);
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
   await page.clock.install();
   await page.clock.pauseAt(Date.now() + 1000);
   await page.clock.runFor(2000);
   const before = await reads(page);
   await watchSidebar(page);
 
-  // The question gives the sidebar its Needs you link, the one thing there that changes.
+  // The question gives the sidebar's Home link a count, the one thing there that changes.
   await burst(page, [approval]);
   expect(await reads(page)).toBe(before);
   await page.clock.runFor(1000);
-  await expect(page.locator("#side")).toContainText("Needs you 1");
+  await expect(page.locator("#side")).toContainText("Home 1");
   await expect(page.locator("#sec-running .bd-lane > h4", { hasText: "Working" })).toHaveText("Working1");
   await page.clock.runFor(2000);
   expect(await reads(page)).toBe(before);
@@ -62,6 +62,6 @@ test("a first Home that failed to load is read again after five seconds while it
   await page.clock.runFor(1000);
   expect(await reads(page)).toBe(retried);
   await page.evaluate(value => { window.__navigation.allow("center_home"); window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, home(1));
-  await homeShown(page);
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
   await expect(page.locator("#sec-running .bd-lane > h4", { hasText: "Working" })).toHaveText("Working1");
 });

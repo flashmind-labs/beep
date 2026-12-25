@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartPicker, projectName, startButton } from "./harness.ts";
+import { openDesktop, openNewConversation, openStartPicker, projectName, startButton } from "./harness.ts";
 
 /// A start this device keeps, the session its machine names for it, and their pages.
 const kept = { machine_id: "build-box", machine_name: "build-box", agent: "codex", cwd: "/srv/project", external: false, question: null, started_at: 1, last_activity: 1, assistant: false };
@@ -338,7 +338,7 @@ test("the project bar starts as the account picked for the project", async ({ pa
 
 test("the start button holds the machine, checkout and files, and names what is not the default", async ({ page }) => {
   const hosts = ["build-box", "studio"].map(name => ({ machine_id: name, machine_name: name, agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }));
-  await openDesktop(page, false, { center_pending: null, agent_hosts: hosts, center_home: twoMachines, agent_begin: { session: start, why: "" } });
+  await openNewConversation(page, { agent_hosts: hosts, center_home: twoMachines, agent_begin: { session: start, why: "" } });
   const form = page.locator("#agdraft .cc-pjc"), button = form.locator(startButton);
   await expect(button).toHaveText("Codexbuild-box");
   // The project and this button are all there is around the field.
@@ -358,13 +358,13 @@ test("the start button holds the machine, checkout and files, and names what is 
 });
 
 test("with no coding agent the start button opens installing one", async ({ page }) => {
-  await openDesktop(page, false, { center_pending: null, agent_hosts: [] });
+  await openNewConversation(page, { agent_hosts: [] });
   await expect(page.locator("#agdraft").locator(startButton)).toHaveText("Install a coding agent");
   await expect(page.locator("#agdraft").locator(startButton)).toBeEnabled();
 });
 
 test("a project whose harnesses leave out every agent of its machine offers to choose them", async ({ page }) => {
-  await openDesktop(page, false, { center_pending: null, agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], project_harnesses: ["claude"] });
+  await openNewConversation(page, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], project_harnesses: ["claude"] });
   const button = page.locator("#agdraft").locator(startButton);
   await expect(button).toHaveText("Choose allowed agents");
   await button.click();
@@ -372,7 +372,7 @@ test("a project whose harnesses leave out every agent of its machine offers to c
 });
 
 test("a phone, which cannot show the stash, does not offer to stash a draft", async ({ page }) => {
-  await openDesktop(page, false, { center_pending: null, agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
+  await openNewConversation(page, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
   await page.locator("#agdraft textarea").fill("Keep me");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator("#agdraft").locator(startButton).click();

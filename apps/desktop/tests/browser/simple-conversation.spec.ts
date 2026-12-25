@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { asPhone, openDesktop, projectName, seedUiStorage, startButton } from "./harness.ts";
+import { asPhone, openDesktop, openNewConversation, projectName, seedUiStorage, startButton } from "./harness.ts";
 
 const row = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "one", agent: "codex", title: "Fix the login", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
 const project = { display_name: null, name: projectName, url: "https://example.test/project", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
@@ -60,7 +60,7 @@ test("a context that runs full shows in the header", async ({ page }) => {
 });
 
 test("the start page shows no side pane until the user opens one", async ({ page }) => {
-  await openDesktop(page, false, { center_pending: null, center_home: home(null), agent_hosts: hosts });
+  await openNewConversation(page, { center_home: home(null), agent_hosts: hosts });
   await expect(page.locator("#agdraft textarea")).toBeFocused();
   await expect(pane(page)).toHaveCount(0);
   await page.locator("#agdraft").locator(startButton).click();

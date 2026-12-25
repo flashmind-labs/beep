@@ -1,30 +1,31 @@
 import { expect, test } from "@playwright/test";
-import { asPhone, homeShown, openDesktop, openMachines, pushHome, seedUiStorage } from "./harness.ts";
+import { openDesktop, pushHome } from "./harness.ts";
 
-test("Home refresh retains its focus, content and scroll", async ({ page }) => {
+test("Home refresh retains its tab, focus, content and scroll", async ({ page }) => {
   const home = { machines: [], projects: [], running: [], needs_you: [], coming_up: null,
     updates: Array.from({ length: 40 }, (_, id) => ({ id, summary: `Update ${id}`, app: "app", app_name: "App", at: 1 })) };
   await openDesktop(page, false, { center_home: home });
-  await homeShown(page);
-  const foot = page.locator(".cc-foot .machines");
+  const tab = page.getByRole("tab", { name: "Board" });
+  await expect(tab).toBeVisible();
   await page.evaluate(() => {
     const view = document.querySelector<HTMLElement>("#view")!;
     view.scrollTop = 500;
     (window as any).__homeScroll = view.scrollTop;
+    (window as any).__homeTab = document.querySelector('[role="tab"]');
   });
-  await foot.focus();
+  await tab.focus();
   await pushHome(page, home);
   await expect.poll(() => page.evaluate(() => document.querySelector("#view")!.scrollTop)).toBe(await page.evaluate(() => (window as any).__homeScroll));
-  await expect(foot).toBeFocused();
-  await openMachines(page);
+  await expect(tab).toBeFocused();
+  expect(await page.evaluate(() => document.querySelector('[role="tab"]') === (window as any).__homeTab)).toBe(true);
+  await page.getByRole("tab", { name: "Machines" }).click();
   await expect(page.locator("#sec-machines")).toBeVisible();
 });
 
 test("Git items retain a focused row during a Home refresh", async ({ page }) => {
-  await asPhone(page);
   const item = (number: number, title: string) => ({ host: "example.test", repo: "org/repo", number, title, kind: "issue", url: `https://example.test/org/repo/issues/${number}`, updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
   const git = { hosts: [{ error: null }], items: [item(1, "First issue"), item(2, "Second issue")] };
-  await openDesktop(page, false, { mobile_paired: true, git_items: git });
+  await openDesktop(page, false, { git_items: git });
   await page.getByRole("tab", { name: /^Issues/ }).click();
   const second = page.getByRole("button", { name: /Second issue/ });
   await expect(second).toBeVisible();
@@ -36,11 +37,10 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
 });
 
 test("A refresh that reorders repositories keeps their columns, and a failed import shows on a folded one", async ({ page }) => {
-  await asPhone(page);
   const item = (repo: string, number: number, updated_at: number) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
   const machine = { id: "one", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
   const git = (first: number) => ({ hosts: [{ error: null }], items: [item("other/first", 1, first), item("other/second", 2, 50), item("other/third", 3, 40)] });
-  await openDesktop(page, false, { mobile_paired: true, center_home: { machines: [machine], projects: [], running: [], needs_you: [] }, git_items: git(60) });
+  await openDesktop(page, false, { center_home: { machines: [machine], projects: [], running: [], needs_you: [] }, git_items: git(60) });
   await page.getByRole("tab", { name: /^Issues/ }).click();
 
   const row = page.locator("#sec-issues").getByRole("button", { name: /Change 2$/ }), groups = page.locator("#sec-issues .pj-active");
@@ -59,10 +59,9 @@ test("A refresh that reorders repositories keeps their columns, and a failed imp
 });
 
 test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
-  await asPhone(page);
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
   const many = Array.from({ length: 30 }, (_, index) => item(10 + index, "issue", "other/long"));
-  await openDesktop(page, false, { mobile_paired: true, git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
+  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
 
   await page.getByRole("tab", { name: /^PRs\s+1$/ }).click();
   const prCards = page.locator("#sec-prs .pj-active"), prCard = prCards.filter({ hasText: "example/widget" });
@@ -94,13 +93,12 @@ test("Home lists pull requests and issues in separate tabs as a group per reposi
 });
 
 test("Home PRs defers desktop PR session lookups until hover and handles many authored PRs on phone without freezing", async ({ page }) => {
-  await asPhone(page);
   const prs = Array.from({ length: 24 }, (_, index) => ({
     host: "example.test", repo: "example/widget", number: index + 1, title: `Authored PR ${index + 1}`,
     kind: "pull_request", url: `https://example.test/example/widget/pull/${index + 1}`, updated_at: 1000 - index,
     authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [],
   }));
-  await openDesktop(page, false, { mobile_paired: true, git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
+  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
   await page.getByRole("tab", { name: /^PRs/ }).click();
   await expect(page.locator("#sec-prs .it")).toHaveCount(24);
 
@@ -126,12 +124,11 @@ test("Home PRs defers desktop PR session lookups until hover and handles many au
 });
 
 test("Home keeps pull requests and issues to this week or one day, a day back at a time", async ({ page }) => {
-  await asPhone(page);
   // A Thursday at noon: Monday of its week is three days back.
   const now = new Date(2026, 0, 15, 12).getTime(), hour = 3_600_000;
   await page.clock.setFixedTime(now);
   const item = (number: number, ago: number) => ({ host: "example.test", repo: "example/widget", number, title: `Change ${number}`, kind: "issue", url: `https://example.test/example/widget/${number}`, updated_at: now - ago, authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
-  await openDesktop(page, false, { mobile_paired: true, git_items: { hosts: [], items: [item(1, hour), item(2, 26 * hour), item(3, 72 * hour), item(4, 240 * hour)] }, agent_hosts: [] });
+  await openDesktop(page, false, { git_items: { hosts: [], items: [item(1, hour), item(2, 26 * hour), item(3, 72 * hour), item(4, 240 * hour)] }, agent_hosts: [] });
   await page.getByRole("tab", { name: /^PRs/ }).click();
   await expect(page.locator("#sec-prs")).toContainText("No open pull requests.");
 
@@ -163,7 +160,6 @@ test("Home keeps pull requests and issues to this week or one day, a day back at
 });
 
 test("Home folds quiet repositories in a crowded list, and searches and filters its items", async ({ page }) => {
-  await asPhone(page);
   const day = 86_400_000, now = Date.now();
   const item = (repo: string, number: number, ago: number, over = {}) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at: now - ago * day, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [], ...over });
   const items = [
@@ -172,7 +168,7 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
     ...Array.from({ length: 10 }, (_, index) => item(`example/quiet-${index}`, 100 + index, 60 + index)),
   ];
   const error = `example/lost: Could not read the issues host: ${"unknown host ".repeat(30)}`;
-  await openDesktop(page, false, { mobile_paired: true, git_items: { hosts: [{ error }], items }, agent_hosts: [] });
+  await openDesktop(page, false, { git_items: { hosts: [{ error }], items }, agent_hosts: [] });
   await page.getByRole("tab", { name: /^Issues/ }).click();
   const section = page.locator("#sec-issues"), rows = section.locator(".it"), group = (name: string) => section.locator(".pj-active").filter({ has: page.getByTitle(name, { exact: true }) });
 
@@ -215,7 +211,7 @@ test("Machines retains a focused terminal action when another machine changes", 
   const machine = (id: string, name: string) => ({ id, name, online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null });
   const home = { machines: [machine("one", "Build box"), machine("two", "Test box")], projects: [], running: [], needs_you: [] };
   await openDesktop(page, false, { center_home: home, terminals_all: [] });
-  await openMachines(page);
+  await page.getByRole("tab", { name: "Machines" }).click();
   const terminal = page.locator("#sec-machines .act").nth(1).getByRole("button", { name: "New terminal" });
   await expect(terminal).toBeVisible();
   await terminal.focus();
@@ -242,7 +238,7 @@ test("A machine card folds its quiet projects and keeps the ones that need a loo
   const home = { machines: [machine("one", "Build box", true), machine("two", "Test box", false)], projects: [], running: [], needs_you: [] };
   const row = (project: string, status: string) => ({ project, machine_id: "one", status, files: 10, pending: 0, error: null });
   await openDesktop(page, false, { center_home: home, terminals_all: [], project_sync: [row("example/one", "in_sync"), row("example/two", "in_sync"), row("example/three", "failed")] });
-  await openMachines(page);
+  await page.getByRole("tab", { name: "Machines" }).click();
   const card = page.locator("#m-one");
   await expect(card.locator(".mbar.low")).toHaveCount(1);
   await expect(card.getByRole("button", { name: /example\/three/ })).toBeVisible();
@@ -254,8 +250,8 @@ test("A machine card folds its quiet projects and keeps the ones that need a loo
   await expect(card.locator(".mgrid .cc-row")).toHaveCount(3);
   await expect(page.locator("#m-two .mstats")).toHaveCount(0);
   await expect(page.locator("#m-two .mnote")).toContainText("offline");
-  await page.locator("#side").getByRole("button", { name: "Board", exact: true }).click();
-  await openMachines(page);
+  await page.getByRole("tab", { name: "Board" }).click();
+  await page.getByRole("tab", { name: "Machines" }).click();
   await expect(page.locator("#m-one .mfold")).toHaveAttribute("aria-expanded", "true");
 });
 
@@ -266,44 +262,4 @@ test("Home marks a chat with a routine only after its node lists one", async ({ 
   const routine = { id: "a1b2c3", session: "notice-one", prompt: "check", schedule: "every 5h", next: 1, created_at: 1, agent: "codex", cwd: "/srv/project" };
   await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), { Sessions: { Routines: { routines: [routine] } } });
   await expect(page.locator("#view .cc-rmark")).not.toHaveCount(0);
-});
-
-test("the board and the machines open from the sidebar's foot, and Esc leaves the machines", async ({ page }) => {
-  const row = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "one", agent: "codex", title: "Fix the login", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
-  const machine = { id: "build-box", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 1, stats: null };
-  await seedUiStorage(page, { "beep.home.grouping": null });
-  await openDesktop(page, false, { center_home: { machines: [machine], projects: [], running: [row], needs_you: [] } });
-  await homeShown(page);
-  await expect(page.locator("#sec-running .bd-lanes .bd-card")).toHaveCount(1);
-  await expect(page.locator("#view").getByRole("tab")).toHaveCount(0);
-  await expect(page.locator("#view").getByRole("radio")).toHaveCount(0);
-  await expect(page.locator(".cc-mstrip")).toHaveCount(0);
-
-  const board = page.locator("#side").getByRole("button", { name: "Board", exact: true });
-  await openMachines(page);
-  await expect(page.locator("#title")).toHaveText("Machines");
-  await expect(page.locator("#m-build-box")).toBeVisible();
-  await expect(page.locator(".cc-foot .machines")).toHaveAttribute("aria-current", "true");
-  await expect(board).not.toHaveAttribute("aria-current", "true");
-
-  // Board goes back to the board, and so does coming back later.
-  await board.click();
-  await expect(page.locator("#title")).toHaveText("Board");
-  await expect(page.locator("#sec-machines")).toHaveCount(0);
-  await openMachines(page);
-  await page.evaluate(() => window.__navigation.open("terminals" as never));
-  await page.evaluate(() => window.__navigation.open("home"));
-  await expect(page.locator("#title")).toHaveText("Board");
-});
-
-test("Home follows a window that moves between the desktop and phone layouts, and says why a host is missing", async ({ page }) => {
-  await openDesktop(page, false, { git_items: { hosts: [{ error: "token expired" }], items: [] }, center_home: { machines: [], projects: [], running: [], needs_you: [] } });
-  await homeShown(page);
-  await expect(page.locator("#view .git-err")).toContainText("token expired");
-  await page.setViewportSize({ width: 500, height: 900 });
-  await expect(page.locator("#view").getByRole("tab", { name: "Board" })).toBeVisible();
-  await expect(page.locator("#title")).toHaveText("Home");
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.locator("#view").getByRole("tab")).toHaveCount(0);
-  await expect(page.locator("#title")).toHaveText("Board");
 });

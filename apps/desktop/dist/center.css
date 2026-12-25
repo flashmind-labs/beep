@@ -1326,5 +1326,4 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 
 #sec-needs .cc-sec { flex-wrap: wrap }
 .needs-list { --needs-row: 52px; height: calc(3 * var(--needs-row)); overflow-y: auto; scrollbar-gutter: stable }
-.needs-list.fits { height: auto; max-height: calc(4 * var(--needs-row)) }
 .needs-list .cc-row { height: var(--needs-row) }

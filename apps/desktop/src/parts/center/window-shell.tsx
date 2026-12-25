@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createStore, useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
-import { WINDOWS, isMobile, onPhone } from "../../ui/platform.ts";
+import { WINDOWS } from "../../ui/platform.ts";
 import { SIDEBAR, WidthGrip } from "../../ui/width-grip.tsx";
 import { onStorageChange } from "../../ui/storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
@@ -167,13 +167,11 @@ function SideShow({ place }: { place: "top" | "agent" }) {
 
 function HomeBox() {
   const hidden = useStore(shell, s => s.view !== null && s.view !== "home");
-  // A desktop window does not open on Home, so Home stays out until it is asked for.
-  const waiting = useStore(shell, s => s.view === null) && !onPhone() && !isMobile();
   const home = useStore(shell, s => s.parts.home);
   const composer = useStore(shell, s => s.parts["home-composer"]);
   return <div className="cc-box" id="home-box" hidden={hidden} ref={refs.homeBox}>
-    <div className="cc-view" id="view" ref={refs.view}>{!waiting && home}</div>
-    {!waiting && composer}
+    <div className="cc-view" id="view" ref={refs.view}>{home}</div>
+    {composer}
   </div>;
 }
 

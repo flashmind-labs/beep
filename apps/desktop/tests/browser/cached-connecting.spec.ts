@@ -26,8 +26,11 @@ async function holdFromStart(page: Page, command: string) {
 test("Home kept from before says its machines are connecting until Home is read", async ({ page }) => {
   await holdFromStart(page, "center_home");
   await openDesktop(page, false, { center_cached: { home: home(true, false) }, center_home: home(true, false) });
+  const strip = page.locator(".cc-mstrip .m").filter({ hasText: "build-box" });
   const row = page.locator("#sec-running .bd-card").filter({ hasText: "Fix the build script" });
 
+  await expect(strip).toContainText("connecting");
+  await expect(strip.locator(".ddot.dial")).toHaveCount(1);
   await expect(row).toContainText("connecting");
   await expect(page.locator(".cc-foot")).toContainText("Connecting to build-box…");
   // A dot, not the pill a bare .wait would draw.
@@ -35,19 +38,21 @@ test("Home kept from before says its machines are connecting until Home is read"
   expect(dot && Math.round(dot.width)).toBe(7);
 
   await page.evaluate(() => (Reflect.get(window, "release") as () => void)());
+  await expect(strip).not.toContainText("connecting");
+  await expect(strip.locator(".ddot.dial")).toHaveCount(0);
   await expect(row).not.toContainText("connecting");
   await expect(page.locator(".cc-foot")).toContainText("1 of 1 online");
 });
 
 test("a machine the mesh still dials reads connecting, then online once reached", async ({ page }) => {
   await openDesktop(page, false, { center_home: home(false, true) });
-  const foot = page.locator(".cc-foot");
-  await expect(foot).toContainText("Connecting to build-box…");
+  const strip = page.locator(".cc-mstrip .m").filter({ hasText: "build-box" });
+  await expect(strip).toContainText("connecting");
   // Not offline: no note that its sessions left.
   await expect(page.getByText("is offline.")).toHaveCount(0);
 
   await page.evaluate(view => { window.__navigation.respond("center_home", view); window.__navigation.notify("home"); }, home(true, false));
-  await expect(foot).toContainText("1 of 1 online");
+  await expect(strip).not.toContainText("connecting");
 });
 
 test("a session drawn from what was kept says it is connecting until the first live update", async ({ page }) => {

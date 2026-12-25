@@ -1,4 +1,4 @@
-// The HTML of the last window, kept for the next launch: the app puts it on the page before the
+// The HTML of the last Home, kept for the next launch: the app puts it on the page before the
 // scripts load, and the first real view removes it. Saved when the window loses focus, not on every draw.
 import { onPhone } from "../../ui/platform.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
@@ -7,10 +7,10 @@ import { state } from "../../stores/center/state.ts";
 import { currentLocation } from "../../parts/center/nav.ts";
 import { frameOf } from "../../stores/center/home-frame-state.ts";
 
-/// Keeps what the main desktop window shows now, once its sidebar is drawn.
+/// Keeps what Home shows now, when it is Home on a desktop window with its answer drawn.
 function keepHomeFrame() {
   if (onPhone() || document.body.classList.contains("mobile") || document.body.classList.contains("pw")) return;
-  if (!currentLocation() || !state.home || dialogOpen()) return;
+  if (currentLocation()?.view !== "home" || !state.home || dialogOpen()) return;
 
   const win = document.querySelector(".cwin:not(.kept)");
   if (!win) return;
@@ -19,7 +19,7 @@ function keepHomeFrame() {
     .catch(e => console.warn("keeping the Home frame:", e));
 }
 
-/// Keeps the window's frame when the window loses focus, as it does before it hides or minimizes.
+/// Keeps Home's frame when the window loses focus, as it does before it hides or minimizes.
 export function followHomeFrame() {
   window.addEventListener("blur", keepHomeFrame);
 }

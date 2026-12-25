@@ -101,7 +101,7 @@ test("project notifications hand off to an open project window and keep the curr
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").length)).toBe(1);
   const firstHandoff = await handoffTarget(page);
   expect(firstHandoff?.project).toBe(projectName);
-  await expect(page.locator("#title")).toHaveText("Board");
+  await expect(page.locator("#title")).toHaveText("Home");
   if (!firstHandoff) throw new Error("missing session handoff");
   await other.evaluate(target => window.__navigation.open(target), firstHandoff.target);
   await expect(other.locator("#rail .pj-li[aria-current=true]")).toContainText("First notification");
@@ -113,7 +113,7 @@ test("project notifications hand off to an open project window and keep the curr
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").length)).toBe(2);
   const conflictHandoff = await handoffTarget(page);
   expect(conflictHandoff).toEqual({ project: projectName, target: { projects: { project: projectName, tile: "machines" } } });
-  await expect(page.locator("#title")).toHaveText("Board");
+  await expect(page.locator("#title")).toHaveText("Home");
   if (!conflictHandoff) throw new Error("missing conflict handoff");
   await other.evaluate(target => window.__navigation.open(target), conflictHandoff.target);
   await expect(other.getByRole("article", { name: "build-box", exact: true })).toBeVisible();
@@ -124,6 +124,6 @@ test("project notifications hand off to an open project window and keep the curr
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").length)).toBe(3);
   const buildHandoff = await handoffTarget(page);
   expect(buildHandoff).toEqual({ project: projectName, target: { projects: { project: projectName, run: { id: 7, host: "example.test" } } } });
-  await expect(page.locator("#title")).toHaveText("Board");
+  await expect(page.locator("#title")).toHaveText("Home");
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "notes_dismiss").map(c => c.args))).toEqual([{ ids: ["build:7"] }]);
 });
