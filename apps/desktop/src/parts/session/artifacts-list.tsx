@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type CSSProperties, type KeyboardEve
 import { useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { Button, Picker, Spinner } from "../../ui/kit.tsx";
+import { Button, IconButton, Picker, Spinner } from "../../ui/kit.tsx";
 import { readWindowPreference, writeWindowPreference } from "../../ui/window-layout.ts";
 import { ArtifactEditor } from "./artifact-editor.tsx";
 import { onPhone } from "../../ui/platform.ts";
@@ -10,7 +10,7 @@ import { artifactsModel, readArtifact } from "./artifacts.ts";
 import { clock } from "../../ui/format.ts";
 import { artifactVersion, FRAME_SANDBOX, KIND_NAMES, relativeTo, type Artifact } from "../../stores/agentpane/artifacts-state.ts";
 
-export type ArtifactAction = "fold" | "fold-list" | "pdf" | "sheet" | "claude" | "file" | "copy";
+export type ArtifactAction = "fold" | "fold-list" | "pdf" | "sheet" | "claude" | "file" | "copy" | "full";
 
 export interface ArtifactsModel {
   artifacts: readonly Artifact[]; cwd: string; picked: string | null; gone: ReadonlySet<string>; when: (artifact: Artifact) => number | undefined;
@@ -179,7 +179,7 @@ function ArtifactsPane({ model, listRef, gripRef, resize }: {
       tabIndex={0} title="Drag to resize, double-click to reset" hidden={!showGrip}
       onDoubleClick={resize.reset} onKeyDown={resize.onKey} />
     <div className="agartshow" hidden={actions.folded}>{preview && <ArtifactPreviewView key={preview.key} value={preview.value} model={model} />}</div>
-    <div className="agpacts" hidden={!actions.shown}><ArtifactActions folded={actions.folded} note={actions.note} url={actions.url} inside={actions.inside} act={act} /></div>
+    <div className="agpacts" hidden={!actions.shown}><ArtifactActions folded={actions.folded} note={actions.note} url={actions.url} inside={actions.inside} full={FULL_KINDS.has(preview?.value.kind ?? "message")} act={act} /></div>
   </>;
 }
 
@@ -192,9 +192,9 @@ function ArtifactsList({ artifacts, cwd, picked, gone, when, pick }: { artifacts
   })}</>;
 }
 
-function ArtifactActions({ folded, note, url, inside, act }: { folded: boolean; note: string; url: string | null; inside: boolean; act(action: ArtifactAction): void }) {
-  return <><Button onClick={() => act("fold")} title="Fold or show the preview" aria-expanded={!folded}>{folded ? "Show" : "Fold"}</Button><span className="meta mono">{note}</span><span className="sp" />
-    <Button onClick={() => act("claude")} hidden={!url} title={url ?? ""}>Open on claude.ai</Button><Button onClick={() => act("file")} disabled={!inside} title={inside ? "Show it in the Files tab" : "It is outside the session's folder"}>Open file</Button><Button onClick={() => act("copy")}>Copy path</Button></>;
+function ArtifactActions({ folded, note, url, inside, full, act }: { folded: boolean; note: string; url: string | null; inside: boolean; full: boolean; act(action: ArtifactAction): void }) {
+  return <><IconButton icon={folded ? "caretUp" : "caretDown"} label={folded ? "Show" : "Fold"} title={folded ? "Show the preview" : "Fold the preview"} aria-expanded={!folded} onClick={() => act("fold")} /><span className="meta mono">{note}</span><span className="sp" />
+    <Button onClick={() => act("claude")} hidden={!url} title={url ?? ""}>Open on claude.ai</Button><IconButton icon="paneFiles" label="Open file" title={inside ? "Show it in the Files tab" : "It is outside the session's folder"} disabled={!inside} onClick={() => act("file")} /><IconButton icon="copy" label="Copy path" onClick={() => act("copy")} />{full && <IconButton icon="expand" label="Full screen" onClick={() => act("full")} />}</>;
 }
 
 export type ArtifactPreview =
@@ -205,6 +205,9 @@ export type ArtifactPreview =
   | { kind: "html"; name: string; path: string; src: string }
   | { kind: "md"; html: string }
   | { kind: "image"; name: string; mime: string; data: string };
+
+/// The previews that also show full screen.
+const FULL_KINDS: ReadonlySet<ArtifactPreview["kind"]> = new Set(["html", "md", "image"] as const);
 
 function ArtifactPreviewView({ value, model }: { value: ArtifactPreview; model: ArtifactsModel }) {
   const { live, act } = model;
@@ -246,7 +249,7 @@ function Comparison({ artifact, primary, model, close }: { artifact: Artifact; p
     return () => { current = false; };
   }, [machineId, cwd, path, primary]);
 
-  const dismiss = <Button small look="quiet" onClick={close}>Close comparison</Button>;
+  const dismiss = <IconButton icon="close" label="Close comparison" small look="quiet" onClick={close} />;
   return src ? <ArtifactEditor name={name} path={relativeTo(cwd, path) ?? path} src={src} live={live}>{dismiss}</ArtifactEditor>
     : <div className="agpmsg">{src === null ? <Spinner /> : "Could not load comparison."}{dismiss}</div>;
 }

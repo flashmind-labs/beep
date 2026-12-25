@@ -5,7 +5,7 @@ import { removeWindowPart, showWindowParts } from "../../parts/center/window-roo
 import { reason, type Ago } from "../../ui/format.ts";
 import { bytes, MAX_BYTES, mineLayer, sizeLabel, SUGGESTIONS, versionLine, withSuggestion, type Suggestion, type VersionRow } from "../../stores/settings/instructions-state.ts";
 import type { CenterView, InstructionsTab } from "../../stores/center/state.ts";
-import { Button, EmptyPanel, NO_AUTO, SectionHead } from "../../ui/kit.tsx";
+import { Button, EmptyPanel, IconButton, NO_AUTO, SectionHead } from "../../ui/kit.tsx";
 
 export interface InstructionsState {
   tab: InstructionsTab; newest: VersionRow | null | undefined; draft: string | null; note: string;
@@ -29,7 +29,7 @@ function InstructionsView(p: {
       <Section title="For all agents" sub={sizeLabel(text)}><div className="cc-panel in-ed">
         <div className="in-ver"><span><b>{versionLine(st.newest && { ...st.newest, note: "" })}</b>{st.newest ? ` · ${p.ago(st.newest.saved_at)}` : ""}{st.note ? ` · ${st.note}` : ""}</span><span className="sp">{st.saving ? "Saving…" : dirty ? "Not saved" : st.newest ? "Saved" : ""}</span></div>
         <textarea {...NO_AUTO} aria-label="Your instructions" placeholder={"# How I work\n\n- Write plainly.\n- Ask before deploying anything."} value={text} onChange={e => p.setDraft(e.currentTarget.value)} onKeyDown={e => { if (e.metaKey && e.key === "s") { e.preventDefault(); p.save(); } }} />
-        <div className="in-acts"><Button look="primary" disabled={st.saving || !dirty || bytes(text) > MAX_BYTES} onClick={p.save}>Save</Button>{dirty && <Button look="quiet" onClick={p.discard}>Discard</Button>}<Button onClick={() => p.setTab("history")}>History</Button></div>
+        <div className="in-acts"><Button look="primary" disabled={st.saving || !dirty || bytes(text) > MAX_BYTES} onClick={p.save}>Save</Button>{dirty && <Button look="quiet" onClick={p.discard}>Discard</Button>}<IconButton icon="history" label="History" onClick={() => p.setTab("history")} /></div>
         {st.error && <div className="cc-err">{st.error}</div>}
       </div></Section>
       <div className="in-sidecol"><Section title="How agents see it" sub="instruction sources"><div className="cc-panel"><ol className="in-layers">

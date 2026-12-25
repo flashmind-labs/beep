@@ -9,7 +9,7 @@ import type { ModelInfo } from "../../stores/agents/agentmodels.ts";
 import { dragHandle, type Drag } from "../../ui/drag.ts";
 import { cap, reason, spoken } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { Button, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
+import { Button, IconButton, NO_AUTO, SettingField, Spinner, Switch } from "../../ui/kit.tsx";
 import { useDialogRef } from "../../ui/parts.tsx";
 
 const DEFAULT_TRIGGER = "Model's default trigger";
@@ -495,7 +495,7 @@ function ProviderChecklistPicker({
           <span className="fl-prov-note">{vendor !== null ? `${vendor} endpoints` : scoped ? "Model endpoints" : "All OpenRouter providers"}</span>
           <span className="fl-prov-acts">
             {selected.length > 0 && <Button small look="quiet" onClick={onClear}>Clear</Button>}
-            <Button small look="quiet" disabled={loading} onClick={() => void fetchList(true)}>{loading ? <Spinner /> : "Refresh"}</Button>
+            <IconButton icon="sync" label="Refresh" busy={loading} small look="quiet" disabled={loading} onClick={() => void fetchList(true)} />
           </span>
         </div>
       </Dialog>

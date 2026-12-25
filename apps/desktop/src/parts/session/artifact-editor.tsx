@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FRAME_SANDBOX } from "../../stores/agentpane/artifacts-state.ts";
 import { agentMessage } from "../../stores/agents/session-frame-state.ts";
-import { Button } from "../../ui/kit.tsx";
+import { Button, IconButton } from "../../ui/kit.tsx";
 import { insert } from "./compose.tsx";
 
 interface Target {
@@ -209,7 +209,7 @@ export function ArtifactEditor({ name, path, src, live, children }: EditorProps)
       <div className="art-tools">
         {target && <code title={target.selector}>&lt;{target.tag}&gt;</code>}
         <span className="art-name" role="status">{note || (picking && !target ? "Click an element to edit it" : "Preview only · Reload discards edits")}</span>
-        <Button small look="quiet" disabled={!undo.length} onClick={revert}>Undo</Button>
+        <IconButton icon="undo" label="Undo" small look="quiet" disabled={!undo.length} onClick={revert} />
       </div>
       {target && <>
         {target.text !== null && <textarea aria-label="Element text" rows={Math.min(4, (changes.text ?? target.text).split("\n").length)} maxLength={2048} value={changes.text ?? target.text} onChange={e => change({ text: e.target.value })} />}

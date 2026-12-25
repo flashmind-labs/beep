@@ -1,4 +1,4 @@
-import { Button, Spinner } from "../../ui/kit.tsx";
+import { Button, IconButton, Spinner } from "../../ui/kit.tsx";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { ModelControls } from "./model-controls.tsx";
@@ -70,9 +70,9 @@ function PdfCanvasView({ source, name, note, children }: { source: Blob | ArrayB
     <canvas ref={canvas} hidden={!drawn || !!error} role="img" aria-label={`${name}, page ${page}`} />
   </div><div className="agpacts">
     {pdf && pdf.numPages > 1 && <>
-      <Button disabled={page <= 1} onClick={() => turn(page - 1)}>Previous</Button>
+      <IconButton icon="previous" label="Previous" disabled={page <= 1} onClick={() => turn(page - 1)} />
       <span className="meta">{page} / {pdf.numPages}</span>
-      <Button disabled={page >= pdf.numPages} onClick={() => turn(page + 1)}>Next</Button>
+      <IconButton icon="chev" label="Next" disabled={page >= pdf.numPages} onClick={() => turn(page + 1)} />
     </>}
     <span className="meta">{note}</span><span className="sp" />{children}
   </div></>;
@@ -90,7 +90,7 @@ export function FileActions({ tab, machine, label }: { tab: MediaTab; machine: s
     if (!machine) return;
     saveFile("agent_file_save", { machineId: machine, path, session }, note);
   };
-  return <><Button data-mopen="1" onClick={open}>{label}</Button><Button data-msave="1" onClick={save}>Save</Button></>;
+  return <><IconButton icon="openWindow" label={label} data-mopen="1" onClick={open} /><IconButton icon="save" label="Save" data-msave="1" onClick={save} /></>;
 }
 
 /// A video or audio tab. Its element is the tab's, so the pane pauses it out

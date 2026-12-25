@@ -4,7 +4,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useStore } from "zustand";
 import { agentLabel } from "../../stores/project/projects-state.ts";
-import { HarnessIcon } from "../../ui/icons.tsx";
+import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import type { ReviewComment } from "../../stores/review/diff-state.ts";
 import type { Viewer } from "../../stores/review/diff-viewer.ts";
 import { cancelComment, openEditor, removeComment, saveComment } from "../../stores/review/diff-comments.ts";
@@ -19,7 +19,7 @@ export function DiffComment({ v, comment, label }: { v: Viewer; comment: ReviewC
     <div className="b">{by && <span className="by" title={`Written by ${name}`}>
       <HarnessIcon agent={by} />{name}
     </span>}{label && <><code>{label}</code> </>}{comment.text}</div>
-    <div className="a"><button type="button" onClick={() => openEditor(v, comment, false)}>Edit</button>
+    <div className="a"><button type="button" aria-label="Edit" title="Edit" onClick={() => openEditor(v, comment, false)}><Icon name="edit" /></button>
       <button type="button" aria-label="Remove the comment" onClick={() => removeComment(v, comment)}>×</button></div>
   </div>;
 }

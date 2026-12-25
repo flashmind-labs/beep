@@ -7,7 +7,7 @@ import { Popover } from "react-aria-components/Popover";
 import { Separator } from "react-aria-components/Separator";
 import { useStore } from "zustand";
 import { openScreen } from "../../parts/center/nav.ts";
-import { Button, GitChip, Group, Picker, Spinner, Switch } from "../../ui/kit.tsx";
+import { Button, GitChip, Group, IconButton, Picker, Spinner, Switch } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { bytes, spoken } from "../../ui/format.ts";
 import { APPLE } from "../../ui/platform.ts";
@@ -280,7 +280,7 @@ export function VoiceView({ phone, credentials }: { phone: boolean; credentials(
     {active === "elevenlabs" && keyed && <>
       <SettingRow title="ElevenLabs voice" note="The voice that answers">
         <Picker disabled={creating} label="ElevenLabs voice" field value={settings.elevenlabs_voice} placeholder="Default" options={voices.map(v => ({ id: v.id, label: v.name }))} onChange={id => { stopPreview(); change({ ...settings, elevenlabs_voice: id }); }} />
-        {voice?.previewUrl && <Button small look="quiet" aria-label={playing ? "Stop preview" : "Play preview"} onClick={() => (playing ? stopPreview() : play(voice.previewUrl ?? ""))}>{playing ? "Stop" : "Play"}</Button>}
+        {voice?.previewUrl && <IconButton icon={playing ? "stop" : "play"} label={playing ? "Stop preview" : "Play preview"} small look="quiet" onClick={() => (playing ? stopPreview() : play(voice.previewUrl ?? ""))} />}
       </SettingRow>
       <SettingRow title="Agent" note={settings.elevenlabs_agent ? "Beep voice" : 'Creates a "Beep voice" agent in your ElevenLabs account.'}>
         {creating ? <Spinner label="Creating agent" />

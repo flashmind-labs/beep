@@ -132,7 +132,8 @@ body.cbody
                     h4 "1 of 2"
                   div.bd-deck [role="button" tabindex="0"]
                     div.acts
-                      button.bd-deck-close.dbtn.quiet.small [type="button"] "Close"
+                      button.bd-deck-close.dbtn.ibtn.quiet.small [aria-label="Close" title="Close" type="button"]
+                        svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                       button.dbtn.small [type="button"] "Back"
                         kbd "←"
                       button.dbtn.small [type="button"] "Next"

@@ -45,7 +45,7 @@ import { sessionsDue } from "../../stores/center/state.ts";
 import { byRecent, type RunningAgent, runningKey } from "../../stores/agents/running-state.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
 import { HarnessIcon } from "../../ui/icons.tsx";
-import { Button, Checkbox, Chip, EmptyPanel } from "../../ui/kit.tsx";
+import { Button, Checkbox, Chip, EmptyPanel, IconButton } from "../../ui/kit.tsx";
 import { RoutinesFollow } from "../../parts/session/routines-view.tsx";
 import { ProjectRoutines, routineRowsOf } from "./routines-page.tsx";
 import { RoutineMark } from "../../parts/session/routine-mark.tsx";
@@ -79,7 +79,7 @@ function OpenListStart({ list, shown, redraw, plan: planFor, run, flexItem = fal
     const text = [done.started.length ? `Started ${done.started.map(code).join(", ")}.` : "Nothing started."];
     if (done.failed) text.push(`${code(done.failed)} failed: ${done.error}`);
     if (done.left.length) text.push(`Left out: ${done.left.map(row => `${code(row)} (${row.skip})`).join(", ")}.`);
-    return <div className={`pj-start${done.error ? " cc-err" : ""}`} style={style}><span>{text.join(" ")}</span><span className="sp" /><Button look="quiet" small onClick={() => { outcomes.delete(list); redraw(); }}>Dismiss</Button></div>;
+    return <div className={`pj-start${done.error ? " cc-err" : ""}`} style={style}><span>{text.join(" ")}</span><span className="sp" /><IconButton icon="close" label="Dismiss" look="quiet" small onClick={() => { outcomes.delete(list); redraw(); }} /></div>;
   })() : null;
   if (!choice.selecting) return result;
   const picked = pickedInOrder(shown, choice.picked);

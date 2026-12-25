@@ -18,8 +18,8 @@ export function HistoryNavigation({ query, back, refresh, collapsed, toggleSecti
   return <><div className="gh-nav-head">
     <Button look="plain" className="gh-back" onClick={back}>Project</Button>
     <b>Git</b>
-    <Button look="plain" className="gh-collapse" onClick={refresh}>Refresh</Button>
-    <Button look="plain" className="gh-collapse" onClick={toggleSections}>{collapsed ? "Expand all" : "Collapse all"}</Button>
+    <Button look="plain" className="gh-collapse" aria-label="Refresh" title="Refresh" onClick={refresh}><Icon name="sync" /></Button>
+    <Button look="plain" className="gh-collapse" aria-label={collapsed ? "Expand all" : "Collapse all"} title={collapsed ? "Expand all" : "Collapse all"} onClick={toggleSections}><Icon name={collapsed ? "expand" : "collapse"} /></Button>
   </div>
     {checkout}
     <label className="gh-search"><input type="search" maxLength={256} {...NO_AUTO} placeholder="Search commit messages" aria-label="Search commit messages" defaultValue={query} onChange={event => search(event.currentTarget.value)} /></label></>;

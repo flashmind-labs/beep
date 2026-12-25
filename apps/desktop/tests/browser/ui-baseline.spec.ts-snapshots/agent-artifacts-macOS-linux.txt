@@ -213,8 +213,7 @@ body.cbody
                           small "2"
                           kbd.agtab-key [aria-hidden="true" data-key="⌘4"]
                       button.agaddterm.agpbtn [aria-label="+ Terminal" data-pact="term" title="New terminal in this folder (⌃`)" type="button"]
-                        span "+"
-                          span "Terminal"
+                        svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                       button.agpbtn [data-pact="split" title="Split active tab down"]
                         span style(display)
                           svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -263,11 +262,16 @@ body.cbody
                               div.agartframe-box
                                 iframe.agartframe [referrerpolicy="no-referrer" sandbox="allow-scripts" src="data:text/html,%3Cp%3EPreview%3C%2Fp%3E…" title="chart.html"] style(height,transform,width)
                         div.agpacts
-                          button.dbtn [aria-expanded="true" title="Fold or show the preview" type="button"] "Fold"
+                          button.dbtn.ibtn [aria-expanded="true" aria-label="Fold" title="Fold the preview" type="button"]
+                            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                           span.meta.mono "chart.html · HTML · 30 B"
                           span.sp
-                          button.dbtn [title="Show it in the Files tab" type="button"] "Open file"
-                          button.dbtn [type="button"] "Copy path"
+                          button.dbtn.ibtn [aria-label="Open file" title="Show it in the Files tab" type="button"]
+                            svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+                          button.dbtn.ibtn [aria-label="Copy path" title="Copy path" type="button"]
+                            svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+                          button.dbtn.ibtn [aria-label="Full screen" title="Full screen" type="button"]
+                            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

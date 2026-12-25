@@ -159,14 +159,16 @@ body.cbody.mb-full.mobile
                             span.lbl [title="Steer"] "Steer"
                             span.t [title="Also log each retry"] "Also log each retry"
                             span.w "after the current step"
-                            button [data-act="edit" data-agq="0"] "Edit"
+                            button [aria-label="Edit" data-act="edit" data-agq="0" title="Edit"]
+                              svg [aria-hidden="true" fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
                             button [aria-label="Remove" data-agq="0"]
                               svg [fill="none" height="12" stroke-linecap="round" stroke-width="3" stroke="currentColor" viewBox="0 0 24 24" width="12"]
                           div.it.steer
                             span.lbl [title="Steer"] "Steer"
                             span.t [title="Then run clippy"] "Then run clippy"
                             span.w "after the current step"
-                            button [data-act="edit" data-agq="1"] "Edit"
+                            button [aria-label="Edit" data-act="edit" data-agq="1" title="Edit"]
+                              svg [aria-hidden="true" fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
                             button [aria-label="Remove" data-agq="1"]
                               svg [fill="none" height="12" stroke-linecap="round" stroke-width="3" stroke="currentColor" viewBox="0 0 24 24" width="12"]
                     div [data-agent-work-line="true"] style(display)
@@ -224,8 +226,7 @@ body.cbody.mb-full.mobile
                           small "3"
                           kbd.agtab-key [aria-hidden="true" data-key="⌘4"]
                       button.agaddterm.agpbtn [aria-label="+ Terminal" data-pact="term" title="New terminal in this folder" type="button"]
-                        span "+"
-                          span "Terminal"
+                        svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                       button.agpbtn [data-pact="dock" title="Dock these tabs on the right"]
                         span style(display)
                           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]

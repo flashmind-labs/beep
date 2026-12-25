@@ -161,6 +161,13 @@ export function Button({ look = "secondary", danger = false, small = false, type
   return <button type={type} className={name.trim()} {...rest} />;
 }
 
+/// A button that shows only `icon`. `label` says what it does, in its tooltip and to a
+/// screen reader; `title` replaces the tooltip when there is more to say. While `busy`
+/// it spins.
+export function IconButton({ icon, label, busy = false, title = label, className, ...rest }: Omit<ButtonProps, "children" | "aria-label"> & { icon: IconName; label: string; busy?: boolean }) {
+  return <Button className={`ibtn${className ? ` ${className}` : ""}`} aria-label={label} title={title} {...rest}>{busy ? <Spinner /> : <Icon name={icon} size={14} />}</Button>;
+}
+
 /// Keeps a click or key on a control from reaching the row around it.
 const contain = (event: SyntheticEvent) => event.stopPropagation();
 

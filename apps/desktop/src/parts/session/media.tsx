@@ -11,10 +11,12 @@ import { savedIn } from "../../ui/platform.ts";
 export interface ViewerPic { url: string; saves?: boolean; caption?: string; name?: string }
 
 /// A file on a machine that the viewer shows over the window, and where reading it got.
-export interface ViewerFile { machine: string; session: string; path: string; name: string; read: FileRead }
+/// One that is `full` covers the whole window, for a page to be read or used.
+export interface ViewerFile { machine: string; session: string; path: string; name: string; read: FileRead; full?: boolean }
 /// A picture, audio or video plays from its bytes and text reads as text. A PDF
 /// or 3D model is not read: it opens in this computer's app, as anything can.
 type FileRead = { kind: "loading" } | { kind: "media"; media: "image" | "audio" | "video"; url: string } | { kind: "text"; text: string; cut: boolean }
+  | { kind: "page"; src: string } | { kind: "document"; html: string }
   | { kind: "elsewhere" } | { kind: "failed"; error: string };
 
 export function fileSize(n: number) {
@@ -81,6 +83,13 @@ export function openFileViewer(machine: string, session: string, cwd: string, pa
       file.read = read;
       drawViewer();
     });
+}
+
+/// Shows an artifact that is already read over the whole window.
+export function openFullScreen(file: Omit<ViewerFile, "full">) {
+  takeOver(document.body);
+  V.file = { ...file, full: true };
+  drawViewer();
 }
 
 /// The start of a text file, as the pane reads it, or opened elsewhere when it is not text.

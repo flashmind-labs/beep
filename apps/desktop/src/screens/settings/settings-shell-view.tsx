@@ -1,6 +1,6 @@
 import { HintView, type HintViewModel } from "../../parts/bar/hints-view.tsx";
 import { Icon, type IconName } from "../../ui/icons.tsx";
-import { Button, NO_AUTO } from "../../ui/kit.tsx";
+import { IconButton, NO_AUTO } from "../../ui/kit.tsx";
 import { Fragment, useLayoutEffect, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { onPhone } from "../../ui/platform.ts";
 import { pointedSetting } from "./overview-view.tsx";
@@ -60,7 +60,7 @@ export function SettingsBreadcrumb({ path, page, sub, openPage }: { path: Settin
 
 // The shell renders each page's content as its children; the sheet and bar share one owner each.
 export function SettingsShell({ navigation, breadcrumb, close, children }: { navigation: ReactNode; breadcrumb: ReactNode; close(): void; children: ReactNode }) {
-  return <><nav className="dset-nav" aria-label="Settings pages">{navigation}</nav><div className="dset-body"><div className="dset-top"><span className="dset-crumbs">{breadcrumb}</span><kbd>esc</kbd><Button look="quiet" className="dset-close" onClick={close}>Close</Button></div><div className="dset-page dform">{children}</div></div></>;
+  return <><nav className="dset-nav" aria-label="Settings pages">{navigation}</nav><div className="dset-body"><div className="dset-top"><span className="dset-crumbs">{breadcrumb}</span><kbd>esc</kbd><IconButton icon="close" label="Close" look="quiet" className="dset-close" onClick={close} /></div><div className="dset-page dform">{children}</div></div></>;
 }
 
 export function SettingsBarShell({ version, sections, hints }: { version: string; sections: ReactNode; hints: HintViewModel }) {

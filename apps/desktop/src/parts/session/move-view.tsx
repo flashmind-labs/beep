@@ -1,4 +1,4 @@
-import { Button, ProgressBar, Spinner } from "../../ui/kit.tsx";
+import { Button, IconButton, ProgressBar, Spinner } from "../../ui/kit.tsx";
 import { createStore, useStore } from "zustand";
 import type { MoveRow } from "../../stores/agents/move-state.ts";
 
@@ -32,7 +32,7 @@ export function MoveBar({ moveKey }: { moveKey: string }) {
 export function MoveStatus({ view, cancel, stop }: { view: MoveView; cancel(): void; stop(): void }) {
   if (view.kind === "none") return null;
   if (view.kind === "warning") return <div className="mvwarning" role="status">{view.text}</div>;
-  if (view.kind === "failed") return <div className="mvs" role="status"><div className="h"><span className="t">{view.text}</span><span className="sp" /><Button look="quiet" small data-mvact="cancel" onClick={cancel}>Dismiss</Button></div></div>;
+  if (view.kind === "failed") return <div className="mvs" role="status"><div className="h"><span className="t">{view.text}</span><span className="sp" /><IconButton icon="close" label="Dismiss" look="quiet" small data-mvact="cancel" onClick={cancel} /></div></div>;
   if (view.kind === "waiting") return <div className="mvs bar" role="status"><span>Moving to {view.to} after this turn</span><span className="sp" /><Button small data-mvact="stop" onClick={stop}>Stop and move</Button><Button look="quiet" small data-mvact="cancel" onClick={cancel}>Cancel</Button></div>;
   return <div className="mvs" role="status"><div className="h"><b>Moving to {view.to}</b><span className="sp" />{view.cancelable && <Button look="quiet" small data-mvact="cancel" onClick={cancel}>Cancel move</Button>}</div>{view.rows.map((row, index) => <div className={`r ${row.state}`} key={index}><span className="mk">{row.state === "done" ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5 9-9" /></svg> : row.state === "run" ? <Spinner /> : null}</span><span>{row.text}</span></div>)}</div>;
 }

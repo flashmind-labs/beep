@@ -213,7 +213,8 @@ body.cbody
             svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
             b "desk-pc"
           kbd "esc"
-          button.dbtn.dset-close.quiet [type="button"] "Close"
+          button.dbtn.dset-close.ibtn.quiet [aria-label="Close" title="Close" type="button"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         div.dform.dset-page
           section#set-machines-sec [data-sec="machines"]
             div#set-machines-host.dset-host
@@ -221,7 +222,8 @@ body.cbody
                 div.dset-kv
                   span "Name"
                   span "desk-pc"
-                    button.dbtn [type="button"] "Rename"
+                    button.dbtn.ibtn.quiet.small [aria-label="Rename" title="Rename" type="button"]
+                      svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                   span "Status"
                   span
                     span.dtag.ok "Online"

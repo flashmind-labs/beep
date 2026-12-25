@@ -7,7 +7,7 @@ import type { ArtifactAction, ArtifactPreview, ArtifactsModel } from "./artifact
 import { type Artifact, artifactVersion, goneArtifacts, goneMessage, KIND_NAMES, readPlace, relativeTo } from "../../stores/agentpane/artifacts-state.ts";
 import { errorText, isMissing, tooOld } from "../../stores/agentpane/read-file.ts";
 import { revealPath } from "./files.ts";
-import { fileSize } from "./media.tsx";
+import { fileSize, openFullScreen, type ViewerFile } from "./media.tsx";
 import { openPath } from "./pane-open.ts";
 import { paneSession, refollow } from "../../stores/agentpane/pane-state.ts";
 import { writeClipboard } from "../../ui/clipboard.ts";
@@ -275,6 +275,16 @@ function drawShown(value: ArtifactPreview | null) {
   render();
 }
 
+/// What the full screen view shows for `value`, or null for one it cannot show.
+function fullRead(value: ArtifactPreview | null): ViewerFile["read"] | null {
+  switch (value?.kind) {
+    case "html": return { kind: "page", src: value.src };
+    case "md": return { kind: "document", html: value.html };
+    case "image": return { kind: "media", media: "image", url: `data:${value.mime};base64,${value.data}` };
+    default: return null;
+  }
+}
+
 function action(act: ArtifactAction) {
   if (act === "fold") {
     if (!folded.delete(A.key)) {
@@ -299,7 +309,10 @@ function action(act: ArtifactAction) {
   const key = A.key, version = A.version;
   const stillPicked = () => A.key === key && A.picked === a.path && A.version === version;
 
-  if (act === "pdf" || act === "sheet") openPath(a.path);
+  if (act === "full") {
+    const read = fullRead(preview?.value ?? null);
+    if (read) openFullScreen({ machine: s.machine_id, session: s.id, path: a.path, name: a.name, read });
+  } else if (act === "pdf" || act === "sheet") openPath(a.path);
   else if (act === "claude" && a.url) invoke("open_url", { url: a.url }).catch(e => { if (stillPicked()) note(readError(e)); });
   else if (act === "file") {
     const rel = relativeTo(s.cwd, a.path);

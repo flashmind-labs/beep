@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { agentLabel } from "../../stores/project/projects-state.ts";
 import { HarnessIcon } from "../../ui/icons.tsx";
-import { Button, EmptyPanel, SectionHead, onRowKey, SheetHead } from "../../ui/kit.tsx";
+import { Button, EmptyPanel, IconButton, onRowKey, SectionHead, SheetHead } from "../../ui/kit.tsx";
 import { agentColor, agentMeta, type CustomAgentRow } from "../../stores/project/customagents-state.ts";
 import type { Persona } from "../../stores/agents/agents-state.ts";
 
@@ -14,7 +14,7 @@ export function PersonaTag({ persona }: { persona: Persona | null | undefined })
 }
 
 export function CustomAgentsView({ rows, message, error, reload, open, start }: { rows: CustomAgentRow[] | null; message: string; error: boolean; reload: (() => void) | null; open: (row: CustomAgentRow) => void; start: ((row: CustomAgentRow) => void) | null }) {
-  return <><SectionHead title="Custom agents" count={rows?.length ?? 0}>{reload && <Button look="quiet" small onClick={reload}>Reload</Button>}</SectionHead>
+  return <><SectionHead title="Custom agents" count={rows?.length ?? 0}>{reload && <IconButton icon="sync" label="Reload" look="quiet" small onClick={reload} />}</SectionHead>
     {rows?.length ? <div className="cc-panel pv-scroll">{rows.map(a => {
       if (a.error && !a.description && !a.prompt) return <div key={`${a.harness}:${a.path}`} className="pj-task ca-row bad"><span className="t"><span className="ddot bad" /> <code>{a.path}</code></span><span className="m"><span className="cc-err">{a.error}</span></span></div>;
       const color = agentColor(a.color);

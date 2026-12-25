@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import { create } from "zustand";
 import { addMention } from "../../stores/agents/mentions.ts";
-import { Button, ChipToggle } from "../../ui/kit.tsx";
+import { Button, ChipToggle, IconButton } from "../../ui/kit.tsx";
 import { openMenu } from "../../ui/menu.tsx";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
@@ -390,9 +390,9 @@ export function TextView({ tab, text }: { tab: MediaTab; text: TreeText }) {
         }}
       ><pre ref={pre} dangerouslySetInnerHTML={{ __html: html }} /></div>}
     <div className="agpacts"><span className="meta mono" title={rel}>{tab.note ?? about}</span><span className="sp" />
-      {!text.binary && hasPreview(rel) && <Button data-preview="1" onClick={() => void togglePreview(tab)}>{preview?.active ? "Source" : "Preview"}</Button>}
-      {editable && !preview?.active && <Button data-tedit="1" onClick={event => startEdit(tab, event.currentTarget)}>Edit</Button>}
-      <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))}>Mention</Button>
-      <Button data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")}>Download</Button>
+      {!text.binary && hasPreview(rel) && <IconButton icon={preview?.active ? "paneText" : "eye"} label={preview?.active ? "Source" : "Preview"} data-preview="1" onClick={() => void togglePreview(tab)} />}
+      {editable && !preview?.active && <IconButton icon="edit" label="Edit" data-tedit="1" onClick={event => startEdit(tab, event.currentTarget)} />}
+      <IconButton icon="mention" label="Mention" title="Mention it in the message" data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))} />
+      <IconButton icon="save" label="Download" data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")} />
     </div></>;
 }

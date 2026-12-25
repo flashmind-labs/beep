@@ -282,8 +282,7 @@ body.cbody
                           span "Changes"
                           kbd.agtab-key [aria-hidden="true" data-key="⌘3"]
                       button.agaddterm.agpbtn [aria-label="+ Terminal" data-pact="term" title="New terminal in this folder (⌃`)" type="button"]
-                        span "+"
-                          span "Terminal"
+                        svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                       button.agpbtn [data-pact="split" title="Split active tab down"]
                         span style(display)
                           svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]

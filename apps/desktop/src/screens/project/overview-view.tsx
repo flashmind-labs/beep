@@ -13,7 +13,7 @@ import { OverviewCardView, overviewCardModel } from "./overview-card.tsx";
 import { editGroup, groupMenu, removeGroup, renameGroup, startRename } from "./groups.tsx";
 import { state } from "../../stores/center/state.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
-import { Button, NO_AUTO, useLazyCount } from "../../ui/kit.tsx";
+import { Button, IconButton, NO_AUTO, useLazyCount } from "../../ui/kit.tsx";
 
 type Group = OverviewGroup<Project>;
 /// What the search field holds, kept while the user is on other pages.
@@ -81,7 +81,7 @@ function OverviewGroupView({ group, sync, editing, folded, fold }: { group: Grou
   const name = <button type="button" className="pj-fold" aria-expanded={!folded} onClick={fold}><span className={`twist${folded ? "" : " open"}`}><Icon name="twist" /></span>{icon}<span className="nm" title={label}>{label}</span><small>{plural(group.cards.length, "repo", "repos")}</small></button>;
   return <><h3 className={g ? "gp" : undefined} onContextMenu={g && !editing ? e => groupMenu(e.nativeEvent, g) : undefined}>
     {g && editing ? <>{icon}<input ref={input} defaultValue={editing.draft} {...NO_AUTO} aria-label="Group name" onChange={e => { editing.draft = e.currentTarget.value; }} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); finish(true); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } }} /><span className="gp-acts"><Button look="primary" onClick={() => finish(true)}>Save</Button><Button look="quiet" onClick={() => finish(false)}>Cancel</Button></span></>
-      : g ? <>{name}<span className="gp-paths" title="Matched on every machine">{g.paths.map(p => p.startsWith("/") ? p : `~/${p}`).join(", ")}</span><span className="gp-acts"><Button look="quiet" onClick={() => startRename(g)}>Rename</Button><Button look="quiet" onClick={() => editGroup(g)}>Folders…</Button><Button look="quiet" danger onClick={() => removeGroup(g)}>Remove</Button></span></>
+      : g ? <>{name}<span className="gp-paths" title="Matched on every machine">{g.paths.map(p => p.startsWith("/") ? p : `~/${p}`).join(", ")}</span><span className="gp-acts"><IconButton icon="edit" label="Rename" look="quiet" onClick={() => startRename(g)} /><IconButton icon="folder" label="Folders…" look="quiet" onClick={() => editGroup(g)} /><Button look="quiet" danger onClick={() => removeGroup(g)}>Remove</Button></span></>
       : name}
   </h3>{folded ? null : group.cards.length || !g ? <div className="pj-grid">{group.cards.map(c => <OverviewCardView key={c.name} model={overviewCardModel(c, sync(c.name))} open={openProjectCard} pin={setProjectOnTop} windowProps={projectWindowProps(c.name)} />)}</div> : <span className="gp-none">No projects in these folders yet.</span>}</>;
 }

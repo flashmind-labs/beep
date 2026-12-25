@@ -215,13 +215,13 @@ test("HTML element edits stay in their frame and draft only the requested change
   await title.click();
   await expect(text).toHaveValue("Orbit\nStudio");
   await text.fill("Planet");
-  await editor.getByText("Undo").click();
+  await editor.getByRole("button", { name: "Undo" }).click();
   await expect(title.locator("br")).toHaveCount(1);
   await text.fill("Planet");
   await expect(title).toHaveText("Planet");
   await editor.getByRole("spinbutton").fill("42");
   await expect(title).toHaveCSS("font-size", "42px");
-  await editor.getByText("Undo").click();
+  await editor.getByRole("button", { name: "Undo" }).click();
   await expect(title).not.toHaveCSS("font-size", "42px");
   await editor.getByLabel("Text", { exact: true }).fill("#4455cc");
   await expect(title).toHaveCSS("color", "rgb(68, 85, 204)");
@@ -235,7 +235,7 @@ test("HTML element edits stay in their frame and draft only the requested change
   await frame.locator("rect").click();
   await editor.getByLabel("Hue").fill("90");
   await expect(frame.locator("svg")).toHaveCSS("filter", "hue-rotate(90deg)");
-  await editor.getByText("Undo").click();
+  await editor.getByRole("button", { name: "Undo" }).click();
   await expect(frame.locator("svg")).toHaveCSS("filter", "none");
   await editor.getByText("Done", { exact: true }).click();
   await frame.locator("button").click();
@@ -249,7 +249,7 @@ test("HTML element edits stay in their frame and draft only the requested change
   await editor.getByRole("button", { name: "Zoom out" }).click();
   await expect(editor.getByRole("button", { name: "Reset preview zoom" })).toHaveText("75%");
   await expect(page.locator(".art-editor").last().getByRole("button", { name: "Reset preview zoom" })).toHaveText("100%");
-  await page.getByText("Close comparison").click();
+  await page.getByRole("button", { name: "Close comparison" }).click();
   await expect(page.locator(".art-editor")).toHaveCount(1);
 });
 

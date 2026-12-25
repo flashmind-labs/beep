@@ -171,17 +171,17 @@ test("file preview keeps its controls while the HTML loads", async ({ page }) =>
   await page.locator('[data-fpath="report.html"]').click();
   const preview = page.locator("[data-preview]");
   await expect(page.getByText("Loading preview…")).toBeVisible();
-  await expect(preview).toHaveText("Source");
+  await expect(preview).toHaveAccessibleName("Source");
   await page.evaluate(() => window.__navigation.release("agent_artifact"));
   await expect(page.locator('iframe[title="Preview of report.html"]')).toBeVisible();
-  await expect(preview).toHaveText("Source");
+  await expect(preview).toHaveAccessibleName("Source");
   await preview.click();
   await expect(page.locator(".agcode")).toContainText("Hello world");
   await expect(preview).toBeFocused();
   await preview.click();
   await expect(page.locator('iframe[title="Preview of report.html"]')).toBeVisible();
   await expect(preview).toBeFocused();
-  await expect(preview).toHaveText("Source");
+  await expect(preview).toHaveAccessibleName("Source");
 });
 
 test("a folder event refreshes the open HTML preview after a same-size agent edit", async ({ page }) => {

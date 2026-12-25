@@ -8,8 +8,8 @@ import { showFailure } from "../../ui/failbanner-view.tsx";
 import { invoke } from "../../ui/tauri.ts";
 import { openMachineUrl } from "./running.ts";
 import { S, windowRequests } from "../../stores/bar/core.ts";
-import { type Dock, frameKey, onZoomKey, paneSize } from "../../stores/agentpane/media-state.ts";
-import { dockHolding, docked, drawPaneNow, foldNarrow, main, paneModel, paneOf, place, rightCol, setHidden, shell, shellSize, shownDocks } from "./media-layout.ts";
+import { ARTS, type Dock, frameKey, onZoomKey, paneSize } from "../../stores/agentpane/media-state.ts";
+import { dockHolding, dockOf, docked, drawPaneNow, foldNarrow, main, paneModel, paneOf, place, rightCol, setHidden, shell, shellSize, shownDocks } from "./media-layout.ts";
 import { openPreviewExport, showTab } from "./media.ts";
 import { rememberPane, saveLayout } from "./pane-memory.ts";
 import { P } from "../../stores/agentpane/pane-state.ts";
@@ -82,9 +82,11 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (!(frame instanceof HTMLIFrameElement) || !frame.matches(".agartframe") || frame.contentWindow !== event.source) return;
     if (event.origin !== "null" || !navigator.userActivation.isActive) return;
     if (data.beep === "export") {
-      const port = event.ports[0], dock = dockHolding(frame);
+      // A page shown full screen exports beside its artifact.
+      const port = event.ports[0], dock = frame.closest("#viewer") ? dockOf(ARTS) : dockHolding(frame);
       if (port && dock) acceptPreviewExport(frame, port, dock);
     } else if ("url" in data && typeof data.url === "string" && /^beep:\/\/session\//i.test(data.url)) {
+      if (frame.closest("#viewer")) frame.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       windowRequests.notify({ kind: "open-session-link", href: data.url });
     } else if ("url" in data && typeof data.url === "string" && /^https?:\/\//.test(data.url)) {
       void openMachineUrl(P.session?.machine_id, data.url);

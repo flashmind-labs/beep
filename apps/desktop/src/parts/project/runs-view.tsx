@@ -3,7 +3,7 @@ import type { LiveMode } from "../../stores/project/projectlive.ts";
 import { formatAgo } from "../../ui/format.ts";
 import type { RunDetail, RunRow, RunsRow } from "./runs.tsx";
 import { going, hostCounts, hostLabel, progressText, runChip, runKey, runsCount, runSpan } from "../../stores/project/runs-state.ts";
-import { Button, EmptyPanel, onRowKey, SectionHead, Spinner } from "../../ui/kit.tsx";
+import { Button, EmptyPanel, IconButton, onRowKey, SectionHead, Spinner } from "../../ui/kit.tsx";
 import { AgentButton, type AgentButtonItem } from "../review/feedback-view.tsx";
 
 /// The time the runs were last read, followed so its label alone draws when only it changes.
@@ -33,7 +33,7 @@ export function RunsView(p: RunsViewProps) {
   const current = d?.runs.filter(r => going(r.state)) ?? [], finished = d?.runs.filter(r => !going(r.state)) ?? [];
   const states = [...new Set(finished.map(r => r.state))].sort(), only = p.only && states.includes(p.only) ? p.only : null;
   const panel = (rows: RunRow[]) => <div className="cc-panel pj-runbox">{rows.map(r => <Run key={runKey(r)} run={r} p={p} />)}</div>;
-  return <><div className="cc-sec"><h4>Actions</h4>{perHost.length ? perHost.map(c => <small key={c.host} className={c.error ? "hosterr" : undefined}>{c.text}</small>) : !!d?.runs.length && <small>{runsCount(d.runs)}</small>}<Synced at={p.synced} /><Mode value={p.mode} /><Button look="quiet" small onClick={p.refresh}>Refresh</Button></div>
+  return <><div className="cc-sec"><h4>Actions</h4>{perHost.length ? perHost.map(c => <small key={c.host} className={c.error ? "hosterr" : undefined}>{c.text}</small>) : !!d?.runs.length && <small>{runsCount(d.runs)}</small>}<Synced at={p.synced} /><Mode value={p.mode} /><IconButton icon="sync" label="Refresh" look="quiet" small onClick={p.refresh} /></div>
     {d === undefined ? <EmptyPanel text="Reading the runs…" /> : <>
       {d.rate_limited_until && d.rate_limited_until > Date.now() ? <div className="cc-note"><span className="ddot warn" /><span>The host's rate limit for your token is low, so live progress waits until {new Date(d.rate_limited_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</span></div> : null}
       {!d.runs.length ? <EmptyPanel error={!!why} text={why || "No workflow runs yet."} /> : <>{why && <div className="cc-err">{why}</div>}<SectionHead title="Running"><small>{current.length}</small></SectionHead>{current.length ? panel(current) : <EmptyPanel text="Nothing running." />}<SectionHead title="Finished"><small>{finished.length}</small></SectionHead>{states.length > 1 && <div className="pj-labels">{states.map(state => <Button key={state} className={`pj-tag lab${state === only ? " on" : ""}`} onClick={() => p.filter(state === only ? null : state)}>{runChip(state).text} {finished.filter(r => r.state === state).length}</Button>)}</div>}{finished.length ? panel(only ? finished.filter(r => r.state === only) : finished) : <EmptyPanel text="No finished runs." />}</>}

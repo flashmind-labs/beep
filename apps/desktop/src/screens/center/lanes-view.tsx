@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { flushSync } from "react-dom";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button, LineRow, WindowMark, onRowKey } from "../../ui/kit.tsx";
+import { Button, IconButton, LineRow, onRowKey, WindowMark } from "../../ui/kit.tsx";
 import { openMenu, type MenuAction } from "../../ui/menu.tsx";
 import { EASE_IN_OUT, heroCard, motionAllowed, movePlaying, setHeroCard, withMove } from "../../ui/motion.ts";
 import { isMobile, onPhone } from "../../ui/platform.ts";
@@ -64,7 +64,7 @@ function ActionButton({ action, title }: { action: CardAction; title: string }) 
     case "agent": return <span style={{ display: "contents" }} onClick={event => event.stopPropagation()}><AgentButton item={action.item} /></span>;
     case "run": return <Button {...action.windowProps?.clicks} {...action.windowProps?.menu} look={action.primary ? "primary" : "secondary"} small onClick={event => { event.stopPropagation(); action.run(); }}>{action.label}</Button>;
     case "answer": return <Answers key={action.question.id} question={action.question} answer={action.answer}/>;
-    case "close": return <Button look="quiet" small className="bd-close" onClick={event => { event.stopPropagation(); action.run(); }}>Close</Button>;
+    case "close": return <IconButton icon="close" label="Close" look="quiet" small className="bd-close" onClick={event => { event.stopPropagation(); action.run(); }} />;
     case "several": return <span className="bd-acts">{action.actions.map((each, index) => <ActionButton key={index} action={each} title={title}/>)}</span>;
   }
 }

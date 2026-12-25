@@ -206,7 +206,8 @@ body.cbody
           span.dset-crumbs
             b "Agents"
           kbd "esc"
-          button.dbtn.dset-close.quiet [type="button"] "Close"
+          button.dbtn.dset-close.ibtn.quiet [aria-label="Close" title="Close" type="button"]
+            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         div.dform.dset-page
           section#set-agents-sec [data-sec="agents"]
             div.dsec.flat.top "Agents"

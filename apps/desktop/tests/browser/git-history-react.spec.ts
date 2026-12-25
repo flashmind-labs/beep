@@ -92,7 +92,7 @@ test("Git navigation keeps search focus and tree across refreshes", async ({ pag
   await input.evaluate(element => { if (element instanceof HTMLInputElement) { element.dataset.identity = "kept"; element.setSelectionRange(2, 2); } });
   await tree.evaluate(element => { element.dataset.identity = "kept"; });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "project_git_history" && call.args.search === "example"))).toBe(true);
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
   await expect(input).toHaveValue("example");
   await expect(input).toHaveAttribute("data-identity", "kept");
   await expect(input).toBeFocused();
@@ -130,7 +130,7 @@ test("Git details retain behavior and refresh preserves the mounted diff", async
   const before = await files.evaluate(element => element.scrollTop);
   expect(before).toBeGreaterThan(0);
   const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_history").length);
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).click();
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_history").length)).toBeGreaterThan(reads);
   await expect(files).toHaveAttribute("data-test-identity", "mounted");
   await expect(files).toHaveJSProperty("scrollTop", before);
@@ -139,7 +139,7 @@ test("Git details retain behavior and refresh preserves the mounted diff", async
   await expect(page.locator(".gh-facts")).toContainText("abcdef123");
   await expect(details).toBeFocused();
   await details.evaluate(element => { element.dataset.identity = "kept"; });
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
   await expect(details).toHaveAttribute("data-identity", "kept");
   await expect(details).toBeFocused();
   await page.getByRole("button", { name: "parent1" }).click();
@@ -166,7 +166,7 @@ test("Git tree preserves expansion and focus while history updates", async ({ pa
   await firstSummary.evaluate(element => { element.dataset.testIdentity = "same"; });
   await page.evaluate(value => window.__navigation.respond("project_git_history", value), { ...history, commits: [...history.commits, makeCommit("third")] });
   const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_history").length);
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).evaluate(button => { if (button instanceof HTMLElement) button.click(); });
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).evaluate(button => { if (button instanceof HTMLElement) button.click(); });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_history").length)).toBeGreaterThan(reads);
   await expect(page.locator(".gh-tree")).toContainText("Commit third");
   await expect(first).toHaveAttribute("open", "");
@@ -176,7 +176,7 @@ test("Git tree preserves expansion and focus while history updates", async ({ pa
   await expect(first).not.toHaveAttribute("open", "");
   await firstSummary.click();
   await expect(first).toHaveAttribute("open", "");
-  await page.locator(".gh-nav-head button").filter({ hasText: "Collapse all" }).click();
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Collapse all" }).click();
   await expect(page.locator('details[data-key="history"]')).not.toHaveAttribute("open", "");
   expect(errors).toEqual([]);
 });
@@ -204,7 +204,7 @@ test("Git tree opens branches, worktrees and changed files", async ({ page }) =>
   const showAll = page.getByRole("button", { name: "Show all files" });
   await showAll.focus();
   await showAll.evaluate(element => { element.dataset.identity = "kept"; });
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
   await expect(showAll).toHaveAttribute("data-identity", "kept");
   await expect(showAll).toBeFocused();
   await page.getByRole("navigation", { name: "Git views" }).getByRole("button", { name: "Sessions" }).click();
@@ -213,7 +213,7 @@ test("Git tree opens branches, worktrees and changed files", async ({ page }) =>
   await expect(session).toBeVisible();
   await session.focus();
   await session.evaluate(element => { element.dataset.identity = "kept"; });
-  await page.locator(".gh-nav-head button").filter({ hasText: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Refresh" }).evaluate(element => { if (element instanceof HTMLElement) element.click(); });
   await expect(session).toHaveAttribute("data-identity", "kept");
   await expect(session).toBeFocused();
   expect(errors).toEqual([]);
@@ -255,7 +255,7 @@ test("Git tree stays collapsed when a pending branch read finishes", async ({ pa
   await tree.locator('details[data-key="branches"] > summary').click();
   await tree.locator('details[data-key="branch:local:feature"] > summary').click();
   await expect(tree).toContainText("Reading history");
-  await page.locator(".gh-nav-head button").filter({ hasText: "Collapse all" }).click();
+  await page.locator(".gh-nav-head").getByRole("button", { name: "Collapse all" }).click();
   await expect(tree.locator('details[data-key="branches"]')).not.toHaveAttribute("open", "");
   await page.evaluate(() => window.dispatchEvent(new Event("test-git-read")));
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_history").length)).toBeGreaterThan(1);

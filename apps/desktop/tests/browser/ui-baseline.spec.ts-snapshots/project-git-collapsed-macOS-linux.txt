@@ -3,8 +3,10 @@ aside.gh-nav.pj-list [aria-label="Git navigation"]
     div.gh-nav-head
       button.gh-back [type="button"] "Project"
       b "Git"
-      button.gh-collapse [type="button"] "Refresh"
-      button.gh-collapse [type="button"] (focused) "Expand all"
+      button.gh-collapse [aria-label="Refresh" title="Refresh" type="button"]
+        svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+      button.gh-collapse [aria-label="Expand all" title="Expand all" type="button"] (focused)
+        svg [fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
     div.gh-checkout
       code [aria-live="polite" title="/srv/project"] "main"
       button.dbtn.quiet.small [aria-haspopup="dialog" type="button"] "Switch branch"

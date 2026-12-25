@@ -119,8 +119,10 @@ body.cbody.mobile
                   small "0 repos"
                 span.gp-paths [title="Matched on every machine"] "~/work/deeply/nested/folder"
                 span.gp-acts
-                  button.dbtn.quiet [type="button"] "Rename"
-                  button.dbtn.quiet [type="button"] "Folders…"
+                  button.dbtn.ibtn.quiet [aria-label="Rename" title="Rename" type="button"]
+                    svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+                  button.dbtn.ibtn.quiet [aria-label="Folders…" title="Folders…" type="button"]
+                    svg [fill="none" height="14" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                   button.dbtn.quiet.warn [type="button"] "Remove"
               span.gp-none "No projects in these folders yet."
             section.pj-org style(flex-basis,flex-grow,flex-shrink)

@@ -37,8 +37,8 @@ export function DiffFileHeader({ file, count, readOnly, openLabel, onComment, on
     </span>
     <span className="dv-fcm">{count}</span>
     <span className="dv-facts">
-      {!readOnly && <button type="button" className="dv-btn" title="Comment on this file"
-        onClick={event => { event.stopPropagation(); onComment(); }}>Comment</button>}
+      {!readOnly && <button type="button" className="dv-btn" aria-label="Comment" title="Comment on this file"
+        onClick={event => { event.stopPropagation(); onComment(); }}><Icon name="chat" /></button>}
       <button type="button" className="dv-btn icon" title="Copy path" onClick={event => { event.stopPropagation(); onCopy(); }}>
         <span style={{ display: "grid" }}>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">

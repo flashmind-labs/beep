@@ -412,11 +412,9 @@ body:not(.mobile) #pane-box#pane-box > .dbar:has(.cc-pjc.centered) { width: 100%
 /* ----- Pane headers: the tab row and a tab's own toolbar are compact, 22px controls ----- */
 body:not(.mobile) .agphead { padding: 4px 6px }
 body:not(.mobile) .agpbtn { height: var(--ctl-h) }
-body:not(.mobile) .agpbtn:not(.agaddterm, .agwt) { width: var(--ctl-h) }
-body:not(.mobile) .agaddterm { font: 10.5px var(--mono) }
+body:not(.mobile) .agpbtn:not(.agwt) { width: var(--ctl-h) }
 @container (max-width: 440px) {
-  body:not(.mobile) .agphead .agtab-key, body:not(.mobile) .agaddterm span > span { display: none }
-  body:not(.mobile) .agaddterm { width: var(--ctl-h); padding: 0; font-size: 15px }
+  body:not(.mobile) .agphead .agtab-key { display: none }
   body:not(.mobile) .agwt { box-sizing: border-box; max-width: 84px }
   body:not(.mobile) .agwtm { right: -40px; max-width: calc(100cqi - 62px) }
 }

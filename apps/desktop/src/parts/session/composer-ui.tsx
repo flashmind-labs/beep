@@ -7,7 +7,7 @@ import { AgentStopFace } from "./mode-view.tsx";
 import { heldMessage, outboxBusy, outboxNote, type OutboxRow } from "../../stores/agents/agentqueue.ts";
 import type { Row } from "../../stores/agents/mention-state.ts";
 import { promptParts, sessionMessageTitle } from "../../stores/agents/promptparts-state.ts";
-import { Button, Spinner } from "../../ui/kit.tsx";
+import { Button, IconButton, Spinner } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { plural } from "../../ui/format.ts";
 import { openViewer } from "./media.tsx";
@@ -26,14 +26,14 @@ function AgentQueue({ items, edit, outbox, editOutbox }: {
     return <div key={`${nth}:${text}`} className={from ? "it steer from" : "it steer"}><span className="lbl" title={label}>{label}</span><span className="t" title={from ? from.text : text}>{from ? from.text : words}</span>
       {names.map((name, i) => <span className="qatt" title={name} key={i}>{name}</span>)}
       <span className="w">after the current step</span>
-      <button data-agq={index} data-act="edit" onClick={() => edit(index, true)}>Edit</button><button data-agq={index} aria-label="Remove" onClick={() => edit(index, false)}><Icon name="x" /></button>
+      <button data-agq={index} data-act="edit" aria-label="Edit" title="Edit" onClick={() => edit(index, true)}><Icon name="edit" /></button><button data-agq={index} aria-label="Remove" onClick={() => edit(index, false)}><Icon name="x" /></button>
     </div>;
   })}{outbox.map(row => {
     const busy = outboxBusy(row);
     return <div key={`out-${row.id}`} className={`it out ${row.state}`} data-outbox={row.id}><span className="lbl">Queued</span><span className="t" title={row.text}>{row.text}</span>
       {row.images.map((name, i) => <span className="qatt" title={name} key={i}>{name}</span>)}
       <span className="w">{(row.state === "uploading" || row.state === "resuming") && <Spinner />}{outboxNote(row)}</span>
-      <button data-act="edit" disabled={busy} onClick={() => editOutbox(row.id, true)}>Edit</button><button aria-label="Remove" disabled={busy} onClick={() => editOutbox(row.id, false)}><Icon name="x" /></button>
+      <button data-act="edit" aria-label="Edit" title="Edit" disabled={busy} onClick={() => editOutbox(row.id, true)}><Icon name="edit" /></button><button aria-label="Remove" disabled={busy} onClick={() => editOutbox(row.id, false)}><Icon name="x" /></button>
     </div>;
   })}</>;
 }
@@ -268,7 +268,7 @@ export function AttachmentBatch({ count, children }: { count: number; children: 
 
   return <><Button ref={trigger} className="attachment-count" onMouseDown={event => event.preventDefault()} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>{plural(count, "file", "files")}</Button>
     {open && <Suspense fallback={null}><AttachmentSheet onClose={dismiss}>
-      <header><b>{plural(count, "attachment", "attachments")}</b><Button ref={close} look="quiet" aria-label="Close attachments" onClick={dismiss}>Close</Button></header>
+      <header><b>{plural(count, "attachment", "attachments")}</b><IconButton ref={close} icon="close" label="Close attachments" look="quiet" onClick={dismiss} /></header>
       <div ref={dialog} className="ag-att attachment-gallery" onClick={event => {
         if (!event.currentTarget.closest(".attachment-window")?.contains(document.activeElement)) close.current?.focus();
       }}>{children}</div>

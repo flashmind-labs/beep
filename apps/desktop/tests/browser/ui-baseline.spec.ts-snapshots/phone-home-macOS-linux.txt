@@ -153,7 +153,8 @@ body.cbody.mb-home.mobile
                       span "example/gadget · build-box"
                     span.ft "10m ago"
                       span.sp
-                      button.bd-close.dbtn.quiet.small [type="button"] "Close"
+                      button.bd-close.dbtn.ibtn.quiet.small [aria-label="Close" title="Close" type="button"]
+                        svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
               div.bd-lane.empty.log style(flex-grow)
                 h4
                   button [type="button"] "Done today"

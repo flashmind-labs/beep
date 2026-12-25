@@ -36,7 +36,7 @@ import {
   type WorkbookData,
 } from "../../stores/agentpane/xlsx-state.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { Button, ChipToggle } from "../../ui/kit.tsx";
+import { Button, ChipToggle, IconButton } from "../../ui/kit.tsx";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { FileActions } from "./media-view.tsx";
@@ -667,8 +667,8 @@ export default function SheetView({
       <div className="agpacts">
         <span className="meta mono">{tab.note ?? `${rel || tab.name} · ${fileSize(tab.size)}`}</span>
         <span className="sp" />
-        {rel && <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))}>Mention</Button>}
-        {rel ? <Button data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")}>Download</Button>
+        {rel && <IconButton icon="mention" label="Mention" title="Mention it in the message" data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))} />}
+        {rel ? <IconButton icon="save" label="Download" data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")} />
           : <FileActions tab={tab} machine={machine} label="Open" />}
       </div>
     </>;
@@ -811,8 +811,8 @@ export default function SheetView({
                   ? "0 matches"
                   : ""}
         </span>
-        <Button look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(-1)} title="Previous match (Shift+Enter)">Prev</Button>
-        <Button look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(1)} title="Next match (Enter)">Next</Button>
+        <IconButton icon="caretUp" label="Prev" look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(-1)} title="Previous match (Shift+Enter)" />
+        <IconButton icon="caretDown" label="Next" look="quiet" small disabled={!searchHits.length} onClick={() => stepSearch(1)} title="Next match (Enter)" />
         {pagedCsv && searchHasMore && (
           <Button look="quiet" small disabled={searching} onClick={() => void runSearch(searchQuery, caseSensitive, searchNextRow)}>More</Button>
         )}
@@ -988,10 +988,10 @@ export default function SheetView({
         {dirty && <Button data-sdiscard="1" disabled={saving} onClick={reloadSheet}>Discard</Button>}
         <Button data-ssave="1" look="primary" disabled={saving || !dirty} onClick={() => void saveSheet(false)}>Save</Button>
       </>)}
-      {rel && <Button data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))}>Mention</Button>}
+      {rel && <IconButton icon="mention" label="Mention" title="Mention it in the message" data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))} />}
       {rel ? <>
-        {tab.path && machine && <Button data-mopen="1" onClick={() => void invoke("agent_file_open", { machineId: machine, path: tab.path, session: P.session?.id ?? null }).catch(error => noteTab(tab, readError(error)))}>Open</Button>}
-        <Button data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")}>Download</Button>
+        {tab.path && machine && <IconButton icon="openWindow" label="Open" title="Open in its app" data-mopen="1" onClick={() => void invoke("agent_file_open", { machineId: machine, path: tab.path, session: P.session?.id ?? null }).catch(error => noteTab(tab, readError(error)))} />}
+        <IconButton icon="save" label="Download" data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")} />
       </> : <FileActions tab={tab} machine={machine} label="Open" />}
     </div>
   </>;

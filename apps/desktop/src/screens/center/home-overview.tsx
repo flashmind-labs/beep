@@ -30,7 +30,7 @@ import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, ChipToggle, LineRow, ProjectColumns, type ProjectGroup, NO_AUTO, workLine, Section, SectionHead, EmptyPanel, Spinner, WindowMark, onRowKey } from "../../ui/kit.tsx";
+import { Button, ChipToggle, EmptyPanel, IconButton, LineRow, NO_AUTO, onRowKey, ProjectColumns, type ProjectGroup, Section, SectionHead, Spinner, WindowMark, workLine } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
@@ -349,7 +349,7 @@ function Deck({ card, row, done, expanded, toggleExpand, open, step }: { card: B
 
   return <div className={`bd-deck${expanded ? " expanded" : ""}`} {...cardInteractive}>
     <div className="acts">
-      {canManage && <Button look="quiet" small className="bd-deck-close" onClick={close}>Close</Button>}
+      {canManage && <IconButton icon="close" label="Close" look="quiet" small className="bd-deck-close" onClick={close} />}
       <Button small onClick={stepBy(-1)}>Back<kbd>←</kbd></Button>
       <Button small onClick={stepBy(1)}>Next<kbd>→</kbd></Button>
       <Button look="quiet" small className="ibtn bd-deck-expand" aria-label={expanded ? "Collapse card" : "Expand card"} aria-expanded={expanded} title={expanded ? "Collapse (Esc)" : "Expand (E)"} onClick={onToggleExpand}>
