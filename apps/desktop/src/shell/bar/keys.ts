@@ -10,7 +10,7 @@ import { agentNewKeys } from "../../parts/session/agentnew.tsx";
 import { $, bar, newChat, PANE, S } from "../../stores/bar/core.ts";
 import { closeFilesMenu } from "../../parts/session/files.ts";
 import { viewerKeys } from "../../parts/session/media.tsx";
-import { viewer } from "../../parts/session/viewer-overlay.tsx";
+import { viewerShown } from "../../parts/session/viewer-overlay.tsx";
 import { newTerminal } from "../../parts/session/media.ts";
 import { waitingBack, waitingKeys } from "../../parts/bar/waiting.ts";
 import { windowTakes } from "../../ui/windowkeys.ts";
@@ -69,7 +69,7 @@ document.addEventListener("keydown", e => {
 
   if (e.key === "Escape" && closeFilesMenu()) { e.preventDefault(); return; }
   // Full screen covers the window from outside the bar.
-  if (viewer.open) return viewerKeys(e, cmd);
+  if (viewerShown()) return viewerKeys(e, cmd);
   if (cmd && e.key === "/") { e.preventDefault(); return void import("../../ui/shortcutsheet.tsx").then(m => m.toggleShortcuts()); }
   if (e.key === "Escape") { e.preventDefault(); return back(); }
   if (agentNewKeys(e, cmd) || agentKeys(e, cmd) || waitingKeys(e, cmd)) return;

@@ -82,7 +82,7 @@ test("a web link in a full screen document opens in the browser", async ({ page 
 });
 
 test("Esc inside a page leaves full screen, unless the page used it", async ({ page }) => {
-  await openArtifacts(page, { kind: "html", size: 9, src: pageSrc('<h1>Report</h1><input aria-label="Search" onkeydown="if (event.key === \'Escape\') event.preventDefault()">') });
+  await openArtifacts(page, { kind: "html", size: 9, src: pageSrc('<h1>Report</h1><input aria-label="Search"><script>addEventListener("keydown", event => { if (event.target.matches("input")) event.preventDefault(); })</script>') });
   const pane = page.frameLocator(".agartshow iframe");
   await pane.getByRole("heading", { name: "Report" }).click();
   await page.keyboard.press("Escape");
@@ -129,4 +129,15 @@ test("full screen names the artifact it shows while another is read, and leaves 
   await page.evaluate(() => window.dispatchEvent(new Event("test-read")));
   await expect(page.locator(".agartshow").getByText("Second text")).toBeAttached();
   await expect(viewer.getByText("First text")).toBeVisible();
+});
+
+const otherSession = { agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-two", agent: "codex", title: "Other session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } } as const;
+
+for (const [place, target] of [["another session", otherSession], ["Home", "home"]] as const) test(`opening ${place} takes full screen away`, async ({ page }) => {
+  await openArtifacts(page, { kind: "md", size: 9, html: "<p>Some notes</p>" }, ["notes.md"]);
+  await page.getByRole("button", { name: "Full screen" }).click();
+  const viewer = page.getByRole("dialog", { name: "notes.md" });
+  await expect(viewer).toBeVisible();
+  await page.evaluate(to => window.__navigation.open(to), target);
+  await expect(viewer).toBeHidden();
 });

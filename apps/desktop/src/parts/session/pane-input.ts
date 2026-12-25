@@ -12,7 +12,7 @@ import { ARTS, type Dock, frameKey, onZoomKey, paneSize } from "../../stores/age
 import { dockHolding, dockOf, docked, drawPaneNow, foldNarrow, main, paneModel, paneOf, place, rightCol, setHidden, shell, shellSize, shownDocks } from "./media-layout.ts";
 import { openPreviewExport, showTab } from "./media.ts";
 import { leaveFullScreen } from "./media.tsx";
-import { viewer } from "./viewer-overlay.tsx";
+import { viewerShown } from "./viewer-overlay.tsx";
 import { rememberPane, saveLayout } from "./pane-memory.ts";
 import { P } from "../../stores/agentpane/pane-state.ts";
 
@@ -44,7 +44,7 @@ function toggleZoom() {
 }
 
 // S.view can stay "agent" while the center shows another page or the viewer covers it.
-const sessionVisible = () => S.view === "agent" && !viewer.open && !!P.session && shellSize().width > 0;
+const sessionVisible = () => S.view === "agent" && !viewerShown() && !!P.session && shellSize().width > 0;
 onZoomKey(sessionVisible, toggleZoom);
 
 let prefixUntil = 0;

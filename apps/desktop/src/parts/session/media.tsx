@@ -100,9 +100,12 @@ export function refreshFullScreen(machine: string, path: string, read: FileRead)
   drawViewer();
 }
 
-/// Goes back to the pane from full screen, to show what opens there.
-export function leaveFullScreen() {
-  if (V.file?.full) closeViewer();
+/// Closes full screen to show what opens under it. The focus goes back to the
+/// pane unless `refocus` is false, for when the pane itself changes.
+export function leaveFullScreen(refocus = true) {
+  if (!V.file?.full) return;
+  if (!refocus) viewerFocus = null;
+  closeViewer();
 }
 
 /// The start of a text file, as the pane reads it, or opened elsewhere when it is not text.

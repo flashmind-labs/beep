@@ -6,6 +6,7 @@ import { renderAgents } from "../../parts/session/agents-list.ts";
 import { type AgentRow } from "../../stores/agents/agents-state.ts";
 import { openSession } from "../../parts/session/open-state.ts";
 import { closePaneTabs, newTerminal, openTerminal } from "../../parts/session/media.ts";
+import { leaveFullScreen } from "../../parts/session/media.tsx";
 import { showChanges } from "../../parts/session/changes.ts";
 import type { TerminalRow } from "../../stores/terminals/terminal-state.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
@@ -64,6 +65,7 @@ export const pane = {
   },
   /// Whether the pane is on screen and takes the keys.
   mounted(on: boolean) {
+    if (!on) leaveFullScreen(false);
     mountPane(on);
     setPaneShown(on);
   },

@@ -25,6 +25,7 @@ import { readingFrom } from "../../stores/agentpane/read-file.ts";
 import { frameResize } from "../../ui/dom.ts";
 import { draw, flipTab, pickPhoneTab, syncCounts } from "./media-draw.ts";
 import { dockHolding, dockOf, docked, dockWidth, drawPaneNow, openTabs, paneModel, paneOf, place, setOn, shell, shellResized, shownDocks, watchShell, tabIds } from "./media-layout.ts";
+import { leaveFullScreen } from "./media.tsx";
 import { editedTabs, ensureWindowLayout, loadLayout, memory, readTerminal, rememberPane, savedPane, saveLayout, startingTerminals, syncWindowDefaultDock } from "./pane-memory.ts";
 import { P, type MediaTab, type PaneSession, type SplitSession } from "../../stores/agentpane/pane-state.ts";
 import { closeTab, dropTab, touchTab } from "./pane-tabs.ts";
@@ -54,6 +55,7 @@ async function attachSessionTerminals(s: PaneSession, sessionId: string, gen: nu
 
 /// Starts the pane for session `s`, closing what the last one had open.
 export function startPane(s: PaneSession, drawNow = true) {
+  leaveFullScreen(false);
   closePaneTabs();
   const gen = ++paneGen;
   unforgetView(s.machine_id, s.id);

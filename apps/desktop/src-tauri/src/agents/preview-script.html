@@ -15,9 +15,10 @@
     sendKey(event);
   }, true);
 
-  // Esc leaves full screen, unless the page used it.
+  // Esc leaves full screen, unless the page used it, which is known once its own handlers ran.
   addEventListener("keydown", event => {
-    if (event.key === "Escape" && !event.defaultPrevented && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) sendKey(event);
+    if (event.key !== "Escape" || event.isComposing || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    setTimeout(() => { if (!event.defaultPrevented) sendKey(event); });
   });
 
   function openLink(event) {
