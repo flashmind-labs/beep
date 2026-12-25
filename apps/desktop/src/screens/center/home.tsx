@@ -48,6 +48,11 @@ function HostError({ text }: { text: string }) {
   return <button type="button" className="cc-note git-err" aria-expanded={open} title={open ? undefined : text} onClick={() => setOpen(!open)}><span className="ddot bad" /><span>{text}</span></button>;
 }
 
+/// Why pull requests and issues of some hosts are missing.
+function HostErrors({ hosts }: { hosts: GitItemsView["hosts"] }) {
+  return [state.gitError, ...hosts.map(host => host.error)].filter(error => error !== null).map((error, index) => <HostError key={index} text={error} />);
+}
+
 function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; items: GitItemRow[]; hosts: GitItemsView["hosts"] }) {
   const [sort, setSort] = useState(() => parseGitSort(getItem(SORT_KEY)));
   const changeSort = (value: GitSort) => { setSort(value); setItem(SORT_KEY, value); };
@@ -67,7 +72,7 @@ function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; i
   const empty = query || waiting ? `No ${noun}s match.` : period.kind === "all" ? `No open ${noun}s.` : `No ${noun} changed in that time.`;
   const showAll = () => { setSearch(""); setWaiting(false); changePeriod({ kind: "all" }); };
 
-  return <div className="cc-git" id={isPr ? "sec-prs" : "sec-issues"}>{[state.gitError, ...hosts.map(host => host.error)].filter(error => error !== null).map((error, index) => <HostError key={index} text={error} />)}
+  return <div className="cc-git" id={isPr ? "sec-prs" : "sec-issues"}><HostErrors hosts={hosts} />
     <div className="pj-toolbar">
       <FindField label={`Search ${noun}s`} value={search} onChange={setSearch}/>
       <div className="pj-tools">
@@ -168,12 +173,15 @@ function page(home: HomeView) {
     useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low,
     // The board's switch shows while a session is open: without one there is nothing to review.
     tools: phone && tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
-    content: tab.key === "overview" ? <HomeOverview home={home} review={phone && !!running?.length && grouping === "review"} filter={phone} />
+    content: tab.key === "overview" ? <>{!phone && <HostErrors hosts={git?.hosts ?? []} />}<HomeOverview home={home} review={phone && !!running?.length && grouping === "review"} filter={phone} /></>
       : tab.key === "prs" ? <HomeGit kind="pull_request" items={prs} hosts={git?.hosts ?? []} />
       : tab.key === "issues" ? <HomeGit kind="issue" items={issues} hosts={git?.hosts ?? []} />
       : machines ? <HomeMachines machines={machines} /> : null,
     tabs: phone ? shownTabs : [], selected: tab.key, open: openHomeTab };
 }
+
+/// Whether Home shows the machines: their tab is picked, and they were read.
+export const onMachines = () => homeTab === "machines" && !!state.home?.machines;
 
 /// Whether Home draws as a phone's, whose tabs and strip stand in for the desktop's sidebar.
 const phoneHome = () => onPhone() || isMobile();
@@ -211,7 +219,7 @@ onClosing(() => draw());
 let gitReadAt: number | null = null;
 
 export const homeView: CenterView<"home"> = {
-  title: () => ({ title: phoneHome() ? "Home" : homeTab === "machines" ? "Machines" : "All work", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
+  title: () => ({ title: phoneHome() ? "Home" : onMachines() ? "Machines" : "All work", sub: new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) }),
   mount() {
     draw();
     ensureHome();

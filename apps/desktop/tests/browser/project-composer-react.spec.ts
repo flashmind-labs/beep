@@ -345,7 +345,7 @@ test("the start button holds the machine, checkout and files, and names what is 
   await expect(form.locator("button:visible")).toHaveCount(2);
 
   await button.click();
-  await expect(page.getByRole("menuitem")).toHaveText([/Agent and model/, /Machine/, /Work in/, /Attach files/]);
+  await expect(page.getByRole("menuitem")).toHaveText([/Agent and model/, /Machine/, /Work in/, /Attach files/, /Files/, /New terminal/]);
   await page.getByRole("menuitem", { name: "Machine" }).click();
   await page.getByRole("menuitem", { name: "studio" }).click();
   await expect(button).toHaveText("Codexstudio");
@@ -361,4 +361,21 @@ test("with no coding agent the start button opens installing one", async ({ page
   await openDesktop(page, false, { center_pending: null, agent_hosts: [] });
   await expect(page.locator("#agdraft").locator(startButton)).toHaveText("Install a coding agent");
   await expect(page.locator("#agdraft").locator(startButton)).toBeEnabled();
+});
+
+test("a project whose harnesses leave out every agent of its machine offers to choose them", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], project_harnesses: ["claude"] });
+  const button = page.locator("#agdraft").locator(startButton);
+  await expect(button).toHaveText("Choose allowed agents");
+  await button.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("a phone, which cannot show the stash, does not offer to stash a draft", async ({ page }) => {
+  await openDesktop(page, false, { center_pending: null, agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
+  await page.locator("#agdraft textarea").fill("Keep me");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#agdraft").locator(startButton).click();
+  await expect(page.getByRole("menuitem", { name: "Attach files" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Stash draft" })).toHaveCount(0);
 });

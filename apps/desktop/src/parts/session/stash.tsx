@@ -164,10 +164,10 @@ export function toggleStash(project: string) {
   else show(project);
 }
 
-/// Runs a stash shortcut from the hints on the visible composer.
-export function stashAction(action: "save" | "pop") {
+/// Stashes what is typed in the visible composer.
+export function stashMessage() {
   const field = active(opened() ?? undefined);
-  if (field) void act(action, field);
+  if (field) void act("save", field);
 }
 
 function pop(id: string) {
@@ -180,9 +180,9 @@ function remove(project: string, id: string) {
   void invoke("prompt_stash_remove", { project, id }).catch(error => { const field = active(project); if (field) note(field, String(error)); });
 }
 
-/// The indicators and hint actions toggle or act on the panel themselves.
+/// The indicators toggle the panel themselves.
 function outside(target: EventTarget | null) {
-  if (target instanceof Element && target.closest("[data-stash-open], [data-stash-action]")) return;
+  if (target instanceof Element && target.closest("[data-stash-open]")) return;
   close();
 }
 

@@ -55,6 +55,7 @@ import { became, type AgentStarted, isStarting } from "../../stores/agents/start
 import { dropFollow, feed, flushDraw, forgetUnfollowedExtras, keptTranscript, leaveStart, pollAgent, track, traceSession, watchRead } from "./session-follow.ts";
 import { takeStartedSession } from "../../stores/center/homeedit.ts";
 import { showChanges } from "./changes.ts";
+import { closeMenu } from "../../ui/menu.tsx";
 import { openHeadMenu } from "./head-menu.ts";
 import { drawAgentHeading, headText, redrawAgentHints, agentHints } from "./session-head.tsx";
 import { agentClick, openParent, openSessionLink, toolKey } from "./session-click.ts";
@@ -165,7 +166,10 @@ function pollFromKept(open: OpenAgent) {
 
 // The page shows the session `openState` names, each time it is set.
 openState.subscribe(({ row, why, back, adopt }) => {
-  if (row) showSession(row, { why, back, adopt });
+  if (!row) return;
+  // A menu of the session that goes would act on it, or on this one.
+  if (AG.page && !sameSession(AG.open, row)) closeMenu();
+  showSession(row, { why, back, adopt });
 });
 startLost.subscribe(() => agentBack(true));
 // What the read found changed the frame around the log: it is drawn again, the log kept.

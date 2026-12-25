@@ -7,7 +7,9 @@ import { agentLabel, projectName } from "../../stores/project/projects-state.ts"
 import { syncRepairPrompt } from "../../stores/project/gitsync-state.ts";
 import type { Picked } from "../session/agentpicker.tsx";
 import { StashBar } from "../session/stash-hints.tsx";
-import { stashAction } from "../session/stash.tsx";
+import { stashMessage } from "../session/stash.tsx";
+import { newTerminal } from "../session/media.ts";
+import { showFiles } from "../session/pane-open.ts";
 import { ComposerTask } from "./composer-choices.tsx";
 import { composeMessage, draftText, dropDraft, prependDraft } from "../session/compose.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
@@ -33,7 +35,7 @@ import { BlockedHelp, NoAgentHelp } from "../session/start-composer-view.tsx";
 import { AgentPillContent } from "../session/agentpicker-view.tsx";
 import { closedPicker, focusSearch } from "../session/agentpicker.tsx";
 import { knownModels, modelsOn } from "../../stores/agents/model-store.ts";
-import { projectHarnesses, readProjectHarnesses } from "./project-harnesses.tsx";
+import { openProjectHarnesses, projectHarnesses, readProjectHarnesses } from "./project-harnesses.tsx";
 import { AG, accountsOf, type AgentHost, ensureAgentHosts, loadAccountNames } from "../../stores/agents/agents-state.ts";
 import { agentKind } from "../../stores/agents/agent-kind.ts";
 import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts";
@@ -136,22 +138,27 @@ function openStartMenu() {
   const at = { clientX: button.left, clientY: button.bottom + 6 };
   const place = p && barPlace(p.places, hosts, pc.machine), agent = barAgent();
   if (!p || pc.adding) return;
-  if (!place || !agent) return openMachineMenu(at);
+  if (!place) return openMachineMenu(at);
+  // The machine has agents, and the project's Harnesses setting leaves out every one.
+  if (!agent) return openProjectHarnesses(p.name);
 
   const names = accountsOf(agent), files = projectComp().form.querySelector<HTMLInputElement>('input[type="file"]');
   openMenu(at, "Start with", [
     { label: "Agent and model", detail: agentLabel(agent), chevron: true, on: toggleBarPicker },
     ...(nextBarMachine(p.places, hosts, place.machine_id) ? [{ label: "Machine", detail: place.machine_name, chevron: true, on: () => openMachineMenu(at) }] : []),
-    { label: "Work in", detail: checkoutNow(p.name).label, chevron: true, on: () => openFolderMenu(at) },
+    { label: "Work in", detail: checkoutNow(p.name), chevron: true, on: () => openFolderMenu(at) },
     ...(names.length ? [{ label: "Account", detail: startAccount(names, p.name, agent) ?? "Default", chevron: true, on: () => openAccountMenu(at) }] : []),
     { kind: "separator" },
     { label: "Attach files", on: () => files?.click() },
-    ...(projectComp().input.value.trim() ? [{ label: "Stash draft", detail: WINDOWS ? "Ctrl+S" : "⌃S", on: () => stashAction("save") }] : []),
+    // The start page's side pane; a phone has its own tabs for it.
+    ...(barOnStart(p.name) && !isMobile() ? [{ label: "Files", detail: WINDOWS ? "Ctrl+2" : "⌘2", on: showFiles }, { label: "New terminal", detail: WINDOWS ? "Ctrl+T" : "⌘T", on: () => newTerminal() }] : []),
+    // A phone has nowhere to show what is stashed.
+    ...(!isMobile() && projectComp().input.value.trim() ? [{ label: "Stash draft", detail: WINDOWS ? "Ctrl+S" : "⌃S", on: stashMessage }] : []),
   ]);
 }
 
 /// The checkout the bar starts in for project `name`: its task's, else the one picked.
-const checkoutNow = (name: string) => pc.target ? targetCheckout(pc.target) : barCheckout(pc.checkout, baseFor(null, pc.branches.get(name)));
+const checkoutNow = (name: string) => pc.target ? targetCheckout(pc.target) : barCheckout(pc.checkout, baseFor(null, pc.branches.get(name))).label;
 
 /// The start form's picker, here above the bar.
 function toggleBarPicker() {
@@ -297,11 +304,11 @@ function projectOf(name: string) {
   return p ? { name: p.name, places: projectPlaces(p) } : null;
 }
 
-/// Whether the bar of project `name` is on screen: under its page, or in the
-/// empty agent view.
-function barOn(name: string) {
-  return (currentLocation()?.view === "projects" && state.picked === name) || (currentLocation()?.view === "pane" && S.view === "agent" && AG.draft === name);
-}
+/// Whether the start page shows the bar of project `name`.
+const barOnStart = (name: string) => currentLocation()?.view === "pane" && S.view === "agent" && AG.draft === name;
+
+/// Whether the bar of project `name` is on screen: under its page, or on the start page.
+const barOn = (name: string) => (currentLocation()?.view === "projects" && state.picked === name) || barOnStart(name);
 
 /// The machines that have a coding agent that no host runs yet, from the machines and hosts held now.
 const blockedNow = () => blockedHosts(MACHINES.list ?? [], AG.hosts ?? []);
@@ -346,7 +353,7 @@ function fitField() {
 
 /// Points the bar at project `name`: its field, machine, folder and harness.
 export function drawProjectComp(name: string) {
-  const c = projectComp(), inDraft = currentLocation()?.view === "pane" && S.view === "agent" && AG.draft === name;
+  const c = projectComp(), inDraft = barOnStart(name);
   // The empty agent view shows the stash with its key hints.
   c.setFooter(inDraft ? null : <StashBar project={name} />);
   // A project with nothing on its board shows the bar as the empty agent view does.
@@ -380,7 +387,7 @@ export function drawProjectComp(name: string) {
   const readiness = p ? barReadiness(p.places, AG.hosts, pc.machine, blockedNow()) : { kind: "ready" as const };
   // Text set or cleared from code (Work on it, a start) fits once the page places the form.
   requestAnimationFrame(fitField);
-  const checkout = checkoutNow(name).label;
+  const checkout = checkoutNow(name);
   const { host, offered, agent } = barHarness(pc.adding ?? place ?? addHosts(AG.hosts ?? [])[0] ?? null);
   c.setTask(pc.target);
 
@@ -391,7 +398,7 @@ export function drawProjectComp(name: string) {
     const detail = pc.picked.model || pc.picked.effort ? pillDetail(modelLabel(knownModels(host.machine_id, agent), pc.picked.model), agent, pc.picked.effort) : agentLabel(agent);
     c.setHarness(<AgentPillContent agent={agent} detail={detail} where={where.filter(Boolean).join(" · ")} />);
   } else {
-    c.setHarness(pc.adding ? `Adding to ${pc.adding.machine_name}` : !AG.hosts ? "Coding agent" : readiness.kind === "no agent" ? "Install a coding agent" : "Add to a machine");
+    c.setHarness(pc.adding ? `Adding to ${pc.adding.machine_name}` : !AG.hosts ? "Coding agent" : place ? "Choose allowed agents" : readiness.kind === "no agent" ? "Install a coding agent" : "Add to a machine");
   }
 
   if (!agent) pc.open = false;

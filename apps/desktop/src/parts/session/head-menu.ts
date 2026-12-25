@@ -12,7 +12,7 @@ import { tabIds } from "./media-layout.ts";
 import { focusTab } from "./pane-open.ts";
 import { paneTabItem } from "./pane-tabs.ts";
 import { sessionMenu } from "./sessionmenu.ts";
-import { stashAction } from "./stash.tsx";
+import { stashMessage } from "./stash.tsx";
 
 /// Opens the menu of session `s` under the button clicked.
 export function openHeadMenu(event: MouseEvent, s: AgentRow) {
@@ -32,7 +32,7 @@ export function openHeadMenu(event: MouseEvent, s: AgentRow) {
     { label: "New terminal", detail: key("⌘T", "Ctrl+T"), on: () => newTerminal() },
     ...(usage.length ? [{ kind: "separator" } as const, { kind: "section", label: "Used", items: usage } as const] : []),
     { kind: "separator" },
-    { label: "Stash message", detail: key("⌃S", "Ctrl+S"), on: () => stashAction("save") },
+    { label: "Stash message", detail: key("⌃S", "Ctrl+S"), on: stashMessage },
     ...(PANE ? [] : [{ label: "Open in window", detail: key("⌘O", "Ctrl+O"), on: openInWindow }]),
     { label: "Keyboard shortcuts", detail: key("⌘/", "Ctrl+/"), on: toggleShortcuts },
     { label: "Conversation", chevron: true, on: () => void sessionMenu(at, s, openSession) },

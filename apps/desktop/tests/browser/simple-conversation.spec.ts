@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName, seedUiStorage } from "./harness.ts";
+import { asPhone, openDesktop, projectName, seedUiStorage, startButton } from "./harness.ts";
 
 const row = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "one", agent: "codex", title: "Fix the login", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
 const project = { display_name: null, name: projectName, url: "https://example.test/project", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
@@ -39,12 +39,16 @@ test("the lines a conversation changed show in its header and open Changes", asy
 });
 
 test("the header keeps the usage in its menu", async ({ page }) => {
+  await seedUiStorage(page, { "beep.mediaPane.window": null });
   await openDesktop(page, false, { center_home: home(null), agent_view: view(10_000) });
   await open(page);
   await expect(page.locator("#agmsg")).toBeVisible();
   await expect(page.locator("#aguse > span:visible")).toHaveCount(0);
   await page.getByRole("button", { name: "More", exact: true }).click();
   for (const text of ["Context10% of 100k", "Tokens54k", "Spend$4.20"]) await expect(page.getByRole("menuitem", { disabled: true }).filter({ hasText: text })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Files" }).click();
+  await expect(page.locator("#agpane-right")).toBeFocused();
+  await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Keyboard shortcuts" }).click();
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
@@ -59,6 +63,34 @@ test("the start page shows no side pane until the user opens one", async ({ page
   await openDesktop(page, false, { center_pending: null, center_home: home(null), agent_hosts: hosts });
   await expect(page.locator("#agdraft textarea")).toBeFocused();
   await expect(pane(page)).toHaveCount(0);
-  await page.keyboard.press("Meta+2");
+  await page.locator("#agdraft").locator(startButton).click();
+  await page.getByRole("menuitem", { name: "Files", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeVisible();
+
+  // Folding one of two docks leaves the other.
+  await page.locator("#agpane-right").getByRole("tab", { name: "Changes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Dock below conversation" }).click();
+  await expect(page.locator("#agpane-bottom")).toBeVisible();
+  await page.locator("#agpane-bottom").getByRole("button", { name: "Hide the pane" }).click();
+  await expect(page.locator("#agpane-bottom")).toBeHidden();
+  await expect(page.locator("#agpane-right")).toBeVisible();
+});
+
+test("an unfolded phone folds the pane", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await asPhone(page);
+  await openDesktop(page, false, { mobile_paired: true, center_home: home(null), agent_view: view(10_000) });
+  await open(page);
+  await expect(page.locator("#agmsg")).toBeVisible();
+  await page.getByRole("button", { name: "Hide the pane" }).first().click();
+  await expect(pane(page)).toHaveCount(0);
+});
+
+test("the header menu closes when another conversation opens", async ({ page }) => {
+  await openDesktop(page, false, { center_home: home(null), agent_view: view(10_000) });
+  await open(page);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "New terminal" })).toBeVisible();
+  await page.evaluate(session => window.__navigation.open({ agent: { ...session, id: "two", title: "Other" } as never }), row);
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
 });

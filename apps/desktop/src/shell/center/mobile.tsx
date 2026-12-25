@@ -10,8 +10,8 @@ import { windowHost } from "../../parts/center/window-shell.tsx";
 import { allTerms } from "../../parts/center/allterms.ts";
 import { openTile } from "../../screens/project/tiles.tsx";
 import { pa } from "../../stores/project/barstate.ts";
-import { HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
-import { currentLocation, go, goHistory, asBack } from "../../parts/center/nav.ts";
+import { draw as drawHome, HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
+import { currentLocation, drawTop, go, goHistory, asBack } from "../../parts/center/nav.ts";
 import { drawRail, paneOn } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
 import { openSettings } from "../settings/sheet.ts";
@@ -103,6 +103,9 @@ function apply() {
   watchPage(on);
   syncMobile();
   drawRail();
+  // Home has tabs in one layout and none in the other.
+  drawTop();
+  drawHome();
 }
 
 /// A long press opens the menu a right-click does, in either layout on a phone: the touch webviews send no `contextmenu`

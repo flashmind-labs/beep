@@ -71,15 +71,15 @@ export function tabIds() {
 /// pane at a time, and an unfolded phone keeps the conversation full width with the dock under it.
 export function dockWidth(): number {
   if (!shell()) return SIDE_BY_SIDE_MIN;
-  return onPhoneLayout() ? 0 : shellSize().width;
+  return onPhone() || phoneLayout() ? 0 : shellSize().width;
 }
 
-const onPhoneLayout = () => !!shell() && (onPhone() || document.body.classList.contains("mobile"));
+const phoneLayout = () => !!shell() && document.body.classList.contains("mobile");
 
-/// Whether dock `d` is folded away. A phone picks its panes from its own tabs, so none is. The
+/// Whether dock `d` is folded away. The phone layout picks its panes from its own tabs, so none is. The
 /// start page keeps them all folded until the user opens one or a tab.
 export function isFolded({ layout, asked, tabs }: PaneModel, d: Dock): boolean {
-  if (onPhoneLayout()) return false;
+  if (phoneLayout()) return false;
   if (P.session?.id === "" && !asked && !tabs.length) return true;
   return layout.folded[d] || (d === "rightBottom" && layout.folded.right);
 }

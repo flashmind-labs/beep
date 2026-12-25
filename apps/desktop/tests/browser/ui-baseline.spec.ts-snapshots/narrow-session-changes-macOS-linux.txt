@@ -173,7 +173,7 @@ body.cbody
                     span.prompt-stash-slot [data-stash-project="example/widget"]
               div#agdiv-right.agdiv [aria-orientation="vertical" data-dock="right" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
               div#agright.agright style(flex-basis)
-                aside#agpane-right.agpane.zoomed [data-dock="right" tabindex="-1"]
+                aside#agpane-right.agpane.zoomed [data-dock="right" tabindex="-1"] (focused)
                   div.agpane-content
                     div.agphead [data-strip-dock="right"]
                       div.agtabs [role="tablist"]

@@ -298,3 +298,15 @@ test("All work is one board, and the machines open from the sidebar's foot", asy
   await page.evaluate(() => window.__navigation.open("home"));
   await expect(page.locator("#title")).toHaveText("All work");
 });
+
+test("Home follows a window that moves between the desktop and phone layouts, and says why a host is missing", async ({ page }) => {
+  await openDesktop(page, false, { git_items: { hosts: [{ error: "token expired" }], items: [] }, center_home: { machines: [], projects: [], running: [], needs_you: [] } });
+  await homeShown(page);
+  await expect(page.locator("#view .git-err")).toContainText("token expired");
+  await page.setViewportSize({ width: 500, height: 900 });
+  await expect(page.locator("#view").getByRole("tab", { name: "Board" })).toBeVisible();
+  await expect(page.locator("#title")).toHaveText("Home");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(page.locator("#view").getByRole("tab")).toHaveCount(0);
+  await expect(page.locator("#title")).toHaveText("All work");
+});

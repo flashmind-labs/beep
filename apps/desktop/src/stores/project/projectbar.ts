@@ -192,11 +192,10 @@ export function reviewPrompt(pr: { number: number; title: string; url: string; m
   return lines.join("\n");
 }
 
-/// The Folder pill for a target.
-export function targetCheckout(t: BarTarget): { label: string; sub: string } {
-  if (t.kind === "review") return { label: t.earlier ? "Earlier review" : "Current checkout", sub: `PR #${t.task.number}` };
-  if (t.kind === "issue") return { label: "New worktree", sub: `from ${t.base || "HEAD"}` };
-  return { label: `Worktree ${t.branch}`, sub: t.kind === "run" ? `run #${t.number}` : `PR #${t.number}` };
+/// Where a target works, as the start button names it.
+export function targetCheckout(t: BarTarget): string {
+  if (t.kind === "review") return t.earlier ? "Earlier review" : "Current checkout";
+  return t.kind === "issue" ? "New worktree" : `Worktree ${t.branch}`;
 }
 
 /// Where a target's worktree is on a machine whose checkout is `cwd`: where
