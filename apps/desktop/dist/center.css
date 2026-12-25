@@ -24,21 +24,17 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-si .n.hot { color: var(--on-accent); background: var(--hot); border-radius: 999px; padding: 0 6px; font-weight: 600 }
 .cc-pdot { width: 8px; height: 8px; border-radius: 3px; flex: none }
 .ddot.busy { background: var(--ok) }
-.cc-foot { display: flex; align-items: center; gap: 2px; flex: none; min-height: 40px; font-size: 11.5px; color: var(--muted) }
-.cc-foot .dbtn { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0 }
-.cc-foot .machines { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit }
-.cc-foot .machines[aria-current] { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg) }
-.cc-foot .machines > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.cc-foot .ddot:not(.off, .bad, .dial) { background: var(--ok) }
+.cc-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding: 8px; font-size: 11.5px; line-height: 16px; color: var(--muted) }
 .cc-foot b { color: var(--fg); font-weight: 500 }
 .cc-conv .cc-ag { flex: none; display: grid; place-items: center; width: 15px; height: 15px; font-size: 8px }
 .cc-conv .cc-ag svg { width: 14px; height: 14px }
 .cc-conv .n { flex: none }
-.cc-si:is(.cc-conv, .cc-chat) .n.asks { color: var(--hot) }
+.cc-si.cc-conv .n.asks { color: var(--hot) }
 .cc-star { display: flex; align-items: center; margin: auto 8px 0; border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 14%, transparent) }
 .cc-star .dbtn { flex: none; min-height: 32px; padding: 0 6px; border-color: transparent; white-space: nowrap }
 .cc-star .dbtn.open.quiet { flex: 1; min-width: 0; justify-content: flex-start; padding-left: 10px; color: var(--fg); font-size: 11px }
 .cc-star .dbtn.open svg { flex: none; color: var(--accent) }
+.cc-star + .cc-foot { margin-top: 0 }
 .cc-main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size }
 .cc-top { min-height: 38px; flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border) }
 .cc-top h2 { white-space: nowrap; margin: 0; font-family: var(--display); font-weight: 800; font-size: 20px; letter-spacing: -0.03em; line-height: 1 }
@@ -129,12 +125,18 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-si .pin { color: var(--hot); display: grid }
 .cc-si.more { color: var(--muted); font-size: 12px }
 .cc-si.none { color: var(--dim); font-size: 12px }
+.cc-org { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 2px; padding: 3px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; font: inherit; font-size: 11.5px; text-align: left; color: var(--muted) }
+.cc-org .twist { flex: none; width: 10px; display: grid; place-items: center; color: var(--dim) }
+.cc-si.pj-repo { padding-left: 18px }
+.cc-si.cc-chat.pj-repo { padding-left: 10px }
+.cc-si .mac-state { max-width: 45%; overflow: hidden; text-overflow: ellipsis }
+.cc-si .mac-add { margin-left: auto; min-height: 18px; padding: 0 6px; font-size: 11px }
+.cc-foot > button { margin-left: auto; min-height: 22px; padding: 0 5px; display: grid; place-items: center }
 @media (hover: hover) and (pointer: fine) {
-  .cc-foot .machines:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg) }
-  .cc-grp h3 button:hover { color: var(--fg) }
+  .cc-grp h3 button:hover, .cc-org:hover { color: var(--fg) }
   .cc-si.none:hover { background: transparent }
 }
-.mfold[aria-expanded="true"] svg, .bd-fold[aria-expanded="true"] svg, .pl [aria-expanded="true"] > .twist svg, .pl [aria-expanded="true"] .twist svg, .pj-fold .twist.open svg, .gh-node[open] > summary > svg { transform: rotate(90deg) }
+.cc-org .twist.open svg, .mfold[aria-expanded="true"] svg, .bd-fold[aria-expanded="true"] svg, .pl [aria-expanded="true"] > .twist svg, .pl [aria-expanded="true"] .twist svg, .pj-fold .twist.open svg, .gh-node[open] > summary > svg { transform: rotate(90deg) }
 
 /* Cmd+K palette, as in the mock. */
 .cc-si .tt + kbd { margin-left: auto }
@@ -167,10 +169,11 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 /* A chat row: the open button and the pin toggle, side by side. */
 .cc-si.cc-chat { padding: 0; position: relative }
 .cc-chat .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; white-space: nowrap }
-.cc-chat:has(.open[aria-current="true"]) { background: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--fg) }
+.cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"]) { background: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--fg) }
 /* The pin lies over the row's end, so counts line up with the links above; it takes the count's place on hover. */
 .cc-chat .pa { position: absolute; top: 0; right: 0; bottom: 0; display: grid; align-items: center; padding: 0 8px; border: 0; background: transparent; color: var(--muted); opacity: 0 }
 .cc-chat .pa:focus-visible { opacity: 1 }
+.cc-grp.pinned .cc-chat .pa { color: var(--hot) }
 .cc-chat:focus-within .open { padding-right: 30px }
 .cc-chat:focus-within .open .n { visibility: hidden }
 @media (hover: hover) and (pointer: fine) {
@@ -303,7 +306,7 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .mname { display: flex; align-items: center; gap: 8px; min-width: 0 }
 .mname b { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .mnote { font: 11.5px var(--chrome); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.mnote.bad { color: var(--hot) }
+.mnote.bad, .cc-si .mac-state.bad { color: var(--hot) }
 .mcard .act { display: flex; gap: 6px; flex: none }
 .mstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px }
 .mstat .ml { display: block; margin-bottom: 5px; font: 500 var(--label-size) var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
@@ -323,7 +326,7 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .mcard .tl-row .t span { margin-left: 8px }
 .mcard .mfold { grid-template-columns: 12px minmax(0, 1fr); color: var(--muted) }
 .mcard .mfold .t b { font: 400 11.5px var(--chrome) }
-.mcard .mfold .t span { color: var(--dim) }
+.mcard .mfold .t span, .cc-org.gp svg { color: var(--dim) }
 .mfold svg, .pl .twist svg, .bd-fold svg { transition: transform var(--dur-press) var(--ease-out) }
 .mgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 14px; padding: 2px 0 6px }
 .mcard .mgrid .cc-row.tl-row { grid-template-columns: 10px minmax(0, 1fr) }
@@ -871,7 +874,7 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .us-seg button { flex: 1; min-width: 0; padding: 0 8px; border: 0; background: transparent; color: var(--muted); font: 11.5px var(--chrome); height: calc(var(--ctl-h) - 4px); border-radius: var(--radius-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default }
 .us-seg.us-filter button { flex-basis: auto; max-width: 100% }
 .us-seg button.on { background: var(--ctl-fill-hi); color: var(--fg) }
-.us-seg button:focus-visible, .nt-row:focus-visible, .side-collapsed .cc-si:focus-visible, .side-collapsed .cc-si .open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.us-seg button:focus-visible, .nt-row:focus-visible, .side-collapsed .cc-si:focus-visible, .side-collapsed .cc-org:focus-visible, .side-collapsed .cc-si .open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 /* The bell and its notifications pane, beside the usage pill. */
 .nt[hidden] { display: none }
 .nt-bell { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--radius-sm); border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: default }
@@ -1112,7 +1115,6 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .cwin.side-collapsed { grid-template-columns: 52px minmax(0, 1fr) }
 .side-collapsed .cc-side { padding-inline: 10px }
 .side-collapsed .cc-brand { padding: 0 }
-.side-collapsed .cc-foot { flex-direction: column; padding-block: 8px }
 html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 /* A project window's sessions stand in the sidebar's column. */
 .cwin > .cc-side, .cwin > .cc-rail { grid-column: 1; grid-row: 1 }
@@ -1137,7 +1139,7 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 .rail-scroll > h4 { padding: 16px 7px 6px }
 .cc-rail .pj-li { flex: none; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 7px; padding: 6px 7px; border-radius: var(--radius-sm) }
 .cc-rail .pj-li .lead svg, .cc-rail .pj-li .lead > * { width: 14px; height: 14px }
-.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot .machines, .side-collapsed .cc-chat, .side-collapsed .cc-si.more, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon) { display: none }
+.gh-detail-body .dv-head .dv-sum .base, .cc-rail .pj-li .t > span:empty, .side-collapsed .cc-brand b, .side-collapsed > #side-grip, .side-collapsed .cc-foot, .side-collapsed .cc-star, .side-collapsed .cc-grp h3, .side-collapsed .cc-si.none, .side-collapsed .cc-si > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot):not(.open), .side-collapsed .cc-si .open > :not(svg):not(.sidebar-icon):not(.cc-pdot):not(.ddot), .side-collapsed .cc-org > :not(svg):not(.sidebar-icon):not(.twist) { display: none }
 .cc-rail .pj-li .t b { font-weight: 400 }
 .cc-rail .pj-li .r { font-size: 11px }
 .rail-live { display: grid; grid-template-columns: minmax(0, 1fr) }
@@ -1160,7 +1162,7 @@ html[data-material="vibrant"] .side-collapsed .cc-top { padding-left: 32px }
 /* A phone has no window buttons to clear: the rail is as narrow as its icons. */
 html[data-phone] .cwin.side-collapsed { grid-template-columns: 32px minmax(0, 1fr) }
 html[data-phone] .side-collapsed .cc-side { padding-inline: 0 }
-.side-collapsed .cc-si { justify-content: center; padding: 8px; min-height: 32px; box-sizing: border-box }
+.side-collapsed .cc-si, .side-collapsed .cc-org { justify-content: center; padding: 8px; min-height: 32px; box-sizing: border-box }
 .side-collapsed .cc-si .open, .side-collapsed .cc-side > .cc-brand { justify-content: center; padding: 0 }
 
 /* The board: Home's first tab and a project's front page. */

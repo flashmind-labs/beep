@@ -41,7 +41,7 @@ test("Home kept from before says its machines are connecting until Home is read"
   await expect(strip).not.toContainText("connecting");
   await expect(strip.locator(".ddot.dial")).toHaveCount(0);
   await expect(row).not.toContainText("connecting");
-  await expect(page.locator(".cc-foot")).toContainText("1 of 1 online");
+  await expect(page.locator(".cc-foot")).toContainText("1 of 1 machine online");
 });
 
 test("a machine the mesh still dials reads connecting, then online once reached", async ({ page }) => {

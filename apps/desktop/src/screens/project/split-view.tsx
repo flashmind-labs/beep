@@ -85,7 +85,7 @@ export function ProjectRail({ project, index, label, running, past, hasMore = fa
     <div className="cc-head" data-tauri-drag-region="" />
     {all && <div className="cc-brand"><Button look="quiet" className="rail-back all" onClick={all.open}><Icon name="back" size={14} />All projects</Button><SideToggle /></div>}
     <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button>{all && <Button look="quiet" className="ibtn" title={`New conversation in ${label}`} aria-label={`New conversation in ${label}`} onClick={all.start}><Icon name="plus" size={14} /></Button>}</div>
-    <RailList running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
+    <RailList key={project} running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;
 }

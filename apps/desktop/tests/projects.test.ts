@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { ProjectRow, SessionRow } from "../src/stores/project/projects-state.ts";
 import { plainPath } from "../src/parts/project/filesync.ts";
 import { START, folderHelp, folderUnder, goesInText, hasCustomFolder, projectUnder, next, looksLikeRepo, progressText, doneText, cleanError, typedFolder } from "../src/stores/addproject/importproject-state.ts";
-import { foundFor, mergeProjects, projectRunning, projectPastSessions, pastSessions, nextSessions, whereRows, whereCount, groupPath, inGroupPath, groupOf, folderOn, parseFolded, syncedBy, forgeLinks } from "../src/stores/project/projects-state.ts";
+import { foundFor, mergeProjects, projectRunning, projectPastSessions, pastSessions, nextSessions, whereRows, whereCount, groupPath, inGroupPath, groupOf, folderOn, parseFolded, sideProjects, syncedBy, forgeLinks } from "../src/stores/project/projects-state.ts";
 import { became } from "../src/stores/agents/starting-state.ts";
 import { overviewGroups, overviewSub } from "../src/stores/project/overview-state.ts";
 import type { RunningAgent } from "../src/stores/agents/running-state.ts";
@@ -245,6 +245,14 @@ test("typing a Clone into path treats it as the target folder unless it is the d
   assert.equal(goesInText("acme/widget", null, "~"), "Goes in ~/acme/widget.");
   assert.match(folderHelp(onBox, [{ id: "a", name: "build-box" }], false), /^The default on build-box\./);
   assert.doesNotMatch(folderHelp(onBox, [{ id: "a", name: "build-box" }], true), /The default on/);
+});
+
+test("a folded heading stands alone and names what it hides; loose projects stay", () => {
+  const rows = [{ name: "acme/one" }, { name: "acme/two" }, { name: "other/three" }, { name: "loose" }, { name: "kept", machines: [{ folder: "/srv/work/kept" }] }];
+  const groups = [{ id: "g1", name: "work", paths: ["/srv/work"] }];
+  const names = (out: ReturnType<typeof sideProjects<(typeof rows)[number]>>) => out.map(p => p.group ? `group ${p.folded ?? ""}` : p.org ? `org ${p.org} ${p.folded ?? ""}` : p.name);
+  assert.deepEqual(names(sideProjects(rows, groups)), ["group ", "kept", "org acme ", "acme/one", "acme/two", "org other ", "other/three", "loose"]);
+  assert.deepEqual(names(sideProjects(rows, groups, new Set(["org:acme", "group:g1"]))), ["group kept", "org acme acme/one,acme/two", "org other ", "other/three", "loose"]);
 });
 
 test("the folded headings read back, and rubbish folds nothing", () => {

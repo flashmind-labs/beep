@@ -135,7 +135,9 @@ function SideEffects() {
     };
 
     if (win.classList.contains("side-hidden") === hidden) return draw();
-    slideColumn(rail ? win.querySelector<HTMLElement>("#rail") : side, hosts.get("main") ?? null, draw);
+    // Out goes the column that showed, in comes the one that will.
+    const railSlides = hidden ? win.classList.contains("rail-on") : rail;
+    slideColumn(railSlides ? win.querySelector<HTMLElement>("#rail") : side, hosts.get("main") ?? null, draw);
   }, [hidden, collapsed, rail]);
 
   useLayoutEffect(() => {

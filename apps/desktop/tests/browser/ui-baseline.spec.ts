@@ -344,9 +344,13 @@ test("home PRs and issues sorted", async ({ page }) => {
   await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
 });
 
-test("sidebar collapsed", async ({ page }) => {
+test("sidebar groups folded and collapsed", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
-  await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: "tools/delta", exact: true })).toBeVisible();
+  const projectsGroup = page.locator("#side .cc-grp.projects");
+  await expect(projectsGroup.getByRole("button", { name: "tools/delta", exact: true })).toBeVisible();
+  await projectsGroup.getByRole("button", { name: "example/", exact: true }).click();
+  await expect(projectsGroup.getByRole("button", { name: projectName, exact: true })).toHaveCount(0);
+  await baseline(page, "sidebar-folded");
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
   await baseline(page, "sidebar-collapsed");

@@ -155,9 +155,8 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
 export async function pushPinned(page: Page, names: string[]): Promise<void> {
   await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
   await page.evaluate(() => new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-  // They come first.
-  const listed = page.locator("#side .cc-grp.projects .cc-chat .tt");
-  await expect.poll(async () => (await listed.allTextContents()).slice(0, names.length).sort()).toEqual([...names].sort());
+  const listed = page.locator("#side .cc-grp.pinned .cc-chat .tt");
+  await expect.poll(async () => (await listed.allTextContents()).sort()).toEqual([...names].sort());
 }
 
 /// Collects the page's uncaught errors and console errors, without known browser warnings.

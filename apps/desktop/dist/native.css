@@ -76,7 +76,7 @@ body:not(.mobile) .cc-pjc .row > .dbtn.quiet { width: 26px; height: 26px; min-he
 /* ----- Sidebar: quiet section names, and the open row filled in the text's own colour ----- */
 /* The sidebar's section labels sit on its painting, so they take the items' colour to stay readable. */
 body:not(.mobile) .cc-grp h3 { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--fg) }
-body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])), body:not(.mobile) :is(.cc-pal .it, .dchat)[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent) }
+body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])), body:not(.mobile) :is(.cc-pal .it, .dchat)[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 10%, transparent) }
 body:not(.mobile) .dv-l.hunk .dv-c, body:not(.mobile) .cc-si .n { color: var(--dim) }
 
 /* ----- Session rows: the title, when it last moved on the right, then one quiet line ----- */
@@ -330,7 +330,7 @@ body:not(.mobile) .cc-foot > button { padding: 0 5px }
 /* ----- On the macOS material the window is dark tinted glass: the desktop shows through only
    faintly, so the sidebar keeps the skin's own colour and its words stay readable. ----- */
 html[data-material="vibrant"] body:not(.mobile) .cwin { background: color-mix(in srgb, var(--deep) 78%, transparent) }
-html[data-material="vibrant"] body:not(.mobile) .cc-si:not(.more) { color: var(--fg) }
+html[data-material="vibrant"] body:not(.mobile) .cc-si { color: var(--fg) }
 
 /* ===== The look: a dark, neutral window. Calm, the default (no `data-skin`), sets the chrome in the
    reading face with sentence-case labels and no glow. Every other skin keeps the Linear manner (#690):
@@ -349,9 +349,6 @@ body:not(.mobile) .cc-brand > b { font-family: var(--chrome); font-weight: 600; 
 
 /* The sidebar's conversations: a mark, a title and a state, under their project's bold name. Titles
    read at full strength whatever their state, which the mark at the row's end tells. */
-body:not(.mobile) .cc-grp.projects .cc-chat { color: var(--fg); font-weight: 500 }
-.cc-chat :is(.org, .n:not(.hot)) { color: var(--muted); font-weight: 400 }
-body:not(.mobile) .cc-chat .open { font-size: 12.5px }
 body:not(.mobile) .cc-conv .n:not(.asks) { color: var(--muted) }
 
 /* A status is a dot and a word; the running one glows. */
@@ -359,7 +356,7 @@ body:not(.mobile) .dstate { font-family: var(--chrome); font-size: var(--label-s
 html[data-skin] body:not(.mobile) .ag-head .dstate.run::before { box-shadow: 0 0 10px 1px currentColor }
 
 /* The open row in the sidebar carries the accent on its edge. */
-html[data-skin] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: inset 2px 0 0 var(--accent) }
+html[data-skin] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: inset 2px 0 0 var(--accent) }
 
 /* Cards have a lit top edge. */
 body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), body:not(.mobile) .agshell :is(.agconv, .agpane), body:not(.mobile) .tl-view > .tl > *, body:not(.mobile) .htl-card { background: var(--lit), var(--ink) }
@@ -731,7 +728,7 @@ body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim
 :root[data-skin="studio"] body:not(.mobile) .cc-brand > b { font-family: var(--body); font-weight: 600; letter-spacing: -.01em }
 :root[data-skin="studio"] body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])) { border-radius: 12px }
 :root[data-skin="studio"] body:not(.mobile) .cc-si { padding: 7px 10px; border-radius: var(--radius-sm) }
-:root[data-skin="studio"] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: none }
+:root[data-skin="studio"] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: none }
 :root[data-skin="studio"] body:not(.mobile) :is(.dchip, .chip) { border-radius: 999px }
 :root[data-skin="studio"] body:not(.mobile) .cc-mstrip { border-radius: 12px }
 :root[data-skin="studio"] body:not(.mobile) .pj-board { padding: 4px 20px 136px; gap: 16px }
@@ -750,7 +747,7 @@ body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim
    cards; elsewhere the solid base tokens keep contrast and readability intact. ----- */
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) { --radius: 11px; --radius-sm: 8px }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-si { border-radius: var(--radius-sm) }
-:root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .75), transparent), inset 2px 0 0 var(--accent) }
+:root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { background: color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .75), transparent), inset 2px 0 0 var(--accent) }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(#agfield#agfield.dinput.small, .cc-pjc .box, .cc-pjc.centered .box) { border-radius: 12px; border-color: color-mix(in srgb, var(--fg) 16%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent), 0 12px 32px -10px color-mix(in srgb, var(--shade) 45%, transparent) }
 :root:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .dcoderen.user { border: 1px solid color-mix(in srgb, var(--fg) 10%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .55), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) { --pane-bg: transparent }

@@ -157,14 +157,25 @@ test("mouse side buttons go back and forward", async ({ page }) => {
   await expect.poll(path).toBe("/projects");
 });
 
-test("a collapsed sidebar keeps its pages as marks", async ({ page }) => {
-  const side = page.locator("#side");
+test("collapsed sidebar retains project colors and folder navigation", async ({ page }) => {
+  const project = page.locator("#side .projects").getByRole("button", { name: new RegExp(`^${projectName}\\b`) });
+  const folder = page.locator("#side .projects .cc-org").first();
+  await expect(folder).toBeVisible();
+  if (await folder.getAttribute("aria-expanded") === "false") await folder.click();
+  await expect(project).toBeVisible();
+  const dot = project.locator(".cc-pdot");
+  const color = await dot.evaluate(el => getComputedStyle(el).backgroundColor);
   await page.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
-  await expect(side.getByRole("button", { name: projectName, exact: true })).toBeHidden();
-  await expect(side.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
-  await side.getByRole("button", { name: "New conversation", exact: true }).click();
-  await expect(page.locator("#agdraft textarea")).toBeFocused();
-  await page.evaluate(() => window.__navigation.open("home"));
+  await expect(folder).toBeVisible();
+  await expect(dot).toBeVisible();
+  await expect(project.locator(".tt")).toBeHidden();
+  expect(await dot.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(color);
+  await folder.click();
+  await expect(project).toBeHidden();
+  await folder.click();
+  await expect(project).toBeVisible();
+  await project.click();
+  await expect(page.locator("#title")).toContainText("widget");
   await expect(page.getByRole("button", { name: "Expand sidebar", exact: true })).toBeVisible();
 });
 

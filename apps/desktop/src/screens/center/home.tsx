@@ -107,8 +107,8 @@ const TAB_OF: Record<string, HomeTab> = {
   "sec-prs": "prs", "sec-issues": "issues", "sec-machines": "machines",
 };
 
-/// The phone's tab bar and the sidebar's foot light Machines for Home's Machines tab. An event,
-/// since their modules import this one.
+/// The phone's tab bar lights Machines for Home's Machines tab. An event, since the bar's
+/// module imports this one.
 export const HOME_TAB_EVENT = "beep:home-tab";
 const homeTabChanged = () => document.dispatchEvent(new Event(HOME_TAB_EVENT));
 
@@ -169,10 +169,6 @@ function page(home: HomeView) {
       : machines ? <HomeMachines machines={machines} /> : null,
     tabs: shownTabs, selected: tab.key, open: openHomeTab };
 }
-
-/// Whether Home shows the machines, or will once it loads: their tab is picked, and a Home that was
-/// read has them.
-export const onMachines = () => homeTab === "machines" && (!state.home || !!state.home.machines);
 
 /// Before Home first loads: the dots, then Retry and Show log once the wait is long.
 function drawConnecting() {

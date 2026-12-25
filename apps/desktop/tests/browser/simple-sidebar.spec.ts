@@ -35,18 +35,6 @@ test("with no projects New conversation leads to Home, which offers to add one",
   await expect(page.locator("#agdraft")).toBeHidden();
 });
 
-test("the sidebar's foot opens Home's Machines tab and is marked while it shows", async ({ page }) => {
-  await openDesktop(page);
-  const foot = page.locator(".cc-foot .machines"), link = page.locator("#side").getByRole("button", { name: "Home", exact: true });
-  await foot.click();
-  await expect(page.getByRole("tab", { name: "Machines" })).toHaveAttribute("aria-selected", "true");
-  await expect(foot).toHaveAttribute("aria-current", "true");
-  await expect(link).not.toHaveAttribute("aria-current", "true");
-  await page.getByRole("tab", { name: "Board" }).click();
-  await expect(foot).not.toHaveAttribute("aria-current", "true");
-  await expect(link).toHaveAttribute("aria-current", "true");
-});
-
 test("picking another project in the heading keeps the typed task", async ({ page }) => {
   await openNewConversation(page, { agent_hosts: hosts, center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")]) });
   const input = page.getByRole("textbox", { name: "Task for a coding agent" }), heading = page.locator(".agc-project");
@@ -71,20 +59,17 @@ test("with many projects the heading offers the last used, and all of them behin
   await expect(page.locator(".agc-project")).toHaveText("team/p37");
 });
 
-test("the sidebar lists the projects with the state of their conversations, and one that is open has its project's beside it", async ({ page }) => {
+test("a conversation has its project's sessions beside it once the column is brought back", async ({ page }) => {
   const running = [chat("asks", "Deploy notes", "asking"), chat("idle", "Fix the build", "idle"), chat("other", "Other work", "working", "/srv/other")];
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project"), project("team/other", "/srv/other")], running), agent_sessions: running, project_sessions: running.slice(0, 2) });
-  const rows = page.locator("#side .cc-grp.projects > div > .cc-si");
-  await expect(rows.locator(".tt")).toHaveText([projectName, "team/other"]);
-  await expect(rows.first().locator(".n")).toHaveText("1 asks you");
-  await expect(page.locator("#side").getByRole("button", { name: `${projectName} 2 conversations 1 asks you`, exact: true })).toBeVisible();
-  await expect(rows.nth(1).getByRole("img", { name: "Working" }).or(rows.nth(1).locator(".drun"))).toBeVisible();
-
   const rail = page.locator("#rail");
   await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[1]);
   await expect(page.locator("#agshell")).toBeVisible();
   await expect(page.locator("#side")).toBeHidden();
   await expect(rail).toBeHidden();
+  // Hidden, it reads and follows nothing.
+  const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => ["project_sessions", "follow_project"].includes(call.command)).length);
+  expect(await reads()).toBe(0);
   await showSide(page);
   await expect(rail.locator(".pj-li .t b")).toHaveText(["Deploy notes", "Fix the build"]);
   await expect(rail.locator('.pj-li[aria-current="true"]')).toContainText("Fix the build");
@@ -93,6 +78,13 @@ test("the sidebar lists the projects with the state of their conversations, and 
   await rail.getByRole("button", { name: `New conversation in ${projectName}`, exact: true }).click();
   await expect(page.locator(".agc-project")).toHaveAttribute("title", projectName);
   await expect(rail).toBeVisible();
+
+  // Another project's conversation has its own beside it, without the filter typed here.
+  await rail.getByPlaceholder("Filter sessions").fill("deploy");
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), running[2]);
+  await expect(rail.locator(".pj-active-name")).toHaveText("team/other");
+  await expect(rail.getByPlaceholder("Filter sessions")).toHaveValue("");
+
   await rail.getByRole("button", { name: "All projects", exact: true }).click();
   await expect(page.locator("#title")).toHaveText("Projects");
   await expect(page.locator("#side")).toBeVisible();
@@ -250,16 +242,10 @@ test("middle-click on a project card closes an idle conversation and not a worki
   expect(await closes(page)).toEqual([["idle", "close"], ["idle", "close"]]);
 });
 
-test("project names read at full strength", async ({ page }) => {
-  await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")]) });
-  const strong = await page.evaluate(() => getComputedStyle(document.body).color);
-  await expect(page.locator("#side .cc-grp.projects .tt")).toHaveCSS("color", strong);
-});
-
 test("the sidebar follows a window that moves between the phone layout and the desktop's", async ({ page }) => {
   await page.setViewportSize({ width: 500, height: 900 });
   await openDesktop(page, false, { center_home: home([project(projectName, "/srv/project")]) });
   await expect(page.locator("body")).toHaveClass(/mobile/);
   await page.setViewportSize({ width: 1280, height: 900 });
-  await expect(page.locator("#side .cc-foot").getByRole("button", { name: "Timeline", exact: true })).toBeVisible();
+  await expect(page.locator("#side").getByRole("button", { name: "Timeline", exact: true })).toBeVisible();
 });

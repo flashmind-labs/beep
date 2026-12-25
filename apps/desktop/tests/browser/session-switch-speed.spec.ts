@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, showSide } from "./harness.ts";
 
 const COUNT = 8;
 
@@ -92,6 +92,7 @@ test("cycling across 8 running sessions stays warm, triggers no snapshot reads, 
   // Open the first session and wait for background warm follows to settle.
   await page.evaluate(session => window.__navigation.open({ agent: session }), running[0]);
   await expect(page.locator("#agbody")).toContainText("Session 0 turn 11");
+  await showSide(page);
   await expect(page.locator("#rail .rail-live > .pj-li")).toHaveCount(COUNT);
 
   // Trigger a sessions refresh so warmSessions runs with the patched invoke.

@@ -21,33 +21,30 @@ test("sidebar navigation keeps focus and scroll during Home updates", async ({ p
   await expect(home.getByText("Home")).toBeVisible();
 });
 
-test("sidebar projects and foot buttons keep focus on refresh", async ({ page }) => {
+test("sidebar group rows keep focus on refresh", async ({ page }) => {
   await openDesktop(page);
-  const project = page.locator("#side .cc-grp.projects .open").first();
-  const settings = page.locator("#side .cc-foot").getByRole("button", { name: "Settings", exact: true });
-  for (const [control, sentinel] of [[project, "team/sentinel"], [settings, "team/second-sentinel"]] as const) {
-    await expect(control).toBeVisible();
-    await control.focus();
-    await control.evaluate(element => { (window as any).__sidebarRow = element; });
-    await pushHome(page, undefined, sentinel);
-    await expect(control).toBeFocused();
-    expect(await control.evaluate(element => element === (window as any).__sidebarRow)).toBe(true);
-  }
+  const settings = page.locator("#side .cc-grp.views").getByRole("button", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  await settings.focus();
+  await settings.evaluate(element => { (window as any).__settingsRow = element; });
+  await pushHome(page);
+  await expect(settings).toBeFocused();
+  expect(await settings.evaluate(element => element === (window as any).__settingsRow)).toBe(true);
 });
 
-test("the foot's machines button keeps focus when a machine changes", async ({ page }) => {
+test("machine sidebar rows remain focused when another machine changes", async ({ page }) => {
   const machine = (id: string, name: string) => ({ id, name, online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null });
   const home = { machines: [machine("one", "Build box"), machine("two", "Test box")], projects: [], running: [], needs_you: [] };
   await openDesktop(page, false, { center_home: null });
   await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, home);
-  const button = page.locator("#side .cc-foot .machines");
-  await expect(button).toHaveText("2 of 2 online");
-  await button.focus();
-  await button.evaluate(element => { (window as any).__sidebarMachine = element; });
-  await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [{ ...home.machines[0], online: false }, home.machines[1]] });
-  await expect(button).toHaveText("1 of 2 online");
-  await expect(button).toBeFocused();
-  expect(await button.evaluate(element => element === (window as any).__sidebarMachine)).toBe(true);
+  const row = page.locator("#side .cc-grp.machines").getByRole("button", { name: "Test box" });
+  await expect(row).toBeVisible();
+  await row.focus();
+  await row.evaluate(element => { (window as any).__sidebarMachine = element; });
+  await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [{ ...home.machines[0], agents: 2 }, home.machines[1]] });
+  await expect(page.locator("#side .cc-grp.machines").getByRole("button", { name: "Build box" })).toContainText("2");
+  await expect(row).toBeFocused();
+  expect(await row.evaluate(element => element === (window as any).__sidebarMachine)).toBe(true);
 });
 
 test("sidebar project rows retain focus and update another project", async ({ page }) => {
@@ -64,26 +61,26 @@ test("sidebar project rows retain focus and update another project", async ({ pa
   expect(await beta.evaluate(element => element === (window as any).__sidebarProject)).toBe(true);
 });
 
-test("middle-click on a sidebar project opens a project window", async ({ page }) => {
+test("sidebar project headings fold and middle-click opens a project window", async ({ page }) => {
   const project = { name: "team/widget", url: "https://example.test/team/widget", machine_id: "box", machine_name: "Build box", folder: "/srv/widget", cloned: true };
   await openDesktop(page, false, { center_home: { machines: [], projects: [project], running: [], needs_you: [] } });
-  const row = page.locator("#side .cc-grp.projects").getByRole("button", { name: "team/widget", exact: true });
+  const group = page.locator("#side .cc-grp.projects"), heading = group.getByRole("button", { name: "team/", exact: true });
+  const row = group.getByRole("button", { name: "team/widget", exact: true });
+  await expect(row).toBeVisible();
+  await heading.click();
+  await expect(row).toHaveCount(0);
+  await heading.click();
+  await expect(row).toBeVisible();
   await row.click({ button: "middle" });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "center_open_window" && JSON.stringify(call.args.alone) === JSON.stringify({ kind: "project", project: "team/widget" })))).toBe(true);
 });
 
-test("project conflict counts line up with the counts of the links above", async ({ page }) => {
-  const approval = { kind: "agent", machine_id: "build-box", machine_name: "build-box", agent: "codex", session: "notice-one", title: "Deploy notes", question: { id: 1, text: "Send the draft?", detail: null, options: [] } };
-  const machine = { machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", status: "in_sync", files: 18, bytes: 0, pending: 0, conflicts: ["notes (conflict 12345678).txt"], error: null, hint: null, paused: false, progress: null, waiting: [], can_resolve: true, can_start_over: false, git_only: false };
-  const project = { name: "example/widget", url: "", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
-  await openDesktop(page, false, {
-    center_home: { machines: [], projects: [project], running: [], needs_you: [approval] },
-    project_sync: [{ project: project.name, machine_id: "build-box", status: "in_sync", files: 18, pending: 0, error: null }],
-    project_sync_detail: { project: project.name, pinned: false, paused: false, machines: [machine] },
-  });
-  const link = page.locator("#side .cc-si", { hasText: "Home" }).locator(".n");
-  const count = page.locator("#side .cc-chat .n").first();
-  await expect(count).toBeVisible();
+test("project counts line up with the counts of the links above", async ({ page }) => {
+  const terminal = { id: "shell-one", project: "", machine_id: "build-box", machine_name: "build-box", name: "shell-one", command: "shell", cwd: "/srv/project", state: "running", code: null, started_at: 1 };
+  await openDesktop(page, false, { terminals_all: [terminal] });
+  const link = page.locator("#side .cc-si", { hasText: "Terminals" }).locator(".n");
+  const project = page.locator("#side .cc-chat .n").first();
+  await expect(project).toBeVisible();
   const right = async (n: typeof link) => Math.round((await n.boundingBox())!.x + (await n.boundingBox())!.width);
-  expect(await right(count)).toBe(await right(link));
+  expect(await right(project)).toBe(await right(link));
 });
