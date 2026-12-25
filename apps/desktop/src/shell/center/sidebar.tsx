@@ -26,7 +26,7 @@ import { SidebarShell, SidebarGroup as SidebarGroupView, type SideFooter, type S
 import { SidebarChatRow, SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
-import { jump } from "../../screens/center/home.tsx";
+import { HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
 import { runningKey, runningWhen, sessionIdle, type RunningAgent } from "../../stores/agents/running-state.ts";
@@ -107,7 +107,7 @@ export function drawSide() {
   const links: SideLink[] = [
     { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: shortcut("Ctrl+N", "⌘N") },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
-    { svg: IC.grid, label: "All work", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
+    { svg: IC.grid, label: "All work", count: home?.needs_you.length ?? 0, current: location === "home" && homeTab !== "machines", hot: true, open: () => jump() },
   ];
   if (!onPhone() && !isMobile()) {
     for (const view of pluginsStore.getState().views) {
@@ -128,7 +128,7 @@ export function drawSide() {
   if (home?.machines && !onPhone() && !isMobile()) tools.push({ svg: IC.timeline, label: "Timeline", current: location === "timeline", open: () => go("timeline") });
 
   drawRail();
-  placeWindowParts({ sidebar: <SidebarShell links={links} groups={side} tools={tools} footer={footer(home?.machines)} machines={() => jump("sec-machines")} /> });
+  placeWindowParts({ sidebar: <SidebarShell links={links} groups={side} tools={tools} footer={footer(home?.machines)} machines={{ current: location === "home" && homeTab === "machines", open: () => jump("sec-machines") }} /> });
   if (currentLocation()?.view === "pane") drawTop();
 }
 
@@ -194,6 +194,7 @@ registerSidebarGroup<SideRow>("projects", {
 
 onClosing(() => drawSide());
 listsChanged.follow(drawSide);
+document.addEventListener(HOME_TAB_EVENT, drawSide);
 termsChanged.follow(drawSide);
 syncChanged.follow(drawSide);
 

@@ -171,8 +171,9 @@ const DONE_SHOWN = 8;
 const QUEUED_LANES = LANES.filter(({ lane }) => lane !== "needs");
 
 /// Home: what waits on the user as a queue, answered in place, over the lanes
-/// of every other session, or over the open sessions for `review`.
-export function HomeOverview({ home, review }: { home: HomeView; review: boolean }) {
+/// of every other session, or over the open sessions for `review`. `filter` lets the queue
+/// be narrowed to agents, pull requests or issues.
+export function HomeOverview({ home, review, filter }: { home: HomeView; review: boolean; filter: boolean }) {
   // Home has no project manager bar, so project managers show on Home with their tag.
   const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
   const openWindows = useOpenProjectWindows();
@@ -182,7 +183,7 @@ export function HomeOverview({ home, review }: { home: HomeView; review: boolean
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
   return <>
-    {!!queue.length && <NeedsQueue cards={queue}/>}
+    {!!queue.length && <NeedsQueue cards={queue} filter={filter}/>}
     {!!lanes.length && <div id="sec-running">{review ? <Review cards={lanes} rows={new Map((home.running || []).map(row => [runningKey(row), row]))}/> : <Board cards={lanes} lanes={QUEUED_LANES} spread more={{ working: () => go("pane", "agents"), done: () => go("pane", "agents") }}/>}</div>}
     {!queue.length && !lanes.length && <Empty home={home} />}
   </>;
@@ -190,8 +191,8 @@ export function HomeOverview({ home, review }: { home: HomeView; review: boolean
 
 type NeedsFilter = "all" | "agents" | "pull_request" | "issue";
 
-function NeedsQueue({ cards }: { cards: BoardCard[] }) {
-  const [filter, setFilter] = useState<NeedsFilter>("all");
+function NeedsQueue({ cards, filter }: { cards: BoardCard[]; filter: boolean }) {
+  const [picked, setPicked] = useState<NeedsFilter>("all");
   const groups = {
     all: cards,
     agents: cards.filter(card => card.session),
@@ -202,11 +203,11 @@ function NeedsQueue({ cards }: { cards: BoardCard[] }) {
     const name = { all: "All", agents: "Agents", pull_request: "PRs", issue: "Issues" }[id];
     return { id, label: `${name} ${groups[id].length}`, disabled: !groups[id].length };
   });
-  const selected = groups[filter].length ? filter : "all";
+  const selected = filter && groups[picked].length ? picked : "all";
 
   return <Section id="sec-needs" title="Needs you" count={cards.length}
-    action={<Segmented<NeedsFilter> label="Filter Needs you" options={options} value={selected} onChange={setFilter}/>}>
-    <div key={selected} className="needs-list">
+    action={filter && <Segmented<NeedsFilter> label="Filter Needs you" options={options} value={selected} onChange={setPicked}/>}>
+    <div key={selected} className={filter ? "needs-list" : "needs-list fits"}>
       {groups[selected].map(card => <CardRow key={card.key} card={card}/>)}
     </div>
   </Section>;

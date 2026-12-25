@@ -226,14 +226,8 @@ body.cbody
             textarea.cx-field [aria-label="Task for a coding agent" autocapitalize="off" autocomplete="off" autocorrect="off" data-prompt-stash placeholder="No machine has a coding agent. Install one in Coding agents" rows="1" spellcheck="false" title="Enter starts, Shift+Enter adds a line, Shift+Tab switches machines"] style(height,overflow-y) value=""
             div.row
               span.choices
-                button.pill [data-composer="machine" title="The machine it runs on (Shift+Tab in the task field)" type="button"] "Install a coding agent"
-                button.pill [data-composer="folder" disabled title="The checkout, a new worktree, or an existing worktree" type="button"] "Current checkout"
-                  small "as it is"
-                span.choices [data-composer="extra"]
               span.sp
-              button.pill [aria-expanded="false" disabled title="Harness, model and thinking" type="button"] "Coding agent"
-              button.dbtn.quiet [aria-label="Attach files" title="Attach files" type="button"]
-                svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              button.pill [aria-expanded="false" aria-haspopup="menu" title="Agent, machine and checkout" type="button"] "Install a coding agent"
               button.dbtn.pri [disabled type="submit"] "Start"
                 kbd "⏎"
             div.pick
@@ -247,15 +241,8 @@ body.cbody
             div.dline.wrap
               button.dbtn.pri [type="button"] "Install a coding agent"
               button.dbtn [type="button"] "Machines settings"
-          div.agkeys.prompt-stash-bar
-            div.dhints.slim
-              span "model"
-                kbd "⇧⌘M"
-              span "back"
-                kbd "esc"
+          div.agkeys
             span.prompt-stash-slot [data-stash-project="example/widget"]
-            details
-              summary "Show more"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

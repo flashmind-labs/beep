@@ -16,6 +16,18 @@ import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 /// The start composer's one button, which holds everything a start can change but its project and task.
 export const startButton = 'button[title="Agent, machine and checkout"]';
 
+/// Waits for All work to show what the window read.
+export async function homeShown(page: Page) {
+  await expect(page.locator("#title")).toHaveText("All work");
+  await expect(page.locator(".cc-conn")).toHaveCount(0);
+}
+
+/// Opens the page as the phone app does, whose Home keeps its tabs for pull requests, issues and reviews.
+export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
+
+/// Opens the machines from the sidebar's foot.
+export const openMachines = (page: Page) => page.locator(".cc-foot .machines").click();
+
 /// Opens the start composer's model picker from its button's menu.
 export async function openStartPicker(page: Page) {
   await page.locator(".cc-pjc:visible").locator(startButton).click();

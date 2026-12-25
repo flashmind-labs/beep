@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { homeShown, openDesktop, projectName } from "./harness.ts";
 
 const machine = { machine_id: "build-box", machine_name: "Build box", folder: "/srv/project", status: "in_sync", files: 18, bytes: 1024, pending: 0, conflicts: [], error: null, hint: null, paused: false, progress: null, waiting: [], can_resolve: true, can_start_over: false, git_only: false };
 const terminal = { id: "shell-one", project: "", machine_id: "build-box", machine_name: "build-box", name: "shell-one", command: "shell", cwd: "/srv/project", state: "running", code: null, started_at: 1 };
@@ -21,12 +21,12 @@ async function round(page: Page) {
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".cc-view:visible .pj-board .bd-lanes")).toBeVisible();
   await side.getByRole("button", { name: "All work", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
 }
 
 test("pages opened again draw what the window holds without reading", async ({ page }) => {
   await openDesktop(page, false, responses);
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
   await round(page);
   // Let the first reads and the idle prefetch settle.
   await page.waitForTimeout(5000);

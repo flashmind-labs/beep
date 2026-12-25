@@ -20,7 +20,7 @@
 
 import { EMPTY } from "../../src/stores/settings/flsh-state.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
+import { asPhone, openDesktop, openMachines, openStartForm, projectName, seedUiStorage } from "./harness.ts";
 import { audit, auditing } from "./ui-audit.ts";
 
 /// The frozen wall clock every state renders at.
@@ -189,9 +189,10 @@ test("home overview", async ({ page }) => {
 });
 
 test("home review", async ({ page }) => {
+  await asPhone(page);
   const widget = [agentRow("notice-three", "Add CSV export to reports", "idle", 1_200_000, "/srv/example/widget"), agentRow("notice-four", "Bump the parser", "working", 60_000, "/srv/example/widget")];
   const replied = [...running, ...widget].map(row => row.status === "idle" ? { ...row, reply_html: "Done. The changelog lists <code>0.9.0</code>." } : row);
-  await openDesktop(page, false, { center_home: { ...home, running: replied } });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running: replied } });
   await page.getByRole("radio", { name: "Review" }).click();
   await expect(page.locator(".bd-review .bd-log .cc-line")).toHaveCount(2);
   await expect(page.locator(".bd-review .bd-card")).toHaveCount(2);
@@ -316,12 +317,13 @@ test("home machines", async ({ page }) => {
   const sync = [{ project: "tools/delta", machine_id: "build-box", status: "syncing", files: 62, pending: 38, error: null }, ...names.map(name => ({ project: name, machine_id: "build-box", status: "in_sync", files: 90, pending: 0, error: null }))];
   const terminal = { id: "t1", project: "", machine_id: "build-box", machine_name: "build-box", name: "dev server", command: "shell", cwd: folder, state: "running", code: null, started_at: NOW - 600_000 };
   await openDesktop(page, false, { center_home: { ...home, machines: [online, home.machines[1]] }, terminals_all: [terminal], project_sync: sync });
-  await page.getByRole("tab", { name: "Machines" }).click();
+  await openMachines(page);
   await expect(page.locator("#m-build-box .mfold")).toBeVisible();
   await baseline(page, "home-machines");
 });
 
 test("home PRs and issues sorted", async ({ page }) => {
+  await asPhone(page);
   const items = gitItems.map(item => ({ ...item, opened_at: NOW - item.number * 3_600_000 }));
   const sortBy = async (kind: RegExp, label: string) => {
     await page.getByRole("button", { name: kind }).click();
@@ -331,7 +333,7 @@ test("home PRs and issues sorted", async ({ page }) => {
   const numbers = (list: string) => page.locator(`#sec-${list} .pj-active`).evaluateAll(groups => groups
     .sort((a, b) => Number(getComputedStyle(a).order) - Number(getComputedStyle(b).order))
     .flatMap(group => [...group.querySelectorAll(".num")].map(number => number.textContent)));
-  await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] } });
+  await openDesktop(page, false, { mobile_paired: true, center_home: home, git_items: { items, hosts: [] } });
   await page.getByRole("tab", { name: /^PRs\s+5$/ }).click();
   await expect(page.locator("#sec-prs .pj-active")).toHaveCount(3);
   // The sort orders the cards, then each card's items.
@@ -788,23 +790,22 @@ for (const section of [null, "Agents", "Appearance"] as const) {
 
 // Agent session
 
-test("narrow window folds the right pane to its tabs, which open it over the conversation", async ({ page }) => {
+test("a narrow window folds the right pane away and opens it over the conversation", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 832 });
   await openAgent(page);
-  const strip = page.locator("#agpstrip-right"), pane = page.locator("#agpane-right");
-  await expect(strip.getByRole("tab", { name: "Changes" })).toBeVisible();
-  await expect(strip.getByRole("tab", { name: "Files" })).toBeVisible();
+  const pane = page.locator("#agpane-right");
   await expect(pane).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeHidden();
   await baseline(page, "narrow-session");
 
-  await strip.getByRole("tab", { name: "Changes" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Changes" }).click();
   await expect(page.locator('.dv-file[data-path="sample.ts"]')).toBeVisible();
   await expect(page.locator("#agshell")).toHaveClass(/zoomed/);
   await baseline(page, "narrow-session-changes");
 
   await pane.getByTitle("Hide the pane").click();
   await expect(pane).toBeHidden();
-  await expect(strip).toBeVisible();
 
   // Wide again, the pane is back beside the conversation as it was.
   await page.setViewportSize({ width: 1600, height: 832 });

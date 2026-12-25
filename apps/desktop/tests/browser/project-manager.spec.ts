@@ -57,11 +57,6 @@ test("project managers show on Home and Projects overview with the manager tag",
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
   await expect(page.locator(".bd-lanes .bd-card").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
 
-  await page.getByRole("radio", { name: "Review" }).click();
-  await expect(page.locator(".bd-runs .bd-card").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
-  await expect(page.locator(".bd-deck").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
-  await expect(page.locator(".bd-log .cc-line").filter({ hasText: "Release coordinator" }).locator(".pm-tag")).toHaveText("manager");
-
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   await expect(page.locator(".bd-projects .cc-line").filter({ hasText: "Build coordinator" }).locator(".pm-tag")).toHaveText("manager");
 });

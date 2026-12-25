@@ -89,6 +89,8 @@ body.cbody.mb-full.mobile
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell.mb-log.narrow
               div#agmain.agmain
                 nav#agmnav.agmnav
@@ -186,14 +188,7 @@ body.cbody.mb-full.mobile
                     div [data-agent-menu-slot="true"] style(display)
                   div#agpickm
                   div.agkeys
-                    div.dhints.slim
-                      span "stop"
-                        kbd "⌘."
-                      span "back"
-                        kbd "esc"
                     span.prompt-stash-slot [data-stash-project="example/widget"]
-                    details#agshortcuts
-                      summary "Show more"
                 div#agdiv-bottom.agdiv [aria-orientation="horizontal" data-dock="bottom" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
                 aside#agpane-bottom.agpane [data-dock="bottom" tabindex="-1"] style(flex-basis)
                   div.agpane-content

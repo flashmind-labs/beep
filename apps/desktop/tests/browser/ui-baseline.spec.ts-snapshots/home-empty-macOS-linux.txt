@@ -74,21 +74,6 @@ body.cbody
       div#home-box.cc-box
         div#view.cc-view
           canvas.haze.painted-art [aria-hidden="true"]
-          div.cc-mstrip
-            button.m [type="button"]
-              span.busy.ddot [title="Online · 2 agents running"]
-              b "build-box"
-              span "2 agents"
-            button.m.off [type="button"]
-              span.ddot.off [title="Offline"]
-              b "test-box"
-              span "offline"
-          div.cc-tabbar
-            div.cc-tabs [role="tablist"]
-              button [aria-selected="true" role="tab" type="button"] "Board"
-              button [aria-selected="false" role="tab" type="button"] "PRs"
-              button [aria-selected="false" role="tab" type="button"] "Issues"
-              button [aria-selected="false" role="tab" type="button"] "Machines"
           div.painted-empty
             canvas.painted-art.sunrise [aria-hidden="true" height="130" width="235"]
             div.cc-empty.cc-panel

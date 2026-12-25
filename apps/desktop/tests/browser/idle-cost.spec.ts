@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { homeShown, openDesktop, projectName } from "./harness.ts";
 
 /// Counts timer and frame callbacks from now on, and the animations running.
 function countCallbacks() {
@@ -35,7 +35,7 @@ test("an idle window with reduced motion runs few callbacks, and nothing once hi
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(countCallbacks);
   await openDesktop(page);
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
 
   const home = await idle(page, 3000);
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
@@ -60,7 +60,7 @@ test("center-hidden stops paintings and infinite animations even when document.h
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(countCallbacks);
   await openDesktop(page);
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
 
   await page.evaluate(() => { window.__navigation.emit("center-hidden", null); });
   await page.waitForTimeout(300);
@@ -75,7 +75,7 @@ test("blurring a window pauses infinite animations and paintings even while stil
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(countCallbacks);
   await openDesktop(page);
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
 
   await page.evaluate(() => { window.dispatchEvent(new Event("blur")); });
   await page.waitForTimeout(300);

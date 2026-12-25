@@ -27,6 +27,7 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cc-foot { display: flex; align-items: center; gap: 2px; flex: none; min-height: 40px; font-size: 11.5px; color: var(--muted) }
 .cc-foot .dbtn { display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0 }
 .cc-foot .machines { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: auto; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit }
+.cc-foot .machines[aria-current] { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg) }
 .cc-foot .machines > span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .cc-foot .ddot:not(.off, .bad, .dial) { background: var(--ok) }
 .cc-foot b { color: var(--fg); font-weight: 500 }
@@ -1301,4 +1302,5 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 
 #sec-needs .cc-sec { flex-wrap: wrap }
 .needs-list { --needs-row: 52px; height: calc(3 * var(--needs-row)); overflow-y: auto; scrollbar-gutter: stable }
+.needs-list.fits { height: auto; max-height: calc(4 * var(--needs-row)) }
 .needs-list .cc-row { height: var(--needs-row) }

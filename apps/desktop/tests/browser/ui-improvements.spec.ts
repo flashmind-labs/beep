@@ -1,18 +1,19 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { asPhone, openDesktop } from "./harness.ts";
 
 const machineId = "build-box";
 const machine = { id: machineId, name: machineId, online: true, can_host: true, seen_at: 1_000, version: "0.9.0", env: null, apps: [], gpus: [], capabilities: [], agents: 2, stats: null };
 const project = { name: "example/widget", url: "https://example.test/example/widget", machine_id: machineId, machine_name: machineId, folder: "/srv/example/widget", cloned: true };
 
 test("Home Review deck shows diff counts, sends quick replies, and closes sessions", async ({ page }) => {
+  await asPhone(page);
   const idle = {
     kind: "agent", machine_id: machineId, machine_name: machineId, id: "idle-one", agent: "codex",
     title: "Refactor token parser", cwd: project.folder, status: "idle", doing: null,
     reply_html: "Tests pass.", changes: { additions: 42, deletions: 11 },
     started_at: 1_000, last_activity: 2_000, external: false, question: null,
   };
-  await openDesktop(page, false, { center_home: { machines: [machine], projects: [project], running: [idle], needs_you: [] }, agent_steer: [], agent_close: null });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { machines: [machine], projects: [project], running: [idle], needs_you: [] }, agent_steer: [], agent_close: null });
   await page.getByRole("radio", { name: "Review" }).click();
 
   const deck = page.locator(".bd-deck");
@@ -35,6 +36,7 @@ test("Home Review deck shows diff counts, sends quick replies, and closes sessio
 });
 
 test("Home Review deck expands inline wide, loads the full last reply, and collapses on Escape", async ({ page }) => {
+  await asPhone(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   const first = {
     kind: "agent", machine_id: machineId, machine_name: machineId, id: "idle-one", agent: "codex",
@@ -61,7 +63,7 @@ test("Home Review deck expands inline wide, loads the full last reply, and colla
       { kind: "agent", text: "Full reply two", html: "<p>Eviction cap lowered and verified across 40k entries.</p>" },
     ],
   };
-  await openDesktop(page, false, {
+  await openDesktop(page, false, { mobile_paired: true,
     center_home: { machines: [machine], projects: [project], running: [first, second], needs_you: [] },
     agent_views: { "idle-one": viewOne, "idle-two": viewTwo },
     agent_steer: [],

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { asPhone, openDesktop, projectName } from "./harness.ts";
 
 const row = (id: string, title: string, status: string, doing: string | null, cwd: string) => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd, status, doing, reply_html: status === "idle" ? "Done. Tests pass." : null, started_at: 1, last_activity: 2, external: false, question: null });
 const project = (name: string) => ({ name, url: `https://example.test/${name}`, machine_id: "build-box", machine_name: "build-box", folder: `/srv/${name}`, cloned: true });
@@ -98,12 +98,13 @@ test("the project name stays visible beside a long owner on a phone", async ({ p
 });
 
 test("Home's review walks the idle sessions by time, and keeps the order", async ({ page }) => {
+  await asPhone(page);
   const now = Date.now();
   const ended = { machine_id: "build-box", machine_name: "build-box", id: "three", agent: "codex", title: "Bump the parser", cwd: "/srv/example/gadget", status: "ended", doing: null, started_at: now - 1000, last_activity: now, external: false, reviewer: false, parent: null };
   const later = { ...row("four", "Sort the tables", "idle", null, "/srv/example/gadget"), last_activity: now };
   // Both idle sessions finished within the hour, so neither stretch starts folded.
   const running = home.running.map(row => row.status === "idle" ? { ...row, last_activity: now - 60_000 } : row);
-  await openDesktop(page, false, { center_home: { ...home, running: [...running, later] }, session_moves: [], session_copies: [], projects_sessions: [ended] });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running: [...running, later] }, session_moves: [], session_copies: [], projects_sessions: [ended] });
   await expect(page.locator("#sec-running").getByText("Bump the parser")).toBeVisible();
 
   await page.getByRole("radio", { name: "Review" }).click();

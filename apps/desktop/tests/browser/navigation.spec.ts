@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName, pushHome } from "./harness.ts";
+import { homeShown, openDesktop, projectName, pushHome } from "./harness.ts";
 import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 
 const pageErrors = new WeakMap<Page, string[]>();
@@ -135,7 +135,7 @@ test("route changes and history preserve retained scroll", { tag: "@windows" }, 
   await expect.poll(() => page.evaluate(() => (window as any).__TSR_ROUTER__?.state.resolvedLocation?.pathname)).toBe("/projects");
   const modifier = info.project.name === "Windows" ? "Control" : "Meta";
   await page.keyboard.press(`${modifier}+[`);
-  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
+  await homeShown(page);
   await expect(home).toHaveJSProperty("scrollTop", top);
   await page.keyboard.press(`${modifier}+]`);
   await expect(page.locator(".pj-strip")).toBeVisible();

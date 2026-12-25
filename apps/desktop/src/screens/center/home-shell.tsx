@@ -8,6 +8,7 @@ import { useBuildCapabilities } from "../../ui/tauri.ts";
 export type HomeTab = "overview" | "prs" | "issues" | "machines";
 
 interface HomeShellProps {
+  /// The machines strip; null leaves it out.
   machines: MachineCard[] | null;
   mac: MacRow | null;
   jump(id: string): void;
@@ -19,6 +20,7 @@ interface HomeShellProps {
   /// Machines whose disk is almost full.
   lowDisk: { id: string; text: string }[];
   content: ReactNode;
+  /// Empty for a page of one view.
   tabs: { key: HomeTab; label: string; count: number | null }[];
   selected: HomeTab;
   open(tab: HomeTab): void;
@@ -36,13 +38,13 @@ export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailabl
       const dot = machineDot(machine);
       return <button key={machine.id} type="button" className={`m${machine.online ? "" : " off"}`} onClick={() => jump(`m-${machine.id}`)} onContextMenu={event => menu(machine, event.nativeEvent)}><span className={dot.className} title={dot.title} /><b>{machine.name}</b><span>{disk === "–" || machine.connecting ? now : `${now} · ${disk}`}</span></button>;
     })}{capabilities.local_host && mac && <div className="m off" title={`This computer: ${mac.title}`}><span className="ddot off" /><b>{mac.name}</b><span className={mac.bad ? "bad" : ""}>{mac.state}</span>{mac.action && <Button look="quiet" small onClick={event => { event.stopPropagation(); useMac(); }}>{mac.action}</Button>}</div>}</div>}
-    <div className="cc-tabbar">
+    {tabs.length > 0 && <div className="cc-tabbar">
       <div className="cc-tabs" role="tablist">{tabs.map(tab =>
         <button key={tab.key} type="button" role="tab" aria-selected={tab.key === selected} onClick={() => open(tab.key)}>
           {tab.label}{!!tab.count && <span className="n">{tab.count}</span>}
         </button>)}</div>
       {tools}
-    </div>
+    </div>}
     {error && <div className="cc-note"><span className="ddot bad" /><span className="cc-err">Could not refresh: {error}</span></div>}
     {unavailable ? <div className="cc-note"><span className="ddot off" /><span>Machines and running sessions could not be read.</span></div> : !!offline.length && <div className="cc-note"><span className="ddot bad" /><span><b>{offline.join(", ")} {offline.length === 1 ? "is" : "are"} offline.</b> Their sessions left Running now. They come back when beep-node runs there again.</span></div>}
     {lowDisk.map(disk => <div key={disk.id} className="cc-note"><span className="ddot warn" /><span><b>{disk.text}.</b> Agent sessions fail when the disk is full.</span></div>)}

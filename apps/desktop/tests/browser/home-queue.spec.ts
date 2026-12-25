@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { asPhone, openDesktop } from "./harness.ts";
 
 const projects = [{ name: "example/widget", url: "", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true }];
 const row = (id: string, title: string, status: string) => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd: "/srv/project",
@@ -189,10 +189,11 @@ test("the queue's buttons share one width", async ({ page }) => {
 });
 
 test("Review folds Last week and Older, and a step into a folded stretch opens it", async ({ page }) => {
+  await asPhone(page);
   const now = Date.now(), day = 86_400_000;
   const idle = (id: string, title: string, at: number) => ({ ...row(id, title, "idle"), started_at: at, last_activity: at });
   const running = [idle("fresh", "Lazy-load charts", now - 60_000), idle("week", "Trim the logs", now - 3 * day), idle("old", "Pin the toolchain", 1)];
-  await openDesktop(page, false, { center_home: { ...home, running, needs_you: [] }, projects_sessions: [] });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running, needs_you: [] }, projects_sessions: [] });
   await page.getByRole("radio", { name: "Review" }).click();
 
   const log = page.locator(".bd-review .bd-log");
@@ -210,8 +211,9 @@ test("Review folds Last week and Older, and a step into a folded stretch opens i
 });
 
 test("Review keeps the folded stretch of the session in hand open", async ({ page }) => {
+  await asPhone(page);
   const running = [{ ...row("fresh", "Lazy-load charts", "idle"), last_activity: Date.now() - 60_000 }, row("old", "Pin the toolchain", "idle")];
-  await openDesktop(page, false, { center_home: { ...home, running, needs_you: [] }, projects_sessions: [] });
+  await openDesktop(page, false, { mobile_paired: true, center_home: { ...home, running, needs_you: [] }, projects_sessions: [] });
   await page.getByRole("radio", { name: "Review" }).click();
   await page.getByRole("radio", { name: "Oldest" }).click();
 
@@ -221,13 +223,14 @@ test("Review keeps the folded stretch of the session in hand open", async ({ pag
 });
 
 test("Needs you scrolls after three rows and keeps the board still across filters", async ({ page }) => {
+  await asPhone(page);
   const items = [1, 2, 3, 4].map(number => ({
     host: "example.test", repo: "example/widget", number, title: `Change ${number}`,
     kind: number === 1 ? "pull_request" : "issue", url: `https://example.test/example/widget/${number}`,
     updated_at: number, authored: false, assigned: number !== 4, review_requested: number === 1,
     draft: false, review: "none", checks_failing: false,
   }));
-  await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] }, projects_sessions: [] });
+  await openDesktop(page, false, { mobile_paired: true, center_home: home, git_items: { items, hosts: [] }, projects_sessions: [] });
   const queue = page.locator("#sec-needs");
   const list = queue.locator(".needs-list");
   await expect(list.locator(".cc-row")).toHaveCount(4);

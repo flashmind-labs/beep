@@ -100,6 +100,8 @@ body.cbody
               span#agstate
                 span.ask.dstate "Waiting for you"
               span#agedit.agedit
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell
               div#agmain.agmain
                 div#agconv.agconv
@@ -184,11 +186,7 @@ body.cbody
                           svg [fill="none" height="11" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="11"]
                       span "deny"
                         kbd "⌘D"
-                      span.lo "back"
-                        kbd "esc"
                     span.prompt-stash-slot [data-stash-project="example/widget"]
-                    details#agshortcuts
-                      summary "Show more"
               div#agdiv-right.agdiv [aria-orientation="vertical" data-dock="right" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
               div#agright.agright style(flex-basis)
                 aside#agpane-right.agpane [data-dock="right" tabindex="-1"]

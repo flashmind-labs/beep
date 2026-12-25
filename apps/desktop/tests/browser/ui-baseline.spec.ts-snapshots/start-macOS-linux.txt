@@ -128,15 +128,8 @@ body.cbody
                       div.dline.wrap
                         button.dbtn.pri [type="button"] "Install a coding agent"
                         button.dbtn [type="button"] "Machines settings"
-            div.agkeys.prompt-stash-bar
-              div.dhints.slim
-                span "model"
-                  kbd "⇧⌘M"
-                span "back"
-                  kbd "esc"
+            div.agkeys
               span.prompt-stash-slot [data-stash-project="example/widget"]
-              details
-                summary "Show more"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

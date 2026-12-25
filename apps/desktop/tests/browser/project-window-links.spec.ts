@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { homeShown, openDesktop, openMachines, projectName } from "./harness.ts";
 
 const opened = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_open_window").map(call => call.args.alone));
 
@@ -24,7 +24,7 @@ for (const active of [false, true]) {
       window.__navigation.respond("center_home", { machines: [machine], projects: [{ name: "example/widget", url: "", machine_id: machine.id, machine_name: machine.name, folder: "/srv/project", cloned: true }], running: [], needs_you: [] });
       window.__navigation.notify("home");
     }, machine);
-    await page.getByRole("tab", { name: "Machines", exact: true }).click();
+    await openMachines(page);
     const card = page.locator("#m-build-box");
     if (!active) await card.getByRole("button", { name: /1 project here/ }).click();
     const link = card.getByRole("button", { name: /example\/widget/ });
@@ -55,17 +55,9 @@ test("palette project results open a separate window and close search", async ({
     await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
   }
   expect(await opened(page)).toEqual([{ kind: "project", project: projectName }, { kind: "project", project: projectName }]);
-  await expect(page.getByRole("tab", { name: "Board", exact: true })).toBeVisible();
+  await homeShown(page);
 });
 
-
-test("Git Open project buttons keep the repository list in place", async ({ page }) => {
-  const item = { host: "example.test", repo: projectName, number: 1, title: "Example change", kind: "issue", url: "https://example.test/example/widget/issues/1", updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] };
-  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item] } });
-  await page.getByRole("tab", { name: /^Issues/ }).click();
-  await page.locator("#sec-issues .pj-active h4").hover();
-  await gestures(page, page.getByRole("button", { name: `Open ${projectName}`, exact: true }));
-});
 
 test("project notifications open windows without dismissing the row", async ({ page }) => {
   const note = { id: "build:1", at: 1, kind: "run", title: "Build passed", text: "", source: "build-box", read: false, done: false, target: { projects: { kind: "project", project: projectName } } };
