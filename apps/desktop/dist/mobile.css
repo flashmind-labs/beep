@@ -116,6 +116,7 @@ body.mobile .pl-row { min-height: 44px; padding-top: 6px; padding-bottom: 6px }
 body.mobile .pl-row.found { grid-template-columns: minmax(0, 1fr); gap: 4px }
 body.mobile .pl-row.found .r { justify-content: space-between }
 body.mobile .pl-row.it { grid-template-columns: 16px minmax(0, 1fr); padding-left: 12px }
+body.mobile .pl-row.it > :is(.in, .t) { grid-column: 2 }
 body.mobile .pl-row.it .t { flex-wrap: wrap; gap: 4px 6px }
 body.mobile .pl-row.it .r { grid-column: 2; flex-wrap: wrap; justify-content: flex-start }
 body.mobile .pl-row .acts { opacity: 1 }

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, pushHome } from "./harness.ts";
+import { openDesktop, pushHome, seedUiStorage } from "./harness.ts";
 
 test("Home refresh retains its tab, focus, content and scroll", async ({ page }) => {
   const home = { machines: [], projects: [], running: [], needs_you: [], coming_up: null,
@@ -37,6 +37,7 @@ test("Git items retain a focused row during a Home refresh", async ({ page }) =>
 });
 
 test("A refresh that reorders repositories keeps their columns, and a failed import shows on a folded one", async ({ page }) => {
+  await seedUiStorage(page, { "beep.git.sort": "repository" });
   const item = (repo: string, number: number, updated_at: number) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
   const machine = { id: "one", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
   const git = (first: number) => ({ hosts: [{ error: null }], items: [item("other/first", 1, first), item("other/second", 2, 50), item("other/third", 3, 40)] });
@@ -59,6 +60,7 @@ test("A refresh that reorders repositories keeps their columns, and a failed imp
 });
 
 test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
+  await seedUiStorage(page, { "beep.git.sort": "repository" });
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
   const many = Array.from({ length: 30 }, (_, index) => item(10 + index, "issue", "other/long"));
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
@@ -119,7 +121,7 @@ test("Home PRs defers desktop PR session lookups until hover and handles many au
   await expect(page.locator("#sec-prs .it").first().getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
   expect((await lookups()).length).toBe(24);
 
-  const name = page.locator("#sec-prs .pj-active-name b");
+  const name = page.locator("#sec-prs .pj-active-name b").first();
   expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
@@ -159,7 +161,28 @@ test("Home keeps pull requests and issues to this week or one day, a day back at
   await expect(rows).toHaveCount(4);
 });
 
+test("Home lists pull requests of every repository in one run, the latest first, with their titles in line", async ({ page }) => {
+  const item = (number: number, repo: string) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "pull_request", url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
+  const repos = ["example/widget", "a/b", "outside/a-repository-with-quite-a-long-name"];
+  // An order an older version saved falls back to the latest first.
+  await seedUiStorage(page, { "beep.git.sort": "default" });
+  await openDesktop(page, false, { git_items: { hosts: [], items: Array.from({ length: 150 }, (_, i) => item(i + 1, repos[i % 3])) }, agent_hosts: [] });
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+  const rows = page.locator("#sec-prs .it");
+  await expect(rows.first()).toContainText("#150");
+  await expect(rows.nth(1)).toContainText("#149");
+  await expect(rows.first()).toContainText("outside/a-repository-with-quite-a-long-name");
+  const lefts = await rows.evaluateAll(all => all.slice(0, 6).map(row => row.querySelector(".t")?.getBoundingClientRect().left));
+  expect(new Set(lefts).size).toBe(1);
+
+  // The rest is drawn as it scrolls into reach.
+  expect(await rows.count()).toBeLessThan(150);
+  await page.locator("#view").evaluate(view => { view.scrollTop = view.scrollHeight; });
+  await expect.poll(async () => { await page.locator("#view").evaluate(view => { view.scrollTop = view.scrollHeight; }); return rows.count(); }).toBe(150);
+});
+
 test("Home folds quiet repositories in a crowded list, and searches and filters its items", async ({ page }) => {
+  await seedUiStorage(page, { "beep.git.sort": "repository" });
   const day = 86_400_000, now = Date.now();
   const item = (repo: string, number: number, ago: number, over = {}) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at: now - ago * day, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [], ...over });
   const items = [

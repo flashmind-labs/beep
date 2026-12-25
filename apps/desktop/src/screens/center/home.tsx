@@ -8,7 +8,7 @@ import { Button, ChipToggle } from "../../ui/kit.tsx";
 import { FindField, Segmented } from "../../ui/aria-kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
 import { homeForDisplay, type HomeView } from "../../stores/center/home-state.ts";
-import { GIT_SORTS, dayLabel, inPeriod, itemTime, matchesQuery, parseGitSort, projectsWithOpen, startsFolded, waitsOnYou, type GitItemRow, type GitItemsView, type GitPeriod, type GitSort } from "../../stores/center/openitems-state.ts";
+import { GIT_SORTS, dayLabel, inPeriod, matchesQuery, parseGitSort, projectsWithOpen, startsFolded, waitsOnYou, type GitItemRow, type GitItemsView, type GitPeriod, type GitSort } from "../../stores/center/openitems-state.ts";
 import { type CenterView, OFFLINE_NOTE_MS, homeDataChanged, state, stuck, syncChanged } from "../../stores/center/state.ts";
 import { useThisMac, showMachineMenu, readSyncDetails } from "../machines/table.ts";
 import { continueButton, itemMenu, quickImport, refreshGit, reviewButton, rowImports } from "../../parts/center/openitems.ts";
@@ -27,7 +27,7 @@ import { onClosing } from "../../stores/agents/closing.ts";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
 import { windowHost } from "../../parts/center/window-shell.tsx";
 import { glide, glideTo } from "../../ui/motion.ts";
-import { RepoGroups, type HomeRepo } from "../project/outside-lists.tsx";
+import { ItemRun, RepoGroups, type HomeRepo } from "../project/outside-lists.tsx";
 import { HomeShell, type HomeTab } from "./home-shell.tsx";
 import { HomeOverview, projectColor } from "./home-overview.tsx";
 import { HomeMachines } from "../machines/home-machines-view.tsx";
@@ -59,7 +59,7 @@ function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; i
   const periods = [{ id: "all", label: "All" }, { id: "week", label: "This week" }, { id: "day", label: dayLabel(back, now) }] as const;
   const waitingCount = allItems.filter(waitsOnYou).length;
   const items = inPeriod(allItems, period, sort, now).filter(item => (!waiting || waitsOnYou(item)) && matchesQuery(item, query));
-  const narrowed = !!query || waiting || period.kind !== "all";
+  const narrowed = !!query || waiting || period.kind !== "all", repos = repoLines({ items }, narrowed, now);
   const filter = [kind, period.kind, back, waiting, query].join(":");
 
   const isPr = kind === "pull_request", noun = isPr ? "pull request" : "issue";
@@ -79,17 +79,15 @@ function HomeGit({ kind, items: allItems, hosts }: { kind: GitItemRow["kind"]; i
         <Dropdown label={isPr ? "Sort PRs" : "Sort issues"} options={GIT_SORTS} value={sort} onChange={changeSort} icon={<Icon name="sort"/>}/>
       </div>
     </div>
-    {items.length ? <RepoGroups repos={repoLines({ items }, sort, narrowed, now)} sort={sort} filter={filter} open={openUrl} />
-      : <div className="cc-empty"><span>{empty}</span>{narrowed && allItems.length > 0 && <Button look="quiet" small onClick={showAll}>Show all</Button>}</div>}
+    {items.length > 0 && (sort === "repository" ? <RepoGroups repos={repos} filter={filter} open={openUrl} /> : <ItemRun repos={repos} sort={sort} open={openUrl} />)}
+    {!items.length && <div className="cc-empty"><span>{empty}</span>{narrowed && allItems.length > 0 && <Button look="quiet" small onClick={showAll}>Show all</Button>}</div>}
   </div>;
 }
 
 /// A line per repository. A `narrowed` list opens them all, so every match shows.
-function repoLines(view: Pick<GitItemsView, "items">, sort: GitSort, narrowed: boolean, now: number): HomeRepo[] {
+function repoLines(view: Pick<GitItemsView, "items">, narrowed: boolean, now: number): HomeRepo[] {
   const machines = state.home?.machines?.filter(m => m.can_host !== false);
-  const latest = (items: readonly GitItemRow[]) => Math.max(...items.map(item => itemTime(sort, item)));
   const rows = projectsWithOpen(view, projectRows() || []);
-  if (sort !== "default") rows.sort((a, b) => latest(b.items) - latest(a.items));
 
   return rows.map(row => {
     const importing = rowImports.get(row.key), project = row.project;

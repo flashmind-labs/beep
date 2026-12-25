@@ -3,7 +3,7 @@ import { useState, type MouseEvent, type ReactNode } from "react";
 import { formatAgo, plural } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button, ProjectColumns, Spinner, WindowMark, type ProjectGroup } from "../../ui/kit.tsx";
+import { Button, ProjectColumns, ProjectLabel, Spinner, WindowMark, useLazyCount, type ProjectGroup } from "../../ui/kit.tsx";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import { itemChips, itemTime, itemsShown, type GitItemRow, type GitSort } from "../../stores/center/openitems-state.ts";
@@ -62,8 +62,8 @@ function Labels({ labels }: { labels: string[] }) {
   return <>{labels.slice(0, LABELS_SHOWN).map(label => <i key={label} className="pj-tag" title={label}>{label}</i>)}{rest.length > 0 && <i className="pj-tag" title={rest.join(", ")}>+{rest.length}</i>}</>;
 }
 
-/// An open PR or issue, with its age from `at`. `repo` names its repository when the list mixes them.
-function ItemLine({ item, repo, at, start, open }: { item: GitItemRow; repo: string | null; at: number; start: ItemStart | null; open(url: string): void }) {
+/// An open PR or issue, with its age from `at`. `repo` is its repository when the list mixes them.
+function ItemLine({ item, repo, at, start, open }: { item: GitItemRow; repo: Pick<HomeRepo, "name" | "color"> | null; at: number; start: ItemStart | null; open(url: string): void }) {
   // Desktop hides a row's actions until hover or focus; mounting them on first interaction
   // avoids launching PR session lookups and review scans for hundreds of untouched rows.
   const [activated, setActivated] = useState(false);
@@ -72,37 +72,45 @@ function ItemLine({ item, repo, at, start, open }: { item: GitItemRow; repo: str
 
   return <div className={repo ? "pl-row it flat" : "pl-row it"} onClick={() => open(item.url)} onPointerEnter={showActs} onMouseEnter={showActs} onFocus={showActs}>
     <span className="ic"><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>
-    <button type="button" className="t" title={item.url}>{repo && <span className="dim">{repo}</span>}<span className="num">#{item.number}</span><b>{item.title}</b><Labels labels={item.labels ?? []} /></button>
+    {repo && <span className="in" title={repo.name}><ProjectLabel name={repo.name} color={repo.color} /></span>}
+    <button type="button" className="t" title={item.url}><span className="num">#{item.number}</span><b>{item.title}</b><Labels labels={item.labels ?? []} /></button>
     <span className="r">{itemChips(item).map((chip, index) => <span className={chip.cls ? `chip ${chip.cls}` : "chip"} key={`${chip.text}:${index}`}>{chip.text}</span>)}<span className="age">{at ? formatAgo(at, "short") : ""}</span>{renderActs && <span className="acts">{item.kind === "pull_request" && <span style={{ display: "contents" }} onClick={event => event.stopPropagation()}>{item.authored && <AgentButton item={start.continue(item)} />}<AgentButton item={start.review(item)} /></span>}<Button look="quiet" small aria-label={`More for #${item.number}`} aria-haspopup="menu" onClick={event => act(event, () => openMenu(event.nativeEvent, `#${item.number}`, start.menu(item)))}>&#8943;</Button></span>}</span>
   </div>;
 }
 
 /// Open PRs and issues by repository: a line per repository, which unfolds to its items.
-/// A `sort` other than `default` lists every item in one run, newest first.
-export function RepoSection({ id, title, note, repos, sort, open }: { id: string; title: string; note: string; repos: RepoLine[]; sort: GitSort; open(url: string): void }) {
+export function RepoSection({ id, title, note, repos, open }: { id: string; title: string; note: string; repos: RepoLine[]; open(url: string): void }) {
   const total = repos.reduce((sum, repo) => sum + repo.items.length, 0);
-  const items = sort === "default" ? [] : repos.flatMap(repo => repo.items.map(item => ({ item, repo, at: itemTime(sort, item) }))).sort((a, b) => b.at - a.at);
   return <Fold id={id} title={title} count={`${plural(repos.length, "repo", "repos")} · ${total} open`} note={note}>
-    {sort === "default"
-      ? repos.map(repo => <RepoLines key={repo.key} repo={repo} open={open} />)
-      : items.map(({ item, repo, at }) => <ItemLine key={item.url} item={item} repo={repo.name} at={at} start={repo.start} open={open} />)}
+    {repos.map(repo => <RepoLines key={repo.key} repo={repo} open={open} />)}
   </Fold>;
 }
 
 /// A repository on Home: `waiting` counts the items that need you, `color` is its project's.
 export interface HomeRepo extends RepoLine { waiting: number; color: string | null }
 
+/// Home's open PRs or issues in one list, the latest by `sort` first, each beside its repository.
+export function ItemRun({ repos, sort, open }: { repos: HomeRepo[]; sort: GitSort; open(url: string): void }) {
+  const items = repos.flatMap(repo => repo.items.map(item => ({ item, repo, at: itemTime(sort, item) }))).sort((a, b) => b.at - a.at);
+  const { count, height, end, first } = useLazyCount<HTMLDivElement>(items.length, 60, 60, run => run.firstElementChild);
+
+  return <div className="pl-run">
+    <div ref={first} style={{ display: "contents" }}>{items.slice(0, count).map(({ item, repo, at }) => <ItemLine key={item.url} item={item} repo={repo} at={at} start={repo.start} open={open} />)}</div>
+    {count < items.length && <div ref={end} style={{ height: height ? `${(items.length - count) * height}px` : undefined }} />}
+  </div>;
+}
+
 /// Home's open PRs or issues, a group per repository as Projects lists its open sessions.
 /// Those that start folded share one line at the end. `filter` names what narrows the
 /// list, so what is folded in one search stays out of the next.
-export function RepoGroups({ repos, sort, filter, open }: { repos: HomeRepo[]; sort: GitSort; filter: string; open(url: string): void }) {
+export function RepoGroups({ repos, filter, open }: { repos: HomeRepo[]; filter: string; open(url: string): void }) {
   const fold = useFolds(), openWindows = useOpenProjectWindows(), limit = itemsShown(repos.length);
   const quiet = repos.filter(repo => !repo.open), [quietShown, toggleQuiet] = fold(`home:${filter}:quiet`, false);
 
   const group = (repo: HomeRepo): ProjectGroup => {
     const { action, name } = repo, key = `home:${filter}:${repo.key}`, hidden = repo.items.length - limit;
     const [shown, toggle] = fold(key, repo.open), [all, toggleAll] = fold(`${key}:all`, false);
-    const items = sort === "default" ? repo.items : [...repo.items].sort((a, b) => itemTime(sort, b) - itemTime(sort, a));
+    const { items } = repo;
     const links = action.windowProps ? { ...action.windowProps.clicks, ...action.windowProps.menu } : null;
     const label = action.project ? `Open ${name}` : `Import ${name}`;
 
@@ -112,7 +120,7 @@ export function RepoGroups({ repos, sort, filter, open }: { repos: HomeRepo[]; s
         {action.disabled ? <Spinner/> : action.project && openWindows.has(action.project) ? <WindowMark/> : <Icon name={action.project ? "folder" : "plus"} size={13}/>}
       </Button>,
       rows: <>
-        {(all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={itemTime(sort, item)} start={repo.start} open={open} />)}
+        {(all ? items : items.slice(0, limit)).map(item => <ItemLine key={item.url} item={item} repo={null} at={item.updated_at} start={repo.start} open={open} />)}
         {hidden > 0 && <Button className="pl-more" look="quiet" small aria-label={`${all ? "Show fewer" : `Show ${hidden} more`} in ${name}`} onClick={toggleAll}>{all ? "Show fewer" : `Show ${hidden} more`}</Button>}
       </> };
   };

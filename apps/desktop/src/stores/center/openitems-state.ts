@@ -71,17 +71,17 @@ export function newestFirst(a: Pick<GitItemRow, "updated_at">, b: Pick<GitItemRo
   return b.updated_at - a.updated_at;
 }
 
-/// How Home orders open items: by repository, or across them by latest
-/// update or by when they opened.
+/// How Home orders open items: in one list by latest update or by when they
+/// opened, or in a group per repository.
 export const GIT_SORTS = [
-  { id: "default", label: "Default" },
   { id: "activity", label: "Recent activity" },
   { id: "created", label: "Newest" },
+  { id: "repository", label: "By repository" },
 ] as const;
 export type GitSort = typeof GIT_SORTS[number]["id"];
 
 export function parseGitSort(value: string | null): GitSort {
-  return GIT_SORTS.find(sort => sort.id === value)?.id ?? "default";
+  return GIT_SORTS.find(sort => sort.id === value)?.id ?? "activity";
 }
 
 /// The time an item sorts and shows by: when it opened for `created`, its

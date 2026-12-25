@@ -351,7 +351,7 @@ button.pv-row .cc-ag { width: 16px; height: 16px; border-radius: var(--radius-sm
 /* The lists under the project cards: folded sections of one-line rows. */
 .pl-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 14px; border: 0; background: none; color: inherit; text-align: left; cursor: default }
 .pl-head .lbl { font: 500 var(--label-size) var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
-.pl-head .n, .pl .dim, :is(.pl, .pj-active) .age { font: 11.5px var(--chrome) }
+.pl-head .n, .pl .dim, :is(.pl, .pj-active, .pl-run) .age { font: 11.5px var(--chrome) }
 .cc-wait, .pl-head .n { color: var(--muted) }
 .pl-head .note { margin-left: auto; font: 11.5px var(--chrome); color: var(--dim) }
 .pl .twist { flex: none; width: 10px; display: grid; place-items: center; color: var(--dim) }
@@ -361,7 +361,13 @@ button.pv-row .cc-ag { width: 16px; height: 16px; border-radius: var(--radius-sm
 .pl-row.found { grid-template-columns: minmax(140px, 26%) minmax(0, 1fr) minmax(0, max-content) }
 .pl-row.repo { grid-template-columns: minmax(0, 1fr) auto }
 .pl-row.it { grid-template-columns: 16px minmax(0, 1fr) auto; min-height: 30px; padding-left: 28px }
-.pl-row.it.flat { padding-left: 8px }
+/* One list of every repository: a column for the repository, so the titles line up. */
+.pl-run { container-type: inline-size }
+.pl-row.it.flat { grid-template-columns: 16px minmax(0, 210px) minmax(0, 1fr) auto; padding-left: 8px }
+.pl-row .in { display: flex; align-items: center; gap: 8px; min-width: 0 }
+.pl-row .in > .pj-active-name:first-child { margin-left: 16px }
+.pl-row .in .pj-active-name > span { max-width: 90px }
+@container (max-width: 760px) { .pl-row.it.flat { grid-template-columns: 16px minmax(0, 130px) minmax(0, 1fr) auto } .pl-row .in .pj-active-name > span { display: none } }
 .pl-row .n { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .pl-row .t { all: unset; display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: default }
 .cc-line .t:focus-visible, .pl-row .t:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
@@ -382,7 +388,7 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
   .pl-row:hover { background: color-mix(in srgb, var(--fg) 4%, transparent) }
   body:not(.mobile) .pl-row:is(.it, .repo):not(:hover, :focus-within) .acts, body:not(.mobile) .pl-row:is(.it, .repo):hover .age { display: none }
 }
-:is(.pl, .pj-active) .chip { padding: 1px 6px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--fg) 4%, transparent); font: 11px var(--chrome); line-height: 1.45; font-weight: 400; white-space: nowrap }
+:is(.pl, .pj-active, .pl-run) .chip { padding: 1px 6px; border: 0; border-radius: 3px; background: color-mix(in srgb, var(--fg) 4%, transparent); font: 11px var(--chrome); line-height: 1.45; font-weight: 400; white-space: nowrap }
 .pl-bad { padding: 0 8px 6px; font: 11.5px var(--chrome); color: var(--err) }
 .pl-body > .dbtn { margin: 4px 0 0 8px }
 #sec-sessions h4 small { font-weight: 400; color: var(--muted); font-size: 11.5px; margin-left: 8px; text-transform: none; letter-spacing: 0 }
