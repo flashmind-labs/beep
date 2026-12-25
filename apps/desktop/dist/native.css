@@ -328,7 +328,7 @@ body:not(.mobile) .cc-foot > button { padding: 0 5px }
 /* ----- On the macOS material the window is dark tinted glass: the desktop shows through only
    faintly, so the sidebar keeps the skin's own colour and its words stay readable. ----- */
 html[data-material="vibrant"] body:not(.mobile) .cwin { background: color-mix(in srgb, var(--deep) 78%, transparent) }
-html[data-material="vibrant"] body:not(.mobile) .cc-si { color: var(--fg) }
+html[data-material="vibrant"] body:not(.mobile) .cc-si:not(.pj-box .more) { color: var(--fg) }
 
 /* ===== The look: a dark, neutral window. Calm, the default (no `data-skin`), sets the chrome in the
    reading face with sentence-case labels and no glow. Every other skin keeps the Linear manner (#690):

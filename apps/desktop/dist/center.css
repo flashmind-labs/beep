@@ -536,8 +536,9 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .gp-path { display: flex; gap: 8px; align-items: center; padding: 6px 0; font-size: 12.5px; font-family: var(--mono); border-top: 1px solid var(--border) }
 .gp-path span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 /* The desktop's projects, a card each: its name, its conversations as rows, then where it lives and
-   when it was last used. The name's button covers the card under the rows. */
-.pj-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 10px }
+   when it was last used. The name's button covers the card under the rows. Two stand abreast, more
+   where each keeps 420px for its titles, and one where two would be under 280px. */
+.pj-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(280px, min(420px, 50% - 5px))), 1fr)); gap: 10px }
 .pj-box { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border-radius: var(--radius); background: var(--lit), var(--card-fill) }
 .pj-box > header { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px }
 .pj-box .open { flex: 1; display: flex; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13.5px; text-align: left; white-space: nowrap; cursor: default }
@@ -546,7 +547,9 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .pj-box:has(> header > .open:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px }
 .pj-box .open > span { flex: 0 1 auto; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis }
 .pj-box .open > b { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis }
-.pj-box .chats { display: grid; margin: 0 -8px }
+.pj-box .open > .cc-win-ic { margin-left: 7px }
+.pj-box .chats { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0 -8px }
+.pj-box .cc-si.more { padding-left: 31px }
 .pj-box :is(.pa, .cc-si) { position: relative; z-index: 1 }
 .pj-box .pa { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted) }
 .pj-box .pa:not(.on, :focus-visible) { opacity: 0 }

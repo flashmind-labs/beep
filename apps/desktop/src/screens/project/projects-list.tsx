@@ -45,8 +45,7 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
   return <article className="pj-box" aria-label={box.repo} {...links.menu}>
     <header>
       <span className="pj-swatch" style={{ "--c": PROJECT_COLORS[box.index % PROJECT_COLORS.length] } as CSSProperties}/>
-      <button type="button" className="open" title={[name, box.everywhere, box.sync].filter(Boolean).join("\n")} aria-label={box.repo} {...links.clicks} onClick={() => openFromMain({ view: "projects", arg: { project: name } }, name)}><span>{box.repo.slice(0, cut)}</span><b>{box.repo.slice(cut)}</b></button>
-      {otherWindow && <WindowMark/>}
+      <button type="button" className="open" title={[name, box.everywhere, box.sync].filter(Boolean).join("\n")} aria-label={box.repo} {...links.clicks} onClick={() => openFromMain({ view: "projects", arg: { project: name } }, name)}><span>{box.repo.slice(0, cut)}</span><b>{box.repo.slice(cut)}</b>{otherWindow && <WindowMark/>}</button>
       <button type="button" className="pa" title="New conversation" aria-label={`New conversation in ${box.repo}`} onClick={() => go("pane", { draft: { project: name, machine: null } })}><Icon name="plus"/></button>
       <button type="button" className={`pa${box.pinned ? " on" : ""}`} title={box.pinned ? "Unpin" : "Pin to top"} aria-label={`${box.pinned ? "Unpin" : "Pin"} ${box.repo}`} ref={button => { if (button && refocus === name) { refocus = null; button.focus(); } }}
         onClick={event => { refocus = event.detail === 0 && document.activeElement === event.currentTarget ? name : null; void setProjectOnTop(name, !box.pinned); }}><Icon name="pin"/></button>

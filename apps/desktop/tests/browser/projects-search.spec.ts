@@ -45,6 +45,25 @@ test("projects are cards by use, with their open conversations as rows", async (
   await expect(page.locator(".cc-view[data-project]")).toHaveAttribute("data-project", "acme/alpha");
 });
 
+test("project cards stand two or more abreast, and a long title is cut inside its card", async ({ page }) => {
+  const now = Date.now(), long = "A conversation whose title is much too long for the card of its project, however wide the window is, so its end is cut off and never drawn over the next one";
+  const running = [{ ...agent("Long", "/srv/acme/alpha", now - 1), title: long, status: "idle" }, ...["One", "Two", "Three", "Four"].map((id, i) => ({ ...agent(id, "/srv/acme/alpha", now - 2 - i), status: "idle" }))];
+  await openDesktop(page, false, { center_home: { ...home, running, projects: projects.map((p, i) => i ? p : { ...p, machine_name: "a-machine-with-quite-a-long-name" }) } });
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  const others = page.locator(".pj-org", { hasText: "Other projects" }).locator(".pj-boxes");
+  const columns = () => others.evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(" ").length);
+
+  for (const [width, count] of [[960, 2], [1180, 2], [1700, 3], [2300, 4]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(columns).toBe(count);
+    const out = await page.locator(".pj-box").evaluateAll(cards => cards.flatMap(card => {
+      const edge = card.getBoundingClientRect().right;
+      return [...card.querySelectorAll("*")].filter(el => el.getBoundingClientRect().right > edge + 0.5).map(el => el.className);
+    }));
+    expect(out).toEqual([]);
+  }
+});
+
 test("a card lists four conversations, those that ask first, and starts one in its project", async ({ page }) => {
   const now = Date.now(), chat = (id: string, status: string, ago: number) => ({ ...agent(id, "/srv/acme/alpha", now - ago), status });
   const running = [chat("One", "working", 1), chat("Two", "working", 2), chat("Three", "working", 3), chat("Four", "working", 4), chat("Five", "asking", 5), chat("Six", "idle", 6)];
