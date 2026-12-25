@@ -116,11 +116,11 @@ test("returning to a session restores its expanded diff, zoom and window fold", 
   await open("notice-two");
   await page.getByRole("button", { name: "Hide the pane", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Changes" }).click();
+  await expect(page.locator("#agpstrip-right").getByRole("tab", { name: "Changes", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.locator("#agpstrip-right").getByRole("tab", { name: "Changes", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeVisible();
   await open("notice-two");
   await expect(page.locator("#agpane-right")).toBeVisible();
@@ -288,19 +288,19 @@ test("hiding right panel and left sidebar persists on disk even when localStorag
   await expect(page.locator("#agpane-right")).toBeVisible();
   await page.getByRole("button", { name: "Hide the pane", exact: true }).click();
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
 
   // Switching to another session and back keeps the right panel hidden.
   await open("notice-two");
   await expect(page.locator("#agpane-right")).toBeHidden();
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
 
   // Reloading keeps the hidden right panel state from disk UI storage.
   await page.reload();
   await page.waitForFunction(() => window.__navigation.ready());
   await open("notice-one");
   await expect(page.locator("#agpane-right")).toBeHidden();
-  await expect(page.locator("#agpstrip-right")).toBeHidden();
+  await expect(page.locator("#agpstrip-right")).toBeVisible();
 });

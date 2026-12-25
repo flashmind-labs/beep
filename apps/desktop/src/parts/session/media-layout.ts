@@ -76,11 +76,14 @@ export function dockWidth(): number {
 
 const phoneLayout = () => !!shell() && document.body.classList.contains("mobile");
 
-/// Whether dock `d` is folded away. The phone layout picks its panes from its own tabs, so none is. The
-/// start page keeps them all folded until the user opens one or a tab.
-export function isFolded({ layout, asked, tabs }: PaneModel, d: Dock): boolean {
+/// Whether the start page still keeps its docks away: the user opened none of them, nor a tab.
+const untouched = ({ asked, tabs }: PaneModel) => P.session?.id === "" && !asked && !tabs.length;
+
+/// Whether dock `d` is folded away. The phone layout picks its panes from its own tabs, so none is.
+export function isFolded(model: PaneModel, d: Dock): boolean {
+  const { layout } = model;
   if (phoneLayout()) return false;
-  if (P.session?.id === "" && !asked && !tabs.length) return true;
+  if (untouched(model)) return true;
   return layout.folded[d] || (d === "rightBottom" && layout.folded.right);
 }
 
@@ -206,7 +209,7 @@ export function setOn(d: Dock, id: string) {
   paneModel.setState(s => ({ on: { ...s.on, [d]: id } }));
 }
 
-/// Folds dock `d` away, or shows it, at the next draw.
+/// Folds dock `d` to its strip, or shows it, at the next draw.
 export function setHidden(d: Dock, folded: boolean) {
   paneModel.setState(s => ({ layout: withFolded(s.layout, d, folded) }));
 }
@@ -236,8 +239,7 @@ export function moveTabToDock(id: string, to: Dock, insertIndex?: number) {
 }
 
 /// Lays the docks out for the shell's size: which show, their size,
-/// folded or not. A dock with no tabs goes, and so does a folded one with nothing the user
-/// opened: only their tabs leave a strip.
+/// folded or not. A dock with no tabs goes, and a folded one leaves its strip, except on a start page not touched yet.
 let paneWasShown = false;
 
 export function place(extra: Partial<PaneModel> = {}) {
@@ -249,7 +251,7 @@ export function place(extra: Partial<PaneModel> = {}) {
   const narrow = dockWidth() < SIDE_BY_SIDE_MIN;
   const over = foldNarrow();
   const model = paneModel.getState(), { layout, zoom: zoomedDock } = model;
-  const opened = (ids: string[]) => ids.some(id => model.tabs.some(tab => tab.id === id));
+  const strips = !untouched(model);
   const priorPlaces = paneModel.getState().places;
   const places = { ...priorPlaces };
   const rightTabs = [...split.right, ...split.rightBottom];
@@ -260,7 +262,7 @@ export function place(extra: Partial<PaneModel> = {}) {
     if (d === "right") {
       has = !!P.session && rightTabs.length > 0;
       shown = has && !isFolded(model, d);
-      strip = has && !shown && opened(rightTabs);
+      strip = has && !shown && strips;
       total = width;
     } else if (d === "rightBottom") {
       const colShown = !!P.session && rightTabs.length > 0 && !isFolded(model, "right");
@@ -271,7 +273,7 @@ export function place(extra: Partial<PaneModel> = {}) {
     } else {
       has = !!P.session && split.bottom.length > 0;
       shown = has && !isFolded(model, d);
-      strip = has && !shown && opened(split.bottom);
+      strip = has && !shown && strips;
       total = height;
     }
     const size = shown ? paneSize(d, layout[d], total) : priorPlaces[d].size;

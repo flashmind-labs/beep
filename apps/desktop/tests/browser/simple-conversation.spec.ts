@@ -9,20 +9,23 @@ const view = (used: number) => ({ session: row, plan: [], entries: [{ kind: "use
 const open = (page: Page) => page.evaluate(session => window.__navigation.open({ agent: session as never }), row);
 const pane = (page: Page) => page.locator("#agpane-right, #agpstrip-right, #agpane-bottom, #agpstrip-bottom").locator("visible=true");
 
-test("a conversation shows no side pane, even in a window whose old layout had it open", async ({ page }) => {
+test("a conversation folds its side pane to a strip, even in a window whose old layout had it open", async ({ page }) => {
   await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ hidden: { right: false, rightBottom: false, bottom: false } }) });
   await openDesktop(page, false, { center_home: home(null), agent_view: view(10_000) });
   await open(page);
+  const strip = page.locator("#agpstrip-right"), side = page.locator("#agpane-right");
   await expect(page.locator("#agmsg")).toBeVisible();
-  await expect(pane(page)).toHaveCount(0);
+  await expect(side).toBeHidden();
   await expect(page.getByRole("button", { name: "Show changes" })).toHaveCount(0);
+  await strip.getByRole("tab", { name: "Files" }).click();
+  await expect(side).toBeVisible();
+  await expect(strip).toBeHidden();
 
-  // The keys still open and close it.
-  await page.keyboard.press("Meta+2");
-  await expect(page.locator("#agpane-right")).toBeVisible();
+  // The keys close and open it too.
   await page.keyboard.press("Meta+j");
   await page.keyboard.press("ArrowRight");
-  await expect(pane(page)).toHaveCount(0);
+  await expect(side).toBeHidden();
+  await expect(strip).toBeVisible();
   await page.keyboard.press("Meta+j");
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#agpane-right")).toBeVisible();
@@ -83,7 +86,8 @@ test("an unfolded phone folds the pane", async ({ page }) => {
   await open(page);
   await expect(page.locator("#agmsg")).toBeVisible();
   await page.getByRole("button", { name: "Hide the pane" }).first().click();
-  await expect(pane(page)).toHaveCount(0);
+  await expect(page.locator("#agpane-bottom")).toBeHidden();
+  await expect(page.locator("#agpstrip-bottom")).toBeVisible();
 });
 
 test("the header menu closes when another conversation opens", async ({ page }) => {

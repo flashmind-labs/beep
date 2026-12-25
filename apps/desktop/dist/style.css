@@ -1378,12 +1378,10 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .agdraft-body { display: flex; flex-direction: column }
 #agdraft { flex: 1; display: flex; padding: 16px; box-sizing: border-box; overflow-x: clip }
 #agdraft > .cc-pjc.centered { margin: auto }
-.agc-project { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; letter-spacing: inherit; cursor: default }
-@media (hover: hover) and (pointer: fine) { .agc-project:hover { color: var(--fg) } }
+.agc-project { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; cursor: default }
+@media (hover: hover) and (pointer: fine) { .agc-project:hover { background: var(--ctl-fill) } }
 .agc-project svg { rotate: 90deg }
 .agc-project:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--radius-sm) }
-#agdraft .agc-intro:has(.agc-project) { padding: 0; text-align: left }
-#agdraft .agc-intro:has(.agc-project) h3 { max-width: none; font-size: 24px; line-height: 30px; letter-spacing: -.02em }
 #agdraft .agc-intro h3 { font-size: 36px; line-height: 40px }
 
 #agtitle { justify-self: start; max-width: 100%; cursor: text; border-radius: var(--radius-sm) }

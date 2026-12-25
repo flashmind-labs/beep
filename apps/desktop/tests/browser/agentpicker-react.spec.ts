@@ -308,3 +308,30 @@ test("session picker in a narrow pane stays inside it and only its columns scrol
   await expect(picker.locator(".agc-models")).toHaveJSProperty("scrollTop", 0);
   expect(await picker.locator(".agc-models").evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
 });
+
+test("a stepped picker near the top keeps its side of the button through its steps", async ({ page }) => {
+  const machines = [{ id: "build-box", name: "build-box", online: true, can_host: true, seen_at: 0, agents: 0, gpus: [], caps: [], version: "1", env: null, apps: [], capabilities: [], stats: null }];
+  const many = { pick: "listed", current: "m0", models: Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, name: `Model ${i}`, description: null })) };
+  const item = (number: number) => ({ host: "example.test", repo: projectName, number, title: `Change ${number}`, kind: "pull_request", url: `https://example.test/${projectName}/${number}`, updated_at: 100 - number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
+  const project = { display_name: null, name: projectName, url: `https://example.test/${projectName}`, machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
+  await openDesktop(page, false, { agent_hosts: hosts, agent_models: many, center_home: { machines, projects: [project], running: [], needs_you: [] }, git_items: { hosts: [], items: [1, 2, 3, 4].map(item) } });
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+  const row = page.locator("#sec-prs .it").nth(2);
+  await row.hover();
+  const review = row.getByRole("button", { name: "Review", exact: true });
+  await review.click();
+  const picker = page.getByRole("dialog", { name: "Machine, harness, model and thinking" }), step = (name: string) => picker.locator(`[data-agstep="${name}"]`);
+  const below = async () => {
+    await picker.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    const [box, button] = [await picker.boundingBox(), await review.boundingBox()];
+    return !!box && !!button && box.y >= button.y + button.height;
+  };
+  await expect(step("machine")).toBeVisible();
+  expect(await below()).toBe(true);
+  await picker.locator('[data-agmachine="build-box"]').click();
+  await expect(step("harness")).toBeVisible();
+  expect(await below()).toBe(true);
+  await picker.getByRole("button", { name: "Codex", exact: true }).click();
+  await expect(step("model")).toBeVisible();
+  expect(await below()).toBe(true);
+});

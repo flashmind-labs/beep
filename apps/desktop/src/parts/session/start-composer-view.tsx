@@ -7,7 +7,6 @@ import { Button, Spinner } from "../../ui/kit.tsx";
 import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { FieldMenu } from "./composer-ui.tsx";
-import { base } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import type { ComposerWords } from "../../stores/agents/assistant-state.ts";
@@ -19,7 +18,7 @@ type ComposerOpen = "pick" | "host" | "folder" | "base" | "account" | null;
 
 export interface StartComposerState {
   centered: boolean; busy: boolean; welcome: string;
-  /// The project the agent starts in, named under the heading by the machine pill.
+  /// The project the agent starts in, named under the heading.
   project: string | null;
   /// The key the task field's unsent text is kept under, as `ComposeField`'s `draft`.
   draft: string | null;
@@ -119,10 +118,10 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   const heading = state.words.title ?? state.welcome;
   // Centered, the machine sits under the heading with the project; compact, it leads the choices.
   const machine = externalChoices ? null : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
-  // A composer that can change its project names it in the heading.
-  const { pickProject } = actions, asks = !!pickProject && !!state.project;
-  return <>{state.centered && <section className="agc-intro"><DailyArt />{asks ? <h3>What should we do in <button type="button" className="agc-project" title={state.project ?? undefined} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}>{base(state.project ?? "")}<Icon name="chev" size={14} /></button></h3>
-    : <><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></>}</section>}
+  // A composer that can change its project offers the others on its name.
+  const { pickProject } = actions;
+  const project = state.project && (pickProject ? <button type="button" className="agc-project" title={state.project} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}><b>{state.project}</b><Icon name="chev" size={12} /></button> : <b>{state.project}</b>);
+  return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{project}{machine}</p></section>}
     {state.above}
     <div className={`box${state.invalid ? " err" : ""}${state.dropping ? " dropping" : ""}`} id={id("agbox")} ref={refs.box}>
       <div className="ag-att" hidden={!state.attachmentView} ref={refs.att}>{state.attachmentView}</div>
