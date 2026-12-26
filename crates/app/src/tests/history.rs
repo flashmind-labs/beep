@@ -202,3 +202,35 @@ fn snippets_drop_file_mentions() {
     );
     assert_eq!(snippet(&texts, "absent"), None);
 }
+
+#[test]
+fn history_pages_hold_only_the_project_sessions() {
+    let mut other = row("box", "other", "Other", 2);
+    other.project_id = Some("elsewhere".into());
+    let read = page("box", Ok((vec![row("box", "a", "A", 1), other], None)));
+    let (rows, _) = read.of_project("project").answer.expect("a page");
+
+    assert_eq!(ids(&rows), ["a"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adopted_session_opens_after_a_list_push_dropped_it() {
+    let root = tempfile::tempdir().expect("a folder");
+    let paths = crate::AppPaths::new(root.path().to_owned()).expect("paths");
+    let controller = AppController::start_offline_preview(
+        paths,
+        Arc::new(crate::NullSink),
+        tokio::runtime::Handle::current(),
+    )
+    .expect("a preview");
+    let mut found = row("box", "found", "Found", 1);
+    found.agent = "codex".into();
+
+    controller.adopt_session(found);
+    controller.inner.write_snapshot().set_sessions(Vec::new());
+    controller.select_session("box".into(), "found".into());
+
+    let open = controller.open_session().expect("open");
+    assert_eq!(open.row.agent, "codex");
+    assert_eq!(controller.sessions().len(), 1);
+}

@@ -1127,6 +1127,8 @@ struct Inner {
     offline_preview: bool,
     /// The task session lookups under way, by project and title.
     task_lookups: Mutex<HashSet<(String, String)>>,
+    /// The sessions opened from history or search, by machine and session.
+    adopted: Mutex<HashMap<(String, String), SessionRow>>,
 }
 
 /// Owns the Beep mesh/node runtime and pushes updates through `UiSink`.
@@ -2528,6 +2530,7 @@ impl AppController {
     /// Selects `(machine_id, session_id)` as the active open session, loading its transcript
     /// entries and worktree diff asynchronously.
     pub fn select_session(&self, machine_id: String, session_id: String) {
+        self.inner.relist_adopted(&machine_id, &session_id);
         let (row, cwd, preview_data, scope, will_refresh_diff, cleared_diff_without_fetch) = {
             let mut snap = self.inner.write_snapshot();
             let switching = snap
@@ -4216,6 +4219,7 @@ impl Inner {
             ui_cache_saving: AtomicBool::new(false),
             offline_preview,
             task_lookups: Mutex::default(),
+            adopted: Mutex::default(),
         })
     }
 
@@ -4223,6 +4227,10 @@ impl Inner {
         self.task_lookups
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_adopted(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), SessionRow>> {
+        self.adopted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn read_snapshot(&self) -> RwLockReadGuard<'_, Snapshot> {

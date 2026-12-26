@@ -2,8 +2,7 @@
 //! machines. The state here is plain data: a view owns it and applies each reply.
 
 use super::{
-    AppController, Inner, LiveCore, MACHINE_READ_LIMIT, folders_on, online_code_hosts,
-    parse_target_machine,
+    AppController, Inner, LiveCore, MACHINE_READ_LIMIT, online_code_hosts, parse_target_machine,
 };
 use crate::{state::SessionRow, transcript};
 use beep_fleet::session_titles::SavedTitle;
@@ -100,6 +99,17 @@ pub struct MachinePage {
     pub machine_id: String,
     pub machine_name: String,
     pub answer: Result<(Vec<SessionRow>, Option<HistoryCursor>), MachineFailure>,
+}
+
+impl MachinePage {
+    /// A folder can hold the checkout of another project, whose sessions are not this one's.
+    fn of_project(mut self, project_id: &str) -> Self {
+        if let Ok((rows, _)) = &mut self.answer {
+            rows.retain(|row| row.project_id.as_deref() == Some(project_id));
+        }
+
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -644,12 +654,12 @@ async fn search(inner: Arc<Inner>, project_id: String, query: String) -> SearchR
     };
     let machines = project_folders(&inner, &project_id);
     let online: HashSet<EndpointId> = online_code_hosts(&core).into_iter().collect();
-    let answers = together(machines.keys().map(|machine| {
+    let answers = together(machines.iter().map(|(machine, folders)| {
         search_machine(
             core.clone(),
             *machine,
             query.clone(),
-            folders_on(&inner, *machine),
+            folders.clone(),
             online.contains(machine),
         )
     }))
@@ -770,17 +780,23 @@ impl AppController {
                 None => machines.keys().map(|machine| (*machine, None)).collect(),
             };
 
-            together(asked.into_iter().map(|(machine, before)| {
-                history_page(
+            // A machine whose folder left the project since the last page is not asked.
+            let pages = together(asked.into_iter().filter_map(|(machine, before)| {
+                Some(history_page(
                     inner.clone(),
                     core.clone(),
                     machine,
-                    folders_on(&inner, machine),
+                    machines.get(&machine)?.clone(),
                     before,
                     online.contains(&machine),
-                )
+                ))
             }))
-            .await
+            .await;
+
+            pages
+                .into_iter()
+                .map(|page| page.of_project(&project_id))
+                .collect()
         })
     }
 
@@ -838,13 +854,32 @@ impl AppController {
 }
 
 impl Inner {
+    /// Keeps the row, since a machine's next list may not have it.
     fn adopt(&self, row: SessionRow) {
-        let mut snap = self.write_snapshot();
-        if snap.session_row(&row.machine_id, &row.id).is_some() {
+        let key = (row.machine_id.clone(), row.id.clone());
+        self.lock_adopted().insert(key, row.clone());
+        self.list_if_missing(row);
+    }
+
+    /// Lists an adopted session again when a list push dropped it.
+    pub(super) fn relist_adopted(&self, machine_id: &str, session_id: &str) {
+        let key = (machine_id.to_owned(), session_id.to_owned());
+        let row = self.lock_adopted().get(&key).cloned();
+        if let Some(row) = row {
+            self.list_if_missing(row);
+        }
+    }
+
+    fn list_if_missing(&self, row: SessionRow) {
+        if self
+            .read_snapshot()
+            .session_row(&row.machine_id, &row.id)
+            .is_some()
+        {
             return;
         }
 
-        snap.mutate_sessions(|sessions| {
+        self.write_snapshot().mutate_sessions(|sessions| {
             sessions.push(row);
             true
         });
