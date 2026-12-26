@@ -10,7 +10,7 @@ use crate::{
     targets::CenterTarget,
 };
 use tauri::{
-    App, AppHandle, Manager, State, Wry,
+    App, AppHandle, Manager, Wry,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
@@ -43,7 +43,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     // A menu shortcut cannot show a double tap, so it gets a line of its own.
     if cfg!(target_os = "windows") {
         item("hotkey", "Or press Ctrl+Alt+Space, anywhere", false, None)?;
-    } else if app.state::<Prefs>().option_taps() {
+    } else if app.state::<beep_app::App>().state::<Prefs>().option_taps() {
         item("hotkey", "Or press Option twice, anywhere", false, None)?;
     }
     separator()?;
@@ -82,8 +82,10 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// Whether tapping Option twice opens or hides the bar. The menu names the
 /// taps only while they work.
 #[tauri::command]
-pub(crate) fn set_option_taps(app: AppHandle, prefs: State<'_, Prefs>, enabled: bool) {
-    prefs.set_option_taps(enabled);
+pub(crate) fn set_option_taps(app: AppHandle, enabled: bool) {
+    app.state::<beep_app::App>()
+        .state::<Prefs>()
+        .set_option_taps(enabled);
     refresh(&app);
 }
 

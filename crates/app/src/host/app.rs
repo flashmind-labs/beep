@@ -2,7 +2,7 @@
 //! open windows.
 
 use super::{
-    HostEvent,
+    Answer, HostEvent,
     view::{Listeners, Sink, View},
 };
 use crate::{
@@ -105,6 +105,14 @@ impl App {
     /// Asks the host for `event`. A host that stopped following drops it.
     pub fn tell(&self, event: HostEvent) {
         let _ = self.0.host.send(event);
+    }
+
+    /// Asks the host for the event `event` makes, and waits for how it went. A host
+    /// that stopped following has nothing to tell.
+    pub fn ask(&self, event: impl FnOnce(Answer) -> HostEvent) -> Result<()> {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        self.tell(event(Some(answer)));
+        answered.recv().unwrap_or(Ok(()))
     }
 
     /// Opens the view of window `label`, which hears through `sink`.

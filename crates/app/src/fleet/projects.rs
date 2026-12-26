@@ -1,11 +1,18 @@
 //! Projects, sync and the git hosts, through the mesh. The work is in `beep_fleet`; this gives it
 //! the machines of the mesh.
 
-use crate::error::{DesktopError, Result};
+use crate::{
+    State,
+    error::{DesktopError, Result},
+};
 use beep_fleet::{Desk, Session};
 use beep_proto::ApiError;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The session over the mesh, as a command takes it: one HTTP client and the last reads of
+/// the projects, for the whole run of the app.
+pub type FleetState = State<Arc<Session>>;
 
 /// A desk over the mesh, waiting for it to open.
 pub async fn desk(session: &Arc<Session>) -> Result<Desk> {

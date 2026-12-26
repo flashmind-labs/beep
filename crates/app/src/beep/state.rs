@@ -3,13 +3,13 @@
 
 use crate::store::lock;
 use beep_proto::node::update::ReleaseChannel;
+use dpi::{LogicalSize, PhysicalPosition};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
-use tauri::{LogicalSize, PhysicalPosition};
 
 /// The page zoom of every window, in percent, from 70 to 200.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

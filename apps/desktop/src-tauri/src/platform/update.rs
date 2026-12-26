@@ -100,7 +100,7 @@ pub async fn check(app: &AppHandle, asked: bool) {
 async fn download(app: &AppHandle) -> tauri_plugin_updater::Result<Option<String>> {
     let mut updater = app.updater_builder();
 
-    if app.state::<Prefs>().developer() {
+    if app.state::<beep_app::App>().state::<Prefs>().developer() {
         updater = updater.endpoints(vec![EVERY_RELEASE.parse()?])?;
     }
 

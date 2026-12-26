@@ -2,7 +2,7 @@
 //! the log, and quitting.
 
 use crate::{
-    beep::{identity, state::Prefs},
+    beep::state::Prefs,
     error::{DesktopError, Result},
     fleet::Machines,
     machines::{
@@ -13,11 +13,9 @@ use crate::{
 };
 use beep_proto::node::desktop::Permission;
 use serde::Serialize;
-use std::path::PathBuf;
 use tauri::{AppHandle, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_opener::OpenerExt;
 
 #[derive(Serialize)]
 pub struct BuildCapabilities {
@@ -41,88 +39,10 @@ pub fn build_capabilities() -> BuildCapabilities {
     }
 }
 
-#[derive(Serialize)]
-pub struct Settings {
-    name: String,
-    version: String,
-    autostart: bool,
-    /// Coding agents notify when they ask or finish a turn.
-    agent_notices: bool,
-    /// Review requests and assignments on git hosts notify.
-    forge_notices: bool,
-    /// Where saves go now.
-    save_folder: Option<PathBuf>,
-    /// Whether that folder was picked rather than Downloads.
-    save_folder_picked: bool,
-    /// Updates to every release, patches included.
-    developer: bool,
-    /// Machines running an older beep-node update themselves when seen online.
-    node_auto_update: bool,
-    /// Tapping Option twice opens or hides the bar.
-    option_taps: bool,
-}
-
-#[tauri::command]
-pub fn settings(app: AppHandle, prefs: State<'_, Prefs>) -> Settings {
-    Settings {
-        name: identity::computer_name(),
-        version: app.package_info().version.to_string(),
-        #[cfg(desktop)]
-        autostart: app.autolaunch().is_enabled().unwrap_or(false),
-        #[cfg(mobile)]
-        autostart: false,
-        agent_notices: prefs.agent_notices(),
-        forge_notices: prefs.forge_notices(),
-        save_folder: crate::platform::saves_dir(&app).ok(),
-        save_folder_picked: prefs.save_folder().is_some(),
-        developer: prefs.developer(),
-        node_auto_update: prefs.node_auto_update(),
-        option_taps: prefs.option_taps(),
-    }
-}
-
-/// Saves go to `folder`, one picked on this computer.
-#[tauri::command]
-pub fn set_save_folder(prefs: State<'_, Prefs>, folder: PathBuf) -> Result<()> {
-    if !folder.is_absolute() || !folder.is_dir() {
-        return Err(DesktopError::BadRequest(format!(
-            "{} is not a folder on this computer.",
-            folder.display()
-        )));
-    }
-
-    prefs.set_save_folder(Some(folder));
-    Ok(())
-}
-
-/// Saves go to Downloads again.
-#[tauri::command]
-pub fn use_downloads(prefs: State<'_, Prefs>) {
-    prefs.set_save_folder(None);
-}
-
-/// Whether coding agents notify when they ask or finish a turn.
-#[tauri::command]
-pub fn set_agent_notices(prefs: State<'_, Prefs>, enabled: bool) {
-    prefs.set_agent_notices(enabled);
-}
-
-/// Whether review requests and assignments on git hosts notify.
-#[tauri::command]
-pub fn set_forge_notices(prefs: State<'_, Prefs>, enabled: bool) {
-    prefs.set_forge_notices(enabled);
-}
-
-/// Whether machines running an older beep-node update themselves when seen online.
-#[tauri::command]
-pub fn set_node_auto_update(prefs: State<'_, Prefs>, enabled: bool) {
-    prefs.set_node_auto_update(enabled);
-}
-
 /// Developer mode: updates to every release instead of minor releases only.
 #[tauri::command]
-pub fn set_developer_mode(app: AppHandle, prefs: State<'_, Prefs>, enabled: bool) {
-    prefs.set_developer(enabled);
+pub fn set_developer_mode(app: AppHandle, backend: State<'_, beep_app::App>, enabled: bool) {
+    backend.state::<Prefs>().set_developer(enabled);
     crate::platform::update::follow_feed(&app);
 }
 
@@ -148,16 +68,16 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<()> {
 
 #[tauri::command]
 pub fn mac_control(
-    prefs: State<'_, Prefs>,
+    backend: State<'_, beep_app::App>,
     machine: State<'_, Machine>,
     fleet: Machines<'_>,
 ) -> ThisMacView {
-    machine.view(&prefs, fleet.id())
+    machine.view(&backend.state::<Prefs>(), fleet.id())
 }
 
 #[tauri::command]
 pub fn set_mac_control(
-    prefs: State<'_, Prefs>,
+    backend: State<'_, beep_app::App>,
     machine: State<'_, Machine>,
     fleet: Machines<'_>,
     enabled: bool,
@@ -168,6 +88,7 @@ pub fn set_mac_control(
         ));
     }
 
+    let prefs = backend.state::<Prefs>();
     prefs.set_use_mac(enabled);
     machine.sync(&prefs);
     Ok(machine.view(&prefs, fleet.id()))
@@ -189,20 +110,6 @@ pub fn allow_mac_permission(permission: Permission) -> Result<()> {
 #[tauri::command]
 pub fn quit(app: AppHandle) {
     app.exit(0);
-}
-
-/// Opens a link from a reply in the browser, never in the bar. The opener
-/// plugin also opens it on a phone, where the `open` crate cannot.
-#[tauri::command]
-pub fn open_url(app: AppHandle, url: String) -> Result<()> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(DesktopError::BadRequest("only web links open".into()));
-    }
-
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(anyhow::Error::from)?;
-    Ok(())
 }
 
 /// Shows the app's log folder in Finder, for Show log in the tray and on Home.

@@ -331,7 +331,7 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
     store::window_session::checkpoint(app);
 
     hide_windows(app);
-    app.state::<Prefs>().save();
+    app.state::<beep_app::App>().state::<Prefs>().save();
     fleet::session_mirror::save(
         app.state::<Arc<store::view_cache::ViewCache>>().inner(),
         &app.state::<Arc<fleet::session_mirror::SessionMirror>>()

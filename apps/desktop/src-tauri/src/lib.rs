@@ -19,7 +19,6 @@ mod plugins;
 mod projects;
 mod quit;
 mod report;
-mod settings;
 mod store;
 mod tray;
 mod views;
@@ -31,7 +30,7 @@ mod test_mac;
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
-pub(crate) use beep_app::{error, markdown, targets};
+pub(crate) use beep_app::{error, markdown, settings, targets};
 use beep_proto::port::bind_endpoint;
 use fleet::Fleet;
 #[cfg(desktop)]
@@ -352,19 +351,12 @@ pub fn run() {
             agents::outbox::outbox_drain,
             bar::app::allow_mac_permission,
             bar::app::mac_control,
-            bar::app::open_url,
             bar::app::build_capabilities,
             bar::app::quit,
-            bar::app::set_agent_notices,
             tray::menu::set_option_taps,
-            bar::app::set_forge_notices,
-            bar::app::set_node_auto_update,
             bar::app::set_developer_mode,
-            bar::app::set_save_folder,
-            bar::app::use_downloads,
             bar::app::set_autostart,
             bar::app::set_mac_control,
-            bar::app::settings,
             bar::pasted_image::read_pasted_image,
             chat::clipboard::read_clipboard_image,
             #[cfg(desktop)]
@@ -577,33 +569,6 @@ pub fn run() {
             report::report_issue,
             report::report_issue_text,
             report::report_send,
-            settings::cli_login::cli_logins,
-            settings::cli_login::use_cli_login,
-            settings::cli_login::use_gh_account,
-            settings::credentials::check_credential,
-            settings::credentials::list_credentials,
-            settings::credentials::api_providers,
-            settings::credentials::list_github_accounts,
-            settings::credentials::remove_credential,
-            settings::credentials::save_credential,
-            settings::credentials::set_default_github_account,
-            settings::gh_sign_in::cancel_gh_sign_in,
-            settings::gh_sign_in::gh_sign_in,
-            settings::skill_libraries::skill_libraries_list,
-            settings::skill_libraries::skill_library_add,
-            settings::skill_libraries::skill_library_update,
-            settings::skill_libraries::skill_library_remove,
-            settings::skill_libraries::skill_library_set_global,
-            settings::skill_libraries::skill_library_set_skill,
-            settings::skill_libraries::skill_library_uninstall_projects,
-            settings::skill_libraries::project_skills_get,
-            settings::skill_libraries::project_skills_set,
-            settings::skill_libraries::skill_libraries_find,
-            settings::skill_libraries::skill_libraries_problems,
-            settings::editor_settings_get,
-            settings::editor_settings_save,
-            settings::dictation_settings_get,
-            settings::dictation_settings_save,
             #[cfg(desktop)]
             chat::voice::voice_settings_get,
             #[cfg(desktop)]
@@ -636,14 +601,6 @@ pub fn run() {
             center::targets::voice_orb_keys,
             #[cfg(desktop)]
             chat::voice_window::voice_orb_fit,
-            settings::skill_sync::skill_sync_get,
-            settings::skill_sync::skill_sync_set,
-            settings::skill_sync::project_sync_get,
-            settings::skill_sync::project_sync_set,
-            settings::skill_sync::docker_containers_get,
-            settings::skill_sync::docker_containers_set,
-            settings::skill_sync::tool_updates_get,
-            settings::skill_sync::tool_updates_set,
         ]))
         .build(context)
         .expect("the app failed to start")
@@ -851,7 +808,7 @@ fn setup(
         }
         Err(e) => log::warn!("metrics unavailable: {e:#}"),
     }
-    app.manage(prefs);
+    backend.manage(prefs);
     #[cfg(desktop)]
     app.manage(chat::mic_media::watch_status(
         &app.state::<chat::mic_media::SystemMic>(),
@@ -970,7 +927,7 @@ fn setup(
     app.manage(projects::live::Followed::default());
     app.manage(projects::team_live::TeamLive::default());
     app.manage(notices::Looks::new());
-    app.manage(settings::gh_sign_in::GhSignIn::default());
+    backend.manage(settings::gh_sign_in::GhSignIn::default());
     app.manage(agents::accounts::ClaudeSignIn::default());
     #[cfg(not(mobile))]
     app.manage(platform::update::Updates::default());
@@ -1004,7 +961,7 @@ fn setup(
     app.manage(machines::devices::Attached::default());
     app.state::<machines::this_mac::Machine>().start();
     app.state::<machines::this_mac::Machine>()
-        .sync(&app.state::<Prefs>());
+        .sync(&backend.state::<Prefs>());
 
     // Messages kept from the last run go once their machines answer.
     agents::outbox::resume(&handle);

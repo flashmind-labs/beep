@@ -25,9 +25,10 @@ pub async fn machine_log(fleet: Machines<'_>, id: String) -> Result<String> {
 #[tauri::command]
 pub async fn update_machine(
     fleet: Machines<'_>,
-    prefs: State<'_, Prefs>,
+    backend: State<'_, App>,
     id: String,
 ) -> Result<MachineUpdate> {
+    let prefs = backend.state::<Prefs>();
     direct::update_machine(
         &fleet,
         fleet.machine(&id)?,

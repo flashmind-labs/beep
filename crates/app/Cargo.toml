@@ -16,6 +16,7 @@ beep-node.workspace = true
 beep-projects.workspace = true
 beep-proto.workspace = true
 bytes.workspace = true
+dpi.workspace = true
 futures.workspace = true
 # The camel case names Tauri gives arguments.
 heck.workspace = true
@@ -28,11 +29,14 @@ secrecy.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 semver.workspace = true
+strum.workspace = true
+url.workspace = true
+which.workspace = true
 
 # A desktop embeds a node, which a phone does not.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

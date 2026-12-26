@@ -228,7 +228,10 @@ pub async fn agent_file_save(
     path: String,
     session: Option<SessionId>,
 ) -> Result<PathBuf> {
-    let to = free_name(&crate::platform::saves_dir(&app)?, &file_name(&path));
+    let to = free_name(
+        &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
+        &file_name(&path),
+    );
     let cache = app.state::<Arc<FileCache>>();
     let asked = Asked {
         machine_id: &machine_id,

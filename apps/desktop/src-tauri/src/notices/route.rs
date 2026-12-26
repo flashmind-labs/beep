@@ -37,7 +37,9 @@ pub(crate) async fn follow_actions(app: AppHandle, mut actions: mpsc::UnboundedR
     while let Some(action) = actions.recv().await {
         match action {
             Action::Open(CenterTarget::Link(url)) => {
-                if let Err(e) = crate::bar::app::open_url(app.clone(), url) {
+                if let Err(e) =
+                    crate::settings::app::open_link(&app.state::<beep_app::App>(), None, url)
+                {
                     log::warn!("opening a link from a notification: {e}");
                 }
             }
@@ -178,7 +180,12 @@ fn agent_notice(
         .shows(&on_screen, key, Instant::now());
     let unread = notes::agent_notice(app, key, &notice, allow_deny, shown, reviewer);
 
-    if !app.state::<Prefs>().agent_notices() || shown {
+    if !app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .agent_notices()
+        || shown
+    {
         return;
     }
 

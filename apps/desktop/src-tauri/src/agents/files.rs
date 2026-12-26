@@ -19,7 +19,7 @@ use beep_proto::SessionId;
 use beep_proto::{AGENT_FILE_CHUNK, AgentFileChunk, ListWorkTree, ReadWorkFile};
 use serde::Serialize;
 use std::{fs, path::PathBuf};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 /// The most of a file the text view shows.
@@ -169,7 +169,7 @@ pub async fn agent_tree_save(
     root: String,
     path: String,
 ) -> Result<PathBuf> {
-    let dir = crate::platform::saves_dir(&app)?;
+    let dir = crate::platform::saves_dir(&app.state::<beep_app::App>())?;
     let to = free_name(&dir, &file_name(&path));
     let chunk = u32::try_from(AGENT_FILE_CHUNK).map_err(anyhow::Error::from)?;
     let temporary = super::media::download_file(&dir, |offset| {
@@ -405,7 +405,10 @@ pub async fn agent_tree_save_many(
         return Err(DesktopError::BadRequest("Invalid selection path".into()));
     }
 
-    let to = free_name(&crate::platform::saves_dir(&app)?, "Files");
+    let to = free_name(
+        &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
+        "Files",
+    );
     fs::create_dir(&to).map_err(anyhow::Error::from)?;
     let selected: HashSet<_> = paths.iter().cloned().collect();
     let mut queue: VecDeque<String> = paths

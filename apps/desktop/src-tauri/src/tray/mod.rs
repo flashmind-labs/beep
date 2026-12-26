@@ -12,11 +12,10 @@ pub(crate) mod menu {
     }
     pub(crate) fn refresh(_: &AppHandle) {}
     #[tauri::command]
-    pub(crate) fn set_option_taps(
-        prefs: tauri::State<'_, crate::beep::state::Prefs>,
-        enabled: bool,
-    ) {
-        prefs.set_option_taps(enabled);
+    pub(crate) fn set_option_taps(backend: tauri::State<'_, beep_app::App>, enabled: bool) {
+        backend
+            .state::<crate::beep::state::Prefs>()
+            .set_option_taps(enabled);
     }
 }
 pub(crate) mod waiting;

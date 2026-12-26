@@ -92,7 +92,7 @@ pub fn start(app: AppHandle) {
     let taps = std::cell::RefCell::new(Taps::default());
     monitor::start(move |input| {
         if taps.borrow_mut().on_event(input, Instant::now()) == TapStep::Two
-            && app.state::<Prefs>().option_taps()
+            && app.state::<beep_app::App>().state::<Prefs>().option_taps()
         {
             super::toggle(&app);
         }

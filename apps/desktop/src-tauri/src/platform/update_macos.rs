@@ -54,7 +54,10 @@ pub fn follow_feed(app: &AppHandle) {
     let Some(updater) = app.sparkle_updater() else {
         return;
     };
-    let developer = app.state::<crate::beep::state::Prefs>().developer();
+    let developer = app
+        .state::<beep_app::App>()
+        .state::<crate::beep::state::Prefs>()
+        .developer();
 
     if let Err(error) = updater.set_feed_url_override(developer.then(|| EVERY_RELEASE.to_owned())) {
         log::warn!("choosing the update feed: {error}");

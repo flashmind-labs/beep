@@ -77,8 +77,7 @@ pub struct NewCredential {
     secret: String,
 }
 
-#[tauri::command]
-pub async fn list_credentials(fleet: FleetState<'_>) -> Result<Vec<CredentialView>> {
+pub async fn list_credentials(fleet: FleetState) -> Result<Vec<CredentialView>> {
     let credentials = desk(&fleet).await?.credentials();
     Ok(credentials.into_iter().map(CredentialView::from).collect())
 }
@@ -92,7 +91,6 @@ pub struct ApiKeyView {
 }
 
 /// The providers, in the order Settings lists them.
-#[tauri::command]
 pub fn api_providers() -> Vec<ApiKeyView> {
     ApiKey::VARIANTS
         .iter()
@@ -105,9 +103,8 @@ pub fn api_providers() -> Vec<ApiKeyView> {
 }
 
 /// Checks and saves one; a refusal comes back as the host's reason.
-#[tauri::command]
 pub async fn save_credential(
-    fleet: FleetState<'_>,
+    fleet: FleetState,
     credential: NewCredential,
 ) -> Result<CredentialView> {
     let NewCredential { service, secret } = credential;
@@ -116,7 +113,7 @@ pub async fn save_credential(
 
 /// Checks one with its host, then keeps it for every machine. A GitHub token
 /// is saved as the account it signs in as, beside the others.
-pub(crate) async fn save(
+pub async fn save(
     fleet: &Arc<Session>,
     service: Service,
     secret: SecretText,
@@ -159,28 +156,24 @@ impl From<CredentialCheck> for CheckView {
 
 /// Checks a saved Forgejo token from this Mac, else from the machines with
 /// teacli.
-#[tauri::command]
-pub async fn check_credential(fleet: FleetState<'_>, id: String) -> Result<CheckView> {
+pub async fn check_credential(fleet: FleetState, id: String) -> Result<CheckView> {
     Ok(desk(&fleet).await?.check_credential(&id).await?.into())
 }
 
-#[tauri::command]
-pub async fn remove_credential(fleet: FleetState<'_>, id: String) -> Result<()> {
+pub async fn remove_credential(fleet: FleetState, id: String) -> Result<()> {
     desk(&fleet).await?.remove_credential(&id).await?;
     fleet.forget();
     Ok(())
 }
 
 /// The GitHub accounts, the default first.
-#[tauri::command]
-pub async fn list_github_accounts(fleet: FleetState<'_>) -> Result<Vec<GitHubAccountView>> {
+pub async fn list_github_accounts(fleet: FleetState) -> Result<Vec<GitHubAccountView>> {
     let accounts = desk(&fleet).await?.github_accounts();
     Ok(accounts.into_iter().map(GitHubAccountView::from).collect())
 }
 
 /// Makes one GitHub account the one machines get as GH_TOKEN.
-#[tauri::command]
-pub async fn set_default_github_account(fleet: FleetState<'_>, id: String) -> Result<()> {
+pub async fn set_default_github_account(fleet: FleetState, id: String) -> Result<()> {
     desk(&fleet).await?.set_default_github(&id).await?;
     fleet.forget();
     Ok(())

@@ -1,11 +1,11 @@
 //! The Tauri app as the backend's host: its folders, its windows and the commands
 //! the pages send.
 
-use crate::error::DesktopError;
+use crate::{error::DesktopError, platform};
 use anyhow::Context;
 use beep_app::{
-    App, Body, Call, Channel, ChannelMaker, Dirs, Ran, Reply, Sink, View,
-    store::ui_storage::UiStorage,
+    App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, OpenTarget, Ran, Reply, Sink, View,
+    settings::app::HostFacts, store::ui_storage::UiStorage,
 };
 use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
@@ -16,6 +16,9 @@ use tauri::{
         Response,
     },
 };
+#[cfg(desktop)]
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::mpsc;
 
 /// The backend, keeping its files in Tauri's folders.
@@ -34,12 +37,72 @@ pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
         downloads,
     };
     let (events, mut asked) = mpsc::unbounded_channel();
-    tauri::async_runtime::spawn(async move {
-        // The backend asks nothing of this host yet: `HostEvent` has no variant.
-        while asked.recv().await.is_some() {}
+    let answering = handle.clone();
+    // A thread of its own: a command blocks its caller, maybe a runtime worker, on the answer.
+    std::thread::Builder::new()
+        .name("host".into())
+        .spawn(move || {
+            while let Some(event) = asked.blocking_recv() {
+                carry_out(&answering, event);
+            }
+        })
+        .context("starting the host thread")?;
+
+    let app = App::new(dirs, events);
+    app.manage(handle.clone());
+    app.manage(HostFacts {
+        version: handle.package_info().version.to_string(),
+        autostart,
     });
 
-    Ok(App::new(dirs, events))
+    Ok(app)
+}
+
+/// Does what the backend asked, and says how it went to a caller that waits.
+fn carry_out(handle: &AppHandle, event: HostEvent) {
+    let (done, answer) = match event {
+        HostEvent::Open { target, answer, .. } => (open(handle, target), answer),
+        HostEvent::Reveal { path, answer, .. } => (platform::reveal(&path), answer),
+        // `HostEvent` may gain variants: the compiler cannot list them here.
+        _ => return,
+    };
+
+    match answer {
+        Some(answer) => {
+            // A caller that gave up hears nothing.
+            let _ = answer.send(done);
+        }
+        None => {
+            if let Err(e) = done {
+                log::warn!("opening for the backend: {e}");
+            }
+        }
+    }
+}
+
+/// An address goes through the opener plugin, which also opens it on a phone, where the
+/// `open` crate cannot.
+fn open(handle: &AppHandle, target: OpenTarget) -> crate::error::Result<()> {
+    match target {
+        OpenTarget::Url(url) => Ok(handle
+            .opener()
+            .open_url(url.as_str(), None::<&str>)
+            .map_err(anyhow::Error::from)?),
+        OpenTarget::File(path) => platform::open(&path),
+    }
+}
+
+#[cfg(desktop)]
+fn autostart(app: &App) -> bool {
+    app.state::<AppHandle>()
+        .autolaunch()
+        .is_enabled()
+        .unwrap_or(false)
+}
+
+#[cfg(mobile)]
+fn autostart(_: &App) -> bool {
+    false
 }
 
 /// Lets the backend reach `window`, until `App::close_view`.

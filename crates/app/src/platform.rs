@@ -1,0 +1,40 @@
+//! What a command line tool needs on this computer, and the folder saved files go to.
+
+#[cfg(not(target_os = "ios"))]
+use crate::beep::state::Prefs;
+use crate::{App, error::Result};
+use std::path::PathBuf;
+
+/// Keeps a background tool such as `gh` or `git` from opening a console
+/// window on Windows, where a GUI app's console child gets one unless told
+/// otherwise. Interactive terminals use their PTY instead.
+pub fn no_console(command: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+/// `CREATE_NO_WINDOW` from `winbase.h`.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Where a saved file goes: the folder picked in Settings, or Downloads
+/// when none is or it is gone. On an iPhone, the app's Documents folder,
+/// which the Files app shows under "On My iPhone".
+pub fn saves_dir(app: &App) -> Result<PathBuf> {
+    #[cfg(target_os = "ios")]
+    {
+        let dir = app.dirs().home.join("Documents");
+        std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
+        Ok(dir)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let picked = app
+            .try_state::<Prefs>()
+            .and_then(|prefs| prefs.save_folder())
+            .filter(|folder| folder.is_dir());
+
+        Ok(picked.unwrap_or_else(|| app.dirs().downloads.clone()))
+    }
+}

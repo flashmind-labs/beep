@@ -65,6 +65,7 @@ cpu-time = "1.0.0"
 crc32fast = "1"
 croner = "5"
 diffy = "0.5"
+dpi = { version = "0.1", features = ["serde"] }
 dirs = "7"
 dunce = "1"
 fastrand = "2"

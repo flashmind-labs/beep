@@ -43,7 +43,7 @@ use std::{
     },
 };
 use tauri::{
-    AppHandle, State,
+    AppHandle, Manager, State,
     http::{Request, Response, StatusCode, header},
 };
 use tokio::sync::Semaphore;
@@ -117,7 +117,12 @@ pub async fn agent_preview_export(
     data: String,
 ) -> Result<PathBuf> {
     tauri::async_runtime::spawn_blocking(move || {
-        save_preview_export(&crate::platform::saves_dir(&app)?, &name, kind, &data)
+        save_preview_export(
+            &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
+            &name,
+            kind,
+            &data,
+        )
     })
     .await
     .map_err(anyhow::Error::from)?
@@ -713,7 +718,6 @@ pub(crate) fn serve_uri<R: tauri::Runtime>(
     request: Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    use tauri::Manager;
     match route(&app.state::<Pages>(), &request) {
         Route::Done(response) => responder.respond(response),
         Route::Read(file) => {

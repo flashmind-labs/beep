@@ -7,15 +7,15 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview};
 
 /// The saved level, in percent.
 #[tauri::command]
-pub fn zoom_level(prefs: State<'_, Prefs>) -> u16 {
-    prefs.zoom().percent()
+pub fn zoom_level(backend: State<'_, beep_app::App>) -> u16 {
+    backend.state::<Prefs>().zoom().percent()
 }
 
 /// Saves `percent` (brought into range) and zooms every window to it.
 #[tauri::command]
-pub fn set_zoom_level(app: AppHandle, prefs: State<'_, Prefs>, percent: u16) -> u16 {
+pub fn set_zoom_level(app: AppHandle, backend: State<'_, beep_app::App>, percent: u16) -> u16 {
     let zoom = Zoom::new(percent);
-    prefs.set_zoom(zoom);
+    backend.state::<Prefs>().set_zoom(zoom);
     apply_all(&app, zoom);
 
     if let Err(e) = app.emit("zoom", zoom.percent()) {
@@ -32,7 +32,10 @@ pub(crate) fn on_load<R: Runtime>(webview: &Webview<R>) {
         return;
     }
 
-    let Some(prefs) = webview.try_state::<Prefs>() else {
+    let Some(prefs) = webview
+        .try_state::<beep_app::App>()
+        .and_then(|backend| backend.try_state::<Prefs>())
+    else {
         return;
     };
 

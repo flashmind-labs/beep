@@ -3,6 +3,7 @@
 //! the code is entered there gh exits, and its token is saved as "Use gh
 //! sign-in" saves it.
 
+use crate::{App, Channel, HostEvent, OpenTarget, State, View};
 use crate::{
     error::Result,
     fleet::projects::FleetState,
@@ -13,7 +14,6 @@ use anyhow::Context;
 use beep_proto::watched;
 use serde::Serialize;
 use std::{path::Path, process::Stdio, time::Duration};
-use tauri::{State, ipc::Channel};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStderr, ChildStdout, Command},
@@ -74,30 +74,32 @@ pub struct DeviceCode {
 
 /// Runs gh's browser sign-in, sends its code to `on_code`, and saves the
 /// token once the code is entered on GitHub.
-#[tauri::command]
 pub async fn gh_sign_in(
-    fleet: FleetState<'_>,
-    sign_in: State<'_, GhSignIn>,
+    app: App,
+    view: View,
+    fleet: FleetState,
+    sign_in: State<GhSignIn>,
     on_code: Channel<DeviceCode>,
 ) -> Result<CredentialView> {
     let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this computer"))?;
     let mut started = sign_in.start()?;
     let _finish = Finish(&sign_in);
-    run_gh(&gh, &on_code, &mut started.ended).await?;
+    run_gh(&app, &view, &gh, &on_code, &mut started.ended).await?;
     // Dropped only now, after gh is gone, so quitting waits for that.
     drop(started.ended);
     save_gh_login(&fleet).await
 }
 
 /// Stops the GitHub sign-in under way.
-#[tauri::command]
-pub fn cancel_gh_sign_in(sign_in: State<'_, GhSignIn>) {
+pub fn cancel_gh_sign_in(sign_in: State<GhSignIn>) {
     sign_in.cancel();
 }
 
 /// Runs `gh auth login --web` until it signs in, fails, times out or is
 /// cancelled. gh is killed in all but the first two.
 async fn run_gh(
+    app: &App,
+    view: &View,
     gh: &Path,
     on_code: &Channel<DeviceCode>,
     cancelled: &mut watch::Receiver<bool>,
@@ -121,7 +123,7 @@ async fn run_gh(
     let stdout = child.stdout.take().context("gh's output was not piped")?;
     let stderr = child.stderr.take().context("gh's errors were not piped")?;
     let stopped = select! {
-        done = timeout(LIMIT, watch(&mut child, stdout, stderr, on_code)) => match done {
+        done = timeout(LIMIT, watch(app, view, &mut child, stdout, stderr, on_code)) => match done {
             Ok(done) => return done,
             Err(_) => "The code was not entered within 15 minutes",
         },
@@ -137,6 +139,8 @@ async fn run_gh(
 
 /// Reads gh's output for the code and page, then waits for it to exit.
 async fn watch(
+    app: &App,
+    view: &View,
     child: &mut Child,
     stdout: ChildStdout,
     stderr: ChildStderr,
@@ -167,8 +171,13 @@ async fn watch(
                 log::warn!("showing the GitHub code: {e}");
             }
 
-            if let Err(e) = crate::platform::open(&device.url) {
-                log::warn!("opening GitHub's device page: {e}");
+            match Url::parse(&device.url) {
+                Ok(url) => app.tell(HostEvent::Open {
+                    view: Some(view.label().to_owned()),
+                    target: OpenTarget::Url(url),
+                    answer: None,
+                }),
+                Err(e) => log::warn!("opening GitHub's device page: {e}"),
             }
         }
 

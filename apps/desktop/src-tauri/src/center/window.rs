@@ -182,7 +182,8 @@ fn build<R: Runtime>(
     #[cfg(desktop)]
     {
         let size = app
-            .try_state::<Prefs>()
+            .try_state::<App>()
+            .and_then(|backend| backend.try_state::<Prefs>())
             .filter(|_| alone(label))
             .and_then(|prefs| prefs.project_window());
         builder = match frame(app, size) {
@@ -712,7 +713,10 @@ fn note_project_size<R: Runtime>(window: &Window<R>, size: tauri::PhysicalSize<u
     }
 
     if let (Some(prefs), Ok(scale)) = (
-        window.app_handle().try_state::<Prefs>(),
+        window
+            .app_handle()
+            .try_state::<App>()
+            .and_then(|backend| backend.try_state::<Prefs>()),
         window.scale_factor(),
     ) {
         prefs.note_project_window(size.to_logical(scale));
@@ -809,7 +813,10 @@ pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, label: &str) {
 
     // The next project window opens at the size this one had.
     if alone(label) {
-        if let Some(prefs) = app.try_state::<Prefs>() {
+        if let Some(prefs) = app
+            .try_state::<App>()
+            .and_then(|backend| backend.try_state::<Prefs>())
+        {
             prefs.save();
         }
         tell_windows(app, Some(label));

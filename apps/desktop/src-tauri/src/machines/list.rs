@@ -338,7 +338,8 @@ fn member(fleet: &Fleet, id: &str) -> Result<EndpointId> {
 /// The newest beep-node release, looked up at most hourly; `None` while the
 /// releases cannot be reached, and the page then goes by the machines alone.
 #[tauri::command]
-pub async fn node_release(fleet: Machines<'_>, prefs: State<'_, Prefs>) -> Result<Option<String>> {
+pub async fn node_release(fleet: Machines<'_>, backend: State<'_, App>) -> Result<Option<String>> {
+    let prefs = backend.state::<Prefs>();
     Ok(fleet
         .releases()
         .latest_node(prefs.node_release_channel())
@@ -349,7 +350,7 @@ pub async fn node_release(fleet: Machines<'_>, prefs: State<'_, Prefs>) -> Resul
 #[tauri::command]
 pub fn save_machine_log(app: AppHandle, name: String, text: String) -> Result<PathBuf> {
     let to = free_name(
-        &crate::platform::saves_dir(&app)?,
+        &crate::platform::saves_dir(&app.state::<App>())?,
         &file_name(&format!("{name}.log")),
     );
     fs::write(&to, text).map_err(anyhow::Error::from)?;

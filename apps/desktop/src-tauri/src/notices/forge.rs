@@ -67,7 +67,11 @@ fn follow(app: &AppHandle, seen: &mut Seen, found: &Found) {
         cleared(app, flag, &url);
     }
 
-    if !app.state::<Prefs>().forge_notices() {
+    if !app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .forge_notices()
+    {
         return;
     }
 

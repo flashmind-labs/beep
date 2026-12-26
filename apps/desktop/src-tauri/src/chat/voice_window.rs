@@ -61,7 +61,11 @@ fn work_area(monitor: &Monitor) -> Area {
 
 /// The card's size in desktop units on `monitor` for a page `height` tall, at the page zoom.
 fn card_size(app: &AppHandle, monitor: &Monitor, height: f64) -> PhysicalSize<u32> {
-    let zoom = app.state::<Prefs>().zoom().factor();
+    let zoom = app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .zoom()
+        .factor();
     let per_point = monitor.scale_factor() / unit(monitor);
 
     PhysicalSize::new(
@@ -72,7 +76,11 @@ fn card_size(app: &AppHandle, monitor: &Monitor, height: f64) -> PhysicalSize<u3
 
 /// The card's size in points for a page `height` tall, at the page zoom.
 fn logical_size(app: &AppHandle, height: f64) -> LogicalSize<f64> {
-    let zoom = app.state::<Prefs>().zoom().factor();
+    let zoom = app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .zoom()
+        .factor();
 
     LogicalSize::new(WIDTH * zoom, height.max(MIN_HEIGHT) * zoom)
 }
@@ -146,7 +154,7 @@ pub(crate) fn open(app: &AppHandle) -> Result<()> {
     voice::window_built();
 
     window.set_focusable(false).map_err(crate::host::failed)?;
-    let wanted = app.state::<Prefs>().voice_window();
+    let wanted = app.state::<beep_app::App>().state::<Prefs>().voice_window();
     place(app, &window, wanted, MIN_HEIGHT, None)?;
     window.show().map_err(crate::host::failed)?;
     app.emit(EVENT, true).map_err(crate::host::failed)?;
@@ -248,7 +256,11 @@ pub(crate) fn moved(window: &Window) {
         return;
     };
 
-    if let Some(prefs) = window.app_handle().try_state::<Prefs>() {
+    if let Some(prefs) = window
+        .app_handle()
+        .try_state::<beep_app::App>()
+        .and_then(|backend| backend.try_state::<Prefs>())
+    {
         prefs.note_voice_window(desk_position(at, scale));
     }
 }
@@ -259,7 +271,10 @@ pub(crate) fn closed(app: &AppHandle, label: &str) {
         return;
     }
 
-    if let Some(prefs) = app.try_state::<Prefs>() {
+    if let Some(prefs) = app
+        .try_state::<beep_app::App>()
+        .and_then(|backend| backend.try_state::<Prefs>())
+    {
         prefs.save();
     }
 

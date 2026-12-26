@@ -1,6 +1,7 @@
 //! This computer's key, and the time as the pages read it.
 
 pub mod identity;
+pub mod state;
 
 use std::time::SystemTime;
 

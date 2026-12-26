@@ -87,7 +87,6 @@ pub struct CliLogins {
 
 /// Whether `gh` is signed in here, to which accounts, and the teacli
 /// servers with a token.
-#[tauri::command]
 pub async fn cli_logins() -> Result<CliLogins> {
     let github_accounts = match find_tool("gh") {
         Some(gh) => gh_accounts(&gh).await?,
@@ -113,8 +112,7 @@ pub async fn cli_logins() -> Result<CliLogins> {
 
 /// Saves the token gh here holds for the github.com account `login`, as
 /// one of the GitHub accounts, checked with GitHub.
-#[tauri::command]
-pub async fn use_gh_account(fleet: FleetState<'_>, login: String) -> Result<CredentialView> {
+pub async fn use_gh_account(fleet: FleetState, login: String) -> Result<CredentialView> {
     let login = parse_login(&login).ok_or_else(|| refused("That is not a GitHub login"))?;
     let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this computer"))?;
     let token = gh_account_token(&gh, &login).await?;
@@ -198,8 +196,7 @@ fn push_login(accounts: &mut Vec<GhAccount>, rest: &str, active: bool) -> bool {
 
 /// Saves the token `gh` or teacli holds for `host`, checked with its host
 /// as a pasted one is.
-#[tauri::command]
-pub async fn use_cli_login(fleet: FleetState<'_>, host: Service) -> Result<CredentialView> {
+pub async fn use_cli_login(fleet: FleetState, host: Service) -> Result<CredentialView> {
     let token = match &host {
         Service::GitHub => gh_token().await?,
         Service::Forgejo { url } => tea_logins()
@@ -216,7 +213,7 @@ pub async fn use_cli_login(fleet: FleetState<'_>, host: Service) -> Result<Crede
 }
 
 /// Saves the token `gh` holds for github.com, checked with GitHub.
-pub(crate) async fn save_gh_login(fleet: &Arc<Session>) -> Result<CredentialView> {
+pub async fn save_gh_login(fleet: &Arc<Session>) -> Result<CredentialView> {
     credentials::save(fleet, Service::GitHub, gh_token().await?).await
 }
 
@@ -229,7 +226,7 @@ async fn gh_token() -> Result<SecretText> {
     }
 }
 
-pub(crate) fn refused(reason: &str) -> DesktopError {
+pub fn refused(reason: &str) -> DesktopError {
     DesktopError::BadRequest(reason.into())
 }
 
@@ -311,7 +308,7 @@ fn parse_login(out: &str) -> Option<String> {
 }
 
 /// The first `name` on `PATH`, then in the usual tool folders.
-pub(crate) fn find_tool(name: &str) -> Option<PathBuf> {
+pub fn find_tool(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
@@ -447,7 +444,7 @@ fn same_server(a: &str, b: &str) -> bool {
 pub struct CliSignIn(std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>);
 
 impl CliSignIn {
-    pub(crate) fn start_with(&self, message: &str) -> Result<tokio::sync::watch::Receiver<bool>> {
+    pub fn start_with(&self, message: &str) -> Result<tokio::sync::watch::Receiver<bool>> {
         let mut slot = crate::store::lock(&self.0);
         if slot
             .as_ref()
@@ -460,21 +457,21 @@ impl CliSignIn {
         Ok(cancelled)
     }
 
-    pub(crate) fn start(&self) -> Result<tokio::sync::watch::Receiver<bool>> {
+    pub fn start(&self) -> Result<tokio::sync::watch::Receiver<bool>> {
         self.start_with("A Claude Code sign-in is already under way")
     }
 
-    pub(crate) fn stop(&self) -> Option<tokio::sync::watch::Sender<bool>> {
+    pub fn stop(&self) -> Option<tokio::sync::watch::Sender<bool>> {
         let cancel = crate::store::lock(&self.0).as_ref()?.clone();
         let _ = cancel.send(true);
         Some(cancel)
     }
 
-    pub(crate) fn finish(&self) {
+    pub fn finish(&self) {
         *crate::store::lock(&self.0) = None;
     }
 
-    pub(crate) fn stop_and_wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+    pub fn stop_and_wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let stopping = self.stop();
         async move {
             if let Some(stopping) = stopping {

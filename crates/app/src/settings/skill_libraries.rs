@@ -2,6 +2,7 @@
 //! projects. The desktop asks a node to read a library's repository, then writes the library to the
 //! mesh; every node installs the picked skills.
 
+use crate::State;
 use crate::{
     error::{DesktopError, Result},
     fleet::{
@@ -21,7 +22,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::State;
 
 /// How long after a failed check the libraries are not checked again, whatever changes.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -52,7 +52,7 @@ impl Retry {
 /// due again. Nothing wakes it while every library is due and unchecked here: a change does.
 /// A check that failed is not repeated for `RETRY_AFTER`, so a library that always fails does
 /// not keep a busy mesh reading it.
-pub(crate) async fn follow(fleet: Arc<Fleet>, session: Arc<Session>) {
+pub async fn follow(fleet: Arc<Fleet>, session: Arc<Session>) {
     let mut changes = fleet.changes();
     let mut retry = Retry::default();
 
@@ -89,7 +89,7 @@ pub(crate) async fn follow(fleet: Arc<Fleet>, session: Arc<Session>) {
 
 /// A library as Settings lists it: its name, then the mesh record.
 #[derive(Debug, Serialize)]
-pub(crate) struct Library {
+pub struct Library {
     name: String,
     #[serde(flatten)]
     library: SkillLibrary,
@@ -97,14 +97,14 @@ pub(crate) struct Library {
 
 /// The libraries and how a project keeps its installed skills.
 #[derive(Debug, Serialize)]
-pub(crate) struct ProjectLibraries {
+pub struct ProjectLibraries {
     libraries: Vec<Library>,
     keep_out_of_git: bool,
 }
 
 /// Skills on the machines that come from one Git repository and are no library yet.
 #[derive(Debug, Serialize)]
-pub(crate) struct Found {
+pub struct Found {
     url: String,
     /// The name the library would get.
     name: String,
@@ -114,32 +114,26 @@ pub(crate) struct Found {
 
 /// A skills folder on a machine that holds a found library's skills.
 #[derive(Debug, Serialize)]
-pub(crate) struct FoundPlace {
+pub struct FoundPlace {
     machine: String,
     folder: String,
 }
 
 /// What a machine could not fetch or install.
 #[derive(Debug, Serialize)]
-pub(crate) struct MachineProblem {
+pub struct MachineProblem {
     machine: String,
     #[serde(flatten)]
     problem: Problem,
 }
 
-#[tauri::command]
-pub async fn skill_libraries_list(session: FleetState<'_>) -> Result<Vec<Library>> {
+pub async fn skill_libraries_list(session: FleetState) -> Result<Vec<Library>> {
     Ok(libraries(&desk(&session).await?))
 }
 
 /// Has a node clone `url` and adds it as a library, installed in every agent's skills folder
 /// when `global`, else nowhere.
-#[tauri::command]
-pub async fn skill_library_add(
-    session: FleetState<'_>,
-    url: String,
-    global: bool,
-) -> Result<Library> {
+pub async fn skill_library_add(session: FleetState, url: String, global: bool) -> Result<Library> {
     let (name, library) = desk(&session)
         .await?
         .add_skill_library(url.trim().to_owned(), global)
@@ -148,24 +142,17 @@ pub async fn skill_library_add(
 }
 
 /// Reads the library's repository again; every machine moves to the new revision, picks kept.
-#[tauri::command]
-pub async fn skill_library_update(session: FleetState<'_>, name: String) -> Result<()> {
+pub async fn skill_library_update(session: FleetState, name: String) -> Result<()> {
     desk(&session).await?.update_skill_library(&name).await?;
     Ok(())
 }
 
-#[tauri::command]
-pub async fn skill_library_remove(session: FleetState<'_>, name: String) -> Result<()> {
+pub async fn skill_library_remove(session: FleetState, name: String) -> Result<()> {
     desk(&session).await?.remove_skill_library(&name).await?;
     Ok(())
 }
 
-#[tauri::command]
-pub async fn skill_library_set_global(
-    session: FleetState<'_>,
-    name: String,
-    pick: Pick,
-) -> Result<()> {
+pub async fn skill_library_set_global(session: FleetState, name: String, pick: Pick) -> Result<()> {
     desk(&session)
         .await?
         .edit_skill_library(&name, |library| library.global = pick)
@@ -175,9 +162,8 @@ pub async fn skill_library_set_global(
 
 /// Installs `skill` in every agent's skills folder, or uninstalls it from there and from every
 /// project and chat.
-#[tauri::command]
 pub async fn skill_library_set_skill(
-    session: FleetState<'_>,
+    session: FleetState,
     name: String,
     skill: String,
     installed: bool,
@@ -203,8 +189,7 @@ pub async fn skill_library_set_skill(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn skill_library_uninstall_projects(session: FleetState<'_>, name: String) -> Result<()> {
+pub async fn skill_library_uninstall_projects(session: FleetState, name: String) -> Result<()> {
     desk(&session)
         .await?
         .edit_skill_library(&name, |library| library.projects.clear())
@@ -212,11 +197,7 @@ pub async fn skill_library_uninstall_projects(session: FleetState<'_>, name: Str
     Ok(())
 }
 
-#[tauri::command]
-pub async fn project_skills_get(
-    session: FleetState<'_>,
-    project: String,
-) -> Result<ProjectLibraries> {
+pub async fn project_skills_get(session: FleetState, project: String) -> Result<ProjectLibraries> {
     let desk = desk(&session).await?;
     Ok(ProjectLibraries {
         libraries: libraries(&desk),
@@ -225,9 +206,8 @@ pub async fn project_skills_get(
 }
 
 /// Saves which skills of each library `project` gets, and whether Git sees them.
-#[tauri::command]
 pub async fn project_skills_set(
-    session: FleetState<'_>,
+    session: FleetState,
     project: String,
     picks: BTreeMap<String, Pick>,
     keep_out_of_git: bool,
@@ -274,10 +254,9 @@ async fn set_picks(
 
 /// Libraries already in the agents' skills folders on the online machines, by repository,
 /// leaving out the ones that are libraries.
-#[tauri::command]
 pub async fn skill_libraries_find(
-    session: FleetState<'_>,
-    fleet: State<'_, Arc<Fleet>>,
+    session: FleetState,
+    fleet: State<Arc<Fleet>>,
 ) -> Result<Vec<Found>> {
     let desk = desk(&session).await?;
     let known: BTreeSet<String> = libraries(&desk)
@@ -317,8 +296,7 @@ pub async fn skill_libraries_find(
 }
 
 /// What each online machine could not fetch or install.
-#[tauri::command]
-pub async fn skill_libraries_problems(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<MachineProblem>> {
+pub async fn skill_libraries_problems(fleet: State<Arc<Fleet>>) -> Result<Vec<MachineProblem>> {
     let mut problems = Vec::new();
 
     for (machine, reply) in ask_online(&fleet, Request::Problems {}).await {

@@ -4,13 +4,17 @@ pub mod beep;
 mod commands;
 mod disk;
 pub mod error;
+pub mod files;
 pub mod fleet;
 pub mod host;
 pub mod markdown;
+pub mod platform;
+pub mod settings;
 pub mod store;
 pub mod targets;
 
 pub use commands::{Ran, known, run};
 pub use host::{
-    App, Body, Call, Channel, ChannelMaker, Dirs, FromCall, HostEvent, Reply, Sink, State, View,
+    Answer, App, Body, Call, Channel, ChannelMaker, Dirs, FromCall, HostEvent, OpenTarget, Reply,
+    Sink, State, View,
 };

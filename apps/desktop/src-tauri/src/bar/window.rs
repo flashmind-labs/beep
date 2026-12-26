@@ -220,8 +220,9 @@ fn resize<R: Runtime>(app: &AppHandle<R>, height: f64) -> tauri::Result<()> {
 
 /// `height` is the page's, so the window takes it zoomed.
 #[tauri::command]
-pub fn resize_bar(app: AppHandle, prefs: State<'_, Prefs>, height: f64) -> Result<()> {
-    resize(&app, height * prefs.zoom().factor()).map_err(crate::host::failed)
+pub fn resize_bar(app: AppHandle, backend: State<'_, App>, height: f64) -> Result<()> {
+    let zoom = backend.state::<Prefs>().zoom();
+    resize(&app, height * zoom.factor()).map_err(crate::host::failed)
 }
 
 #[tauri::command]

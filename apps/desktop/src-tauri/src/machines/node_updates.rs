@@ -49,7 +49,11 @@ pub(crate) async fn follow(app: AppHandle) {
             }
         };
 
-        if app.state::<Prefs>().node_auto_update() {
+        if app
+            .state::<beep_app::App>()
+            .state::<Prefs>()
+            .node_auto_update()
+        {
             update_each(&app, &fleet, &asked).await;
         } else if release_check
             && let Some((latest, behind)) = behind(&app).await
@@ -120,7 +124,10 @@ async fn update_each(app: &AppHandle, fleet: &Arc<Fleet>, asked: &Arc<Mutex<Aske
     let Some((latest, behind)) = found else {
         return;
     };
-    let channel = app.state::<Prefs>().node_release_channel();
+    let channel = app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .node_release_channel();
 
     for device in behind {
         let claimed = lock(asked).claim(device.id, &latest);
@@ -164,7 +171,10 @@ pub(crate) async fn update_behind(app: AppHandle) {
         return;
     };
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
-    let channel = app.state::<Prefs>().node_release_channel();
+    let channel = app
+        .state::<beep_app::App>()
+        .state::<Prefs>()
+        .node_release_channel();
 
     let failed: Vec<String> = behind
         .iter()
@@ -202,7 +212,11 @@ async fn behind(app: &AppHandle) -> Option<(Version, Vec<Device>)> {
     let fleet = app.state::<Arc<Fleet>>();
     let latest = fleet
         .releases()
-        .latest_node(app.state::<Prefs>().node_release_channel())
+        .latest_node(
+            app.state::<beep_app::App>()
+                .state::<Prefs>()
+                .node_release_channel(),
+        )
         .await?;
     let latest = Version::parse(&latest)
         .inspect_err(|e| log::info!("reading beep-node release {latest}: {e}"))

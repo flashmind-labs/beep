@@ -10,7 +10,7 @@ mod view;
 pub use app::{App, Dirs, State};
 pub use call::{Call, FromCall, Reply};
 pub use channel::{Body, Channel, ChannelMaker};
-pub use event::HostEvent;
+pub use event::{Answer, HostEvent, OpenTarget};
 pub use view::{Sink, View};
 
 #[cfg(test)]
