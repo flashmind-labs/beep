@@ -12700,6 +12700,7 @@ impl BeepWorkspace {
                     self.open_move_dialog(row, cx);
                 }
             }
+            ProjectSessionAction::Close => self.controller.close_session(machine, session),
         }
     }
 

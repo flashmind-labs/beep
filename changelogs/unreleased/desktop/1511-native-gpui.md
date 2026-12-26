@@ -26,6 +26,7 @@
 - Desktop: The new default look is Calm. The previous look is Linear in Settings, General.
 - Desktop: New conversations open on a centered field with one button for the agent, model and machine. Pick another project under the heading.
 - Desktop: Files and Changes start folded to a strip at the right edge. The header shows the lines the agent changed, and its menu has the tabs, tokens, spend and shortcuts.
+- Desktop: The Projects page shows each project as a card with its open conversations, sorted into pinned projects, your groups and recent use.
 
 ### Fixed
 
