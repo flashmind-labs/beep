@@ -815,6 +815,8 @@ pub struct BeepWorkspace {
     home_view: Entity<HomeView>,
     pub top_bar_popover: Option<TopBarPopover>,
     pub usage_popover_state: UsagePopoverState,
+    /// Messages their machines did not take, until their conversation shows again.
+    returned: Vec<SendPromptRequest>,
     /// The notes that were unread when the bell's pane opened.
     fresh_notes: HashSet<String>,
     projects_view_selection: Option<String>,
@@ -1359,6 +1361,7 @@ impl BeepWorkspace {
             home_view,
             top_bar_popover: None,
             usage_popover_state: UsagePopoverState::default(),
+            returned: Vec::new(),
             fresh_notes: HashSet::new(),
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
@@ -5024,6 +5027,32 @@ impl BeepWorkspace {
         self.open_terminals_view(window, cx);
     }
 
+    /// Closes a terminal of the list, asking first when that stops a running command.
+    fn close_listed_terminal(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let terminals = self.controller.terminals();
+        let Some(row) = terminals.iter().find(|row| row.id == id) else {
+            return;
+        };
+        if !row.running {
+            self.controller.close_terminal(id);
+            return;
+        }
+
+        let reply = window.prompt(
+            gpui_kit::PromptLevel::Warning,
+            &format!("Stop {}?", row.title),
+            Some(&format!("It stops running on {}.", row.machine_name)),
+            &["Cancel", "Stop"],
+            cx,
+        );
+        cx.spawn(async move |weak, cx| {
+            if matches!(reply.await, Ok(1)) {
+                let _ = weak.update(cx, |this, _| this.controller.close_terminal(id));
+            }
+        })
+        .detach();
+    }
+
     /// Closes a conversation. The one on screen hands over to the next open one of its project,
     /// else to the project.
     fn close_conversation(&mut self, machine: String, session: String, cx: &mut Context<Self>) {
@@ -5240,6 +5269,33 @@ impl BeepWorkspace {
                 }
             }
         }
+    }
+
+    /// Gives the refused messages of the conversation on screen back to the message field.
+    fn give_back_returned(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.returned.is_empty() || self.screen != MainScreen::Session || self.new_session_mode {
+            return;
+        }
+
+        let (machine, session) = (self.machine_id.as_deref(), self.session_id.as_deref());
+        let (here, elsewhere) = self.returned.drain(..).partition(|request| {
+            machine == Some(request.machine_id.as_str())
+                && session == Some(request.session_id.as_str())
+        });
+        self.returned = elsewhere;
+        let here: Vec<SendPromptRequest> = here;
+        if here.is_empty() {
+            return;
+        }
+
+        let composer = self.composer.clone();
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |composer, cx| {
+                for request in here.into_iter().rev() {
+                    composer.give_back(&request.text, request.images, window, cx);
+                }
+            });
+        });
     }
 
     /// Tells the bell which session has the user's eyes: its turns that end need no note.
@@ -6371,6 +6427,10 @@ impl BeepWorkspace {
                         .update(cx, |home, cx| home.set_unread_notes(unread, cx));
                     cx.notify();
                 }
+                AppEvent::PromptRefused(request) => {
+                    self.returned.push(request.clone());
+                    cx.notify();
+                }
                 // The window manager shows these once for the whole app.
                 AppEvent::Notify { .. } => {}
                 AppEvent::TurnHistoryChanged | AppEvent::TerminalsChanged => {
@@ -6710,6 +6770,7 @@ impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_device_stream(window, cx);
         self.sync_on_screen(window);
+        self.give_back_returned(window, cx);
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
         for (&id, viewer) in &self.viewers {
@@ -6968,6 +7029,14 @@ impl Render for BeepWorkspace {
                             move |window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
                                     this.open_local_terminal(window, cx);
+                                });
+                            }
+                        }),
+                        on_close_terminal: Rc::new({
+                            let workspace = workspace.clone();
+                            move |id, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.close_listed_terminal(id, window, cx)
                                 });
                             }
                         }),
@@ -16690,6 +16759,43 @@ mod tests {
             }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_message_waits_for_its_conversation(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            let typed = |cx: &mut gpui_kit::VisualTestContext| {
+                workspace.update(cx, |ws, cx| ws.composer.read(cx).text(cx))
+            };
+            let rows = workspace.update(cx, |ws, _| ws.controller.sessions_arc());
+            let (here, other) = (rows[0].clone(), rows[1].clone());
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.select_session(here.machine_id.clone(), here.id.clone(), cx);
+                let refused = |row: &SessionRow, text: &str| {
+                    AppEvent::PromptRefused(beep_app::state::SendPromptRequest {
+                        machine_id: row.machine_id.clone(),
+                        session_id: row.id.clone(),
+                        text: text.into(),
+                        images: Vec::new(),
+                    })
+                };
+                ws.composer.update(cx, |composer, cx| {
+                    composer.give_back("Next", vec![], window, cx)
+                });
+                ws.handle_controller_events(
+                    &[refused(&here, "Fix it"), refused(&other, "Elsewhere")],
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            assert_eq!(typed(cx), "Fix it\n\nNext");
+
+            workspace.update(cx, |ws, cx| {
+                ws.select_session(other.machine_id.clone(), other.id.clone(), cx);
+            });
+            cx.run_until_parked();
+            assert!(typed(cx).starts_with("Elsewhere"));
         });
     }
 

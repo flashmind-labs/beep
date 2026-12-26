@@ -1808,6 +1808,11 @@ impl Composer {
     }
 
     /// Returns `true` when the composer prompt has no non-whitespace text and no pending images.
+    #[cfg(test)]
+    pub(crate) fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
     pub fn is_draft_empty(&self, cx: &App) -> bool {
         self.input.read(cx).value().trim().is_empty() && self.pending_images.is_empty()
     }
@@ -2616,6 +2621,40 @@ impl Composer {
         state.insert(piece, window, cx);
     }
 
+    /// Puts a message back that its machine did not take, before what was typed since.
+    pub fn give_back(
+        &mut self,
+        text: &str,
+        images: Vec<ImageAttachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach(images, cx);
+        let typed = self.input.read(cx).value().to_string();
+        let text = match typed.trim() {
+            "" => text.to_owned(),
+            _ => format!("{text}\n\n{typed}"),
+        };
+        self.input
+            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.handle_draft_change(&text, cx);
+        cx.notify();
+    }
+
+    fn attach(&mut self, images: Vec<ImageAttachment>, cx: &mut Context<Self>) {
+        for image in images {
+            let format = match image.mime.as_str() {
+                "image/jpeg" => ImageFormat::Jpeg,
+                "image/webp" => ImageFormat::Webp,
+                "image/gif" => ImageFormat::Gif,
+                _ => ImageFormat::Png,
+            };
+            let id = self.alloc_attachment_id();
+            self.pending_images
+                .push(PendingImage::new(id, image, format, cx));
+        }
+    }
+
     /// Appends dictated text at the end of the draft, with a space when needed.
     pub fn insert_dictated_text(
         &mut self,
@@ -2908,17 +2947,7 @@ impl Composer {
                 self.stash_panel = None;
                 self.pending_images.clear();
                 self.pastes.clear();
-                for a in images {
-                    let format = match a.mime.as_str() {
-                        "image/jpeg" => ImageFormat::Jpeg,
-                        "image/webp" => ImageFormat::Webp,
-                        "image/gif" => ImageFormat::Gif,
-                        _ => ImageFormat::Png,
-                    };
-                    let id = self.alloc_attachment_id();
-                    self.pending_images
-                        .push(PendingImage::new(id, a, format, cx));
-                }
+                self.attach(images, cx);
                 self.input
                     .update(cx, |state, cx| state.set_value(text, window, cx));
                 self.attachment_notice = None;

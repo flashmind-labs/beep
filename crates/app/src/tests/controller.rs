@@ -218,6 +218,16 @@ async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
     );
     assert_eq!(updated.row.status, RowStatus::Working);
 
+    // One its machine refused does not stay there as if it was sent.
+    ctrl.inner.take_back(&SendPromptRequest {
+        machine_id: target.machine_id.clone(),
+        session_id: target.id.clone(),
+        text: "Run clippy and report warnings.".to_owned(),
+        images: Vec::new(),
+    });
+    let updated = ctrl.open_session().expect("session still open");
+    assert_eq!(updated.entries.len(), before_len);
+
     // Empty prompt emits AppEvent::Error without mutating entries.
     ctrl.send_prompt(SendPromptRequest {
         machine_id: target.machine_id.clone(),

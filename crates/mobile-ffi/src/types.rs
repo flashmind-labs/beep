@@ -543,6 +543,7 @@ impl MobileAppEvent {
             | AppEvent::NoticesChanged
             | AppEvent::NotesChanged
             | AppEvent::Notify { .. }
+            | AppEvent::PromptRefused(_)
             | AppEvent::TerminalsChanged
             | AppEvent::WorktreesUpdated
             | AppEvent::FilesUpdated

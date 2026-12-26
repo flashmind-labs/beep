@@ -1,6 +1,6 @@
 //! Push notifications from `AppController` to any native UI shell (GPUI, SwiftUI, Compose).
 
-use crate::state::MeshBanner;
+use crate::state::{MeshBanner, SendPromptRequest};
 #[cfg(feature = "desktop")]
 use crate::{devices::DeviceScreenFrame, voice::VoiceState};
 use std::sync::Arc;
@@ -46,6 +46,8 @@ pub enum AppEvent {
     DeviceFrameUpdated(DeviceScreenFrame),
     #[cfg(feature = "desktop")]
     VoiceChanged(VoiceState),
+    /// A machine did not take a message: it goes back to the user to send again.
+    PromptRefused(SendPromptRequest),
     Notice(String),
     Error(String),
 }

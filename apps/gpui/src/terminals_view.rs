@@ -43,6 +43,8 @@ pub type CreateMachineTerminalCallback = Rc<dyn Fn(String, &mut Window, &mut App
 /// Interactive callbacks emitted by [`render_terminals_view`].
 pub struct TerminalsViewHandlers {
     pub on_select_terminal: SelectTerminalCallback,
+    /// Stops a running terminal, or takes one that ended off the list.
+    pub on_close_terminal: SelectTerminalCallback,
     pub on_new_local_terminal: NewLocalTerminalCallback,
     pub on_create_machine_terminal: Option<CreateMachineTerminalCallback>,
 }
@@ -52,6 +54,7 @@ impl TerminalsViewHandlers {
     pub fn noop() -> Self {
         Self {
             on_select_terminal: Rc::new(|_, _, _| {}),
+            on_close_terminal: Rc::new(|_, _, _| {}),
             on_new_local_terminal: Rc::new(|_, _| {}),
             on_create_machine_terminal: None,
         }
@@ -487,7 +490,7 @@ fn render_machine_group(
                 selected,
                 &palette,
                 Rc::clone(&props.handlers.on_select_terminal),
-                props.terminal_pane.as_ref().filter(|_| selected),
+                Rc::clone(&props.handlers.on_close_terminal),
             ));
         }
         section = section.child(rows);
@@ -516,9 +519,10 @@ fn render_terminal_row(
     selected: bool,
     palette: &BeepPalette,
     on_select: SelectTerminalCallback,
-    active_pane: Option<&Entity<TerminalPane>>,
+    on_close: SelectTerminalCallback,
 ) -> AnyElement {
     let palette = *palette;
+    let close_id = terminal.id.clone();
     let term_id = terminal.id.clone();
     let is_live = terminal.running && machine_online;
     let dot_color = if is_live {
@@ -538,7 +542,12 @@ fn render_terminal_row(
         .filter(|s| !s.is_empty())
         .unwrap_or("~");
 
-    let mut top_line = div()
+    let hint = if terminal.running {
+        "Stop this terminal"
+    } else {
+        "Remove it from the list"
+    };
+    let top_line = div()
         .w_full()
         .flex()
         .items_center()
@@ -573,11 +582,26 @@ fn render_terminal_row(
                 .line_height(px(13.0))
                 .text_color(badge_fg)
                 .child(badge_text),
+        )
+        .child(
+            div()
+                .id(ElementId::Name(format!("terminal-stop-{term_id}").into()))
+                .size(px(18.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_XS))
+                .invisible()
+                .group_hover("terminal-row", |s| s.visible())
+                .hover(move |s| s.bg(palette.bg_hover))
+                .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_close(close_id.clone(), window, cx);
+                })
+                .child(icons::close(palette.muted)),
         );
-
-    if let Some(pane) = active_pane {
-        top_line = top_line.child(terminal_action(TerminalAction::Close, pane, true, &palette));
-    }
 
     let sub_line = div()
         .pl(px(15.0))
@@ -637,7 +661,6 @@ enum TerminalAction {
 fn terminal_action(
     action: TerminalAction,
     pane: &Entity<TerminalPane>,
-    in_row: bool,
     palette: &BeepPalette,
 ) -> AnyElement {
     let pane = pane.clone();
@@ -666,19 +689,15 @@ fn terminal_action(
                 .into_any_element(),
         ),
         TerminalAction::Close => (
-            if in_row {
-                "terminal-row-close"
-            } else {
-                "terminal-stage-close"
-            },
-            if in_row { None } else { Some("Close") },
+            "terminal-stage-close",
+            Some("Close"),
             "Close local shell",
-            icons::close(if in_row { palette.muted } else { palette.err }),
+            icons::close(palette.err),
         ),
     };
     let mut button = div()
         .id(id)
-        .h(px(if in_row { 18.0 } else { 22.0 }))
+        .h(px(22.0))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -720,16 +739,9 @@ fn terminal_action(
             .text_color(if is_close { palette.err } else { palette.fg })
             .child(text);
     } else {
-        button = button
-            .w(px(if in_row { 18.0 } else { 22.0 }))
-            .hover(move |s| s.bg(palette.bg_selected));
+        button = button.w(px(22.0)).hover(move |s| s.bg(palette.bg_selected));
     }
 
-    if in_row {
-        button = button
-            .opacity(0.0)
-            .group_hover("terminal-row", |s| s.opacity(1.0));
-    }
     button.into_any_element()
 }
 
@@ -847,24 +859,9 @@ fn render_right_pane(
             .gap(px(5.0))
             .child(state_chip)
             .child(render_split_button(&palette, Rc::clone(&on_open_terminal)))
-            .child(terminal_action(
-                TerminalAction::Clear,
-                &pane,
-                false,
-                &palette,
-            ))
-            .child(terminal_action(
-                TerminalAction::Restart,
-                &pane,
-                false,
-                &palette,
-            ))
-            .child(terminal_action(
-                TerminalAction::Close,
-                &pane,
-                false,
-                &palette,
-            ));
+            .child(terminal_action(TerminalAction::Clear, &pane, &palette))
+            .child(terminal_action(TerminalAction::Restart, &pane, &palette))
+            .child(terminal_action(TerminalAction::Close, &pane, &palette));
 
         let toolbar = div()
             .h(px(38.0))

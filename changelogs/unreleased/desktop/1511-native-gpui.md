@@ -60,3 +60,5 @@
 - Desktop: Closing a conversation opens the next one that is open in its project, else the project. Ctrl+Tab and Option+Tab no longer stop at conversations that ended.
 - Desktop: A pull request that waits for your review on Home's board, and that an agent has reviewed, offers Review again beside Open review.
 - Desktop: Conversations in a subfolder on a Windows machine count as part of their project.
+- Desktop: A message that a machine does not take goes back to the message field of its conversation, with its images, so you can send it again.
+- Desktop: The Terminals page stops a terminal on any machine, after a question, and takes an ended one off the list.

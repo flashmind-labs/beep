@@ -3263,7 +3263,7 @@ impl AppController {
         }
 
         let display_text = prompt_display_text(&text, &req.images);
-        let uploads: Vec<Upload> = req.images.into_iter().map(Into::into).collect();
+        let uploads: Vec<Upload> = req.images.iter().cloned().map(Into::into).collect();
         let machine_id = req.machine_id.clone();
         let session_id = req.session_id.clone();
         self.inner
@@ -3374,17 +3374,7 @@ impl AppController {
 
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
-            send_prompt_live(
-                inner,
-                machine_id,
-                session_id,
-                text,
-                uploads,
-                was_running,
-                known_agent,
-                sending,
-            )
-            .await;
+            send_prompt_live(inner, req, uploads, was_running, known_agent, sending).await;
         });
         self.inner.track_task(handle.abort_handle());
     }
@@ -6351,6 +6341,84 @@ pub enum TerminalInput {
     Resize(u16, u16),
 }
 
+impl AppController {
+    /// Stops the terminal `id` when it still runs, and takes it off the list. One of a machine
+    /// that left the mesh is only taken off.
+    pub fn close_terminal(&self, id: String) {
+        let inner = Arc::clone(&self.inner);
+
+        if inner.offline_preview {
+            let mut rows = inner.read_snapshot().terminals.to_vec();
+            rows.retain(|row| row.id != id);
+            if inner.write_snapshot().set_terminals(rows) {
+                inner.sink.emit(AppEvent::TerminalsChanged);
+            }
+            return;
+        }
+
+        let Some(core) = inner.live_core() else {
+            return;
+        };
+        self.inner.runtime.spawn(async move {
+            if let Err(error) = stop_terminal(&core, &id).await {
+                inner.sink.emit(AppEvent::Error(format!(
+                    "Could not close the terminal: {error:#}"
+                )));
+            }
+            refresh_terminals_live(inner, core).await;
+        });
+    }
+}
+
+async fn stop_terminal(core: &LiveCore, id: &str) -> Result<()> {
+    let key = Key::Terminal(id.to_owned());
+    let client = async |machine: EndpointId| {
+        timeout(MACHINE_READ_LIMIT, core.machines.client(machine))
+            .await
+            .context("the machine did not answer in time")?
+            .map_err(anyhow::Error::from)
+    };
+
+    if let Some(bytes) = core.mesh.get(&key) {
+        let record = TerminalRecord::from_bytes(&bytes)?;
+        if core.mesh.is_member(record.machine) {
+            let kept = KeptTerminal {
+                task: record.task,
+                pty: record.pty,
+                command: &record.command,
+            };
+            let client = client(record.machine).await?;
+            timeout(MACHINE_READ_LIMIT, mesh_terminals::stop(&client, &kept))
+                .await
+                .context("the machine did not answer in time")??;
+        }
+        core.mesh.set(key, None).await?;
+        return Ok(());
+    }
+
+    // A shell no app keeps a record of, named by its machine and number.
+    let (machine, task) = id.split_once(":pty:").context("it is no longer there")?;
+    let (machine, task) = (machine.parse::<EndpointId>()?, task.parse::<u32>()?);
+    let client = client(machine).await?;
+    let stopping = async {
+        let running = mesh_terminals::list_ptys_fresh(&client).await?;
+        let Some(shell) = running.iter().find(|shell| shell.id == TaskId(task)) else {
+            return Ok(());
+        };
+        let kept = KeptTerminal {
+            task,
+            pty: true,
+            command: &shell.command,
+        };
+        mesh_terminals::stop(&client, &kept).await
+    };
+    timeout(MACHINE_READ_LIMIT, stopping)
+        .await
+        .context("the machine did not answer in time")??;
+
+    Ok(())
+}
+
 async fn follow_terminal(
     core: Arc<LiveCore>,
     row: TerminalSummary,
@@ -7255,6 +7323,41 @@ impl Inner {
         self.follow_open(row);
     }
 
+    /// Takes a refused message out of the conversation, where it showed as sent or waiting.
+    fn take_back(&self, request: &SendPromptRequest) {
+        let shown = prompt_display_text(request.text.trim(), &request.images);
+        let drop_last = |waiting: &mut Vec<String>| {
+            if let Some(at) = waiting.iter().rposition(|text| *text == shown) {
+                waiting.remove(at);
+            }
+        };
+
+        let mut snap = self.write_snapshot();
+        let key = (request.machine_id.clone(), request.session_id.clone());
+        if let Some(waiting) = snap.queued_messages_mut().get_mut(&key) {
+            drop_last(waiting);
+        }
+        snap.update_open_session_if(
+            |open| open.row.machine_id == key.0 && open.row.id == key.1,
+            |open| {
+                drop_last(&mut open.queued_messages);
+                if let Some(at) = open
+                    .entries
+                    .iter()
+                    .rposition(|entry| entry.id.starts_with("local-") && entry.markdown == shown)
+                {
+                    open.entries.remove(at);
+                }
+            },
+        );
+        drop(snap);
+
+        self.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: key.0,
+            session_id: key.1,
+        });
+    }
+
     /// The machine refused an order: shows the sessions as they are, not as the order would have
     /// left them.
     fn refused(&self, message: String) {
@@ -7268,14 +7371,14 @@ impl Inner {
 #[allow(clippy::too_many_arguments)]
 async fn send_prompt_live(
     inner: Arc<Inner>,
-    machine_id: String,
-    session_id: String,
-    text: String,
+    request: SendPromptRequest,
     images: Vec<Upload>,
     was_running: bool,
     known_agent: Option<String>,
     sending: Option<Sending>,
 ) {
+    let (machine_id, session_id) = (request.machine_id.clone(), request.session_id.clone());
+    let text = request.text.trim().to_owned();
     let result: Result<Option<SessionId>> = async {
         if !images.is_empty() {
             check_agent_images(&images).map_err(|e| anyhow!("{e}"))?;
@@ -7362,7 +7465,9 @@ async fn send_prompt_live(
             inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
+            inner.take_back(&request);
             inner.refused(format!("Could not send prompt: {err:#}"));
+            inner.sink.emit(AppEvent::PromptRefused(request));
         }
     }
 }
