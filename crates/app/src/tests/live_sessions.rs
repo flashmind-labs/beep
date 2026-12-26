@@ -27,7 +27,7 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "authMethods": []}
     elif method == "session/new":
-        result = {"sessionId": "agent-session"}
+        result = {"sessionId": "agent-%d" % os.getpid()}
     elif method == "session/prompt":
         session = params["sessionId"]
         text(session, "First half")
@@ -154,15 +154,25 @@ async fn follow(bin: &Path, work: &Path) {
         })
         .await;
 
-    owner.app.start_session(StartSessionRequest {
-        machine_id: machine_id.clone(),
-        project_id: None,
-        cwd: Some(work.to_path_buf()),
-        agent: "codex".into(),
-        model: None,
-        prompt: "Do the work".into(),
-        images: Vec::new(),
-    });
+    let start = |prompt: &str| {
+        owner.app.start_session(StartSessionRequest {
+            machine_id: machine_id.clone(),
+            project_id: None,
+            cwd: Some(work.to_path_buf()),
+            agent: "codex".into(),
+            model: None,
+            prompt: prompt.to_owned(),
+            images: Vec::new(),
+        });
+    };
+    start("Do the work");
+
+    // The one who starts it reads along too, also with another conversation open before.
+    owner
+        .until("its own session streaming", |app| {
+            reply(app).filter(|text| text == "First half")
+        })
+        .await;
 
     // The viewer hears of a session it did not start, opens it and reads along.
     let session = viewer
@@ -229,6 +239,22 @@ async fn follow(bin: &Path, work: &Path) {
                 .count();
             (replies == 2 && !open.row.is_running && row(app, RowStatus::Working).is_none())
                 .then_some(())
+        })
+        .await;
+
+    // A session started over an open conversation is the one that streams from then on.
+    start("Something else");
+    owner
+        .until("the second session streaming", |app| {
+            let open = app.open_session()?;
+            (open.row.id != session.id).then_some(())?;
+            reply(app).filter(|text| text == "First half")
+        })
+        .await;
+    go();
+    owner
+        .until("the second session's whole reply", |app| {
+            reply(app).filter(|text| text == "First half, second half")
         })
         .await;
 }

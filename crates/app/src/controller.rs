@@ -75,10 +75,13 @@ use std::{
 use tokio::sync::oneshot;
 use tokio::{
     sync::{Notify, Semaphore, broadcast, mpsc, watch},
-    task::{AbortHandle, JoinSet},
+    task::{AbortHandle, JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 use uuid::Uuid;
+
+/// The start of the id a session has until its machine gave it one.
+const PENDING_ID: &str = "pending-";
 
 mod live;
 use live::{follow_open, follow_sessions, full_transcript};
@@ -435,7 +438,7 @@ impl RecentChats {
         const MAX_CHATS: usize = 12;
         const MAX_ENTRIES: usize = 36;
         const MAX_BYTES: usize = 512 * 1024;
-        if detail.entries.is_empty() || detail.row.id.starts_with("pending-") {
+        if detail.entries.is_empty() || detail.row.id.starts_with(PENDING_ID) {
             return;
         }
         let mut remaining = MAX_BYTES;
@@ -1081,6 +1084,12 @@ impl ThinkingPreferences {
     }
 }
 
+struct Following {
+    machine_id: String,
+    session_id: String,
+    task: AbortHandle,
+}
+
 struct Inner {
     #[cfg(feature = "desktop")]
     setup: Mutex<Option<oneshot::Sender<SetupChoice>>>,
@@ -1095,7 +1104,7 @@ struct Inner {
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
     /// The follow of the open conversation.
-    following: Mutex<Option<AbortHandle>>,
+    following: Mutex<Option<Following>>,
     history: RwLock<Arc<TimelineHistory>>,
     history_request: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
@@ -1182,6 +1191,10 @@ impl AppController {
         let mut target = self.inner.write_snapshot();
         target.guard.copy_catalog(&patch, Some(event));
         target.snapshot_dirty = true;
+        drop(target);
+        if matches!(event, AppEvent::SessionsChanged) {
+            self.inner.follow_if_running();
+        }
         true
     }
 
@@ -3493,7 +3506,7 @@ impl AppController {
         } else {
             req.agent.trim().to_owned()
         };
-        let pending_id = format!("pending-{}", Uuid::new_v4().simple());
+        let pending_id = format!("{PENDING_ID}{}", Uuid::new_v4().simple());
         self.inner
             .cache_uploaded_session_images(&pending_id, &uploads);
         let now_ms = transcript::now_epoch_ms();
@@ -3574,8 +3587,9 @@ impl AppController {
             is_running: true,
         };
 
+        self.inner.follow_open(row.clone());
         let first_entry = ChatEntry {
-            id: format!("prompt-{}", Uuid::new_v4().simple()),
+            id: format!("local-{}", Uuid::new_v4().simple()),
             kind: ChatEntryKind::User,
             markdown: display_prompt,
             timestamp_label: Some("just now".to_owned()),
@@ -4324,7 +4338,7 @@ impl Inner {
                         sessions: snap
                             .sessions
                             .iter()
-                            .filter(|row| !row.id.starts_with("pending-"))
+                            .filter(|row| !row.id.starts_with(PENDING_ID))
                             .cloned()
                             .collect(),
                     }
@@ -4353,35 +4367,63 @@ impl Inner {
 
     /// Follows `row`'s session into the open conversation, in place of the one before.
     fn follow_open(self: &Arc<Self>, row: SessionRow) {
+        let mut following = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(before) = following.take() {
+            before.task.abort();
+        }
+
+        // One that is still starting has nothing to follow yet.
+        if row.id.starts_with(PENDING_ID) {
+            return;
+        }
+        let (machine_id, session_id) = (row.machine_id.clone(), row.id.clone());
         let task = self.runtime.spawn(follow_open(Arc::clone(self), row));
         self.track_task(task.abort_handle());
-        let before = self
-            .following
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(task.abort_handle());
-        if let Some(before) = before {
-            before.abort();
-        }
+        *following = Some(Following {
+            machine_id,
+            session_id,
+            task: task.abort_handle(),
+        });
     }
 
-    /// Follows the open conversation again when its node had nothing to follow before an order.
-    fn follow_if_ended(self: &Arc<Self>, machine_id: &str, session_id: &str) {
-        let ended = self
-            .following
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_none_or(AbortHandle::is_finished);
+    /// Follows the open conversation unless something already does: one that ended is followed no
+    /// more until it goes on.
+    fn keep_following(self: &Arc<Self>, wanted: impl FnOnce(&SessionRow) -> bool) {
         let row = self
             .read_snapshot()
             .open_session
             .as_ref()
-            .filter(|open| open.row.machine_id == machine_id && open.row.id == session_id)
+            .filter(|open| wanted(&open.row))
             .map(|open| open.row.clone());
-        if ended && let Some(row) = row {
+        let Some(row) = row else {
+            return;
+        };
+        let followed = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|now| {
+                now.machine_id == row.machine_id
+                    && now.session_id == row.id
+                    && !now.task.is_finished()
+            });
+
+        if !followed {
             self.follow_open(row);
         }
+    }
+
+    fn follow_if_ended(self: &Arc<Self>, machine_id: &str, session_id: &str) {
+        self.keep_following(|row| row.machine_id == machine_id && row.id == session_id);
+    }
+
+    /// Follows an open conversation that ended and that another device started again.
+    fn follow_if_running(self: &Arc<Self>) {
+        self.keep_following(|row| row.is_running || row.status == RowStatus::NeedsYou);
     }
 
     fn cancel_prewarm(&self) {
@@ -4450,7 +4492,7 @@ impl Inner {
         machine_id: String,
         session_id: String,
         scope: DiffScope,
-    ) {
+    ) -> Option<JoinHandle<()>> {
         // Always anchor worktree enumeration and `resolve_active_worktree` on the open session's
         // canonical `row.cwd` when `cwd` belongs to that session's repo/worktrees, so callers
         // passing `active_worktree` never invert `wt.own` on linked worktrees.
@@ -4491,7 +4533,7 @@ impl Inner {
         };
 
         if self.offline_preview && !has_git_marker(&cwd) {
-            return;
+            return None;
         }
         let seq = self.diff_seq.fetch_add(1, Ordering::AcqRel) + 1;
         {
@@ -4810,6 +4852,7 @@ impl Inner {
             }
         });
         self.track_task(handle.abort_handle());
+        Some(handle)
     }
 
     fn load_diff_file_for(
@@ -6629,7 +6672,8 @@ fn prune_offline_sessions(inner: &Arc<Inner>, online: &HashSet<EndpointId>) {
 struct MachineSessionBatch {
     rows: Vec<SessionRow>,
     questions: HashMap<(String, String), PendingQuestion>,
-    queued: HashMap<(String, String), Vec<String>>,
+    /// Messages waiting for a turn to end; `None` from a list that leaves them out.
+    queued: Option<HashMap<(String, String), Vec<String>>>,
 }
 
 fn build_machine_session_rows(
@@ -6658,7 +6702,7 @@ fn build_machine_session_rows(
     MachineSessionBatch {
         rows,
         questions,
-        queued,
+        queued: Some(queued),
     }
 }
 
@@ -6780,7 +6824,7 @@ fn apply_machine_session_rows(
             .iter()
             .filter(|row| {
                 row.machine_id != machine_id
-                    || ((!complete || row.id.starts_with("pending-"))
+                    || ((!complete || row.id.starts_with(PENDING_ID))
                         && !incoming_ids.contains(row.id.as_str()))
             })
             .cloned()
@@ -6793,11 +6837,13 @@ fn apply_machine_session_rows(
         });
 
         let mut questions = snap.pending_questions.clone();
-        questions.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
+        questions.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with(PENDING_ID));
         questions.extend(machine_questions);
         let mut queued = snap.queued_messages.clone();
-        queued.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
-        queued.extend(machine_queued);
+        if let Some(machine_queued) = machine_queued {
+            queued.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with(PENDING_ID));
+            queued.extend(machine_queued);
+        }
         let asked_changed = snap.pending_questions != questions || snap.queued_messages != queued;
         if asked_changed {
             *snap.pending_questions_mut() = questions;
@@ -6885,7 +6931,7 @@ fn prune_stale_machine_sessions(inner: &Inner, keep_machines: &HashSet<String>, 
         let mut rows: Vec<SessionRow> = snap
             .sessions
             .iter()
-            .filter(|row| keep_machines.contains(&row.machine_id) || row.id.starts_with("pending-"))
+            .filter(|row| keep_machines.contains(&row.machine_id) || row.id.starts_with(PENDING_ID))
             .cloned()
             .collect();
         rows.sort_by(|a, b| {
@@ -6895,9 +6941,9 @@ fn prune_stale_machine_sessions(inner: &Inner, keep_machines: &HashSet<String>, 
         });
 
         snap.pending_questions_mut()
-            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with("pending-"));
+            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with(PENDING_ID));
         snap.queued_messages_mut()
-            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with("pending-"));
+            .retain(|(m_id, s_id), _| keep_machines.contains(m_id) || s_id.starts_with(PENDING_ID));
 
         let (m_changed, p_changed) = reconcile_session_counts(&mut snap, &rows);
         let s_changed = snap.set_sessions(rows);

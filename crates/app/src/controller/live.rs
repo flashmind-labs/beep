@@ -26,7 +26,7 @@ use beep_proto::{
         agent::{
             Entry, EntryKind, EntryPatch, ExternalSession, FOLLOW_READERS_FULL, FollowSession,
             SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionInfo, SessionPatch, SessionSource,
-            SessionUpdate, SessionsReply,
+            SessionUpdate, SessionsReply, Status,
         },
         events::{HeldSessions, Query, Read, Topic, Value},
         subscriptions::{Reply, Request},
@@ -40,7 +40,10 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::{
+    task::JoinHandle,
+    time::{Instant, sleep, sleep_until, timeout},
+};
 
 /// The node sends a heartbeat every 15 s, so a stream this quiet is dead.
 const SILENT_AFTER: Duration = Duration::from_secs(35);
@@ -50,6 +53,10 @@ const LIST_PACE: Duration = Duration::from_millis(250);
 const CHAT_PACE: Duration = Duration::from_millis(80);
 /// The shortest time between two reads of the diff while files keep changing.
 const DIFF_PACE: Duration = Duration::from_secs(2);
+/// How long after a machine took an order its push has shown what came of it.
+const ORDER_SETTLED: Duration = Duration::from_millis(400);
+/// How often a project history that cannot be read is asked for before the list goes on without.
+const HISTORY_TRIES: u32 = 3;
 
 type Reading<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -77,6 +84,8 @@ struct MachineLists {
     outside: BTreeMap<u64, Vec<ExternalSession>>,
     history: Option<Vec<MachineSession>>,
     history_read: bool,
+    /// Reads of the history that failed since one did not.
+    history_missed: u32,
     /// The project history has to be read again.
     history_due: bool,
 }
@@ -100,13 +109,9 @@ impl MachineLists {
                 .held
                 .hear(*snapshot)
                 .context("missed a change of the session list")?,
-            // The node cannot scan one agent: its other sessions still count.
             Reply::SnapshotError {
                 query: Some(query), ..
-            } => {
-                self.outside.entry(query).or_default();
-                return Ok(true);
-            }
+            } => return Ok(self.unscanned(query)),
             Reply::SnapshotError { reason, .. } | Reply::Error { reason, .. } => bail!(reason),
             Reply::Ready | Reply::ReadyCompressed | Reply::Watching { .. } | Reply::Pong { .. } => {
                 return Ok(false);
@@ -127,13 +132,44 @@ impl MachineLists {
                 self.owned = Some(sessions);
             }
             (Some(query), SessionsReply::External { sessions }) => {
+                // The history read says how a session did then: one that stopped since is told
+                // apart only by reading it again.
+                self.history_due |= self.outside.get(&query).is_some_and(|before| {
+                    before.iter().any(|old| {
+                        !sessions
+                            .iter()
+                            .any(|new| new.id == old.id && new.presence == old.presence)
+                    })
+                });
                 self.outside.insert(query, sessions);
             }
-            (_, SessionsReply::Error { message }) => bail!(message),
+            (Some(query), SessionsReply::Error { .. }) => return Ok(self.unscanned(query)),
+            (None, SessionsReply::Error { message }) => bail!(message),
             _ => return Ok(false),
         }
 
         Ok(true)
+    }
+
+    /// The node cannot scan one agent. Its other sessions still count.
+    fn unscanned(&mut self, query: u64) -> bool {
+        self.outside.entry(query).or_default();
+        true
+    }
+
+    /// Takes in one read of the project history; whether to try again.
+    fn hear_history(&mut self, rows: Option<Vec<MachineSession>>) -> bool {
+        let read = rows.is_some();
+        if read {
+            self.history = rows;
+            self.history_missed = 0;
+        } else {
+            self.history_missed += 1;
+        }
+        // A failed read cannot say that a past session is gone.
+        self.history_read |= read || self.history_missed >= HISTORY_TRIES;
+
+        !read && self.history_missed < HISTORY_TRIES
     }
 
     /// Whether every list has answered once, so a session in none of them is gone.
@@ -199,6 +235,9 @@ async fn watch_sessions(
 
     let host = core.host_of(machine);
     let mut relist = core.relist.subscribe();
+    let mut ordered = core.ordered.subscribe();
+    let mut settled: Option<Instant> = None;
+    let mut history_again: Option<Instant> = None;
     let mut lists = MachineLists {
         history_due: true,
         ..MachineLists::default()
@@ -225,10 +264,20 @@ async fn watch_sessions(
             }
             rows = answer(&mut history) => {
                 history = None;
-                lists.history_read = true;
-                if rows.is_some() {
-                    lists.history = rows;
-                }
+                history_again = lists.hear_history(rows).then(|| Instant::now() + RETRY);
+                true
+            }
+            () = at(history_again) => {
+                history_again = None;
+                lists.history_due = true;
+                false
+            }
+            _ = ordered.changed() => {
+                settled = Some(Instant::now() + ORDER_SETTLED);
+                false
+            }
+            () = at(settled) => {
+                settled = None;
                 true
             }
             _ = relist.changed() => {
@@ -260,7 +309,7 @@ fn read_history(
 ) -> Reading<Option<Vec<MachineSession>>> {
     Box::pin(async move {
         if folders.is_empty() {
-            return None;
+            return Some(Vec::new());
         }
 
         timeout(
@@ -293,7 +342,11 @@ fn publish_sessions(
         .questions
         .retain(|(machine_id, session_id), _| !core.is_sending(machine_id, session_id));
 
+    // The pushed list leaves the waiting messages out, which would read as none waiting.
+    batch.queued = batch.queued.filter(|queued| !queued.is_empty());
+
     apply_machine_session_rows(inner, &machine.to_string(), batch, complete, now_ms);
+    inner.follow_if_running();
 }
 
 /// The part of a transcript this window holds, with the place of its first entry.
@@ -446,6 +499,10 @@ pub(super) async fn follow_open(inner: Arc<Inner>, row: SessionRow) {
             Err(error) => error,
         };
         tracing::debug!("conversation stream ended: {error:#}");
+        // A node keeps an ended session and closes its stream. It is followed again once it runs.
+        if chat.ended() {
+            return;
+        }
 
         // With the conversation on screen, a lost link heals without a word.
         if chat.source.is_none() && !std::mem::replace(&mut told, true) {
@@ -486,7 +543,11 @@ async fn follow_once(inner: &Arc<Inner>, chat: &mut Chat) -> Result<Refused> {
         .open_sending(SESSION_FOLLOW_PROTOCOL, &request)
         .await?;
     let mut relist = core.relist.subscribe();
+    let mut ordered = core.ordered.subscribe();
+    let mut settled: Option<Instant> = None;
     let mut older: Option<Reading<Result<TranscriptPage>>> = None;
+    let mut older_again: Option<Instant> = None;
+    let mut reading_diff: Option<Reading<()>> = None;
     let mut shown: Option<Instant> = None;
     let mut due: Option<Instant> = None;
     let mut read_diff: Option<Instant> = None;
@@ -558,7 +619,10 @@ async fn follow_once(inner: &Arc<Inner>, chat: &mut Chat) -> Result<Refused> {
                             older = chat.older(&client, &session);
                         }
                     }
-                    Err(error) => tracing::debug!("older messages not read: {error:#}"),
+                    Err(error) => {
+                        tracing::debug!("older messages not read: {error:#}");
+                        older_again = Some(Instant::now() + RETRY);
+                    }
                 }
                 // The whole history shows at once, not page by page.
                 if older.is_some() {
@@ -567,17 +631,40 @@ async fn follow_once(inner: &Arc<Inner>, chat: &mut Chat) -> Result<Refused> {
                 dirty = 0;
                 true
             }
+            () = at(older_again) => {
+                older_again = None;
+                older = chat.older(&client, &session);
+                false
+            }
             _ = relist.changed() => true,
+            _ = ordered.changed() => {
+                settled = Some(Instant::now() + ORDER_SETTLED);
+                false
+            }
+            () = at(settled) => {
+                settled = None;
+                true
+            }
             () = at(due) => {
                 due = None;
                 shown = Some(Instant::now());
                 chat.publish(inner, &core, std::mem::replace(&mut dirty, u64::MAX));
                 false
             }
-            () = at(diff_due) => {
+            // One read at a time: a newer one would throw away what this one finds.
+            () = at(diff_due), if reading_diff.is_none() => {
                 diff_due = None;
                 read_diff = Some(Instant::now());
-                refresh_diff(inner, chat);
+                reading_diff = refresh_diff(inner, chat).map(|reading| -> Reading<()> {
+                    Box::pin(async move {
+                        // A read that was replaced by another view's is done too.
+                        let _ = reading.await;
+                    })
+                });
+                false
+            }
+            () = answer(&mut reading_diff) => {
+                reading_diff = None;
                 false
             }
         };
@@ -640,10 +727,8 @@ pub(super) async fn full_transcript(client: &PeerClient, id: &SessionId) -> Resu
     Ok(pages.into_iter().rev().flatten().collect())
 }
 
-fn refresh_diff(inner: &Arc<Inner>, chat: &Chat) {
-    let Some(cwd) = chat.row.cwd.clone() else {
-        return;
-    };
+fn refresh_diff(inner: &Arc<Inner>, chat: &Chat) -> Option<JoinHandle<()>> {
+    let cwd = chat.row.cwd.clone()?;
     let scope = {
         let snap = inner.read_snapshot();
         let open = snap
@@ -651,12 +736,12 @@ fn refresh_diff(inner: &Arc<Inner>, chat: &Chat) {
             .as_ref()
             .is_some_and(|open| chat.is(&open.row));
         if !open {
-            return;
+            return None;
         }
         snap.diff_scope
     };
 
-    inner.refresh_diff_for(cwd, chat.machine_id.clone(), chat.row.id.clone(), scope);
+    inner.refresh_diff_for(cwd, chat.machine_id.clone(), chat.row.id.clone(), scope)
 }
 
 /// What the header, the plan and the queue show, from the node's own record of the session.
@@ -680,6 +765,10 @@ impl Chat {
             Some(SessionSource::Owned(info)) => super::session_info_is_running(info),
             Some(SessionSource::External(_)) | None => false,
         }
+    }
+
+    fn ended(&self) -> bool {
+        matches!(&self.source, Some(SessionSource::Owned(info)) if info.state.status == Status::Ended)
     }
 
     /// Whether an agent's tool ran at or after entry `from`.
@@ -809,6 +898,10 @@ impl Chat {
         let mut whole = true;
         let shown = {
             let mut snap = inner.write_snapshot();
+            if snap.queued_messages.get(&session_key) != Some(&details.queued) {
+                snap.queued_messages_mut()
+                    .insert(session_key.clone(), details.queued.clone());
+            }
             let manual_pick = snap.manual_worktrees.get(&session_key).cloned();
             snap.update_open_session_if(
                 |open| self.is(&open.row),
@@ -881,10 +974,21 @@ fn unrecorded(open: &[ChatEntry], fresh: &[ChatEntry]) -> Vec<ChatEntry> {
         }
     }
 
-    // Each recorded message stands for one that was sent after the same place.
-    let mut recorded = fresh
-        .iter()
-        .filter(|entry| entry.kind == ChatEntryKind::User)
+    // Each recorded message stands for one that was sent after the same place. One sent before
+    // anything of the session was read has no place: only the newest message can be it.
+    let users = || {
+        fresh
+            .iter()
+            .filter(|entry| entry.kind == ChatEntryKind::User)
+    };
+    if let [(None, only)] = sent[..] {
+        let newest = users().next_back();
+        return match newest.is_some_and(|newest| newest.markdown == only.markdown) {
+            true => Vec::new(),
+            false => vec![only.clone()],
+        };
+    }
+    let mut recorded = users()
         .filter_map(|entry| transcript::entry_index(&entry.id))
         .peekable();
     sent.into_iter()

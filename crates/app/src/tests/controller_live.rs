@@ -1,7 +1,7 @@
 use super::*;
 use crate::{NullSink, controller::AppController, paths::AppPaths, status::RowStatus};
 use beep_proto::node::{
-    agent::Status,
+    agent::{Presence, Status},
     events::{SessionsDelta, Snapshot},
 };
 use tempfile::TempDir;
@@ -175,6 +175,75 @@ fn a_missed_change_ends_the_stream_and_a_closed_session_reads_the_history_again(
     assert!(lists.hear(delta(8, skipped)).is_err());
 }
 
+#[test]
+fn an_outside_session_that_stops_reads_the_history_again() {
+    let outside = |presence| ExternalSession {
+        id: "cli".into(),
+        agent: "claude".into(),
+        presence,
+        ..ExternalSession::default()
+    };
+    let scanned = |revision, sessions| {
+        let reply = SessionsReply::External { sessions };
+        said(Some(1), revision, Value::Sessions(Box::new(reply)))
+    };
+    let mut lists = MachineLists::default();
+    lists
+        .hear(scanned(1, vec![outside(Presence::Working)]))
+        .expect("a list");
+    assert!(!lists.history_due);
+    lists.hear(scanned(2, Vec::new())).expect("a list");
+    assert!(lists.history_due);
+}
+
+#[test]
+fn one_agent_that_cannot_be_scanned_leaves_the_rest_of_the_list() {
+    let mut lists = MachineLists::default();
+    let failed = SessionsReply::Error {
+        message: "no such folder".into(),
+    };
+    assert!(
+        lists
+            .hear(said(Some(1), 1, Value::Sessions(Box::new(failed))))
+            .expect("the stream goes on")
+    );
+    assert!(lists.outside.contains_key(&1));
+}
+
+#[test]
+fn a_history_that_cannot_be_read_does_not_count_as_empty_at_once() {
+    let mut lists = MachineLists::default();
+    assert!(lists.hear_history(None));
+    assert!(!lists.history_read);
+    assert!(lists.hear_history(None));
+    // A node that never answers must not keep closed sessions on screen for good.
+    assert!(!lists.hear_history(None));
+    assert!(lists.history_read);
+
+    assert!(!lists.hear_history(Some(Vec::new())));
+    assert_eq!(lists.history_missed, 0);
+}
+
+#[tokio::test]
+async fn a_pushed_list_leaves_waiting_messages_alone() {
+    let dir = TempDir::new().expect("a folder");
+    let controller = preview(&dir);
+    let key = (MACHINE.to_owned(), "s1".to_owned());
+    controller
+        .inner
+        .write_snapshot()
+        .queued_messages_mut()
+        .insert(key.clone(), vec!["and then this".into()]);
+    let mut lists = MachineLists::default();
+    lists
+        .hear(whole(1, vec![session("s1", Status::Working)]))
+        .expect("the list");
+    show(&controller, &lists);
+
+    let snap = controller.inner.read_snapshot();
+    assert_eq!(snap.queued_messages.get(&key).map(Vec::len), Some(1));
+}
+
 fn said_by(kind: EntryKind, text: &str) -> Entry {
     Entry::new(kind, text.into())
 }
@@ -250,6 +319,19 @@ fn a_sent_message_shows_until_the_session_records_it() {
         [open[1].clone()]
     );
     assert!(unrecorded(&open, &[entry("entry-3", "go"), entry("entry-6", "go")]).is_empty());
+
+    let unanchored = [entry("local-a", "new")];
+    assert_eq!(
+        unrecorded(&unanchored, &[entry("entry-3", "old")]),
+        unanchored
+    );
+    assert!(
+        unrecorded(
+            &unanchored,
+            &[entry("entry-3", "old"), entry("entry-4", "new")]
+        )
+        .is_empty()
+    );
 
     let two = [
         entry("entry-3", "go"),
