@@ -14808,6 +14808,8 @@ mod tests {
     fn extracts_unique_artifacts_from_session_transcript_entries() {
         let detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,
@@ -15080,6 +15082,8 @@ mod tests {
         let wt_path = PathBuf::from("/srv/project/.worktrees/native-gpui");
         let detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,
@@ -15674,6 +15678,8 @@ mod tests {
 
         let mut detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,

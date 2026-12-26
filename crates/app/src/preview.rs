@@ -1620,6 +1620,8 @@ index 1111111..2222222 100644
     let active_worktree = s1.cwd.clone();
     let open_session = Some(SessionDetail {
         context_usage: None,
+        tokens: 0,
+        spent_micros: None,
         row: s1,
         entries: s1_entries,
         todos: s1_todos,

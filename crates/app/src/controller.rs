@@ -31,9 +31,9 @@ use beep_fleet::{
 #[cfg(feature = "desktop")]
 use beep_mesh::{JOIN_ALPN, PEER_ALPN};
 use beep_mesh::{
-    Key, Mesh,
+    Key, Mesh, RETRY,
     machine::{
-        Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session, beep_view, entries_for,
+        Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session, entries_for,
         listing::{self, Linked},
         open_agent, open_agent_staged, order, queued_instead, sessions,
         terminals::{self as mesh_terminals, Kept as KeptTerminal},
@@ -76,9 +76,12 @@ use tokio::sync::oneshot;
 use tokio::{
     sync::{Notify, Semaphore, broadcast, mpsc, watch},
     task::{AbortHandle, JoinSet},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use uuid::Uuid;
+
+mod live;
+use live::{follow_open, follow_sessions, full_transcript};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
 pub type ControllerHandle = Arc<AppController>;
@@ -960,9 +963,90 @@ struct LiveCore {
     _usage_active: watch::Sender<bool>,
     refresh_usage: Notify,
     refresh_found: Notify,
+    /// Has the session lists read and shown again: a title changed, a project moved or an order
+    /// was refused.
+    relist: watch::Sender<u64>,
+    /// A machine took an order. Only one that cannot push its sessions has to be asked again.
+    ordered: watch::Sender<u64>,
+    /// Messages on their way to their machine, by session. Their sessions show as working.
+    sending: Mutex<HashMap<(String, String), usize>>,
     _router: Option<Router>,
     #[cfg(feature = "desktop")]
     _local_peers: Option<beep_node::link::peers::Peers>,
+}
+
+impl LiveCore {
+    fn host_of(&self, machine: EndpointId) -> Host {
+        Host {
+            id: machine.to_string(),
+            name: self.machines.name_of(machine),
+        }
+    }
+
+    fn relist(&self) {
+        self.relist
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    fn ordered(&self) {
+        self.ordered
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Whether a message or an answer to the session is on its way.
+    fn is_sending(&self, machine_id: &str, session_id: &str) -> bool {
+        self.sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&(machine_id.to_owned(), session_id.to_owned()))
+    }
+
+    /// Shows `row` as working while a message to it is on its way, which its machine cannot
+    /// know yet.
+    fn show_sending(&self, row: &mut SessionRow) {
+        if self.is_sending(&row.machine_id, &row.id) {
+            row.status = RowStatus::Working;
+            row.is_running = true;
+            row.is_idle = false;
+        }
+    }
+
+    fn send_to(self: &Arc<Self>, machine_id: &str, session_id: &str) -> Sending {
+        let key = (machine_id.to_owned(), session_id.to_owned());
+        *self
+            .sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default() += 1;
+
+        Sending {
+            core: Arc::clone(self),
+            key,
+        }
+    }
+}
+
+/// A message on its way, until its machine took or refused it.
+struct Sending {
+    core: Arc<LiveCore>,
+    key: (String, String),
+}
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        let mut sending = self
+            .core
+            .sending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = sending.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                sending.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// Shared interior referenced by background tasks so dropping `AppController` cleanly aborts
@@ -1010,6 +1094,8 @@ struct Inner {
     core: Arc<RwLock<Option<Arc<LiveCore>>>>,
     tasks: Mutex<Vec<AbortHandle>>,
     prewarm: Mutex<Option<AbortHandle>>,
+    /// The follow of the open conversation.
+    following: Mutex<Option<AbortHandle>>,
     history: RwLock<Arc<TimelineHistory>>,
     history_request: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
@@ -2399,6 +2485,7 @@ impl AppController {
         }
 
         let inner = Arc::clone(&self.inner);
+        let sending = inner.sending(&machine_id, &session_id);
         let handle = self.inner.runtime.spawn(async move {
             answer_question_live(
                 inner,
@@ -2407,6 +2494,7 @@ impl AppController {
                 question_id,
                 reply,
                 known_agent,
+                sending,
             )
             .await;
         });
@@ -2509,6 +2597,8 @@ impl AppController {
 
             snap.set_open_session(Some(SessionDetail {
                 context_usage: None,
+                tokens: 0,
+                spent_micros: None,
                 row: row.clone(),
                 entries,
                 todos,
@@ -2556,11 +2646,7 @@ impl AppController {
         }
 
         self.refresh_models_for_session(machine_id, row.agent.clone());
-        let inner = Arc::clone(&self.inner);
-        let handle = self.inner.runtime.spawn(async move {
-            load_live_session(inner, row).await;
-        });
-        self.inner.track_task(handle.abort_handle());
+        self.inner.follow_open(row);
     }
 
     /// Look up the agent's models on the session host first.
@@ -3108,6 +3194,7 @@ impl AppController {
         self.inner
             .cache_uploaded_session_images(&session_id, &uploads);
         let now_ms = transcript::now_epoch_ms();
+        let sending = self.inner.sending(&machine_id, &session_id);
 
         let (known_agent, was_running, notices_changed) = {
             let mut snap = self.inner.write_snapshot();
@@ -3220,6 +3307,7 @@ impl AppController {
                 uploads,
                 was_running,
                 known_agent,
+                sending,
             )
             .await;
         });
@@ -3227,7 +3315,7 @@ impl AppController {
     }
 
     /// Clears all pending queued steers on `(machine_id, session_id)` optimistically and sends
-    /// `Request::DropSteers {}` to the live node.
+    /// `Request::DropSteers` to the live node.
     pub fn drop_steers(&self, machine_id: String, session_id: String) {
         if machine_id.trim().is_empty() || session_id.trim().is_empty() {
             return;
@@ -3501,6 +3589,8 @@ impl AppController {
             });
             snap.set_open_session(Some(SessionDetail {
                 context_usage: None,
+                tokens: 0,
+                spent_micros: None,
                 row: row.clone(),
                 entries: vec![first_entry.clone()],
                 todos: Vec::new(),
@@ -3833,11 +3923,12 @@ impl AppController {
                     .client(parse_target_machine(&row.machine_id, core.me)?)
                     .await?;
                 let id = SessionId::from(row.id.as_str());
-                let page = full_transcript(&client, &id, |_| {}).await?;
+                let page = full_transcript(&client, &id).await?;
                 Ok(transcript::chat_entries(
-                    entries_for(page, false),
+                    entries_for(page, true),
                     &row.agent,
                     row.model.as_deref(),
+                    0,
                 ))
             }
             .await;
@@ -3891,11 +3982,7 @@ impl AppController {
             )
             .await
             {
-                Ok(()) => {
-                    if let Some(core) = inner.live_core() {
-                        refresh_sessions(inner, core).await;
-                    }
-                }
+                Ok(()) => inner.ordered(),
                 Err(error) => inner
                     .sink
                     .emit(AppEvent::Error(format!("Could not close session: {error}"))),
@@ -4085,6 +4172,7 @@ impl Inner {
             core,
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
+            following: Mutex::default(),
             history: RwLock::default(),
             history_request: Mutex::default(),
             diff_seq: AtomicU64::new(0),
@@ -4261,6 +4349,39 @@ impl Inner {
         let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
         tasks.retain(|h| !h.is_finished());
         tasks.push(handle);
+    }
+
+    /// Follows `row`'s session into the open conversation, in place of the one before.
+    fn follow_open(self: &Arc<Self>, row: SessionRow) {
+        let task = self.runtime.spawn(follow_open(Arc::clone(self), row));
+        self.track_task(task.abort_handle());
+        let before = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(task.abort_handle());
+        if let Some(before) = before {
+            before.abort();
+        }
+    }
+
+    /// Follows the open conversation again when its node had nothing to follow before an order.
+    fn follow_if_ended(self: &Arc<Self>, machine_id: &str, session_id: &str) {
+        let ended = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_none_or(AbortHandle::is_finished);
+        let row = self
+            .read_snapshot()
+            .open_session
+            .as_ref()
+            .filter(|open| open.row.machine_id == machine_id && open.row.id == session_id)
+            .map(|open| open.row.clone());
+        if ended && let Some(row) = row {
+            self.follow_open(row);
+        }
     }
 
     fn cancel_prewarm(&self) {
@@ -4860,6 +4981,9 @@ impl Inner {
             let places_changed = snap.set_project_places(places);
             let groups_changed = snap.set_project_groups(project_groups);
             let found_changed = (m_changed || places_changed) && snap.sync_found_folders(core);
+            if places_changed {
+                core.relist();
+            }
             let p_changed = proj_changed || places_changed || groups_changed || found_changed;
 
             let n_changed = snap.recompute_derived(now_ms);
@@ -5275,6 +5399,9 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         _usage_active: usage_active_tx,
         refresh_usage: Notify::new(),
         refresh_found: Notify::new(),
+        relist: watch::channel(0).0,
+        ordered: watch::channel(0).0,
+        sending: Mutex::default(),
         _router: router,
         #[cfg(feature = "desktop")]
         _local_peers: local_peers,
@@ -5319,13 +5446,6 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         follow_found_folders(found_inner, found_core).await;
     });
     inner.track_task(found_handle.abort_handle());
-
-    let sessions_inner = Arc::clone(inner);
-    let sessions_core = Arc::clone(&core);
-    let sessions_handle = inner.runtime.spawn(async move {
-        refresh_sessions(sessions_inner, sessions_core).await;
-    });
-    inner.track_task(sessions_handle.abort_handle());
 
     let terminals_inner = Arc::clone(inner);
     let terminals_core = Arc::clone(&core);
@@ -5717,9 +5837,10 @@ fn infer_observer_platform(name: &str) -> Option<String> {
 }
 
 #[derive(Default)]
-struct StatusStreamSet(HashMap<EndpointId, AbortHandle>);
+/// The streams of each online machine: how it does and what its sessions do.
+struct MachineStreams(HashMap<EndpointId, AbortHandle>);
 
-impl StatusStreamSet {
+impl MachineStreams {
     fn sync(&mut self, online: &HashSet<EndpointId>, inner: &Arc<Inner>, core: &Arc<LiveCore>) {
         self.0.retain(|id, handle| {
             let keep = online.contains(id) && !handle.is_finished();
@@ -5734,7 +5855,10 @@ impl StatusStreamSet {
                 let inner_ref = Arc::clone(inner);
                 let core_ref = Arc::clone(core);
                 tokio::spawn(async move {
-                    follow_machine_status(inner_ref, core_ref, machine).await;
+                    tokio::join!(
+                        follow_machine_status(&inner_ref, &core_ref, machine),
+                        follow_sessions(Arc::clone(&inner_ref), Arc::clone(&core_ref), machine),
+                    );
                 })
                 .abort_handle()
             });
@@ -5742,7 +5866,7 @@ impl StatusStreamSet {
     }
 }
 
-impl Drop for StatusStreamSet {
+impl Drop for MachineStreams {
     fn drop(&mut self) {
         for handle in self.0.values() {
             handle.abort();
@@ -5750,7 +5874,14 @@ impl Drop for StatusStreamSet {
     }
 }
 
-async fn follow_machine_status(inner: Arc<Inner>, core: Arc<LiveCore>, machine: EndpointId) {
+async fn follow_machine_status(inner: &Inner, core: &LiveCore, machine: EndpointId) {
+    loop {
+        read_machine_status(inner, core, machine).await;
+        sleep(RETRY).await;
+    }
+}
+
+async fn read_machine_status(inner: &Inner, core: &LiveCore, machine: EndpointId) {
     let Ok(client) = core.machines.client(machine).await else {
         return;
     };
@@ -5822,8 +5953,9 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
     let mut updates = core.mesh.updates();
     let mut changes = core.mesh.changes();
     let mut last_online: HashSet<EndpointId> = online_code_hosts(&core).into_iter().collect();
-    let mut status_streams = StatusStreamSet::default();
-    status_streams.sync(&last_online, &inner, &core);
+    let mut streams = MachineStreams::default();
+    streams.sync(&last_online, &inner, &core);
+    prune_offline_sessions(&inner, &last_online);
 
     loop {
         tokio::select! {
@@ -5835,10 +5967,11 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 inner.sync_mesh_snapshot(&core);
 
                 let now_online: HashSet<EndpointId> = online_code_hosts(&core).into_iter().collect();
-                status_streams.sync(&now_online, &inner, &core);
+                streams.sync(&now_online, &inner, &core);
                 if now_online != last_online {
                     last_online = now_online;
-                    refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                    core.refresh_found.notify_one();
+                    prune_offline_sessions(&inner, &last_online);
                     refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     refresh_devices_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     refresh_usage_live(&inner, &core, false).await;
@@ -5866,13 +5999,13 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
                         core.fleet_session.forget();
                         refresh_git_notices_live(Arc::clone(&inner), Arc::clone(&core)).await;
                     } else if key_str.starts_with("agent-title/") {
-                        refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                        core.relist();
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     inner.sync_mesh_snapshot(&core);
                     inner.sink.emit(AppEvent::SettingsChanged);
-                    refresh_sessions(Arc::clone(&inner), Arc::clone(&core)).await;
+                    core.relist();
                     refresh_terminals_live(Arc::clone(&inner), Arc::clone(&core)).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -6470,74 +6603,29 @@ type RawMachineSession = (
     Vec<String>,
 );
 
-async fn refresh_sessions(inner: Arc<Inner>, core: Arc<LiveCore>) {
-    core.refresh_found.notify_one();
-    let mut targets = online_code_hosts(&core);
-    // Prioritize the local embedded node so local sessions stream immediately without waiting on
-    // remote peer dials when more than `LIST_CONCURRENCY` hosts are online.
-    targets.sort_by_key(|id| *id != core.me);
-
-    let places = inner.read_snapshot().project_places.clone();
-    let mut folders_by_machine: HashMap<EndpointId, Vec<String>> = HashMap::new();
-    for (_, machine_id, folder) in &places {
-        if let Ok(ep) = machine_id.parse::<EndpointId>() {
-            folders_by_machine
-                .entry(ep)
-                .or_default()
-                .push(folder.clone());
-        }
-    }
-    for folders in folders_by_machine.values_mut() {
-        folders.sort();
-        folders.dedup();
-    }
-
-    let slots = Arc::new(Semaphore::new(LIST_CONCURRENCY));
-    let mut set = JoinSet::new();
-
-    for machine in targets {
-        let permit_pool = Arc::clone(&slots);
-        let core_ref = Arc::clone(&core);
-        let folders = folders_by_machine.remove(&machine).unwrap_or_default();
-
-        set.spawn(async move {
-            let machine_id = machine.to_string();
-            let Ok(_permit) = permit_pool.acquire_owned().await else {
-                return (machine_id, Vec::new());
-            };
-            let rows = fetch_machine_sessions(&core_ref, machine, folders).await;
-            (machine_id, rows)
-        });
-    }
-
-    while let Some(joined) = set.join_next().await {
-        let Ok((machine_id, collected)) = joined else {
-            continue;
-        };
-        let (projects, places) = {
-            let snap = inner.read_snapshot();
-            (snap.projects.clone(), snap.project_places.clone())
-        };
-        let now_ms = transcript::now_epoch_ms();
-        let batch = build_machine_session_rows(&core.mesh, collected, &projects, &places, now_ms);
-        apply_machine_session_rows(
-            &inner,
-            &machine_id,
-            batch.rows,
-            batch.questions,
-            batch.queued,
-            now_ms,
-        );
-    }
-
-    let still_online: HashSet<String> = online_code_hosts(&core)
-        .into_iter()
-        .map(|id| id.to_string())
+/// The folders of the shared projects on `machine`.
+fn folders_on(inner: &Inner, machine: EndpointId) -> Vec<String> {
+    let machine_id = machine.to_string();
+    let mut folders: Vec<String> = inner
+        .read_snapshot()
+        .project_places
+        .iter()
+        .filter(|(_, id, _)| *id == machine_id)
+        .map(|(_, _, folder)| folder.clone())
         .collect();
-    prune_stale_machine_sessions(&inner, &still_online, transcript::now_epoch_ms());
+    folders.sort();
+    folders.dedup();
+
+    folders
+}
+
+fn prune_offline_sessions(inner: &Arc<Inner>, online: &HashSet<EndpointId>) {
+    let online: HashSet<String> = online.iter().map(ToString::to_string).collect();
+    prune_stale_machine_sessions(inner, &online, transcript::now_epoch_ms());
     inner.schedule_ui_cache_save();
 }
 
+#[derive(Default)]
 struct MachineSessionBatch {
     rows: Vec<SessionRow>,
     questions: HashMap<(String, String), PendingQuestion>,
@@ -6643,15 +6731,27 @@ fn reconcile_session_counts(snap: &mut SnapshotGuard<'_>, rows: &[SessionRow]) -
     (machines_changed, projects_changed)
 }
 
+/// Shows what `machine_id` runs. Until its lists are `complete`, the sessions shown before stay.
 fn apply_machine_session_rows(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     machine_id: &str,
-    mut machine_rows: Vec<SessionRow>,
-    machine_questions: HashMap<(String, String), PendingQuestion>,
-    machine_queued: HashMap<(String, String), Vec<String>>,
+    batch: MachineSessionBatch,
+    complete: bool,
     now_ms: i64,
 ) {
-    let (machines_changed, projects_changed, notices_changed, open_transcript_changed) = {
+    let MachineSessionBatch {
+        rows: mut machine_rows,
+        questions: machine_questions,
+        queued: machine_queued,
+    } = batch;
+    let (
+        sessions_changed,
+        listed_changed,
+        machines_changed,
+        projects_changed,
+        notices_changed,
+        open_transcript_changed,
+    ) = {
         let mut snap = inner.write_snapshot();
         // Preserve already-computed file change counts per session (falling back to matching cwd).
         let prev_by_session: HashMap<(String, String), usize> = snap
@@ -6680,7 +6780,8 @@ fn apply_machine_session_rows(
             .iter()
             .filter(|row| {
                 row.machine_id != machine_id
-                    || (row.id.starts_with("pending-") && !incoming_ids.contains(row.id.as_str()))
+                    || ((!complete || row.id.starts_with("pending-"))
+                        && !incoming_ids.contains(row.id.as_str()))
             })
             .cloned()
             .collect();
@@ -6691,13 +6792,17 @@ fn apply_machine_session_rows(
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        snap.pending_questions_mut()
-            .retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
-        snap.pending_questions_mut().extend(machine_questions);
-
-        snap.queued_messages_mut()
-            .retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
-        snap.queued_messages_mut().extend(machine_queued);
+        let mut questions = snap.pending_questions.clone();
+        questions.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
+        questions.extend(machine_questions);
+        let mut queued = snap.queued_messages.clone();
+        queued.retain(|(m_id, s_id), _| m_id != machine_id || s_id.starts_with("pending-"));
+        queued.extend(machine_queued);
+        let asked_changed = snap.pending_questions != questions || snap.queued_messages != queued;
+        if asked_changed {
+            *snap.pending_questions_mut() = questions;
+            *snap.queued_messages_mut() = queued;
+        }
 
         let (m_changed, p_changed) = reconcile_session_counts(&mut snap, &rows);
 
@@ -6731,12 +6836,32 @@ fn apply_machine_session_rows(
             );
         }
 
-        snap.set_sessions(rows);
-        let n_changed = snap.recompute_derived(now_ms);
-        (m_changed, p_changed, n_changed, open_queued_updated)
+        // What a session does changes all the time. The startup cache only needs which sessions
+        // there are and how they stand.
+        let standing = |rows: &[SessionRow]| {
+            rows.iter()
+                .map(|row| (row.id.clone(), row.status, row.is_idle, row.title.clone()))
+                .collect::<HashSet<_>>()
+        };
+        let listed_changed = standing(&snap.sessions) != standing(&rows);
+        let s_changed = snap.set_sessions(rows) || asked_changed;
+        let n_changed = s_changed && snap.recompute_derived(now_ms);
+        (
+            s_changed,
+            listed_changed,
+            m_changed,
+            p_changed,
+            n_changed,
+            open_queued_updated,
+        )
     };
 
-    inner.sink.emit(AppEvent::SessionsChanged);
+    if sessions_changed {
+        inner.sink.emit(AppEvent::SessionsChanged);
+    }
+    if listed_changed {
+        inner.schedule_ui_cache_save();
+    }
     if machines_changed {
         inner.sink.emit(AppEvent::MachinesChanged);
     }
@@ -6798,385 +6923,98 @@ fn prune_stale_machine_sessions(inner: &Inner, keep_machines: &HashSet<String>, 
     }
 }
 
+/// One read of everything `machine` lists; `None` when it did not answer in time.
 async fn fetch_machine_sessions(
     core: &LiveCore,
     machine: EndpointId,
     folders: Vec<String>,
-) -> Vec<RawMachineSession> {
-    let host = Host {
-        id: machine.to_string(),
-        name: core.machines.name_of(machine),
-    };
+) -> Option<Vec<RawMachineSession>> {
+    let host = core.host_of(machine);
 
     let fetch = async {
         let client = core.machines.client(machine).await.ok()?;
-        let (owned_raw, outside, history) = tokio::join!(
+        let history = async {
+            if folders.is_empty() {
+                return None;
+            }
+            listing::project_history_rows(&client, &host, folders).await
+        };
+        let (owned, outside, history) = tokio::join!(
             timeout(listing::NODE_LIMIT, sessions::list(&client)),
             listing::outside_sessions(&client, &host),
-            async {
-                if folders.is_empty() {
-                    None
-                } else {
-                    timeout(
-                        listing::NODE_LIMIT,
-                        listing::project_history_rows(&client, &host, folders),
-                    )
-                    .await
-                    .ok()
-                    .flatten()
-                }
-            }
+            timeout(listing::NODE_LIMIT, history),
         );
 
-        let mut queued_by_key: HashMap<(String, SessionId), Vec<String>> = HashMap::new();
-        let owned: Vec<Linked> = match owned_raw {
-            Ok(Ok(list)) => list
-                .into_iter()
-                .map(|info| {
-                    let parent = info.parent.clone();
-                    let reviewer = info.reviewer;
-                    let queued = info.state.queued_messages.clone();
-                    let session = beep_session(&host, info);
-                    if !queued.is_empty() {
-                        queued_by_key.insert((session.agent.clone(), session.id.clone()), queued);
-                    }
-                    Linked {
-                        session,
-                        parent,
-                        reviewer,
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let mut parent_by_key: HashMap<(String, SessionId), beep_proto::node::agent::ParentLink> =
-            HashMap::new();
-        for linked in &owned {
-            if let Some(parent) = &linked.parent {
-                parent_by_key.insert(
-                    (linked.session.agent.clone(), linked.session.id.clone()),
-                    parent.clone(),
-                );
-            }
-        }
-
-        let mut seen: HashSet<(String, SessionId)> = HashSet::new();
-        let mut merged: Vec<MachineSession> = Vec::new();
-
-        for linked in &owned {
-            if linked.reviewer || linked.parent.as_ref().is_some_and(|p| p.background) {
-                continue;
-            }
-            if seen.insert((linked.session.agent.clone(), linked.session.id.clone())) {
-                merged.push(linked.session.clone());
-            }
-        }
-
-        for ext in outside {
-            if seen.insert((ext.agent.clone(), ext.id.clone())) {
-                merged.push(ext);
-            }
-        }
-
-        if let Some(past) = history {
-            for row in listing::merge_owned(past, owned) {
-                if seen.insert((row.agent.clone(), row.id.clone())) {
-                    merged.push(row);
-                }
-            }
-        }
-
-        Some(
-            merged
-                .into_iter()
-                .map(|session| {
-                    let key = (session.agent.clone(), session.id.clone());
-                    let parent = parent_by_key.get(&key).cloned();
-                    let queued = queued_by_key.remove(&key).unwrap_or_default();
-                    (session, parent, queued)
-                })
-                .collect::<Vec<_>>(),
-        )
+        Some(merge_sessions(
+            &host,
+            owned.ok()?.ok()?,
+            outside,
+            history.ok().flatten(),
+        ))
     };
 
-    timeout(MACHINE_READ_LIMIT, fetch)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    timeout(MACHINE_READ_LIMIT, fetch).await.ok().flatten()
 }
 
-async fn full_transcript(
-    client: &beep_mesh::PeerClient,
-    id: &SessionId,
-    newest: impl FnOnce(&[beep_proto::node::agent::Entry]),
-) -> Result<Vec<beep_proto::node::agent::Entry>> {
-    let mut newest = Some(newest);
-    let mut pages = Vec::new();
-    let mut before = None;
-    loop {
-        // The mesh applies its read deadline to each page. The full history can take many round trips.
-        let page = sessions::transcript_before(client, id, MAX_TRANSCRIPT_ENTRIES, false, before)
-            .await
-            .context("Could not read a session transcript page")?;
-        let next = u64::from(page.earlier);
-        // Older nodes can ignore the cursor and repeat the newest page.
-        if before.is_some_and(|cursor| next >= cursor) || page.entries.is_empty() {
-            break;
-        }
-        if let Some(show) = newest.take() {
-            show(&page.entries);
-        }
-        pages.push(page.entries);
-        if page.at_start || next == 0 {
-            break;
-        }
-        before = Some(next);
-    }
-    Ok(pages.into_iter().rev().flatten().collect())
-}
-
-async fn load_live_session(inner: Arc<Inner>, initial_row: SessionRow) {
-    let machine_id = initial_row.machine_id.clone();
-    let session_id = initial_row.id.clone();
-
-    let Some(core) = inner.live_core() else {
-        set_open_load_failed(&inner, &machine_id, &session_id, "Mesh is still opening.");
-        return;
-    };
-
-    let Ok(machine) = machine_id.parse::<EndpointId>() else {
-        set_open_load_failed(
-            &inner,
-            &machine_id,
-            &session_id,
-            &format!("Invalid machine id: {machine_id}"),
-        );
-        return;
-    };
-
-    let client = match core.machines.client(machine).await {
-        Ok(client) => client,
-        Err(err) => {
-            set_open_load_failed(&inner, &machine_id, &session_id, &err.to_string());
-            return;
-        }
-    };
-
-    let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
-    let host = Host {
-        id: machine_id.clone(),
-        name: core.machines.name_of(machine),
-    };
-
-    let (listed, page) = tokio::join!(
-        timeout(MACHINE_READ_LIMIT, sessions::list_all(&client)),
-        full_transcript(&client, &sid, |page| {
-            let waiting = |open: &SessionDetail| {
-                open.row.machine_id == machine_id
-                    && open.row.id == session_id
-                    && open.entries.is_empty()
-                    && open.load == TranscriptLoad::Loading
-            };
-            if !inner
-                .read_snapshot()
-                .open_session
-                .as_deref()
-                .is_some_and(waiting)
-            {
-                return;
-            }
-            let entries = transcript::chat_entries(
-                entries_for(page.to_vec(), false),
-                &initial_row.agent,
-                initial_row.model.as_deref(),
-            );
-            let changed = inner
-                .write_snapshot()
-                .update_open_session_if(waiting, |open| open.entries = entries);
-            if changed {
-                inner.sink.emit(AppEvent::TranscriptUpdated {
-                    machine_id: machine_id.clone(),
-                    session_id: session_id.clone(),
-                });
-            }
-        }),
-    );
-
-    let (projects, places) = {
-        let snap = inner.read_snapshot();
-        (snap.projects.clone(), snap.project_places.clone())
-    };
-    let now_ms = transcript::now_epoch_ms();
-
-    let found_info = listed
-        .ok()
-        .and_then(|res| res.ok())
-        .and_then(|list| list.into_iter().find(|info| info.id == sid));
-
-    let context_usage = found_info
-        .as_ref()
-        .and_then(|info| info.context.as_ref())
-        .filter(|usage| usage.size > 0)
-        .map(|usage| (usage.used, usage.size));
-    let (mut row, todos, model_for_entries, pending_question, live_queued) = match found_info {
-        Some(info) => {
+/// The sessions Beep runs, those started outside it and the projects' past ones, each once.
+fn merge_sessions(
+    host: &Host,
+    owned: Vec<SessionInfo>,
+    outside: Vec<MachineSession>,
+    history: Option<Vec<MachineSession>>,
+) -> Vec<RawMachineSession> {
+    let mut queued_by_key: HashMap<(String, SessionId), Vec<String>> = HashMap::new();
+    let mut parent_by_key = HashMap::new();
+    let owned: Vec<Linked> = owned
+        .into_iter()
+        .map(|info| {
             let parent = info.parent.clone();
-            let pending_question = info.question.as_ref().map(PendingQuestion::from);
-            let view = beep_view(&host, info);
-            let failed = view.error.is_some();
-            let mut ms = view.session;
-            beep_fleet::session_titles::apply(&core.mesh, &mut ms);
-            let row =
-                transcript::session_row(&ms, parent.as_ref(), &projects, &places, failed, now_ms);
-            let todos = transcript::todo_items(view.plan);
-            let model = view.model.or_else(|| row.model.clone());
-            (
-                row,
-                todos,
-                model,
-                pending_question,
-                Some(view.queued_messages),
-            )
-        }
-        None => (
-            initial_row.clone(),
-            Vec::new(),
-            initial_row.model.clone(),
-            None,
-            None,
-        ),
-    };
+            let reviewer = info.reviewer;
+            let queued = info.state.queued_messages.clone();
+            let session = beep_session(host, info);
+            let key = (session.agent.clone(), session.id.clone());
+            if let Some(parent) = &parent {
+                parent_by_key.insert(key.clone(), parent.clone());
+            }
+            if !queued.is_empty() {
+                queued_by_key.insert(key, queued);
+            }
+            Linked {
+                session,
+                parent,
+                reviewer,
+            }
+        })
+        .collect();
 
-    let (mut entries, load) = match page {
-        Ok(transcript_page) => {
-            let agent_entries = entries_for(transcript_page, false);
-            let chat =
-                transcript::chat_entries(agent_entries, &row.agent, model_for_entries.as_deref());
-            (chat, TranscriptLoad::Loaded)
-        }
-        Err(err) => {
-            let msg = format!("{err:#}");
-
-            (Vec::new(), TranscriptLoad::Failed(msg))
+    let mut seen: HashSet<(String, SessionId)> = HashSet::new();
+    let mut merged: Vec<MachineSession> = Vec::new();
+    let mut add = |session: MachineSession| {
+        if seen.insert((session.agent.clone(), session.id.clone())) {
+            merged.push(session);
         }
     };
 
-    let failure = match &load {
-        TranscriptLoad::Failed(msg) => Some(msg.clone()),
-        _ => None,
-    };
-    let session_cwd = row.cwd.clone();
+    owned
+        .iter()
+        .filter(|linked| {
+            !linked.reviewer && linked.parent.as_ref().is_none_or(|link| !link.background)
+        })
+        .for_each(|linked| add(linked.session.clone()));
+    outside.into_iter().for_each(&mut add);
+    listing::merge_owned(history.unwrap_or_default(), owned)
+        .into_iter()
+        .for_each(&mut add);
 
-    let (notices_changed, still_selected) = {
-        let mut snap = inner.write_snapshot();
-        transcript::enrich_row_from_entries(&mut row, &entries);
-        match &pending_question {
-            Some(q) => {
-                snap.pending_questions_mut()
-                    .insert((machine_id.clone(), session_id.clone()), q.clone());
-            }
-            None => {
-                snap.pending_questions_mut()
-                    .remove(&(machine_id.clone(), session_id.clone()));
-            }
-        }
-        let session_key = (machine_id.clone(), session_id.clone());
-        let queued_messages = match live_queued {
-            Some(msgs) => {
-                if msgs.is_empty() {
-                    snap.queued_messages_mut().remove(&session_key);
-                } else {
-                    snap.queued_messages_mut()
-                        .insert(session_key.clone(), msgs.clone());
-                }
-                msgs
-            }
-            None => snap
-                .queued_messages
-                .get(&session_key)
-                .cloned()
-                .unwrap_or_default(),
-        };
-        let still_selected = snap
-            .open_session
-            .as_ref()
-            .is_some_and(|open| open.row.machine_id == machine_id && open.row.id == session_id);
-        if still_selected {
-            if matches!(load, TranscriptLoad::Failed(_))
-                && let Some(open) = &snap.open_session
-            {
-                entries.clone_from(&open.entries);
-            }
-            let (prev_worktrees, prev_active, prev_manual) = snap
-                .open_session
-                .as_ref()
-                .map(|existing| {
-                    row.changed_files = existing.row.changed_files;
-                    (
-                        existing.worktrees.clone(),
-                        existing.active_worktree.clone(),
-                        existing.manual_worktree,
-                    )
-                })
-                .unwrap_or_default();
-            let manual_pick = snap.manual_worktrees.get(&session_key).cloned();
-            let active_worktree = match row.cwd.as_deref() {
-                Some(cwd) => Some(worktree::resolve_active_worktree(
-                    cwd,
-                    row.branch.as_deref(),
-                    &prev_worktrees,
-                    &entries,
-                    manual_pick.as_deref(),
-                )),
-                None => prev_active,
-            };
-            snap.set_open_session(Some(SessionDetail {
-                context_usage,
-                row: row.clone(),
-                entries,
-                todos,
-                load,
-                can_reply: true,
-                pending_question,
-                queued_messages,
-                worktrees: prev_worktrees,
-                active_worktree,
-                manual_worktree: manual_pick.is_some() || prev_manual,
-            }));
-        }
-        snap.mutate_sessions(|sessions| {
-            if let Some(existing) = sessions
-                .iter_mut()
-                .find(|s| s.machine_id == machine_id && s.id == session_id)
-            {
-                row.changed_files = existing.changed_files;
-                if *existing != row {
-                    *existing = row.clone();
-                    return true;
-                }
-            }
-            false
-        });
-        (snap.recompute_derived(now_ms), still_selected)
-    };
-
-    if notices_changed {
-        inner.sink.emit(AppEvent::NoticesChanged);
-    }
-
-    inner.sink.emit(AppEvent::TranscriptUpdated {
-        machine_id: machine_id.clone(),
-        session_id: session_id.clone(),
-    });
-
-    if still_selected && let Some(msg) = failure {
-        inner.sink.emit(AppEvent::Error(msg));
-    }
-    if still_selected && let Some(cwd) = session_cwd {
-        let scope = inner.read_snapshot().diff_scope;
-        inner.refresh_diff_for(cwd, machine_id, session_id, scope);
-    }
+    merged
+        .into_iter()
+        .map(|session| {
+            let key = (session.agent.clone(), session.id.clone());
+            let parent = parent_by_key.remove(&key);
+            let queued = queued_by_key.remove(&key).unwrap_or_default();
+            (session, parent, queued)
+        })
+        .collect()
 }
 
 fn set_open_load_failed(inner: &Inner, machine_id: &str, session_id: &str, msg: &str) {
@@ -7238,22 +7076,54 @@ async fn order_with_steer_fallback(
     }
 }
 
-async fn refresh_after_session_mutation(inner: Arc<Inner>, machine_id: &str, session_id: &str) {
-    if let Some(core) = inner.live_core() {
-        refresh_sessions(Arc::clone(&inner), core).await;
+impl Inner {
+    /// The machine took an order: its push shows what came of it.
+    fn ordered(&self) {
+        if let Some(core) = self.live_core() {
+            core.ordered();
+        }
     }
-    let maybe_row = {
-        let snap = inner.read_snapshot();
-        snap.open_session
-            .as_ref()
-            .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
-            .map(|s| s.row.clone())
-    };
-    if let Some(row) = maybe_row {
-        load_live_session(inner, row).await;
+
+    /// Marks a message as on its way until what this returns is dropped.
+    fn sending(&self, machine_id: &str, session_id: &str) -> Option<Sending> {
+        Some(self.live_core()?.send_to(machine_id, session_id))
+    }
+
+    /// A session taken over from outside Beep runs on under the id `id`: the window goes with it.
+    fn continue_as(self: &Arc<Self>, machine_id: &str, session_id: &str, id: &SessionId) {
+        let row = {
+            let mut snap = self.write_snapshot();
+            let moved = snap.update_open_session_if(
+                |open| open.row.machine_id == machine_id && open.row.id == session_id,
+                |open| open.row.id = id.to_string(),
+            );
+            snap.open_session
+                .as_ref()
+                .filter(|_| moved)
+                .map(|open| open.row.clone())
+        };
+        let Some(row) = row else {
+            return;
+        };
+
+        self.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: row.machine_id.clone(),
+            session_id: row.id.clone(),
+        });
+        self.follow_open(row);
+    }
+
+    /// The machine refused an order: shows the sessions as they are, not as the order would have
+    /// left them.
+    fn refused(&self, message: String) {
+        if let Some(core) = self.live_core() {
+            core.relist();
+        }
+        self.sink.emit(AppEvent::Error(message));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_prompt_live(
     inner: Arc<Inner>,
     machine_id: String,
@@ -7262,8 +7132,9 @@ async fn send_prompt_live(
     images: Vec<Upload>,
     was_running: bool,
     known_agent: Option<String>,
+    sending: Option<Sending>,
 ) {
-    let result: Result<()> = async {
+    let result: Result<Option<SessionId>> = async {
         if !images.is_empty() {
             check_agent_images(&images).map_err(|e| anyhow!("{e}"))?;
         }
@@ -7291,7 +7162,7 @@ async fn send_prompt_live(
         let attach = Request::Attach {
             session: sid.clone(),
         };
-        match open_agent(&client, &agent, attach).await {
+        let resumed = match open_agent(&client, &agent, attach).await {
             Ok(mut opened) => {
                 if was_running || session_info_is_running(&opened.info) {
                     order_with_steer_fallback(&mut opened, Request::Steer { text, images }).await?;
@@ -7305,18 +7176,19 @@ async fn send_prompt_live(
                 } else {
                     order(&mut opened, Request::Prompt { text }, ORDER_WAIT).await?;
                 }
+                None
             }
             Err(_) => {
-                if images.is_empty() {
+                let id = if images.is_empty() {
                     let resume = Request::Resume {
-                        session: sid,
+                        session: sid.clone(),
                         prompt: (!text.is_empty()).then_some(text),
                         model: None,
                     };
-                    open_agent(&client, &agent, resume).await?;
+                    open_agent(&client, &agent, resume).await?.info.id
                 } else {
                     let resume = Request::Resume {
-                        session: sid,
+                        session: sid.clone(),
                         prompt: None,
                         model: None,
                     };
@@ -7327,21 +7199,28 @@ async fn send_prompt_live(
                         ORDER_WAIT,
                     )
                     .await?;
-                }
+                    opened.info.id
+                };
+                (id != sid).then_some(id)
             }
-        }
+        };
 
-        Ok(())
+        Ok(resumed)
     }
     .await;
+    drop(sending);
 
     match result {
-        Ok(()) => {
-            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
+        Ok(resumed) => {
+            inner.ordered();
+            if let Some(id) = resumed {
+                inner.continue_as(&machine_id, &session_id, &id);
+                return;
+            }
+            inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            let message = format!("Could not send prompt: {err:#}");
-            inner.sink.emit(AppEvent::Error(message));
+            inner.refused(format!("Could not send prompt: {err:#}"));
         }
     }
 }
@@ -7364,12 +7243,11 @@ async fn drop_steers_live(
     .await;
     match result {
         Ok(()) => {
-            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
+            inner.ordered();
+            inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            inner.sink.emit(AppEvent::Error(format!(
-                "Could not drop queued messages: {err:#}"
-            )));
+            inner.refused(format!("Could not drop queued messages: {err:#}"));
         }
     }
 }
@@ -7406,9 +7284,14 @@ async fn replace_queued_steers_live(
         let mut opened = open_agent(&client, &agent, Request::Attach { session: sid })
             .await
             .map_err(|err| anyhow!("{err:#}"))?;
-        order(&mut opened, Request::DropSteers {
-            waiting: Vec::new(),
-        }, ORDER_WAIT).await?;
+        order(
+            &mut opened,
+            Request::DropSteers {
+                waiting: Vec::new(),
+            },
+            ORDER_WAIT,
+        )
+        .await?;
         for text in remaining {
             order_with_steer_fallback(
                 &mut opened,
@@ -7425,12 +7308,11 @@ async fn replace_queued_steers_live(
 
     match result {
         Ok(()) => {
-            refresh_after_session_mutation(inner, &machine_id, &session_id).await;
+            inner.ordered();
+            inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            inner.sink.emit(AppEvent::Error(format!(
-                "Could not update queued messages: {err:#}"
-            )));
+            inner.refused(format!("Could not update queued messages: {err:#}"));
         }
     }
 }
@@ -7561,6 +7443,7 @@ async fn start_session_live(
                 session_id: real_id.clone(),
             });
             inner.schedule_ui_cache_save();
+            inner.follow_if_ended(&real_machine_id, &real_id);
             if let Some(cwd) = session_cwd {
                 let scope = inner.read_snapshot().diff_scope;
                 inner.refresh_diff_for(cwd, real_machine_id, real_id, scope);
@@ -7623,6 +7506,7 @@ async fn answer_question_live(
     question_id: String,
     reply: String,
     known_agent: Option<String>,
+    sending: Option<Sending>,
 ) {
     let result: Result<()> = async {
         let core = inner
@@ -7672,27 +7556,15 @@ async fn answer_question_live(
         Ok(())
     }
     .await;
+    drop(sending);
 
     match result {
         Ok(()) => {
-            if let Some(core) = inner.live_core() {
-                refresh_sessions(Arc::clone(&inner), core).await;
-            }
-            let maybe_row = {
-                let snap = inner.read_snapshot();
-                snap.open_session
-                    .as_ref()
-                    .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
-                    .map(|s| s.row.clone())
-            };
-            if let Some(row) = maybe_row {
-                load_live_session(inner, row).await;
-            }
+            inner.ordered();
+            inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            inner.sink.emit(AppEvent::Error(format!(
-                "Could not answer question: {err:#}"
-            )));
+            inner.refused(format!("Could not answer question: {err:#}"));
         }
     }
 }
@@ -7863,24 +7735,11 @@ async fn stop_session_live(
     .await;
     match result {
         Ok(()) => {
-            if let Some(core) = inner.live_core() {
-                refresh_sessions(Arc::clone(&inner), core).await;
-            }
-            let maybe_row = {
-                let snap = inner.read_snapshot();
-                snap.open_session
-                    .as_ref()
-                    .filter(|s| s.row.machine_id == machine_id && s.row.id == session_id)
-                    .map(|s| s.row.clone())
-            };
-            if let Some(row) = maybe_row {
-                load_live_session(inner, row).await;
-            }
+            inner.ordered();
+            inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            inner
-                .sink
-                .emit(AppEvent::Error(format!("Could not stop session: {err:#}")));
+            inner.refused(format!("Could not stop session: {err:#}"));
         }
     }
 }
@@ -9529,6 +9388,9 @@ fn first_line_title(prompt: &str) -> String {
     out
 }
 
+#[cfg(all(test, unix, feature = "desktop"))]
+#[path = "tests/live_sessions.rs"]
+mod live_sessions;
 #[cfg(test)]
 #[path = "tests/controller.rs"]
 mod tests;

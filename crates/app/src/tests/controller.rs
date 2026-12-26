@@ -501,7 +501,7 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
         },
     ];
 
-    let chat = transcript::chat_entries(entries, "claude", Some("claude-sonnet-4-6"));
+    let chat = transcript::chat_entries(entries, "claude", Some("claude-sonnet-4-6"), 0);
     assert_eq!(chat.len(), 2);
     assert_eq!(chat[0].kind, ChatEntryKind::User);
     match &chat[1].kind {
@@ -1210,6 +1210,8 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
         });
         snap.set_open_session(Some(SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row,
             entries: Vec::new(),
             todos: Vec::new(),
@@ -1287,6 +1289,8 @@ async fn refresh_session_diff_resolves_linked_worktree_from_branch_and_transcrip
         });
         snap.set_open_session(Some(SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row,
             entries: vec![entry],
             todos: Vec::new(),
@@ -1874,6 +1878,8 @@ async fn repeated_refresh_with_active_worktree_cwd_stays_stable_and_load_diff_fi
         });
         snap.set_open_session(Some(SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row,
             entries,
             todos: Vec::new(),
@@ -2637,9 +2643,11 @@ async fn streaming_machine_session_merges_preserve_peers_until_offline_prune() {
     apply_machine_session_rows(
         &ctrl.inner,
         "box-fast",
-        vec![make_row("box-fast", "s-fast-new", "Fresh fast", 500)],
-        HashMap::new(),
-        HashMap::new(),
+        MachineSessionBatch {
+            rows: vec![make_row("box-fast", "s-fast-new", "Fresh fast", 500)],
+            ..MachineSessionBatch::default()
+        },
+        true,
         500,
     );
     let ids_after_fast: Vec<String> = ctrl.sessions().into_iter().map(|r| r.id).collect();
@@ -2661,9 +2669,11 @@ async fn streaming_machine_session_merges_preserve_peers_until_offline_prune() {
     apply_machine_session_rows(
         &ctrl.inner,
         "box-slow",
-        vec![make_row("box-slow", "s-slow-new", "Fresh slow", 600)],
-        HashMap::new(),
-        HashMap::new(),
+        MachineSessionBatch {
+            rows: vec![make_row("box-slow", "s-slow-new", "Fresh slow", 600)],
+            ..MachineSessionBatch::default()
+        },
+        true,
         600,
     );
     let ids_after_slow: Vec<String> = ctrl.sessions().into_iter().map(|r| r.id).collect();

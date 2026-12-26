@@ -37,3 +37,6 @@
 - Desktop: Show idle chats in the project overview and keep detached windows in their project.
 - Desktop: Use Cmd+J, then Right or Down, to show or hide a pane. Use + Terminal to open more shell tabs.
 - Desktop: Show the full changed file count for projects with more than 1,000 changed files.
+- Desktop: Sessions show as working, waiting or idle as it happens, also when the turn starts or ends on another device.
+- Desktop: An open conversation streams replies and tool steps while the agent works, and reconnects by itself after a network change.
+- Desktop: A message or answer that a machine refuses no longer leaves its session showing as working.

@@ -3483,6 +3483,8 @@ mod tests {
 
         let detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: row.clone(),
             entries: vec![
                 ChatEntry {
@@ -3695,6 +3697,8 @@ mod tests {
 
         let open_detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: sessions[1].clone(),
             entries: vec![
                 ChatEntry {

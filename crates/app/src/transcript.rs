@@ -210,21 +210,24 @@ fn path_is_within(path: &str, root: &str) -> bool {
 
 /// Converts raw `AgentEntry` transcript items into UI `ChatEntry` items, folding tool calls
 /// into their owning assistant turn so tool steps render quietly inside assistant entries.
+/// `first` is the place of the first entry in the whole transcript, so a row keeps its id when
+/// older messages load before it.
 pub(crate) fn chat_entries(
     entries: Vec<AgentEntry>,
     agent: &str,
     model: Option<&str>,
+    first: u64,
 ) -> Vec<ChatEntry> {
     let mut out: Vec<ChatEntry> = Vec::with_capacity(entries.len());
     let mut pending_tools: Vec<ToolStep> = Vec::new();
 
-    for (idx, entry) in entries.into_iter().enumerate() {
-        let id = format!("entry-{idx}");
+    for (idx, entry) in (first..).zip(entries) {
+        let id = format!("{ENTRY_ID}{idx}");
         let timestamp_label = entry.sent_at.map(format_timestamp_secs);
 
         match entry.kind {
             AgentEntryKind::User {} => {
-                flush_pending_tools(&mut out, &mut pending_tools, agent, model, idx);
+                flush_pending_tools(&mut out, &mut pending_tools, agent, model);
                 let text = beep_node::tags::own_words(&entry.text);
                 let markdown = if text.trim().is_empty() {
                     entry.text
@@ -267,7 +270,7 @@ pub(crate) fn chat_entries(
                 // Thoughts are omitted from main transcript rows unless explicitly rendered.
             }
             AgentEntryKind::Question {} | AgentEntryKind::Other {} => {
-                flush_pending_tools(&mut out, &mut pending_tools, agent, model, idx);
+                flush_pending_tools(&mut out, &mut pending_tools, agent, model);
                 let trimmed = entry.text.trim();
                 if !trimmed.is_empty() {
                     out.push(ChatEntry {
@@ -281,9 +284,15 @@ pub(crate) fn chat_entries(
         }
     }
 
-    let tail_idx = out.len();
-    flush_pending_tools(&mut out, &mut pending_tools, agent, model, tail_idx);
+    flush_pending_tools(&mut out, &mut pending_tools, agent, model);
     out
+}
+
+const ENTRY_ID: &str = "entry-";
+
+/// The place in the whole transcript of the row with this id.
+pub(crate) fn entry_index(id: &str) -> Option<u64> {
+    id.strip_prefix(ENTRY_ID)?.parse().ok()
 }
 
 fn flush_pending_tools(
@@ -291,14 +300,17 @@ fn flush_pending_tools(
     pending_tools: &mut Vec<ToolStep>,
     agent: &str,
     model: Option<&str>,
-    idx: usize,
 ) {
-    if pending_tools.is_empty() {
+    // The first step names the row, so it stays the same row while more steps join it.
+    let Some(id) = pending_tools
+        .first()
+        .map(|step| format!("tools-{}", step.id))
+    else {
         return;
-    }
+    };
     let tools = std::mem::take(pending_tools);
     out.push(ChatEntry {
-        id: format!("tools-{idx}"),
+        id,
         kind: ChatEntryKind::Assistant {
             agent: agent.to_owned(),
             model: model.map(str::to_owned),

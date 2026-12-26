@@ -4401,6 +4401,8 @@ mod tests {
 
         let detail = SessionDetail {
             context_usage: None,
+            tokens: 0,
+            spent_micros: None,
             row: SessionRow {
                 is_idle: false,
                 manager: false,

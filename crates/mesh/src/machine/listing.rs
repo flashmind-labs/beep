@@ -10,7 +10,7 @@ use beep_proto::{
         Capability,
         agent::{
             self, AnswerOption, ExternalSession, HistoryCursor, ModelList, OptionKind, ParentLink,
-            PlanStatus, Presence, Question, SessionInfo, State, Status,
+            PlanStatus, Presence, Question, SessionInfo, SessionsRequest, State, Status,
         },
     },
 };
@@ -88,10 +88,24 @@ pub async fn listed_sessions<S: Sessions + ?Sized>(
 /// The sessions started outside Beep that run now, from scanning what each
 /// agent keeps on the node. A scan takes seconds.
 pub async fn outside_sessions<S: Sessions + ?Sized>(node: &S, host: &Host) -> Vec<MachineSession> {
-    join_all(EXTERNAL_AGENTS.map(|agent| outside(node, host, agent)))
-        .await
+    let found = join_all(EXTERNAL_AGENTS.map(|agent| outside(node, host, agent))).await;
+
+    outside_rows(host, found.into_iter().flatten().collect())
+}
+
+/// What `outside_sessions` asks a node, for a follower that has it push the answers.
+pub fn outside_requests() -> [SessionsRequest; EXTERNAL_AGENTS.len()] {
+    EXTERNAL_AGENTS.map(|agent| SessionsRequest::External {
+        agent: agent.to_owned(),
+        limit: EXTERNAL_LIMIT,
+        session: None,
+    })
+}
+
+/// The sessions of `found` that run now and that Beep did not take over.
+pub fn outside_rows(host: &Host, found: Vec<ExternalSession>) -> Vec<MachineSession> {
+    found
         .into_iter()
-        .flatten()
         .filter(|session| session.taken_over.is_none() && runs_now(session, SystemTime::now()))
         .map(|session| external_session(host, session))
         .collect()

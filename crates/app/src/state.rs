@@ -576,6 +576,12 @@ pub enum TranscriptLoad {
 pub struct SessionDetail {
     #[serde(default)]
     pub context_usage: Option<(u64, u64)>,
+    /// Every token its turns used.
+    #[serde(default)]
+    pub tokens: u64,
+    /// What it cost so far, in millionths of a US dollar, when the agent says.
+    #[serde(default)]
+    pub spent_micros: Option<u64>,
     pub row: SessionRow,
     pub entries: Vec<ChatEntry>,
     pub todos: Vec<TodoItem>,
