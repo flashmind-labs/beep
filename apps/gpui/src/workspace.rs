@@ -76,8 +76,8 @@ use crate::projects_view::{
 };
 use crate::session_intro::next_intro;
 use crate::settings_view::{
-    SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, SkillPackSummary,
-    render_settings_view,
+    PanelDock, SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps,
+    SkillPackSummary, render_settings_view,
 };
 use crate::sheet_view::{SheetSource, SheetView};
 use crate::shortcuts::{
@@ -614,6 +614,7 @@ pub struct DesktopPreferences {
     push_to_talk: bool,
     pub skin: Skin,
     hide_sidebar_in_chats: bool,
+    panel: PanelDock,
 }
 
 impl Default for DesktopPreferences {
@@ -628,6 +629,7 @@ impl Default for DesktopPreferences {
             push_to_talk: false,
             skin: Skin::default(),
             hide_sidebar_in_chats: true,
+            panel: PanelDock::default(),
         }
     }
 }
@@ -1039,6 +1041,7 @@ impl BeepWorkspace {
         settings.push_to_talk = prefs.push_to_talk;
         settings.skin = prefs.skin;
         settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
+        settings.panel = prefs.panel;
         if let Some(ref auto) = autostart
             && let Ok(enabled) = auto.is_enabled()
         {
@@ -2789,11 +2792,7 @@ impl BeepWorkspace {
     pub fn open_devices_dock(&mut self, cx: &mut Context<Self>) {
         self.unfold_right_dock();
         if !self.has_dock_tab(DockTabKind::Devices) {
-            if self.top_dock_tabs.is_empty() {
-                self.below_tabs.push(DockTabKind::Devices);
-            } else {
-                self.top_dock_tabs.push(DockTabKind::Devices);
-            }
+            self.new_tab_slot().push(DockTabKind::Devices);
             self.save_dock_layout();
         }
         let slot = self
@@ -2860,11 +2859,7 @@ impl BeepWorkspace {
     pub fn open_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unfold_right_dock();
         if !self.has_dock_tab(DockTabKind::Terminal) {
-            if self.top_dock_tabs.is_empty() {
-                self.below_tabs.push(DockTabKind::Terminal);
-            } else {
-                self.top_dock_tabs.push(DockTabKind::Terminal);
-            }
+            self.new_tab_slot().push(DockTabKind::Terminal);
             self.save_dock_layout();
         }
         let slot = self
@@ -3728,6 +3723,7 @@ impl BeepWorkspace {
             push_to_talk: self.settings.push_to_talk,
             skin: self.settings.skin,
             hide_sidebar_in_chats: self.settings.hide_sidebar_in_chats,
+            panel: self.settings.panel,
         };
         if let Err(error) = prefs.save(self.controller.paths().root()) {
             self.last_error = Some(format!("Could not save preferences: {error}"));
@@ -4177,6 +4173,41 @@ impl BeepWorkspace {
             .or_else(|| self.top_dock_tabs.first().map(|tab| tab.to_dock_mode()))
             .unwrap_or(RightDockMode::Closed);
         self.right_dock_zoomed = false;
+    }
+
+    /// Moves the whole session panel to `panel`, folded if it was.
+    fn set_panel_dock(&mut self, panel: PanelDock, cx: &mut Context<Self>) {
+        self.settings.panel = panel;
+        self.save_preferences();
+        match panel {
+            PanelDock::Bottom
+                if !self.top_dock_tabs.is_empty() || !self.bottom_dock_tabs.is_empty() =>
+            {
+                let folded = self.right_dock == RightDockMode::Closed;
+                self.move_dock(DockSlot::Top, cx);
+                if folded {
+                    self.below_mode = None;
+                }
+            }
+            PanelDock::Right if !self.below_tabs.is_empty() => {
+                let folded = self.below_mode.is_none();
+                self.move_dock(DockSlot::Below, cx);
+                if folded {
+                    self.right_dock = RightDockMode::Closed;
+                }
+            }
+            PanelDock::Bottom | PanelDock::Right => {}
+        }
+        self.save_dock_layout();
+        cx.notify();
+    }
+
+    /// The tabs a new one joins when it has no place yet.
+    fn new_tab_slot(&mut self) -> &mut Vec<DockTabKind> {
+        match self.settings.panel {
+            PanelDock::Right if !self.top_dock_tabs.is_empty() => &mut self.top_dock_tabs,
+            PanelDock::Right | PanelDock::Bottom => &mut self.below_tabs,
+        }
     }
 
     fn move_dock(&mut self, from: DockSlot, cx: &mut Context<Self>) {
@@ -7991,6 +8022,12 @@ impl Render for BeepWorkspace {
                                 this.save_preferences();
                                 cx.notify();
                             });
+                        }
+                    }),
+                    on_set_panel: Rc::new({
+                        let workspace = workspace.clone();
+                        move |panel, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| this.set_panel_dock(panel, cx));
                         }
                     }),
                     on_toggle_launch_at_login: Rc::new({
@@ -13143,7 +13180,7 @@ impl BeepWorkspace {
         }
         self.next_document += 1;
         let id = self.next_document;
-        self.top_dock_tabs.insert(0, DockTabKind::Document(id));
+        self.new_tab_slot().insert(0, DockTabKind::Document(id));
         self.switch_right_dock(RightDockMode::Document(id), cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Message this session"));
         let subscription = cx.subscribe_in(
@@ -16192,6 +16229,7 @@ mod tests {
             forge_notifications: false,
             node_auto_update: Some(false),
             developer: Some(true),
+            panel: super::PanelDock::Bottom,
         };
         next.save(dir.path()).expect("write preferences");
         assert_eq!(super::DesktopPreferences::load(dir.path()), next);
@@ -17035,6 +17073,26 @@ mod tests {
             cx.simulate_keystrokes("up");
             cx.run_until_parked();
             assert_eq!(queued(cx).len(), before.len() - 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_session_panel_setting_moves_the_panel(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.right_dock = RightDockMode::Closed;
+                let tabs = ws.top_dock_tabs.len() + ws.bottom_dock_tabs.len();
+
+                ws.set_panel_dock(super::PanelDock::Bottom, cx);
+                assert!(ws.top_dock_tabs.is_empty());
+                assert_eq!(ws.below_tabs.len(), tabs);
+                assert_eq!(ws.below_mode, None, "a folded panel stays folded");
+
+                ws.set_panel_dock(super::PanelDock::Right, cx);
+                assert!(ws.below_tabs.is_empty());
+                assert_eq!(ws.top_dock_tabs.len(), tabs);
+                assert_eq!(ws.right_dock, RightDockMode::Closed);
+            });
         });
     }
 

@@ -183,6 +183,14 @@ pub struct SkillPackSummary {
     pub description: String,
 }
 
+/// Where the session panel opens: beside the conversation or below it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PanelDock {
+    #[default]
+    Right,
+    Bottom,
+}
+
 /// Snapshot state rendered by the multi-section Beep Settings view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
@@ -191,6 +199,8 @@ pub struct SettingsState {
     pub skin: Skin,
     /// A conversation has the whole window until the sidebar is asked for.
     pub hide_sidebar_in_chats: bool,
+    /// Where files, changes and terminals open.
+    pub panel: PanelDock,
     pub launch_at_login: bool,
     pub agent_notifications: bool,
     pub forge_notifications: bool,
@@ -226,6 +236,7 @@ impl SettingsState {
             dark_theme,
             skin: Skin::current(),
             hide_sidebar_in_chats: true,
+            panel: PanelDock::default(),
             launch_at_login: false,
             agent_notifications: true,
             forge_notifications: true,
@@ -292,6 +303,7 @@ pub type SelectSettingsSectionCallback = Rc<dyn Fn(SettingsSection, &mut Window,
 pub type SettingsToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user switches between Dark and Light themes.
+pub type SettingsPanelCallback = Rc<dyn Fn(PanelDock, &mut Window, &mut App)>;
 pub type SettingsLookCallback = Rc<dyn Fn(Skin, bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user opens a local folder or file path.
@@ -303,6 +315,7 @@ pub struct SettingsHandlers {
     pub on_select_section: SelectSettingsSectionCallback,
     pub on_set_look: SettingsLookCallback,
     pub on_toggle_hide_sidebar: SettingsToggleCallback,
+    pub on_set_panel: SettingsPanelCallback,
     pub on_toggle_launch_at_login: SettingsToggleCallback,
     pub on_toggle_notifications: SettingsToggleCallback,
     pub on_toggle_forge_notifications: SettingsToggleCallback,
@@ -328,6 +341,7 @@ impl SettingsHandlers {
             on_select_section: Rc::new(|_, _, _| {}),
             on_set_look: Rc::new(|_, _, _, _| {}),
             on_toggle_hide_sidebar: Rc::new(|_, _, _| {}),
+            on_set_panel: Rc::new(|_, _, _| {}),
             on_toggle_launch_at_login: Rc::new(|_, _, _| {}),
             on_toggle_notifications: Rc::new(|_, _, _| {}),
             on_toggle_forge_notifications: Rc::new(|_, _, _| {}),
@@ -894,6 +908,7 @@ fn render_general_section(
             palette,
             Rc::clone(&handlers.on_toggle_hide_sidebar),
         ),
+        render_panel_row(state.panel, palette, Rc::clone(&handlers.on_set_panel)),
     ];
 
     let mut report = div()
@@ -1678,6 +1693,53 @@ fn render_look_row(
     palette: &BeepPalette,
     on_set_look: SettingsLookCallback,
 ) -> AnyElement {
+    let dark = Skin::ALL.map(|skin| (skin.name(), skin, true));
+    let choices = dark.into_iter().chain([("Light", state.skin, false)]);
+    let control = render_segments(
+        palette,
+        choices.map(|(name, skin, dark)| {
+            let active = state.dark_theme == dark && (!dark || state.skin == skin);
+            let select = Rc::clone(&on_set_look);
+            let pick: SettingsAction = Rc::new(move |window, cx| select(skin, dark, window, cx));
+            (name, active, pick)
+        }),
+    );
+
+    render_row_shell(
+        "Theme",
+        "Calm is quiet and neutral. Linear is the look before it, with small capitals.",
+        control,
+        palette,
+    )
+}
+
+fn render_panel_row(
+    panel: PanelDock,
+    palette: &BeepPalette,
+    on_set: SettingsPanelCallback,
+) -> AnyElement {
+    let choices = [("Right", PanelDock::Right), ("Bottom", PanelDock::Bottom)];
+    let control = render_segments(
+        palette,
+        choices.into_iter().map(|(name, choice)| {
+            let set = Rc::clone(&on_set);
+            let pick: SettingsAction = Rc::new(move |window, cx| set(choice, window, cx));
+            (name, panel == choice, pick)
+        }),
+    );
+
+    render_row_shell(
+        "Session panel",
+        "Default position for files, changes and terminals",
+        control,
+        palette,
+    )
+}
+
+fn render_segments(
+    palette: &BeepPalette,
+    choices: impl Iterator<Item = (&'static str, bool, SettingsAction)>,
+) -> AnyElement {
     let palette = *palette;
     let mut control = div()
         .p(px(2.0))
@@ -1689,10 +1751,7 @@ fn render_look_row(
         .items_center()
         .gap(px(2.0));
 
-    let dark = Skin::ALL.map(|skin| (skin.name(), skin, true));
-    for (name, skin, dark) in dark.into_iter().chain([("Light", state.skin, false)]) {
-        let active = state.dark_theme == dark && (!dark || state.skin == skin);
-        let select = Rc::clone(&on_set_look);
+    for (name, active, pick) in choices {
         let mut segment = div()
             .id(name)
             .h(px(22.0))
@@ -1711,17 +1770,12 @@ fn render_look_row(
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
-                .on_click(move |_, window, cx| select(skin, dark, window, cx))
+                .on_click(move |_, window, cx| pick(window, cx))
         };
         control = control.child(segment);
     }
 
-    render_row_shell(
-        "Theme",
-        "Calm is quiet and neutral. Linear is the look before it, with small capitals.",
-        control.into_any_element(),
-        &palette,
-    )
+    control.into_any_element()
 }
 
 fn render_switch_row(
