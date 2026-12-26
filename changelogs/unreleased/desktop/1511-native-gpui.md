@@ -75,3 +75,4 @@
 - Desktop: Settings, General has Session panel, to open files, changes and terminals on the right or at the bottom.
 - Desktop: The + button in the message field opens a menu with Files and Draw.
 - Desktop: Draw opens white paper with five colors, three sizes, an eraser, undo, redo and clear. Send the drawing at once with your message, or add it to the message for later.
+- Desktop: The sidebar slides in and out. It does not move with Reduce Motion.

@@ -773,6 +773,35 @@ fn panel_entry(
         .into_any_element()
 }
 
+const SIDEBAR_SLIDE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The left column on its way in or out.
+#[derive(Clone, Copy)]
+struct SidebarSlide {
+    showing: bool,
+    /// Which slide this is, so each one plays from its start.
+    turn: u64,
+    done: bool,
+}
+
+/// Moves `element` from `from` pixels beside its place to `to`.
+fn slide_from_to(
+    element: gpui_kit::Div,
+    id: (&'static str, u64),
+    from: f32,
+    to: f32,
+) -> AnyElement {
+    use gpui_kit::{Animation, AnimationExt as _};
+    element
+        .with_animation(
+            id,
+            Animation::new(SIDEBAR_SLIDE)
+                .with_easing(gpui_kit::base::animation::cubic_bezier(0.23, 1., 0.32, 1.)),
+            move |element, t| element.left(px(from + (to - from) * t)),
+        )
+        .into_any_element()
+}
+
 enum WorkspaceDialog {
     Continue {
         row: Box<SessionRow>,
@@ -867,6 +896,8 @@ pub struct BeepWorkspace {
     project_index: ProjectsView,
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
+    sidebar_was_hidden: Option<bool>,
+    sidebar_slide: SidebarSlide,
     /// What the start screen asks, until it opens again.
     start_question: SharedString,
     /// The left column was brought back beside a conversation that has the whole window.
@@ -1420,6 +1451,12 @@ impl BeepWorkspace {
             project_index,
             seen_project_groups,
             sidebar_collapsed: false,
+            sidebar_was_hidden: None,
+            sidebar_slide: SidebarSlide {
+                showing: true,
+                turn: 0,
+                done: true,
+            },
             start_question: next_intro(),
             chat_sidebar: false,
             show_global_sidebar_in_session: false,
@@ -2026,6 +2063,35 @@ impl BeepWorkspace {
             self.show_global_sidebar_in_session = false;
         }
         cx.notify();
+    }
+
+    /// Starts the slide of the left column when it comes or goes, unless motion is reduced.
+    fn slide_sidebar(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        let before = self.sidebar_was_hidden.replace(hidden);
+        if before.is_none_or(|before| before == hidden) {
+            return;
+        }
+
+        let turn = self.sidebar_slide.turn + 1;
+        let done = crate::status::still_animations_enabled() || cx.reduce_motion();
+        self.sidebar_slide = SidebarSlide {
+            showing: !hidden,
+            turn,
+            done,
+        };
+        if done {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(SIDEBAR_SLIDE).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.sidebar_slide.turn == turn {
+                    this.sidebar_slide.done = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Whether the conversation on screen takes the whole window, with the left column shown
@@ -6940,6 +7006,7 @@ impl Render for BeepWorkspace {
         let credentials = self.credential_settings(window, cx);
         self.sync_device_stream(window, cx);
         self.sync_side_follows(cx);
+        self.slide_sidebar(self.sidebar_hidden(), cx);
         // A drawing never goes to a conversation opened under it.
         if let Some(WorkspaceDialog::Draw { target, .. }) = &self.workspace_dialog
             && self.composer.read(cx).target() != target
@@ -8289,8 +8356,6 @@ impl Render for BeepWorkspace {
                 .into_any_element()
         };
 
-        let mut panes = div().size_full().flex().flex_row().overflow_hidden();
-
         let open_project_for_rail = match self.screen {
             MainScreen::Projects => self
                 .projects_view_selection
@@ -8306,20 +8371,12 @@ impl Render for BeepWorkspace {
             _ => None,
         };
 
-        if self.sidebar_hidden() {
-            if self.screen == MainScreen::Session {
-                panes = panes.child(center_pane);
-            } else if cfg!(target_os = "macos") {
-                panes = panes.child(render_macos_collapsed_sidebar_shell(
-                    center_pane,
-                    &palette,
-                    cx,
-                ));
-            } else {
-                panes = panes
-                    .child(render_collapsed_sidebar_rail(&palette, cx))
-                    .child(center_pane);
-            }
+        let hidden = self.sidebar_hidden();
+        let slide = self.sidebar_slide;
+        // The column that goes stays drawn until it is out.
+        let leaving = hidden && !slide.showing && !slide.done;
+        let side = if hidden && !leaving {
+            None
         } else if let Some(rail_project) = open_project_for_rail {
             let on_session_rail = self.screen == MainScreen::Session;
             let rail_project_id = rail_project.id.clone();
@@ -8402,16 +8459,7 @@ impl Render for BeepWorkspace {
                 })),
                 on_open_session: Some(self.project_session_callback(cx)),
             });
-            panes = panes
-                .child(project_rail)
-                .child(self.render_vertical_splitter(
-                    "sidebar-resize-splitter",
-                    ResizeAxis::Sidebar,
-                    true,
-                    &palette,
-                    cx,
-                ))
-                .child(center_pane);
+            Some(project_rail.into_any_element())
         } else {
             let sidebar = render_sidebar(SidebarProps {
                 active_screen: self.screen,
@@ -8428,17 +8476,71 @@ impl Render for BeepWorkspace {
                 palette: &palette,
                 handlers: sidebar_handlers,
             });
-            panes = panes
-                .child(sidebar)
-                .child(self.render_vertical_splitter(
+            Some(sidebar.into_any_element())
+        };
+
+        let rail = hidden && self.screen != MainScreen::Session && !cfg!(target_os = "macos");
+        // How far the page moved when the column came or went.
+        let width = match rail {
+            true => effective_sidebar_w - COLLAPSED_SIDEBAR_RAIL_PX,
+            false => effective_sidebar_w,
+        };
+        let main = if !hidden || self.screen == MainScreen::Session {
+            center_pane
+        } else if cfg!(target_os = "macos") {
+            render_macos_collapsed_sidebar_shell(center_pane, &palette, cx).into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .child(render_collapsed_sidebar_rail(&palette, cx))
+                .child(center_pane)
+                .into_any_element()
+        };
+        let column = side.map(|side| {
+            let column = div().h_full().flex().flex_shrink_0().child(side).child(
+                self.render_vertical_splitter(
                     "sidebar-resize-splitter",
                     ResizeAxis::Sidebar,
                     true,
                     &palette,
                     cx,
-                ))
-                .child(center_pane);
-        }
+                ),
+            );
+            match leaving {
+                true => column.absolute().top_0().bottom_0(),
+                false => column.relative(),
+            }
+        });
+        let main = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .child(main);
+
+        let mut panes = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_row()
+            .overflow_hidden();
+        // Both stay wrapped after a slide, so what they hold keeps its state.
+        let (main_from, column_from, column_to) = match (slide.done, slide.showing) {
+            (true, _) => (0.0, 0.0, 0.0),
+            (false, true) => (-width, -effective_sidebar_w, 0.0),
+            (false, false) => (width, 0.0, -effective_sidebar_w),
+        };
+        let main = slide_from_to(main, ("main-slide", slide.turn), main_from, 0.0);
+        let column = column.map(|column| {
+            slide_from_to(column, ("side-slide", slide.turn), column_from, column_to)
+        });
+        // The column that goes is drawn over the page, which lays out under it.
+        panes = match leaving {
+            true => panes.child(main).children(column),
+            false => panes.children(column).child(main),
+        };
 
         let mut root = div()
             .id("beep-workspace-root")
@@ -16944,6 +17046,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             apply_beep_theme(true, cx);
+            // Slides run on the real clock: a click would miss what is still on its way.
+            cx.set_reduce_motion(true);
         });
 
         let (workspace, cx) =
@@ -17218,6 +17322,37 @@ mod tests {
                 assert!(ws.workspace_dialog.is_none());
                 assert_eq!(ws.composer.read(cx).pending_image_count(), 1);
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_slides_when_it_comes_and_goes(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            cx.update(|_, cx| cx.set_reduce_motion(false));
+            cx.run_until_parked();
+            let sliding = |cx: &mut gpui_kit::VisualTestContext| {
+                workspace.update(cx, |ws, _| {
+                    (!ws.sidebar_slide.done).then_some(ws.sidebar_slide.showing)
+                })
+            };
+            assert_eq!(sliding(cx), None, "nothing slides on the first frame");
+
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+            cx.run_until_parked();
+            assert_eq!(sliding(cx), Some(false));
+            cx.executor().advance_clock(super::SIDEBAR_SLIDE);
+            cx.run_until_parked();
+            assert_eq!(sliding(cx), None);
+
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+            cx.run_until_parked();
+            assert_eq!(sliding(cx), Some(true));
+            cx.executor().advance_clock(super::SIDEBAR_SLIDE);
+
+            cx.update(|_, cx| cx.set_reduce_motion(true));
+            workspace.update(cx, |ws, cx| ws.toggle_sidebar(cx));
+            cx.run_until_parked();
+            assert_eq!(sliding(cx), None, "nothing slides with Reduce Motion");
         });
     }
 
