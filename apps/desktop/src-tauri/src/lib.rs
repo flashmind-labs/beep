@@ -24,6 +24,10 @@ mod store;
 mod tray;
 mod views;
 
+#[cfg(all(test, desktop))]
+#[path = "tests/mac.rs"]
+mod test_mac;
+
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};

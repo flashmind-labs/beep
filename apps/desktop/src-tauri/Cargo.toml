@@ -72,7 +72,6 @@ tauri = { workspace = true, features = ["test"] }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 yawc.workspace = true
-rmp-serde.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 # Desktop only: no login item or self-updater on a phone, and no embedded node.

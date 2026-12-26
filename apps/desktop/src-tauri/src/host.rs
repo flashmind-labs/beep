@@ -63,7 +63,7 @@ pub(crate) fn open_view<R: Runtime>(app: &App, window: &WebviewWindow<R>) {
 
 /// Runs `invoke` when it names one of the backend's commands, and gives it back
 /// otherwise.
-pub(crate) fn dispatch(app: &App, invoke: Invoke) -> Option<Invoke> {
+pub(crate) fn dispatch<R: Runtime>(app: &App, invoke: Invoke<R>) -> Option<Invoke<R>> {
     let name = invoke.message.command().to_owned();
 
     if !beep_app::known(&name) {
@@ -141,7 +141,7 @@ pub(crate) fn failed(e: tauri::Error) -> DesktopError {
 }
 
 /// The channels the page of `webview` names in its arguments.
-fn channels(webview: Webview) -> ChannelMaker {
+fn channels<R: Runtime>(webview: Webview<R>) -> ChannelMaker {
     Arc::new(move |name| {
         let channel = JavaScriptChannelId::from_str(name)
             .ok()?
@@ -169,7 +169,7 @@ fn text(json: Box<RawValue>) -> String {
     String::from(Box::<str>::from(json))
 }
 
-fn answer(resolver: InvokeResolver<tauri::Wry>, result: Result<Reply, Value>) {
+fn answer<R: Runtime>(resolver: InvokeResolver<R>, result: Result<Reply, Value>) {
     match result {
         Ok(reply) => resolver.resolve(Response::new(body(reply))),
         Err(error) => resolver.reject(error),

@@ -655,7 +655,6 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest",
- "rmp-serde",
  "rusqlite",
  "rust_decimal",
  "secrecy",
