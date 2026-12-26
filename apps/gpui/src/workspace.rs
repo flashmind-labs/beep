@@ -779,27 +779,7 @@ const SIDEBAR_SLIDE: std::time::Duration = std::time::Duration::from_millis(200)
 #[derive(Clone, Copy)]
 struct SidebarSlide {
     showing: bool,
-    /// Which slide this is, so each one plays from its start.
-    turn: u64,
-    done: bool,
-}
-
-/// Moves `element` from `from` pixels beside its place to `to`.
-fn slide_from_to(
-    element: gpui_kit::Div,
-    id: (&'static str, u64),
-    from: f32,
-    to: f32,
-) -> AnyElement {
-    use gpui_kit::{Animation, AnimationExt as _};
-    element
-        .with_animation(
-            id,
-            Animation::new(SIDEBAR_SLIDE)
-                .with_easing(gpui_kit::base::animation::cubic_bezier(0.23, 1., 0.32, 1.)),
-            move |element, t| element.left(px(from + (to - from) * t)),
-        )
-        .into_any_element()
+    started: std::time::Instant,
 }
 
 enum WorkspaceDialog {
@@ -897,7 +877,9 @@ pub struct BeepWorkspace {
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
     sidebar_was_hidden: Option<bool>,
-    sidebar_slide: SidebarSlide,
+    sidebar_slide: Option<SidebarSlide>,
+    /// The page and project of the left column last drawn, for the slide that takes it out.
+    sidebar_shown: Option<(MainScreen, Option<String>)>,
     /// What the start screen asks, until it opens again.
     start_question: SharedString,
     /// The left column was brought back beside a conversation that has the whole window.
@@ -1452,11 +1434,8 @@ impl BeepWorkspace {
             seen_project_groups,
             sidebar_collapsed: false,
             sidebar_was_hidden: None,
-            sidebar_slide: SidebarSlide {
-                showing: true,
-                turn: 0,
-                done: true,
-            },
+            sidebar_slide: None,
+            sidebar_shown: None,
             start_question: next_intro(),
             chat_sidebar: false,
             show_global_sidebar_in_session: false,
@@ -2072,26 +2051,23 @@ impl BeepWorkspace {
             return;
         }
 
-        let turn = self.sidebar_slide.turn + 1;
-        let done = crate::status::still_animations_enabled() || cx.reduce_motion();
-        self.sidebar_slide = SidebarSlide {
+        let still = crate::status::still_animations_enabled() || cx.reduce_motion();
+        self.sidebar_slide = (!still).then(|| SidebarSlide {
             showing: !hidden,
-            turn,
-            done,
-        };
-        if done {
-            return;
-        }
-        cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(SIDEBAR_SLIDE).await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.sidebar_slide.turn == turn {
-                    this.sidebar_slide.done = true;
-                    cx.notify();
-                }
-            });
+            started: cx.background_executor().now(),
+        });
+    }
+
+    /// Whether the slide under way brings the column in, and how far it got, from 0 to 1.
+    fn sidebar_slide_at(&self, cx: &gpui_kit::App) -> Option<(bool, f32)> {
+        let slide = self.sidebar_slide?;
+        let elapsed = cx.background_executor().now() - slide.started;
+        let ease = gpui_kit::base::animation::cubic_bezier(0.23, 1., 0.32, 1.);
+
+        (elapsed < SIDEBAR_SLIDE).then(|| {
+            let t = elapsed.as_secs_f32() / SIDEBAR_SLIDE.as_secs_f32();
+            (slide.showing, ease(t))
         })
-        .detach();
     }
 
     /// Whether the conversation on screen takes the whole window, with the left column shown
@@ -4270,6 +4246,7 @@ impl BeepWorkspace {
                 self.move_dock(DockSlot::Below, cx);
                 if folded {
                     self.right_dock = RightDockMode::Closed;
+                    self.right_dock_dismissed = true;
                 }
             }
             PanelDock::Bottom | PanelDock::Right => {}
@@ -8372,13 +8349,30 @@ impl Render for BeepWorkspace {
         };
 
         let hidden = self.sidebar_hidden();
-        let slide = self.sidebar_slide;
-        // The column that goes stays drawn until it is out.
-        let leaving = hidden && !slide.showing && !slide.done;
+        let slide = self.sidebar_slide_at(cx);
+        if slide.is_some() {
+            window.request_animation_frame();
+        }
+        // The column that goes stays drawn until it is out: the one that was there, which is
+        // not always the one this page would have.
+        let leaving = hidden && matches!(slide, Some((false, _)));
+        let (column_screen, column_project) = match self.sidebar_shown.clone() {
+            Some(shown) if leaving => shown,
+            _ => {
+                let project = open_project_for_rail.map(|project| project.id.clone());
+                if !hidden {
+                    self.sidebar_shown = Some((self.screen, project.clone()));
+                }
+                (self.screen, project)
+            }
+        };
+        let column_project = column_project
+            .as_deref()
+            .and_then(|id| projects.iter().find(|project| project.id == id));
         let side = if hidden && !leaving {
             None
-        } else if let Some(rail_project) = open_project_for_rail {
-            let on_session_rail = self.screen == MainScreen::Session;
+        } else if let Some(rail_project) = column_project {
+            let on_session_rail = column_screen == MainScreen::Session;
             let rail_project_id = rail_project.id.clone();
             let rail_filter_query = self.project_rail_filter_input.read(cx).value().to_string();
             let rail_filter_el = Input::new(&self.project_rail_filter_input)
@@ -8462,7 +8456,7 @@ impl Render for BeepWorkspace {
             Some(project_rail.into_any_element())
         } else {
             let sidebar = render_sidebar(SidebarProps {
-                active_screen: self.screen,
+                active_screen: column_screen,
                 width_px: Some(effective_sidebar_w),
                 projects: &projects,
                 sessions: &sessions,
@@ -8526,16 +8520,14 @@ impl Render for BeepWorkspace {
             .flex()
             .flex_row()
             .overflow_hidden();
-        // Both stay wrapped after a slide, so what they hold keeps its state.
-        let (main_from, column_from, column_to) = match (slide.done, slide.showing) {
-            (true, _) => (0.0, 0.0, 0.0),
-            (false, true) => (-width, -effective_sidebar_w, 0.0),
-            (false, false) => (width, 0.0, -effective_sidebar_w),
+        // How far from its place each still is.
+        let (main_left, column_left) = match slide {
+            Some((true, t)) => (-width * (1.0 - t), -effective_sidebar_w * (1.0 - t)),
+            Some((false, t)) => (width * (1.0 - t), -effective_sidebar_w * t),
+            None => (0.0, 0.0),
         };
-        let main = slide_from_to(main, ("main-slide", slide.turn), main_from, 0.0);
-        let column = column.map(|column| {
-            slide_from_to(column, ("side-slide", slide.turn), column_from, column_to)
-        });
+        let main = main.left(px(main_left));
+        let column = column.map(|column| column.left(px(column_left)));
         // The column that goes is drawn over the page, which lays out under it.
         panes = match leaving {
             true => panes.child(main).children(column),
@@ -13429,8 +13421,8 @@ impl BeepWorkspace {
             .is_some_and(|open| open.row.machine_id == row.machine_id && open.row.id == row.id)
     }
 
-    /// Keeps one live follow per conversation tab. A closed or hidden tab has none, and the
-    /// session on screen is followed already.
+    /// Keeps one live follow per conversation on view, as each holds a reader slot of its
+    /// node. The session on screen is followed already.
     fn sync_side_follows(&mut self, cx: &mut Context<Self>) {
         if self.conversations.is_empty() {
             return;
@@ -13439,8 +13431,8 @@ impl BeepWorkspace {
             .conversations
             .iter()
             .map(|(&id, chat)| {
-                let wanted =
-                    self.has_dock_tab(DockTabKind::Document(id)) && !self.on_screen(&chat.row);
+                let wanted = self.is_dock_mode_open(RightDockMode::Document(id))
+                    && !self.on_screen(&chat.row);
                 (id, wanted)
             })
             .collect();
@@ -17046,7 +17038,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             apply_beep_theme(true, cx);
-            // Slides run on the real clock: a click would miss what is still on its way.
+            // A slide stays at its start until the test clock moves, where a click would miss.
             cx.set_reduce_motion(true);
         });
 
@@ -17331,8 +17323,8 @@ mod tests {
             cx.update(|_, cx| cx.set_reduce_motion(false));
             cx.run_until_parked();
             let sliding = |cx: &mut gpui_kit::VisualTestContext| {
-                workspace.update(cx, |ws, _| {
-                    (!ws.sidebar_slide.done).then_some(ws.sidebar_slide.showing)
+                workspace.update(cx, |ws, cx| {
+                    ws.sidebar_slide_at(cx).map(|(showing, _)| showing)
                 })
             };
             assert_eq!(sliding(cx), None, "nothing slides on the first frame");
