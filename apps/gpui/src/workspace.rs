@@ -12700,7 +12700,27 @@ impl BeepWorkspace {
                     self.open_move_dialog(row, cx);
                 }
             }
-            ProjectSessionAction::Close => self.controller.close_session(machine, session),
+            ProjectSessionAction::Close => {
+                // As in Home, but only agents it started that still run are worth a question.
+                let started = sessions.iter().any(|r| {
+                    r.machine_id == machine
+                        && r.parent_id.as_deref() == Some(session.as_str())
+                        && (r.is_running
+                            || matches!(r.status, RowStatus::Working | RowStatus::NeedsYou))
+                });
+                if started {
+                    self.handle_home_view_event(
+                        &HomeViewEvent::CloseSession {
+                            machine_id: machine,
+                            session_id: session,
+                        },
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.controller.close_session(machine, session);
+                }
+            }
         }
     }
 

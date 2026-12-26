@@ -746,7 +746,6 @@ impl SessionActions for gpui_kit::Stateful<gpui_kit::Div> {
         };
         let title = row.overview_title();
         let link = format!("beep://session/{}@{}", row.id, row.machine_id);
-        let closable = row.is_idle;
         let click = callback.clone();
         let selected = drag.clone();
         self.on_click(move |_, window, cx| {
@@ -781,21 +780,6 @@ impl SessionActions for gpui_kit::Stateful<gpui_kit::Div> {
                         cx,
                     )
                 }));
-            }
-            if closable {
-                let selected = drag.clone();
-                let callback = callback.clone();
-                menu = menu.item(PopupMenuItem::new("Close session").on_click(
-                    move |_, window, cx| {
-                        callback(
-                            selected.machine.clone(),
-                            selected.session.clone(),
-                            ProjectSessionAction::Close,
-                            window,
-                            cx,
-                        )
-                    },
-                ));
             }
             let link = link.clone();
             menu.item(
@@ -3293,10 +3277,11 @@ fn found_detail_line(row: &FoundFolderRow, now: i64) -> String {
 
 /// `just now`, `5 min ago`, or empty for a project nothing happened in.
 fn card_age(card: &CachedProjectIndexCard, now: i64) -> String {
-    if card.latest_ms <= 0 {
+    let at = card_activity(card, now);
+    if at <= 0 {
         return String::new();
     }
-    match display_short_age(card.latest_ms, now, &card.latest_label).as_str() {
+    match display_short_age(at, now, &card.latest_label).as_str() {
         "now" => "just now".to_owned(),
         short => format!("{short} ago"),
     }
@@ -3745,7 +3730,11 @@ impl ProjectIndex {
                 palette.fg,
             )
         } else {
-            div().child(compact_age(row, now)).into_any_element()
+            // The row is short: its age goes without "ago".
+            let age = compact_age(row, now);
+            div()
+                .child(age.trim_end_matches(" ago").to_owned())
+                .into_any_element()
         };
         let mut element = div()
             .id(SharedString::from(format!("index-session-{key}")))

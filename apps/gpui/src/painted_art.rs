@@ -591,11 +591,6 @@ pub fn daily_art_image(scene: DailyScene, dark: bool) -> Option<Arc<RenderImage>
     })
 }
 
-/// Returns the cached Monet dawn `HazeArt` [`RenderImage`] (`246x140`) for the sidebar top backdrop.
-pub fn haze_art_image(dark: bool) -> Option<Arc<RenderImage>> {
-    daily_art_image(DailyScene::Haze, dark)
-}
-
 /// Returns the cached native pixel-art [`RenderImage`] (`320x180`) for a project [`HorizonScene`].
 pub fn horizon_art_image(scene: HorizonScene, dark: bool) -> Option<Arc<RenderImage>> {
     cached_or_render(ArtCacheKey::Horizon(scene, dark), || {
@@ -2954,7 +2949,7 @@ mod tests {
         DAILY_GRID_W, DailyScene, HAZE_GRID_H, HAZE_GRID_W, HORIZON_NATIVE_H, HORIZON_NATIVE_W,
         HorizonScene, IN_FLIGHT, PaintedArtKind, RAIL_BACKDROP_HEIGHT_PX, RAIL_NATIVE_H,
         RAIL_NATIVE_W, RailScene, art_cache, daily_ambient_frame, daily_art_image,
-        daily_reveal_image, haze_art_image, horizon_ambient_frame, horizon_art_image, lay_strokes,
+        daily_reveal_image, horizon_ambient_frame, horizon_art_image, lay_strokes,
         lookup_or_spawn_art, project_hash, rail_art_image, render_rail_dissolve_frame,
     };
 
@@ -3078,7 +3073,8 @@ mod tests {
         assert_eq!((HAZE_GRID_W, HAZE_GRID_H), (246, 140));
         for dark in [true, false] {
             let label = format!("haze:dark={dark}");
-            let img_first = haze_art_image(dark).expect("haze image must render");
+            let img_first =
+                daily_art_image(DailyScene::Haze, dark).expect("haze image must render");
             assert_valid_faded_art(&img_first, HAZE_GRID_W, HAZE_GRID_H, 1, 3, &label);
 
             let bytes = img_first.as_bytes(0).expect("haze bytes");
@@ -3090,7 +3086,7 @@ mod tests {
                 "{label}: top haze scanline should have full 255 alpha before outer layer opacity"
             );
 
-            let img_cached = haze_art_image(dark).expect("cached haze image");
+            let img_cached = daily_art_image(DailyScene::Haze, dark).expect("cached haze image");
             assert!(Arc::ptr_eq(&img_first, &img_cached));
         }
     }
@@ -3219,13 +3215,16 @@ mod tests {
     fn rwlock_art_cache_hits_return_shared_arc_with_zero_svg_reparsing() {
         use std::sync::atomic::Ordering;
 
-        let haze = haze_art_image(true).expect("haze");
+        let haze = daily_art_image(DailyScene::Haze, true).expect("haze");
         let horizon = horizon_art_image(HorizonScene::Harbor, true).expect("harbor");
         let rail = rail_art_image(RailScene::Sunrise, true).expect("rail sunrise");
 
         let before = ART_SVG_PARSE_CALLS.load(Ordering::Relaxed);
         for _ in 0..32 {
-            assert!(Arc::ptr_eq(&haze, &haze_art_image(true).expect("haze hit")));
+            assert!(Arc::ptr_eq(
+                &haze,
+                &daily_art_image(DailyScene::Haze, true).expect("haze hit")
+            ));
             assert!(Arc::ptr_eq(
                 &horizon,
                 &horizon_art_image(HorizonScene::Harbor, true).expect("harbor hit")
