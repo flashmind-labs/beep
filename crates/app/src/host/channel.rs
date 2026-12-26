@@ -12,15 +12,10 @@ pub enum Body {
     Raw(Bytes),
 }
 
-impl From<Bytes> for Body {
-    fn from(bytes: Bytes) -> Self {
-        Self::Raw(bytes)
-    }
-}
-
 type Deliver = Arc<dyn Fn(Body) -> Result<()> + Send + Sync>;
 
-/// A channel that takes `T`.
+/// A channel that takes `T`. A stream of raw bytes is a `Channel<Body>` sending
+/// `Body::Raw`: `Channel<Bytes>` would send them as a JSON array of numbers.
 pub struct Channel<T> {
     send: Deliver,
     takes: PhantomData<fn(T)>,
