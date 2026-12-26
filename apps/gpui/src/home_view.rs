@@ -4871,6 +4871,7 @@ mod tests {
             platform: Some("linux".to_owned()),
             color_index: 0,
             agents: None,
+            node: None,
         };
         assert_eq!(
             format_machine_strip_stats(&online_busy),

@@ -5,7 +5,7 @@ use crate::{
     approvals::{PendingQuestion, QuestionOption},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
-    machines::InstalledAgent,
+    machines::{BeepNode, InstalledAgent, NodeUpdate},
     notes::{MACHINE, Note, NoteKind, NoteTarget, now_ms},
     state::{
         ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
@@ -407,6 +407,15 @@ fn preview_agents(agents: &[(&str, &str, bool)]) -> Vec<InstalledAgent> {
         .collect()
 }
 
+fn preview_node(version: &str, behind: Option<&str>, update: Option<NodeUpdate>) -> BeepNode {
+    BeepNode {
+        version: version.to_owned(),
+        behind: behind.map(str::to_owned),
+        updatable: true,
+        update,
+    }
+}
+
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     let now_ms = now_epoch_ms();
     let local_id = "local-preview".to_owned();
@@ -440,6 +449,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(512_000_000_000),
             platform: Some("linux".to_owned()),
             color_index: 0,
+            node: Some(preview_node("1.9.0", None, None)),
             agents: Some(preview_agents(&[
                 ("claude", "2.1.34", true),
                 ("codex", "0.162.1", true),
@@ -456,6 +466,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(1_000_000_000_000),
             platform: Some("macos".to_owned()),
             color_index: 1,
+            node: Some(preview_node("1.8.2", Some("1.9.0"), None)),
             agents: Some(preview_agents(&[
                 ("claude", "2.1.34", true),
                 ("codex", "0.158.0", true),
@@ -471,6 +482,14 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(512_000_000_000),
             platform: Some("macos".to_owned()),
             color_index: 2,
+            node: Some(preview_node(
+                "1.8.2",
+                Some("1.9.0"),
+                Some(NodeUpdate::Restarting {
+                    to: "1.9.0".to_owned(),
+                    note: "It restarts once its agent sessions are idle.".to_owned(),
+                }),
+            )),
             agents: Some(Vec::new()),
         },
         MachineSummary {
@@ -483,6 +502,13 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(2_000_000_000_000),
             platform: Some("linux".to_owned()),
             color_index: 3,
+            node: Some(preview_node(
+                "1.7.0",
+                Some("1.9.0"),
+                Some(NodeUpdate::Failed(
+                    "gpu-box: the download did not finish".to_owned(),
+                )),
+            )),
             agents: Some(preview_agents(&[
                 ("claude", "2.1.30", false),
                 ("agy", "1.4.2", true),
@@ -498,6 +524,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: None,
             platform: Some("android".to_owned()),
             color_index: 4,
+            node: None,
             agents: None,
         },
         MachineSummary {
@@ -510,6 +537,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: None,
             platform: Some("ios".to_owned()),
             color_index: 5,
+            node: None,
             agents: None,
         },
     ];

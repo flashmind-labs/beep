@@ -2448,6 +2448,7 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
                 platform: Some("linux".to_owned()),
                 color_index: 1,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m-remote".to_owned(),
@@ -2460,6 +2461,7 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
                 platform: Some("macos".to_owned()),
                 color_index: 2,
                 agents: None,
+                node: None,
             },
         ],
         projects: vec![ProjectSummary {

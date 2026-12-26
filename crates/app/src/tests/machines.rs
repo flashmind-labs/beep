@@ -37,3 +37,49 @@ fn lists_coding_agents_in_column_order_with_their_sign_in() {
         ["claude 1.0.0, not signed in", "codex 1.0.0"]
     );
 }
+
+#[test]
+fn offers_the_newest_release_or_fleet_version() {
+    let offered = offered_node(Some("0.9.0"), ["0.10.1", "dev"].into_iter());
+
+    assert_eq!(offered, Some("0.10.1"));
+    assert!(node_behind("0.9.0", offered));
+    assert!(!node_behind("0.10.1", offered));
+    assert!(!node_behind("dev", offered));
+    assert!(!node_behind("0.9.0", None));
+}
+
+#[test]
+fn says_where_an_update_ended() {
+    let node = BeepNode {
+        version: "0.9.0".to_owned(),
+        ..BeepNode::default()
+    };
+
+    assert_eq!(node.label(), "beep-node 0.9.0");
+    assert_eq!(
+        NodeUpdate::installed("1.0.0", "1.0.0", false, ""),
+        NodeUpdate::Note("beep-node 1.0.0 is the newest release.".to_owned())
+    );
+    assert_eq!(
+        NodeUpdate::installed("0.9.0", "1.0.0", false, "Restart it."),
+        NodeUpdate::Note("Installed beep-node 1.0.0. Restart it.".to_owned())
+    );
+    assert!(NodeUpdate::installed("0.9.0", "1.0.0", true, "").running());
+}
+
+#[test]
+fn asks_a_machine_once_per_release_and_again_after_it_went_offline() {
+    let mut asked = Asked::default();
+    assert!(asked.claim(1, "1.0.0"));
+    assert!(!asked.claim(1, "1.1.0"));
+    asked.finish(1, "1.0.0", false);
+    assert!(!asked.claim(1, "1.0.0"));
+
+    asked.seen(&HashSet::new());
+    assert!(asked.claim(1, "1.0.0"));
+    asked.finish(1, "1.0.0", true);
+    asked.seen(&HashSet::new());
+    assert!(!asked.claim(1, "1.0.0"));
+    assert!(asked.claim(1, "1.1.0"));
+}

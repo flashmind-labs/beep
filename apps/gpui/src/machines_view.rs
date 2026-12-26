@@ -4,7 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::machines::InstalledAgent;
+use beep_app::machines::{BeepNode, InstalledAgent, NodeUpdate};
 use beep_app::state::MeshBanner;
 use beep_app::{MachineSummary, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -36,6 +36,7 @@ const MACHINE_STATUS_DOT_PX: f32 = 7.0;
 /// Callback invoked when requesting or refreshing a one-use pairing ticket.
 pub type McpCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type RemoveMachineCallback = Rc<dyn Fn(String)>;
+pub type UpdateMachineCallback = Rc<dyn Fn(String)>;
 pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Props required to render the Machines view.
@@ -50,6 +51,7 @@ pub struct MachinesViewProps<'a> {
     pub pairing_ticket: Option<&'a str>,
     pub on_mcp: McpCallback,
     pub on_remove: RemoveMachineCallback,
+    pub on_update: UpdateMachineCallback,
     pub on_request_pairing: Option<MachineActionCallback>,
     pub palette: &'a BeepPalette,
 }
@@ -211,6 +213,7 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
             props.sessions,
             props.on_mcp,
             props.on_remove,
+            props.on_update,
             props.on_request_pairing,
             &palette,
         ));
@@ -359,6 +362,7 @@ fn render_machines_section(
     sessions: &[beep_app::SessionRow],
     on_mcp: McpCallback,
     on_remove: RemoveMachineCallback,
+    on_update: UpdateMachineCallback,
     on_request_pairing: Option<MachineActionCallback>,
     palette: &BeepPalette,
 ) -> AnyElement {
@@ -395,6 +399,7 @@ fn render_machines_section(
                 .collect(),
             on_mcp: on_mcp.clone(),
             on_remove: on_remove.clone(),
+            on_update: on_update.clone(),
             on_request_pairing: on_request_pairing.clone(),
             palette: *palette,
         });
@@ -415,6 +420,7 @@ struct MachineCardRow {
     agents: std::collections::BTreeSet<String>,
     on_mcp: McpCallback,
     on_remove: RemoveMachineCallback,
+    on_update: UpdateMachineCallback,
     machine: MachineSummary,
     on_request_pairing: Option<MachineActionCallback>,
     palette: BeepPalette,
@@ -427,6 +433,7 @@ impl RenderOnce for MachineCardRow {
             agents,
             on_mcp,
             on_remove,
+            on_update,
             on_request_pairing,
             palette,
         } = self;
@@ -471,6 +478,18 @@ impl RenderOnce for MachineCardRow {
                     .text_color(palette.muted)
                     .child(SharedString::from(platform)),
             );
+        }
+
+        if let Some(node) = machine
+            .node
+            .as_ref()
+            .filter(|node| !mobile_only && !node.version.is_empty())
+        {
+            let mut tag = render_tag(&node.label(), palette.muted, &palette);
+            if node.behind.is_some() {
+                tag = tag.child(div().text_color(palette.accent).child("update"));
+            }
+            identity = identity.child(tag);
         }
 
         let mut right_controls = div().flex_shrink_0().flex().items_center().gap(px(8.0));
@@ -595,6 +614,12 @@ impl RenderOnce for MachineCardRow {
             .flex_col()
             .gap(px(10.0))
             .child(top_row);
+
+        if let Some(node) = machine.node.as_ref().filter(|_| !mobile_only)
+            && let Some(row) = render_node_update(&machine, node, on_update, &palette)
+        {
+            card = card.child(row);
+        }
 
         if let Some(installed) = machine.agents.as_ref().filter(|_| !mobile_only) {
             card = card.child(render_installed_agents(&machine.id, installed, &palette));
@@ -781,6 +806,106 @@ impl RenderOnce for MachineCardRow {
     }
 }
 
+/// A small bordered label.
+fn render_tag(label: &str, color: Hsla, palette: &BeepPalette) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(6.0))
+        .rounded(px(RADIUS_XS))
+        .border_1()
+        .border_color(palette.border)
+        .font_family(chrome_font())
+        .text_size(px(11.0))
+        .line_height(px(17.0))
+        .text_color(color)
+        .child(SharedString::from(label.to_owned()))
+}
+
+/// The newer beep-node, the Update button and where an update stands. `None` when the machine
+/// is up to date and was asked for nothing.
+fn render_node_update(
+    machine: &MachineSummary,
+    node: &BeepNode,
+    on_update: UpdateMachineCallback,
+    palette: &BeepPalette,
+) -> Option<AnyElement> {
+    if node.behind.is_none() && node.update.is_none() {
+        return None;
+    }
+
+    let text = |value: String, color: Hsla| {
+        div()
+            .font_family(sans_font())
+            .text_size(px(12.0))
+            .text_color(color)
+            .child(SharedString::from(value))
+    };
+    let mut row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0));
+    if let Some(newest) = &node.behind {
+        row = row.child(render_tag(
+            &format!("{newest} is out"),
+            palette.needs_you,
+            palette,
+        ));
+    }
+
+    let offered = node.behind.is_some() && machine.online;
+    let button = |label: &'static str| {
+        let id = machine.id.clone();
+        let on_update = on_update.clone();
+        quiet_button(
+            SharedString::from(format!("machine-update-{}", machine.id)),
+            Rc::new(move |_, _| on_update(id.clone())),
+            palette,
+        )
+        .child(label)
+        .into_any_element()
+    };
+    match &node.update {
+        Some(NodeUpdate::Updating) => {
+            row = row.child(render_tag("Updating…", palette.needs_you, palette));
+        }
+        Some(NodeUpdate::Restarting { to, .. }) => {
+            let label = format!("Restarting on {to}…");
+            row = row.child(render_tag(&label, palette.needs_you, palette));
+        }
+        update if offered && node.updatable => {
+            let failed = matches!(update, Some(NodeUpdate::Failed(_)));
+            row = row.child(button(if failed { "Try again" } else { "Update" }));
+        }
+        _ if offered => {
+            row = row.child(text(
+                "Run beep-node update on the machine".to_owned(),
+                palette.muted,
+            ));
+        }
+        _ => {}
+    }
+
+    let below = match &node.update {
+        Some(NodeUpdate::Failed(error)) => Some(text(error.clone(), palette.err)),
+        Some(NodeUpdate::Note(note)) => Some(text(note.clone(), palette.muted)),
+        Some(NodeUpdate::Restarting { note, .. }) if !note.is_empty() => {
+            Some(text(note.clone(), palette.muted))
+        }
+        _ => None,
+    };
+    let mut column = div().w_full().flex().flex_col().gap(px(4.0)).child(row);
+    if let Some(below) = below {
+        column = column.child(below);
+    }
+
+    Some(column.into_any_element())
+}
+
 /// The coding agents installed on a machine, each with its version and sign-in dot.
 fn render_installed_agents(
     machine: &str,
@@ -918,7 +1043,7 @@ fn machine_card(palette: &BeepPalette) -> Div {
 }
 
 fn quiet_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     request: MachineActionCallback,
     palette: &BeepPalette,
 ) -> gpui_kit::Stateful<Div> {
@@ -1094,6 +1219,7 @@ mod tests {
                     machines: &[],
                     on_mcp: Rc::new(|_, _, _| {}),
                     on_remove: Rc::new(|_| {}),
+                    on_update: Rc::new(|_| {}),
                     banner: None,
                     pairing_qr: None,
                     pairing_ticket: self.0.then_some("test-ticket"),
@@ -1162,6 +1288,7 @@ mod tests {
             platform: Some("ios".to_owned()),
             color_index: 1,
             agents: None,
+            node: None,
         };
         assert_eq!(machine_role_label(&phone), "Phone · Controller");
     }

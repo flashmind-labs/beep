@@ -95,6 +95,8 @@ pub use history::{
 };
 mod live;
 mod notes;
+#[cfg(feature = "desktop")]
+mod updates;
 use live::{follow_open, follow_sessions, full_transcript};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
@@ -975,6 +977,8 @@ struct LiveCore {
     fleet_session: Arc<FleetSession>,
     desk: Desk,
     _usage_active: watch::Sender<bool>,
+    #[cfg(feature = "desktop")]
+    nodes: updates::Nodes,
     refresh_usage: Notify,
     refresh_found: Notify,
     /// Has the session lists read and shown again: a title changed, a project moved or an order
@@ -1103,6 +1107,14 @@ struct Following {
     task: AbortHandle,
 }
 
+/// What the windows of one app share.
+struct Shared {
+    effort: Arc<ThinkingPreferences>,
+    notes: Arc<Notes>,
+    #[cfg(feature = "desktop")]
+    updates: updates::SharedPrefs,
+}
+
 struct Inner {
     #[cfg(feature = "desktop")]
     setup: Mutex<Option<oneshot::Sender<SetupChoice>>>,
@@ -1113,6 +1125,9 @@ struct Inner {
     effort: Arc<ThinkingPreferences>,
     /// The bell's notes, one list for every window.
     notes: Arc<Notes>,
+    /// The update settings, one for every window.
+    #[cfg(feature = "desktop")]
+    updates: updates::SharedPrefs,
     /// Names this window to `notes`.
     window: Uuid,
     fast: RwLock<HashMap<(String, String), bool>>,
@@ -1184,7 +1199,12 @@ impl AppController {
             snapshot,
             parent.offline_preview,
             parent.core.clone(),
-            Some((parent.effort.clone(), parent.notes.clone())),
+            Some(Shared {
+                effort: parent.effort.clone(),
+                notes: parent.notes.clone(),
+                #[cfg(feature = "desktop")]
+                updates: parent.updates.clone(),
+            }),
         );
         Arc::new(Self { inner })
     }
@@ -4228,13 +4248,13 @@ impl Inner {
         snapshot: Snapshot,
         offline_preview: bool,
         core: Arc<RwLock<Option<Arc<LiveCore>>>>,
-        shared: Option<(Arc<ThinkingPreferences>, Arc<Notes>)>,
+        shared: Option<Shared>,
     ) -> Arc<Self> {
-        let (effort, notes) = shared.unwrap_or_else(|| {
-            (
-                Arc::new(ThinkingPreferences::load(&paths)),
-                Arc::new(Notes::load(paths.root().to_path_buf())),
-            )
+        let shared = shared.unwrap_or_else(|| Shared {
+            effort: Arc::new(ThinkingPreferences::load(&paths)),
+            notes: Arc::new(Notes::load(paths.root().to_path_buf())),
+            #[cfg(feature = "desktop")]
+            updates: Arc::new(watch::Sender::new(None)),
         });
         Arc::new(Self {
             #[cfg(feature = "desktop")]
@@ -4243,8 +4263,10 @@ impl Inner {
             sink,
             runtime,
             snapshot: RwLock::new(snapshot),
-            effort,
-            notes,
+            effort: shared.effort,
+            notes: shared.notes,
+            #[cfg(feature = "desktop")]
+            updates: shared.updates,
             window: Uuid::new_v4(),
             fast: RwLock::new(HashMap::new()),
             session_images: Mutex::new(SessionImageCache::default()),
@@ -5517,6 +5539,8 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         fleet_session,
         desk,
         _usage_active: usage_active_tx,
+        #[cfg(feature = "desktop")]
+        nodes: updates::Nodes::default(),
         refresh_usage: Notify::new(),
         refresh_found: Notify::new(),
         relist: watch::channel(0).0,
@@ -5608,6 +5632,15 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         .runtime
         .spawn(notes::follow_notes(Arc::clone(inner), Arc::clone(&core)));
     inner.track_task(notes_handle.abort_handle());
+
+    #[cfg(feature = "desktop")]
+    {
+        let updates_handle = inner.runtime.spawn(updates::follow_updates(
+            Arc::clone(inner),
+            Arc::clone(&core),
+        ));
+        inner.track_task(updates_handle.abort_handle());
+    }
 
     Ok(())
 }
@@ -5820,9 +5853,12 @@ fn build_mesh_view(core: &LiveCore) -> MeshView {
                     .machines
                     .last_env(id)
                     .map(|env| crate::machines::installed_agents(&env)),
+                node: None,
             }
         })
         .collect();
+    #[cfg(feature = "desktop")]
+    updates::show_nodes(core, &mut machines);
     machines.sort_by(|a, b| {
         b.is_local
             .cmp(&a.is_local)
@@ -6007,6 +6043,13 @@ impl Drop for MachineStreams {
 
 async fn follow_machine_status(inner: &Inner, core: &LiveCore, machine: EndpointId) {
     loop {
+        // A node that restarts ends its status stream, so its version is read again.
+        #[cfg(feature = "desktop")]
+        tokio::join!(
+            updates::read_version(core, machine),
+            read_machine_status(inner, core, machine)
+        );
+        #[cfg(not(feature = "desktop"))]
         read_machine_status(inner, core, machine).await;
         sleep(RETRY).await;
     }

@@ -1015,6 +1015,7 @@ mod tests {
                 platform: Some("linux".to_owned()),
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m-air".to_owned(),
@@ -1027,6 +1028,7 @@ mod tests {
                 platform: Some("macos".to_owned()),
                 color_index: 2,
                 agents: None,
+                node: None,
             },
         ];
 

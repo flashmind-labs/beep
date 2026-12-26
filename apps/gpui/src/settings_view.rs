@@ -188,6 +188,8 @@ pub struct SettingsState {
     pub launch_at_login: bool,
     pub agent_notifications: bool,
     pub forge_notifications: bool,
+    pub node_auto_update: bool,
+    pub developer: bool,
     pub window_restoration: bool,
     pub accounts: Vec<HarnessAccountSummary>,
     pub api_routing_mode: String,
@@ -221,6 +223,8 @@ impl SettingsState {
             launch_at_login: false,
             agent_notifications: true,
             forge_notifications: true,
+            node_auto_update: true,
+            developer: false,
             window_restoration: true,
             accounts: Self::default_accounts(),
             api_routing_mode: "Loading".into(),
@@ -296,6 +300,8 @@ pub struct SettingsHandlers {
     pub on_toggle_launch_at_login: SettingsToggleCallback,
     pub on_toggle_notifications: SettingsToggleCallback,
     pub on_toggle_forge_notifications: SettingsToggleCallback,
+    pub on_toggle_node_auto_update: SettingsToggleCallback,
+    pub on_toggle_developer: SettingsToggleCallback,
     pub on_toggle_window_restoration: Option<SettingsToggleCallback>,
     pub on_toggle_zdr_only: Option<SettingsToggleCallback>,
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
@@ -319,6 +325,8 @@ impl SettingsHandlers {
             on_toggle_launch_at_login: Rc::new(|_, _, _| {}),
             on_toggle_notifications: Rc::new(|_, _, _| {}),
             on_toggle_forge_notifications: Rc::new(|_, _, _| {}),
+            on_toggle_node_auto_update: Rc::new(|_, _, _| {}),
+            on_toggle_developer: Rc::new(|_, _, _| {}),
             on_toggle_window_restoration: None,
             on_toggle_zdr_only: None,
             on_toggle_skills_sync: None,
@@ -938,6 +946,33 @@ fn render_general_section(
         ),
     ];
 
+    let update_rows = [
+        render_switch_row(
+            "settings-node-auto-update",
+            "Update machines automatically",
+            if state.node_auto_update {
+                "Each machine updates beep-node when it is seen online, after its agents finish their turns"
+            } else {
+                "A notification says when a machine is behind"
+            },
+            state.node_auto_update,
+            palette,
+            Rc::clone(&handlers.on_toggle_node_auto_update),
+        ),
+        render_switch_row(
+            "settings-developer-mode",
+            "Developer mode",
+            if state.developer {
+                "Updates to every release, patches included"
+            } else {
+                "Updates to minor releases only"
+            },
+            state.developer,
+            palette,
+            Rc::clone(&handlers.on_toggle_developer),
+        ),
+    ];
+
     div()
         .w_full()
         .flex()
@@ -961,6 +996,11 @@ fn render_general_section(
         .child(render_st_group(
             "Notifications",
             setting_rows(notification_rows, palette),
+            palette,
+        ))
+        .child(render_st_group(
+            "Updates",
+            setting_rows(update_rows, palette),
             palette,
         ))
         .into_any_element()

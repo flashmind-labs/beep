@@ -8246,6 +8246,7 @@ mod tests {
                 platform: Some("linux".to_owned()),
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m2".to_owned(),
@@ -8258,6 +8259,7 @@ mod tests {
                 platform: Some("linux".to_owned()),
                 color_index: 1,
                 agents: None,
+                node: None,
             },
         ];
         let matched_machines = filter_project_machines(&p1, &scoped, &machines);
@@ -8298,6 +8300,7 @@ mod tests {
                 platform: Some("linux".to_owned()),
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m2".to_owned(),
@@ -8310,6 +8313,7 @@ mod tests {
                 platform: Some("linux".to_owned()),
                 color_index: 1,
                 agents: None,
+                node: None,
             },
         ];
 

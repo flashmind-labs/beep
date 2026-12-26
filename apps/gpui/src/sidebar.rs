@@ -2085,6 +2085,7 @@ mod tests {
                 platform: Some("linux".into()),
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m2".into(),
@@ -2097,6 +2098,7 @@ mod tests {
                 platform: Some("macos".into()),
                 color_index: 1,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m3".into(),
@@ -2109,6 +2111,7 @@ mod tests {
                 platform: Some("ios".into()),
                 color_index: 2,
                 agents: None,
+                node: None,
             },
         ];
 
@@ -2214,6 +2217,7 @@ mod tests {
                 platform: Some("linux".into()),
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "m2".into(),
@@ -2226,6 +2230,7 @@ mod tests {
                 platform: Some("macos".into()),
                 color_index: 1,
                 agents: None,
+                node: None,
             },
         ];
 

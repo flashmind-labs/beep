@@ -5503,6 +5503,7 @@ mod tests {
                 platform: None,
                 color_index: 0,
                 agents: None,
+                node: None,
             },
             MachineSummary {
                 id: "gpu-box".to_owned(),
@@ -5515,6 +5516,7 @@ mod tests {
                 platform: None,
                 color_index: 1,
                 agents: None,
+                node: None,
             },
         ];
 

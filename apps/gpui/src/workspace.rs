@@ -595,6 +595,11 @@ pub struct DesktopPreferences {
     pub notifications: bool,
     /// Review requests and assignments make notes.
     forge_notifications: bool,
+    /// Machines running an older beep-node update themselves when seen online. `None` in a
+    /// file from before it was kept here.
+    node_auto_update: Option<bool>,
+    /// Developer mode: updates to every release, patches included.
+    developer: Option<bool>,
     push_to_talk: bool,
     pub skin: Skin,
     hide_sidebar_in_chats: bool,
@@ -607,6 +612,8 @@ impl Default for DesktopPreferences {
             window_restoration: true,
             notifications: true,
             forge_notifications: true,
+            node_auto_update: None,
+            developer: None,
             push_to_talk: false,
             skin: Skin::default(),
             hide_sidebar_in_chats: true,
@@ -616,10 +623,22 @@ impl Default for DesktopPreferences {
 
 impl DesktopPreferences {
     pub fn load(root: &Path) -> Self {
-        std::fs::read(root.join("desktop-preferences.json"))
-            .ok()
+        let read = |name: &str| std::fs::read(root.join(name)).ok();
+        let mut prefs: Self = read("desktop-preferences.json")
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+
+        // What the user chose in the desktop app before this one, so an update they turned off
+        // stays off.
+        let before = read("state.json")
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let chosen = |key: &str| before.as_ref()?.get(key)?.as_bool();
+        prefs.node_auto_update = prefs
+            .node_auto_update
+            .or_else(|| chosen("node_auto_update"));
+        prefs.developer = prefs.developer.or_else(|| chosen("developer"));
+
+        prefs
     }
 
     fn save(&self, root: &Path) -> anyhow::Result<()> {
@@ -1002,6 +1021,9 @@ impl BeepWorkspace {
         settings.forge_notifications = prefs.forge_notifications;
         controller.set_forge_notes(prefs.forge_notifications);
         settings.window_restoration = prefs.window_restoration;
+        settings.node_auto_update = prefs.node_auto_update.unwrap_or(true);
+        settings.developer = prefs.developer.unwrap_or(false);
+        controller.set_node_updates(settings.node_auto_update, settings.developer);
         settings.push_to_talk = prefs.push_to_talk;
         settings.skin = prefs.skin;
         settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
@@ -3626,11 +3648,20 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    fn apply_node_updates(&mut self, cx: &mut Context<Self>) {
+        self.controller
+            .set_node_updates(self.settings.node_auto_update, self.settings.developer);
+        self.save_preferences();
+        cx.notify();
+    }
+
     fn save_preferences(&mut self) {
         let prefs = DesktopPreferences {
             dark: self.dark,
             notifications: self.settings.agent_notifications,
             forge_notifications: self.settings.forge_notifications,
+            node_auto_update: Some(self.settings.node_auto_update),
+            developer: Some(self.settings.developer),
             window_restoration: self.settings.window_restoration,
             push_to_talk: self.settings.push_to_talk,
             skin: self.settings.skin,
@@ -7807,6 +7838,10 @@ impl Render for BeepWorkspace {
                         });
                     }
                 }),
+                on_update: Rc::new({
+                    let controller = self.controller.clone();
+                    move |machine: String| controller.update_machine(&machine)
+                }),
                 on_remove: Rc::new({
                     let controller = self.controller.clone();
                     move |id| controller.remove_machine(id)
@@ -7879,6 +7914,24 @@ impl Render for BeepWorkspace {
                                 this.controller.set_forge_notes(enabled);
                                 this.save_preferences();
                                 cx.notify();
+                            });
+                        }
+                    }),
+                    on_toggle_node_auto_update: Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.node_auto_update = enabled;
+                                this.apply_node_updates(cx);
+                            });
+                        }
+                    }),
+                    on_toggle_developer: Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.developer = enabled;
+                                this.apply_node_updates(cx);
                             });
                         }
                     }),
@@ -16023,9 +16076,26 @@ mod tests {
             dark: false,
             notifications: false,
             forge_notifications: false,
+            node_auto_update: Some(false),
+            developer: Some(true),
         };
         next.save(dir.path()).expect("write preferences");
         assert_eq!(super::DesktopPreferences::load(dir.path()), next);
+    }
+
+    #[test]
+    fn keeps_the_update_settings_of_the_desktop_app_before_this_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("state.json"),
+            r#"{"node_auto_update":false,"developer":true}"#,
+        )
+        .expect("write state");
+
+        let prefs = super::DesktopPreferences::load(dir.path());
+
+        assert_eq!(prefs.node_auto_update, Some(false));
+        assert_eq!(prefs.developer, Some(true));
     }
 
     #[test]
