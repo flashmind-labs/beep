@@ -179,8 +179,10 @@ async fn follow(bin: &Path, work: &Path) {
     let port = served.local_addr().expect("an address").port();
     let answer = tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
-        let (mut tcp, _) = served.accept().await.expect("a visitor");
-        tcp.write_all(b"hello").await.expect("an answer");
+        loop {
+            let (mut tcp, _) = served.accept().await.expect("a visitor");
+            let _ = tcp.write_all(b"hello").await;
+        }
     });
     let local = viewer
         .app
@@ -192,15 +194,24 @@ async fn follow(bin: &Path, work: &Path) {
         local, port,
         "the port is taken on this computer, by the server itself"
     );
-    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local))
-        .await
-        .expect("the forward listens");
-    let mut said = String::new();
-    tokio::io::AsyncReadExt::read_to_string(&mut tcp, &mut said)
-        .await
-        .expect("the answer arrives");
+    // Machines that have just paired can replace their link once, which ends what goes over it:
+    // the visitor loads the page again.
+    let said = timeout(LIMIT, async {
+        loop {
+            let mut said = String::new();
+            let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local))
+                .await
+                .expect("the forward listens");
+            let read = tokio::io::AsyncReadExt::read_to_string(&mut tcp, &mut said).await;
+            if read.is_ok() && !said.is_empty() {
+                return said;
+            }
+        }
+    })
+    .await
+    .expect("the answer arrives");
     assert_eq!(said, "hello");
-    answer.await.expect("the server ran");
+    answer.abort();
 
     // The one who starts it reads along too, also with another conversation open before.
     owner
