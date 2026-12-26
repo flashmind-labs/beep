@@ -40,7 +40,7 @@ test("an artifact opens over the whole phone and Back leaves it", async ({ page 
   await expect(viewer).toBeHidden();
 });
 
-const previewScript = () => readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
+const previewScript = () => readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
 const pageSrc = (html: string) => `data:text/html,${encodeURIComponent(previewScript() + html)}`;
 
 /// Opens a session with artifacts named `names`, whose reads give `artifact`, on its Artifacts tab.

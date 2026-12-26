@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 test("artifact list updates retain focus and the selected preview frame", async ({ page }) => {
-  const paneScript = readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
+  const paneScript = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>').toString("base64");
   const html = paneScript + `<a href="data:image/svg+xml;base64,${svg}" download="graph.svg">Export SVG</a>`;
   const src = `data:text/html,${encodeURIComponent(html)}`;
@@ -182,7 +182,7 @@ test("artifacts folder can be minimized and its top list bar resized and reset",
 });
 
 async function openEditablePage(page: Page, html: string) {
-  const script = readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
+  const script = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
   const src = "https://preview.test/second.html";
   await page.route("https://preview.test/**", route => route.fulfill({
     contentType: "text/html",

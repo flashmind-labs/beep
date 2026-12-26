@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 // The script the app puts at the start of every HTML page it serves.
-const paneScript = readFileSync(new URL("../../src-tauri/src/agents/preview-script.html", import.meta.url), "utf8");
+const paneScript = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
 
 async function openPreview(page: Page, html: string, replies: Record<string, unknown> = {}) {
   await page.addInitScript(() => localStorage.setItem("beep.projectView.build-box\nnotice-one", JSON.stringify({
