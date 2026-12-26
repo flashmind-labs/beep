@@ -15,7 +15,11 @@ pub(crate) fn open(target: impl AsRef<std::ffi::OsStr>) -> crate::error::Result<
 pub(crate) fn saves_dir<R: Runtime>(app: &AppHandle<R>) -> crate::error::Result<PathBuf> {
     #[cfg(target_os = "ios")]
     {
-        let dir = app.path().home_dir()?.join("Documents");
+        let dir = app
+            .path()
+            .home_dir()
+            .map_err(crate::host::failed)?
+            .join("Documents");
         std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
         Ok(dir)
     }

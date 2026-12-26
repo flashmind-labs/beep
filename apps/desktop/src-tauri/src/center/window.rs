@@ -200,7 +200,9 @@ fn build<R: Runtime>(
     }
 
     #[cfg(target_os = "ios")]
-    window.with_webview(|webview| crate::platform::ios_keyboard::hide_bar(webview.inner()))?;
+    window
+        .with_webview(|webview| crate::platform::ios_keyboard::hide_bar(webview.inner()))
+        .map_err(crate::host::failed)?;
     #[cfg(desktop)]
     {
         let is_alone = alone(label);
@@ -500,8 +502,12 @@ const fn material_theme(material: WindowMaterial) -> Option<tauri::Theme> {
 pub fn center_window_material(window: WebviewWindow, material: WindowMaterial) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        window.set_theme(material_theme(material))?;
-        window.set_effects(material_effects(material))?;
+        window
+            .set_theme(material_theme(material))
+            .map_err(crate::host::failed)?;
+        window
+            .set_effects(material_effects(material))
+            .map_err(crate::host::failed)?;
     }
     Ok(())
 }
@@ -761,7 +767,7 @@ fn watch_occlusion<R: Runtime>(window: &WebviewWindow<R>) -> Result<()> {
     use objc2_foundation::{NSNotification, NSNotificationCenter};
     use std::ptr::NonNull;
 
-    let ns_window = window.ns_window()?;
+    let ns_window = window.ns_window().map_err(crate::host::failed)?;
     let watched = window.as_ref().window();
     let label = watched.label().to_owned();
     let block = RcBlock::new(move |_: NonNull<NSNotification>| {
