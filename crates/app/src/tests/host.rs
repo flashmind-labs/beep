@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     commands::{Ran, known, run},
     error::Result,
+    platform::saves_dir,
     store::{
         on_screen::{OnScreen, emit_latest, flush_held},
         ui_storage::UiStorage,
@@ -33,10 +34,9 @@ impl Host {
             data: dir.clone(),
             cache: dir.join("cache"),
             home: dir.join("home"),
-            downloads: dir.join("downloads"),
         };
         let (events, _) = mpsc::unbounded_channel();
-        let app = App::new(dirs, events);
+        let app = App::new(dirs, crate::test_mac::facts(), events);
         app.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
         Self { app, dir }
     }
@@ -206,10 +206,9 @@ fn state_that_is_absent_says_which() {
         data: PathBuf::new(),
         cache: PathBuf::new(),
         home: PathBuf::new(),
-        downloads: PathBuf::new(),
     };
 
-    let _ = App::new(dirs, events).state::<UiStorage>();
+    let _ = App::new(dirs, crate::test_mac::facts(), events).state::<UiStorage>();
 }
 
 #[test]
@@ -299,9 +298,8 @@ fn an_ask_nobody_answers_fails() {
         data: Default::default(),
         cache: Default::default(),
         home: Default::default(),
-        downloads: Default::default(),
     };
-    let app = App::new(dirs, events);
+    let app = App::new(dirs, crate::test_mac::facts(), events);
     let open = |answer| HostEvent::Open {
         view: None,
         target: OpenTarget::File("report.md".into()),
@@ -316,4 +314,32 @@ fn an_ask_nobody_answers_fails() {
     // A host that stopped following.
     drop(asked);
     assert!(app.ask(open).is_err());
+}
+
+#[test]
+fn saves_go_to_the_downloads_folder_as_it_is_at_each_save() {
+    let downloads = Arc::new(std::sync::Mutex::new(Some(PathBuf::from("/srv/old"))));
+    let read = downloads.clone();
+    let dirs = Dirs {
+        data: Default::default(),
+        cache: Default::default(),
+        home: Default::default(),
+    };
+    let facts = HostFacts {
+        downloads: Box::new(move || read.lock().expect("the folder").clone()),
+        ..crate::test_mac::facts()
+    };
+    let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
+
+    assert_eq!(
+        saves_dir(&app).expect("a folder"),
+        PathBuf::from("/srv/old")
+    );
+    *downloads.lock().expect("the folder") = Some("/srv/new".into());
+    assert_eq!(
+        saves_dir(&app).expect("a folder"),
+        PathBuf::from("/srv/new")
+    );
+    *downloads.lock().expect("the folder") = None;
+    assert!(saves_dir(&app).is_err());
 }

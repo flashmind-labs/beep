@@ -10,7 +10,6 @@ use crate::{
     fleet::Fleet,
     fleet::{alerts::Direct, session_mirror::SessionMirror},
     notes::{self, Note},
-    settings::app::HostFacts,
     targets::CenterTarget,
 };
 use beep_fleet::Read;
@@ -150,7 +149,7 @@ fn agent_notice(
         return;
     }
 
-    let looked_at = (app.state::<HostFacts>().looking_at)(app);
+    let looked_at = (app.facts().looking_at)();
     let on_screen: Vec<&str> = looked_at.iter().map(String::as_str).collect();
 
     let shown = app

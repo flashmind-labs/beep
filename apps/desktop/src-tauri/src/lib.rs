@@ -16,10 +16,6 @@ mod report;
 mod store;
 mod tray;
 
-#[cfg(all(test, desktop))]
-#[path = "tests/mac.rs"]
-mod test_mac;
-
 use agents::artifacts;
 pub(crate) use beep_app::{error, palette_store, settings, targets};
 #[cfg(desktop)]

@@ -7,7 +7,7 @@ mod channel;
 mod event;
 mod view;
 
-pub use app::{App, Dirs, State};
+pub use app::{App, Dirs, HostFacts, State};
 pub use call::{Call, FromCall, Reply};
 pub use channel::{Body, Channel, ChannelMaker};
 pub use event::{Answer, HostEvent, OpenTarget};

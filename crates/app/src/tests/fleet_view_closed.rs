@@ -33,8 +33,8 @@ fn app(fleet: &Arc<Fleet>, root: PathBuf) -> App {
             data: root.clone(),
             cache: root.clone(),
             home: root.clone(),
-            downloads: root,
         },
+        crate::test_mac::facts(),
         host,
     );
     let session = beep_fleet::Session::new(fleet.reach().clone(), beep_fleet::Options::default())

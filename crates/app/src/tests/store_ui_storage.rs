@@ -164,9 +164,12 @@ async fn the_app_hears_once_of_a_change_the_other_windows_are_told_of() {
         data: Default::default(),
         cache: Default::default(),
         home: Default::default(),
-        downloads: Default::default(),
     };
-    let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
+    let app = App::new(
+        dirs,
+        crate::test_mac::facts(),
+        tokio::sync::mpsc::unbounded_channel().0,
+    );
     app.manage(storage);
     let sent = Arc::new(AtomicUsize::new(0));
     let [sender, ..] = ["a", "b", "c"].map(|label| {

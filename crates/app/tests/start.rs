@@ -2,8 +2,7 @@
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use beep_app::{
-    App, Capabilities, Dirs, Parts, Running, fleet::Fleet, settings::app::HostFacts, start,
-    unmanaged,
+    App, Capabilities, Dirs, HostFacts, Parts, Running, fleet::Fleet, start, unmanaged,
 };
 use beep_mesh::DeviceKind;
 use beep_proto::node::desktop::Permissions;
@@ -59,15 +58,16 @@ fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
             data: root.join("data"),
             cache: root.join("cache"),
             home: root.join("home"),
-            downloads: root.join("downloads"),
         };
-        let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
-        app.manage(HostFacts {
+        let downloads = root.join("downloads");
+        let facts = HostFacts {
             version: "0.0.0".into(),
-            autostart: |_| false,
+            autostart: Box::new(|| false),
             permissions: Permissions::default,
-            looking_at: |_| Vec::new(),
-        });
+            downloads: Box::new(move || Some(downloads.clone())),
+            looking_at: Box::new(Vec::new),
+        };
+        let app = App::new(dirs, facts, tokio::sync::mpsc::unbounded_channel().0);
         let running: Running = start(&app, parts()).await.expect("the app starts");
         let out = with(&app).await;
         running.stop().await;

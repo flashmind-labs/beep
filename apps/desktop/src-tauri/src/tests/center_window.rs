@@ -160,8 +160,8 @@ fn a_hidden_window_is_recorded_and_a_repeated_change_dropped() {
             data: Default::default(),
             cache: Default::default(),
             home: Default::default(),
-            downloads: Default::default(),
         },
+        beep_app::test_mac::facts(),
         events,
     );
     backend.manage(OnScreen::default());

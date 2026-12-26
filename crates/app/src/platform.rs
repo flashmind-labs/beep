@@ -44,6 +44,10 @@ pub fn saves_dir(app: &App) -> Result<PathBuf> {
             .and_then(|prefs| prefs.save_folder())
             .filter(|folder| folder.is_dir());
 
-        Ok(picked.unwrap_or_else(|| app.dirs().downloads.clone()))
+        match picked {
+            Some(folder) => Ok(folder),
+            None => (app.facts().downloads)()
+                .ok_or_else(|| anyhow::anyhow!("this computer has no Downloads folder").into()),
+        }
     }
 }

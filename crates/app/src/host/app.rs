@@ -9,6 +9,7 @@ use crate::{
     disk::lock,
     error::{DesktopError, Result},
 };
+use beep_proto::node::desktop::Permissions;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -24,8 +25,24 @@ use tokio::sync::mpsc;
 pub struct Dirs {
     pub data: PathBuf,
     pub cache: PathBuf,
+    /// The user's home folder. `skill_reveal` trusts it: the note a mesh machine sends
+    /// names a folder under it, and only there is one shown.
     pub home: PathBuf,
-    pub downloads: PathBuf,
+}
+
+/// What only the host can tell of this computer. Each function is read at every call.
+pub struct HostFacts {
+    /// The app's version.
+    pub version: String,
+    /// Whether the app starts at login.
+    pub autostart: Box<dyn Fn() -> bool + Send + Sync>,
+    /// What macOS grants the app.
+    pub permissions: fn() -> Permissions,
+    /// The Downloads folder, where saves go when none was picked; `None` when there is none.
+    pub downloads: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
+    /// The labels of the windows the user looks at, which hold no notice back for what they
+    /// show.
+    pub looking_at: Box<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 /// The app, cheap to clone.
@@ -34,6 +51,7 @@ pub struct App(Arc<Inner>);
 
 struct Inner {
     dirs: Dirs,
+    facts: HostFacts,
     host: mpsc::UnboundedSender<HostEvent>,
     states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     views: Mutex<BTreeMap<String, View>>,
@@ -58,9 +76,10 @@ impl<T> Deref for State<T> {
 }
 
 impl App {
-    pub fn new(dirs: Dirs, host: mpsc::UnboundedSender<HostEvent>) -> Self {
+    pub fn new(dirs: Dirs, facts: HostFacts, host: mpsc::UnboundedSender<HostEvent>) -> Self {
         Self(Arc::new(Inner {
             dirs,
+            facts,
             host,
             states: Mutex::default(),
             views: Mutex::default(),
@@ -100,6 +119,10 @@ impl App {
 
     pub fn dirs(&self) -> &Dirs {
         &self.0.dirs
+    }
+
+    pub fn facts(&self) -> &HostFacts {
+        &self.0.facts
     }
 
     /// Asks the host for `event`. A host that stopped following drops it.

@@ -4,9 +4,8 @@
 use crate::{bar, center, error::DesktopError, platform, tray, tray::waiting::WaitingList};
 use anyhow::Context;
 use beep_app::{
-    App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, OpenTarget, Ran, Reply, Sink, View,
-    notices::WaitingRow, settings::app::HostFacts, store::ui_storage::UiStorage,
-    targets::CenterTarget,
+    App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, HostFacts, OpenTarget, Ran, Reply,
+    Sink, View, notices::WaitingRow, store::ui_storage::UiStorage, targets::CenterTarget,
 };
 use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
@@ -27,16 +26,12 @@ use tokio::sync::mpsc;
 pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
     let paths = handle.path();
     let data = paths.app_data_dir().context("finding the data folder")?;
-    // A phone, or a Linux with no user folders set up, may have neither.
+    // A phone, or a Linux with no user folders set up, may have no home.
     let home = paths.home_dir().unwrap_or_else(|_| data.clone());
-    let downloads = paths
-        .download_dir()
-        .unwrap_or_else(|_| home.join("Downloads"));
     let dirs = Dirs {
         cache: paths.app_cache_dir().context("finding the cache folder")?,
         data,
         home,
-        downloads,
     };
     let (events, mut asked) = mpsc::unbounded_channel();
     let answering = handle.clone();
@@ -50,19 +45,27 @@ pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
         })
         .context("starting the host thread")?;
 
-    let app = App::new(dirs, events);
-    app.manage(handle.clone());
-    app.manage(HostFacts {
+    Ok(App::new(dirs, facts(handle), events))
+}
+
+fn facts(handle: &AppHandle) -> HostFacts {
+    let (saving, looking) = (handle.clone(), handle.clone());
+    #[cfg(desktop)]
+    let launching = handle.clone();
+
+    HostFacts {
         version: handle.package_info().version.to_string(),
-        autostart,
+        #[cfg(desktop)]
+        autostart: Box::new(move || launching.autolaunch().is_enabled().unwrap_or(false)),
+        #[cfg(mobile)]
+        autostart: Box::new(|| false),
         #[cfg(desktop)]
         permissions: crate::machines::desktop::permissions,
         #[cfg(mobile)]
         permissions: Default::default,
-        looking_at,
-    });
-
-    Ok(app)
+        downloads: Box::new(move || saving.path().download_dir().ok()),
+        looking_at: Box::new(move || looking_at(&looking)),
+    }
 }
 
 /// Does what the backend asked, and says how it went to a caller that waits.
@@ -121,8 +124,7 @@ fn show_waiting(handle: &AppHandle, rows: Vec<WaitingRow>) {
 }
 
 /// The focused command center window, and the bar while it is open.
-fn looking_at(app: &App) -> Vec<String> {
-    let handle = app.state::<AppHandle>();
+fn looking_at(handle: &AppHandle) -> Vec<String> {
     let mut labels: Vec<String> = handle
         .webview_windows()
         .into_iter()
@@ -131,7 +133,7 @@ fn looking_at(app: &App) -> Vec<String> {
         .into_iter()
         .collect();
 
-    if bar::is_open(&handle) {
+    if bar::is_open(handle) {
         labels.push(bar::LABEL.to_owned());
     }
 
@@ -148,19 +150,6 @@ fn open(handle: &AppHandle, target: OpenTarget) -> crate::error::Result<()> {
             .map_err(anyhow::Error::from)?),
         OpenTarget::File(path) => platform::open(&path),
     }
-}
-
-#[cfg(desktop)]
-fn autostart(app: &App) -> bool {
-    app.state::<AppHandle>()
-        .autolaunch()
-        .is_enabled()
-        .unwrap_or(false)
-}
-
-#[cfg(mobile)]
-fn autostart(_: &App) -> bool {
-    false
 }
 
 /// Lets the backend reach `window`, until `App::close_view`.

@@ -15,9 +15,8 @@ fn app(fleet: &Arc<Fleet>, root: PathBuf) -> App {
         data: root.clone(),
         cache: root.clone(),
         home: root.clone(),
-        downloads: root,
     };
-    let app = App::new(dirs, mpsc::unbounded_channel().0);
+    let app = App::new(dirs, crate::test_mac::facts(), mpsc::unbounded_channel().0);
     let session = beep_fleet::Session::new(fleet.reach().clone(), beep_fleet::Options::default())
         .expect("a session");
     app.manage(fleet.clone());

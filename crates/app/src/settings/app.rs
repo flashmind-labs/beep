@@ -1,5 +1,5 @@
 //! The app's own settings: what it keeps in `state.json`, and what only the host
-//! can tell.
+//! can tell (`HostFacts`).
 
 use crate::{
     App, HostEvent, OpenTarget, State, View,
@@ -9,23 +9,9 @@ use crate::{
     machines::{ThisMacView, this_mac::Machine},
     platform::saves_dir,
 };
-use beep_proto::node::desktop::Permissions;
 use serde::Serialize;
 use std::path::PathBuf;
 use url::Url;
-
-/// What only the host can tell of this computer.
-pub struct HostFacts {
-    /// The app's version.
-    pub version: String,
-    /// Whether the app starts at login, read at each call.
-    pub autostart: fn(&App) -> bool,
-    /// What macOS grants the app, read at each call.
-    pub permissions: fn() -> Permissions,
-    /// The labels of the windows the user looks at, which hold no notice back for what they
-    /// show.
-    pub looking_at: fn(&App) -> Vec<String>,
-}
 
 #[derive(Serialize)]
 pub struct Settings {
@@ -49,12 +35,12 @@ pub struct Settings {
 }
 
 pub fn settings(app: App, prefs: State<Prefs>) -> Settings {
-    let facts = app.state::<HostFacts>();
+    let facts = app.facts();
 
     Settings {
         name: identity::computer_name(),
         version: facts.version.clone(),
-        autostart: (facts.autostart)(&app),
+        autostart: (facts.autostart)(),
         agent_notices: prefs.agent_notices(),
         forge_notices: prefs.forge_notices(),
         save_folder: saves_dir(&app).ok(),
@@ -105,7 +91,7 @@ pub fn mac_control(
     machine: State<Machine>,
     fleet: Machines,
 ) -> ThisMacView {
-    let permissions = (app.state::<HostFacts>().permissions)();
+    let permissions = (app.facts().permissions)();
     machine.view(&prefs, fleet.id(), permissions)
 }
 

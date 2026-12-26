@@ -22,8 +22,8 @@ fn backend() -> App {
             data: Default::default(),
             cache: Default::default(),
             home: Default::default(),
-            downloads: Default::default(),
         },
+        beep_app::test_mac::facts(),
         events,
     )
 }
@@ -49,7 +49,7 @@ fn a_window_that_calls_before_its_view_opened_gets_one_and_a_gone_one_none() {
 #[cfg(desktop)]
 #[test]
 fn mesh_watch_sends_to_the_channel_the_page_names() {
-    let (fleet, _dir) = tauri::async_runtime::block_on(crate::test_mac::start("build-box"));
+    let (fleet, _dir) = tauri::async_runtime::block_on(beep_app::test_mac::start("build-box"));
     let backend = backend();
     let session = beep_fleet::Session::new(fleet.reach().clone(), beep_fleet::Options::default())
         .expect("a session");

@@ -41,9 +41,8 @@ fn call(args: Map<String, Value>) -> Call {
         data: PathBuf::new(),
         cache: PathBuf::new(),
         home: PathBuf::new(),
-        downloads: PathBuf::new(),
     };
-    let app = App::new(dirs, events);
+    let app = App::new(dirs, crate::test_mac::facts(), events);
     let view = app.open_view(
         "a",
         Sink {

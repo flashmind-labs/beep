@@ -65,9 +65,12 @@ async fn a_project_listed_by_another_device_is_listed_here() {
         data: Default::default(),
         cache: Default::default(),
         home: Default::default(),
-        downloads: Default::default(),
     };
-    let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
+    let app = App::new(
+        dirs,
+        crate::test_mac::facts(),
+        tokio::sync::mpsc::unbounded_channel().0,
+    );
     app.manage(session);
 
     let machines = page::project_machines(app.state(), "example/repo".to_owned())

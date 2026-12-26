@@ -44,8 +44,8 @@ async fn start() -> (App, Arc<Fleet>, TempDir) {
             data: at.clone(),
             cache: at.clone(),
             home: at.clone(),
-            downloads: at,
         },
+        beep_app::test_mac::facts(),
         events,
     );
     app.manage(fleet.clone());
