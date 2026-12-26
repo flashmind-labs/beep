@@ -102,15 +102,11 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 - Keep related declarations together in existing modules. Avoid forwarding
   wrappers and single-declaration files. Put the main flow first and use
   blank lines between stages, around control flow and before tail returns.
-- Push values from their owner; never poll state Beep owns. Every timer and
-  sleep outside tests is listed in `.timers` with its kind (`retry`,
-  `debounce`, `deadline`, `outside`, `ui`, `pace`, `compat` or `poll`) and a
-  reason. `compat` asks an older peer that cannot push and names the version
-  that ends it.
-  Add a line for a new timer. A new `poll` needs the user's approval.
+- Push values from their owner; never poll state Beep owns. A new
+  poll needs the user's approval.
 - Dependencies point down: a module never imports, calls or orders what uses
   it. Upward values are pushes the upper side follows. Run `just deps` before
-  merging: it fails on a new import cycle (areas and files) or a new poll.
+  merging: it fails on a new import cycle (areas and files).
 
 ### TypeScript and React
 
