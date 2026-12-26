@@ -5,7 +5,6 @@
 import { createStore } from "zustand/vanilla";
 import { S, setView } from "../../stores/bar/core.ts";
 import { goBack } from "./leave.ts";
-import { projectWindowProps } from "../project/projectops.ts";
 import { rebindPane, startPane } from "./media.ts";
 import { drawProjectComp, pointBar, projectComp } from "../project/composer.tsx";
 import type { BarPlace } from "../../stores/project/projectbar.ts";
@@ -62,7 +61,7 @@ function drawFrame(project: string) {
   const draft = host = document.createElement("div"); draft.id = "agdraft"; body.append(draft);
   const openProject = () => goBack({ view: "projects", arg: { project } }, true);
   machine.setState("", true);
-  showSessionFrame({ head: <DraftHead windowProps={projectWindowProps(project)} project={project} openProject={openProject} machine={machine} />, field: null, body, hints: agentHints() }, false, () => { draftMessage.current = null; });
+  showSessionFrame({ head: <DraftHead project={project} openProject={openProject} machine={machine} />, field: null, body, hints: agentHints() }, false, () => { draftMessage.current = null; });
   draft.append(projectComp().form);
   bound = "";
   drawProjectComp(project);

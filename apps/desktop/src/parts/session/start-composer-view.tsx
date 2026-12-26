@@ -7,6 +7,7 @@ import { Button, Spinner } from "../../ui/kit.tsx";
 import { createPortal } from "react-dom";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type ReactNode } from "react";
 import { FieldMenu } from "./composer-ui.tsx";
+import { Icon } from "../../ui/icons.tsx";
 import { isMobile } from "../../ui/platform.ts";
 import type { ComposerWords } from "../../stores/agents/assistant-state.ts";
 
@@ -17,7 +18,7 @@ type ComposerOpen = "pick" | "host" | "folder" | "base" | "account" | null;
 
 export interface StartComposerState {
   centered: boolean; busy: boolean; welcome: string;
-  /// The project the agent starts in, named under the heading by the machine pill.
+  /// The project the agent starts in, named under the heading.
   project: string | null;
   /// The key the task field's unsent text is kept under, as `ComposeField`'s `draft`.
   draft: string | null;
@@ -30,8 +31,8 @@ export interface StartComposerState {
   stashLocked: boolean;
   harness: ReactNode; harnessDisabled: boolean; open: ComposerOpen;
   folderHidden: boolean; folderTitle: string | null;
-  /// The machine pill a caller draws itself, with `externalChoices`.
-  choiceView: ReactNode; machineView: ReactNode; choiceContents: ChoiceContents | null; attachmentView: ReactNode; uploadPicker: ReactNode;
+  /// What a caller that keeps its choices behind the harness button shows of them, with `externalChoices`.
+  choiceView: ReactNode; choiceContents: ChoiceContents | null; attachmentView: ReactNode; uploadPicker: ReactNode;
   notes: ReactNode; footer: ReactNode; /** On top of the field's box. */ above: ReactNode; under: ReactNode; extras: ReactNode; picker: ReactNode;
 }
 
@@ -41,6 +42,8 @@ export interface StartComposerActions {
   /// A pill of the new-agent form's own choices.
   choice?(which: "host" | "folder"): void;
   keyDown?(event: KeyboardEvent): void;
+  /// Picks another project to start in, from its name in the heading.
+  pickProject?(event: MouseEvent): void;
   /// The task field changed.
   input?(value: string): void;
   /// Files pasted or dropped on the composer.
@@ -114,8 +117,11 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   const sendLabel = state.centered ? state.busy ? "Starting" : "Start" : undefined;
   const heading = state.words.title ?? state.welcome;
   // Centered, the machine sits under the heading with the project; compact, it leads the choices.
-  const machine = externalChoices ? state.machineView : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
-  return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{state.project && <b>{state.project}</b>}{machine}</p></section>}
+  const machine = externalChoices ? null : <button ref={refs.machine} id={id("aghostb")} className="pill" type="button" title="The machine it runs on (Shift+Tab in the field)" aria-expanded={expanded("host")} onClick={choice("host")}>{state.choiceContents?.machine}</button>;
+  // A composer that can change its project offers the others on its name.
+  const { pickProject } = actions;
+  const project = state.project && (pickProject ? <button type="button" className="agc-project" title={state.project} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}><b>{state.project}</b><Icon name="chev" size={12} /></button> : <b>{state.project}</b>);
+  return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{project}{machine}</p></section>}
     {state.above}
     <div className={`box${state.invalid ? " err" : ""}${state.dropping ? " dropping" : ""}`} id={id("agbox")} ref={refs.box}>
       <div className="ag-att" hidden={!state.attachmentView} ref={refs.att}>{state.attachmentView}</div>
@@ -123,7 +129,7 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
         onInput={event => { grow(); actions.input?.(event.currentTarget.value); }}
         onPaste={paste}
         onKeyDown={event => { actions.keyDown?.(event.nativeEvent); if (event.currentTarget.readOnly || event.key !== "Enter" || event.shiftKey || isMobile() || event.nativeEvent.isComposing || event.defaultPrevented) return; event.preventDefault(); event.stopPropagation(); event.currentTarget.form?.requestSubmit(); }} />
-      <div className="row" ref={row}><span className="sp" /><button ref={refs.harness} id={id("agpillb")} className="pill" type="button" title="Harness, model and thinking" disabled={state.harnessDisabled} aria-expanded={expanded("pick")} onClick={actions.harness}>{state.harness}</button>{state.uploadPicker}<DictateButton field={input} host={box} /><button id={id("aggo")} className={state.centered ? "agc-send" : "dbtn pri"} type="submit" disabled={state.sendDisabled || state.stashLocked} title={state.sendTitle ?? undefined} aria-label={sendLabel}>{state.centered ? state.busy ? <Spinner /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg> : <>{state.busy ? "Starting" : "Start"}<kbd>⏎</kbd></>}</button></div>
+      <div className="row" ref={row}><span className="sp" /><button ref={refs.harness} id={id("agpillb")} className="pill" type="button" title={externalChoices ? "Agent, machine and checkout" : "Harness, model and thinking"} disabled={state.harnessDisabled} aria-haspopup={externalChoices ? "menu" : undefined} aria-expanded={expanded("pick")} onClick={actions.harness}>{state.harness}</button>{state.uploadPicker}<DictateButton field={input} host={box} /><button id={id("aggo")} className={state.centered ? "agc-send" : "dbtn pri"} type="submit" disabled={state.sendDisabled || state.stashLocked} title={state.sendTitle ?? undefined} aria-label={sendLabel}>{state.centered ? state.busy ? <Spinner /> : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg> : <>{state.busy ? "Starting" : "Start"}<kbd>⏎</kbd></>}</button></div>
       <div className="pick" id={id("agpick")} ref={refs.pick}>{state.picker}</div>{state.under}<FieldMenu /></div>
     <span className={state.error ? "cc-err" : "cc-err cc-progress"} id={id("agerr")} role="status">{state.error || state.progress}</span>
     {state.notes}

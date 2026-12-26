@@ -156,10 +156,12 @@ can differ from the browser baseline.
   an unscoped default and hide desktop-only elements by default. Extend
   existing rules and group selectors with the same treatment.
 - Use skin tokens from `skins.css`. Set control height with `--ctl-h` and
-  fills with `--ctl-fill` and `--ctl-fill-hi`. Use `--mono` at 11 to 12px for
-  chrome and small capitals for section labels. Use `--body` for titles and
-  reading text. Keep corners nearly square and reserve the accent for the
-  primary action, current item or running state.
+  fills with `--ctl-fill` and `--ctl-fill-hi`. Set chrome in `--chrome` and
+  section labels with `--label-size`, `--label-track` and `--label-case`: the
+  default skin, Calm, uses the reading face and sentence case, the others the
+  mono face and small capitals. Use `--mono` for code, paths and diffs and
+  `--body` for titles and reading text. Reserve the accent for the primary
+  action, current item or running state.
 - Give cards a faint fill and a lit top edge (`var(--lit)`). Separate rows
   and cards with space. Keep rows to one line where possible, show details
   below in mono and reveal secondary actions on hover or focus.

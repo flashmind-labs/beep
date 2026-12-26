@@ -15,6 +15,7 @@ test("a project draft keeps its terminal and dock mounted as its start, then as 
   await expect(page.locator(".pj-strip")).toBeVisible();
   await page.keyboard.press(info.project.name === "Windows" ? "Control+n" : "Meta+n");
   const draft = page.locator("#agdraft textarea"); await expect(draft).toBeFocused();
+  await page.keyboard.press(info.project.name === "Windows" ? "Control+2" : "Meta+2");
   await page.getByRole("button", { name: "+ Terminal", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "terminal_attach").length)).toBeGreaterThan(0);
   const tab = page.locator('[role="tab"][data-mtab^="term:"]');

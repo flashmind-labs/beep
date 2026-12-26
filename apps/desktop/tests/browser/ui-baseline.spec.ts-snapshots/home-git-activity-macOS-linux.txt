@@ -1,7 +1,7 @@
 body.cbody
   div.cwin [aria-label="Beep" role="main"] style(--side-w)
     aside#side.cc-side
-      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
         b "Beep"
@@ -10,6 +10,11 @@ body.cbody
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       div#side-content.cc-side-list
         div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -90,6 +95,7 @@ body.cbody
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "Home"
         span#scope
@@ -105,7 +111,7 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div#home-box.cc-box
         div#view.cc-view
-          canvas.haze.painted-art [aria-hidden="true" height="15" width="243"]
+          canvas.haze.painted-art [aria-hidden="true"]
           div.cc-mstrip
             button.m [type="button"]
               span.busy.ddot [title="Online · 2 agents running"]
@@ -118,7 +124,7 @@ body.cbody
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="false" role="tab" type="button"] "Board"
-              button [aria-selected="true" role="tab" type="button"] "PRs"
+              button [aria-selected="true" role="tab" type="button"] (focused) "PRs"
                 span.n "5"
               button [aria-selected="false" role="tab" type="button"] "Issues"
                 span.n "3"
@@ -134,90 +140,74 @@ body.cbody
                   button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
                   button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "This week"
                   button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
-                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs Recent activity" data-focused="true" data-rac data-react-aria-pressable="true" tabindex="0" type="button"] (focused)
+                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort PRs Recent activity" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
                   svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
                   span "Recent activity"
                   svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
-            div.pj-open
-              div.bd-projects
-                div
-                  section.pj-active style(order)
-                    h4
-                      button.pj-fold [aria-expanded="true" aria-label="agent/plugins 1 needs you" title="agent/plugins" type="button"]
-                        span.open.twist
-                          svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                        span.pj-active-name
-                          span "agent/"
-                          b "plugins"
-                        span.chip.wait "1 needs you"
-                        small "2"
-                      button.dbtn.pj-visit.quiet.small [aria-label="Import agent/plugins" title="Import agent/plugins" type="button"]
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    div.it.pl-row
-                      span.ic
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                      button.t [title="https://example.test/agent/plugins/412" type="button"]
-                        span.num "# 412"
-                        b "feat: add background and foreground task switch"
-                        i.pj-tag [title="plugins"] "plugins"
-                      span.r
-                        span.age "3 h"
-                    div.it.pl-row
-                      span.ic
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                      button.t [title="https://example.test/agent/plugins/398" type="button"]
-                        span.num "# 398"
-                        b "fix: keep a session's model when it resumes"
-                      span.r
-                        span.bad.chip "checks failing"
-                        span.age "1 d"
-                  section.pj-active style(order)
-                    h4
-                      button.pj-fold [aria-expanded="true" aria-label="cli/runner" title="cli/runner" type="button"]
-                        span.open.twist
-                          svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                        span.pj-active-name
-                          span "cli/"
-                          b "runner"
-                        small "1"
-                      button.dbtn.pj-visit.quiet.small [aria-label="Import cli/runner" title="Import cli/runner" type="button"]
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    div.it.pl-row
-                      span.ic
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                      button.t [title="https://example.test/cli/runner/31" type="button"]
-                        span.num "# 31"
-                        b "fix: timeouts other than the default are honoured"
-                      span.r
-                        span.age "2 d"
-                div
-                  section.pj-active style(order)
-                    h4
-                      button.pj-fold [aria-expanded="true" aria-label="docs/handbook" title="docs/handbook" type="button"]
-                        span.open.twist
-                          svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                        span.pj-active-name
-                          span "docs/"
-                          b "handbook"
-                        small "2"
-                      button.dbtn.pj-visit.quiet.small [aria-label="Import docs/handbook" title="Import docs/handbook" type="button"]
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                    div.it.pl-row
-                      span.ic
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                      button.t [title="https://example.test/docs/handbook/88" type="button"]
-                        span.num "# 88"
-                        b "docs: a shorter README and a manual"
-                      span.r
-                        span.age "1 d"
-                    div.it.pl-row
-                      span.ic
-                        svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-                      button.t [title="https://example.test/docs/handbook/85" type="button"]
-                        span.num "# 85"
-                        b "docs: sync, explained in one page"
-                      span.r
-                        span.age "2 d"
+            div.pl-run
+              div style(display)
+                div.flat.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  span#repo-https://example.test/agent/plugins/412.in [title="agent/plugins"]
+                    span.pj-active-name
+                      span "agent/"
+                      b "plugins"
+                  button.t [aria-describedby="repo-https://example.test/agent/plugins/412" title="https://example.test/agent/plugins/412" type="button"]
+                    span.num "# 412"
+                    b "feat: add background and foreground task switch"
+                    i.pj-tag [title="plugins"] "plugins"
+                  span.r
+                    span.age "3 h"
+                div.flat.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  span#repo-https://example.test/agent/plugins/398.in [title="agent/plugins"]
+                    span.pj-active-name
+                      span "agent/"
+                      b "plugins"
+                  button.t [aria-describedby="repo-https://example.test/agent/plugins/398" title="https://example.test/agent/plugins/398" type="button"]
+                    span.num "# 398"
+                    b "fix: keep a session's model when it resumes"
+                  span.r
+                    span.bad.chip "checks failing"
+                    span.age "1 d"
+                div.flat.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  span#repo-https://example.test/docs/handbook/88.in [title="docs/handbook"]
+                    span.pj-active-name
+                      span "docs/"
+                      b "handbook"
+                  button.t [aria-describedby="repo-https://example.test/docs/handbook/88" title="https://example.test/docs/handbook/88" type="button"]
+                    span.num "# 88"
+                    b "docs: a shorter README and a manual"
+                  span.r
+                    span.age "1 d"
+                div.flat.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  span#repo-https://example.test/cli/runner/31.in [title="cli/runner"]
+                    span.pj-active-name
+                      span "cli/"
+                      b "runner"
+                  button.t [aria-describedby="repo-https://example.test/cli/runner/31" title="https://example.test/cli/runner/31" type="button"]
+                    span.num "# 31"
+                    b "fix: timeouts other than the default are honoured"
+                  span.r
+                    span.age "2 d"
+                div.flat.it.pl-row
+                  span.ic
+                    svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                  span#repo-https://example.test/docs/handbook/85.in [title="docs/handbook"]
+                    span.pj-active-name
+                      span "docs/"
+                      b "handbook"
+                  button.t [aria-describedby="repo-https://example.test/docs/handbook/85" title="https://example.test/docs/handbook/85" type="button"]
+                    span.num "# 85"
+                    b "docs: sync, explained in one page"
+                  span.r
+                    span.age "2 d"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

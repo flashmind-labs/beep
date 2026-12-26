@@ -58,7 +58,7 @@ followSkin();
 
 test("system theme switches between chosen dark and light skins and syncs native window theme", async () => {
   assert.equal(systemSkin(), false);
-  assert.equal(skinId(), "linear");
+  assert.equal(skinId(), "calm");
   assert.equal(dataset.skin, undefined);
   assert.deepEqual(themeCalls, ["dark"]);
 

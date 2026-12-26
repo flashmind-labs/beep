@@ -60,7 +60,7 @@ interface Lit {
 }
 
 /// Puts the picker above its pill, right edges lined up, whole and inside the
-/// window: below the pill when it does not fit above, else cut to the roomier
+/// window: below the pill when its tallest step does not fit above, else cut to the roomier
 /// side, where its columns scroll. It is measured unplaced first, then placed,
 /// both before the frame paints.
 function usePlacement(content: string, anchor: () => HTMLElement | null) {
@@ -80,7 +80,7 @@ function usePlacement(content: string, anchor: () => HTMLElement | null) {
     const box = pick.getBoundingClientRect();
     const origin = { left: box.right - pick.offsetWidth, top: box.bottom - pick.offsetHeight };
     const frame = frameOf(pill);
-    const at = placePopover({ top: a.top - frame.top, left: a.left - frame.left, width: a.width, height: a.height }, { width: pick.offsetWidth, height: pick.offsetHeight }, frame);
+    const at = placePopover({ top: a.top - frame.top, left: a.left - frame.left, width: a.width, height: a.height }, { width: pick.offsetWidth, height: pick.offsetHeight }, frame, PICK_HEIGHT);
     setPlace({ ...at, top: at.top + frame.top - origin.top, left: at.left + frame.left - origin.left });
   }, [place]);
   useEffect(() => {
@@ -112,8 +112,8 @@ function Check() {
   return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5 9-10"/></svg>;
 }
 
-export function AgentPillContent({ agent, detail }: { agent: string; detail: string }) {
-  return <><HarnessIcon agent={agent}/><span className="txt">{detail}</span><Icon name="caretDown" size={12} /></>;
+export function AgentPillContent({ agent, detail, where = "" }: { agent: string; detail: string; where?: string }) {
+  return <><HarnessIcon agent={agent}/><span className="txt">{detail}</span>{where && <small>{where}</small>}<Icon name="caretDown" size={12} /></>;
 }
 
 export function AgentPicker({ picked, model, offered, everywhere, allowed, machineName, machineId, searchAll, rows, note, loading, failed, onRetry, onQuery, onAgent, onModel, onEffort, onFast, anchor, search }: PickerProps) {

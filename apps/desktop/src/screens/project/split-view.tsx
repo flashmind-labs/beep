@@ -73,18 +73,19 @@ export function RunningStatus({ row, doing = false }: { row: RunningAgent; doing
 }
 
 /// A project's sessions in place of the sidebar while one of them shows. Its head mirrors the
-/// sidebar's: the project's name, which goes back to its page, and the toggle back to the
-/// sidebar. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
+/// sidebar's: the project's name, which goes back to its page. The main window adds a way to `all` the
+/// projects, the button that hides the column and a new conversation in this project. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
 /// painting, a card with its branch, pull requests, issues and machines.
-export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back }: {
+export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back, all }: {
   project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[];
-  hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void;
+  hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void; all: { open(): void; start(): void } | null;
 }) {
   return <>
     <ProjectArt project={project} />
     <div className="cc-head" data-tauri-drag-region="" />
-    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button><SideToggle /></div>
-    <RailList running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
+    {all && <div className="cc-brand"><Button look="quiet" className="rail-back all" onClick={all.open}><Icon name="back" size={14} />All projects</Button><SideToggle /></div>}
+    <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button>{all && <Button look="quiet" className="ibtn" title={`New conversation in ${label}`} aria-label={`New conversation in ${label}`} onClick={all.start}><Icon name="plus" size={14} /></Button>}</div>
+    <RailList key={project} running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;
 }
@@ -202,15 +203,6 @@ const ProjectCard = memo(function ProjectCard({ project, card }: { project: stri
   </div>;
 }, (prev, next) => prev.project === next.project && prev.card.prs === next.card.prs && prev.card.issues === next.card.issues
   && prev.card.actions === next.card.actions && prev.card.failed === next.card.failed && prev.card.machines === next.card.machines);
-
-/// The lines its checkout changed, green and red, as its last turn left them.
-export function LineCounts({ changes }: { changes: RunningAgent["changes"] }) {
-  if (!changes?.additions && !changes?.deletions) return null;
-  return <span className="rail-diff" title="Lines added and removed in its checkout">
-    {!!changes.additions && <i className="dv-plus">+{changes.additions}</i>}
-    {!!changes.deletions && <i className="dv-minus">-{changes.deletions}</i>}
-  </span>;
-}
 
 /// The past sessions the rail lists; the project's page has them all.
 const RAIL_PAST = 40;

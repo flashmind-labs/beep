@@ -26,6 +26,7 @@ pub const MAX_INSTRUCTIONS: usize = 16 * 1024;
 
 /// The skins a desktop offers, as `skin.ts` lists them.
 pub const SKINS: &[&str] = &[
+    "calm",
     "flashmind",
     "linear",
     "studio",

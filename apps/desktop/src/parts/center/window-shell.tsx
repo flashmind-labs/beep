@@ -2,17 +2,20 @@
 // the pane and the pages. Modules draw into named places of it and reach its
 // elements through `windowHost`.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { createStore, useStore } from "zustand";
 import { dragHandle } from "../../ui/drag.ts";
 import { WINDOWS } from "../../ui/platform.ts";
 import { SIDEBAR, WidthGrip } from "../../ui/width-grip.tsx";
+import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { onStorageChange } from "../../ui/storage.ts";
 import { readWindowPreference, windowPreferenceKey, writeWindowPreference } from "../../ui/window-layout.ts";
 import { HazeArt } from "../../ui/painted-art.tsx";
+import { slideColumn } from "../../ui/motion.ts";
 import type { ViewName } from "../../stores/center/state.ts";
 
 /// The places of the window that modules fill.
-export type ShellPart = "opening" | "sidebar" | "mobile-back" | "project-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
+export type ShellPart = "sidebar" | "mobile-back" | "project-back" | "chat-back" | "title" | "date" | "scope" | "tools" | "usage" | "notices"
   | "mobile-settings" | "home" | "home-composer" | "voice" | "pages" | "mobile-tabs" | "palette" | "rail" | "timeline";
 
 interface Shell {
@@ -26,12 +29,14 @@ interface Shell {
   side: Side;
 }
 
-/// What takes the sidebar's place: a project's sessions while one of them shows.
+/// What takes the sidebar's place beside a conversation and in a project's own window: the project's sessions.
 export type Rail = { kind: "project"; project: string };
 
-/// The sidebar: folded to its icons or hidden altogether by the user, and the rail that takes its
-/// place, unless the user unfolded the sidebar there; `over` lays the sidebar on top of the rail.
-interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null; railHidden: boolean; over: boolean }
+/// The left column: the sidebar folded to its icons, hidden altogether by the user, or a rail in its
+/// place. With `chatHides`, set in Appearance, a conversation has the window to itself: while `inChat`,
+/// the column hides unless the user brought it back, which `inChatShown` keeps until they leave the
+/// conversations. Without it the column stays as it is on the other pages.
+interface Side { collapsed: boolean; hidden: boolean; rail: Rail | null; inChat: boolean; inChatShown: boolean; chatHides: boolean }
 
 const SIDE_HIDDEN_KEY = "beep.sideHidden";
 
@@ -49,71 +54,53 @@ const sameRail = (a: Rail | null, b: Rail | null) =>
 /// The project whose sessions the rail shows, if any.
 export const railProject = (rail: Rail | null) => rail?.project ?? null;
 
-export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null, railHidden: false, over: false } }));
+export const shell = createStore<Shell>(() => ({ view: null, timelineHasSession: false, timelineSplit: "bottom", parts: { title: "Home" }, side: { collapsed: false, hidden: loadSideHidden(), rail: null, inChat: false, inChatShown: false, chatHides: conversationAppearance.getState().hideSidebar } }));
+
+conversationAppearance.subscribe(({ hideSidebar }, was) => {
+  if (hideSidebar !== was.hideSidebar) shell.setState(({ side }) => ({ side: { ...side, chatHides: hideSidebar, inChatShown: false } }));
+});
 
 onStorageChange(key => {
   if (key !== null && key !== windowPreferenceKey(SIDE_HIDDEN_KEY) && key !== SIDE_HIDDEN_KEY) return;
   const hidden = loadSideHidden();
   if (shell.getState().side.hidden !== hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden, over: false } }));
+    shell.setState(({ side }) => ({ side: { ...side, hidden } }));
   }
 });
 
-/// Whether the sidebar shows only its icons, as the user left it. Beside a project's session the
-/// sidebar and the project's sessions take turns in its full column, so the session stays put.
-export const sideCollapsed = ({ collapsed, rail }: Side) => !rail && collapsed;
+/// Whether the left column is hidden on the page showing.
+export const sideHidden = ({ hidden, inChat, inChatShown, chatHides }: Side) => inChat && chatHides ? !inChatShown : hidden;
 
-/// The sidebar's toggle: unhides the left column when hidden, beside a rail lays the sidebar over
-/// it or takes it away, beside one standing aside shows the rail again, elsewhere folds the sidebar.
+/// Whether the sidebar shows only its icons, as the user left it. Beside a conversation it shows whole or not at all.
+export const sideCollapsed = ({ collapsed, rail, inChat }: Side) => !rail && !inChat && collapsed;
+
+/// The sidebar's toggle: unhides the left column when hidden and hides it beside a conversation, else folds or unfolds the sidebar.
 export function toggleSide() {
-  if (shell.getState().side.hidden) {
-    shell.setState(({ side }) => ({ side: { ...side, hidden: false, over: false } }));
-    saveSideHidden(false);
-    return;
-  }
+  const { side } = shell.getState();
+  if (side.inChat || side.hidden) return toggleSideHidden();
 
-  shell.setState(({ side }) => ({
-    side: !side.rail ? { ...side, collapsed: !side.collapsed }
-      : side.railHidden ? { ...side, railHidden: false, over: false }
-      : { ...side, over: !side.over },
-  }));
+  shell.setState({ side: { ...side, collapsed: !side.collapsed } });
 }
 
-/// Hides the left column altogether, or brings it back as it was (`⇧⌘E`).
+/// Hides the left column altogether, or brings it back as it was (`⇧⌘E`). Beside a conversation that has the window to itself, that lasts until the user leaves the conversations.
 export function toggleSideHidden() {
-  const next = !shell.getState().side.hidden;
-  shell.setState(({ side }) => ({ side: { ...side, hidden: next, over: false } }));
-  saveSideHidden(next);
+  const { side } = shell.getState(), focused = !!document.activeElement?.closest(".cc-side-toggle");
+  const own = side.inChat && side.chatHides;
+  const next = own ? { ...side, inChatShown: !side.inChatShown } : { ...side, hidden: !side.hidden };
+  flushSync(() => shell.setState({ side: next }));
+  if (!own) saveSideHidden(next.hidden);
+
+  // The button pressed goes with its column, which may still be sliding out: focus goes on to the one that undoes it.
+  if (focused) [...document.querySelectorAll<HTMLElement>(".cc-side-toggle")].find(button => !button.closest("[inert]") && button.checkVisibility())?.focus();
 }
 
 export function SideIcon() {
   return <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></svg></span>;
 }
 
-/// Esc beside a rail: the sidebar laid over it goes. False when there is no such step left.
-export function stepOutOfRail(): boolean {
-  const { side } = shell.getState();
-  if (!side.over) return false;
-  shell.setState({ side: { ...side, over: false } });
-  return true;
-}
-
-/// Takes the sidebar laid over a rail away, as going to another page or clicking beside it does.
-export function closeSideOver() {
-  if (shell.getState().side.over) shell.setState(({ side }) => ({ side: { ...side, over: false } }));
-}
-
-/// Shows `rail` in place of the sidebar, or the sidebar again. Opening a session from elsewhere
-/// shows its rail again.
-export function setRail(rail: Rail | null) {
-  shell.setState(now => sameRail(now.side.rail, rail) ? now : {
-    side: { ...now.side, rail, railHidden: !!rail && !!now.side.rail && now.side.railHidden, over: false },
-  });
-}
-
-/// Shows the sidebar again in place of the rail, until one of its sessions opens.
-export function hideRail() {
-  shell.setState(({ side }) => ({ side: { ...side, railHidden: true } }));
+/// Shows `rail` in place of the sidebar, or the sidebar again; `inChat` says a conversation shows beside the sidebar.
+export function setRail(rail: Rail | null, inChat: boolean) {
+  shell.setState(now => sameRail(now.side.rail, rail) && now.side.inChat === inChat ? now : { side: { ...now.side, rail, inChat, inChatShown: inChat && now.side.inChatShown } });
 }
 
 /// The window's elements other modules work in.
@@ -143,15 +130,22 @@ function SideEffects() {
   const side = useStore(shell, s => s.side);
   const view = useStore(shell, s => s.view);
   const timelineSplit = useStore(shell, s => s.timelineSplit);
-  const collapsed = sideCollapsed(side), rail = !!side.rail && !side.railHidden, over = rail && side.over, hidden = side.hidden;
+  const collapsed = sideCollapsed(side), rail = !!side.rail, hidden = sideHidden(side);
 
   useLayoutEffect(() => {
-    const win = hosts.get("side")?.parentElement;
-    win?.classList.toggle("side-hidden", hidden);
-    win?.classList.toggle("side-collapsed", !hidden && collapsed);
-    win?.classList.toggle("rail-on", rail);
-    win?.classList.toggle("side-over", !hidden && over);
-  }, [hidden, collapsed, rail, over]);
+    const side = hosts.get("side"), win = side?.parentElement;
+    if (!side || !win) return;
+    const draw = () => {
+      win.classList.toggle("side-hidden", hidden);
+      win.classList.toggle("side-collapsed", !hidden && collapsed);
+      win.classList.toggle("rail-on", rail);
+    };
+
+    if (win.classList.contains("side-hidden") === hidden) return draw();
+    // Out goes the column that showed, in comes the one that will.
+    const railSlides = hidden ? win.classList.contains("rail-on") : rail;
+    slideColumn(railSlides ? win.querySelector<HTMLElement>("#rail") : side, hosts.get("main") ?? null, draw);
+  }, [hidden, collapsed, rail]);
 
   useLayoutEffect(() => {
     const main = hosts.get("main");
@@ -159,16 +153,6 @@ function SideEffects() {
     if (view === "timeline") main.dataset.timeline = timelineSplit;
     else delete main.dataset.timeline;
   }, [view, timelineSplit]);
-
-  // A click beside the sidebar laid over the rail takes it away. The session's bar is the page's
-  // own element moved in (`adoptBar`), outside React's tree, so the listener is the DOM's.
-  useEffect(() => {
-    const main = hosts.get("main");
-    if (!over || !main) return;
-
-    main.addEventListener("pointerdown", closeSideOver);
-    return () => main.removeEventListener("pointerdown", closeSideOver);
-  }, [over]);
 
   return null;
 }
@@ -184,35 +168,32 @@ function HiddenPartSpan({ name, id, className, spanRef }: { name: ShellPart; id:
 
 function SideAside() {
   const sidebar = useStore(shell, s => s.parts.sidebar);
-  const inert = useStore(shell, s => s.side.hidden || (!!s.side.rail && !s.side.railHidden && !s.side.over));
+  const inert = useStore(shell, s => sideHidden(s.side) || !!s.side.rail);
   return <aside className="cc-side" id="side" ref={refs.side} inert={inert}>{sidebar && <HazeArt />}{sidebar}</aside>;
 }
 
 function RailAside() {
   const railKind = useStore(shell, s => s.side.rail?.kind ?? null);
-  const inert = useStore(shell, s => s.side.hidden || !(!!s.side.rail && !s.side.railHidden) || s.side.over);
+  const inert = useStore(shell, s => sideHidden(s.side) || !s.side.rail);
   const content = useStore(shell, s => s.parts.rail);
   return <aside className="cc-rail pj-list" id="rail" aria-label="Project sessions" hidden={!railKind} inert={inert}>{railKind && content}</aside>;
 }
 
-function SideShow({ place }: { place: "top" | "agent" }) {
-  const hidden = useStore(shell, s => s.side.hidden);
-  const rail = useStore(shell, s => !!s.side.rail && !s.side.railHidden);
+function SideShow() {
+  const hidden = useStore(shell, s => sideHidden(s.side));
   if (!hidden) return null;
-  const label = rail ? "Show the project's sessions" : "Show sidebar";
+  const label = "Show sidebar";
   const key = WINDOWS ? "Ctrl+Shift+E" : "⇧⌘E";
-  return <button type="button" className={`cc-side-toggle cc-side-show in-${place}`} title={`${label} (${key})`} aria-label={label} aria-expanded={false} onClick={toggleSideHidden}><SideIcon /></button>;
+  return <button type="button" className="cc-side-toggle cc-side-show" title={`${label} (${key})`} aria-label={label} aria-expanded={false} onClick={toggleSideHidden}><SideIcon /></button>;
 }
 
 function HomeBox() {
   const hidden = useStore(shell, s => s.view !== null && s.view !== "home");
-  const initial = useStore(shell, s => s.view === null);
-  const opening = useStore(shell, s => s.parts.opening);
   const home = useStore(shell, s => s.parts.home);
   const composer = useStore(shell, s => s.parts["home-composer"]);
   return <div className="cc-box" id="home-box" hidden={hidden} ref={refs.homeBox}>
-    <div className="cc-view" id="view" ref={refs.view}>{initial && opening ? opening : home}</div>
-    {(!initial || !opening) && composer}
+    <div className="cc-view" id="view" ref={refs.view}>{home}</div>
+    {composer}
   </div>;
 }
 
@@ -349,10 +330,10 @@ export function CenterWindow() {
     <WidthGrip column={SIDEBAR} id="side-grip" />
     <RailAside />
     <div className="cc-main" id="main" ref={refs.main}>
-      <SideShow place="agent" />
+      <span className="cc-chat-nav"><SideShow /><PartSlot name="chat-back" /></span>
       <PartSlot name="project-back" />
       <div className="cc-top" data-tauri-drag-region="" ref={refs.top}>
-        <SideShow place="top" />
+        <SideShow />
         <PartSlot name="mobile-back" />
         <h2 data-tauri-drag-region="" id="title"><PartSlot name="title" /></h2>
         <span id="scope"><PartSlot name="scope" /></span>

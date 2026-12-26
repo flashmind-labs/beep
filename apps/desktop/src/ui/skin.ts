@@ -17,6 +17,7 @@ interface Skin {
 }
 
 export const SKINS: readonly Skin[] = [
+  { id: "calm", name: "Calm", swatch: "#161618" },
   { id: "flashmind", name: "Flashmind", swatch: "#0d161e" },
   { id: "linear", name: "Linear", swatch: "#151617" },
   { id: "studio", name: "Studio", swatch: "#151922" },
@@ -40,7 +41,10 @@ export const SKINS: readonly Skin[] = [
   { id: "warm", name: "Warm", swatch: "#f3efe8", light: true },
 ];
 
-const DEFAULT_SKIN = "linear";
+/// The skin whose tokens `:root` holds, drawn without a `data-skin`.
+const ROOT_SKIN = "calm";
+/// The phone keeps the look it had.
+const DEFAULT_SKIN = onPhone() ? "linear" : ROOT_SKIN;
 const DEFAULT_LIGHT_SKIN = "paper";
 const KEY = "beep.skin";
 const SYSTEM_KEY = "beep.skin.system";
@@ -51,6 +55,8 @@ const SKIN_KEYS = new Set([KEY, SYSTEM_KEY, DARK_KEY, LIGHT_KEY]);
 const TOKENS_KEY = "beep.skin.tokens";
 /// A plugin skin's id in the pick.
 const PLUGIN = "plugin:";
+/// The skin a plugin skin's tokens go over, and were written for.
+const PLUGIN_BASE = "linear";
 
 interface SkinPreference {
   /// Whether the window switches between `dark` and `light` with the OS preference.
@@ -183,8 +189,8 @@ function syncWindowTheme(system: boolean, builtin: string) {
 function apply() {
   const system = systemSkin();
   const id = skinId();
-  const builtin = id.startsWith(PLUGIN) ? DEFAULT_SKIN : id;
-  if (builtin === DEFAULT_SKIN) delete document.documentElement.dataset.skin;
+  const builtin = id.startsWith(PLUGIN) ? PLUGIN_BASE : id;
+  if (builtin === ROOT_SKIN) delete document.documentElement.dataset.skin;
   else document.documentElement.dataset.skin = builtin;
 
   const tokens = id.startsWith(PLUGIN) ? pluginTokensOf(id) : new Map<string, string>();

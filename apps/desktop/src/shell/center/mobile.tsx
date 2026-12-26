@@ -9,10 +9,10 @@ import { placeWindowParts, removeWindowPart, showWindowParts } from "../../parts
 import { windowHost } from "../../parts/center/window-shell.tsx";
 import { allTerms } from "../../parts/center/allterms.ts";
 import { openTile } from "../../screens/project/tiles.tsx";
-import { pa } from "../../stores/project/barstate.ts";
+import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { HOME_TAB_EVENT, homeTab, jump } from "../../screens/center/home.tsx";
-import { currentLocation, go, goHistory, asBack } from "../../parts/center/nav.ts";
-import { drawRail, paneOn } from "./sidebar.tsx";
+import { currentLocation, drawTop, go, goHistory, asBack } from "../../parts/center/nav.ts";
+import { drawSide, paneOn } from "./sidebar.tsx";
 import { openProjects } from "../../parts/project/addflow.ts";
 import { openSettings } from "../settings/sheet.ts";
 import { activeTab, backTo, fullScreen, TABS, type MobileAt, type MobileTab } from "./mobile-state.ts";
@@ -102,7 +102,10 @@ function apply() {
   document.body.classList.toggle("mobile", on);
   watchPage(on);
   syncMobile();
-  drawRail();
+  drawSide();
+  // Projects has cards in one layout and a list in the other, each with its own head.
+  drawTop();
+  projectChanged.notify();
 }
 
 /// A long press opens the menu a right-click does, in either layout on a phone: the touch webviews send no `contextmenu`

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, startButton } from "./harness.ts";
 import type { MachineDetail, SyncDetail } from "../../src/parts/project/filesync.ts";
 import type { TerminalRow } from "../../src/stores/terminals/terminal-state.ts";
 
@@ -244,12 +244,14 @@ test("the project composer offers hosts that reconnect while it stays open", asy
   const projects = ["build-box", "studio"].map(id => ({ name: projectName, url: "https://example.test/example/widget", machine_id: id, machine_name: id, folder: "/srv/project", cloned: true }));
   await openDesktop(page, false, { ...responses, agent_hosts: [host("build-box")], center_home: { machines: [], projects, running: [], needs_you: [] } });
   await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
-  const picker = page.locator(".cc-pjc").getByRole("button", { name: /build-box/ });
-  await expect(picker).toBeVisible();
+  const picker = page.locator(".cc-pjc").locator(startButton);
+  await expect(picker).toHaveText("Codex");
   await page.evaluate(hosts => {
     window.__navigation.notify("machines", [{ command: "agent_hosts", value: hosts }]);
   }, [host("build-box"), host("studio")]);
+  await expect(picker).toHaveText("Codexbuild-box");
   await picker.click();
+  await page.getByRole("menuitem", { name: "Machine" }).click();
   await expect(page.getByRole("menuitem", { name: "studio", exact: true })).toBeVisible();
 });
 

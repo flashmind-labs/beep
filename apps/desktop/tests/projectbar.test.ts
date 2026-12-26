@@ -64,8 +64,8 @@ test("a target starts on its named or existing branch", () => {
   const pr = { kind: "pr" as const, number: 41, branch: "fix/login", task: null };
   assert.deepEqual(targetPlan(issue), { named_worktree: { base: "main", branch: "issue-52-crash" } });
   assert.deepEqual(targetPlan(pr), { branch_worktree: { branch: "fix/login" } });
-  assert.deepEqual(targetCheckout(issue), { label: "New worktree", sub: "from main" });
-  assert.deepEqual(targetCheckout(pr), { label: "Worktree fix/login", sub: "PR #41" });
+  assert.equal(targetCheckout(issue), "New worktree");
+  assert.equal(targetCheckout(pr), "Worktree fix/login");
   assert.deepEqual(targetFolders(pr, "/srv/widget/"), ["/srv/widget/.worktrees/fix-login"]);
   assert.deepEqual(targetFolders(pr, "/srv/widget", "/srv/other/"), ["/srv/widget/.worktrees/fix-login", "/srv/other"]);
 });
@@ -86,10 +86,10 @@ test("a session already in the target's worktree is found, newest first", () => 
 test("a review starts in the current checkout or points to its earlier session", () => {
   const target: BarTarget = { kind: "review", task: { kind: "review", number: 41 }, earlier: null };
   assert.equal(targetPlan(target), null);
-  assert.deepEqual(targetCheckout(target), { label: "Current checkout", sub: "PR #41" });
+  assert.equal(targetCheckout(target), "Current checkout");
 
   const earlier = { machine_id: "b", machine_name: "build-box", agent: "codex", id: "s1", cwd: "/w", status: "ended", external: false };
-  assert.deepEqual(targetCheckout({ ...target, earlier }), { label: "Earlier review", sub: "PR #41" });
+  assert.equal(targetCheckout({ ...target, earlier }), "Earlier review");
 });
 
 const PR = { number: 41, title: "Login screen copy", url: "https://github.com/acme/widget/pull/41", mine: true };

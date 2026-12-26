@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { openDesktop, projectName, showSide, seedUiStorage } from "./harness.ts";
 
 const opened = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_open_window").map(call => call.args.alone));
 
@@ -55,19 +55,12 @@ test("palette project results open a separate window and close search", async ({
     await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
   }
   expect(await opened(page)).toEqual([{ kind: "project", project: projectName }, { kind: "project", project: projectName }]);
-  await expect(page.getByRole("tab", { name: "Board", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
 });
 
-
-test("draft project breadcrumbs support window gestures", { tag: "@windows" }, async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await expect(page.locator(".pj-strip")).toBeVisible();
-  await page.keyboard.press(test.info().project.name === "Windows" ? "Control+n" : "Meta+n");
-  await gestures(page, page.locator("#agproj"));
-});
 
 test("Git Open project buttons keep the repository list in place", async ({ page }) => {
+  await seedUiStorage(page, { "beep.git.sort": "repository" });
   const item = { host: "example.test", repo: projectName, number: 1, title: "Example change", kind: "issue", url: "https://example.test/example/widget/issues/1", updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] };
   await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item] } });
   await page.getByRole("tab", { name: /^Issues/ }).click();
@@ -121,8 +114,9 @@ test("a restored project window returns to its conversation and divider size", a
   await other.setViewportSize({ width: 1600, height: 1000 });
   await openDesktop(other, false, { center_window_alone: { kind: "project", project: projectName } }, "project-other");
   await other.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  const seeded = await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"]);
   await other.locator("#agdiv-right").press("ArrowRight");
-  expect(await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"] ?? null)).toBeNull();
+  expect(await other.evaluate(() => window.__navigation.storage()["beep.mediaPane.window"])).toBe(seeded);
   await page.addInitScript(() => { window.__BEEP_RESTORING_WINDOW__ = true; });
   await page.reload();
   await expect(divider).toBeVisible();
@@ -219,20 +213,13 @@ test("items whose project already has a window open show an open-window icon and
   await expect(page.getByRole("option", { name: /^Widget session/ }).locator(".cc-win-ic")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // Projects overview marks the active project group, its session row, and its overview card, and hands off card clicks.
+  // The Projects page marks the project's card, and hands off a click on its name.
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const activeWidget = page.locator(".pj-active").filter({ hasText: projectName });
-  const activeOther = page.locator(".pj-active").filter({ hasText: otherProject });
-  await expect(activeWidget.locator(".pj-visit .cc-win-ic")).toBeVisible();
-  await expect(activeWidget.locator(".cc-line .cc-win-ic")).toBeVisible();
-  await expect(activeOther.locator(".cc-win-ic")).toHaveCount(0);
+  const rows = page.locator(".pj-box"), widgetRow = rows.filter({ hasText: projectName });
+  await expect(widgetRow.locator(".cc-win-ic")).toBeVisible();
+  await expect(rows.filter({ hasText: otherProject }).locator(".cc-win-ic")).toHaveCount(0);
 
-  const widgetCard = page.locator('.pj-card[title="example/widget"]');
-  const otherCard = page.locator('.pj-card[title="other/repo"]');
-  await expect(widgetCard.locator(".cc-win-ic")).toBeVisible();
-  await expect(otherCard.locator(".cc-win-ic")).toHaveCount(0);
-
-  await widgetCard.click();
+  await widgetRow.locator(".open").click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "center_open_other").at(-1)?.args.project)).toBe(projectName);
   await expect(page.locator(".pj-strip")).toHaveCount(0);
 
@@ -267,8 +254,9 @@ test("Cmd+Shift+N detaches the current project conversation and opens it directl
   // The main window keeps its current conversation open.
   await expect(page.locator("#agmsg")).toBeVisible();
 
-  // Right-clicking the session in the project rail also offers Open in New Window.
+  // Right-clicking the conversation in the left column also offers Open in New Window.
   const before = (await opened(page)).length;
+  await showSide(page);
   await page.locator("#rail .pj-li").first().click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Open in New Window" })).toBeVisible();
   await page.getByRole("menuitem", { name: "Open in New Window" }).click();

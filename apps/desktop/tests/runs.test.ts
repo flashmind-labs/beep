@@ -42,7 +42,7 @@ test("Fix this starts on the run's branch, or a new one from the default branch 
   const onBranch = runTarget(run(), list);
   assert.deepEqual(onBranch, { kind: "run", number: 409, branch: "bump-gradle", task: { kind: "run", workflow: "CI", number: 409 } });
   assert.deepEqual(targetPlan(onBranch), { branch_worktree: { branch: "bump-gradle" } });
-  assert.deepEqual(targetCheckout(onBranch), { label: "Worktree bump-gradle", sub: "run #409" });
+  assert.equal(targetCheckout(onBranch), "Worktree bump-gradle");
   const onMain = runTarget(run({ branch: "main" }), list);
   assert.deepEqual(onMain, { kind: "issue", number: 409, branch: "fix-run-409", base: "main", task: { kind: "run", workflow: "CI", number: 409 } });
   assert.deepEqual(targetPlan(onMain), { named_worktree: { base: "main", branch: "fix-run-409" } });

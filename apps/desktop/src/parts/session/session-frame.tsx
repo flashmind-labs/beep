@@ -17,7 +17,7 @@ import { MoveBar, MoveBox, MoveHere } from "./move-view.tsx";
 import { FieldAttachments, FieldControl, FieldMenu, FieldQueue, modelPickHost, StopButton, useFieldDrop, WorkLine } from "./composer-ui.tsx";
 import { cancelContinue, continuing } from "./continue-here.ts";
 import { ComposerPresence, PluginSlot, SessionHeaderSlot } from "../plugins/slot-view.tsx";
-import { Button, Spinner } from "../../ui/kit.tsx";
+import { Button, LineCounts, Spinner } from "../../ui/kit.tsx";
 import type { ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import type { Persona, SessionUsage } from "../../stores/agents/agents-state.ts";
 import { PersonaTag } from "../project/customagents-view.tsx";
@@ -26,15 +26,23 @@ function SessionEditors() {
   return useStore(sessionEditors);
 }
 
-export function DraftHead({ project, openProject, machine, windowProps = null }: { windowProps?: ProjectWindowProps | null; project: string; openProject(): void; machine: StoreApi<string> }) {
+/// The start page's header. A desktop leaves the project and machine out: the heading below names them.
+export function DraftHead({ project, openProject, machine }: { project: string; openProject(): void; machine: StoreApi<string> }) {
   const here = useStore(machine);
-  return <><span className="tt"><b><Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{project}</Button></b><small id="aghere">{here}</small></span><span id="agedit" className="agedit"><SessionEditors /></span></>;
+  return <><span className="tt agdraft-at"><b><Button look="plain" className="agproj" id="agproj" onClick={openProject}>{project}</Button></b><small id="aghere">{here}</small></span><span id="agedit" className="agedit"><SessionEditors /></span></>;
 }
+
+type LineChanges = { additions: number; deletions: number } | null;
 
 interface SessionHeadProps {
   agent: string; title: string; folder: string; branch: string; cwd: string; machine: string; usage: SessionUsage | null;
   /// The custom agent it runs as.
   persona: Persona | null;
+  /// The lines its checkout changed, which open Changes.
+  changes: LineChanges;
+  showChanges(): void;
+  /// Opens the menu that holds what the header leaves out.
+  menu(event: MouseEvent): void;
   /// The session's machine id and its id, for plugins.
   machineId: string; session: string;
   /// The session's machine, harness and id, which the move views follow.
@@ -46,11 +54,12 @@ interface SessionHeadProps {
   saveTitle: ((value: string) => Promise<void>) | null;
 }
 
-export function SessionHead({ agent, title, folder, branch, persona, openProject, windowProps = null, cwd, machine, usage, moveKey, saveTitle, machineId, session }: SessionHeadProps) {
-  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt"><SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} /><small className="aglocation" title={cwd}><span className="agfolder">{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small></span><SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className="aguse" title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small><span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span></>;
+export function SessionHead({ agent, title, folder, branch, persona, openProject, windowProps = null, cwd, machine, usage, moveKey, saveTitle, machineId, session, changes, showChanges, menu }: SessionHeadProps) {
+  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt"><SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} /><small className="aglocation" title={cwd}><span className="agfolder">{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small></span><SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className="aguse" title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small>{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span><Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button></>;
 }
 
-/// A session's usage in its header: a meter of the context, then the tokens and the spend.
+/// A session's usage in its header: a meter of the context, then the tokens and the spend. A
+/// desktop shows the meter alone, once the context runs full: its menu has the rest.
 function UsageBits({ usage }: { usage: SessionUsage }) {
   const { context, tokens, spend } = usage;
   const fill: CSSProperties & { "--pct": string } = { "--pct": `${Math.min(100, context?.percent ?? 0)}%` };
@@ -58,10 +67,10 @@ function UsageBits({ usage }: { usage: SessionUsage }) {
 }
 
 /// Redraws the session head with `change`; false when the frame shows no session head.
-export function updateSessionHead(change: Partial<Pick<SessionHeadProps, "title" | "folder" | "branch" | "usage" | "machine" | "persona">>) {
+export function updateSessionHead(change: Partial<Pick<SessionHeadProps, "title" | "folder" | "branch" | "usage" | "machine" | "persona" | "changes">>) {
   const owner = frameOwner(), head = owner?.frame.head;
   if (!owner || !isValidElement<SessionHeadProps>(head) || head.type !== SessionHead) return false;
-  const unchanged = Object.entries(change).every(([key, value]) => key === "usage" || key === "persona"
+  const unchanged = Object.entries(change).every(([key, value]) => key === "usage" || key === "persona" || key === "changes"
     ? JSON.stringify(head.props[key]) === JSON.stringify(value)
     : head.props[key as keyof typeof change] === value);
   if (unchanged) return true;

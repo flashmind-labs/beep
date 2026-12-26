@@ -5,16 +5,21 @@ body.cbody
       canvas.lilies.painted-art [aria-hidden="true" height="426" width="240"]
       div.cc-head
       div.cc-brand
+        button.all.dbtn.quiet.rail-back [type="button"] "All projects"
+          svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+        button.cc-side-toggle [aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar" type="button"]
+          span
+            svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
+      div.cc-brand
         button.dbtn.quiet.rail-back [aria-label="example/widget" title="Back to example/widget" type="button"]
           span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
           span.pj-active-name
             span "example/"
             b "widget"
-        button.cc-side-toggle [aria-expanded="true" aria-label="Show the sidebar" title="Show the sidebar" type="button"]
-          span
-            svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
+        button.dbtn.ibtn.quiet [aria-label="New conversation in example/widget" title="New conversation in example/widget" type="button"]
+          svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       input.ip-field.rail-filter [aria-label="Filter sessions" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter sessions" spellcheck="false" type="search" value] value=""
-      div.rail-scroll [data-clear="true"]
+      div.rail-scroll
         h4 "Working"
           span.n "1"
         div.rail-live
@@ -58,6 +63,9 @@ body.cbody
           span "Machines"
           small "1/1"
     div#main.cc-main
+      span.cc-chat-nav
+        button.dbtn.ibtn.quiet [aria-label="Back" title="Back (⌘[)" type="button"]
+          svg [aria-hidden="true" fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="16"]
       div.cc-top
         h2#title "Coding agents"
         span#scope
@@ -100,6 +108,8 @@ body.cbody
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell
               div#agmain.agmain
                 div#agconv.agconv
@@ -168,14 +178,7 @@ body.cbody
                     div [data-agent-menu-slot="true"] style(display)
                   div#agpickm
                   div.agkeys
-                    div.dhints.slim
-                      span "stop"
-                        kbd "⌘."
-                      span "back"
-                        kbd "esc"
                     span.prompt-stash-slot [data-stash-project="example/widget"]
-                    details#agshortcuts
-                      summary "Show more"
               div#agdiv-right.agdiv [aria-orientation="vertical" data-dock="right" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
               div#agright.agright style(flex-basis)
                 aside#agpane-right.agpane [data-dock="right" tabindex="-1"]

@@ -210,6 +210,8 @@ test("past sessions load older pages on demand in the Sessions tab and project r
   await openDesktop(page, false, {
     project_sessions: { sessions: firstPage, more: true },
     project_sessions_more: { sessions: [...firstPage, ...secondPage], more: true },
+    // Only a project window has the rail.
+    center_window_alone: { kind: "project", project: projectName },
   });
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
   await expect(page.locator(".pj-det .pv-row")).toHaveCount(20);

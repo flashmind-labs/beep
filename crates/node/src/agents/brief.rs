@@ -84,7 +84,10 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
         "- **Devices**: use `device_*` to boot, screenshot, and drive Android \
          emulators/phones and iOS simulators (shown in the Device tab).\n\
          - **Delegation & review**: `start_agent` starts a linked agent on any machine that \
-         replies here (omit `harness` and `model` to reuse yours unless asked otherwise); \
+         replies here (omit `harness` and `model` to reuse yours unless asked otherwise). \
+         When a request holds separate pieces of work, start one agent per piece in parallel, \
+         each in its own `worktree`, and do small work yourself. When an agent reports, tell \
+         the user in one line what is ready, what needs them or what failed; \
          `read_session_transcript` reads other sessions; \
          `review` runs a read-only diff review; `ask_user` pauses for the user on desktop \
          and phone.\n\

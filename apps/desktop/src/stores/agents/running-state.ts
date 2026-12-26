@@ -43,7 +43,7 @@ const activelyWorking = (r: { status?: string; subagents?: number }) =>
 
 /// When a Running now row last moved: now for an agent in a turn or waiting on
 /// subagents, else its last step or reply (its end, once it stopped).
-const runningAt = (r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number }) =>
+export const runningAt = (r: Pick<RunningAgent, "started_at" | "last_activity"> & { status?: string; subagents?: number }) =>
   activelyWorking(r) ? Date.now() : r.last_activity || r.started_at;
 
 /// Whether a running session has been active since `since` (milliseconds):
@@ -76,6 +76,13 @@ export function runningWhen(r: Parameters<typeof runningAt>[0]) {
 /// Running now rows, the one that moved last first.
 export function byRecent<T extends Parameters<typeof runningAt>[0]>(rows: readonly T[]) {
   return [...rows].sort((a, b) => runningAt(b) - runningAt(a));
+}
+
+/// The conversation used last first. Those at work are all used now, so they keep an order of their own.
+export function byUse(a: RunningAgent, b: RunningAgent) {
+  const used = activelyWorking(a) && activelyWorking(b) ? 0 : runningAt(b) - runningAt(a);
+
+  return used || a.id.localeCompare(b.id);
 }
 
 /// What names a Running now row across redraws.

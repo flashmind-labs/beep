@@ -5,7 +5,7 @@ import { WINDOWS, onPhone, isMobile } from "../../ui/platform.ts";
 import { onClosing } from "../../stores/agents/closing.ts";
 import { plural } from "../../ui/format.ts";
 import { openPalette } from "./palette.tsx";
-import { S, type View } from "../../stores/bar/core.ts";
+import { S, type View, windowRequests } from "../../stores/bar/core.ts";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { ALL } from "../../stores/terminals/terminal-list.ts";
 import { state, stuck, type SidebarGroup, groups, listsChanged, sessionsChanged, syncChanged } from "../../stores/center/state.ts";
@@ -19,10 +19,13 @@ import { openAddMachine, openProjects, addProject } from "../../parts/project/ad
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
 import { IC, Icon } from "../../ui/icons.tsx";
+import { Button } from "../../ui/kit.tsx";
+import { useStore } from "zustand";
+import { goPrevious } from "../../parts/session/leave.ts";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
-import { type Rail, railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
+import { type Rail, railProject, setRail, shell, sideHidden } from "../../parts/center/window-shell.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink } from "./sidebar-shell.tsx";
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
@@ -50,28 +53,62 @@ export function paneOn(): { view: View | null } {
 /// The project on screen, its page or a session of it, and the machine
 /// its start input opens on; null elsewhere.
 export function projectHere() {
-  const on = paneOn();
-  if (on.view === "agent" && AG.draft) return { project: AG.draft, machine: null };
+  const page = currentLocation(), arg = page?.view === "pane" ? page.arg : null;
+  const target = arg && typeof arg === "object" ? arg : null, wanted = target && "agent" in target ? target.agent : null;
+  // A conversation being opened is the page's own, while the pane still holds the last one.
+  const view = chatOpening ? "agent" : paneOn().view;
+  const draft = !chatOpening ? AG.draft : target && "draft" in target ? target.draft.project : null;
+  if (view === "agent" && draft) return { project: draft, machine: null };
   // The session on screen, which the pane may have moved to since the window opened it.
-  const page = currentLocation();
-  const target = page?.view === "pane" ? page.arg : null;
-  const open = AG.page?.session ?? (target && typeof target === "object" && "agent" in target ? target.agent : null);
-  const agent = on.view === "agent" && open ? { machine_id: open.machine_id, cwd: open.cwd, main: placeOf(open)?.main } : null;
-  return newChatTarget({ shown: currentLocation()?.view ?? null, picked: state.picked, view: on.view, agent, mac: MACHINES.mac?.id }, state.home?.projects);
+  const open = chatOpening ? wanted : AG.page?.session ?? wanted;
+  const agent = view === "agent" && open ? { machine_id: open.machine_id, cwd: open.cwd, main: placeOf(open)?.main } : null;
+  return newChatTarget({ shown: page?.view ?? null, picked: state.picked, view, agent, mac: MACHINES.mac?.id }, state.home?.projects);
 }
 
 pluginsStore.subscribe((now, was) => { if (now.views !== was.views) drawSide(); });
 
-/// Draws a project's sessions in place of the sidebar while one of them shows, or the sidebar again. The project's page opened from them keeps
-/// them beside it. A project window, which has no sidebar, shows its project's sessions on every
-/// page. The phone layout has no column for them. Their reads redraw only this.
+/// Whether the page being opened is a conversation, until the pane shows it; null once it does.
+let chatOpening: boolean | null = null;
+
+/// Whether a conversation shows beside the main window's sidebar, or is about to.
+const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocation()?.view === "pane" && (chatOpening ?? S.view === "agent");
+
+/// The page wanted opens a conversation, or not, and null once it shows: the sidebar steps aside before the page draws, so
+/// it is laid out once, at the width it keeps.
+export function openingChat(on: boolean | null) {
+  chatOpening = on;
+  drawRail();
+}
+
+/// The project whose sessions take the left column: a project window's own, or that of the conversation
+/// on screen while the column shows, so a hidden one reads nothing. One just hidden keeps
+/// them while it slides out. The phone layout has no column for them.
+function railNow(): Rail | null {
+  if (onPhone() || isMobile()) return null;
+  const { side } = shell.getState(), alone = aloneProject();
+  if (alone) return { kind: "project", project: alone };
+
+  const project = inChat() ? projectHere()?.project : null;
+  if (!project || !projectRows()?.some(row => row.name === project)) return null;
+  return !sideHidden({ ...side, inChat: true }) || railProject(side.rail) === project ? { kind: "project", project } : null;
+}
+
+// Brought back beside a conversation, the column draws its project's sessions.
+shell.subscribe((now, was) => { if (now.side.inChat && !sideHidden(now.side) && sideHidden(was.side)) drawRail(); });
+
+/// Leaves the conversation the window is given to, beside the button that shows the sidebar.
+function ChatBack() {
+  const on = useStore(shell, s => s.side.inChat);
+  return on && <Button look="quiet" className="ibtn" title={`Back${WINDOWS ? " (Ctrl+[)" : " (⌘[)"}`} aria-label="Back" onClick={goPrevious}><Icon name="back" size={16} /></Button>;
+}
+
+placeWindowParts({ "chat-back": <ChatBack /> });
+
+/// Draws the project's sessions in the left column, in place of the sidebar, or the sidebar again.
+/// Their reads redraw only this.
 export function drawRail() {
-  const view = currentLocation()?.view, side = shell.getState().side, shown = railProject(side.rail);
-  const project = aloneProject() ?? (windowAlone ? null : view === "pane" ? projectHere()?.project ?? null
-    : view === "projects" && shown && !side.railHidden && state.picked === shown ? shown : null);
-  const rail: Rail | null = onPhone() || isMobile() ? null
-    : project ? { kind: "project", project } : null;
-  setRail(rail);
+  const rail = railNow();
+  setRail(rail, inChat());
   syncProjectFollow();
   placeWindowParts({ rail: rail ? projectRail(rail.project, openKey()) : null });
 }
@@ -83,7 +120,7 @@ sessionsRead.add(() => {
 /// The running key of the session on screen; null for a draft or none.
 const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.machine_id, id: AG.open.session }) : null;
 
-// ⌃Tab in a project's session opens the next of its running sessions, in the rail's order and
+// ⌃Tab in a project's session opens the next of its running sessions, in the order listed beside it and
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
@@ -99,6 +136,7 @@ document.addEventListener("keydown", e => {
 export function drawSide() {
   const home = state.home, location = currentLocation()?.view;
   const links: SideLink[] = [
+    { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: shortcut("Ctrl+N", "⌘N") },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
     { svg: IC.home, label: "Home", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
   ];

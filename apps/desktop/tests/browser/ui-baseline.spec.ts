@@ -20,7 +20,7 @@
 
 import { EMPTY } from "../../src/stores/settings/flsh-state.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, projectName, seedUiStorage } from "./harness.ts";
+import { openDesktop, openStartForm, projectName, seedUiStorage, showSide } from "./harness.ts";
 import { audit, auditing } from "./ui-audit.ts";
 
 /// The frozen wall clock every state renders at.
@@ -327,25 +327,21 @@ test("home PRs and issues sorted", async ({ page }) => {
     await page.getByRole("button", { name: kind }).click();
     await page.getByRole("menuitemradio", { name: label }).click();
   };
-  // The groups sit in two columns, each with its place in the sort as its order.
-  const numbers = (list: string) => page.locator(`#sec-${list} .pj-active`).evaluateAll(groups => groups
-    .sort((a, b) => Number(getComputedStyle(a).order) - Number(getComputedStyle(b).order))
-    .flatMap(group => [...group.querySelectorAll(".num")].map(number => number.textContent)));
+  const numbers = (list: string) => page.locator(`#sec-${list} .it .num`).allTextContents();
   await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] } });
   await page.getByRole("tab", { name: /^PRs\s+5$/ }).click();
-  await expect(page.locator("#sec-prs .pj-active")).toHaveCount(3);
-  // The sort orders the cards, then each card's items.
-  await sortBy(/Sort PRs/, "Recent activity");
-  await expect.poll(() => numbers("prs")).toEqual(["#412", "#398", "#88", "#85", "#31"]);
+  // One list across the repositories, by latest activity until another order is picked.
+  await expect.poll(() => numbers("prs")).toEqual(["#412", "#398", "#88", "#31", "#85"]);
   await baseline(page, "home-git-activity");
   await sortBy(/Sort PRs/, "Newest");
   await expect.poll(() => numbers("prs")).toEqual(["#31", "#85", "#88", "#398", "#412"]);
 
   await page.getByRole("tab", { name: /^Issues\s+3$/ }).click();
-  await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
   await expect.poll(() => numbers("issues")).toEqual(["#12", "#14", "#377"]);
   await sortBy(/Sort issues/, "Recent activity");
   await expect.poll(() => numbers("issues")).toEqual(["#14", "#377", "#12"]);
+  await sortBy(/Sort issues/, "By repository");
+  await expect(page.locator("#sec-issues .pj-active")).toHaveCount(3);
 });
 
 test("sidebar groups folded and collapsed", async ({ page }) => {
@@ -365,7 +361,7 @@ const groups = [{ id: "g", name: "Client work", paths: ["srv/example"] }];
 test("projects overview grouped", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, project_groups: groups });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator(".pj-card")).toHaveCount(3);
+  await expect(page.locator(".pj-box")).toHaveCount(3);
   await baseline(page, "projects-grouped");
 });
 
@@ -388,7 +384,7 @@ test("projects overview search", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   await page.getByRole("searchbox", { name: "Search projects" }).fill("gadget");
-  await expect(page.locator(".pj-card")).toHaveCount(1);
+  await expect(page.locator(".pj-box")).toHaveCount(1);
   await baseline(page, "projects-search");
   await page.getByRole("searchbox", { name: "Search projects" }).fill("nothing");
   await expect(page.getByText("No projects match.")).toBeVisible();
@@ -728,6 +724,8 @@ test("settings pi", async ({ page }) => {
   await expect(settings.getByRole("combobox", { name: "pi model" })).toHaveValue("vendor/model");
   await expect(settings.getByText("filtered")).toBeVisible();
   await settings.getByRole("heading", { name: "pi defaults" }).scrollIntoViewIfNeeded();
+  // The dropdowns load on their own.
+  await expect(page.getByRole("button", { name: "pi thinking level high" })).toBeVisible();
   await baseline(page, "settings-pi");
 });
 
@@ -792,8 +790,8 @@ for (const section of [null, "Agents", "Appearance"] as const) {
 
 // Agent session
 
-test("narrow window folds the right pane to its tabs, which open it over the conversation", async ({ page }) => {
-  await page.setViewportSize({ width: 1000, height: 832 });
+test("a narrow window folds the right pane to its tabs, which open it over the conversation", async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 832 });
   await openAgent(page);
   const strip = page.locator("#agpstrip-right"), pane = page.locator("#agpane-right");
   await expect(strip.getByRole("tab", { name: "Changes" })).toBeVisible();
@@ -1161,16 +1159,18 @@ test("home with nothing running", async ({ page }) => {
   await baseline(page, "home-empty");
 });
 
-// The frozen clock is on a day of the sunrise. The paintings of the three days after it:
+// The frozen clock is on a day of the sunrise. The paintings of the three days after it, in a skin that shows them:
 for (const [day, scene] of [[1, "haystacks"], [2, "lilies"], [3, "parliament"]] as const) {
   test(`home with nothing running, under the ${scene}`, async ({ page }) => {
     await page.clock.setFixedTime(NOW + day * 86_400_000);
+    await seedUiStorage(page, { "beep.skin": "linear" });
     await openDesktop(page, false, { center_home: { ...home, running: [], needs_you: [] }, agent_sessions: [], project_sessions: [], projects_sessions: [] });
     await expect(page.locator(`.painted-empty > canvas.painted-art.${scene}`)).toBeVisible();
   });
 
   test(`start screen under the ${scene}`, async ({ page }) => {
     await page.clock.setFixedTime(NOW + day * 86_400_000);
+    await seedUiStorage(page, { "beep.skin": "linear" });
     await openDesktop(page, false, { center_home: home });
     await page.evaluate(() => { Math.random = () => 0; });
     await openStartForm(page);
@@ -1258,7 +1258,8 @@ test("agent split session", async ({ page }) => {
   });
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("The query string now survives the redirect.")).toBeVisible();
-  await page.locator("#rail").getByRole("button", { name: /Update the changelog/ }).click({ button: "right" });
+  await showSide(page);
+  await page.locator("#rail .pj-li").filter({ hasText: "Update the changelog" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
   await expect(page.locator("#agpane-right .agsplit")).toContainText("Changelog updated for 0.9.0.");
   await baseline(page, "agent-split-session");

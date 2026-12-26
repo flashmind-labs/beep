@@ -198,7 +198,11 @@ test("a pane that narrows narrows the grid", async ({ page }) => {
 test("a steady cursor stays drawn", async ({ page }) => {
   await open(page);
   await page.evaluate(() => { window.term.screen.focus(); window.term.write("\x1b[2 q"); });
-  const cursor: [number, number, number] = [0x5e, 0x6a, 0xd2];
+  // The cursor takes the skin's accent.
+  const cursor = await page.evaluate((): [number, number, number] => {
+    const hex = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+    return [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number];
+  });
 
   // Across several blink periods.
   for (let i = 0; i < 6; i++) {

@@ -10,6 +10,11 @@ body.cbody.mb-full.mobile
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       div#side-content.cc-side-list
         div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -64,6 +69,7 @@ body.cbody.mb-full.mobile
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         button.mb-back [aria-label="Back" type="button"]
           svg [aria-hidden="true" fill="none" height="22" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="22"]
@@ -97,6 +103,8 @@ body.cbody.mb-full.mobile
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell.mb-log.narrow
               div#agmain.agmain
                 nav#agmnav.agmnav
@@ -196,14 +204,7 @@ body.cbody.mb-full.mobile
                     div [data-agent-menu-slot="true"] style(display)
                   div#agpickm
                   div.agkeys
-                    div.dhints.slim
-                      span "stop"
-                        kbd "⌘."
-                      span "back"
-                        kbd "esc"
                     span.prompt-stash-slot [data-stash-project="example/widget"]
-                    details#agshortcuts
-                      summary "Show more"
                 div#agdiv-bottom.agdiv [aria-orientation="horizontal" data-dock="bottom" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]
                 aside#agpane-bottom.agpane [data-dock="bottom" tabindex="-1"] style(flex-basis)
                   div.agpane-content

@@ -48,8 +48,7 @@ export interface PickerOpts {
 
 /// The pill's inside: the harness badge, thinking level and model.
 export function pillContent(agent: string, model: string, effort: string | null, machine: string | null) {
-  const detail = pillDetail(modelLabel(knownModels(machine, agent), model), agent, effort);
-  return <AgentPillContent agent={agent} detail={detail} />;
+  return <AgentPillContent agent={agent} detail={pillDetail(modelLabel(knownModels(machine, agent), model), agent, effort)} />;
 }
 
 // The host's owner renders the picker; it must also clear it on close so

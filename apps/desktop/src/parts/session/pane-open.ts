@@ -5,7 +5,7 @@ import { FILES, baseName, type Dock, isRightDock, mediaKind, resolvePath, type F
 import { paneRoot, checkoutTop } from "../../stores/agentpane/worktree.ts";
 import type { LspLocation } from "../../stores/agentpane/lsp-state.ts";
 import { load, loadText, startTerminal, togglePreview } from "./read.ts";
-import { dockOf, openTabs, paneModel, paneOf, setHidden, setOn } from "./media-layout.ts";
+import { dockOf, drawPaneNow, openTabs, paneModel, paneOf, setHidden, setOn } from "./media-layout.ts";
 import { memory, rememberPane, saveLayout } from "./pane-memory.ts";
 import { P, newFileEdit, redraw, type MediaTab, type WorkFile } from "../../stores/agentpane/pane-state.ts";
 import { onPhone } from "../../ui/platform.ts";
@@ -19,6 +19,7 @@ export function addTab(tab: MediaTab) {
 /// wide layout's choice as it was.
 export function setFolded(d: Dock, folded: boolean) {
   setHidden(d, folded);
+  paneModel.setState({ asked: true });
   if (isRightDock(d) && !folded) {
     if (d === "rightBottom") setHidden("right", false);
     if (paneModel.getState().wideFolded !== null) paneModel.setState({ wideFolded: false });
@@ -44,6 +45,8 @@ export function focusTab(id: string) {
   setOn(d, id);
   rememberPane();
   redraw();
+  // A dock that was folded takes the focus only once it is drawn.
+  drawPaneNow();
   paneOf(d)?.focus({ preventScroll: true });
 }
 

@@ -3,17 +3,16 @@
    (`--dur-press`, `--dur-pop`, `--dur-move`), the frost behind floating layers
    (`--glass`; `none` with `--glass-solid: 100%` for flat, opaque layers) and
    the paintings (`--paintings`: `block`, or `none` to leave them out). The
-   default is Linear; `data-skin` on <html> picks another (src/ui/skin.ts). */
+   default is Calm; `data-skin` on <html> picks another (src/ui/skin.ts). */
 :root {
-  --ink: #0f1011; --surface: #151617; --elev: #1c1d1f; --border: #222326;
-  --fg: #e3e4e6; --muted: #8a8f98; --accent: #5e6ad2; --on-accent: #fff; --hot: #f2994a;
-  --ok: #4cb782; --err: #eb5757; --warn: #f2c94c; --link: #8a9cf0;
+  --ink: #111112; --surface: #161618; --elev: #19191b; --border: #222225; --deep: #0a0a0b;
+  --fg: #ededee; --muted: #8b8b90; --accent: #ededee; --on-accent: #111112; --hot: #e8a14f;
+  --ok: #4fb286; --err: #e5686a; --warn: #e2bd5c; --link: #9db1f5;
   --body: Inter, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --radius: 6px; --label-case: none; --label-track: 0; --label-size: 12px;
-  --ctl-h: 26px; --glass: blur(24px) saturate(1.5); --glass-solid: 0%; --paintings: block;
+  --ctl-h: 28px; --glass: none; --glass-solid: 100%; --paintings: block;
   /* Derived; a skin may set them itself. */
   --dim: color-mix(in srgb, var(--muted) 90%, var(--ink));
-  --deep: color-mix(in srgb, var(--ink) 80%, #000);
   --border-hi: color-mix(in srgb, var(--border) 75%, var(--fg));
   --card-fill: color-mix(in srgb, var(--fg) 4%, transparent);
   --card-fill-hi: color-mix(in srgb, var(--fg) 7%, transparent);
@@ -22,6 +21,7 @@
   --radius-sm: calc(var(--radius) * .75);
   --display: var(--body);
   --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --chrome: var(--mono);
   --shade: #000;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
   --ease-in-out: cubic-bezier(.77, 0, .175, 1);
@@ -30,6 +30,12 @@
   --dur-pop: 160ms;
   --dur-move: 200ms;
   color-scheme: dark;
+}
+:root[data-skin] { --deep: color-mix(in srgb, var(--ink) 80%, #000); --ctl-h: 26px; --glass: blur(24px) saturate(1.5); --glass-solid: 0%; --paintings: block }
+:root[data-skin="linear"] {
+  --ink: #0f1011; --surface: #151617; --elev: #1c1d1f; --border: #222326;
+  --fg: #e3e4e6; --muted: #8a8f98; --accent: #5e6ad2; --on-accent: #fff; --hot: #f2994a;
+  --ok: #4cb782; --err: #eb5757; --warn: #f2c94c; --link: #8a9cf0;
 }
 :root[data-skin="flashmind"] {
   --ink: #080e14; --surface: #0d161e; --elev: #16242d; --border: #26323b;

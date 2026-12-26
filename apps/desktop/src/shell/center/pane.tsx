@@ -1,5 +1,6 @@
 // The bar's page as a pane in the window: its header, and handoffs from
 // other windows.
+import { noteRecent } from "../../stores/project/projectrows.ts";
 import { ensureMac } from "../../stores/machines/machine-store.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { sessions } from "../../stores/agents/sessions.ts";
@@ -50,7 +51,9 @@ export const paneView: CenterView<"pane"> = {
   mount(_el, arg) {
     pane.mounted(true);
     const opened = pane.open(arg);
-    if (opened && typeof opened.then === "function") return opened.then(() => { drawTop(); });
+    if (arg && typeof arg === "object" && "draft" in arg) noteRecent(arg.draft.project);
+    // The sidebar marks what shows, which a view that loads first knows only now.
+    if (opened && typeof opened.then === "function") return opened.then(() => { drawTop(); drawSide(); });
     drawTop();
   },
   unmount() {

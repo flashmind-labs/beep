@@ -1,7 +1,7 @@
 body.cbody
   div.cwin [aria-label="Beep" role="main"] style(--side-w)
     aside#side.cc-side
-      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
         b "Beep"
@@ -10,6 +10,11 @@ body.cbody
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       div#side-content.cc-side-list
         div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -72,6 +77,7 @@ body.cbody
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "example/widget"
         span#scope
@@ -179,19 +185,8 @@ body.cbody
             textarea.cx-field [aria-label="Task for a coding agent" autocapitalize="off" autocomplete="off" autocorrect="off" data-prompt-stash placeholder="example/widget is on Ubuntu on desk-pc, where no coding agent runs yet" rows="1" spellcheck="false" title="Enter starts, Shift+Enter adds a line, Shift+Tab switches machines"] style(height,overflow-y) value="" (focused)
             div.row
               span.choices
-                span.pm-mode [aria-label="Send to" role="group"]
-                  button.dbtn.quiet.small [aria-pressed="true" title="Tab in the field switches" type="button"] "Agent"
-                  button.dbtn.quiet.small [aria-pressed="false" title="Tab in the field switches" type="button"] "Manager"
-                button.pill [data-composer="machine" title="The machine it runs on (Shift+Tab in the task field)" type="button"] "Add to a machine"
-                button.pill [data-composer="folder" disabled title="The checkout, a new worktree, or an existing worktree" type="button"] "Current checkout"
-                  small "as it is"
-                span.choices [data-composer="extra"]
               span.sp
-              button.pill [aria-expanded="false" title="Harness, model and thinking" type="button"]
-                span.cc-ag.codex.mark
-                  svg [aria-hidden="true" viewBox="0 0 24 24"]
-                span.txt "Default"
-                svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+              button.pill [aria-expanded="false" aria-haspopup="menu" title="Agent, machine and checkout" type="button"] "Add to a machine"
               button.dbtn.quiet [aria-haspopup="menu" aria-label="Attach files" title="Attach files" type="button"]
                 svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
               button.dbtn.pri [disabled type="submit"] "Start"
@@ -203,15 +198,8 @@ body.cbody
             p "Could not install the Claude Code adapter: needs Node.js: unpacking failed"
             div.dline.wrap
               button.dbtn.pri [type="button"] "Open Ubuntu on desk-pc"
-          div.agkeys.prompt-stash-bar
-            div.dhints.slim
-              span "model"
-                kbd "⇧⌘M"
-              span "back"
-                kbd "esc"
+          div.agkeys
             span.prompt-stash-slot [data-stash-project="example/widget"]
-            details
-              summary "Show more"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

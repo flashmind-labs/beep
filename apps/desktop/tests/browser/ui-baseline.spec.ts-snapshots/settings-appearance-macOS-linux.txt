@@ -1,7 +1,7 @@
 body.cbody
   div.cwin [aria-label="Beep" role="main"] style(--side-w)
     aside#side.cc-side
-      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
         b "Beep"
@@ -10,6 +10,11 @@ body.cbody
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       div#side-content.cc-side-list
         div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -68,6 +73,7 @@ body.cbody
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "Home"
         span#scope
@@ -83,7 +89,7 @@ body.cbody
           svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
       div#home-box.cc-box
         div#view.cc-view
-          canvas.haze.painted-art [aria-hidden="true" height="15" width="243"]
+          canvas.haze.painted-art [aria-hidden="true"]
           div.cc-mstrip
             div.m.off [title="This computer: Joining your machines"]
               span.ddot.off
@@ -220,9 +226,11 @@ body.cbody
               div.dskins
                 small "Dark"
                 div
+                  button.dskin [aria-pressed="true" data-skin-pick="calm"] "Calm"
+                    i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                   button.dskin [aria-pressed="false" data-skin-pick="flashmind"] "Flashmind"
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
-                  button.dskin [aria-pressed="true" data-skin-pick="linear"] "Linear"
+                  button.dskin [aria-pressed="false" data-skin-pick="linear"] "Linear"
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                   button.dskin [aria-pressed="false" data-skin-pick="studio"] "Studio"
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
@@ -279,6 +287,11 @@ body.cbody
                 div.hv-seg [aria-label="Session panel layout" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
                   button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "Right"
                   button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Bottom"
+              div.dtoggle
+                span
+                  b "Hide sidebar in conversations"
+                  small "A conversation you open gets the whole window"
+                button.dswitch [aria-checked="true" aria-label="Hide sidebar in conversations" role="switch" type="button"]
               div.dtoggle
                 span
                   b "Conversation scrollbar"

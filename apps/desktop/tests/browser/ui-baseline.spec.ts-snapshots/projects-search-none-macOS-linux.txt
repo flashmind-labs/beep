@@ -1,7 +1,7 @@
 body.cbody
   div.cwin [aria-label="Beep" role="main"] style(--side-w)
     aside#side.cc-side
-      canvas.haze.painted-art [aria-hidden="true" height="225" width="75"]
+      canvas.haze.painted-art [aria-hidden="true"]
       div.cc-head
       div.cc-brand
         b "Beep"
@@ -10,6 +10,11 @@ body.cbody
             svg [aria-hidden="true" fill="none" stroke-width="1.5" stroke="currentColor" viewBox="0 0 24 24"]
       div#side-content.cc-side-list
         div.cc-grp.cc-nav
+          button.cc-si [aria-label="New conversation" title="New conversation" type="button"]
+            span.sidebar-icon style(display)
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+            span.tt "New conversation"
+            kbd [data-key="⌘N"]
           button.cc-search.cc-si [aria-label="Search" title="Search" type="button"]
             span.sidebar-icon style(display)
               svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
@@ -90,10 +95,11 @@ body.cbody
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
     div#side-grip.cc-grip [aria-label="Resize the sidebar" aria-orientation="vertical" aria-valuemax="420" aria-valuemin="180" aria-valuenow="300" role="separator" tabindex="0"]
     div#main.cc-main
+      span.cc-chat-nav
       div.cc-top
         h2#title "Projects"
         span#scope
-        small#date "3 projects in 2 orgs, 2 open sessions"
+        small#date "3 projects"
         span#tools.tools
           button.dbtn.pj-tool.small [aria-label="New group" type="button"] "New group"
             span style(display)
@@ -115,25 +121,12 @@ body.cbody
       div.cc-box
         div.cc-view [data-project]
           div style(display)
-            canvas.haze.painted-art [aria-hidden="true" height="33" width="243"]
+            canvas.haze.painted-art [aria-hidden="true"]
             div.pj-toolbar
               div.pj-find [data-rac]
                 input#<id>.react-aria-Input [aria-label="Search projects" autocapitalize="off" autocomplete="off" autocorrect="off" data-focus-visible="true" data-focused="true" data-rac placeholder="Search projects" spellcheck="false" tabindex="0" title type="search" value="nothing"] value="nothing" (focused)
-              div.pj-tools
-                div.hv-seg [aria-label="Filter projects" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
-                  button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "All"
-                  button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Today"
-                button#<id>.dbtn.dropdown-trigger.quiet.small [aria-expanded="false" aria-haspopup="true" aria-label="Sort projects Default" data-rac data-react-aria-pressable="true" tabindex="0" type="button"]
-                  svg [fill="none" height="14" stroke-linecap="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-                  span "Default"
-                  svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
-            div.cc-empty.cc-panel.pj-none
+            div.cc-empty.cc-panel
               span "No projects match."
-            div.cc-panel.cc-row.pj-add style(flex-basis,flex-grow,flex-shrink)
-              span.t
-                b "Add a project"
-                span "A folder or a repository to clone."
-              button.dbtn [type="button"] "Add"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

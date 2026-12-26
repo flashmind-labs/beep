@@ -13,6 +13,18 @@ import type { RunningContainer, RunningProcess } from "../../src/stores/agentpan
 import type { MeshEvent } from "../../src/ui/mesh-events.ts";
 import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 
+/// The start composer's one button, which holds everything a start can change but its project and task.
+export const startButton = 'button[title="Agent, machine and checkout"]';
+
+/// Opens the page as the phone app does.
+export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
+
+/// Opens the start composer's model picker from its button's menu.
+export async function openStartPicker(page: Page) {
+  await page.locator(".cc-pjc:visible").locator(startButton).click();
+  await page.getByRole("menuitem", { name: "Agent and model" }).click();
+}
+
 /// Bundles isolated component fixtures with the app's asset loaders.
 export async function bundleFixture(entry: string, production = false): Promise<string> {
   const bundle = await build({
@@ -118,6 +130,19 @@ export async function openStartForm(page: Page): Promise<void> {
   await expect(page.locator("#agprompt")).toBeVisible();
 }
 
+/// Brings back the left column, which a conversation hides: its project's sessions, or the sidebar outside a project.
+export async function showSide(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
+  await expect(page.locator("#side, #rail").filter({ visible: true })).toHaveCount(1);
+}
+
+/// Opens the window with `responses`, then a new conversation from the sidebar.
+export async function openNewConversation(page: Page, responses: Record<string, unknown> = {}): Promise<void> {
+  await openDesktop(page, false, responses);
+  await page.locator("#side").getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.locator("#agdraft textarea")).toBeFocused();
+}
+
 /// Pushes Home (the fixture's when none is given) with one more project, and waits until the sidebar
 /// draws it. Home follows a push once a second at most, so what a spec checks after this has seen that refresh.
 export async function pushHome(page: Page, home: { projects: unknown[] } = { ...fixture.home, projects: [project] }, sentinel = "team/sentinel"): Promise<void> {
@@ -126,12 +151,12 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
   await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: sentinel, exact: true })).toBeVisible();
 }
 
-/// Pushes the projects pinned to the top and waits until the sidebar's Pinned group lists exactly those.
+/// Pushes the projects pinned to the top and waits until the sidebar lists them.
 export async function pushPinned(page: Page, names: string[]): Promise<void> {
   await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
-  const group = page.locator("#side .cc-grp.pinned");
-  if (!names.length) { await expect(group).toHaveCount(0); return; }
-  for (const name of names) await expect(group.getByRole("button", { name })).toBeVisible();
+  await page.evaluate(() => new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+  const listed = page.locator("#side .cc-grp.pinned .cc-chat .tt");
+  await expect.poll(async () => (await listed.allTextContents()).sort()).toEqual([...names].sort());
 }
 
 /// Collects the page's uncaught errors and console errors, without known browser warnings.
@@ -162,6 +187,8 @@ export async function sessionSettled(page: Page): Promise<void> {
 
     return Boolean(agent && toolsKept && sized);
   }), { message: "the session's layout settles" }).toBe(true);
+  // The sidebar may still be sliding away beside it.
+  await page.evaluate(() => Promise.allSettled((document.getElementById("main")?.getAnimations() ?? []).map(slide => slide.finished)).then(() => undefined));
 }
 
 async function serveDist(page: Page): Promise<void> {
@@ -235,8 +262,8 @@ function installNativeBoundary(data: Fixture & { responses: Record<string, unkno
         }
       }
     } catch { /* blank page */ }
-    // The first-run screen was answered, and most flows look at Home's lanes.
-    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes" };
+    // The first-run screen was answered, the pane beside a session is open, and most flows look at Home's lanes.
+    const initial: Record<string, string> = { "beep.firstRunDone": "1", "beep.home.grouping": "lanes", "beep.mediaPane.window": JSON.stringify({ folded: { right: false } }) };
     const overrides = Reflect.get(window, "__BEEP_UI_STORAGE_OVERRIDES__") as Record<string, string | null>[] | undefined;
     if (Array.isArray(overrides)) {
       for (const patch of overrides) {

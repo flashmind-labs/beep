@@ -18,7 +18,7 @@ import { AMBIENT_MS, ambient } from "../../ui/active.ts";
 import { leavePane } from "./pane-tabs.ts";
 import { draftEsc } from "../../stores/agents/draft-state.ts";
 import { bar, PANE, S, setView } from "../../stores/bar/core.ts";
-import { goBack, stepOut } from "./leave.ts";
+import { goBack } from "./leave.ts";
 import { aloneProject } from "../center/nav.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { hintModel } from "../../stores/bar/hints.ts";
@@ -172,7 +172,6 @@ export function agentBack(closed = false) {
   const up = !closed && S.view === "agent" && AG.open ? AG.page && parentSession(AG.page.session) : undefined;
   if (up) return openSession(up, { back: AG.back });
   if (!closed && S.view === "agent" && leavePane()) return;
-  if (!closed && (S.view === "agent" || S.view === "agentnew") && PANE && stepOut()) return;
   // A project's own window goes back to its project and the tile it left, never to the list
   // of every session.
   const alone = PANE ? aloneProject() : null;

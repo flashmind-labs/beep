@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, showSide } from "./harness.ts";
 
 const machineId = "build-box";
 const machine = { id: machineId, name: machineId, online: true, can_host: true, seen_at: 1_000, version: "0.9.0", env: null, apps: [], gpus: [], capabilities: [], agents: 2, stats: null };
@@ -127,7 +127,7 @@ test("palette runs new navigation and shortcut actions", async ({ page }) => {
 
 test("Open beside mounts a second session in the right dock and sends messages", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const first = { kind: "agent", machine_id: machineId, machine_name: machineId, id: "sess-a", agent: "codex", title: "Primary session", cwd: project.folder, status: "idle", doing: null, started_at: 1_000, last_activity: 2_000, external: false, question: null, assistant: false, persona: null };
+  const first = { kind: "agent", machine_id: machineId, machine_name: machineId, id: "sess-a", agent: "codex", title: "Primary session", cwd: project.folder, status: "idle", doing: null, started_at: 1_000, last_activity: Date.now(), external: false, question: null, assistant: false, persona: null };
   const second = { ...first, id: "sess-b", title: "Secondary session", agent: "claude" };
   const viewA = { session: first, plan: [], entries: [{ kind: "agent", text: "Primary ready." }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };
   const viewB = { session: second, plan: [], entries: [{ kind: "agent", text: "Secondary output here." }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };
@@ -142,8 +142,9 @@ test("Open beside mounts a second session in the right dock and sends messages",
 
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("Primary ready.")).toBeVisible();
+  await showSide(page);
 
-  const secondRow = page.locator("#rail").getByRole("button", { name: /Secondary session/ });
+  const secondRow = page.locator("#rail .pj-li").filter({ hasText: "Secondary session" });
   await expect(secondRow).toBeVisible();
   await secondRow.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
@@ -168,7 +169,8 @@ test("a split session follows the push stream and never reads the session", asyn
   await page.setViewportSize({ width: 1440, height: 900 });
   await openDesktop(page, true);
   await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/example/widget", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await page.locator("#rail").getByRole("button", { name: /Second notification/ }).click({ button: "right" });
+  await showSide(page);
+  await page.locator("#rail .pj-li").filter({ hasText: "Second notification" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open beside" }).click();
 
   const split = page.locator("#agpane-right .agsplit");
