@@ -330,11 +330,11 @@ fn machines(app: &AppHandle, fleet: &Fleet, away: &mut Away<EndpointId>) {
                         name,
                     )
                 };
-                notes::record(app, note);
+                notes::record(&app.state::<beep_app::App>(), note);
             }
             Change::Back(id) => {
                 let note = machine_note(id);
-                notes::finish(app, |n| n.id == note);
+                notes::finish(&app.state::<beep_app::App>(), |n| n.id == note);
             }
         }
     }
@@ -361,7 +361,7 @@ async fn temporaries(app: &AppHandle, fleet: &Fleet, leftovers: &mut Leftovers<E
             format!("{} was removed after a day offline", device.name),
             device.name,
         );
-        notes::record(app, note);
+        notes::record(&app.state::<beep_app::App>(), note);
     }
 }
 
@@ -371,7 +371,7 @@ fn machine_note(id: EndpointId) -> String {
 
 /// The conflicts the open note `id` holds, one per line.
 fn kept_lines(app: &AppHandle, id: &str) -> BTreeSet<String> {
-    notes::get(app, id)
+    notes::get(&app.state::<beep_app::App>(), id)
         .filter(|note| !note.done)
         .map(|note| note.text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
@@ -390,7 +390,7 @@ fn sync(
         let id = format!("conflict:{project}:{machine}");
         match conflicts.step(&id, &paths, || kept_lines(app, &id)) {
             Settle::Same => {}
-            Settle::Settled => notes::finish(app, |note| note.id == id),
+            Settle::Settled => notes::finish(&app.state::<beep_app::App>(), |note| note.id == id),
             Settle::Raise => {
                 let title = match paths.len() {
                     1 => format!("Sync conflict in {project}"),
@@ -401,7 +401,7 @@ fn sync(
                     text,
                     ..Note::new(NoteKind::Conflict, id, title, fleet.name_of(machine))
                 };
-                notes::record(app, note);
+                notes::record(&app.state::<beep_app::App>(), note);
             }
         }
     }
@@ -432,7 +432,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
     let mut ids: HashSet<String> = now.iter().map(|c| skill_note(&c.name)).collect();
     // A note still open for a name that no longer differs is settled.
     ids.extend(
-        notes::open_of(app, NoteKind::SkillConflict)
+        notes::open_of(&app.state::<beep_app::App>(), NoteKind::SkillConflict)
             .into_iter()
             .map(|note| note.id),
     );
@@ -444,7 +444,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
             .unwrap_or_default();
         match conflicts.step(&id, &copies, || kept_lines(app, &id)) {
             Settle::Same => {}
-            Settle::Settled => notes::finish(app, |note| note.id == id),
+            Settle::Settled => notes::finish(&app.state::<beep_app::App>(), |note| note.id == id),
             Settle::Raise => {
                 if let Some(conflict) = conflict {
                     let note = Note {
@@ -458,7 +458,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
                             "Skills".to_owned(),
                         )
                     };
-                    notes::record(app, note);
+                    notes::record(&app.state::<beep_app::App>(), note);
                 }
             }
         }
@@ -522,7 +522,9 @@ async fn failed_moves(
             let id = format!("move:{}:{}", record.id, record.at);
             (record, id)
         })
-        .filter(|(_, id)| !told.contains(id) && notes::get(app, id).is_none())
+        .filter(|(_, id)| {
+            !told.contains(id) && notes::get(&app.state::<beep_app::App>(), id).is_none()
+        })
         .collect();
     let mut silent = Vec::new();
 
@@ -590,7 +592,7 @@ async fn failed_moves(
 
 fn tell_failed(app: &AppHandle, fleet: &Fleet, record: &SessionMove, id: String, reason: String) {
     notes::record(
-        app,
+        &app.state::<beep_app::App>(),
         Note {
             text: reason,
             ..moved(fleet, record, id)

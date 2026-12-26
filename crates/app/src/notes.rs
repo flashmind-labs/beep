@@ -4,14 +4,14 @@
 //! sync conflicts, failed moves and machines that went away from `watch`.
 
 use crate::{
+    App, HostEvent, State, View,
     beep::epoch_ms,
+    disk::{lock, write_part},
     error::{DesktopError, Result},
     fleet::Fleet,
     markdown::inline_html,
-    store::{lock, write_part},
     targets::{AgentTarget, CenterTarget, RunAt},
 };
-use beep_app::App;
 use beep_fleet::{Read, digest};
 use beep_proto::SessionId;
 use beep_proto::{
@@ -31,8 +31,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::SystemTime,
 };
-use tauri::{AppHandle, Manager, State};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
 
 /// The most notes kept, newest first.
 const KEEP: usize = 200;
@@ -69,46 +68,46 @@ pub enum NoteKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     /// Names what it is about: a newer note with the same id replaces it.
-    pub(crate) id: String,
-    pub(crate) kind: NoteKind,
-    pub(crate) title: String,
-    pub(crate) text: String,
+    pub id: String,
+    pub kind: NoteKind,
+    pub title: String,
+    pub text: String,
     /// `text` as inline HTML, for a coding agent's reply in markdown.
     #[serde(default)]
-    pub(crate) html: String,
+    pub html: String,
     /// The machine or project it comes from.
-    pub(crate) source: String,
+    pub source: String,
     /// Milliseconds since the Unix epoch.
-    pub(crate) at: u64,
-    pub(crate) read: bool,
+    pub at: u64,
+    pub read: bool,
     /// Answered, settled or back online.
-    pub(crate) done: bool,
+    pub done: bool,
     /// The session a click opens, for agents and moves.
-    pub(crate) target: Option<CenterTarget>,
+    pub target: Option<CenterTarget>,
     /// The lines of `text` that are on this Mac, for a skill conflict.
     #[serde(default)]
-    pub(crate) here: Vec<String>,
+    pub here: Vec<String>,
     /// Each copy of a skill conflict, to keep one.
     #[serde(default)]
-    pub(crate) held: Vec<Held>,
+    pub held: Vec<Held>,
     /// Allow and Deny answer its question; any other question opens its chat.
     #[serde(default)]
-    pub(crate) allow_deny: bool,
+    pub allow_deny: bool,
 }
 
 impl Note {
     /// What names this version of the note, the same on every app.
-    pub(crate) fn digest(&self) -> u64 {
+    pub fn digest(&self) -> u64 {
         digest(&[&format!("{:?}", self.kind), &self.title, &self.text])
     }
 
     /// What an app marks when it reads this version of the note.
-    pub(crate) fn mark(&self) -> Read {
+    pub fn mark(&self) -> Read {
         (self.id.clone(), self.digest())
     }
 
     /// An unread note made now, with no text and nothing to open.
-    pub(crate) fn new(kind: NoteKind, id: String, title: String, source: String) -> Self {
+    pub fn new(kind: NoteKind, id: String, title: String, source: String) -> Self {
         Self {
             id,
             kind,
@@ -127,7 +126,7 @@ impl Note {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     epoch_ms(SystemTime::now())
 }
 
@@ -162,11 +161,14 @@ pub struct Notes {
     marks: Mutex<HashSet<Read>>,
     /// One write at a time, each of the newest list.
     saving: Mutex<()>,
+    /// Where writes go. A caller may be outside any runtime, as a phone's calls are.
+    /// `None` only in a test that has none.
+    runtime: Option<Handle>,
 }
 
 impl Notes {
     /// Reads the file at `path`; a missing or unreadable one starts empty.
-    pub(crate) fn load(path: PathBuf) -> Self {
+    pub fn load(path: PathBuf) -> Self {
         let mut list: Vec<Note> = fs::read(&path)
             .map_err(anyhow::Error::from)
             .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
@@ -181,6 +183,7 @@ impl Notes {
             list: Mutex::new(list),
             marks: Mutex::new(HashSet::new()),
             saving: Mutex::new(()),
+            runtime: Handle::try_current().ok(),
         }
     }
 
@@ -193,11 +196,11 @@ impl Notes {
     }
 
     /// Every note, newest first.
-    pub(crate) fn list(&self) -> Vec<Note> {
+    pub fn list(&self) -> Vec<Note> {
         self.lock().clone()
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<Note> {
+    pub fn get(&self, id: &str) -> Option<Note> {
         self.lock().iter().find(|note| note.id == id).cloned()
     }
 
@@ -363,18 +366,20 @@ impl Notes {
     }
 }
 
-fn notes(app: &AppHandle) -> Arc<Notes> {
+fn notes(app: &App) -> Arc<Notes> {
     app.state::<Arc<Notes>>().inner().clone()
 }
 
 /// Tells the windows and writes the file.
-fn changed(app: &AppHandle, notes: Arc<Notes>) {
-    if let Err(e) = crate::store::on_screen::emit_latest(&app.state::<App>(), "notes", notes.list())
-    {
+fn changed(app: &App, notes: Arc<Notes>) {
+    if let Err(e) = crate::store::on_screen::emit_latest(app, "notes", notes.list()) {
         log::warn!("telling the windows about the notifications: {e}");
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let Some(runtime) = notes.runtime.clone() else {
+        return;
+    };
+    runtime.spawn_blocking(move || {
         if let Err(e) = notes.save() {
             log::warn!("saving the notifications: {e:#}");
         }
@@ -382,14 +387,14 @@ fn changed(app: &AppHandle, notes: Arc<Notes>) {
 }
 
 /// Adds `note`, in place of any with its id.
-pub(crate) fn record(app: &AppHandle, note: Note) {
+pub fn record(app: &App, note: Note) {
     let notes = notes(app);
     notes.put(note, now_ms());
     changed(app, notes);
 }
 
 /// Removes matching questions and marks other matching notes done.
-pub(crate) fn finish(app: &AppHandle, which: impl Fn(&Note) -> bool) {
+pub fn finish(app: &App, which: impl Fn(&Note) -> bool) {
     let notes = notes(app);
 
     if notes.finish(which) {
@@ -398,19 +403,19 @@ pub(crate) fn finish(app: &AppHandle, which: impl Fn(&Note) -> bool) {
 }
 
 /// The note with `id`, if it is kept.
-pub(crate) fn get(app: &AppHandle, id: &str) -> Option<Note> {
+pub fn get(app: &App, id: &str) -> Option<Note> {
     notes(app).get(id)
 }
 
 /// The notes of `kind` not done yet.
-pub(crate) fn open_of(app: &AppHandle, kind: NoteKind) -> Vec<Note> {
+pub fn open_of(app: &App, kind: NoteKind) -> Vec<Note> {
     let mut list = notes(app).list();
     list.retain(|note| note.kind == kind && !note.done);
     list
 }
 
 /// The agent question an ask note is about.
-pub(crate) fn asked(note: &Note) -> Option<AgentNoticeKey> {
+pub fn asked(note: &Note) -> Option<AgentNoticeKey> {
     if note.kind != NoteKind::Asks {
         return None;
     }
@@ -421,8 +426,8 @@ pub(crate) fn asked(note: &Note) -> Option<AgentNoticeKey> {
 /// A coding agent's notice: a question, or a turn that ended off screen.
 /// Anything the session asked before no longer waits. Returns the note it
 /// left unread, by id and digest: read on no app of the mesh yet.
-pub(crate) fn agent_notice(
-    app: &AppHandle,
+pub fn agent_notice(
+    app: &App,
     key: &AgentNoticeKey,
     notice: &Notice,
     allow_deny: bool,
@@ -443,7 +448,7 @@ pub(crate) fn agent_notice(
 
 /// The user opened this session; its finished-turn notifications no longer
 /// wait, here or on any other app.
-pub(crate) fn agent_viewed(app: &AppHandle, machine: &str, agent: &str, session: &SessionId) {
+pub fn agent_viewed(app: &App, machine: &str, agent: &str, session: &SessionId) {
     let notes = notes(app);
     let removed = notes.viewed_agent(machine, agent, session);
 
@@ -456,7 +461,7 @@ pub(crate) fn agent_viewed(app: &AppHandle, machine: &str, agent: &str, session:
 }
 
 /// Whether note `read` names is still unread, after taking the reads the mesh holds now.
-pub(crate) fn still_unread(app: &AppHandle, (id, digest): &Read) -> bool {
+pub fn still_unread(app: &App, (id, digest): &Read) -> bool {
     let notes = notes(app);
     take_reads(app, &notes);
     notes.unread(id, *digest)
@@ -464,7 +469,7 @@ pub(crate) fn still_unread(app: &AppHandle, (id, digest): &Read) -> bool {
 
 /// Takes the reads the mesh holds now, so a notice that comes before `follow_reads` looked does
 /// not show a note another app read.
-fn take_reads(app: &AppHandle, notes: &Arc<Notes>) {
+fn take_reads(app: &App, notes: &Arc<Notes>) {
     let Some(mesh) = app.state::<Arc<Fleet>>().mesh() else {
         return;
     };
@@ -475,13 +480,16 @@ fn take_reads(app: &AppHandle, notes: &Arc<Notes>) {
 }
 
 /// Writes `read` to this app's marks in the mesh, for every other app.
-fn share(app: &AppHandle, read: Vec<Read>) {
+fn share(app: &App, read: Vec<Read>) {
     if read.is_empty() {
         return;
     }
 
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
-    tauri::async_runtime::spawn(async move {
+    let Some(runtime) = self::notes(app).runtime.clone() else {
+        return;
+    };
+    runtime.spawn(async move {
         let marked: Result<()> = async {
             let mesh = fleet.ready().await?;
             Ok(beep_fleet::mark_read(&mesh, &read, now_ms()).await?)
@@ -535,13 +543,13 @@ fn run_note(news: &RunNews) -> Option<Note> {
 /// A run a machine told of: the note it makes, `None` when there is none to
 /// make or one was made already (another machine told it too). The note is
 /// read when another app read it.
-pub(crate) fn run_ended(app: &AppHandle, news: &RunNews) -> Option<Note> {
+pub fn run_ended(app: &App, news: &RunNews) -> Option<Note> {
     recorded(app, run_note(news)?)
 }
 
 /// Adds `note` unless one with its id is kept, and returns it as kept: read when another app
 /// read it.
-pub(crate) fn recorded(app: &AppHandle, note: Note) -> Option<Note> {
+pub fn recorded(app: &App, note: Note) -> Option<Note> {
     let notes = notes(app);
 
     if notes.get(&note.id).is_some() {
@@ -555,7 +563,7 @@ pub(crate) fn recorded(app: &AppHandle, note: Note) -> Option<Note> {
 }
 
 /// The question `key` names was answered.
-pub(crate) fn answered(app: &AppHandle, key: &AgentNoticeKey) {
+pub fn answered(app: &App, key: &AgentNoticeKey) {
     finish(app, |note| {
         asked(note).is_some_and(|asked| {
             asked.is_session(&key.machine_id, &key.agent, &key.session)
@@ -565,17 +573,15 @@ pub(crate) fn answered(app: &AppHandle, key: &AgentNoticeKey) {
 }
 
 /// The notes, newest first.
-#[tauri::command]
-pub fn notes_list(notes: State<'_, Arc<Notes>>) -> Vec<Note> {
+pub fn notes_list(notes: State<Arc<Notes>>) -> Vec<Note> {
     notes.list()
 }
 
 /// Marks notes read here and, for every other app, in the mesh.
-#[tauri::command]
 pub async fn notes_read(
-    app: AppHandle,
-    notes: State<'_, Arc<Notes>>,
-    fleet: State<'_, Arc<Fleet>>,
+    app: App,
+    notes: State<Arc<Notes>>,
+    fleet: State<Arc<Fleet>>,
     ids: Vec<String>,
 ) -> Result<()> {
     let read = notes.read(&ids);
@@ -591,7 +597,7 @@ pub async fn notes_read(
 }
 
 /// Takes the reads other apps make, as the mesh tells of them, for as long as the app runs.
-pub(crate) async fn follow_reads(app: AppHandle, fleet: Arc<Fleet>) {
+pub async fn follow_reads(app: App, fleet: Arc<Fleet>) {
     loop {
         let mesh = match fleet.ready().await {
             Ok(mesh) => mesh,
@@ -627,8 +633,7 @@ pub(crate) async fn follow_reads(app: AppHandle, fleet: Arc<Fleet>) {
 }
 
 /// Removes notes here; on every other app they are read.
-#[tauri::command]
-pub fn notes_dismiss(app: AppHandle, notes: State<'_, Arc<Notes>>, ids: Vec<String>) {
+pub fn notes_dismiss(app: App, notes: State<Arc<Notes>>, ids: Vec<String>) {
     let removed = notes.dismiss(&ids);
 
     if removed.is_empty() {
@@ -641,30 +646,31 @@ pub fn notes_dismiss(app: AppHandle, notes: State<'_, Arc<Notes>>, ids: Vec<Stri
 
 /// Shows skill `name` of a skills `folder` on this Mac, such as
 /// `~/.claude/skills`, in Finder.
-#[tauri::command]
-pub fn skill_reveal(app: AppHandle, folder: String, name: String) -> Result<()> {
-    let home = app.path().home_dir().map_err(crate::host::failed)?;
+pub fn skill_reveal(app: App, view: View, folder: String, name: String) -> Result<()> {
+    let home = &app.dirs().home;
     let skill = match folder.strip_prefix("~/") {
         Some(rest) => home.join(rest).join(&name),
         None => PathBuf::from(&folder).join(&name),
     };
     let climbs = skill.components().any(|part| part == Component::ParentDir);
 
-    if name.contains(['/', '\\']) || climbs || !skill.starts_with(&home) || !skill.is_dir() {
+    if name.contains(['/', '\\']) || climbs || !skill.starts_with(home) || !skill.is_dir() {
         return Err(DesktopError::BadRequest(
             "not a skill on this computer".into(),
         ));
     }
 
-    crate::platform::reveal(&skill)?;
-    Ok(())
+    app.ask(|answer| HostEvent::Reveal {
+        view: Some(view.label().to_owned()),
+        path: skill,
+        answer,
+    })
 }
 
 /// Keeps `machine`'s copy of skill `name` that hashes to `hash`: that node
 /// makes it the picked version, and every other copy takes it.
-#[tauri::command]
 pub async fn skill_keep(
-    fleet: State<'_, Arc<Fleet>>,
+    fleet: State<Arc<Fleet>>,
     machine: EndpointId,
     name: String,
     hash: String,

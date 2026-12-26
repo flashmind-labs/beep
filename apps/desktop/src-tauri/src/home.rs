@@ -64,7 +64,7 @@ pub async fn notes_answer(app: AppHandle, id: String, allow: bool) -> Result<()>
         .map_err(|_| DesktopError::BadRequest("not a question".into()))?;
     match crate::notices::answer_agent(&app, key.clone(), allow).await {
         Ok(()) | Err(DesktopError::Api(ApiError::Conflict { .. } | ApiError::NotFound {})) => {
-            crate::notes::answered(&app, &key);
+            crate::notes::answered(&app.state::<beep_app::App>(), &key);
             Ok(())
         }
         Err(e) => Err(e),

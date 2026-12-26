@@ -127,7 +127,7 @@ pub async fn project_task_session(
                 } else {
                     #[cfg(desktop)]
                     let copied = crate::palette_store::copies::find_session(
-                        &app,
+                        &app.state::<beep_app::App>(),
                         &saved.session,
                         Some(ep),
                         Some(ep),
@@ -437,15 +437,17 @@ pub async fn project_remove_from_machine(
         )));
     }
 
-    let cache = app.state::<crate::palette_store::PaletteStore>();
+    let cache = app
+        .state::<beep_app::App>()
+        .state::<crate::palette_store::PaletteStore>();
     let desk = desk(&fleet).await?;
     let removed = desk
         .remove_from_machine(&project, &machine_id, delete_folder.unwrap_or(false))
         .await?;
     machines.projections().forget_syncthing(&project);
-    cache.place_removed(&app);
+    cache.place_removed(&app.state::<beep_app::App>());
     let read = cache.ticket();
-    cache.project_list(&app, read, desk.imported().await);
+    cache.project_list(&app.state::<beep_app::App>(), read, desk.imported().await);
     Ok(removed)
 }
 

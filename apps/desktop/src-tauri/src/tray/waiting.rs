@@ -9,7 +9,7 @@ use crate::{
 };
 use beep_proto::SessionId;
 use std::sync::{Mutex, MutexGuard};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 /// Menu ids of Waiting's items start with this.
 pub const ITEM: &str = "wait:";
@@ -108,7 +108,7 @@ pub(crate) fn no_longer_waiting(app: &AppHandle, gone: &[String]) {
         return;
     }
 
-    notes::finish(app, |note| {
+    notes::finish(&app.state::<beep_app::App>(), |note| {
         notes::asked(note).is_some_and(|key| {
             key.question.is_some_and(|question| {
                 gone.contains(&agent_item(&key.machine_id, &key.session, question))

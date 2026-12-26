@@ -2,18 +2,18 @@
 //! bumps a revision the palette follows.
 
 #[cfg(desktop)]
-pub(crate) mod copies;
-pub(crate) mod lists;
-pub(crate) mod places;
+pub mod copies;
+pub mod lists;
+pub mod places;
 mod store;
 
 use beep_proto::{AgentStatus, MachineSession, SessionId, node::agent::SearchSession};
 use std::time::{Duration, UNIX_EPOCH};
 
-pub(crate) use store::PaletteStore;
+pub use store::PaletteStore;
 
 /// Builds an ended `MachineSession` from an indexed search entry.
-pub(crate) fn indexed_session(
+pub fn indexed_session(
     machine_id: String,
     machine_name: String,
     session: &SessionId,

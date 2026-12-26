@@ -2,20 +2,19 @@
 //! views file, so a new launch finds them before the machines answer.
 
 use super::lists::PaletteLists;
+use crate::App;
 use crate::store::{
     lock,
     view_cache::{View, ViewCache, cache_view},
 };
-use beep_app::App;
 use beep_proto::{ImportedProject, MachineSession};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use tauri::{AppHandle, Manager};
 use tokio::sync::watch;
 
-pub(crate) struct PaletteStore {
+pub struct PaletteStore {
     held: Mutex<PaletteLists>,
     /// Counts the reads of the mesh's projects and the removals, so a read
     /// taken before a removal cannot bring the project back.
@@ -26,7 +25,7 @@ pub(crate) struct PaletteStore {
 
 impl PaletteStore {
     /// Starts from the lists saved in `views`, if it holds them.
-    pub(crate) fn load(views: &ViewCache) -> Self {
+    pub fn load(views: &ViewCache) -> Self {
         let mut lists: PaletteLists = match views.get(View::Palette).map(serde_json::from_value) {
             Some(Ok(lists)) => lists,
             Some(Err(e)) => {
@@ -46,21 +45,21 @@ impl PaletteStore {
     }
 
     /// Wakes when the lists change.
-    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
+    pub fn watch(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
 
     /// Reads the lists.
-    pub(crate) fn read<R>(&self, read: impl FnOnce(&PaletteLists) -> R) -> R {
+    pub fn read<R>(&self, read: impl FnOnce(&PaletteLists) -> R) -> R {
         read(&lock(&self.held))
     }
 
-    pub(crate) fn projects(&self) -> Vec<ImportedProject> {
+    pub fn projects(&self) -> Vec<ImportedProject> {
         self.read(|lists| lists.projects.clone().unwrap_or_default())
     }
 
     /// Changes the lists, saves them and tells the followers.
-    pub(crate) fn update(&self, app: &AppHandle, change: impl FnOnce(&mut PaletteLists)) {
+    pub fn update(&self, app: &App, change: impl FnOnce(&mut PaletteLists)) {
         {
             let mut lists = lock(&self.held);
             change(&mut lists);
@@ -71,46 +70,38 @@ impl PaletteStore {
     }
 
     /// The ticket of a read of the mesh's projects that starts now.
-    pub(crate) fn ticket(&self) -> u64 {
+    pub fn ticket(&self) -> u64 {
         self.tickets.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// `projects` are the imports as the mesh held them at the read with ticket `read`.
-    pub(crate) fn project_list(&self, app: &AppHandle, read: u64, projects: Vec<ImportedProject>) {
+    pub fn project_list(&self, app: &App, read: u64, projects: Vec<ImportedProject>) {
         let mut changed = false;
         self.update(app, |lists| changed = lists.read_projects(read, projects));
 
         if changed {
-            let _ = crate::store::on_screen::emit_only_shown(
-                &app.state::<App>(),
-                "palette-text-changed",
-                (),
-            );
+            let _ = crate::store::on_screen::emit_only_shown(app, "palette-text-changed", ());
         }
     }
 
     /// A machine's place of a project was removed: a read taken before now may still hold it.
-    pub(crate) fn place_removed(&self, app: &AppHandle) {
+    pub fn place_removed(&self, app: &App) {
         let removed_at = self.ticket();
         self.update(app, |lists| lists.removed_at = removed_at);
     }
 
-    pub(crate) fn forget_project(&self, app: &AppHandle, project: &str) {
+    pub fn forget_project(&self, app: &App, project: &str) {
         let removed_at = self.ticket();
         self.update(app, |lists| {
             lists.removed_at = removed_at;
             lists.forget_project(project);
         });
-        let _ = crate::store::on_screen::emit_only_shown(
-            &app.state::<App>(),
-            "palette-text-changed",
-            (),
-        );
+        let _ = crate::store::on_screen::emit_only_shown(app, "palette-text-changed", ());
     }
 
     /// The user opened `session`: the palette finds it even when the mirror does not hold it.
     /// `mirrored` is true when the mirror already holds it.
-    pub(crate) fn found_session(&self, app: &AppHandle, session: MachineSession, mirrored: bool) {
+    pub fn found_session(&self, app: &App, session: MachineSession, mirrored: bool) {
         let opened = self.read(|lists| {
             lists
                 .opened

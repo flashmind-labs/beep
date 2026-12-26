@@ -70,33 +70,37 @@ impl PaletteCache {
         let fleet = app.state::<Arc<Fleet>>();
         let rows = app.state::<Arc<SessionMirror>>().current();
         let mut sessions = overlaid(app, &fleet, &rows);
-        app.state::<PaletteStore>().read(|lists| {
-            let lacking: Vec<_> = lists
-                .opened
-                .iter()
-                .filter(|opened| {
-                    !sessions
-                        .iter()
-                        .any(|s| s.machine_id == opened.machine_id && s.id == opened.id)
-                })
-                .cloned()
-                .collect();
-            sessions.extend(lacking);
-            lists.without_retired(&mut sessions);
-        });
+        app.state::<beep_app::App>()
+            .state::<PaletteStore>()
+            .read(|lists| {
+                let lacking: Vec<_> = lists
+                    .opened
+                    .iter()
+                    .filter(|opened| {
+                        !sessions
+                            .iter()
+                            .any(|s| s.machine_id == opened.machine_id && s.id == opened.id)
+                    })
+                    .cloned()
+                    .collect();
+                sessions.extend(lacking);
+                lists.without_retired(&mut sessions);
+            });
 
         sessions
     }
 
     pub(super) fn machine_names(&self, app: &AppHandle) -> HashMap<String, String> {
-        app.state::<PaletteStore>().read(|lists| {
-            lists
-                .machines
-                .iter()
-                .flatten()
-                .map(|machine| (machine.id.clone(), machine.name.clone()))
-                .collect()
-        })
+        app.state::<beep_app::App>()
+            .state::<PaletteStore>()
+            .read(|lists| {
+                lists
+                    .machines
+                    .iter()
+                    .flatten()
+                    .map(|machine| (machine.id.clone(), machine.name.clone()))
+                    .collect()
+            })
     }
 
     /// Builds the index again. The windows hear of it only when it came out different.
@@ -106,6 +110,7 @@ impl PaletteCache {
         let changed = {
             let mut held = lock(&self.index);
             let built = app
+                .state::<beep_app::App>()
                 .state::<PaletteStore>()
                 .read(|lists| index_json(lists, &sessions));
 
@@ -178,7 +183,7 @@ pub(crate) async fn follow(app: AppHandle) {
 
 /// Builds the index again on each change of the lists.
 async fn follow_store(app: &AppHandle) {
-    let mut changes = app.state::<PaletteStore>().watch();
+    let mut changes = app.state::<beep_app::App>().state::<PaletteStore>().watch();
 
     loop {
         app.state::<PaletteCache>().rebuild(app);
@@ -223,22 +228,24 @@ async fn read_local_lists(app: &AppHandle) {
         return;
     }
 
-    let store = app.state::<PaletteStore>();
+    let store = app.state::<beep_app::App>().state::<PaletteStore>();
     let read = store.ticket();
     let projects = mesh_imports(&fleet, &session).await;
-    store.project_list(app, read, projects);
+    store.project_list(&app.state::<beep_app::App>(), read, projects);
     let mut machines = fleet.status().machines();
     for machine in &mut machines {
         machine.seen_at = std::time::UNIX_EPOCH;
     }
     if store.read(|lists| lists.machines.as_ref() != Some(&machines)) {
-        store.update(app, |lists| lists.machines = Some(machines));
+        store.update(&app.state::<beep_app::App>(), |lists| {
+            lists.machines = Some(machines)
+        });
     }
 }
 
 /// Each project's are read on a machine.
 async fn read_branches(app: &AppHandle) {
-    let store = app.state::<PaletteStore>();
+    let store = app.state::<beep_app::App>().state::<PaletteStore>();
     let projects: Vec<String> = store.read(|lists| {
         let mut seen = HashSet::new();
         lists
@@ -288,7 +295,9 @@ async fn read_branches(app: &AppHandle) {
     }
 
     rows.sort_by(|a, b| (&a.project, &a.name).cmp(&(&b.project, &b.name)));
-    store.update(app, |lists| lists.branches = Some(rows));
+    store.update(&app.state::<beep_app::App>(), |lists| {
+        lists.branches = Some(rows)
+    });
 }
 
 #[cfg(test)]

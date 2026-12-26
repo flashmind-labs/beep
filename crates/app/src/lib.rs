@@ -9,6 +9,8 @@ pub mod fleet;
 pub mod host;
 pub mod machines;
 pub mod markdown;
+pub mod notes;
+pub mod palette_store;
 pub mod platform;
 pub mod settings;
 pub mod store;

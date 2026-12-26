@@ -4,7 +4,7 @@ use crate::{
     error::DesktopError,
     fleet,
     host::{Call, FromCall, Reply},
-    machines, settings, store,
+    machines, notes, settings, store,
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -200,6 +200,11 @@ commands! {
     machines::tools::update_machine_tool(app, fleet, machine_id, tool) async,
     machines::tools::machine_set_up(fleet, machine_id, need) async,
     machines::sign_in::machine_sign_in(fleet, machine_id, tool, step) async,
+    notes::notes_dismiss(app, notes, ids),
+    notes::skill_keep(fleet, machine, name, hash) async,
+    notes::skill_reveal(app, view, folder, name),
+    notes::notes_list(notes),
+    notes::notes_read(app, notes, fleet, ids) async,
 }
 
 #[cfg(test)]

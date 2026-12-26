@@ -55,7 +55,10 @@ pub async fn center_find_prompts(
             .collect(),
         None => cache.machine_names(&app),
     };
-    let projects = app.state::<PaletteStore>().projects();
+    let projects = app
+        .state::<beep_app::App>()
+        .state::<PaletteStore>()
+        .projects();
     let folders = project
         .as_deref()
         .map(|name| project_folders(mesh.as_ref(), &projects, name))
@@ -290,7 +293,7 @@ async fn resolve_title_hits(
                 #[cfg(desktop)]
                 if let Some((peer, found_id, activity_ms, meta)) =
                     crate::palette_store::copies::find_session(
-                        &app,
+                        &app.state::<beep_app::App>(),
                         &saved.session,
                         Some(ep),
                         Some(ep),

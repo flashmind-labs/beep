@@ -4,7 +4,7 @@ use beep_proto::{ImportedProject, MachineSession};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct Place {
+pub struct Place {
     pub project: String,
     pub machine: String,
     pub folder: String,
@@ -28,11 +28,7 @@ impl Place {
 
 /// A removed nested project still wins over its surviving parent. An
 /// explicit import at the same location makes that location searchable again.
-pub(crate) fn retired(
-    session: &MachineSession,
-    active: &[ImportedProject],
-    removed: &[Place],
-) -> bool {
+pub fn retired(session: &MachineSession, active: &[ImportedProject], removed: &[Place]) -> bool {
     let current = active
         .iter()
         .filter(|p| p.machine_id == session.machine_id && within(&session.cwd, &p.folder))
@@ -47,7 +43,7 @@ pub(crate) fn retired(
 }
 
 /// True when `cwd` is `folder` or inside it.
-pub(crate) fn within(cwd: &str, folder: &str) -> bool {
+pub fn within(cwd: &str, folder: &str) -> bool {
     let folder = folder.trim_end_matches(['/', '\\']);
     !folder.is_empty()
         && cwd

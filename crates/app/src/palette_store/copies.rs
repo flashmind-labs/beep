@@ -1,7 +1,7 @@
 //! The desktop's copy of each machine's search index, one file per machine, and the lookups
 //! over the copies.
 
-use crate::store::lock;
+use crate::{App, disk::lock};
 use beep_node::agents::search::IndexCopy;
 use beep_proto::{
     SessionId,
@@ -14,10 +14,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
-use tauri::{AppHandle, Manager};
 use tokio::task::spawn_blocking;
 
-pub(crate) struct Copies {
+pub struct Copies {
     dir: PathBuf,
     held: Mutex<HashMap<EndpointId, Arc<Mutex<IndexCopy>>>>,
 }
@@ -25,7 +24,7 @@ pub(crate) struct Copies {
 impl Copies {
     /// Opens the copies kept under the app's `data` folder, so offline
     /// machines are searched too.
-    pub(crate) fn load(data: &Path) -> Self {
+    pub fn load(data: &Path) -> Self {
         // The index this desktop built itself before nodes kept their own.
         for old in ["search.sqlite", "search.sqlite-wal", "search.sqlite-shm"] {
             let _ = fs::remove_file(data.join(old));
@@ -49,7 +48,7 @@ impl Copies {
 
     /// The hits of each copy, with the machine each came from, skipping
     /// machines in `skip` and filtering each machine to `folders` when given.
-    pub(crate) fn hits_in(
+    pub fn hits_in(
         &self,
         query: &str,
         folders: &HashMap<EndpointId, Vec<String>>,
@@ -119,7 +118,7 @@ impl Copies {
         best
     }
 
-    pub(crate) fn copy(&self, machine: EndpointId) -> anyhow::Result<Arc<Mutex<IndexCopy>>> {
+    pub fn copy(&self, machine: EndpointId) -> anyhow::Result<Arc<Mutex<IndexCopy>>> {
         if let Some(copy) = self.held().get(&machine) {
             return Ok(copy.clone());
         }
@@ -130,7 +129,7 @@ impl Copies {
     }
 
     /// Drops the copies of machines no longer in the mesh.
-    pub(crate) fn keep(&self, members: &[EndpointId]) {
+    pub fn keep(&self, members: &[EndpointId]) {
         let gone: Vec<EndpointId> = self
             .held()
             .keys()
@@ -159,8 +158,8 @@ fn machine_of(path: &Path) -> Option<EndpointId> {
 }
 
 /// One session's metadata from the kept copies, when indexed.
-pub(crate) async fn find_session(
-    app: &AppHandle,
+pub async fn find_session(
+    app: &App,
     id: &SessionId,
     machine: Option<EndpointId>,
     prefer: Option<EndpointId>,

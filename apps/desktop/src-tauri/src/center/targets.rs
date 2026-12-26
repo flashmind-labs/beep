@@ -74,15 +74,17 @@ fn enrich_target<R: Runtime>(app: &AppHandle<R>, target: &mut CenterTarget, proj
             .map(|row| (row.cwd.clone(), row.place.clone()))
     });
     let found = from_mirror.or_else(|| {
-        app.try_state::<PaletteStore>().and_then(|store| {
-            store.read(|lists| {
-                lists
-                    .opened
-                    .iter()
-                    .find(|row| row.machine_id == agent.machine_id && row.id == agent.id)
-                    .map(|row| (row.cwd.clone(), row.place.clone()))
+        app.try_state::<beep_app::App>()
+            .and_then(|backend| backend.try_state::<PaletteStore>())
+            .and_then(|store| {
+                store.read(|lists| {
+                    lists
+                        .opened
+                        .iter()
+                        .find(|row| row.machine_id == agent.machine_id && row.id == agent.id)
+                        .map(|row| (row.cwd.clone(), row.place.clone()))
+                })
             })
-        })
     });
 
     if let Some((cwd, place)) = found {
@@ -116,16 +118,18 @@ fn project_folder_on<R: Runtime>(
         return Some(folder);
     }
 
-    app.try_state::<PaletteStore>().and_then(|store| {
-        store.read(|lists| {
-            lists
-                .projects
-                .iter()
-                .flatten()
-                .find(|p| p.project == project && p.machine_id == machine_id)
-                .map(|p| p.folder.clone())
+    app.try_state::<beep_app::App>()
+        .and_then(|backend| backend.try_state::<PaletteStore>())
+        .and_then(|store| {
+            store.read(|lists| {
+                lists
+                    .projects
+                    .iter()
+                    .flatten()
+                    .find(|p| p.project == project && p.machine_id == machine_id)
+                    .map(|p| p.folder.clone())
+            })
         })
-    })
 }
 
 /// The project `target` belongs to, when one can be resolved.
@@ -147,16 +151,18 @@ fn agent_project<R: Runtime>(app: &AppHandle<R>, agent: &AgentTarget) -> Option<
             .or_else(|| main.and_then(|path| beep_fleet::project_at(&mesh, machine, path)));
     }
 
-    app.try_state::<PaletteStore>().and_then(|store| {
-        store.read(|lists| {
-            let projects = lists.projects.as_deref()?;
-            let places = projects
-                .iter()
-                .map(|p| (p.project.as_str(), p.machine_id.as_str(), p.folder.as_str()));
-            beep_fleet::project_holding(&agent.machine_id, &agent.cwd, main, places)
-                .map(str::to_owned)
+    app.try_state::<beep_app::App>()
+        .and_then(|backend| backend.try_state::<PaletteStore>())
+        .and_then(|store| {
+            store.read(|lists| {
+                let projects = lists.projects.as_deref()?;
+                let places = projects
+                    .iter()
+                    .map(|p| (p.project.as_str(), p.machine_id.as_str(), p.folder.as_str()));
+                beep_fleet::project_holding(&agent.machine_id, &agent.cwd, main, places)
+                    .map(str::to_owned)
+            })
         })
-    })
 }
 
 /// Opens `target` in `project`'s detached window when one other than `except`

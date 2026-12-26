@@ -38,15 +38,17 @@ pub async fn pin_project_to_top(
 /// deleted on any machine.
 #[tauri::command]
 pub async fn remove_project(app: AppHandle, fleet: FleetState<'_>, project: String) -> Result<()> {
-    let cache = app.state::<crate::palette_store::PaletteStore>();
+    let cache = app
+        .state::<beep_app::App>()
+        .state::<crate::palette_store::PaletteStore>();
     let desk = desk(&fleet).await?;
     // Record locations even if the menu has not read this new import yet.
     let read = cache.ticket();
-    cache.project_list(&app, read, desk.imported().await);
+    cache.project_list(&app.state::<beep_app::App>(), read, desk.imported().await);
     desk.remove(&project).await?;
     // Nothing read of it is kept.
     fleet.forget();
-    cache.forget_project(&app, &project);
+    cache.forget_project(&app.state::<beep_app::App>(), &project);
     Ok(())
 }
 

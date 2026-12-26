@@ -333,8 +333,13 @@ pub async fn agent_session_find(
 
     // 2. Check desktop search index copies (instant, includes archived & offline machines).
     #[cfg(desktop)]
-    if let Some((peer, found_id, activity_ms, meta)) =
-        crate::palette_store::copies::find_session(&app, &session, target_ep, prefer_ep).await
+    if let Some((peer, found_id, activity_ms, meta)) = crate::palette_store::copies::find_session(
+        &app.state::<beep_app::App>(),
+        &session,
+        target_ep,
+        prefer_ep,
+    )
+    .await
         && let Some(found) = crate::palette_store::indexed_session(
             peer.to_string(),
             fleet.host_of(peer).name,
@@ -683,7 +688,7 @@ pub async fn agent_view(
         &session,
         Instant::now(),
     );
-    crate::notes::agent_viewed(&app, &machine_id, &agent, &session);
+    crate::notes::agent_viewed(&app.state::<beep_app::App>(), &machine_id, &agent, &session);
     let request = GetAgentSession {
         machine_id,
         agent,
@@ -730,8 +735,13 @@ pub async fn agent_view(
     let mirrored = overlaid(&app, &fleet, &rows)
         .iter()
         .any(|s| s.machine_id == view.session.machine_id && s.id == view.session.id);
-    app.state::<crate::palette_store::PaletteStore>()
-        .found_session(&app, view.session.clone(), mirrored);
+    app.state::<beep_app::App>()
+        .state::<crate::palette_store::PaletteStore>()
+        .found_session(
+            &app.state::<beep_app::App>(),
+            view.session.clone(),
+            mirrored,
+        );
     Ok(view.into())
 }
 

@@ -114,7 +114,7 @@ pub(crate) async fn serve(app: AppHandle, mut direct: mpsc::Receiver<Direct>) {
             // A build: the bell keeps it, and the first machine to tell
             // it shows it.
             Direct::Run(news) => {
-                if let Some(note) = notes::run_ended(&app, &news) {
+                if let Some(note) = notes::run_ended(&app.state::<beep_app::App>(), &news) {
                     let body = format!("{}: {}", note.source, note.text);
                     show_new(&app, note, body, settle);
                 }
@@ -178,7 +178,14 @@ fn agent_notice(
     let shown = app
         .state::<crate::agents::kept_transcripts::AgentsShown>()
         .shows(&on_screen, key, Instant::now());
-    let unread = notes::agent_notice(app, key, &notice, allow_deny, shown, reviewer);
+    let unread = notes::agent_notice(
+        &app.state::<beep_app::App>(),
+        key,
+        &notice,
+        allow_deny,
+        shown,
+        reviewer,
+    );
 
     if !app
         .state::<beep_app::App>()
@@ -212,7 +219,7 @@ fn show_unread(
     tauri::async_runtime::spawn(async move {
         sleep_until(settle.into()).await;
 
-        if notes::still_unread(&app, &read) {
+        if notes::still_unread(&app.state::<beep_app::App>(), &read) {
             show(&app);
         }
     });

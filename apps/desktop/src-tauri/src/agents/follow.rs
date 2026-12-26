@@ -291,7 +291,7 @@ pub fn agent_follow_show(
     } = &followed;
     app.state::<AgentsShown>()
         .read(window.label(), machine_id, agent, session, Instant::now());
-    crate::notes::agent_viewed(&app, machine_id, agent, session);
+    crate::notes::agent_viewed(&app.state::<beep_app::App>(), machine_id, agent, session);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -688,7 +688,12 @@ pub async fn agent_follow(
             }
 
             if from_node && shown {
-                crate::notes::agent_viewed(&app, &machine_id, request.agent.as_ref(), &session);
+                crate::notes::agent_viewed(
+                    &app.state::<beep_app::App>(),
+                    &machine_id,
+                    request.agent.as_ref(),
+                    &session,
+                );
             }
         }
     };

@@ -45,7 +45,7 @@ fn note(flag: Flag, item: &Marked) -> Note {
 /// A pull request or issue began to ask for the user: the note it makes, `None` when one was
 /// made already (another app told it too). The note is read when another app read it.
 fn raised(app: &AppHandle, flag: Flag, item: &Marked) -> Option<Note> {
-    notes::recorded(app, note(flag, item))
+    notes::recorded(&app.state::<beep_app::App>(), note(flag, item))
 }
 
 /// What asked for the user on the item at `url` ended, or the item is gone.
@@ -54,7 +54,9 @@ fn cleared(app: &AppHandle, flag: Flag, url: &str) {
         Flag::Review => format!("review:{url}:"),
         Flag::Assigned => format!("assigned:{url}:"),
     };
-    notes::finish(app, |note| note.id.starts_with(&prefix));
+    notes::finish(&app.state::<beep_app::App>(), |note| {
+        note.id.starts_with(&prefix)
+    });
 }
 
 /// Reads `items` against the last read: a new request or assignment is a note and a

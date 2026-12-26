@@ -10,10 +10,8 @@ mod home;
 mod host;
 mod machines;
 mod navigation;
-mod notes;
 mod notices;
 mod palette;
-mod palette_store;
 mod platform;
 mod plugins;
 mod projects;
@@ -30,7 +28,7 @@ mod test_mac;
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
-pub(crate) use beep_app::{error, markdown, settings, targets};
+pub(crate) use beep_app::{error, markdown, notes, palette_store, settings, targets};
 #[cfg(desktop)]
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
@@ -386,11 +384,6 @@ pub fn run() {
             bar::zoom::set_zoom_level,
             bar::zoom::zoom_level,
             home::notes_answer,
-            notes::notes_dismiss,
-            notes::skill_keep,
-            notes::skill_reveal,
-            notes::notes_list,
-            notes::notes_read,
             home::center_answer_agent,
             home::center_home,
             center::home_frame::keep_home_frame,
@@ -716,9 +709,13 @@ fn setup(
 
     let palette_store = palette_store::PaletteStore::load(&views);
     app.manage(palette::PaletteCache::load(&palette_store)?);
-    app.manage(palette_store);
+    backend.manage(palette_store);
     #[cfg(desktop)]
-    app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
+    {
+        let copies = Arc::new(palette_store::copies::Copies::load(&dir));
+        backend.manage(copies.clone());
+        app.manage(copies);
+    }
     // Held by both until the commands that read it through Tauri have moved.
     backend.manage(views.clone());
     app.manage(views);
@@ -926,7 +923,7 @@ fn setup(
     views::listen(&handle);
     app.manage(center::Pending::default());
     app.manage(tray::waiting::WaitingList::default());
-    app.manage(Arc::new(notes::Notes::load(dir.join("notes.json"))));
+    backend.manage(Arc::new(notes::Notes::load(dir.join("notes.json"))));
     // Reads at once, and notes what it finds: the notes are managed above.
     let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
     tauri::async_runtime::spawn(notices::follow_reads(handle.clone(), forge_read));
@@ -978,7 +975,7 @@ fn setup(
     ));
     tauri::async_runtime::spawn(notices::follow(handle.clone(), fleet.clone(), desks));
     tauri::async_runtime::spawn(projects::team_live::follow(handle.clone(), fleet.clone()));
-    tauri::async_runtime::spawn(notes::follow_reads(handle.clone(), fleet.clone()));
+    tauri::async_runtime::spawn(notes::follow_reads(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(agents::sessions::follow_titles(
         handle.clone(),
         fleet.clone(),
