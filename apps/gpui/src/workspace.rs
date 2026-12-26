@@ -76,6 +76,7 @@ use crate::settings_view::{
     SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, SkillPackSummary,
     render_settings_view,
 };
+use crate::sheet_view::{SheetSource, SheetView};
 use crate::shortcuts::{
     ShortcutContext, ShortcutsSheet, ShortcutsSheetEvent, WorkspaceShortcut,
     resolve_workspace_shortcut,
@@ -707,6 +708,7 @@ struct ViewerTab {
     title: String,
     view: gpui_kit::AnyView,
     html: Option<Entity<LazyHtmlPreview>>,
+    sheet: Option<Entity<SheetView>>,
     _subscription: Subscription,
 }
 
@@ -3136,6 +3138,11 @@ impl BeepWorkspace {
         self.selected_artifact =
             (self.preview_origin == RightDockMode::Artifacts).then(|| path.to_path_buf());
 
+        if classify_artifact_path(path) == ArtifactKind::Sheet {
+            self.open_sheet(path, window, cx);
+            return;
+        }
+
         if let Some(machine_id) = self.active_remote_file_machine_id()
             && (self.is_remote_machine(&machine_id) || !path.is_file())
         {
@@ -3216,6 +3223,7 @@ impl BeepWorkspace {
                     cx.notify();
                 }
             },
+            ArtifactKind::Sheet => {}
             ArtifactKind::CodeText => {
                 if !path.is_file() && fallback_external {
                     if let Err(err) = open_external(&path.to_string_lossy()) {
@@ -3254,6 +3262,54 @@ impl BeepWorkspace {
         }
         // Kinds without a tab of their own leave it behind.
         self.opening = None;
+    }
+
+    /// Opens a spreadsheet in its own tab, which reads the file itself: a large CSV stays
+    /// on its machine.
+    fn open_sheet(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = self.active_remote_file_machine_id();
+        let local = machine
+            .as_deref()
+            .is_none_or(|machine| !self.is_remote_machine(machine) && path.is_file());
+        let (root, rel) = self.resolve_preview_root_and_rel(path);
+        let source = SheetSource {
+            machine: machine.unwrap_or_else(|| "local".to_owned()),
+            path: path.to_path_buf(),
+            root,
+            rel,
+            local,
+        };
+        if let Some((&id, _)) = self.viewers.iter().find(|(id, viewer)| {
+            self.has_dock_tab(DockTabKind::Document(**id))
+                && viewer
+                    .sheet
+                    .as_ref()
+                    .is_some_and(|sheet| sheet.read(cx).shows(&source))
+        }) {
+            self.switch_right_dock(RightDockMode::Document(id), cx);
+            return;
+        }
+        let title = path.file_name().map_or_else(
+            || "Spreadsheet".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let controller = self.controller.clone();
+        let sheet = cx.new(|cx| SheetView::new(controller, source, window, cx));
+        self.mount_viewer(title, sheet.clone(), |_| true, None, cx);
+        if let Some(viewer) = self.viewers.get_mut(&self.next_document) {
+            viewer.sheet = Some(sheet.clone());
+        }
+        sheet.update(cx, |sheet, cx| sheet.focus(window, cx));
+        cx.notify();
+    }
+
+    fn sheet_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.viewers.values().any(|viewer| {
+            viewer
+                .sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.read(cx).has_focus(window))
+        })
     }
 
     fn active_remote_file_machine_id(&self) -> Option<String> {
@@ -3426,6 +3482,8 @@ impl BeepWorkspace {
             ArtifactKind::Image => {
                 self.open_image_preview_from_bytes(title, display_path, &bytes, cx);
             }
+            // Opened by `open_sheet`, which never loads the bytes here.
+            ArtifactKind::Sheet => {}
             ArtifactKind::CodeText => {
                 let (raw, byte_truncated, binary) =
                     decode_bounded_utf8_checked(&bytes, MAX_LOCAL_PREVIEW_BYTES);
@@ -5219,6 +5277,7 @@ impl BeepWorkspace {
                 .context_stack()
                 .iter()
                 .any(|context| context.contains("Input"))
+            || self.sheet_focused(window, cx)
         {
             return true;
         }
@@ -12304,6 +12363,17 @@ impl BeepWorkspace {
                 cx.notify();
                 return;
             }
+            if self
+                .viewers
+                .get(&key)
+                .and_then(|viewer| viewer.sheet.as_ref())
+                .is_some_and(|sheet| sheet.read(cx).unsaved(cx))
+            {
+                self.last_error =
+                    Some("Save or discard your edits before closing the file.".into());
+                cx.notify();
+                return;
+            }
             if let Some(viewer) = self.viewers.remove(&key)
                 && let Some(html) = viewer.html
             {
@@ -12644,6 +12714,7 @@ impl BeepWorkspace {
                     palette.muted,
                 ),
                 ArtifactKind::Image => ("IMG", palette.muted),
+                ArtifactKind::Sheet => ("SHEET", palette.ok),
                 ArtifactKind::Diff => ("DIFF", palette.muted),
                 ArtifactKind::CodeText if is_md => ("MD", Hsla::from(rgb(0x6FA8DC))),
                 ArtifactKind::CodeText => ("FILE", palette.muted),
@@ -13377,6 +13448,7 @@ impl BeepWorkspace {
                 title,
                 view: view.into(),
                 html,
+                sheet: None,
                 _subscription: subscription,
             },
         );

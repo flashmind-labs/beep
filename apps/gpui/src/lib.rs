@@ -29,6 +29,7 @@ mod report_view;
 mod session_intro;
 pub mod settings_view;
 mod shared_settings;
+pub mod sheet_view;
 pub mod shortcuts;
 pub mod sidebar;
 mod sign_in_view;

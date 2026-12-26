@@ -1838,6 +1838,8 @@ Sample preview workspace for Beep GPUI.
 - `src/diff.rs`: unified diff line counter
 - `diagram.svg`: vector architecture preview
 - `cube.obj`: 8-vertex unit cube 3D mesh
+- `budget.xlsx`: two-sheet part budget
+- `parts.csv`: part list
 ",
     );
 
@@ -1862,6 +1864,29 @@ Sample preview workspace for Beep GPUI.
 </svg>
 ",
     );
+
+    let _ = std::fs::write(
+        widget_cwd.join("parts.csv"),
+        "part,qty,price,supplier\nbearing 608,8,0.35,\"Acme, Inc\"\nM3 insert,40,0.04,boltworks\nGT2 belt,2,3.9,boltworks\nstepper,3,11.5,Acme\n",
+    );
+
+    #[cfg(feature = "desktop")]
+    if let Ok(workbook) = crate::sheets::xlsx::create(&[
+        (
+            "Budget",
+            &[
+                &["Item", "Qty", "Unit price", "Total", "In stock"],
+                &["Stepper motor", "3", "11.5", "=B2*C2", "true"],
+                &["GT2 belt, 2 m", "2", "3.9", "=B3*C3", "true"],
+                &["Bearing 608", "8", "0.35", "=B4*C4", "false"],
+                &["Heated bed", "1", "24", "=B5*C5", "false"],
+                &["Total", "", "", "=SUM(D2:D5)", ""],
+            ],
+        ),
+        ("Notes", &[&["Order before Friday"]]),
+    ]) {
+        let _ = std::fs::write(widget_cwd.join("budget.xlsx"), workbook);
+    }
 
     let _ = std::fs::write(
         widget_cwd.join("cube.obj"),

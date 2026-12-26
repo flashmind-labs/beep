@@ -20,6 +20,8 @@ mod notices;
 pub mod paths;
 mod preview;
 mod project_index;
+#[cfg(feature = "desktop")]
+pub mod sheets;
 pub mod state;
 pub mod status;
 mod transcript;
@@ -29,7 +31,7 @@ pub mod worktree;
 
 pub use approvals::{PendingQuestion, QuestionOption};
 pub use beep_projects::history::{CommitId, History};
-pub use beep_proto::node::agent::StopReason;
+pub use beep_proto::node::agent::{CsvOp, CsvReply, StopReason};
 pub use beep_proto::node::{mcp_servers, sign_in};
 pub use beep_proto::{FlshQuantization, FlshSort, ModelId};
 #[cfg(feature = "desktop")]

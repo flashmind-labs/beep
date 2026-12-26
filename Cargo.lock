@@ -1134,6 +1134,7 @@ dependencies = [
  "log",
  "regex",
  "rmp-serde",
+ "roxmltree",
  "secrecy",
  "serde",
  "serde_json",
@@ -1143,6 +1144,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

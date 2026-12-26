@@ -51,7 +51,8 @@ use beep_proto::{
     TerminalState, Upload, check_agent_images,
     node::{
         agent::{
-            DiffAsk, Effort, FileAction, RelPath, Request, SessionInfo, Status as NodeSessionStatus,
+            CsvOp, CsvReply, DiffAsk, Effort, FileAction, RelPath, Request, SessionInfo,
+            Status as NodeSessionStatus,
         },
         mesh_state::{StateValue, SyncSpec, TerminalRecord},
         process::{Task as NodeProcessTask, TaskState},
@@ -3176,6 +3177,39 @@ impl AppController {
         self.load_file_bytes(machine_id, path)
             .await
             .map_err(|_| anyhow!("remote file read task was cancelled"))?
+    }
+
+    /// Reads a CSV or TSV page by page on the node that holds it, so a large file never
+    /// crosses the mesh whole. Fails for this computer, which has no node to ask.
+    pub fn query_csv(
+        &self,
+        machine_id: String,
+        root: String,
+        rel_path: String,
+        op: CsvOp,
+    ) -> tokio::sync::oneshot::Receiver<Result<CsvReply>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let inner = Arc::clone(&self.inner);
+        let handle = self.inner.runtime.spawn(async move {
+            let result = async {
+                if is_local_or_offline_machine(&inner, &machine_id) {
+                    bail!("this file is not on a running node");
+                }
+                let core = inner.live_core().context("the mesh is not connected")?;
+                let machine = parse_target_machine(&machine_id, core.me)?;
+                let client = timeout(MACHINE_READ_LIMIT, core.machines.client(machine))
+                    .await
+                    .context("Machine connection timed out")??;
+                match sessions::csv(&client, root, RelPath::try_from(rel_path)?, op).await? {
+                    NodeWork::Done(reply) => Ok(reply),
+                    NodeWork::Refused(reason) => bail!("{reason}"),
+                }
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
     }
 
     /// Saves raw file bytes to `rel_path` inside `root` on `machine_id`, writing locally when

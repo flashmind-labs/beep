@@ -1,7 +1,7 @@
 //! Pure artifact path classification and Markdown local artifact link extraction.
 //!
 //! Maps file extensions to native preview targets (`Pdf`, `Model3d`, `Svg`, `Html`,
-//! `Image`, `Diff`, or `CodeText`) and extracts previewable local or relative paths
+//! `Image`, `Sheet`, `Diff`, or `CodeText`) and extracts previewable local or relative paths
 //! referenced in assistant Markdown replies.
 
 use std::collections::HashSet;
@@ -16,6 +16,7 @@ pub enum ArtifactKind {
     Html,
     Media(&'static str),
     Image,
+    Sheet,
     Diff,
     CodeText,
 }
@@ -35,6 +36,7 @@ impl ArtifactKind {
             Self::Html => "HTML",
             Self::Media(_) => "Media",
             Self::Image => "Image",
+            Self::Sheet => "Spreadsheet",
             Self::Diff => "Diff",
             Self::CodeText => "Code",
         }
@@ -69,6 +71,7 @@ pub fn classify_artifact_path(path: &Path) -> ArtifactKind {
         "m4a" => ArtifactKind::Media("audio/mp4"),
         "ogg" | "oga" | "opus" => ArtifactKind::Media("audio/ogg"),
         "flac" => ArtifactKind::Media("audio/flac"),
+        "xlsx" | "csv" | "tsv" => ArtifactKind::Sheet,
         "diff" | "patch" => ArtifactKind::Diff,
         _ => ArtifactKind::CodeText,
     }
@@ -460,6 +463,9 @@ mod tests {
             ("captures/HERO.WEBP", ArtifactKind::Image),
             ("captures/demo.gif", ArtifactKind::Image),
             ("captures/DEMO.GIF", ArtifactKind::Image),
+            ("data/budget.xlsx", ArtifactKind::Sheet),
+            ("data/PARTS.CSV", ArtifactKind::Sheet),
+            ("data/log.tsv", ArtifactKind::Sheet),
             ("changes/fix.diff", ArtifactKind::Diff),
             ("changes/FIX.DIFF", ArtifactKind::Diff),
             ("changes/0001.patch", ArtifactKind::Diff),
