@@ -83,6 +83,8 @@ use uuid::Uuid;
 /// The start of the id a session has until its machine gave it one.
 const PENDING_ID: &str = "pending-";
 
+#[cfg(feature = "desktop")]
+mod forwards;
 mod live;
 use live::{follow_open, follow_sessions, full_transcript};
 
@@ -973,6 +975,8 @@ struct LiveCore {
     ordered: watch::Sender<u64>,
     /// Messages on their way to their machine, by session. Their sessions show as working.
     sending: Mutex<HashMap<(String, String), usize>>,
+    #[cfg(feature = "desktop")]
+    forwards: forwards::Forwards,
     _router: Option<Router>,
     #[cfg(feature = "desktop")]
     _local_peers: Option<beep_node::link::peers::Peers>,
@@ -5451,6 +5455,8 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
         relist: watch::channel(0).0,
         ordered: watch::channel(0).0,
         sending: Mutex::default(),
+        #[cfg(feature = "desktop")]
+        forwards: forwards::Forwards::default(),
         _router: router,
         #[cfg(feature = "desktop")]
         _local_peers: local_peers,

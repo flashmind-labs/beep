@@ -48,3 +48,6 @@
 - Desktop: Sessions show as working, waiting or idle as it happens, also when the turn starts or ends on another device.
 - Desktop: An open conversation streams replies and tool steps while the agent works, and reconnects by itself after a network change.
 - Desktop: A message or answer that a machine refuses no longer leaves its session showing as working.
+- Desktop: Files open in a session come back in their places after a restart.
+- Desktop: Links to localhost from a session on another machine open that machine's server through a forwarded port.
+- Desktop: Escape while dragging a tab cancels the drag and keeps the conversation open.

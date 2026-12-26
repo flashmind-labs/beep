@@ -357,7 +357,7 @@ impl DockTabKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DockSlot {
     Below,
     Top,
@@ -638,6 +638,60 @@ struct FileTab {
     file_edit_save_seq: u64,
     origin: RightDockMode,
 }
+/// The file tabs of a session, kept for the next launch.
+const SESSION_TABS_FILENAME: &str = "session-tabs.json";
+/// The sessions whose tabs are kept.
+const KEPT_SESSION_TABS: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedTab {
+    path: PathBuf,
+    slot: DockSlot,
+    position: usize,
+    selected: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SavedSessionTabs(Vec<((String, String), Vec<SavedTab>)>);
+
+impl SavedSessionTabs {
+    fn load(root: &Path) -> Self {
+        std::fs::read(root.join(SESSION_TABS_FILENAME))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keeps `tabs` as the newest entry; whether anything changed.
+    fn keep(&mut self, key: (String, String), tabs: Vec<SavedTab>) -> bool {
+        let before = self.of(&key).unwrap_or_default();
+        if before == tabs {
+            return false;
+        }
+
+        self.0.retain(|(kept, _)| *kept != key);
+        if !tabs.is_empty() {
+            self.0.push((key, tabs));
+        }
+        let extra = self.0.len().saturating_sub(KEPT_SESSION_TABS);
+        self.0.drain(..extra);
+        true
+    }
+
+    fn of(&self, key: &(String, String)) -> Option<Vec<SavedTab>> {
+        self.0
+            .iter()
+            .find(|(kept, _)| kept == key)
+            .map(|(_, tabs)| tabs.clone())
+    }
+
+    fn save(&self, root: &Path) {
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            let _ = std::fs::write(root.join(SESSION_TABS_FILENAME), bytes);
+        }
+    }
+}
+
 struct ParkedTab {
     id: u64,
     slot: DockSlot,
@@ -807,6 +861,14 @@ pub struct BeepWorkspace {
     device_stream: Option<DeviceStream>,
     conversations: HashMap<u64, DockConversation>,
     parked_tabs: HashMap<(String, String), Vec<ParkedTab>>,
+    saved_tabs: SavedSessionTabs,
+    /// The file each document tab shows.
+    document_paths: HashMap<u64, PathBuf>,
+    /// The file being opened, for the tab it is about to get.
+    opening: Option<PathBuf>,
+    /// Tabs of the last launch still to open in this session.
+    reopening: Vec<SavedTab>,
+    reopen_due: bool,
     next_document: u64,
     files: HashMap<u64, FileTab>,
     viewers: HashMap<u64, ViewerTab>,
@@ -1273,6 +1335,12 @@ impl BeepWorkspace {
             .map(|tab| tab.to_dock_mode());
 
         let dismissed_notifications = Self::load_dismissals(controller.paths().root());
+        let saved_tabs = SavedSessionTabs::load(controller.paths().root());
+        let reopening = initial_machine
+            .clone()
+            .zip(initial_session.clone())
+            .and_then(|key| saved_tabs.of(&key))
+            .unwrap_or_default();
         let mut workspace = Self {
             detached: false,
             project_scope: None,
@@ -1335,6 +1403,11 @@ impl BeepWorkspace {
             device_stream: None,
             conversations: HashMap::new(),
             parked_tabs: HashMap::new(),
+            saved_tabs,
+            document_paths: HashMap::new(),
+            opening: None,
+            reopen_due: !reopening.is_empty(),
+            reopening,
             next_document: 0,
             files: HashMap::new(),
             viewers: HashMap::new(),
@@ -2919,6 +2992,38 @@ impl BeepWorkspace {
     /// Routes a clicked Markdown hyperlink or relative artifact path to the appropriate native
     /// preview dock (`PdfPreview`, `Model3dPreview`, `SvgPreview`, `HtmlPreview`), `beep://`
     /// session link, or external OS handler.
+    /// Opens a link of the open session in the browser. A server an agent started on another
+    /// machine is reached through a port forwarded here.
+    fn open_session_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        let machine = self
+            .active_remote_file_machine_id()
+            .filter(|machine| self.is_remote_machine(machine));
+        let Some((machine, port)) = machine.zip(loopback_port(url)) else {
+            if let Err(err) = open_external(url) {
+                self.last_error = Some(format!("{err}"));
+                cx.notify();
+            }
+            return;
+        };
+
+        let forward = self.controller.forward_port(machine, port);
+        let url = url.to_owned();
+        cx.spawn(async move |weak, cx| {
+            let opened = match forward.await {
+                Ok(Ok(local)) => open_external(&with_loopback_port(&url, local)),
+                Ok(Err(error)) => Err(error),
+                Err(_) => return,
+            };
+            if let Err(error) = opened {
+                let _ = weak.update(cx, |this, cx| {
+                    this.last_error = Some(format!("{error:#}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn open_markdown_link(
         &mut self,
         raw_link: &str,
@@ -2953,10 +3058,7 @@ impl BeepWorkspace {
             || trimmed.starts_with("https://")
             || trimmed.starts_with("mailto:")
         {
-            if let Err(err) = open_external(trimmed) {
-                self.last_error = Some(format!("{err}"));
-                cx.notify();
-            }
+            self.open_session_url(trimmed, cx);
             return;
         }
 
@@ -3001,7 +3103,9 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.unfold_right_dock();
+        if !self.is_reopening(path) {
+            self.unfold_right_dock();
+        }
         self.selected_artifact =
             (self.preview_origin == RightDockMode::Artifacts).then(|| path.to_path_buf());
 
@@ -3012,6 +3116,7 @@ impl BeepWorkspace {
             return;
         }
 
+        self.opening = Some(path.to_path_buf());
         let title = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -3120,6 +3225,8 @@ impl BeepWorkspace {
                 }
             }
         }
+        // Kinds without a tab of their own leave it behind.
+        self.opening = None;
     }
 
     fn active_remote_file_machine_id(&self) -> Option<String> {
@@ -3169,6 +3276,7 @@ impl BeepWorkspace {
                 }
                 match outcome {
                     Ok(bytes) => {
+                        this.opening = Some(PathBuf::from(&resolved_str));
                         this.preview_origin = origin;
                         this.present_loaded_file_bytes(
                             machine_id,
@@ -3180,6 +3288,13 @@ impl BeepWorkspace {
                             window,
                             cx,
                         );
+                        this.opening = None;
+                    }
+                    // A file of the last launch can be gone by now.
+                    Err(_) if this.is_reopening(Path::new(&resolved_str)) => {
+                        this.reopening
+                            .retain(|tab| tab.path != Path::new(&resolved_str));
+                        this.remember_tabs();
                     }
                     Err(err) => {
                         this.last_error = Some(format!("Failed to read {resolved_str}: {err}"));
@@ -3203,7 +3318,9 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.unfold_right_dock();
+        if !self.is_reopening(Path::new(display_path)) {
+            self.unfold_right_dock();
+        }
 
         match kind {
             ArtifactKind::Pdf => {
@@ -3428,6 +3545,7 @@ impl BeepWorkspace {
         {
             return;
         }
+        self.remember_tabs();
         self.remote_file_seq = self.remote_file_seq.wrapping_add(1);
         self.pending_preview_image = None;
         self.pending_image_tab = None;
@@ -3483,6 +3601,11 @@ impl BeepWorkspace {
         }
         let key = (machine.to_owned(), session.to_owned());
         let restore = self.parked_tabs.remove(&key).unwrap_or_default();
+        self.reopening = match restore.is_empty() {
+            true => self.saved_tabs.of(&key).unwrap_or_default(),
+            false => Vec::new(),
+        };
+        self.reopen_due = !self.reopening.is_empty();
         self.machine_id = Some(key.0);
         self.session_id = Some(key.1);
         for saved in restore {
@@ -3500,6 +3623,55 @@ impl BeepWorkspace {
                 self.refresh_conversation(saved.id, cx);
             }
         }
+    }
+
+    /// Keeps the file tabs of the session on screen for the next launch.
+    fn remember_tabs(&mut self) {
+        let Some(key) = self.machine_id.clone().zip(self.session_id.clone()) else {
+            return;
+        };
+        // Those still to open are part of the session's tabs.
+        let mut tabs = self.reopening.clone();
+        for (slot, open, active) in [
+            (DockSlot::Top, &self.top_dock_tabs, Some(self.right_dock)),
+            (
+                DockSlot::Bottom,
+                &self.bottom_dock_tabs,
+                self.right_bottom_dock,
+            ),
+            (DockSlot::Below, &self.below_tabs, self.below_mode),
+        ] {
+            for (position, tab) in open.iter().enumerate() {
+                if let DockTabKind::Document(id) = tab
+                    && let Some(path) = self.document_paths.get(id)
+                {
+                    tabs.push(SavedTab {
+                        path: path.clone(),
+                        slot,
+                        position,
+                        selected: active == Some(tab.to_dock_mode()),
+                    });
+                }
+            }
+        }
+
+        if self.saved_tabs.keep(key, tabs) {
+            self.saved_tabs.save(self.controller.paths().root());
+        }
+    }
+
+    /// Opens the tabs the session had at the last launch, in their places and without taking
+    /// the pane over.
+    fn reopen_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in self.reopening.clone() {
+            self.preview_origin = RightDockMode::Files;
+            self.open_artifact_path(&tab.path, false, window, cx);
+        }
+    }
+
+    /// Whether `path` opens because the last launch had it open, not because it was asked for.
+    fn is_reopening(&self, path: &Path) -> bool {
+        self.reopening.iter().any(|tab| tab.path == path)
     }
 
     fn save_dock_layout(&self) {
@@ -3914,6 +4086,7 @@ impl BeepWorkspace {
                 self.close_unmounted_dock_mode(old, cx);
             }
             self.save_dock_layout();
+            self.remember_tabs();
             cx.notify();
             return;
         }
@@ -3937,6 +4110,7 @@ impl BeepWorkspace {
         }
         if changed {
             self.save_dock_layout();
+            self.remember_tabs();
         }
         cx.notify();
     }
@@ -5426,6 +5600,14 @@ impl BeepWorkspace {
             return;
         }
         let ks = &event.keystroke;
+        if ks.key.eq_ignore_ascii_case("escape") && cx.has_active_drag() {
+            cx.stop_active_drag(window);
+            self.drag_source.set(None);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let prefix = self.dock_prefix.take();
         if self.screen == MainScreen::Session
             && !self.is_any_overlay_open(cx)
@@ -6435,6 +6617,9 @@ impl Render for BeepWorkspace {
             return div().size_full().child(setup.clone()).into_any_element();
         }
         self.first_run = None;
+        if self.screen == MainScreen::Session && std::mem::take(&mut self.reopen_due) {
+            cx.defer_in(window, Self::reopen_tabs);
+        }
         let machines = self.controller.machines_arc();
         let projects = self.controller.projects_arc();
         let sessions = self.controller.sessions_arc();
@@ -11516,6 +11701,7 @@ impl BeepWorkspace {
             DockTabKind::Terminal => self.open_terminal_dock(window, cx),
             DockTabKind::Devices => self.open_devices_dock(cx),
         }
+        self.remember_tabs();
     }
 
     fn unfold_right_dock(&mut self) {
@@ -12102,6 +12288,10 @@ impl BeepWorkspace {
         if self.below_mode == Some(mode) {
             self.below_mode = self.below_tabs.first().map(|t| t.to_dock_mode());
         }
+        if let DockTabKind::Document(id) = tab {
+            self.document_paths.remove(&id);
+        }
+        self.remember_tabs();
         self.close_unmounted_dock_mode(mode, cx);
         for active in [
             Some(self.right_dock),
@@ -13185,6 +13375,19 @@ impl BeepWorkspace {
     }
 
     fn place_document(&mut self, id: u64, cx: &mut Context<Self>) {
+        let path = self.opening.take();
+        let saved = path
+            .as_ref()
+            .and_then(|path| self.reopening.iter().position(|tab| tab.path == *path))
+            .map(|at| self.reopening.remove(at));
+        if let Some(path) = path {
+            self.document_paths.insert(id, path);
+        }
+        if let Some(saved) = saved {
+            self.place_saved(id, &saved, cx);
+            return;
+        }
+
         let slot = self.slot_for_preview();
         let tabs = match slot {
             DockSlot::Top => &mut self.top_dock_tabs,
@@ -13193,6 +13396,26 @@ impl BeepWorkspace {
         };
         tabs.insert(0, DockTabKind::Document(id));
         self.set_dock_slot_mode(slot, RightDockMode::Document(id), cx);
+        self.remember_tabs();
+    }
+
+    fn place_saved(&mut self, id: u64, saved: &SavedTab, cx: &mut Context<Self>) {
+        let tabs = match saved.slot {
+            DockSlot::Top => &mut self.top_dock_tabs,
+            DockSlot::Bottom => &mut self.bottom_dock_tabs,
+            DockSlot::Below => &mut self.below_tabs,
+        };
+        tabs.insert(saved.position.min(tabs.len()), DockTabKind::Document(id));
+
+        // A folded pane stays folded, and opens on the tab it had.
+        let mode = RightDockMode::Document(id);
+        let folded = saved.slot != DockSlot::Below && self.right_dock_dismissed;
+        if saved.selected && folded {
+            self.collapsed_tab = Some(DockTabKind::Document(id));
+        } else if saved.selected {
+            self.set_dock_slot_mode(saved.slot, mode, cx);
+        }
+        cx.notify();
     }
 
     fn focused_editor(&self, window: &Window, cx: &gpui_kit::App) -> Option<u64> {
@@ -14299,6 +14522,33 @@ fn apply_voice_to_settings(settings: &mut SettingsState, voice: &VoiceState) {
     );
 }
 
+/// The port of a link to a server on the machine that wrote it; `None` for any other link.
+fn loopback_port(url: &str) -> Option<u16> {
+    let url = url::Url::parse(url).ok()?;
+    let local = matches!(url.scheme(), "http" | "https")
+        && match url.host()? {
+            url::Host::Domain(name) => name == "localhost",
+            url::Host::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+        };
+
+    local.then(|| url.port_or_known_default()).flatten()
+}
+
+/// `url` on this computer's `port`. A forward listens on the IPv4 loopback alone.
+fn with_loopback_port(url: &str, port: u16) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let kept = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+    if !kept && parsed.set_host(Some("localhost")).is_err() {
+        return url.to_owned();
+    }
+    let _ = parsed.set_port(Some(port));
+
+    parsed.into()
+}
+
 /// What an entry of a menu on the workspace does.
 type MenuAction = Rc<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
 
@@ -15061,18 +15311,20 @@ mod tests {
 
     use super::{
         ActivePaneResize, BeepWorkspace, DEFAULT_RIGHT_BOTTOM_HEIGHT_PX, DockSlot, DockTabKind,
-        DraggedDockTab, MAX_NAV_HISTORY, MainScreen, NavEntry, RIGHT_DOCK_WIDTH_PX, ResizeAxis,
-        RightDockMode, SIDEBAR_WIDTH_PX, SavedDockLayout, UI_ZOOM_DEFAULT, UI_ZOOM_MAX,
-        UI_ZOOM_MIN, UI_ZOOM_STEP, active_session_root, apply_dock_tab_drop,
-        clamp_right_bottom_height, clamp_right_dock_width, clamp_sidebar_width, clamp_ui_zoom,
-        compute_resized_pane_size, cycle_right_dock_tab, cycle_session_pair, default_pane_size,
-        dock_tab_shortcut_label, extract_session_artifacts, find_active_worktree_summary,
-        find_matching_visible_entry_indices, format_chat_find_counter, merge_bottom_slot_into_top,
-        ordered_active_sessions, ordered_project_sessions, pick_approve_answer, pick_deny_answer,
-        populate_default_collapsed_groups, push_nav_history, resolve_session_project,
-        resolve_session_relative_path, resolve_visual_dock_tab, session_diff_root,
-        split_tab_to_bottom_slot, step_chat_find_match, step_nav_history_back,
+        DraggedDockTab, KEPT_SESSION_TABS, MAX_NAV_HISTORY, MainScreen, NavEntry,
+        RIGHT_DOCK_WIDTH_PX, ResizeAxis, RightDockMode, SIDEBAR_WIDTH_PX, SavedDockLayout,
+        SavedSessionTabs, SavedTab, UI_ZOOM_DEFAULT, UI_ZOOM_MAX, UI_ZOOM_MIN, UI_ZOOM_STEP,
+        active_session_root, apply_dock_tab_drop, clamp_right_bottom_height,
+        clamp_right_dock_width, clamp_sidebar_width, clamp_ui_zoom, compute_resized_pane_size,
+        cycle_right_dock_tab, cycle_session_pair, default_pane_size, dock_tab_shortcut_label,
+        extract_session_artifacts, find_active_worktree_summary,
+        find_matching_visible_entry_indices, format_chat_find_counter, loopback_port,
+        merge_bottom_slot_into_top, ordered_active_sessions, ordered_project_sessions,
+        pick_approve_answer, pick_deny_answer, populate_default_collapsed_groups, push_nav_history,
+        resolve_session_project, resolve_session_relative_path, resolve_visual_dock_tab,
+        session_diff_root, split_tab_to_bottom_slot, step_chat_find_match, step_nav_history_back,
         step_nav_history_forward, step_ui_zoom, strip_artifact_anchor, toggle_right_dock_zoom,
+        with_loopback_port,
     };
 
     #[test]
@@ -15779,6 +16031,48 @@ mod tests {
             open(ws, 0, cx);
             assert!(!ws.sidebar_hidden());
         });
+    }
+
+    #[test]
+    fn only_loopback_links_are_forwarded() {
+        assert_eq!(loopback_port("http://localhost:5173/app"), Some(5173));
+        assert_eq!(loopback_port("https://127.0.0.1"), Some(443));
+        assert_eq!(loopback_port("http://[::1]:80/"), Some(80));
+        assert_eq!(loopback_port("http://0.0.0.0:8080"), Some(8080));
+        assert_eq!(loopback_port("https://example.com:8080"), None);
+        assert_eq!(loopback_port("file:///srv/index.html"), None);
+
+        let moved = |url| with_loopback_port(url, 4000);
+        assert_eq!(
+            moved("http://localhost:5173/a?b#c"),
+            "http://localhost:4000/a?b#c"
+        );
+        assert_eq!(moved("http://0.0.0.0:8080/"), "http://localhost:4000/");
+        assert_eq!(moved("http://[::1]:80/"), "http://localhost:4000/");
+    }
+
+    #[test]
+    fn kept_tabs_are_the_newest_sessions_ones() {
+        let tab = |path: &str| SavedTab {
+            path: path.into(),
+            slot: DockSlot::Below,
+            position: 0,
+            selected: true,
+        };
+        let key = |session: usize| ("build-box".to_owned(), format!("s{session}"));
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut kept = SavedSessionTabs::default();
+        for session in 0..KEPT_SESSION_TABS + 1 {
+            assert!(kept.keep(key(session), vec![tab("a.md")]));
+        }
+        assert!(!kept.keep(key(5), vec![tab("a.md")]));
+        kept.save(dir.path());
+
+        let mut read = SavedSessionTabs::load(dir.path());
+        assert_eq!(read.of(&key(0)), None);
+        assert_eq!(read.of(&key(5)), Some(vec![tab("a.md")]));
+        assert!(read.keep(key(5), Vec::new()));
+        assert_eq!(read.of(&key(5)), None);
     }
 
     #[test]

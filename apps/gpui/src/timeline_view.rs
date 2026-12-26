@@ -2746,7 +2746,7 @@ fn render_turn_pill(
     let bar_color = if bar.turn.failed {
         palette.err
     } else if bar.turn.needs_you {
-        palette.accent
+        palette.hot
     } else {
         agent_color
     };

@@ -168,6 +168,36 @@ async fn follow(bin: &Path, work: &Path) {
     };
     start("Do the work");
 
+    // A server the agent started there opens here through a forwarded port.
+    let served = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a server");
+    let port = served.local_addr().expect("an address").port();
+    let answer = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let (mut tcp, _) = served.accept().await.expect("a visitor");
+        tcp.write_all(b"hello").await.expect("an answer");
+    });
+    let local = viewer
+        .app
+        .forward_port(machine_id.clone(), port)
+        .await
+        .expect("an answer")
+        .expect("a forward");
+    assert_ne!(
+        local, port,
+        "the port is taken on this computer, by the server itself"
+    );
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local))
+        .await
+        .expect("the forward listens");
+    let mut said = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut tcp, &mut said)
+        .await
+        .expect("the answer arrives");
+    assert_eq!(said, "hello");
+    answer.await.expect("the server ran");
+
     // The one who starts it reads along too, also with another conversation open before.
     owner
         .until("its own session streaming", |app| {

@@ -1216,6 +1216,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "url",
  "uuid",
  "wgpu",
  "wry",
