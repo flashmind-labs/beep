@@ -1,5 +1,7 @@
 use super::*;
+use std::sync::LazyLock;
 use tempfile::TempDir;
+use tokio::runtime::Runtime;
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
 
@@ -19,8 +21,11 @@ fn ids(notes: &Notes) -> Vec<String> {
     notes.list().into_iter().map(|note| note.id).collect()
 }
 
+/// Where the notes write; these tests are not async.
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().expect("a runtime"));
+
 fn store(dir: &TempDir) -> Notes {
-    Notes::load(dir.path().join("notes.json"))
+    Notes::load(dir.path().join("notes.json"), RUNTIME.handle().clone())
 }
 
 #[test]

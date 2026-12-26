@@ -161,14 +161,14 @@ pub struct Notes {
     marks: Mutex<HashSet<Read>>,
     /// One write at a time, each of the newest list.
     saving: Mutex<()>,
-    /// Where writes go. A caller may be outside any runtime, as a phone's calls are.
-    /// `None` only in a test that has none.
-    runtime: Option<Handle>,
+    /// Where writes go. A caller may be outside any runtime, as a phone's setup and
+    /// calls are.
+    runtime: Handle,
 }
 
 impl Notes {
     /// Reads the file at `path`; a missing or unreadable one starts empty.
-    pub fn load(path: PathBuf) -> Self {
+    pub fn load(path: PathBuf, runtime: Handle) -> Self {
         let mut list: Vec<Note> = fs::read(&path)
             .map_err(anyhow::Error::from)
             .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
@@ -183,7 +183,7 @@ impl Notes {
             list: Mutex::new(list),
             marks: Mutex::new(HashSet::new()),
             saving: Mutex::new(()),
-            runtime: Handle::try_current().ok(),
+            runtime,
         }
     }
 
@@ -376,9 +376,7 @@ fn changed(app: &App, notes: Arc<Notes>) {
         log::warn!("telling the windows about the notifications: {e}");
     }
 
-    let Some(runtime) = notes.runtime.clone() else {
-        return;
-    };
+    let runtime = notes.runtime.clone();
     runtime.spawn_blocking(move || {
         if let Err(e) = notes.save() {
             log::warn!("saving the notifications: {e:#}");
@@ -486,10 +484,7 @@ fn share(app: &App, read: Vec<Read>) {
     }
 
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
-    let Some(runtime) = self::notes(app).runtime.clone() else {
-        return;
-    };
-    runtime.spawn(async move {
+    self::notes(app).runtime.spawn(async move {
         let marked: Result<()> = async {
             let mesh = fleet.ready().await?;
             Ok(beep_fleet::mark_read(&mesh, &read, now_ms()).await?)

@@ -789,7 +789,6 @@ fn setup(
     // This Mac's node, and the mesh it is in, which opens in the background.
     #[cfg(desktop)]
     let machine = {
-        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut extra: Vec<Arc<dyn Protocol>> = Vec::new();
         #[cfg(target_os = "macos")]
         extra.push(Arc::new(machines::desktop::Desktop));
@@ -923,7 +922,10 @@ fn setup(
     views::listen(&handle);
     app.manage(center::Pending::default());
     app.manage(tray::waiting::WaitingList::default());
-    backend.manage(Arc::new(notes::Notes::load(dir.join("notes.json"))));
+    backend.manage(Arc::new(notes::Notes::load(
+        dir.join("notes.json"),
+        tauri::async_runtime::handle().inner().clone(),
+    )));
     // Reads at once, and notes what it finds: the notes are managed above.
     let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
     tauri::async_runtime::spawn(notices::follow_reads(handle.clone(), forge_read));
