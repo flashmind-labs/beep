@@ -74,10 +74,8 @@ use std::{
     },
     time::Duration,
 };
-#[cfg(feature = "desktop")]
-use tokio::sync::oneshot;
 use tokio::{
-    sync::{Notify, Semaphore, broadcast, mpsc, watch},
+    sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch},
     task::{AbortHandle, JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
@@ -86,8 +84,8 @@ use uuid::Uuid;
 /// The start of the id a session has until its machine gave it one.
 const PENDING_ID: &str = "pending-";
 
-#[cfg(feature = "desktop")]
 mod credentials;
+#[cfg(feature = "desktop")]
 mod forwards;
 mod history;
 pub use credentials::SavedCredential;
@@ -588,6 +586,7 @@ impl Snapshot {
         if matches!(event, None | Some(AppEvent::TerminalsChanged)) {
             self.terminals = source.terminals.clone();
         }
+        #[cfg(feature = "desktop")]
         if matches!(event, None | Some(AppEvent::DevicesChanged)) {
             self.devices.clone_from(&source.devices);
         }
@@ -1222,19 +1221,24 @@ impl AppController {
         if std::ptr::eq(self, source) {
             return true;
         }
-        if !matches!(
-            event,
-            AppEvent::ProjectsChanged
-                | AppEvent::MachinesChanged
-                | AppEvent::MeshStatusChanged(_)
-                | AppEvent::SessionsChanged
-                | AppEvent::NoticesChanged
-                | AppEvent::NotesChanged
-                | AppEvent::SettingsChanged
-                | AppEvent::TerminalsChanged
-                | AppEvent::DevicesChanged
-                | AppEvent::UsageChanged
-        ) {
+        #[cfg(feature = "desktop")]
+        let devices = matches!(event, AppEvent::DevicesChanged);
+        #[cfg(not(feature = "desktop"))]
+        let devices = false;
+        if !devices
+            && !matches!(
+                event,
+                AppEvent::ProjectsChanged
+                    | AppEvent::MachinesChanged
+                    | AppEvent::MeshStatusChanged(_)
+                    | AppEvent::SessionsChanged
+                    | AppEvent::NoticesChanged
+                    | AppEvent::NotesChanged
+                    | AppEvent::SettingsChanged
+                    | AppEvent::TerminalsChanged
+                    | AppEvent::UsageChanged
+            )
+        {
             return false;
         }
         let mut patch = Snapshot::default();

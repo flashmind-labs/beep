@@ -4,10 +4,9 @@
 //! change neither.
 
 use beep_fleet::{Read, digest};
-use beep_proto::{
-    AgentNoticeKey, Notice, RunState,
-    node::{agent::RunNews, mesh_state::SessionMove, skills::Conflict},
-};
+#[cfg(feature = "desktop")]
+use beep_proto::node::{mesh_state::SessionMove, skills::Conflict};
+use beep_proto::{AgentNoticeKey, Notice, RunState, node::agent::RunNews};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
@@ -124,6 +123,7 @@ impl Note {
         }
     }
 
+    #[cfg(feature = "desktop")]
     /// The move `record` to the machine named `to` failed for `reason`. It opens the session
     /// where it stayed.
     pub(crate) fn move_failed(record: &SessionMove, to: &str, reason: String) -> Self {
@@ -142,6 +142,7 @@ impl Note {
         }
     }
 
+    #[cfg(feature = "desktop")]
     /// A skill whose copies differ.
     pub(crate) fn skill_conflict(conflict: &Conflict) -> Self {
         Self {
@@ -391,6 +392,7 @@ impl Notes {
         Arc::clone(&self.lock().list)
     }
 
+    #[cfg(feature = "desktop")]
     /// The note with `id`, if it is kept.
     pub(crate) fn get(&self, id: &str) -> Option<Note> {
         self.lock().list.iter().find(|note| note.id == id).cloned()

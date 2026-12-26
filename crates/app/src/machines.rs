@@ -1,7 +1,10 @@
 //! What the Machines rows show of a machine's report, as the desktop app before this one did.
 
-use beep_proto::node::{EnvReport, harness::is_newer};
+use beep_proto::node::EnvReport;
+#[cfg(feature = "desktop")]
+use beep_proto::node::harness::is_newer;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use std::{collections::HashSet, hash::Hash};
 
 /// The coding agents Beep can drive, in the order they show.
@@ -78,6 +81,7 @@ pub enum NodeUpdate {
     Note(String),
 }
 
+#[cfg(feature = "desktop")]
 impl NodeUpdate {
     /// Where an update that installed `to` over `from` stands.
     pub(crate) fn installed(from: &str, to: &str, restarting: bool, note: &str) -> Self {
@@ -103,11 +107,13 @@ fn numbered(version: &str) -> bool {
     version.starts_with(|c: char| c.is_ascii_digit())
 }
 
+#[cfg(feature = "desktop")]
 /// Whether beep-node `version` is older than `newest`.
 pub(crate) fn node_behind(version: &str, newest: Option<&str>) -> bool {
     newest.is_some_and(|newest| numbered(version) && is_newer(newest, version))
 }
 
+#[cfg(feature = "desktop")]
 /// The beep-node machines are offered: the newest release when it could be read, or the newest
 /// among the machines that update, whichever is newer.
 pub(crate) fn offered_node<'a>(
@@ -127,6 +133,7 @@ pub(crate) fn offered_node<'a>(
         })
 }
 
+#[cfg(feature = "desktop")]
 /// What the automatic update asked of each machine.
 pub(crate) struct Asked<K> {
     /// Machines with a request in flight: one at a time for each.
@@ -137,6 +144,7 @@ pub(crate) struct Asked<K> {
     failed: HashSet<(K, String)>,
 }
 
+#[cfg(feature = "desktop")]
 impl<K> Default for Asked<K> {
     fn default() -> Self {
         Self {
@@ -147,6 +155,7 @@ impl<K> Default for Asked<K> {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl<K: Eq + Hash + Copy> Asked<K> {
     /// Marks `machine` as being updated to `latest`; false when it already is or was.
     pub(crate) fn claim(&mut self, machine: K, latest: &str) -> bool {

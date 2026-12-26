@@ -17,6 +17,8 @@ gpui-bench:
 gpui-check:
     cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
     cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+    # The phones build without the desktop feature, which the line above turns on.
+    cargo check -p beep-mobile-ffi
     cargo test -p beep-app -p beep-mobile-ffi
 
 # Build beep-mobile-ffi XCFramework and Swift 6 bindings for native iOS
@@ -113,6 +115,8 @@ deps base="origin/main":
 desktop-check:
     cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
     cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+    # The phones build without the desktop feature, which the line above turns on.
+    cargo check -p beep-mobile-ffi
     cargo test -p beep-app -p beep-mobile-ffi
 
 # Run the headless native GPUI desktop startup and rendering smoke check

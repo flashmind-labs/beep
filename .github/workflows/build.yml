@@ -42,6 +42,8 @@ jobs:
           set -euo pipefail
           cargo fmt -p beep-app -p beep-gpui -p beep-mobile-ffi --check
           cargo clippy -p beep-app -p beep-gpui -p beep-mobile-ffi --all-targets --no-deps -- -D warnings
+          # The phones build without the desktop feature, which the line above turns on.
+          cargo check -p beep-mobile-ffi
           cargo test -p beep-app -p beep-mobile-ffi
           cargo run -p beep-gpui -- --bench
 
