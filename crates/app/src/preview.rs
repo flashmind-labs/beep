@@ -6,10 +6,10 @@ use crate::{
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     state::{
-        ChatEntry, ChatEntryKind, ForgeNotice, ForgeNoticeKind, FoundFolderAgent, FoundFolderPlace,
-        FoundFolderSummary, MachineSummary, MeshBanner, ModelChoice, ProjectGroupSummary,
-        ProjectSummary, SessionDetail, SessionRow, TerminalSummary, TodoItem, TodoStatus, ToolStep,
-        TranscriptLoad, UsageSnapshot,
+        ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
+        FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, MachineSummary, MeshBanner,
+        ModelChoice, ProjectGroupSummary, ProjectSummary, SessionDetail, SessionRow,
+        TerminalSummary, TodoItem, TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
     },
     status::{RowStatus, RowStatusFacts},
     transcript::{now_epoch_ms, system_time_ms},
@@ -805,7 +805,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             machine_name: "build-box",
             project_id: &proj_beep_id,
             project_name: "example/desktop",
-            title: "Benchmark cold startup latency",
+            title: "Review #418",
             agent: "codex",
             model: "gpt-5.4",
             age_ms: 24 * MINUTE_MS,
@@ -1220,6 +1220,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 5 * MINUTE_MS,
             item_number: Some(418),
             labels: vec!["desktop".to_owned(), "enhancement".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - DAY_MS,
+                review_requested: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:acme/widget#192".to_owned(),
@@ -1237,6 +1242,12 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 11 * MINUTE_MS,
             item_number: Some(192),
             labels: vec!["bug".to_owned(), "networking".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 2 * DAY_MS,
+                authored: true,
+                checks_failing: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:example/desktop#415".to_owned(),
@@ -1254,6 +1265,12 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 47 * MINUTE_MS,
             item_number: Some(415),
             labels: vec!["performance".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 3 * DAY_MS,
+                authored: true,
+                review: ForgeReview::Approved,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:example/desktop#421".to_owned(),
@@ -1271,6 +1288,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 18 * MINUTE_MS,
             item_number: Some(421),
             labels: vec!["desktop".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 5 * HOUR_MS,
+                authored: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:example/desktop#419".to_owned(),
@@ -1288,6 +1310,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 2 * HOUR_MS,
             item_number: Some(419),
             labels: vec!["enhancement".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 4 * DAY_MS,
+                draft: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:example/desktop#420".to_owned(),
@@ -1305,6 +1332,10 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 35 * MINUTE_MS,
             item_number: Some(420),
             labels: vec!["area: desktop".to_owned(), "enhancement".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - HOUR_MS,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:example/desktop#412".to_owned(),
@@ -1322,6 +1353,10 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 6 * HOUR_MS,
             item_number: Some(412),
             labels: vec!["area: desktop".to_owned(), "bug".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 6 * DAY_MS,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:acme/mobile#87".to_owned(),
@@ -1333,12 +1368,17 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             action_label: "Open issue".to_owned(),
             secondary_action: None,
             url: Some("https://github.com/example/mobile/issues/87".to_owned()),
-            needs_you: false,
+            needs_you: true,
             machine_id: None,
             session_id: None,
             updated_ms: now_ms - 3 * HOUR_MS,
             item_number: Some(87),
             labels: vec!["accessibility".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 12 * DAY_MS,
+                assigned: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:platform/engine#64".to_owned(),
@@ -1356,6 +1396,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 21 * HOUR_MS,
             item_number: Some(64),
             labels: vec!["performance".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 2 * DAY_MS,
+                draft: true,
+                ..ForgeItemState::default()
+            },
         },
         ForgeNotice {
             id: "git:github.com:acme/docs#31".to_owned(),
@@ -1373,6 +1418,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             updated_ms: now_ms - 2 * DAY_MS,
             item_number: Some(31),
             labels: vec!["documentation".to_owned()],
+            item: ForgeItemState {
+                opened_ms: now_ms - 40 * DAY_MS,
+                authored: true,
+                ..ForgeItemState::default()
+            },
         },
     ];
 

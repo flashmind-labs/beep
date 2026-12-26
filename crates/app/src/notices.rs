@@ -4,14 +4,15 @@
 use crate::{
     approvals::PendingQuestion,
     state::{
-        ForgeNotice, ForgeNoticeKind, ProjectSummary, SessionRow, TimelineEntry,
-        deterministic_color_index,
+        ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview, ProjectSummary, SessionRow,
+        TimelineEntry, deterministic_color_index,
     },
     status::RowStatus,
     transcript::{format_relative_ms, system_time_ms},
 };
 use beep_proto::{GitItemKind, GitReview, LabeledGitItems};
 use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 pub(crate) fn color_index_for_project(project_name: &str, projects: &[ProjectSummary]) -> u8 {
     projects
@@ -26,6 +27,7 @@ pub(crate) fn color_index_for_project(project_name: &str, projects: &[ProjectSum
 /// Converts open `GitItem` pull requests and issues from `beep_fleet` into `ForgeNotice` items.
 pub(crate) fn git_items_to_notices(
     items: &LabeledGitItems,
+    opened_at: &[Option<SystemTime>],
     projects: &[ProjectSummary],
 ) -> Vec<ForgeNotice> {
     items
@@ -40,9 +42,20 @@ pub(crate) fn git_items_to_notices(
             } else {
                 ForgeNoticeKind::Issue
             };
-            let needs_you = item.review_requested
-                || item.checks_failing
-                || matches!(item.review, GitReview::ChangesRequested {});
+            let review = match item.review {
+                GitReview::Approved {} => ForgeReview::Approved,
+                GitReview::ChangesRequested {} => ForgeReview::ChangesRequested,
+                GitReview::None {} => ForgeReview::None,
+            };
+            // As the desktop's `waitsOnYou`: an assigned issue, a pull request
+            // asking for review, or one of yours that needs work.
+            let needs_you = if is_pr {
+                item.review_requested
+                    || (item.authored
+                        && (review == ForgeReview::ChangesRequested || item.checks_failing))
+            } else {
+                item.assigned
+            };
 
             let mut tags = vec![format!("#{}", item.number)];
             if item.draft {
@@ -100,6 +113,19 @@ pub(crate) fn git_items_to_notices(
                 updated_ms: system_time_ms(item.updated_at),
                 item_number: Some(item.number),
                 labels: items.labels.get(index).cloned().unwrap_or_default(),
+                item: ForgeItemState {
+                    opened_ms: opened_at
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .map_or(0, system_time_ms),
+                    authored: item.authored,
+                    assigned: item.assigned,
+                    review_requested: item.review_requested,
+                    draft: item.draft,
+                    review,
+                    checks_failing: item.checks_failing,
+                },
             }
         })
         .collect()
@@ -168,6 +194,7 @@ pub(crate) fn merge_forge_notices(
             updated_ms: row.updated_ms,
             item_number: None,
             labels: Vec::new(),
+            item: ForgeItemState::default(),
         });
     }
 

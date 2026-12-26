@@ -7561,6 +7561,7 @@ mod tests {
             updated_ms,
             item_number: None,
             labels: Vec::new(),
+            item: Default::default(),
         }
     }
 
@@ -7886,6 +7887,7 @@ mod tests {
             updated_ms: 500,
             item_number: None,
             labels: Vec::new(),
+            item: Default::default(),
         };
         let (num, meta) = extract_forge_number_and_meta(&notice);
         assert_eq!(num.as_deref(), Some("#418"));
@@ -7972,6 +7974,7 @@ mod tests {
                 updated_ms: 500,
                 item_number: None,
                 labels: Vec::new(),
+                item: Default::default(),
             },
             ForgeNotice {
                 id: "iss-9".to_owned(),
@@ -7989,6 +7992,7 @@ mod tests {
                 updated_ms: 400,
                 item_number: None,
                 labels: Vec::new(),
+                item: Default::default(),
             },
         ];
         let matched_notices = filter_project_notices(&p1, &notices);
@@ -8134,6 +8138,7 @@ mod tests {
                 updated_ms: now_ms - (i as i64 * 60_000),
                 item_number: None,
                 labels: Vec::new(),
+                item: Default::default(),
             });
         }
 

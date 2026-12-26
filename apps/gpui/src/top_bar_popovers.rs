@@ -2716,6 +2716,7 @@ mod tests {
             ForgeNotice {
                 item_number: None,
                 labels: vec![],
+                item: Default::default(),
                 id: "n-approval".into(),
                 kind: ForgeNoticeKind::Approval,
                 title: "Approval needed".into(),
@@ -2733,6 +2734,7 @@ mod tests {
             ForgeNotice {
                 item_number: None,
                 labels: vec![],
+                item: Default::default(),
                 id: "n-pr".into(),
                 kind: ForgeNoticeKind::PullRequest,
                 title: "Review requested".into(),

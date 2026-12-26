@@ -1,12 +1,15 @@
 //! Native GPUI port of the original Beep Home screen:
 //! - Top header bar (`40px`, draggable) with date, live inline `UsageSnapshot` items, and bell badge
 //! - Machine health strip (`30px`) across paired nodes
-//! - Sub-navigation tabs (`BOARD`, `PRS AND ISSUES`, `MACHINES`) with `Review | Lanes` switch
-//! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} OF {total}` inline Quick Review deck with
+//! - Sub-navigation tabs (`Board`, `PRs`, `Issues`, `Machines`) with `Review | Lanes` switch
+//! - `BOARD` `Review` mode: `NEEDS YOU` queue, `{idx+1} of {total}` inline Quick Review deck with
 //!   `gpui_kit::component::input::Input` reply field, `RUNNING` cards, and collapsible time-bucketed
-//!   `IDLE` rows (`LAST HOUR`, `TODAY`, `YESTERDAY`, `LAST WEEK`, `OLDER`)
+//!   `Idle` rows (`Last hour`, `Today`, `Yesterday`, `Last week`, `Older`)
 //! - `BOARD` `Lanes` mode: horizontal project columns (`300px`)
-//! - `PRS AND ISSUES` filterable forge notice list and `MACHINES` grid with phone pairing QR slot.
+//! - `PRs` and `Issues` lists (`git`) and the `Machines` grid with phone pairing QR slot.
+
+mod git;
+mod git_state;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -29,6 +32,7 @@ use gpui_kit::{
     linear_gradient, px, rgb,
 };
 
+use self::git_state::{GitFilter, GitSort};
 use crate::icons;
 use crate::painted_art;
 use crate::theme::{
@@ -54,7 +58,7 @@ pub const HOME_TAB_BAR_HEIGHT_PX: f32 = 36.0;
 /// Fixed width of the left column (`Quick Review` + `RUNNING`) in `BOARD -> Review` mode (`400px`, `.bd-review`).
 pub const HOME_REVIEW_LEFT_WIDTH_PX: f32 = 400.0;
 
-/// Aligned width of the project swatch + project name column in `IDLE` rows (`190px`).
+/// Aligned width of the project swatch + project name column in `Idle` rows (`190px`).
 pub const HOME_IDLE_PROJECT_COL_WIDTH_PX: f32 = 190.0;
 
 /// Fixed width of each project column in `BOARD -> Lanes` mode (`300px`).
@@ -87,10 +91,10 @@ pub const DEFAULT_IDLE_BUCKET_LIMIT: usize = 30;
 /// Number of additional rows revealed each time `"Show 40 more (N remaining)"` is clicked.
 pub const IDLE_BUCKET_SHOW_MORE_STEP: usize = 40;
 
-/// Default number of forge notices rendered on `PRS AND ISSUES` before `"Show 50 more"`.
+/// Default number of items in the PRs or Issues list before `"Show 50 more"`.
 pub const DEFAULT_NOTICES_LIMIT: usize = 50;
 
-/// Number of additional forge notices revealed each time `"Show 50 more"` is clicked.
+/// Number of additional items revealed each time `"Show 50 more"` is clicked.
 pub const NOTICES_SHOW_MORE_STEP: usize = 50;
 
 /// Default number of session cards rendered per project column in `BOARD` `Lanes` mode.
@@ -114,7 +118,8 @@ pub fn linear_indigo() -> Hsla {
 pub enum HomeTab {
     #[default]
     Board,
-    PrsAndIssues,
+    Prs,
+    Issues,
     Machines,
 }
 
@@ -122,9 +127,10 @@ impl HomeTab {
     /// Uppercase mono label rendered in the `38px` sub-navigation bar.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Board => "BOARD",
-            Self::PrsAndIssues => "PRS AND ISSUES",
-            Self::Machines => "MACHINES",
+            Self::Board => "Board",
+            Self::Prs => "PRs",
+            Self::Issues => "Issues",
+            Self::Machines => "Machines",
         }
     }
 }
@@ -197,11 +203,11 @@ impl TimeBucket {
     /// Uppercase micro-mono section title.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LastHour => "LAST HOUR",
-            Self::Today => "TODAY",
-            Self::Yesterday => "YESTERDAY",
-            Self::LastWeek => "LAST WEEK",
-            Self::Older => "OLDER",
+            Self::LastHour => "Last hour",
+            Self::Today => "Today",
+            Self::Yesterday => "Yesterday",
+            Self::LastWeek => "Last week",
+            Self::Older => "Older",
         }
     }
 
@@ -214,58 +220,6 @@ impl TimeBucket {
     /// Classifies an idle session timestamp (`updated_ms`) relative to `now_ms`.
     pub fn classify(updated_ms: i64, now_ms: i64) -> Self {
         classify_time_bucket(updated_ms, now_ms)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NoticeRange {
-    All,
-    Day,
-    Week,
-    Month,
-}
-impl NoticeRange {
-    fn includes(self, updated: i64, now: i64) -> bool {
-        let days = match self {
-            Self::All => return true,
-            Self::Day => 1,
-            Self::Week => 7,
-            Self::Month => 30,
-        };
-        updated > 0 && now.saturating_sub(updated) <= days * 86_400_000
-    }
-}
-
-/// Filter options for the `PRS AND ISSUES` tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum NoticeFilter {
-    #[default]
-    All,
-    NeedsYou,
-    PullRequests,
-    Issues,
-}
-
-impl NoticeFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::NeedsYou, Self::PullRequests, Self::Issues];
-
-    /// Filter pill label.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::NeedsYou => "Needs you",
-            Self::PullRequests => "PRs",
-            Self::Issues => "Issues",
-        }
-    }
-
-    const fn slot_index(self) -> usize {
-        match self {
-            Self::All => 0,
-            Self::NeedsYou => 1,
-            Self::PullRequests => 2,
-            Self::Issues => 3,
-        }
     }
 }
 
@@ -291,6 +245,13 @@ pub enum HomeViewEvent {
     },
     NewSession {
         project_id: Option<String>,
+    },
+    /// Fills the composer of `session`, or of a new session in the project,
+    /// with `prompt` for the user to send.
+    Compose {
+        session: Option<(String, String)>,
+        project_id: Option<String>,
+        prompt: String,
     },
     NoticeAction {
         notice_id: String,
@@ -438,33 +399,6 @@ pub fn step_review_index(current: usize, total: usize, delta: isize) -> usize {
 /// Clamps `index` into `0..total.saturating_sub(1)` when the filtered idle list shrinks.
 pub fn clamp_review_index(index: usize, total: usize) -> usize {
     if total == 0 { 0 } else { index.min(total - 1) }
-}
-
-/// Counts open Pull Requests and Issues in `notices` (excluding `Approval` items) for the
-/// `PRS AND ISSUES {total}` tab badge.
-pub fn pr_and_issue_count(notices: &[ForgeNotice]) -> usize {
-    notices
-        .iter()
-        .filter(|n| {
-            matches!(
-                n.kind,
-                ForgeNoticeKind::PullRequest | ForgeNoticeKind::Issue
-            )
-        })
-        .count()
-}
-
-/// Filters `notices` according to the active [`NoticeFilter`] on the `PRS AND ISSUES` tab.
-pub fn filter_forge_notices(notices: &[ForgeNotice], filter: NoticeFilter) -> Vec<&ForgeNotice> {
-    notices
-        .iter()
-        .filter(|n| match filter {
-            NoticeFilter::All => true,
-            NoticeFilter::NeedsYou => n.needs_you,
-            NoticeFilter::PullRequests => n.kind == ForgeNoticeKind::PullRequest,
-            NoticeFilter::Issues => n.kind == ForgeNoticeKind::Issue,
-        })
-        .collect()
 }
 
 /// Formats compact byte capacities (`54 GB`, `6.5 GB`, `1.1 TB`, `512 MB`).
@@ -815,9 +749,8 @@ struct ComputedHomeDerived {
     has_any_idle: bool,
     review_idle: Vec<usize>,
     idle_buckets: Vec<(TimeBucket, Vec<usize>)>,
-    notice_counts: [usize; 4],
-    pr_issue_total: usize,
-    filtered_notices: Vec<usize>,
+    pr_count: usize,
+    issue_count: usize,
     project_chips: Vec<(String, String)>,
     session_colors: Vec<u8>,
     lanes: Vec<CachedStatusLane>,
@@ -885,27 +818,12 @@ fn compute_idle_derived_indices(
     (review_idle, idle_buckets)
 }
 
-fn compute_filtered_notice_indices(notices: &[ForgeNotice], filter: NoticeFilter) -> Vec<usize> {
-    notices
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| match filter {
-            NoticeFilter::All => true,
-            NoticeFilter::NeedsYou => n.needs_you,
-            NoticeFilter::PullRequests => n.kind == ForgeNoticeKind::PullRequest,
-            NoticeFilter::Issues => n.kind == ForgeNoticeKind::Issue,
-        })
-        .map(|(idx, _)| idx)
-        .collect()
-}
-
 fn compute_derived_home_state(
     projects: &[ProjectSummary],
     sessions: &[SessionRow],
     forge_notices: &[ForgeNotice],
     idle_order: IdleOrder,
     project_filter: Option<&str>,
-    notice_filter: NoticeFilter,
     now_ms: i64,
 ) -> ComputedHomeDerived {
     let mut project_color_by_lower: HashMap<String, u8> = HashMap::with_capacity(projects.len());
@@ -943,7 +861,10 @@ fn compute_derived_home_state(
         }
     };
 
-    let mut notice_counts = [0usize; 4];
+    let open = |kind| forge_notices.iter().filter(|n| n.kind == kind).count();
+    let pr_count = open(ForgeNoticeKind::PullRequest);
+    let issue_count = open(ForgeNoticeKind::Issue);
+
     let mut needs_you_items = Vec::new();
     for item in notification_items(sessions, forge_notices) {
         match item {
@@ -992,26 +913,6 @@ fn compute_derived_home_state(
             }
         }
     }
-
-    for notice in forge_notices {
-        notice_counts[NoticeFilter::All.slot_index()] += 1;
-        if notice.needs_you {
-            notice_counts[NoticeFilter::NeedsYou.slot_index()] += 1;
-        }
-        match notice.kind {
-            ForgeNoticeKind::PullRequest => {
-                notice_counts[NoticeFilter::PullRequests.slot_index()] += 1;
-            }
-            ForgeNoticeKind::Issue => {
-                notice_counts[NoticeFilter::Issues.slot_index()] += 1;
-            }
-            ForgeNoticeKind::Approval => {}
-        }
-    }
-
-    let pr_issue_total = notice_counts[NoticeFilter::PullRequests.slot_index()]
-        + notice_counts[NoticeFilter::Issues.slot_index()];
-    let filtered_notices = compute_filtered_notice_indices(forge_notices, notice_filter);
 
     let mut running = Vec::new();
     let mut has_any_idle = false;
@@ -1086,9 +987,8 @@ fn compute_derived_home_state(
         has_any_idle,
         review_idle,
         idle_buckets,
-        notice_counts,
-        pr_issue_total,
-        filtered_notices,
+        pr_count,
+        issue_count,
         project_chips,
         session_colors,
         lanes,
@@ -1117,23 +1017,27 @@ pub struct HomeView {
     cached_has_any_idle: bool,
     cached_review_idle: Vec<usize>,
     cached_idle_buckets: Vec<(TimeBucket, Vec<usize>)>,
-    cached_notice_counts: [usize; 4],
-    cached_pr_issue_total: usize,
-    cached_filtered_notices: Vec<usize>,
+    cached_pr_count: usize,
+    cached_issue_count: usize,
     cached_project_chips: Vec<(String, String)>,
     cached_session_colors: Vec<u8>,
     cached_lanes: Vec<CachedStatusLane>,
     cached_active_reply_placeholder: SharedString,
     idle_bucket_limits: HashMap<TimeBucket, usize>,
-    notices_limit: usize,
     lane_limits: HashMap<String, usize>,
     tab: HomeTab,
     board_layout: BoardLayout,
     idle_order: IdleOrder,
     project_filter: Option<String>,
-    notice_range: NoticeRange,
-    notice_order: IdleOrder,
-    notice_filter: NoticeFilter,
+    git_sort: GitSort,
+    git_filter: GitFilter,
+    git_search: Entity<InputState>,
+    /// The list the search field was last set up for.
+    git_search_tab: HomeTab,
+    /// Folded or unfolded repositories of the PRs and Issues lists, by key.
+    git_folds: HashMap<String, bool>,
+    /// The rows of the one list shown before `"Show 50 more"`.
+    git_limit: usize,
     bucket_overrides: HashMap<TimeBucket, bool>,
     selected_review_key: Option<(String, String)>,
     review_index: usize,
@@ -1177,6 +1081,19 @@ impl HomeView {
             },
         );
 
+        let git_search = cx.new(|cx| InputState::new(window, cx));
+        let search_sub = cx.subscribe_in(
+            &git_search,
+            window,
+            |this, search, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let mut next = this.git_filter.clone();
+                    next.query = search.read(cx).value().to_string();
+                    this.set_git_filter(next, cx);
+                }
+            },
+        );
+
         Self {
             banner: MeshBanner::default(),
             machines: Arc::from([]),
@@ -1197,23 +1114,24 @@ impl HomeView {
             cached_has_any_idle: false,
             cached_review_idle: Vec::new(),
             cached_idle_buckets: Vec::new(),
-            cached_notice_counts: [0; 4],
-            cached_pr_issue_total: 0,
-            cached_filtered_notices: Vec::new(),
+            cached_pr_count: 0,
+            cached_issue_count: 0,
             cached_project_chips: Vec::new(),
             cached_session_colors: Vec::new(),
             cached_lanes: Vec::new(),
             cached_active_reply_placeholder: initial_placeholder.clone(),
             idle_bucket_limits: HashMap::new(),
-            notices_limit: DEFAULT_NOTICES_LIMIT,
             lane_limits: HashMap::new(),
             tab: HomeTab::Board,
             board_layout: BoardLayout::Review,
             idle_order: IdleOrder::Latest,
             project_filter: None,
-            notice_filter: NoticeFilter::All,
-            notice_range: NoticeRange::All,
-            notice_order: IdleOrder::Latest,
+            git_sort: GitSort::default(),
+            git_filter: GitFilter::default(),
+            git_search,
+            git_search_tab: HomeTab::Board,
+            git_folds: HashMap::new(),
+            git_limit: DEFAULT_NOTICES_LIMIT,
             bucket_overrides: HashMap::new(),
             selected_review_key: None,
             review_index: 0,
@@ -1222,7 +1140,7 @@ impl HomeView {
             reply_input,
             reply_placeholder: initial_placeholder,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![reply_sub],
+            _subscriptions: vec![reply_sub, search_sub],
         }
     }
 
@@ -1433,40 +1351,6 @@ impl HomeView {
         }
     }
 
-    fn order_notices(&mut self, now: i64) {
-        let notices = &self.forge_notices;
-        self.cached_filtered_notices
-            .retain(|&idx| self.notice_range.includes(notices[idx].updated_ms, now));
-        self.cached_filtered_notices.sort_by(|&a, &b| {
-            let order = notices[a].updated_ms.cmp(&notices[b].updated_ms);
-            match self.notice_order {
-                IdleOrder::Latest => order.reverse(),
-                IdleOrder::Oldest => order,
-            }
-        });
-    }
-
-    fn refresh_notice_list(&mut self, cx: &mut Context<Self>) {
-        self.notices_limit = DEFAULT_NOTICES_LIMIT;
-        self.cached_filtered_notices =
-            compute_filtered_notice_indices(&self.forge_notices, self.notice_filter);
-        self.order_notices(current_epoch_ms());
-        cx.notify();
-    }
-
-    /// Active filter on the `PRS AND ISSUES` tab.
-    pub const fn notice_filter(&self) -> NoticeFilter {
-        self.notice_filter
-    }
-
-    /// Switches the active `PRS AND ISSUES` notice filter and resets the visible notice limit.
-    pub fn set_notice_filter(&mut self, filter: NoticeFilter, cx: &mut Context<Self>) {
-        if self.notice_filter != filter {
-            self.notice_filter = filter;
-            self.refresh_notice_list(cx);
-        }
-    }
-
     /// Cycles the `IDLE` project filter button across `All projects` and active project names.
     pub fn cycle_project_filter(&mut self, cx: &mut Context<Self>) {
         if self.derived_dirty {
@@ -1497,7 +1381,7 @@ impl HomeView {
         cx.notify();
     }
 
-    /// Toggles expand/collapse state for a [`TimeBucket`] header in the `IDLE` list.
+    /// Toggles expand/collapse state for a [`TimeBucket`] header in the `Idle` list.
     pub fn toggle_bucket(
         &mut self,
         bucket: TimeBucket,
@@ -1560,7 +1444,6 @@ impl HomeView {
             &self.forge_notices,
             self.idle_order,
             self.project_filter.as_deref(),
-            self.notice_filter,
             now_ms,
         );
         if self.project_filter != computed.effective_project_filter {
@@ -1572,10 +1455,8 @@ impl HomeView {
         self.cached_has_any_idle = computed.has_any_idle;
         self.cached_review_idle = computed.review_idle;
         self.cached_idle_buckets = computed.idle_buckets;
-        self.cached_notice_counts = computed.notice_counts;
-        self.cached_pr_issue_total = computed.pr_issue_total;
-        self.cached_filtered_notices = computed.filtered_notices;
-        self.order_notices(now_ms);
+        self.cached_pr_count = computed.pr_count;
+        self.cached_issue_count = computed.issue_count;
         self.cached_project_chips = computed.project_chips;
         self.cached_session_colors = computed.session_colors;
         self.cached_lanes = computed.lanes;
@@ -1664,6 +1545,26 @@ impl HomeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.tab, HomeTab::Prs | HomeTab::Issues) {
+            let search = self.git_search.read(cx).focus_handle(cx);
+            match event.keystroke.key.as_str() {
+                "/" if !search.is_focused(window) => {
+                    search.focus(window, cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
+                "escape" if search.is_focused(window) => {
+                    self.git_search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    let mut next = self.git_filter.clone();
+                    next.query.clear();
+                    self.set_git_filter(next, cx);
+                    self.focus_handle.focus(window, cx);
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.tab != HomeTab::Board || self.board_layout != BoardLayout::Review {
             return;
         }
@@ -1714,7 +1615,7 @@ impl HomeView {
             .child(
                 div()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -1811,7 +1712,7 @@ impl HomeView {
                         .child(
                             div()
                                 .whitespace_nowrap()
-                                .font_family(mono_font())
+                                .font_family(sans_font())
                                 .font_weight(FontWeight::NORMAL)
                                 .text_size(px(11.0))
                                 .text_color(palette.muted)
@@ -1866,7 +1767,7 @@ impl HomeView {
                 .child(
                     div()
                         .whitespace_nowrap()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(if online { palette.muted } else { palette.dim })
@@ -1883,14 +1784,10 @@ impl HomeView {
         let palette = *palette;
         let ctl_fill = home_ctl_fill(&palette);
         let ctl_fill_hi = home_ctl_fill_hi(&palette);
-        let pr_issue_total = self.cached_pr_issue_total;
-
-        let tabs_spec: [(HomeTab, Option<usize>); 3] = [
+        let tabs_spec: [(HomeTab, Option<usize>); 4] = [
             (HomeTab::Board, None),
-            (
-                HomeTab::PrsAndIssues,
-                (pr_issue_total > 0).then_some(pr_issue_total),
-            ),
+            (HomeTab::Prs, Some(self.cached_pr_count)),
+            (HomeTab::Issues, Some(self.cached_issue_count)),
             (HomeTab::Machines, None),
         ];
 
@@ -1900,7 +1797,8 @@ impl HomeView {
             let active = self.tab == tab_variant;
             let tab_id = match tab_variant {
                 HomeTab::Board => "home-tab-board",
-                HomeTab::PrsAndIssues => "home-tab-prs",
+                HomeTab::Prs => "home-tab-prs",
+                HomeTab::Issues => "home-tab-issues",
                 HomeTab::Machines => "home-tab-machines",
             };
 
@@ -1918,7 +1816,7 @@ impl HomeView {
                 }))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(10.5))
                         .text_color(if active { palette.fg } else { palette.muted })
@@ -1928,7 +1826,7 @@ impl HomeView {
             if let Some(count) = count_opt {
                 btn = btn.child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(10.5))
                         .text_color(if active { palette.muted } else { palette.dim })
@@ -1995,7 +1893,7 @@ impl HomeView {
             .cursor_pointer()
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(if active { palette.fg } else { palette.muted })
@@ -2255,7 +2153,7 @@ impl HomeView {
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family(mono_font())
+                .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -2358,7 +2256,7 @@ impl HomeView {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .font_family(mono_font())
+                                        .font_family(sans_font())
                                         .font_weight(FontWeight::NORMAL)
                                         .text_size(px(11.0))
                                         .text_color(palette.muted)
@@ -2382,7 +2280,7 @@ impl HomeView {
                     .items_center()
                     .justify_between()
                     .child(render_micro_section_header(
-                        "NEEDS YOU",
+                        "Needs you",
                         items.len(),
                         Some(palette.hot),
                         &palette,
@@ -2429,7 +2327,7 @@ impl HomeView {
             .hover(move |s| s.bg(ctl_fill).text_color(palette.fg))
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(palette.muted)
@@ -2453,7 +2351,7 @@ impl HomeView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(palette.fg)
@@ -2474,7 +2372,7 @@ impl HomeView {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(palette.fg)
@@ -2495,7 +2393,7 @@ impl HomeView {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.0))
             .text_color(palette.muted)
@@ -2604,7 +2502,7 @@ impl HomeView {
                     .child(
                         div()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
                             .text_color(palette.muted)
@@ -2614,7 +2512,7 @@ impl HomeView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -2680,7 +2578,7 @@ impl HomeView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .text_size(px(11.0))
                             .text_color(palette.dim)
                             .child(SharedString::from(format!("Last reply · {agent_name}"))),
@@ -2696,7 +2594,7 @@ impl HomeView {
                             .hover(move |s| s.bg(ctl_fill_hi))
                             .flex()
                             .items_center()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(11.5))
                             .text_color(palette.fg)
@@ -2733,10 +2631,10 @@ impl HomeView {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
-            .text_color(Hsla::from(rgb(0xFFFFFF)))
+            .text_color(palette.on_accent)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.submit_quick_reply(window, cx);
             }))
@@ -2786,7 +2684,7 @@ impl HomeView {
             .child(preview_block)
             .child(reply_footer);
 
-        let header_title = format!("{} OF {}", idx + 1, total);
+        let header_title = format!("{} of {}", idx + 1, total);
 
         div()
             .w_full()
@@ -2795,7 +2693,7 @@ impl HomeView {
             .gap(px(7.0))
             .child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(10.5))
                     .text_color(palette.dim)
@@ -2832,7 +2730,7 @@ impl HomeView {
             .flex_col()
             .gap(px(7.0))
             .child(render_micro_section_header(
-                "RUNNING",
+                "Running",
                 running_indices.len(),
                 None,
                 &palette,
@@ -2896,7 +2794,7 @@ impl HomeView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -2946,7 +2844,7 @@ impl HomeView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.dim)
@@ -3008,7 +2906,7 @@ impl HomeView {
             .flex()
             .items_center()
             .gap(px(5.0))
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(palette.fg)
@@ -3046,7 +2944,7 @@ impl HomeView {
                     .hover(move |s| s.bg(ctl_fill_hi))
                     .flex()
                     .items_center()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(11.5))
                     .text_color(palette.fg)
@@ -3066,7 +2964,7 @@ impl HomeView {
             .justify_between()
             .gap(px(10.0))
             .child(render_micro_section_header(
-                "IDLE", total_idle, None, &palette,
+                "Idle", total_idle, None, &palette,
             ))
             .child(right_tools);
 
@@ -3117,7 +3015,7 @@ impl HomeView {
                     .child(icons::chevron(expanded, palette.dim))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(10.5))
                             .text_color(palette.dim)
@@ -3125,7 +3023,7 @@ impl HomeView {
                     )
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(10.5))
                             .text_color(palette.muted)
@@ -3188,7 +3086,7 @@ impl HomeView {
                                 .hover(move |s| s.bg(row_hover))
                                 .flex()
                                 .items_center()
-                                .font_family(mono_font())
+                                .font_family(sans_font())
                                 .font_weight(FontWeight::NORMAL)
                                 .text_size(px(11.0))
                                 .text_color(palette.muted)
@@ -3235,7 +3133,7 @@ impl HomeView {
             .cursor_pointer()
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.5))
             .text_color(if active { palette.fg } else { palette.muted })
@@ -3354,7 +3252,7 @@ impl HomeView {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(mono_font())
+                                    .font_family(sans_font())
                                     .font_weight(FontWeight::NORMAL)
                                     .text_size(px(11.0))
                                     .text_color(palette.muted)
@@ -3366,7 +3264,7 @@ impl HomeView {
                             .w(px(64.0))
                             .flex()
                             .justify_end()
-                            .font_family(mono_font())
+                            .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
                             .text_color(palette.muted)
@@ -3452,7 +3350,7 @@ impl HomeView {
                 .child(base_head_left)
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(lane.row_indices.len().to_string())),
@@ -3494,7 +3392,7 @@ impl HomeView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.muted)
@@ -3613,7 +3511,7 @@ impl HomeView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(meta_left)),
@@ -3621,7 +3519,7 @@ impl HomeView {
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(session_time_label(row, now_ms))),
@@ -3696,7 +3594,7 @@ impl HomeView {
         };
 
         let card_bg = if palette.dark {
-            Hsla::from(rgb(0x0F1011)).opacity(0.82)
+            palette.bg_base.opacity(0.82)
         } else {
             palette.bg_surface.opacity(0.90)
         };
@@ -3728,7 +3626,7 @@ impl HomeView {
             )
             .child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.5))
                     .line_height(px(17.5))
@@ -3747,10 +3645,10 @@ impl HomeView {
                     .hover(move |s| s.bg(indigo.opacity(0.9)))
                     .flex()
                     .items_center()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(11.5))
-                    .text_color(Hsla::from(rgb(0xFFFFFF)))
+                    .text_color(palette.on_accent)
                     .on_click(cx.listener(|_this, _, _, cx| {
                         cx.emit(HomeViewEvent::NewSession { project_id: None });
                     }))
@@ -3772,426 +3670,6 @@ impl HomeView {
             .py(px(28.0))
             .child(painted_art::render_daily_backdrop(palette.dark))
             .child(card)
-            .into_any_element()
-    }
-
-    fn render_prs_and_issues_tab(
-        &self,
-        now_ms: i64,
-        palette: &BeepPalette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let palette = *palette;
-        let row_hover = home_row_hover_bg(&palette);
-        let ctl_fill = home_ctl_fill(&palette);
-        let ctl_fill_hi = home_ctl_fill_hi(&palette);
-        let total_filtered = self.cached_filtered_notices.len();
-        let visible_len = total_filtered.min(self.notices_limit);
-
-        let mut filter_bar = div()
-            .h(px(CTL_HEIGHT_PX))
-            .rounded(px(RADIUS_SM))
-            .bg(ctl_fill)
-            .flex()
-            .items_center();
-
-        for f in NoticeFilter::ALL {
-            let active = self.notice_filter == f;
-            let count = self.cached_notice_counts[f.slot_index()];
-            let id = match f {
-                NoticeFilter::All => "home-git-filter-all",
-                NoticeFilter::NeedsYou => "home-git-filter-needs",
-                NoticeFilter::PullRequests => "home-git-filter-prs",
-                NoticeFilter::Issues => "home-git-filter-issues",
-            };
-
-            let mut btn = div()
-                .id(id)
-                .h(px(CTL_HEIGHT_PX))
-                .px(px(10.0))
-                .rounded(px(RADIUS_SM))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_notice_filter(f, cx);
-                }))
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.5))
-                        .text_color(if active { palette.fg } else { palette.muted })
-                        .child(f.label()),
-                )
-                .child(
-                    div()
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(10.5))
-                        .text_color(palette.dim)
-                        .child(SharedString::from(count.to_string())),
-                );
-
-            if active {
-                btn = btn
-                    .bg(ctl_fill_hi)
-                    .border_1()
-                    .border_color(palette.fg.opacity(0.24));
-            } else {
-                btn = btn.hover(move |s| s.text_color(palette.fg));
-            }
-            filter_bar = filter_bar.child(btn);
-        }
-
-        let mut dates = div()
-            .flex()
-            .gap(px(14.))
-            .items_center()
-            .text_size(px(12.))
-            .font_family(mono_font());
-        for (label, range) in [
-            ("All dates", NoticeRange::All),
-            ("24 hours", NoticeRange::Day),
-            ("7 days", NoticeRange::Week),
-            ("30 days", NoticeRange::Month),
-        ] {
-            dates = dates.child(
-                div()
-                    .id(label)
-                    .cursor_pointer()
-                    .text_color(if self.notice_range == range {
-                        palette.accent
-                    } else {
-                        palette.muted
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.notice_range = range;
-                        this.refresh_notice_list(cx);
-                    })),
-            );
-        }
-        dates = dates.child(
-            div()
-                .id("sort-notices")
-                .cursor_pointer()
-                .text_color(palette.fg)
-                .child(self.notice_order.label())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.notice_order = match this.notice_order {
-                        IdleOrder::Latest => IdleOrder::Oldest,
-                        IdleOrder::Oldest => IdleOrder::Latest,
-                    };
-                    this.refresh_notice_list(cx);
-                })),
-        );
-        let toolbar = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(filter_bar);
-
-        let mut column = div()
-            .w_full()
-            .px(px(16.0))
-            .pt(px(8.0))
-            .pb(px(18.0))
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(toolbar)
-            .child(dates);
-
-        if visible_len == 0 {
-            column = column.child(
-                home_card(&palette)
-                    .w_full()
-                    .p(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(sans_font())
-                    .font_weight(FontWeight::NORMAL)
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .child("No open pull requests, issues, or approvals match this filter."),
-            );
-        } else {
-            type RepoNoticeGroup<'a> = (&'a str, u8, Vec<(usize, &'a ForgeNotice)>);
-            let mut repo_groups: Vec<RepoNoticeGroup<'_>> = Vec::new();
-            for (idx, &notice_idx) in self.cached_filtered_notices[..visible_len]
-                .iter()
-                .enumerate()
-            {
-                let Some(notice) = self.forge_notices.get(notice_idx) else {
-                    continue;
-                };
-                if let Some((_, _, items)) = repo_groups
-                    .iter_mut()
-                    .find(|(repo, _, _)| *repo == notice.project_name.as_str())
-                {
-                    items.push((idx, notice));
-                } else {
-                    repo_groups.push((
-                        notice.project_name.as_str(),
-                        notice.project_color_index,
-                        vec![(idx, notice)],
-                    ));
-                }
-            }
-
-            for (repo_name, repo_color_idx, group_items) in repo_groups {
-                let swatch = home_swatch_color(repo_color_idx);
-                let repo_head = div()
-                    .w_full()
-                    .px(px(10.0))
-                    .pt(px(6.0))
-                    .pb(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
-                                    .rounded(px(RADIUS_SM))
-                                    .flex_shrink_0()
-                                    .bg(swatch),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_family(sans_font())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.0))
-                                    .text_color(palette.fg)
-                                    .child(SharedString::from(repo_name.to_owned())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_family(mono_font())
-                            .text_size(px(11.0))
-                            .text_color(palette.muted)
-                            .child(SharedString::from(group_items.len().to_string())),
-                    );
-
-                let mut panel = home_card(&palette)
-                    .w_full()
-                    .p(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(repo_head);
-
-                for (idx, notice) in group_items {
-                    let notice_id = notice.id.clone();
-                    let url = notice.url.clone();
-                    let machine_id = notice.machine_id.clone();
-                    let session_id = notice.session_id.clone();
-
-                    let row_notice_id = notice_id.clone();
-                    let row_url = url.clone();
-                    let row_machine = machine_id.clone();
-                    let row_session = session_id.clone();
-
-                    let (action_label, action_has_menu) = notice_button_spec(notice);
-
-                    let mut title_row = div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .truncate()
-                                .font_family(sans_font())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_size(px(13.0))
-                                .line_height(px(18.0))
-                                .text_color(palette.fg)
-                                .child(SharedString::from(notice.title.clone())),
-                        );
-
-                    if notice.needs_you {
-                        title_row = title_row.child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(palette.hot))
-                                .child(
-                                    div()
-                                        .font_family(mono_font())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_size(px(10.5))
-                                        .text_color(palette.hot)
-                                        .child("NEEDS YOU"),
-                                ),
-                        );
-                    }
-
-                    let mut sub_line = div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.0))
-                                .text_color(palette.muted)
-                                .child(SharedString::from(notice.subtitle.clone())),
-                        );
-
-                    if notice.updated_ms > 0 {
-                        sub_line = sub_line.child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(mono_font())
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.0))
-                                .text_color(palette.dim)
-                                .child(SharedString::from(format_relative_time(
-                                    notice.updated_ms,
-                                    now_ms,
-                                ))),
-                        );
-                    }
-
-                    let mut action_btn = div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "home-git-act-{idx}"
-                        ))))
-                        .h(px(CTL_HEIGHT_PX))
-                        .px(px(10.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(ctl_fill)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(ctl_fill_hi))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.5))
-                        .text_color(palette.fg)
-                        .on_click(cx.listener(move |_this, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(HomeViewEvent::NoticeAction {
-                                notice_id: notice_id.clone(),
-                                url: url.clone(),
-                                machine_id: machine_id.clone(),
-                                session_id: session_id.clone(),
-                            });
-                        }))
-                        .child(SharedString::from(action_label));
-
-                    if action_has_menu {
-                        action_btn = action_btn.child(icons::render_glyph(
-                            icons::UiGlyph::ChevronDown,
-                            9.0,
-                            palette.muted,
-                        ));
-                    }
-
-                    let row = div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "home-git-row-{idx}"
-                        ))))
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(7.0))
-                        .rounded(px(RADIUS_SM))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(row_hover))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .on_click(cx.listener(move |_this, _, _, cx| {
-                            cx.emit(HomeViewEvent::NoticeAction {
-                                notice_id: row_notice_id.clone(),
-                                url: row_url.clone(),
-                                machine_id: row_machine.clone(),
-                                session_id: row_session.clone(),
-                            });
-                        }))
-                        .child(render_notice_kind_glyph(notice.kind, &palette))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(title_row)
-                                .child(sub_line),
-                        )
-                        .child(action_btn);
-
-                    panel = panel.child(row);
-                }
-
-                column = column.child(panel);
-            }
-
-            if total_filtered > visible_len {
-                let remaining = total_filtered - visible_len;
-                let next_limit = self.notices_limit.saturating_add(NOTICES_SHOW_MORE_STEP);
-                let more_label =
-                    format!("Show {NOTICES_SHOW_MORE_STEP} more ({remaining} remaining)");
-
-                column = column.child(
-                    div()
-                        .id("home-notices-show-more")
-                        .self_start()
-                        .h(px(CTL_HEIGHT_PX))
-                        .px(px(11.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(ctl_fill)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(ctl_fill_hi))
-                        .flex()
-                        .items_center()
-                        .font_family(mono_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(11.5))
-                        .text_color(palette.fg)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.notices_limit = next_limit;
-                            cx.notify();
-                        }))
-                        .child(SharedString::from(more_label)),
-                );
-            }
-        }
-
-        div()
-            .id("home-prs-issues-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scrollbar()
-            .child(column)
             .into_any_element()
     }
 
@@ -4232,7 +3710,7 @@ impl HomeView {
                     .flex_col()
                     .gap(px(7.0))
                     .child(render_micro_section_header(
-                        "MACHINES",
+                        "Machines",
                         self.machines.len(),
                         None,
                         &palette,
@@ -4300,7 +3778,7 @@ impl HomeView {
                     .bg(ctl_fill)
                     .flex()
                     .items_center()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(10.5))
                     .text_color(palette.muted)
@@ -4321,7 +3799,7 @@ impl HomeView {
 
         let right_meta = div()
             .flex_shrink_0()
-            .font_family(mono_font())
+            .font_family(sans_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(11.0))
             .text_color(palette.muted)
@@ -4352,16 +3830,16 @@ impl HomeView {
             .gap(px(3.0))
             .child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(10.5))
                     .text_color(palette.dim)
-                    .child("ACTIVITY"),
+                    .child("Activity"),
             )
             .child(
                 div()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(12.0))
                     .text_color(agents_color)
@@ -4413,16 +3891,16 @@ impl HomeView {
                 .gap(px(5.0))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(10.5))
                         .text_color(palette.dim)
-                        .child("DISK"),
+                        .child("Disk"),
                 )
                 .child(
                     div()
                         .truncate()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .text_size(px(11.5))
                         .text_color(palette.fg)
                         .child(SharedString::from(disk_text)),
@@ -4519,7 +3997,7 @@ impl HomeView {
                     .py(px(5.0))
                     .rounded(px(RADIUS_SM))
                     .bg(palette.fg.opacity(0.05))
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(ticket.to_owned())),
@@ -4538,7 +4016,7 @@ impl HomeView {
                     .hover(move |s| s.bg(ctl_fill_hi))
                     .flex()
                     .items_center()
-                    .font_family(mono_font())
+                    .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(11.5))
                     .text_color(palette.fg)
@@ -4570,7 +4048,7 @@ impl HomeView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(mono_font())
+                .font_family(sans_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child("QR slot")
@@ -4613,6 +4091,8 @@ impl Render for HomeView {
             });
         }
 
+        self.sync_git_search(window, cx);
+
         let header = self.render_top_header(&palette, cx);
         let machine_strip = self.render_machine_strip(&palette, cx);
         let tab_bar = self.render_sub_nav_bar(&palette, cx);
@@ -4622,7 +4102,8 @@ impl Render for HomeView {
                 BoardLayout::Review => self.render_board_review(now_ms, &palette, cx),
                 BoardLayout::Lanes => self.render_board_lanes(now_ms, &palette, cx),
             },
-            HomeTab::PrsAndIssues => self.render_prs_and_issues_tab(now_ms, &palette, cx),
+            HomeTab::Prs => self.render_git_tab(ForgeNoticeKind::PullRequest, now_ms, &palette, cx),
+            HomeTab::Issues => self.render_git_tab(ForgeNoticeKind::Issue, now_ms, &palette, cx),
             HomeTab::Machines => self.render_machines_tab(&palette, cx),
         };
 
@@ -4669,7 +4150,7 @@ impl Render for HomeView {
 fn render_lit_specular_edge(palette: &BeepPalette) -> AnyElement {
     let edge = palette.fg.opacity(if palette.dark { 0.14 } else { 0.08 });
     let peak = if palette.dark {
-        Hsla::from(rgb(0x9EA5E5)).opacity(0.42)
+        palette.accent.opacity(0.42)
     } else {
         palette.accent.opacity(0.22)
     };
@@ -4750,7 +4231,7 @@ fn render_deck_kbd(keys: &'static str, palette: &BeepPalette) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
+        .font_family(sans_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.5))
         .text_color(palette.muted)
@@ -4809,17 +4290,17 @@ fn render_micro_section_header(
         .gap(px(6.0))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(10.5))
-                .text_color(palette.dim)
+                .text_size(px(12.0))
+                .text_color(palette.muted)
                 .child(SharedString::from(title.to_owned())),
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(sans_font())
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(10.5))
+                .text_size(px(12.0))
                 .text_color(count_accent.unwrap_or(palette.muted))
                 .child(SharedString::from(count.to_string())),
         )
@@ -4960,7 +4441,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                 )
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.muted)
@@ -4981,12 +4462,12 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(12.0))
-                .text_color(Hsla::from(rgb(0xFFFFFF)))
+                .text_color(palette.on_accent)
                 .on_click({
                     let on_new = Rc::clone(&on_new);
                     move |_, window, cx| on_new(window, cx)
                 })
-                .child(icons::plus(Hsla::from(rgb(0xFFFFFF))))
+                .child(icons::plus(palette.on_accent))
                 .child("New session"),
         );
 
@@ -5110,7 +4591,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                         )
                         .child(
                             div()
-                                .font_family(mono_font())
+                                .font_family(sans_font())
                                 .font_weight(FontWeight::NORMAL)
                                 .text_size(px(11.5))
                                 .text_color(palette.dim)
@@ -5145,13 +4626,12 @@ mod tests {
     use super::{
         BoardLayout, DEFAULT_IDLE_BUCKET_LIMIT, DEFAULT_NOTICES_LIMIT,
         HOME_MACHINE_STRIP_HEIGHT_PX, HOME_TAB_BAR_HEIGHT_PX, HOME_TOP_HEADER_HEIGHT_PX, HomeTab,
-        HomeViewData, IDLE_BUCKET_SHOW_MORE_STEP, IdleOrder, NOTICES_SHOW_MORE_STEP, NoticeFilter,
-        ONE_HOUR_MS, TimeBucket, clamp_review_index, classify_time_bucket,
-        compute_derived_home_state, compute_filtered_notice_indices, filter_forge_notices,
+        HomeViewData, IDLE_BUCKET_SHOW_MORE_STEP, IdleOrder, NOTICES_SHOW_MORE_STEP, ONE_HOUR_MS,
+        TimeBucket, clamp_review_index, classify_time_bucket, compute_derived_home_state,
         fingerprint_forge_notices, fingerprint_projects, fingerprint_sessions, format_disk_bytes,
         format_home_row_secondary, format_machine_strip_stats, format_relative_time,
         format_unix_date, group_idle_by_bucket, is_session_reviewable_idle, notice_button_spec,
-        partition_home_sessions, pr_and_issue_count, sort_idle_sessions, step_review_index,
+        partition_home_sessions, sort_idle_sessions, step_review_index,
     };
     use beep_app::RowStatus;
     use beep_app::state::{
@@ -5193,17 +4673,6 @@ mod tests {
     }
 
     #[test]
-    fn notice_ranges_include_the_boundary_and_skip_unknown_updates() {
-        use super::NoticeRange;
-        let now = 40 * 86_400_000i64;
-        assert!(NoticeRange::All.includes(0, now));
-        assert!(!NoticeRange::Day.includes(0, now));
-        assert!(NoticeRange::Day.includes(now - 86_400_000, now));
-        assert!(!NoticeRange::Week.includes(now - 7 * 86_400_000 - 1, now));
-        assert!(NoticeRange::Month.includes(now - 8 * 86_400_000, now));
-    }
-
-    #[test]
     fn home_lanes_group_by_status_and_keep_questions_in_the_queue() {
         let now = 172_800_100;
         let mut sessions = [
@@ -5232,7 +4701,6 @@ mod tests {
             &[],
             super::IdleOrder::Latest,
             None,
-            super::NoticeFilter::All,
             now,
         );
         assert_eq!(home.needs_you_items.len(), 1);
@@ -5356,8 +4824,8 @@ mod tests {
 
         // 2026-12-16 12:00:00 UTC -> Wednesday, December 16
         assert_eq!(format_unix_date(1_797_422_400), "Wednesday, December 16");
-        assert_eq!(HomeTab::Board.label(), "BOARD");
-        assert_eq!(HomeTab::PrsAndIssues.label(), "PRS AND ISSUES");
+        assert_eq!(HomeTab::Board.label(), "Board");
+        assert_eq!(HomeTab::Prs.label(), "PRs");
         assert_eq!(BoardLayout::Review.label(), "Review");
         assert_eq!(BoardLayout::Lanes.label(), "Lanes");
 
@@ -5406,6 +4874,7 @@ mod tests {
             ForgeNotice {
                 item_number: None,
                 labels: vec![],
+                item: Default::default(),
                 id: "pr1".into(),
                 kind: ForgeNoticeKind::PullRequest,
                 title: "Add native GPUI home".into(),
@@ -5423,6 +4892,7 @@ mod tests {
             ForgeNotice {
                 item_number: None,
                 labels: vec![],
+                item: Default::default(),
                 id: "ap1".into(),
                 kind: ForgeNoticeKind::Approval,
                 title: "Approve migration".into(),
@@ -5442,29 +4912,16 @@ mod tests {
             sample_session_at("s1", RowStatus::NeedsYou, now_ms, None),
             sample_session_at("s2", RowStatus::Failed, now_ms, None),
         ];
-        let board = compute_derived_home_state(
-            &[],
-            &sessions,
-            &notices,
-            IdleOrder::Latest,
-            None,
-            NoticeFilter::All,
-            now_ms,
-        );
+        let board =
+            compute_derived_home_state(&[], &sessions, &notices, IdleOrder::Latest, None, now_ms);
         // The approval covers s1. The failed session does not need a response.
         assert_eq!(board.needs_you_items.len(), 2);
 
-        assert_eq!(pr_and_issue_count(&notices), 1);
         assert_eq!(
             notice_button_spec(&notices[0]),
             ("Review PR".to_owned(), true)
         );
         assert_eq!(notice_button_spec(&notices[1]), ("Allow".to_owned(), false));
-        assert_eq!(filter_forge_notices(&notices, NoticeFilter::All).len(), 2);
-        assert_eq!(
-            filter_forge_notices(&notices, NoticeFilter::PullRequests).len(),
-            1
-        );
     }
 
     #[test]
@@ -5551,6 +5008,7 @@ mod tests {
             notices.push(ForgeNotice {
                 item_number: None,
                 labels: vec![],
+                item: Default::default(),
                 id: format!("n-{i:03}"),
                 kind,
                 title: format!("Notice {i}"),
@@ -5574,7 +5032,6 @@ mod tests {
             &notices,
             IdleOrder::Latest,
             None,
-            NoticeFilter::All,
             now_ms,
         );
         let build_elapsed = start.elapsed();
@@ -5619,7 +5076,6 @@ mod tests {
             &notices,
             IdleOrder::Oldest,
             Some("acme/router"),
-            NoticeFilter::PullRequests,
             now_ms,
         );
         let uncached_filtered_refs: Vec<&SessionRow> = sessions
@@ -5636,18 +5092,9 @@ mod tests {
             .collect();
         assert_eq!(actual_oldest_buckets, expected_oldest_buckets);
 
-        // Verify all 4 notice filter counts and index lists match filter_forge_notices.
-        assert_eq!(cached.pr_issue_total, pr_and_issue_count(&notices));
-        for filter in NoticeFilter::ALL {
-            let expected_notices = filter_forge_notices(&notices, filter);
-            assert_eq!(
-                cached.notice_counts[filter.slot_index()],
-                expected_notices.len()
-            );
-            let idxs = compute_filtered_notice_indices(&notices, filter);
-            let actual_notices: Vec<&ForgeNotice> = idxs.iter().map(|&i| &notices[i]).collect();
-            assert_eq!(actual_notices, expected_notices);
-        }
+        let count = |kind| notices.iter().filter(|n| n.kind == kind).count();
+        assert_eq!(cached.pr_count, count(ForgeNoticeKind::PullRequest));
+        assert_eq!(cached.issue_count, count(ForgeNoticeKind::Issue));
 
         // Verify fingerprints remain stable on identical clones and change on mutation.
         let fp_s1 = fingerprint_sessions(&sessions);

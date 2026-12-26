@@ -6214,14 +6214,14 @@ async fn refresh_git_notices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
     let inner_progress = Arc::clone(&inner);
     let forward = tokio::spawn(async move {
         while let Some(opened) = rx.recv().await {
-            apply_opened_git_items(&inner_progress, &opened.items, None);
+            apply_opened_git_items(&inner_progress, &opened, None);
         }
     });
 
     if let Ok(update) = desk.git_items_with(prev_kept, Some(&tx)).await {
         drop(tx);
         let _ = forward.await;
-        apply_opened_git_items(&inner, &update.items.items, Some(update.kept));
+        apply_opened_git_items(&inner, &update.items, Some(update.kept));
     } else {
         drop(tx);
         let _ = forward.await;
@@ -6230,13 +6230,14 @@ async fn refresh_git_notices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
 
 fn apply_opened_git_items(
     inner: &Inner,
-    items: &beep_proto::LabeledGitItems,
+    opened: &beep_projects::git_items::board::OpenedItems,
     kept: Option<GitKept>,
 ) {
     let now_ms = transcript::now_epoch_ms();
     let notices_changed = {
         let mut snap = inner.write_snapshot();
-        let git_notices = notices::git_items_to_notices(items, &snap.projects);
+        let git_notices =
+            notices::git_items_to_notices(&opened.items, &opened.opened_at, &snap.projects);
         snap.set_git_notices(git_notices, kept);
         snap.recompute_derived(now_ms)
     };

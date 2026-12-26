@@ -2033,6 +2033,20 @@ impl BeepWorkspace {
                     self.focus_chat_composer(window, cx);
                 }
             }
+            HomeViewEvent::Compose {
+                session,
+                project_id,
+                prompt,
+            } => {
+                match session {
+                    Some((machine, id)) => self.select_session(machine.clone(), id.clone(), cx),
+                    None => self.enter_new_session_mode(project_id.clone(), cx),
+                }
+                self.focus_chat_composer(window, cx);
+                self.composer.update(cx, |composer, cx| {
+                    composer.insert_dictated_text(prompt, window, cx)
+                });
+            }
             HomeViewEvent::CloseSession {
                 machine_id,
                 session_id,
@@ -4910,7 +4924,7 @@ impl BeepWorkspace {
                 } else {
                     self.sync_current_nav_substate(cx);
                     self.home_view
-                        .update(cx, |home, cx| home.set_tab(HomeTab::PrsAndIssues, cx));
+                        .update(cx, |home, cx| home.set_tab(HomeTab::Prs, cx));
                     self.navigate(MainScreen::Home, cx);
                     self.focus_handle.focus(window, cx);
                 }

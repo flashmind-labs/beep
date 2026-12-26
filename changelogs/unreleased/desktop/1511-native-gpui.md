@@ -10,7 +10,8 @@
 - Desktop users can right-click project sessions to copy links or move them, or drag them into chat to open alongside it.
 - Desktop users can sign in to agents on connected machines in Settings. Saved accounts are listed separately from sign-in status.
 - Desktop users can view historical spend when daily totals are unavailable.
-- Desktop users can filter and sort Home pull requests and issues by date.
+- Desktop: Home has separate PRs and Issues tabs. Each shows one list, the latest first, with the project beside each title. By repository in the sort menu groups it. Search, a date filter and Needs you narrow it.
+- Desktop: A pull request that an agent reviewed shows Open review. Review again is in the menu at the end of the row.
 - Desktop users can manage skill libraries across machines, edit default agent models and set OpenRouter sorting and precisions.
 - Desktop users can preview artifacts in the list, copy their paths and open project files directly.
 - Desktop users can review, install and manage local plugins and open their views from Settings.

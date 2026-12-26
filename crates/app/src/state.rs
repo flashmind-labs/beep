@@ -373,6 +373,31 @@ pub struct ForgeNotice {
     pub item_number: Option<u64>,
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The forge state of a pull request or issue; empty for an approval.
+    #[serde(default)]
+    pub item: ForgeItemState,
+}
+
+/// What a forge says about one open pull request or issue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeItemState {
+    /// When it opened; 0 when the host did not say.
+    pub opened_ms: i64,
+    pub authored: bool,
+    pub assigned: bool,
+    pub review_requested: bool,
+    pub draft: bool,
+    pub review: ForgeReview,
+    pub checks_failing: bool,
+}
+
+/// How a pull request's reviews stand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ForgeReview {
+    #[default]
+    None,
+    Approved,
+    ChangesRequested,
 }
 
 /// Summary of an interactive PTY or background task running on a mesh machine.
