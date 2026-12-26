@@ -304,4 +304,10 @@ test("⇧⌘E hides and restores a detached project window's sessions rail @wind
   await showAlone.click();
   await expect(rail).toBeVisible();
   await expect(page.locator(".cc-side-show")).toHaveCount(0);
+
+  // Without Shift too: the window has no sidebar to fold.
+  await page.keyboard.press(`${modifier}+e`);
+  await expect(rail).toBeHidden();
+  await page.keyboard.press(`${modifier}+e`);
+  await expect(rail).toBeVisible();
 });

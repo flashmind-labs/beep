@@ -218,8 +218,8 @@ function onWindowKey(e: KeyboardEvent) {
     case "palette": return openPalette();
     case "settings": return openSettings();
     case "shortcuts": return showShortcuts();
-    // A project's window has its sessions for a sidebar: there is nothing to swap them for.
-    case "sidebar": return windowAlone ? undefined : toggleSide();
+    // A project's window has its sessions for a sidebar, which hide whole. A chat's window has none.
+    case "sidebar": return aloneProject() ? toggleSideHidden() : windowAlone ? undefined : toggleSide();
     case "hide-sidebar": return toggleSideHidden();
     case "new-agent":
       if (currentLocation()?.view === "terminals" && isNewKey(e) && allTerms.newLikeOpen()) return;
