@@ -1946,6 +1946,42 @@ fn preview_notes(machine: &str) -> Vec<Note> {
                 "gpu-box".to_owned(),
             )
         },
+        Note {
+            at_ms: ago(200),
+            read: true,
+            ..Note::conflict(
+                "acme/widget",
+                "mac-studio-preview",
+                "mac-studio".to_owned(),
+                &["src/diff.rs".to_owned(), "src/lib.rs".to_owned()].into(),
+            )
+        },
+        Note {
+            at_ms: ago(210),
+            read: true,
+            ..Note::new(
+                NoteKind::MoveFailed,
+                "move:sess-101:1".to_owned(),
+                "Moving a session to gpu-box failed".to_owned(),
+                "acme/widget".to_owned(),
+            )
+        },
+        Note {
+            at_ms: ago(220),
+            read: true,
+            done: true,
+            ..Note::new(
+                NoteKind::SkillConflict,
+                "skill:review".to_owned(),
+                "Skill review differs on build-box and gpu-box".to_owned(),
+                "Skills".to_owned(),
+            )
+        },
+        Note {
+            at_ms: ago(230),
+            read: true,
+            ..Note::removed("container-preview", "ci-container".to_owned())
+        },
     ]
 }
 

@@ -188,7 +188,7 @@ fn the_list_of_the_app_before_is_taken_over_and_left_alone() {
         {"id": "run:acme/widget:git:1", "kind": "run", "title": "Build failed", "text": "ci #1",
          "source": "acme/widget", "at": 5, "read": true, "done": false,
          "target": {"projects": {"project": "acme/widget"}}},
-        {"id": "conflict:x", "kind": "conflict", "title": "", "text": "", "source": "",
+        {"id": "x", "kind": "from_the_future", "title": "", "text": "", "source": "",
          "at": 5, "read": false, "done": false, "target": null},
     ]);
     let path = dir.path().join(BEFORE);

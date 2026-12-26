@@ -4,11 +4,14 @@
 //! change neither.
 
 use beep_fleet::{Read, digest};
-use beep_proto::{AgentNoticeKey, Notice, RunState, node::agent::RunNews};
+use beep_proto::{
+    AgentNoticeKey, Notice, RunState,
+    node::{agent::RunNews, mesh_state::SessionMove, skills::Conflict},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -36,10 +39,18 @@ pub enum NoteKind {
     Finished,
     /// A coding agent asks the user; removed once answered.
     Asks,
+    /// Sync left conflict copies on a machine; `done` once settled.
+    Conflict,
+    /// A session move failed.
+    MoveFailed,
     /// A machine went offline; `done` once it is back.
     Offline,
+    /// A skill has other files on another machine or agent; `done` once alike.
+    SkillConflict,
     /// A CI run the user started ended.
     Run,
+    /// A temporary machine, such as a container, was offline so long that it was removed.
+    Removed,
     /// Someone asked for the user's review of a pull request; `done` once that ends.
     ReviewRequested,
     /// A pull request or issue was assigned to the user; `done` once that ends.
@@ -91,6 +102,67 @@ impl Note {
             allow_deny: false,
             target: None,
         }
+    }
+
+    /// The conflict copies of `project` on `machine`, one path per line.
+    pub(crate) fn conflict(
+        project: &str,
+        machine: &str,
+        machine_name: String,
+        paths: &BTreeSet<String>,
+    ) -> Self {
+        let title = match paths.len() {
+            1 => format!("Sync conflict in {project}"),
+            n => format!("{n} sync conflicts in {project}"),
+        };
+        let id = format!("conflict:{project}:{machine}");
+
+        Self {
+            text: paths.iter().cloned().collect::<Vec<_>>().join("\n"),
+            target: Some(NoteTarget::Project(project.to_owned())),
+            ..Self::new(NoteKind::Conflict, id, title, machine_name)
+        }
+    }
+
+    /// The move `record` to the machine named `to` failed for `reason`. It opens the session
+    /// where it stayed.
+    pub(crate) fn move_failed(record: &SessionMove, to: &str, reason: String) -> Self {
+        Self {
+            text: reason,
+            target: Some(NoteTarget::Session {
+                machine_id: record.from.to_string(),
+                session_id: record.id.to_string(),
+            }),
+            ..Self::new(
+                NoteKind::MoveFailed,
+                format!("move:{}:{}", record.id, record.at),
+                format!("Moving a session to {to} failed"),
+                record.project.clone(),
+            )
+        }
+    }
+
+    /// A skill whose copies differ.
+    pub(crate) fn skill_conflict(conflict: &Conflict) -> Self {
+        Self {
+            text: conflict.copies.join("\n"),
+            ..Self::new(
+                NoteKind::SkillConflict,
+                format!("skill:{}", conflict.name),
+                conflict.title(),
+                "Skills".to_owned(),
+            )
+        }
+    }
+
+    /// The temporary machine `id`, named `name`, was removed.
+    pub(crate) fn removed(id: &str, name: String) -> Self {
+        Self::new(
+            NoteKind::Removed,
+            format!("removed:{id}"),
+            format!("{name} was removed after a day offline"),
+            name,
+        )
     }
 
     /// A question or a turn that ended.
@@ -165,9 +237,14 @@ impl Note {
     pub fn done_label(&self) -> Option<&'static str> {
         self.done.then_some(match self.kind {
             NoteKind::Offline => "Back online",
+            NoteKind::Conflict | NoteKind::SkillConflict => "Settled",
             NoteKind::ReviewRequested => "Reviewed",
             NoteKind::Assigned => "Unassigned",
-            NoteKind::Asks | NoteKind::Finished | NoteKind::Run => "Done",
+            NoteKind::Asks
+            | NoteKind::Finished
+            | NoteKind::Run
+            | NoteKind::MoveFailed
+            | NoteKind::Removed => "Done",
         })
     }
 
@@ -201,6 +278,13 @@ struct Before {
     allow_deny: bool,
 }
 
+/// The project of a sync conflict's note, from its id `conflict:<project>:<machine>`.
+fn conflict_project(id: &str) -> Option<String> {
+    let (project, _) = id.strip_prefix("conflict:")?.rsplit_once(':')?;
+
+    Some(project.to_owned())
+}
+
 /// The notes in the list at `path` that this app shows too.
 fn before(path: &Path) -> Vec<Note> {
     let words = |value: &serde_json::Value| value.as_str().map(str::to_owned);
@@ -219,7 +303,8 @@ fn before(path: &Path) -> Vec<Note> {
                 }),
                 Err(_) => words(&old.target["link"])
                     .map(NoteTarget::Link)
-                    .or_else(|| words(&old.target["projects"]["project"]).map(NoteTarget::Project)),
+                    .or_else(|| words(&old.target["projects"]["project"]).map(NoteTarget::Project))
+                    .or_else(|| conflict_project(&old.id).map(NoteTarget::Project)),
             };
 
             Note {
@@ -304,6 +389,11 @@ impl Notes {
     /// Every note, newest first.
     pub(crate) fn list(&self) -> Arc<[Note]> {
         Arc::clone(&self.lock().list)
+    }
+
+    /// The note with `id`, if it is kept.
+    pub(crate) fn get(&self, id: &str) -> Option<Note> {
+        self.lock().list.iter().find(|note| note.id == id).cloned()
     }
 
     /// Takes `note` in place of any with its id. Answers it as kept, read when an app read it.

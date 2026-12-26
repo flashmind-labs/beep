@@ -5365,6 +5365,8 @@ impl BeepWorkspace {
             None => {
                 if let Some(machine_id) = note.machine_id() {
                     self.open_machine_view(machine_id.to_owned(), cx);
+                } else if note.kind == NoteKind::Removed {
+                    self.navigate(MainScreen::Machines, cx);
                 }
             }
         }

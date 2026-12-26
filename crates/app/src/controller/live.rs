@@ -216,6 +216,60 @@ pub(super) async fn follow_sessions(inner: Arc<Inner>, core: Arc<LiveCore>, mach
     }
 }
 
+/// Follows `topic` of `machine`, again after each break, until `take` says nothing wants it or
+/// the machine refuses it, as one from before it does.
+pub(super) async fn follow_topic(
+    core: &LiveCore,
+    machine: EndpointId,
+    topic: &str,
+    mut take: impl FnMut(Value) -> bool,
+) {
+    loop {
+        match watch_topic(core, machine, topic, &mut take).await {
+            Ok(()) => return,
+            Err(error) => {
+                tracing::debug!("{topic} stream of {} ended: {error:#}", machine.fmt_short())
+            }
+        }
+        sleep(RETRY).await;
+    }
+}
+
+async fn watch_topic(
+    core: &LiveCore,
+    machine: EndpointId,
+    topic: &str,
+    take: &mut impl FnMut(Value) -> bool,
+) -> Result<()> {
+    let client = core.machines.client(machine).await?;
+    let (mut tx, mut rx) = client.open_subscriptions().await?;
+    tx.send(&Request::Watch {
+        id: 1,
+        topic: Topic::new(topic),
+        queries: Vec::new(),
+        deltas: false,
+        query_deltas: false,
+    })
+    .await?;
+
+    loop {
+        let reply = timeout(SILENT_AFTER, rx.recv::<Reply>())
+            .await
+            .context("the machine stopped answering")??
+            .context("the machine closed the stream")?;
+        match reply {
+            Reply::Snapshot(snapshot) => {
+                if !take(snapshot.value) {
+                    return Ok(());
+                }
+            }
+            Reply::SnapshotError { .. } | Reply::Error { .. } => return Ok(()),
+            Reply::Ready | Reply::ReadyCompressed | Reply::Watching { .. } | Reply::Pong { .. } => {
+            }
+        }
+    }
+}
+
 async fn watch_sessions(
     inner: &Arc<Inner>,
     core: &Arc<LiveCore>,

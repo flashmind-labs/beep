@@ -1,5 +1,6 @@
 ### Added
 
+- Desktop: The bell also tells sync conflicts, failed session moves, skill conflicts and machines removed after a day offline. Beep removes a temporary machine, such as a container, after that day.
 - Desktop: A project page has Routines, which lists the routines of its chats, opens a chat and cancels a routine.
 - Desktop: A project page has Skills, where you pick which library skills its checkouts get and whether Git sees them.
 - Desktop: Settings has a Credentials page that lists your git host tokens and API keys, where you can replace a token or key.

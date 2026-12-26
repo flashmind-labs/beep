@@ -103,6 +103,8 @@ mod project_skills;
 mod routines;
 #[cfg(feature = "desktop")]
 mod updates;
+#[cfg(feature = "desktop")]
+mod watch_notes;
 use live::{follow_open, follow_sessions, full_transcript};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
@@ -5646,6 +5648,11 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
             Arc::clone(&core),
         ));
         inner.track_task(updates_handle.abort_handle());
+
+        let watch_handle = inner
+            .runtime
+            .spawn(watch_notes::follow(Arc::clone(inner), Arc::clone(&core)));
+        inner.track_task(watch_handle.abort_handle());
     }
 
     Ok(())

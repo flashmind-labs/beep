@@ -121,7 +121,7 @@ impl Inner {
         });
     }
 
-    fn notes_moved(&self, any: bool) {
+    pub(super) fn notes_moved(&self, any: bool) {
         self.notes_changed(Changed {
             any,
             ..Changed::default()
@@ -156,7 +156,7 @@ impl Inner {
     }
 
     /// Takes the reads the mesh holds now.
-    fn take_reads(&self, core: &LiveCore) {
+    pub(super) fn take_reads(&self, core: &LiveCore) {
         self.notes_moved(self.notes.shared_reads(beep_fleet::read_marks(&core.mesh)));
     }
 

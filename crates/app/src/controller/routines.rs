@@ -1,15 +1,14 @@
 //! The routines of a project's chats, as each machine pushes them, and cancelling one.
 
-use super::{AppController, LiveCore};
+use super::{AppController, LiveCore, live::follow_topic};
 use crate::{state::ProjectSummary, state::SessionRow, transcript};
-use anyhow::{Context as _, Result, anyhow, bail};
-use beep_mesh::{MeshError, RETRY};
+use anyhow::{Context as _, Result, anyhow};
+use beep_mesh::MeshError;
 use beep_proto::{
     RoutineId, SessionId,
     node::{
         agent::{RoutineView, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
-        events::{ROUTINE_LIST_TOPIC, Topic, Value},
-        subscriptions::{Reply, Request},
+        events::{ROUTINE_LIST_TOPIC, Value},
     },
 };
 use iroh::EndpointId;
@@ -17,11 +16,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
-    time::{sleep, timeout},
+    time::timeout,
 };
-
-/// The node sends a heartbeat every 15 s, so a stream this quiet is dead.
-const SILENT_AFTER: Duration = Duration::from_secs(35);
 
 /// The routines one machine has now, by machine id.
 pub type MachineRoutines = (String, Vec<RoutineView>);
@@ -171,57 +167,18 @@ async fn follow(
     machine: EndpointId,
     tx: mpsc::UnboundedSender<MachineRoutines>,
 ) {
-    loop {
-        match watch(&core, machine, &tx).await {
-            // A node from before the list refuses the topic.
-            Ok(()) => return,
-            Err(error) => {
-                tracing::debug!("routine stream of {} ended: {error:#}", machine.fmt_short())
-            }
-        }
-        sleep(RETRY).await;
-    }
-}
-
-async fn watch(
-    core: &LiveCore,
-    machine: EndpointId,
-    tx: &mpsc::UnboundedSender<MachineRoutines>,
-) -> Result<()> {
-    let client = core.machines.client(machine).await?;
-    let (mut ask, mut replies) = client.open_subscriptions().await?;
-    ask.send(&Request::Watch {
-        id: 1,
-        topic: Topic::new(ROUTINE_LIST_TOPIC),
-        queries: Vec::new(),
-        deltas: false,
-        query_deltas: false,
-    })
-    .await?;
-
-    loop {
-        let reply = timeout(SILENT_AFTER, replies.recv::<Reply>())
-            .await
-            .context("the machine stopped answering")??
-            .context("the machine closed the stream")?;
-        let routines = match reply {
-            Reply::Snapshot(snapshot) => match snapshot.value {
-                Value::Missing => Vec::new(),
-                Value::Sessions(reply) => match *reply {
-                    SessionsReply::Routines { routines } => routines,
-                    _ => continue,
-                },
-                _ => continue,
+    follow_topic(&core, machine, ROUTINE_LIST_TOPIC, |value| {
+        let routines = match value {
+            Value::Missing => Vec::new(),
+            Value::Sessions(reply) => match *reply {
+                SessionsReply::Routines { routines } => routines,
+                _ => return true,
             },
-            Reply::SnapshotError { .. } | Reply::Error { .. } => return Ok(()),
-            Reply::Ready | Reply::ReadyCompressed | Reply::Watching { .. } | Reply::Pong { .. } => {
-                continue;
-            }
+            _ => return true,
         };
-        if tx.send((machine.to_string(), routines)).is_err() {
-            bail!("nothing shows the routines");
-        }
-    }
+        tx.send((machine.to_string(), routines)).is_ok()
+    })
+    .await;
 }
 
 async fn cancel(
