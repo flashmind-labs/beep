@@ -1029,7 +1029,7 @@ impl Chat {
         self.row = details.row.clone();
         let (before, fresh) = self.redraw(dirty);
         let session_key = (self.machine_id.clone(), self.row.id.clone());
-        let queued = inner.shown_queue(&session_key, details.queued);
+        let queued = inner.steers().shown(&session_key, details.queued);
         let mut whole = true;
         let shown = {
             let mut snap = inner.write_snapshot();

@@ -6,6 +6,13 @@
 - Desktop: Settings has a Credentials page that lists your git host tokens and API keys, where you can replace a token or key.
 - Desktop: The Machines page shows the beep-node version of each machine, marks older ones and updates them with one button. Settings, General has Update machines automatically and Developer mode, with what you chose before.
 - Desktop: The Machines page shows the coding agents installed on each machine, with their versions and whether each is signed in.
+- Desktop: Arrow Up in an empty message field edits your newest queued message. Taking a queued message back keeps the other ones in order, with their pictures.
+- Desktop: A conversation opened in a side tab follows its session as it happens, without a Refresh button.
+- Desktop: The model picker takes a model name that is not in the list, for agents that accept one.
+- Desktop: Settings, General has Session panel, to open files, changes and terminals on the right or at the bottom.
+- Desktop: The + button in the message field opens a menu with Files and Draw.
+- Desktop: Draw opens white paper with five colors, three sizes, an eraser, undo, redo and clear. Send the drawing at once with your message, or add it to the message for later.
+- Desktop: The sidebar slides in and out. It does not move with Reduce Motion.
 - Desktop: Search all of a project's sessions across machines from its Sessions tab, which now loads 20 past sessions at a time, and Review opens an earlier review from any machine.
 - Desktop: The bell keeps a list of finished turns, questions, builds, review requests, assignments and machines that went offline. Reading or dismissing one marks it read in Beep on your other computers. Answer a permission with Allow or Deny there, and turn off pull request notifications in Settings, General.
 - Desktop (macOS, Windows, and Linux): `.xlsx`, `.csv` and `.tsv` files open in a spreadsheet grid where you can edit, search and save them.
@@ -69,10 +76,3 @@
 - Desktop: A message that a machine does not take goes back to the message field of its conversation, with its images, so you can send it again.
 - Desktop: The Terminals page stops a terminal on any machine, after a question, and takes an ended one off the list.
 - Desktop: Closing a window or quitting asks first when a file has edits you did not save.
-- Desktop: Arrow Up in an empty message field edits your newest queued message. Taking a queued message back keeps the other ones in order, with their pictures.
-- Desktop: A conversation opened in a side tab follows its session as it happens, without a Refresh button.
-- Desktop: The model picker takes a model name that is not in the list, for agents that accept one.
-- Desktop: Settings, General has Session panel, to open files, changes and terminals on the right or at the bottom.
-- Desktop: The + button in the message field opens a menu with Files and Draw.
-- Desktop: Draw opens white paper with five colors, three sizes, an eraser, undo, redo and clear. Send the drawing at once with your message, or add it to the message for later.
-- Desktop: The sidebar slides in and out. It does not move with Reduce Motion.

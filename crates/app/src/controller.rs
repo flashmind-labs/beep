@@ -3414,7 +3414,7 @@ impl AppController {
         };
 
         if was_running {
-            self.inner.record_steer(&req);
+            self.inner.steers().record(&req);
         }
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
@@ -3475,6 +3475,60 @@ impl AppController {
             drop_steers_live(inner, machine_id, session_id, known_agent).await;
         });
         self.inner.track_task(handle.abort_handle());
+    }
+
+    /// Takes the queued message at `index` out; with `edit`, it comes back as
+    /// [`AppEvent::SteerTaken`] once the node let go of it. False when it cannot be taken:
+    /// this window did not send it, or one is still on its way.
+    pub fn take_queued_steer(
+        &self,
+        machine_id: &str,
+        session_id: &str,
+        index: usize,
+        edit: bool,
+    ) -> bool {
+        let inner = &self.inner;
+        // One still on its way is not in the list, so the drop would lose it.
+        if inner
+            .live_core()
+            .is_some_and(|core| core.is_sending(machine_id, session_id))
+        {
+            return false;
+        }
+        let key = (machine_id.to_owned(), session_id.to_owned());
+        let held = inner.queue_of(&key);
+        let Some(take) = inner.steers().take(&key, held, index, edit) else {
+            return false;
+        };
+        inner.set_queue(&key, take.queue);
+        let Some(waiting) = take.waiting else {
+            return true;
+        };
+
+        // The sample data has no node to ask.
+        if inner.offline_preview {
+            let edits = inner.steers().finish(&key);
+            inner.give_back(&key, edits);
+            return true;
+        }
+
+        let inner = Arc::clone(inner);
+        let handle = self
+            .inner
+            .runtime
+            .spawn(async move { take_live(inner, key, waiting).await });
+        self.inner.track_task(handle.abort_handle());
+
+        true
+    }
+
+    /// Takes the newest queued message this window sent back into the field.
+    pub fn take_newest_steer(&self, machine_id: &str, session_id: &str) -> bool {
+        let key = (machine_id.to_owned(), session_id.to_owned());
+        let held = self.inner.queue_of(&key);
+        let newest = self.inner.steers().newest(&key, &held);
+
+        newest.is_some_and(|index| self.take_queued_steer(machine_id, session_id, index, true))
     }
 
     /// Starts a new coding-agent session in a project or directory.
@@ -7305,6 +7359,53 @@ async fn order_with_steer_fallback(
 }
 
 impl Inner {
+    fn steers(&self) -> std::sync::MutexGuard<'_, steers::Steers> {
+        self.steers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn queue_of(&self, key: &steers::Key) -> Vec<String> {
+        let snap = self.read_snapshot();
+        snap.open_session
+            .as_ref()
+            .filter(|open| open.row.machine_id == key.0 && open.row.id == key.1)
+            .map(|open| open.queued_messages.clone())
+            .or_else(|| snap.queued_messages.get(key).cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_queue(&self, key: &steers::Key, queue: Vec<String>) {
+        {
+            let mut snap = self.write_snapshot();
+            if queue.is_empty() {
+                snap.queued_messages_mut().remove(key);
+            } else {
+                snap.queued_messages_mut()
+                    .insert(key.clone(), queue.clone());
+            }
+            snap.update_open_session_if(
+                |open| open.row.machine_id == key.0 && open.row.id == key.1,
+                |open| open.queued_messages = queue,
+            );
+        }
+
+        self.sink.emit(AppEvent::SessionsChanged);
+        self.sink.emit(AppEvent::TranscriptUpdated {
+            machine_id: key.0.clone(),
+            session_id: key.1.clone(),
+        });
+    }
+
+    fn give_back(&self, key: &steers::Key, edits: Vec<steers::Steer>) {
+        for steer in edits {
+            self.sink.emit(AppEvent::SteerTaken(SendPromptRequest {
+                machine_id: key.0.clone(),
+                session_id: key.1.clone(),
+                text: steer.words,
+                images: steer.images,
+            }));
+        }
+    }
+
     /// The machine took an order: its push shows what came of it.
     fn ordered(&self) {
         if let Some(core) = self.live_core() {
@@ -7430,7 +7531,7 @@ async fn send_prompt_live(
             Ok(mut opened) => {
                 if was_running || session_info_is_running(&opened.info) {
                     if !was_running {
-                        inner.record_steer(&request);
+                        inner.steers().record(&request);
                     }
                     order_with_steer_fallback(&mut opened, Request::Steer { text, images }).await?;
                 } else if !images.is_empty() {
@@ -7487,7 +7588,7 @@ async fn send_prompt_live(
             inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
-            inner.forget_steer(&request);
+            inner.steers().forget(&request);
             inner.take_back(&request);
             inner.refused(format!("Could not send prompt: {err:#}"));
             inner.sink.emit(AppEvent::PromptRefused(request));
@@ -7520,6 +7621,76 @@ async fn drop_steers_live(
             inner.refused(format!("Could not drop queued messages: {err:#}"));
         }
     }
+}
+
+async fn take_live(inner: Arc<Inner>, key: steers::Key, waiting: Vec<String>) {
+    let dropped: Result<_> = async {
+        let core = inner.live_core().context("Mesh is not open yet.")?;
+        let machine = parse_target_machine(&key.0, core.me)?;
+        let client = core.machines.client(machine).await?;
+        let session = SessionId::from(key.1.as_str());
+        let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
+            .await
+            .context("timed out listing sessions")??;
+        let agent = listed
+            .into_iter()
+            .find(|info| info.id == session)
+            .map(|info| info.agent)
+            .ok_or_else(|| anyhow!("Session {} was not found on machine.", key.1))?;
+        let mut opened = open_agent(&client, &agent, Request::Attach { session })
+            .await
+            .map_err(|error| anyhow!("{error:#}"))?;
+        order(&mut opened, Request::DropSteers { waiting }, ORDER_WAIT)
+            .await
+            .map_err(|error| anyhow!("{error:#}"))?;
+        Ok(opened)
+    }
+    .await;
+
+    let mut opened = match dropped {
+        Ok(opened) => opened,
+        Err(error) => {
+            let before = inner.steers().refused(&key);
+            if let Some(before) = before {
+                inner.set_queue(&key, before);
+            }
+            let said = format!("{error:#}");
+            inner.refused(if said.contains("unknown request") {
+                "beep-node on that machine is too old to take a message back. Update it.".to_owned()
+            } else {
+                said
+            });
+            return;
+        }
+    };
+
+    let Some((again, edits)) = inner.steers().dropped(&key) else {
+        return;
+    };
+    inner.give_back(&key, edits);
+
+    for steer in again {
+        let request = Request::Steer {
+            text: steer.words.clone(),
+            images: steer.images.iter().cloned().map(Into::into).collect(),
+        };
+        match order_with_steer_fallback(&mut opened, request).await {
+            Ok(()) => inner.steers().keep(key.clone(), steer),
+            Err(error) => {
+                inner.refused(format!("Could not send prompt: {error:#}"));
+                inner.sink.emit(AppEvent::PromptRefused(SendPromptRequest {
+                    machine_id: key.0.clone(),
+                    session_id: key.1.clone(),
+                    text: steer.words,
+                    images: steer.images,
+                }));
+            }
+        }
+    }
+
+    inner.steers().finish(&key);
+    inner.ordered();
+    inner.follow_if_ended(&key.0, &key.1);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -2,37 +2,28 @@
 //! session's steers or none: the others go again behind it, each with its own pictures. Only a
 //! steer this window sent can be taken, because the queue also holds queued prompts.
 
-use super::{
-    AppController, AppEvent, Inner, MACHINE_READ_LIMIT, ORDER_WAIT, order_with_steer_fallback,
-};
 use crate::state::{ImageAttachment, SendPromptRequest};
-use anyhow::{Context, Result, anyhow};
-use beep_mesh::machine::{open_agent, order, sessions};
-use beep_proto::{SessionId, node::agent::Request};
-use iroh::EndpointId;
-use std::{
-    collections::HashMap,
-    sync::{Arc, MutexGuard, PoisonError},
-};
-use tokio::time::timeout;
+use std::collections::HashMap;
 
 /// How many sent steers are remembered.
 const KEPT: usize = 64;
 
 /// Machine and session.
-type Key = (String, String);
+pub(super) type Key = (String, String);
 
 /// A steer as the node lists it, with what was sent.
 #[derive(Clone)]
-struct Steer {
+pub(super) struct Steer {
     form: String,
-    words: String,
-    images: Vec<ImageAttachment>,
+    pub(super) words: String,
+    pub(super) images: Vec<ImageAttachment>,
 }
 
 /// A `DropSteers` under way, until the others are sent again.
 struct Dropping {
     before: Vec<String>,
+    /// The newest list the node sent meanwhile.
+    pushed: Option<Vec<String>>,
     /// The steers that stay, which go again.
     kept: Vec<Steer>,
     /// The entries of the list this window did not send. The node holds on to them.
@@ -52,6 +43,14 @@ impl Dropping {
     }
 }
 
+/// What a take does.
+pub(super) struct Take {
+    /// The queue to show from now on.
+    pub(super) queue: Vec<String>,
+    /// What to drop on the node; `None` when a drop under way takes this one along.
+    pub(super) waiting: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 pub(super) struct Steers {
     sent: Vec<(Key, Steer)>,
@@ -59,10 +58,33 @@ pub(super) struct Steers {
 }
 
 impl Steers {
-    fn record(&mut self, key: Key, steer: Steer) {
+    pub(super) fn record(&mut self, request: &SendPromptRequest) {
+        let words = request.text.trim().to_owned();
+        let steer = Steer {
+            form: listed(&words, &request.images),
+            words,
+            images: request.images.clone(),
+        };
+        self.keep(key_of(request), steer);
+    }
+
+    pub(super) fn keep(&mut self, key: Key, steer: Steer) {
         self.sent.push((key, steer));
         if self.sent.len() > KEPT {
             self.sent.remove(0);
+        }
+    }
+
+    /// Forgets a steer the machine refused.
+    pub(super) fn forget(&mut self, request: &SendPromptRequest) {
+        let key = key_of(request);
+        let form = listed(request.text.trim(), &request.images);
+        if let Some(at) = self
+            .sent
+            .iter()
+            .rposition(|(of, steer)| *of == key && steer.form == form)
+        {
+            self.sent.remove(at);
         }
     }
 
@@ -81,6 +103,109 @@ impl Steers {
 
         own
     }
+
+    /// The newest entry of `held` that can be taken.
+    pub(super) fn newest(&self, key: &Key, held: &[String]) -> Option<usize> {
+        match self.dropping.get(key) {
+            Some(dropping) => dropping.kept.len().checked_sub(1),
+            None => self.own(key, held).iter().rposition(Option::is_some),
+        }
+    }
+
+    /// Takes the entry at `index` of the queue `held` out; `None` when this window did not
+    /// send it.
+    pub(super) fn take(
+        &mut self,
+        key: &Key,
+        held: Vec<String>,
+        index: usize,
+        edit: bool,
+    ) -> Option<Take> {
+        if let Some(dropping) = self.dropping.get_mut(key) {
+            if dropping.resending || index >= dropping.kept.len() {
+                return None;
+            }
+            let taken = dropping.kept.remove(index);
+            if edit {
+                dropping.edits.push(taken);
+            }
+            return Some(Take {
+                queue: dropping.expected(),
+                waiting: None,
+            });
+        }
+
+        let mut own = self.own(key, &held);
+        let taken = own.get_mut(index).and_then(Option::take)?;
+        let others = held
+            .iter()
+            .enumerate()
+            .filter(|&(at, _)| at != index && own[at].is_none())
+            .map(|(_, form)| form.clone())
+            .collect();
+        let kept: Vec<Steer> = own.into_iter().flatten().collect();
+        let waiting = [&taken]
+            .into_iter()
+            .chain(&kept)
+            .map(|steer| steer.form.clone())
+            .collect();
+        let dropping = Dropping {
+            before: held,
+            pushed: None,
+            kept,
+            others,
+            edits: if edit { vec![taken] } else { Vec::new() },
+            resending: false,
+        };
+        let queue = dropping.expected();
+        self.dropping.insert(key.clone(), dropping);
+
+        Some(Take {
+            queue,
+            waiting: Some(waiting),
+        })
+    }
+
+    /// The queue to show for a list the node pushed. While a take is under way the node's list
+    /// is behind: it still has the taken one, or not yet those sent again.
+    pub(super) fn shown(&mut self, key: &Key, pushed: Vec<String>) -> Vec<String> {
+        match self.dropping.get_mut(key) {
+            Some(dropping) => {
+                dropping.pushed = Some(pushed);
+                dropping.expected()
+            }
+            None => pushed,
+        }
+    }
+
+    /// Ends a refused take; the queue to show again.
+    pub(super) fn refused(&mut self, key: &Key) -> Option<Vec<String>> {
+        let dropping = self.dropping.remove(key)?;
+
+        Some(dropping.pushed.unwrap_or(dropping.before))
+    }
+
+    /// The node dropped them: the steers to send again and those for the field. The take stays
+    /// under way until [`Steers::finish`].
+    pub(super) fn dropped(&mut self, key: &Key) -> Option<(Vec<Steer>, Vec<Steer>)> {
+        self.sent.retain(|(of, _)| of != key);
+        let dropping = self.dropping.get_mut(key)?;
+        dropping.resending = true;
+
+        Some((dropping.kept.clone(), std::mem::take(&mut dropping.edits)))
+    }
+
+    /// Ends the take; the steers for the field that [`Steers::dropped`] has not given out.
+    pub(super) fn finish(&mut self, key: &Key) -> Vec<Steer> {
+        self.dropping
+            .remove(key)
+            .map(|dropping| dropping.edits)
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn key_of(request: &SendPromptRequest) -> Key {
+    (request.machine_id.clone(), request.session_id.clone())
 }
 
 /// What the node lists for a message: its words, then a line per picture.
@@ -97,272 +222,6 @@ pub(super) fn listed(text: &str, images: &[ImageAttachment]) -> String {
         .join("\n")
 }
 
-impl Inner {
-    fn steers(&self) -> MutexGuard<'_, Steers> {
-        self.steers.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn record_steer(&self, request: &SendPromptRequest) {
-        let words = request.text.trim().to_owned();
-        let steer = Steer {
-            form: listed(&words, &request.images),
-            words,
-            images: request.images.clone(),
-        };
-        let key = (request.machine_id.clone(), request.session_id.clone());
-        self.steers().record(key, steer);
-    }
-
-    /// Forgets a steer the machine refused.
-    pub(super) fn forget_steer(&self, request: &SendPromptRequest) {
-        let key = (request.machine_id.clone(), request.session_id.clone());
-        let form = listed(request.text.trim(), &request.images);
-        let mut steers = self.steers();
-        if let Some(at) = steers
-            .sent
-            .iter()
-            .rposition(|(of, steer)| *of == key && steer.form == form)
-        {
-            steers.sent.remove(at);
-        }
-    }
-
-    /// The queue to show while the others go again: the node's list is short until they arrive.
-    pub(super) fn shown_queue(&self, key: &Key, pushed: Vec<String>) -> Vec<String> {
-        match self.steers().dropping.get(key) {
-            Some(dropping) if dropping.resending => dropping.expected(),
-            _ => pushed,
-        }
-    }
-
-    fn queue_of(&self, key: &Key) -> Vec<String> {
-        let snap = self.read_snapshot();
-        snap.open_session
-            .as_ref()
-            .filter(|open| open.row.machine_id == key.0 && open.row.id == key.1)
-            .map(|open| open.queued_messages.clone())
-            .or_else(|| snap.queued_messages.get(key).cloned())
-            .unwrap_or_default()
-    }
-
-    fn set_queue(&self, key: &Key, queue: Vec<String>) {
-        {
-            let mut snap = self.write_snapshot();
-            if queue.is_empty() {
-                snap.queued_messages_mut().remove(key);
-            } else {
-                snap.queued_messages_mut()
-                    .insert(key.clone(), queue.clone());
-            }
-            snap.update_open_session_if(
-                |open| open.row.machine_id == key.0 && open.row.id == key.1,
-                |open| open.queued_messages = queue,
-            );
-        }
-
-        self.sink.emit(AppEvent::SessionsChanged);
-        self.sink.emit(AppEvent::TranscriptUpdated {
-            machine_id: key.0.clone(),
-            session_id: key.1.clone(),
-        });
-    }
-
-    fn give_back(&self, key: &Key, edits: Vec<Steer>) {
-        for steer in edits {
-            self.sink.emit(AppEvent::SteerTaken(SendPromptRequest {
-                machine_id: key.0.clone(),
-                session_id: key.1.clone(),
-                text: steer.words,
-                images: steer.images,
-            }));
-        }
-    }
-}
-
-impl AppController {
-    /// Takes the queued message at `index` out; with `edit`, it comes back as
-    /// [`AppEvent::SteerTaken`] once the node let go of it. False when this window did not
-    /// send it, so it cannot be taken.
-    pub fn take_queued_steer(
-        &self,
-        machine_id: &str,
-        session_id: &str,
-        index: usize,
-        edit: bool,
-    ) -> bool {
-        let inner = &self.inner;
-        let key = (machine_id.to_owned(), session_id.to_owned());
-        let held = inner.queue_of(&key);
-        let (waiting, queue) = {
-            let mut steers = inner.steers();
-
-            // A drop already under way takes this one along.
-            if let Some(dropping) = steers.dropping.get_mut(&key) {
-                if dropping.resending || index >= dropping.kept.len() {
-                    return false;
-                }
-                let taken = dropping.kept.remove(index);
-                if edit {
-                    dropping.edits.push(taken);
-                }
-                let queue = dropping.expected();
-                drop(steers);
-                inner.set_queue(&key, queue);
-                return true;
-            }
-
-            let mut own = steers.own(&key, &held);
-            let Some(taken) = own.get_mut(index).and_then(Option::take) else {
-                return false;
-            };
-            let others = held
-                .iter()
-                .enumerate()
-                .filter(|&(at, _)| at != index && own[at].is_none())
-                .map(|(_, form)| form.clone())
-                .collect();
-            let kept: Vec<Steer> = own.into_iter().flatten().collect();
-            let waiting: Vec<String> = [&taken]
-                .into_iter()
-                .chain(&kept)
-                .map(|steer| steer.form.clone())
-                .collect();
-            let dropping = Dropping {
-                before: held,
-                kept,
-                others,
-                edits: if edit { vec![taken] } else { Vec::new() },
-                resending: false,
-            };
-            let queue = dropping.expected();
-            steers.dropping.insert(key.clone(), dropping);
-            (waiting, queue)
-        };
-        inner.set_queue(&key, queue);
-
-        // The sample data has no node to ask.
-        if inner.offline_preview {
-            let dropping = inner.steers().dropping.remove(&key);
-            if let Some(dropping) = dropping {
-                inner.give_back(&key, dropping.edits);
-            }
-            return true;
-        }
-
-        let inner = Arc::clone(inner);
-        let handle = self
-            .inner
-            .runtime
-            .spawn(async move { take_live(inner, key, waiting).await });
-        self.inner.track_task(handle.abort_handle());
-
-        true
-    }
-
-    /// Takes the newest queued message this window sent back into the field.
-    pub fn take_newest_steer(&self, machine_id: &str, session_id: &str) -> bool {
-        let key = (machine_id.to_owned(), session_id.to_owned());
-        let held = self.inner.queue_of(&key);
-        let newest = {
-            let steers = self.inner.steers();
-            match steers.dropping.get(&key) {
-                Some(dropping) => dropping.kept.len().checked_sub(1),
-                None => steers.own(&key, &held).iter().rposition(Option::is_some),
-            }
-        };
-
-        newest.is_some_and(|index| self.take_queued_steer(machine_id, session_id, index, true))
-    }
-}
-
-async fn open_session(inner: &Inner, key: &Key) -> Result<beep_mesh::machine::Opened> {
-    let core = inner.live_core().context("Mesh is not open yet.")?;
-    let machine: EndpointId = key
-        .0
-        .parse()
-        .with_context(|| format!("invalid machine id {}", key.0))?;
-    let client = core.machines.client(machine).await?;
-    let session = SessionId::from(key.1.as_str());
-    let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
-        .await
-        .context("timed out listing sessions")??;
-    let agent = listed
-        .into_iter()
-        .find(|info| info.id == session)
-        .map(|info| info.agent)
-        .ok_or_else(|| anyhow!("Session {} was not found on machine.", key.1))?;
-
-    open_agent(&client, &agent, Request::Attach { session })
-        .await
-        .map_err(|error| anyhow!("{error:#}"))
-}
-
-async fn take_live(inner: Arc<Inner>, key: Key, waiting: Vec<String>) {
-    let dropped: Result<_> = async {
-        let mut opened = open_session(&inner, &key).await?;
-        order(&mut opened, Request::DropSteers { waiting }, ORDER_WAIT)
-            .await
-            .map_err(|error| anyhow!("{error:#}"))?;
-        Ok(opened)
-    }
-    .await;
-
-    let mut opened = match dropped {
-        Ok(opened) => opened,
-        Err(error) => {
-            let dropping = inner.steers().dropping.remove(&key);
-            // A list the node sent since is newer than the one from before the click.
-            if let Some(dropping) = dropping
-                && inner.queue_of(&key) == dropping.expected()
-            {
-                inner.set_queue(&key, dropping.before);
-            }
-            let said = format!("{error:#}");
-            inner.refused(if said.contains("unknown request") {
-                "beep-node on that machine is too old to take a message back. Update it.".to_owned()
-            } else {
-                said
-            });
-            return;
-        }
-    };
-
-    let (again, edits, queue) = {
-        let mut steers = inner.steers();
-        steers.sent.retain(|(of, _)| *of != key);
-        let Some(dropping) = steers.dropping.get_mut(&key) else {
-            return;
-        };
-        dropping.resending = true;
-        (
-            dropping.kept.clone(),
-            std::mem::take(&mut dropping.edits),
-            dropping.expected(),
-        )
-    };
-    inner.set_queue(&key, queue);
-    inner.give_back(&key, edits);
-
-    for steer in again {
-        let request = Request::Steer {
-            text: steer.words.clone(),
-            images: steer.images.iter().cloned().map(Into::into).collect(),
-        };
-        match order_with_steer_fallback(&mut opened, request).await {
-            Ok(()) => inner.steers().record(key.clone(), steer),
-            Err(error) => {
-                inner.refused(format!("Could not send prompt: {error:#}"));
-                inner.sink.emit(AppEvent::PromptRefused(SendPromptRequest {
-                    machine_id: key.0.clone(),
-                    session_id: key.1.clone(),
-                    text: steer.words,
-                    images: steer.images,
-                }));
-            }
-        }
-    }
-
-    inner.steers().dropping.remove(&key);
-    inner.ordered();
-    inner.follow_if_ended(&key.0, &key.1);
-}
+#[cfg(test)]
+#[path = "../tests/controller_steers.rs"]
+mod tests;
