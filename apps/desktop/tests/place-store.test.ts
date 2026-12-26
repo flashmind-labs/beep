@@ -1,7 +1,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 const document = { addEventListener() {}, hidden: false, visibilityState: "visible", documentElement: { dataset: {}, toggleAttribute() {} }, hasFocus: () => true };
-Object.assign(globalThis, { document, window: { __TAURI__: { core: { Channel: class {}, invoke: () => new Promise(() => {}) }, event: { listen: () => Promise.resolve(() => {}) } }, addEventListener() {} } });
+Object.assign(globalThis, { document, window: { __TAURI__: { core: { Channel: class {}, invoke: () => new Promise(() => {}) }, webviewWindow: { getCurrentWebviewWindow: () => ({ listen: () => Promise.resolve(() => {}) }) } }, addEventListener() {} } });
 // The app's read deadlines and retries would keep the test process running.
 mock.timers.enable({ apis: ["setTimeout"] });
 const { placeOf, takePlaces, takeSessionPlaces } = await import("../src/stores/agents/place.ts");

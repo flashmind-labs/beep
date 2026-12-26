@@ -35,14 +35,14 @@ test("project views persist through disk commands, migrate legacy storage, and r
       },
       Channel: class {},
     },
-    event: {
-      listen: async (name: string, fn: (event: { payload: unknown }) => void) => {
-        listeners.set(name, fn);
-        return () => { listeners.delete(name); };
-      },
-    },
     webviewWindow: {
-      getCurrentWebviewWindow: () => ({ label: "center", listen: async () => () => {} }),
+      getCurrentWebviewWindow: () => ({
+        label: "center",
+        listen: async (name: string, fn: (event: { payload: unknown }) => void) => {
+          listeners.set(name, fn);
+          return () => { listeners.delete(name); };
+        },
+      }),
     },
   };
   Object.defineProperty(globalThis, "window", { value: dom.window, configurable: true });

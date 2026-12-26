@@ -70,13 +70,16 @@ test("disk UI storage hydrates, writes, removes, syncs across windows and migrat
           return null;
         },
       },
-      event: {
-        async listen(name: string, handler: EventHandler) {
-          let set = listeners.get(name);
-          if (!set) listeners.set(name, set = new Set());
-          set.add(handler);
-          return () => { set?.delete(handler); };
-        },
+      // Only the window's own `listen`: the global one hears what other windows are sent.
+      webviewWindow: {
+        getCurrentWebviewWindow: () => ({
+          async listen(name: string, handler: EventHandler) {
+            let set = listeners.get(name);
+            if (!set) listeners.set(name, set = new Set());
+            set.add(handler);
+            return () => { set?.delete(handler); };
+          },
+        }),
       },
     },
   };

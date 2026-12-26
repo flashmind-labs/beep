@@ -18,16 +18,13 @@ interface TauriGlobal {
     invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
     Channel: new <T = unknown>() => TauriChannel<T>;
   };
-  event: {
-    listen<T = unknown>(event: string, handler: (event: TauriEvent<T>) => void): Promise<() => void>;
-  };
   /// Absent from the browser tests' stand-in.
   app?: {
     /// Android's back button calls `handler` instead of closing the app.
     onBackButtonPress(handler: () => void): Promise<unknown>;
   };
   webviewWindow: {
-    /// Its `listen` hears only events sent to this window; `event.listen` hears them for every window.
+    /// Its `listen` hears what is sent to this window and to every window; `event.listen` also hears what other windows are sent.
     getCurrentWebviewWindow(): {
       readonly label: string;
       listen<T = unknown>(event: string, handler: (event: TauriEvent<T>) => void): Promise<() => void>;
@@ -244,7 +241,11 @@ const linkLost = (e: unknown) => typeof e === "object" && e !== null && "kind" i
 
 window.addEventListener("error", e => logError(e.error instanceof Error ? `${e.error.name}: ${e.error.message}\n${e.error.stack ?? ""}` : e.message));
 window.addEventListener("unhandledrejection", e => logError(`unhandled rejection: ${e.reason instanceof Error ? e.reason.stack ?? e.reason : e.reason}`));
-export const { listen } = window.__TAURI__.event;
+/// Hears an event sent to this window or to every window. Tauri's `event.listen` would also
+/// hear what the backend sends to each other window.
+export function listen<T = unknown>(event: string, handler: (event: TauriEvent<T>) => void): Promise<() => void> {
+  return window.__TAURI__.webviewWindow.getCurrentWebviewWindow().listen<T>(event, handler);
+}
 
 /// Opens `url` in the user's browser.
 export function openUrl(url: string) {

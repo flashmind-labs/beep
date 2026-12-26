@@ -10,7 +10,8 @@ use beep_app::{
 use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
 use tauri::{
-    AppHandle, Emitter, Manager, Runtime, Webview, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, EventTarget, Manager, Runtime, Webview, WebviewWindow,
+    WebviewWindowBuilder,
     ipc::{
         Invoke, InvokeBody, InvokeError, InvokeResolver, InvokeResponseBody, JavaScriptChannelId,
         Response,
@@ -112,14 +113,15 @@ fn autostart(_: &App) -> bool {
 /// Lets the backend reach `window`, until `App::close_view`.
 pub(crate) fn open_view<R: Runtime>(app: &App, window: &WebviewWindow<R>) {
     let (to, asked) = (window.clone(), window.clone());
+    let target = EventTarget::webview_window(window.label());
 
     app.open_view(
         window.label(),
         Sink {
-            // Tauri's `emit` also reaches the other windows and Rust's listeners, as the
-            // backend's events always have.
+            // To this window only: the backend sends to each view in turn, and tells
+            // its own listeners itself.
             emit: Box::new(move |event, payload| {
-                to.emit(event, payload.as_ref())
+                to.emit_to(target.clone(), event, payload.as_ref())
                     .inspect_err(|e| log::debug!("sending {event}: {e}"))
                     .is_ok()
             }),

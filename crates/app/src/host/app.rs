@@ -149,7 +149,7 @@ impl App {
                 failed = Some(view);
             }
         }
-        self.0.listeners.hear(event, &payload);
+        self.hear(event, &payload);
 
         match failed {
             Some(view) => Err(DesktopError::Other(anyhow::anyhow!(
@@ -158,6 +158,11 @@ impl App {
             ))),
             None => Ok(()),
         }
+    }
+
+    /// Tells the app's listeners of an event that was sent to chosen views.
+    pub(crate) fn hear(&self, event: &str, payload: &Value) {
+        self.0.listeners.hear(event, payload);
     }
 
     /// Calls `heard` with each payload of `event` the app or one of its views sends.

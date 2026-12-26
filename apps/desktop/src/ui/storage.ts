@@ -5,7 +5,10 @@
 
 interface TauriStorageBridge {
   core?: { invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> };
-  event?: { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
+  /// The window's own `listen`: the global one also hears what other windows are sent.
+  webviewWindow?: {
+    getCurrentWebviewWindow(): { listen<T = unknown>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
+  };
 }
 
 declare global {
@@ -79,10 +82,10 @@ export function onStorageChange(listener: ChangeListener): () => void {
 
 function watchChanges() {
   if (listening) return;
-  const listen = tauri()?.event?.listen;
-  if (!listen) return;
+  const own = tauri()?.webviewWindow?.getCurrentWebviewWindow();
+  if (!own) return;
   listening = true;
-  void listen<{ key?: unknown; value?: unknown }>(CHANGED_EVENT, ({ payload }) => {
+  void own.listen<{ key?: unknown; value?: unknown }>(CHANGED_EVENT, ({ payload }) => {
     if (!payload || typeof payload.key !== "string") return;
     if (typeof payload.value === "string") {
       if (entries.get(payload.key) === payload.value) return;

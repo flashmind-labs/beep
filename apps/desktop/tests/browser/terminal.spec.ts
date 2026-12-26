@@ -11,7 +11,7 @@ const desktop = fileURLToPath(new URL("../../", import.meta.url));
 const dist = resolve(desktop, "dist");
 
 /// The app's native calls, which the screen makes only to log: kept for the test.
-const NATIVE = `window.__TAURI__ = { core: { invoke: async (command, args) => { (window.logged ??= []).push(args); return null; }, Channel: class {} }, event: { listen: async () => () => {} } };`;
+const NATIVE = `window.__TAURI__ = { core: { invoke: async (command, args) => { (window.logged ??= []).push(args); return null; }, Channel: class {} }, webviewWindow: { getCurrentWebviewWindow: () => ({ listen: async () => () => {} }) } };`;
 
 /// The screen bundled as a page script, with hooks for the test.
 const ENTRY = `

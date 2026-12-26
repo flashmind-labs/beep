@@ -73,7 +73,8 @@ impl View {
         (self.sink.visible)()
     }
 
-    pub(super) fn send(&self, event: &'static str, payload: &Arc<Value>) -> bool {
+    /// Sends `event` to this window only.
+    pub(crate) fn send(&self, event: &'static str, payload: &Arc<Value>) -> bool {
         (self.sink.emit)(event, payload)
     }
 }

@@ -197,9 +197,10 @@ fn window_shown(app: &App, view: &View) -> bool {
     !hidden_state && view.is_visible()
 }
 
-/// Sends `event` to `view`, an error when it did not take it.
+/// Sends `event` to `view`, an error when it did not take it. The caller tells the
+/// app's listeners, once for all views.
 fn send(view: &View, event: &'static str, payload: &Arc<Value>) -> Result<()> {
-    if view.emit(event, payload) {
+    if view.send(event, payload) {
         return Ok(());
     }
 
@@ -236,6 +237,7 @@ pub fn emit_only_shown(app: &App, event: &'static str, payload: impl Serialize) 
     }
 
     let value = to_payload(payload)?;
+    app.hear(event, &value);
     for view in views {
         if window_shown(app, &view) {
             send(&view, event, &value)?;
@@ -254,6 +256,7 @@ pub fn emit_latest(app: &App, event: &'static str, payload: impl Serialize) -> R
     }
 
     let value = to_payload(payload)?;
+    app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
     for view in views {
         if window_shown(app, &view) {
@@ -281,6 +284,7 @@ pub fn emit_keyed(
 
     let key = key.into();
     let value = to_payload(payload)?;
+    app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
     for view in views {
         if window_shown(app, &view) {
@@ -302,6 +306,7 @@ pub fn emit_queued(app: &App, event: &'static str, payload: impl Serialize) -> R
     }
 
     let value = to_payload(payload)?;
+    app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
     for view in views {
         if window_shown(app, &view) {
@@ -330,6 +335,7 @@ pub fn emit_to_holders<'a>(
 
     let key = key.into();
     let value = to_payload(payload)?;
+    app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
     for holder in holders {
         let Some(view) = app.view(holder) else {

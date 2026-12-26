@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Listener, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
@@ -168,7 +168,8 @@ impl Pending {
 pub(crate) fn listen(app: &AppHandle) {
     for event in ["agent-title-changed", "reconnected"] {
         let handle = app.clone();
-        app.listen(event, move |_| changed(handle.clone(), Topic::new("home")));
+        app.state::<App>()
+            .listen(event, move |_| changed(handle.clone(), Topic::new("home")));
     }
 }
 
