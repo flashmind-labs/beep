@@ -1,8 +1,8 @@
 //! A picture whose path was pasted into a composer, read so the bar can
 //! attach it, as flsh does when a terminal pastes a dragged file's path.
 
-use crate::error::{DesktopError, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use beep_app::error::{DesktopError, Result};
 use serde::Serialize;
 use std::{
     env, fs,

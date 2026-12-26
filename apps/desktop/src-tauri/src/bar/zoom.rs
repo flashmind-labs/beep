@@ -2,7 +2,7 @@
 //! applied to every window as it loads and whenever it changes. The pages
 //! work out the next level and hear "zoom" to fit their terminals again.
 
-use crate::beep::state::{Prefs, Zoom};
+use beep_app::beep::state::{Prefs, Zoom};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Webview};
 
 /// The saved level, in percent.

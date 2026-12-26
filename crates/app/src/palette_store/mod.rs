@@ -2,9 +2,9 @@
 //! bumps a revision the palette follows.
 
 #[cfg(desktop)]
-pub mod copies;
-pub mod lists;
-pub mod places;
+pub(crate) mod copies;
+pub(crate) mod lists;
+pub(crate) mod places;
 mod store;
 
 use beep_proto::{AgentStatus, MachineSession, SessionId, node::agent::SearchSession};

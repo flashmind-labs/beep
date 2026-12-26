@@ -1,8 +1,9 @@
 //! Serves the pages agents made from their own scheme, `beepview:`.
 
-pub(crate) use beep_app::agents::artifacts::*;
-
-use crate::fleet::Fleet;
+use beep_app::{
+    agents::artifacts::{Pages, Route, read_sibling, route, unavailable},
+    fleet::Fleet,
+};
 use std::sync::Arc;
 use tauri::{
     AppHandle, Manager,

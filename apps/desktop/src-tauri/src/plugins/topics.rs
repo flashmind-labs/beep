@@ -1,8 +1,8 @@
 //! Follows the mesh topics plugins want and hands each update to the host, so the page
 //! does not carry them back.
 
-use crate::store::lock;
 use beep_app::App;
+use beep_app::store::lock;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
-use crate::fleet::{
+use beep_app::fleet::{
     Fleet,
     events::Events,
     outbox::{Sink, WindowOutbox},

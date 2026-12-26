@@ -49,7 +49,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | Path | Owns |
 | --- | --- |
 | `crates/mesh` | Signed membership, pairing tickets and replicated state |
-| `crates/app` | The app's backend for any host, without Tauri: `host` (state, views, calls), `commands`, `agents`, `projects`, `machines`, `settings`, stores, `fleet` (the mesh connection, session lists and mirrors, event streams), errors, Markdown and this computer's key |
+| `crates/app` | The app's backend for any host, without Tauri: `start` (every shared state and task, and stopping them), `host` (state, views, calls, what a host can tell), `commands`, `agents`, `projects`, `machines`, `settings`, stores, Home and its `views`, `notices`, the `palette`, usage, `fleet` (the mesh connection, session lists and mirrors, event streams), errors, Markdown and this computer's key |
 | `crates/fleet` | Controller-side projects, credentials, settings and mesh operations |
 | `crates/node` | Agents (`agents`: owners `Catalog`, `Sessions`, `Links`, `Listings`, `Transcripts`, `Reopen`, `Reviews`, `Delete`, `EventBridge`, `Moves`, `Opener`, `Family` and `Starter`, composed by `Agents`), MCP tools (`tools`), files, sync, machines and processes, plus `upkeep`, `occupancy` and `logs` |
 | `crates/projects` | Git and project operations shared by node and desktop |
@@ -57,7 +57,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | `crates/plugins` | Plugin runtime and host API |
 | `crates/report`, `crates/server` | Report collection and redaction, and the report receiver |
 | `apps/desktop/src` | React UI in layers: `shell` (windows and routers), `screens`, `parts`, `stores` (tested logic in `*-state.ts`), `ui` |
-| `apps/desktop/src-tauri/src` | The Tauri host of `crates/app` (`host.rs`), with the commands not moved yet |
+| `apps/desktop/src-tauri/src` | The Tauri host of `crates/app` (`host.rs`): windows, tray, hotkeys, updates, dictation, voice, plugins and system notifications |
 
 ## Mesh and sync
 

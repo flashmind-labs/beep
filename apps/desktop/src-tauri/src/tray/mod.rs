@@ -15,7 +15,7 @@ pub(crate) mod menu {
     #[tauri::command]
     pub(crate) fn set_option_taps(backend: tauri::State<'_, beep_app::App>, enabled: bool) {
         backend
-            .state::<crate::beep::state::Prefs>()
+            .state::<beep_app::beep::state::Prefs>()
             .set_option_taps(enabled);
     }
 }

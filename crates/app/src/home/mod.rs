@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod view;
 
 pub use view::{
-    HomeView, NeedsYou, center_answer_agent, center_home, moves, needs_you, notes_answer, sessions,
+    NeedsYou, center_answer_agent, center_home, moves, needs_you, notes_answer, sessions,
 };
 
 /// The projects the mesh holds, one row per machine of it that has one; none while the mesh is

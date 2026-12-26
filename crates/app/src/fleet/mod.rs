@@ -5,26 +5,26 @@
 //! device, off the main thread. Nothing the first paint needs waits on it.
 
 pub mod agents;
-pub mod alerts;
+pub(crate) mod alerts;
 pub mod asked;
 #[cfg(desktop)]
 mod carry;
 mod copies;
 pub mod events;
-pub mod files;
-pub mod jobs;
+pub(crate) mod files;
+pub(crate) mod jobs;
 #[cfg(desktop)]
 mod mesh;
-pub mod node_actor;
+pub(crate) mod node_actor;
 pub mod outbox;
-pub mod phone;
-pub mod projections;
+pub(crate) mod phone;
+pub(crate) mod projections;
 pub mod projects;
 pub mod session_lists;
 pub mod session_mirror;
 mod status;
-pub mod terminal_rows;
-pub mod tool_updates;
+pub(crate) mod terminal_rows;
+pub(crate) mod tool_updates;
 pub mod view_signal;
 pub mod work_copy;
 

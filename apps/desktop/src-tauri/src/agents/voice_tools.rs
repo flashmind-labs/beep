@@ -1,7 +1,8 @@
 //! Direct Beep tools for live voice sessions: fast reads and simple actions against
 //! the desktop's live mesh state (machines, projects, sessions, transcripts, PRs/issues).
 
-use crate::{
+use beep_app::App;
+use beep_app::{
     agents::{kept_transcripts::SessionKey, outbox, overlay::overlaid_rows, steering::Steer},
     error::Result,
     fleet::{
@@ -9,7 +10,6 @@ use crate::{
         session_mirror::SessionMirror,
     },
 };
-use beep_app::App;
 use beep_fleet::Session as ProjectSession;
 use beep_node::tags::own_words;
 use beep_proto::{

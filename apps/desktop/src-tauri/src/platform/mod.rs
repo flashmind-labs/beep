@@ -7,7 +7,6 @@ pub mod ios_keyboard;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios_share;
 mod open;
-pub(crate) use beep_app::platform::{no_console, saves_dir};
 pub(crate) use open::{open, reveal};
 
 pub(crate) mod logfile;

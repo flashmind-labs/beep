@@ -56,7 +56,7 @@ pub fn follow_feed(app: &AppHandle) {
     };
     let developer = app
         .state::<beep_app::App>()
-        .state::<crate::beep::state::Prefs>()
+        .state::<beep_app::beep::state::Prefs>()
         .developer();
 
     if let Err(error) = updater.set_feed_url_override(developer.then(|| EVERY_RELEASE.to_owned())) {

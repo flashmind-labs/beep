@@ -3,8 +3,8 @@
 
 pub mod on_screen;
 pub mod ui_storage;
-pub mod view_cache;
-pub mod view_memory;
+pub(crate) mod view_cache;
+pub(crate) mod view_memory;
 
 pub use crate::disk::{lock, spawn_worker, write_part};
 pub use view_cache::{cache_view, kept};

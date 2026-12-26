@@ -2,14 +2,14 @@
 //! or ElevenLabs. The window streams microphone PCM in and plays agent PCM out; the model
 //! reaches Beep through direct mesh tools. Keys stay in this process.
 
-use crate::store::lock;
-use crate::{
-    chat::dictation::{HANDSHAKE_TIMEOUT, decode_chunk},
+use crate::chat::dictation::{HANDSHAKE_TIMEOUT, decode_chunk};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use beep_app::store::lock;
+use beep_app::{App, voice_usage::ELEVENLABS_BASE};
+use beep_app::{
     error::{DesktopError, Result},
     fleet::projects::desk,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use beep_app::{App, voice_usage::ELEVENLABS_BASE};
 use beep_proto::{
     ApiKey,
     node::mesh_state::{VoiceProvider, VoiceSettings},

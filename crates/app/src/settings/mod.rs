@@ -1,11 +1,11 @@
 //! Settings: credentials, git host sign-ins and what syncs to the machines.
 
-pub mod app;
+pub(crate) mod app;
 pub mod cli_login;
-pub mod credentials;
-pub mod gh_sign_in;
-pub mod skill_libraries;
-pub mod skill_sync;
+pub(crate) mod credentials;
+pub(crate) mod gh_sign_in;
+pub(crate) mod skill_libraries;
+pub(crate) mod skill_sync;
 
 use crate::{
     error::Result,

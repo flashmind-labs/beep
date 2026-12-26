@@ -1,16 +1,16 @@
 //! The account's machines: listing, adding and updating them, their
 //! terminals, emulators and forwarded ports, and this Mac as a node (`this_mac`, `mcp_command`).
 
-pub mod add;
-pub mod devices;
-pub mod forwards;
+pub(crate) mod add;
+pub(crate) mod devices;
+pub(crate) mod forwards;
 pub mod list;
 #[cfg(desktop)]
 pub mod mcp_command;
-pub mod mcp_servers;
+pub(crate) mod mcp_servers;
 #[cfg(desktop)]
-pub mod node_updates;
-pub mod sign_in;
+pub(crate) mod node_updates;
+pub(crate) mod sign_in;
 pub mod terminals;
 #[cfg(desktop)]
 pub mod this_mac;
@@ -47,7 +47,7 @@ pub mod this_mac {
         pub fn sync(&self, _: &Prefs) {}
     }
 }
-pub mod tools;
+pub(crate) mod tools;
 
 use crate::disk::lock;
 use crate::error::{DesktopError, Result};

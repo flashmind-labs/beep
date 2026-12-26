@@ -2,9 +2,9 @@
 //! shown in Finder or copied to the clipboard.
 
 use super::clipboard::ImageClipboard;
-use crate::error::{DesktopError, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(crate) use beep_app::files::{file_name, free_name, image_mime};
+use beep_app::error::{DesktopError, Result};
+use beep_app::files::{file_name, free_name, image_mime};
 use std::{fs, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, State};
 /// the share sheet for it.
 #[tauri::command]
 pub fn reveal_file(app: AppHandle, window: tauri::WebviewWindow, path: PathBuf) -> Result<()> {
-    let saves = crate::platform::saves_dir(&app.state::<beep_app::App>())?;
+    let saves = beep_app::platform::saves_dir(&app.state::<beep_app::App>())?;
 
     if path.parent() != Some(saves.as_path()) || !path.exists() {
         return Err(DesktopError::BadRequest("not a saved file".into()));
@@ -45,7 +45,7 @@ pub fn save_picture(app: AppHandle, name: String, url: String) -> Result<PathBuf
         .decode(data)
         .map_err(|_| DesktopError::BadRequest("bad picture".into()))?;
     let to = free_name(
-        &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
+        &beep_app::platform::saves_dir(&app.state::<beep_app::App>())?,
         &picture_name(&name, mime),
     );
     fs::write(&to, bytes).map_err(anyhow::Error::from)?;

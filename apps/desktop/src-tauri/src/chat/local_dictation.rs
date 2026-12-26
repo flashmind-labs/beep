@@ -2,13 +2,13 @@
 //! `Nemotron 3.5`), downloaded on demand as quantized GGUF files and streamed
 //! through `transcribe-cpp`.
 
-use crate::beep::epoch_ms;
-use crate::store::lock;
-use crate::{
+use beep_app::beep::epoch_ms;
+use beep_app::store::lock;
+use beep_app::voice_usage::http_client;
+use beep_app::{
     beep,
     error::{DesktopError, Result},
 };
-use beep_app::voice_usage::http_client;
 use bytes::Bytes;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};

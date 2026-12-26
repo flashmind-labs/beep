@@ -3,19 +3,19 @@
 //! cloud realtime stream (`ElevenLabs` or `Mistral`) with the API keys saved in
 //! the mesh. Secrets never leave this process.
 
-use crate::store::lock;
-use crate::{
-    chat::local_dictation::{
-        AudioCommand, AudioStats, DictationEvent, LocalDictation, LocalModelId, ModelPaths,
-        installed_model_path, next_audio, run_local,
-    },
-    error::{DesktopError, Result},
-    fleet::projects::desk,
+use crate::chat::local_dictation::{
+    AudioCommand, AudioStats, DictationEvent, LocalDictation, LocalModelId, ModelPaths,
+    installed_model_path, next_audio, run_local,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use beep_app::store::lock;
 use beep_app::{
     App,
     voice_usage::{ELEVENLABS_BASE, VoiceUsage},
+};
+use beep_app::{
+    error::{DesktopError, Result},
+    fleet::projects::desk,
 };
 use beep_proto::ApiKey;
 use bytes::Bytes;

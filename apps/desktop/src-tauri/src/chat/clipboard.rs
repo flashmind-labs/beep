@@ -80,7 +80,7 @@ impl ImageClipboard {
 #[tauri::command]
 pub(crate) async fn read_clipboard_image(
     clipboard: State<'_, Arc<ImageClipboard>>,
-) -> crate::error::Result<Option<String>> {
+) -> beep_app::error::Result<Option<String>> {
     let clipboard = clipboard.inner().clone();
     let png = tauri::async_runtime::spawn_blocking(move || clipboard.read_png())
         .await

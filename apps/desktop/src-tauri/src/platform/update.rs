@@ -4,8 +4,9 @@
 //! downloaded update too. The configured feed has minor releases only;
 //! Developer mode reads the feed of every release beside it.
 
-use crate::store::lock;
-use crate::{beep::state::Prefs, platform::notify};
+use crate::platform::notify;
+use beep_app::beep::state::Prefs;
+use beep_app::store::lock;
 use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,

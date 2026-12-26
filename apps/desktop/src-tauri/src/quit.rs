@@ -1,8 +1,8 @@
 //! Coordinates bounded async shutdown so the UI event loop keeps servicing
 //! WebKit while Tokio tasks stop, and `RunEvent::Exit` never calls `block_on`.
 
-use crate::store::lock;
 use beep_app::Running;
+use beep_app::store::lock;
 use std::{
     fmt::Display,
     sync::{

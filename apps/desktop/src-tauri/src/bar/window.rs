@@ -1,10 +1,10 @@
 //! The bar's window: showing it on the screen under the mouse, sizing it to
 //! the page, and handing focus back when it hides.
 
-#[cfg(desktop)]
-use crate::store::on_screen::flush_held;
-use crate::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
 use beep_app::App;
+#[cfg(desktop)]
+use beep_app::store::on_screen::flush_held;
+use beep_app::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
 #[cfg(desktop)]
 use std::sync::{
     Mutex,
@@ -54,7 +54,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, view: Option<&str>) {
         return;
     }
 
-    *crate::store::lock(&PENDING_VIEW) = Some(view.map(str::to_owned));
+    *beep_app::store::lock(&PENDING_VIEW) = Some(view.map(str::to_owned));
     if BUILDING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -67,11 +67,11 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, view: Option<&str>) {
         match built {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                *crate::store::lock(&PENDING_VIEW) = None;
+                *beep_app::store::lock(&PENDING_VIEW) = None;
                 log::warn!("making the bar: {e:#}");
             }
             Err(e) => {
-                *crate::store::lock(&PENDING_VIEW) = None;
+                *beep_app::store::lock(&PENDING_VIEW) = None;
                 log::warn!("making the bar stopped: {e}");
             }
         }
@@ -103,7 +103,7 @@ pub(crate) fn on_load<R: Runtime>(webview: &Webview<R>) {
     }
 
     let app = webview.app_handle();
-    if let Some(view) = crate::store::lock(&PENDING_VIEW).take() {
+    if let Some(view) = beep_app::store::lock(&PENDING_VIEW).take() {
         if let Some(bar) = window(app) {
             present(app, &bar, view.as_deref());
         }
@@ -149,7 +149,7 @@ pub fn is_open<R: Runtime>(app: &AppHandle<R>) -> bool {
 pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(desktop)]
     {
-        *crate::store::lock(&PENDING_VIEW) = None;
+        *beep_app::store::lock(&PENDING_VIEW) = None;
     }
 
     if let Some(bar) = window(app) {

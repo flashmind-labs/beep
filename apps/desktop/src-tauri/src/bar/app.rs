@@ -1,12 +1,12 @@
 //! App-wide commands: this Mac's settings and control, opening links and
 //! the log, and quitting.
 
-use crate::{
+use crate::platform::logfile;
+use beep_app::Capabilities;
+use beep_app::{
     beep::state::Prefs,
     error::{DesktopError, Result},
-    platform::logfile,
 };
-use beep_app::Capabilities;
 use beep_proto::node::desktop::Permission;
 use tauri::{AppHandle, State};
 #[cfg(desktop)]

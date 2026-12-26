@@ -3,11 +3,11 @@
 //! own window is open, that window takes it; the rest goes to the main window.
 
 use super::window::{DetachedOpen, LABEL, focus_open, open, open_detached};
-use crate::{
+use crate::store::window_label::Alone;
+use beep_app::{
     error::Result,
     fleet::{Fleet, session_mirror::SessionMirror},
     palette_store::PaletteStore,
-    store::window_label::Alone,
     targets::{AgentTarget, CenterTarget},
 };
 use iroh::EndpointId;
@@ -28,15 +28,15 @@ pub(crate) struct Pending(Mutex<HashMap<String, CenterTarget>>);
 
 impl Pending {
     fn put(&self, label: &str, target: CenterTarget) {
-        crate::store::lock(&self.0).insert(label.to_owned(), target);
+        beep_app::store::lock(&self.0).insert(label.to_owned(), target);
     }
 
     fn take(&self, label: &str) -> Option<CenterTarget> {
-        crate::store::lock(&self.0).remove(label)
+        beep_app::store::lock(&self.0).remove(label)
     }
 
     pub(crate) fn clear(&self, label: &str) {
-        crate::store::lock(&self.0).remove(label);
+        beep_app::store::lock(&self.0).remove(label);
     }
 }
 

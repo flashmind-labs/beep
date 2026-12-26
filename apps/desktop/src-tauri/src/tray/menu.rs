@@ -4,12 +4,11 @@
 use super::waiting::{self, WaitingList};
 use crate::{
     bar,
-    beep::state::Prefs,
     center::{self, targets::REPORT},
     platform::update,
-    targets::CenterTarget,
 };
 use beep_app::notices::ITEM;
+use beep_app::{beep::state::Prefs, targets::CenterTarget};
 use tauri::{
     App, AppHandle, Manager, Wry,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},

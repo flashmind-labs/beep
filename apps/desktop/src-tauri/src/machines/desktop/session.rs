@@ -2,7 +2,7 @@
 //! node link. Each request runs on a blocking thread, one at a time.
 
 use super::mac;
-use crate::store::lock;
+use beep_app::store::lock;
 
 use anyhow::Result;
 use beep_node::link::{Protocol, Session};

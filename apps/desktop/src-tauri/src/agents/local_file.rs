@@ -6,11 +6,11 @@
 #[cfg(target_os = "macos")]
 use std::process::Command;
 
-use crate::{
+use beep_app::App;
+use beep_app::{
     error::{DesktopError, Result},
     fleet::{Fleet, work_copy},
 };
-use beep_app::App;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},

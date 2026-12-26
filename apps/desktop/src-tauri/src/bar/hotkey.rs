@@ -11,7 +11,7 @@
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 #[cfg(target_os = "macos")]
-use {crate::beep::state::Prefs, tauri::Manager};
+use {beep_app::beep::state::Prefs, tauri::Manager};
 
 /// Longest a tap may be held, and longest between two taps.
 pub const WINDOW: Duration = Duration::from_millis(300);

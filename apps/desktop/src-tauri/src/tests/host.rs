@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(desktop)]
-use crate::fleet::{
+use beep_app::fleet::{
     events::Events,
     outbox::WindowOutbox,
     session_mirror::{Desk, SessionMirror},

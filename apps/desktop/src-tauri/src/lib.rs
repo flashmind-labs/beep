@@ -2,10 +2,8 @@
 
 mod agents;
 mod bar;
-mod beep;
 mod center;
 mod chat;
-mod fleet;
 mod host;
 mod machines;
 mod navigation;
@@ -17,7 +15,6 @@ mod store;
 mod tray;
 
 use agents::artifacts;
-pub(crate) use beep_app::{error, palette_store, settings, targets};
 #[cfg(desktop)]
 use beep_node::machine::service::logs::Logs;
 #[cfg(desktop)]
@@ -66,7 +63,7 @@ fn build_runtime() -> tokio::runtime::Runtime {
 pub fn run() {
     // An agent running the app as its Beep MCP server: no window, no log.
     #[cfg(desktop)]
-    if let Some(status) = machines::mcp_command::run(std::env::args_os().skip(1)) {
+    if let Some(status) = beep_app::machines::mcp_command::run(std::env::args_os().skip(1)) {
         std::process::exit(status);
     }
 
@@ -414,7 +411,9 @@ fn setup(
     app.manage(backend.clone());
     // Kept as state so it lives as long as the app.
     #[cfg(target_os = "android")]
-    if let Some(guard) = platform::logfile::start_android(&beep::identity::data_dir(&backend)?) {
+    if let Some(guard) =
+        platform::logfile::start_android(&beep_app::beep::identity::data_dir(&backend)?)
+    {
         app.manage(std::sync::Mutex::new(guard));
     }
     let (actions, asked) = platform::notify::Actions::new();
@@ -449,7 +448,7 @@ fn setup(
 
     // The page may ask for these as soon as its window is made.
     beep_app::prepare(&backend)?;
-    let dir = beep::identity::data_dir(&backend)?;
+    let dir = beep_app::beep::identity::data_dir(&backend)?;
     #[cfg(desktop)]
     app.manage(store::window_session::WindowSession::load(
         dir.join("windows.json"),
@@ -498,7 +497,7 @@ fn setup(
 
     // The shared part: what the app keeps, this computer's node, the mesh and their tasks.
     let parts = beep_app::Parts {
-        name: beep::identity::computer_name(),
+        name: beep_app::beep::identity::computer_name(),
         version: env!("CARGO_PKG_VERSION"),
         capabilities: bar::app::capabilities(),
         preview_origin: navigation::preview_origin!().to_owned(),

@@ -1,10 +1,7 @@
 //! Command center windows to reopen, and the desktop to use next time even after
 //! an explicit close. The window-state plugin owns each label's geometry.
-use super::{
-    lock,
-    window_label::{Alone, LABEL, is_center},
-    write_part,
-};
+use super::window_label::{Alone, LABEL, is_center};
+use beep_app::store::{lock, write_part};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Manager, Runtime, Window};

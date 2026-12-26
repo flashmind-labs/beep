@@ -1,8 +1,9 @@
 //! The Tauri app as the backend's host: its folders, its windows and the commands
 //! the pages send.
 
-use crate::{bar, center, error::DesktopError, platform, tray, tray::waiting::WaitingList};
+use crate::{bar, center, platform, tray, tray::waiting::WaitingList};
 use anyhow::Context;
+use beep_app::error::DesktopError;
 use beep_app::{
     App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, HostFacts, OpenTarget, Ran, Reply,
     Sink, View, notices::WaitingRow, store::ui_storage::UiStorage, targets::CenterTarget,
@@ -142,7 +143,7 @@ fn looking_at(handle: &AppHandle) -> Vec<String> {
 
 /// An address goes through the opener plugin, which also opens it on a phone, where the
 /// `open` crate cannot.
-fn open(handle: &AppHandle, target: OpenTarget) -> crate::error::Result<()> {
+fn open(handle: &AppHandle, target: OpenTarget) -> beep_app::error::Result<()> {
     match target {
         OpenTarget::Url(url) => Ok(handle
             .opener()

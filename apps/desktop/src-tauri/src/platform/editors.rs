@@ -9,7 +9,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::error::{DesktopError, Result};
+use beep_app::error::{DesktopError, Result};
 
 /// An editor a checkout can open in, in the order the page prefers them.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

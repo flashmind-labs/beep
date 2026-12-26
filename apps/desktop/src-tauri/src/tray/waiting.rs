@@ -1,7 +1,7 @@
 //! What waits on the user, for the tray menu: the questions coding agents
 //! ask, as Home lists them under Needs you.
 
-use crate::store::lock;
+use beep_app::store::lock;
 use beep_app::{notices::WaitingRow, targets::CenterTarget};
 use std::sync::{Mutex, MutexGuard};
 

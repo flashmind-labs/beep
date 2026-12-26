@@ -2,13 +2,13 @@
 //! and open the GitHub issue with the user's own `gh`. Sending signs with
 //! the device key.
 
-use crate::{
+use anyhow::Context;
+use beep_app::{
     error::{DesktopError, Result},
     fleet::Fleet,
     machines::this_mac::Machine,
     settings::cli_login::find_tool,
 };
-use anyhow::Context;
 #[cfg(mobile)]
 use beep_mesh::ways;
 use beep_mesh::{Device, DeviceKind, PeerClient};

@@ -2,15 +2,14 @@
 //! one per project, labelled by what it shows. Entry
 //! points: `open`, `open_detached`, `hide_on_close`, `is_center`.
 
-pub(crate) use crate::store::on_screen::OnScreen;
-#[cfg(test)]
-use crate::store::on_screen::hidden;
-use crate::store::{
-    on_screen::{emit_latest, flush_held},
-    window_label::{Alone, alone},
-};
-use crate::{bar, beep::state::Prefs, error::Result};
+use crate::bar;
+use crate::store::window_label::{Alone, alone};
 use beep_app::App;
+use beep_app::store::on_screen::OnScreen;
+#[cfg(test)]
+use beep_app::store::on_screen::hidden;
+use beep_app::store::on_screen::{emit_latest, flush_held};
+use beep_app::{beep::state::Prefs, error::Result};
 use serde::Deserialize;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;

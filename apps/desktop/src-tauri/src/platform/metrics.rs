@@ -1,7 +1,7 @@
 //! Bounded timings from the webviews, without page arguments or user data.
 
-use crate::beep::epoch_ms;
-use crate::store::lock;
+use beep_app::beep::epoch_ms;
+use beep_app::store::lock;
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use serde::Deserialize;
 use std::{

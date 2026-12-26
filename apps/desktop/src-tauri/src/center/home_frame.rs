@@ -1,7 +1,7 @@
 //! The HTML of the last Home, kept so the main window paints it before its
 //! scripts load. The app puts it on the page at document start (`script`).
 
-use crate::error::{DesktopError, Result};
+use beep_app::error::{DesktopError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 #[cfg(any(desktop, test))]
@@ -102,7 +102,7 @@ fn save_to(path: &Path, app: &str, frame: &HomeFrame) -> anyhow::Result<()> {
         app: app.to_owned(),
         frame: frame.clone(),
     })?;
-    crate::store::write_part(path, &bytes)
+    beep_app::store::write_part(path, &bytes)
 }
 
 /// Keeps `frame` as the Home the next launch paints first.

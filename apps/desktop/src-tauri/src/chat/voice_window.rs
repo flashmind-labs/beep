@@ -2,11 +2,8 @@
 //! and owns the whole voice session (microphone, playback, provider channel and direct tools).
 //! The command center only asks it to open or close.
 
-use crate::{
-    beep::state::Prefs,
-    chat::voice::{self, Voices},
-    error::Result,
-};
+use crate::chat::voice::{self, Voices};
+use beep_app::{beep::state::Prefs, error::Result};
 #[cfg(target_os = "macos")]
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{

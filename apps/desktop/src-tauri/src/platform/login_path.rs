@@ -100,7 +100,7 @@ fn read_saved(file: &Path) -> Option<String> {
 
 /// Writes `path` to `file` through a partial file, so a reader never sees half of it.
 fn save(file: &Path, path: &str) {
-    if let Err(e) = crate::store::write_part(file, path.as_bytes()) {
+    if let Err(e) = beep_app::store::write_part(file, path.as_bytes()) {
         log::warn!("keeping the login shell's PATH in {}: {e}", file.display());
     }
 }

@@ -20,10 +20,8 @@ beep-mesh.workspace = true
 beep-node.workspace = true
 beep-projects.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
-rust_decimal.workspace = true
-regex.workspace = true
-chrono.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 dpi.workspace = true
 futures.workspace = true
 # The camel case names Tauri gives arguments.
@@ -38,8 +36,10 @@ percent-encoding.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
 pulldown-latex = { workspace = true }
 qrcode = { workspace = true, features = ["svg"] }
+regex.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rusqlite.workspace = true
+rust_decimal.workspace = true
 secrecy.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_bytes.workspace = true
