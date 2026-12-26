@@ -1865,9 +1865,16 @@ Sample preview workspace for Beep GPUI.
 ",
     );
 
+    let parts: String = ["bearing 608", "M3 insert", "GT2 belt", "stepper"]
+        .iter()
+        .cycle()
+        .take(400)
+        .enumerate()
+        .map(|(at, part)| format!("{part},{},\"Acme, Inc\",lot {}\n", at % 9 + 1, at + 1))
+        .collect();
     let _ = std::fs::write(
         widget_cwd.join("parts.csv"),
-        "part,qty,price,supplier\nbearing 608,8,0.35,\"Acme, Inc\"\nM3 insert,40,0.04,boltworks\nGT2 belt,2,3.9,boltworks\nstepper,3,11.5,Acme\n",
+        format!("part,qty,supplier,lot\n{parts}"),
     );
 
     #[cfg(feature = "desktop")]

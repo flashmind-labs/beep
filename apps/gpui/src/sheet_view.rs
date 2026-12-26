@@ -838,15 +838,17 @@ impl SheetView {
         cx.notify();
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The field being typed in goes away with the load: the keys go back to the grid.
+        self.focus.focus(window, cx);
         self.note = Some(format!("Reloaded {}", self.source.name()));
         self.load(cx);
         cx.notify();
     }
 
-    fn discard(&mut self, cx: &mut Context<Self>) {
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.confirm_discard, true) {
-            self.reload(cx);
+            self.reload(window, cx);
         }
         cx.notify();
     }
@@ -1099,6 +1101,10 @@ impl SheetView {
         scroll.y -= f64::from(dy);
         scroll.clamp();
         drop(scroll);
+        // A page that would not load is asked for again.
+        if let Content::Paged(paged) = &mut self.content {
+            paged.failed.clear();
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -1640,7 +1646,7 @@ impl SheetView {
             bar = bar
                 .child(
                     self.button("sheet-reload", "Reload", palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
                 )
                 .child(
                     primary(
@@ -1658,7 +1664,7 @@ impl SheetView {
                 };
                 bar = bar.child(
                     self.button("sheet-discard", label, palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
                 );
             }
             bar = bar.child(

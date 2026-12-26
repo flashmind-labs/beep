@@ -3179,8 +3179,8 @@ impl AppController {
             .map_err(|_| anyhow!("remote file read task was cancelled"))?
     }
 
-    /// Reads a CSV or TSV page by page on the node that holds it, so a large file never
-    /// crosses the mesh whole. Fails for this computer, which has no node to ask.
+    /// Reads a CSV or TSV page by page on the node that holds it, this computer's own
+    /// included, so a large file is never read whole.
     pub fn query_csv(
         &self,
         machine_id: String,
@@ -3192,10 +3192,10 @@ impl AppController {
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
             let result = async {
-                if is_local_or_offline_machine(&inner, &machine_id) {
-                    bail!("this file is not on a running node");
-                }
-                let core = inner.live_core().context("the mesh is not connected")?;
+                let core = inner
+                    .live_core()
+                    .filter(|_| !inner.offline_preview)
+                    .context("no node is running to read it")?;
                 let machine = parse_target_machine(&machine_id, core.me)?;
                 let client = timeout(MACHINE_READ_LIMIT, core.machines.client(machine))
                     .await
