@@ -67,8 +67,8 @@ use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
 use crate::projects_view::{
-    DEFAULT_PROJECT_SESSIONS_LIMIT, GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab,
-    ProjectsView, ProjectsViewProps, render_project_rail,
+    GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab, ProjectsView,
+    ProjectsViewProps, render_project_rail,
 };
 use crate::session_intro::next_intro;
 use crate::settings_view::{
@@ -812,7 +812,6 @@ pub struct BeepWorkspace {
     dismissed_notifications: HashSet<String>,
     projects_view_selection: Option<String>,
     project_tab: ProjectTab,
-    project_sessions_limit: usize,
     project_show_subagents: bool,
     project_rail_filter_input: Entity<InputState>,
     selected_machine_id: Option<String>,
@@ -1353,7 +1352,6 @@ impl BeepWorkspace {
             dismissed_notifications,
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
-            project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
             project_show_subagents: false,
             project_rail_filter_input,
             selected_machine_id: None,
@@ -1674,7 +1672,6 @@ impl BeepWorkspace {
         if screen == MainScreen::Projects {
             self.projects_view_selection = None;
             self.project_tab = ProjectTab::Overview;
-            self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
         } else if screen == MainScreen::Terminals {
             self.prepare_terminals_screen(cx);
         } else if screen == MainScreen::Timeline
@@ -1908,7 +1905,6 @@ impl BeepWorkspace {
         }
         if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
             self.project_tab = ProjectTab::Overview;
-            self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
         }
         self.project_id = Some(project_id.clone());
         self.projects_view_selection = Some(project_id);
@@ -1933,9 +1929,6 @@ impl BeepWorkspace {
             return;
         }
         self.sync_current_nav_substate(cx);
-        if self.projects_view_selection.as_deref() != Some(project_id.as_str()) {
-            self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
-        }
         self.project_id = Some(project_id.clone());
         self.projects_view_selection = Some(project_id);
         self.project_tab = tab;
@@ -2117,10 +2110,11 @@ impl BeepWorkspace {
                     .as_ref()
                     .is_none_or(|scope| scope == project_id)
                 {
-                    self.start_task(
-                        Some(project_id.clone()),
+                    self.review_or_start(
+                        project_id.clone(),
+                        title.clone(),
                         prompt.clone(),
-                        Some(title.clone()),
+                        window,
                         cx,
                     );
                 }
@@ -2461,6 +2455,36 @@ impl BeepWorkspace {
         }
 
         self.start_task(self.project_id.clone(), trimmed, None, cx);
+    }
+
+    /// Opens the session already saved under `title` on any machine, and starts the task only
+    /// when there is none.
+    fn review_or_start(
+        &mut self,
+        project_id: String,
+        title: String,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // None while the lookup of an earlier click still runs.
+        let Some(found) = self
+            .controller
+            .find_task_session(project_id.clone(), title.clone())
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                Some(row) => {
+                    this.select_session(row.machine_id, row.id, cx);
+                    this.focus_chat_composer(window, cx);
+                }
+                None => this.start_task(Some(project_id), prompt, Some(title), cx),
+            });
+        })
+        .detach();
     }
 
     /// Starts an agent on `prompt` with the machine and model picked last, and opens it.
@@ -4473,7 +4497,6 @@ impl BeepWorkspace {
         self.sync_current_nav_substate(cx);
         self.projects_view_selection = None;
         self.project_tab = ProjectTab::Overview;
-        self.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
         self.project_rail_filter_input
             .update(cx, |state, cx| state.clean(window, cx));
         self.record_current_nav(cx);
@@ -7213,7 +7236,6 @@ impl Render for BeepWorkspace {
                     machines: &machines,
                     selected_project: scoped_project,
                     active_tab: self.project_tab,
-                    sessions_limit: self.project_sessions_limit,
                     show_subagents: self.project_show_subagents,
                     top_bar: TopBarCluster {
                         usage: Some(&usage),
@@ -7287,23 +7309,11 @@ impl Render for BeepWorkspace {
                             }
                         }
                     })),
-                    on_show_more_sessions: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.project_sessions_limit = this
-                                    .project_sessions_limit
-                                    .saturating_add(DEFAULT_PROJECT_SESSIONS_LIMIT);
-                                cx.notify();
-                            });
-                        }
-                    })),
                     on_toggle_subagents: Some(Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.project_show_subagents = !this.project_show_subagents;
-                                this.project_sessions_limit = DEFAULT_PROJECT_SESSIONS_LIMIT;
                                 cx.notify();
                             });
                         }

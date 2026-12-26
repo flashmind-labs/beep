@@ -29,6 +29,7 @@ futures = { workspace = true, optional = true }
 iroh.workspace = true
 iroh-tickets.workspace = true
 log.workspace = true
+regex.workspace = true
 rmp-serde.workspace = true
 secrecy.workspace = true
 serde.workspace = true

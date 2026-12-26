@@ -85,6 +85,11 @@ const PENDING_ID: &str = "pending-";
 
 #[cfg(feature = "desktop")]
 mod forwards;
+mod history;
+pub use history::{
+    HistoryRequest, MachineFailure, MachinePage, MachineProblem, ProjectHistory, SearchReply,
+    SessionHit, SessionSearch, problem_line,
+};
 mod live;
 use live::{follow_open, follow_sessions, full_transcript};
 
@@ -1120,6 +1125,8 @@ struct Inner {
     ui_cache_dirty: AtomicBool,
     ui_cache_saving: AtomicBool,
     offline_preview: bool,
+    /// The task session lookups under way, by project and title.
+    task_lookups: Mutex<HashSet<(String, String)>>,
 }
 
 /// Owns the Beep mesh/node runtime and pushes updates through `UiSink`.
@@ -4208,7 +4215,14 @@ impl Inner {
             ui_cache_dirty: AtomicBool::new(false),
             ui_cache_saving: AtomicBool::new(false),
             offline_preview,
+            task_lookups: Mutex::default(),
         })
+    }
+
+    fn lock_task_lookups(&self) -> std::sync::MutexGuard<'_, HashSet<(String, String)>> {
+        self.task_lookups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn read_snapshot(&self) -> RwLockReadGuard<'_, Snapshot> {

@@ -1,3 +1,7 @@
+### Added
+
+- Desktop: Search all of a project's sessions across machines from its Sessions tab, which now loads 20 past sessions at a time, and Review opens an earlier review from any machine.
+
 ### Changed
 
 - Desktop (macOS, Windows, and Linux): rebuilt the desktop app as a native GPUI application with GPU-rendered views, native Ghostty VT and Alacritty terminal emulation, and on-demand HTML previews for lower memory use and faster startup (#1511).

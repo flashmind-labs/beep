@@ -15,20 +15,23 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 use beep_app::{
-    ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
+    ControllerHandle, ForgeNotice, ForgeNoticeKind, HistoryRequest, MachinePage, MachineSummary,
+    ProjectHistory, ProjectSummary, RowStatus, SessionRow, SessionSearch, problem_line,
 };
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ElementId, Entity, Focusable as _, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderImage, RenderOnce,
-    Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea,
-    div, img, linear_color_stop, linear_gradient, px, rgb,
+    Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    WindowControlArea, div, img, linear_color_stop, linear_gradient, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -59,8 +62,8 @@ pub const OVERVIEW_PAST_SESSIONS_CAP: usize = 5;
 /// Maximum visible past-session rows in the left Project Rail (`RAIL_PAST = 40` in `split-view.tsx`).
 pub const RAIL_PAST_CAP: usize = 40;
 
-/// Default window size for paginated rows in `ProjectTab::Sessions` (`40`).
-pub const DEFAULT_PROJECT_SESSIONS_LIMIT: usize = 40;
+/// How long typing pauses before the session search asks the machines.
+const SESSION_SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Default initial and step size for paginated rows in `Pull requests` and `Issues` sub-tabs (`50`).
 pub const DEFAULT_PROJECT_FORGE_PAGE_LIMIT: usize = 50;
@@ -410,7 +413,6 @@ struct CachedFoldedSessionsModel {
     project_session_indices: Vec<usize>,
     top_level: Vec<CachedFoldedIndexEntry>,
     all: Vec<CachedFoldedIndexEntry>,
-    folded_subagent_count: usize,
     needs_you: Vec<CachedFoldedIndexEntry>,
     running: Vec<CachedFoldedIndexEntry>,
     past_count: usize,
@@ -665,7 +667,7 @@ pub type SelectProjectTabCallback = Rc<dyn Fn(ProjectTab, &mut Window, &mut App)
 /// Callback invoked when toggling pin state on a `project_id`.
 pub type ToggleProjectPinCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-/// Callback invoked for parameterless project actions (back to index, show more sessions, toggle subagents).
+/// Callback invoked for parameterless project actions (back to index, toggle subagents).
 pub type ProjectsActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Callback invoked when opening a `(machine_id, session_id)` session inside a project.
@@ -901,7 +903,6 @@ pub struct ProjectsViewProps<'a> {
     pub machines: &'a [MachineSummary],
     pub selected_project: Option<&'a ProjectSummary>,
     pub active_tab: ProjectTab,
-    pub sessions_limit: usize,
     pub show_subagents: bool,
     pub top_bar: TopBarCluster<'a>,
     /// The field that starts an agent in the project.
@@ -917,7 +918,6 @@ pub struct ProjectsViewProps<'a> {
     pub on_new_session: Option<ProjectNewSessionCallback>,
     pub on_open_session: Option<ProjectSessionCallback>,
     pub on_open_forge_url: Option<ProjectOpenUrlCallback>,
-    pub on_show_more_sessions: Option<ProjectsActionCallback>,
     pub on_toggle_subagents: Option<ProjectsActionCallback>,
 }
 
@@ -978,6 +978,8 @@ pub struct ProjectsView {
     found_folders: Vec<FoundFolderRow>,
     group_action: Option<GroupActionCallback>,
     import_folder: Option<ImportFolderCallback>,
+    /// Reads a project's session history and searches it.
+    controller: Option<ControllerHandle>,
 }
 
 impl ProjectsView {
@@ -1024,6 +1026,7 @@ impl ProjectsView {
                 })
                 .collect(),
         );
+        view.controller = Some(controller.clone());
         let controller = controller.clone();
         view.set_group_actions(
             Some(action),
@@ -1915,7 +1918,6 @@ fn cached_folded_sessions_model(
         project_session_indices,
         top_level,
         all,
-        folded_subagent_count: is_subagent_map.len(),
         needs_you,
         running,
         past_count,
@@ -2848,7 +2850,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
     let palette = *props.palette;
 
     if let Some(project) = props.selected_project {
-        return render_single_project_screen(project, props, &palette);
+        return render_single_project_screen(project, props, &palette, extras.controller.clone());
     }
 
     let summary = if props.projects.is_empty() {
@@ -5079,6 +5081,7 @@ fn render_single_project_screen(
     project: &ProjectSummary,
     props: ProjectsViewProps<'_>,
     palette: &BeepPalette,
+    controller: Option<ControllerHandle>,
 ) -> AnyElement {
     let palette = *palette;
     let header = render_single_project_header(SingleProjectHeaderProps {
@@ -5128,14 +5131,14 @@ fn render_single_project_screen(
             props.on_open_session,
         ),
         ProjectTab::Sessions => render_project_sessions_detail(
+            controller,
+            project.id.clone(),
             &workspace_model.folded,
             props.sessions,
-            props.sessions_limit,
             props.show_subagents,
             &palette,
             props.on_select_tab,
             props.on_open_session,
-            props.on_show_more_sessions,
             props.on_toggle_subagents,
         ),
         ProjectTab::PullRequests => render_project_forge_list_detail(
@@ -6074,12 +6077,14 @@ fn render_active_hairline_row(
 
 /// 2-line `.pv-row` inside `ProjectTab::Sessions` (`sessions-view.tsx`, `center.css:335-348`,
 /// `native.css:141, 340`).
+#[allow(clippy::too_many_arguments)]
 fn render_past_session_hairline_row(
     prefix: &str,
     idx: usize,
     entry: FoldedSessionRow<'_>,
     indent_subagent: bool,
     top_border: bool,
+    snippet: Option<&str>,
     palette: &BeepPalette,
     on_open_session: Option<ProjectSessionCallback>,
 ) -> AnyElement {
@@ -6185,7 +6190,16 @@ fn render_past_session_hairline_row(
         .flex_col()
         .gap(px(3.0))
         .child(top_line)
-        .child(meta_line);
+        .child(meta_line)
+        .children(snippet.map(|snippet| {
+            div()
+                .w_full()
+                .truncate()
+                .font_family(sans_font())
+                .text_size(px(12.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(snippet.to_owned()))
+        }));
 
     if top_border && !palette.dark {
         container = container.border_t_1().border_color(palette.border);
@@ -6380,129 +6394,341 @@ fn render_forge_hairline_row(
 
 #[allow(clippy::too_many_arguments)]
 fn render_project_sessions_detail(
+    controller: Option<ControllerHandle>,
+    project_id: String,
     folded: &CachedFoldedSessionsModel,
     all_sessions: &[SessionRow],
-    sessions_limit: usize,
     show_subagents: bool,
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
-    on_show_more: Option<ProjectsActionCallback>,
     on_toggle_subagents: Option<ProjectsActionCallback>,
 ) -> AnyElement {
-    let palette = *palette;
-    let fill = ctl_fill(&palette);
-    let fill_hi = ctl_fill_hi(&palette);
-    let limit = sessions_limit.max(1);
-    let active_list = if show_subagents {
-        &folded.all
-    } else {
-        &folded.top_level
-    };
+    SessionsDetail {
+        controller,
+        project_id,
+        live: folded
+            .all
+            .iter()
+            .map(|entry| all_sessions[entry.session_idx].clone())
+            .collect(),
+        show_subagents,
+        palette: *palette,
+        on_select_tab,
+        on_open_session,
+        on_toggle_subagents,
+    }
+    .into_any_element()
+}
 
-    let top_level_count = folded.top_level.len();
-    let folded_subagents = folded.folded_subagent_count;
+/// What the Sessions tab keeps while it shows: the pages of history read and the search.
+struct SessionsTab {
+    controller: Option<ControllerHandle>,
+    project_id: String,
+    input: Entity<InputState>,
+    history: ProjectHistory,
+    search: SessionSearch,
+    pending_search: Option<Task<()>>,
+    _typing: Subscription,
+}
 
-    let summary_text = if folded_subagents == 0 {
-        plural_count(top_level_count, "session", "sessions")
-    } else if show_subagents {
-        format!(
-            "{} ({folded_subagents} subagents shown)",
-            plural_count(folded.all.len(), "session", "sessions")
-        )
-    } else {
-        format!(
-            "{} ({folded_subagents} subagents folded)",
-            plural_count(top_level_count, "session", "sessions")
-        )
-    };
+impl SessionsTab {
+    fn new(
+        controller: Option<ControllerHandle>,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search all sessions across machines…")
+        });
+        let typing = cx.subscribe_in(&input, window, |tab, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                tab.edit(&text, cx);
+            }
+        });
+        let mut tab = Self {
+            controller,
+            project_id,
+            input,
+            history: ProjectHistory::default(),
+            search: SessionSearch::default(),
+            pending_search: None,
+            _typing: typing,
+        };
+        tab.read_history(None, cx);
 
-    let mut right_tools = div().flex().items_center().gap(px(8.0)).child(
-        div()
-            .font_family(chrome_font())
-            .text_size(px(11.0))
-            .text_color(palette.muted)
-            .child(SharedString::from(summary_text)),
-    );
-
-    if folded_subagents > 0
-        && let Some(toggle_cb) = on_toggle_subagents
-    {
-        right_tools = right_tools.child(
-            div()
-                .id("project-sessions-toggle-subagents")
-                .h(px(24.0))
-                .px(px(9.0))
-                .rounded(px(3.0))
-                .bg(if show_subagents { fill_hi } else { fill })
-                .cursor_pointer()
-                .hover(move |s| s.bg(fill_hi))
-                .flex()
-                .items_center()
-                .font_family(chrome_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
-                .text_color(palette.fg)
-                .on_click(move |_, window, cx| toggle_cb(window, cx))
-                .child(if show_subagents {
-                    "Fold subagents"
-                } else {
-                    "Show subagents"
-                }),
-        );
+        tab
     }
 
-    let mut column = div()
-        .w_full()
-        .px(px(18.0))
-        .py(px(12.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(render_subtab_back_bar(
-            Some(right_tools.into_any_element()),
-            &palette,
-            on_select_tab,
-        ));
-
-    if active_list.is_empty() {
-        column = column.child(render_overview_box(
-            "sess-tab-empty",
-            "Past sessions",
-            None,
-            None,
-            render_quiet_empty_panel("No sessions in this project yet.", &palette),
-            None,
-            &palette,
-            None,
-        ));
-    } else {
-        let mut panel = lit_panel(&palette);
-        for (idx, entry) in active_list.iter().take(limit).enumerate() {
-            let folded_row = FoldedSessionRow {
-                row: &all_sessions[entry.session_idx],
-                subagent_count: entry.subagent_count,
-                is_subagent: entry.is_subagent,
-            };
-            panel = panel.child(render_past_session_hairline_row(
-                "pj-sess",
-                idx,
-                folded_row,
-                show_subagents,
-                idx > 0,
-                &palette,
-                on_open_session.clone(),
-            ));
+    /// Filters the loaded sessions at once and asks the machines when typing pauses.
+    fn edit(&mut self, text: &str, cx: &mut Context<Self>) {
+        let before = self.search.query().to_owned();
+        let version = self.search.edit(text);
+        if self.search.query() == before {
+            return;
         }
 
-        let show_more_btn = (active_list.len() > limit).then(|| {
-            let remaining = active_list.len() - limit;
-            let more_label = format!(
-                "Show {} more ({remaining} remaining)",
-                DEFAULT_PROJECT_SESSIONS_LIMIT
+        self.pending_search = version.map(|version| {
+            cx.spawn(async move |tab, cx| {
+                cx.background_executor()
+                    .timer(SESSION_SEARCH_DEBOUNCE)
+                    .await;
+                let Ok(Some(reply)) = tab.update(cx, |tab, _| tab.ask(version)) else {
+                    return;
+                };
+                let reply = reply.await.unwrap_or_default();
+                let _ = tab.update(cx, |tab, cx| {
+                    if tab.search.answer(version, reply) {
+                        cx.notify();
+                    }
+                });
+            })
+        });
+        cx.notify();
+    }
+
+    fn ask(&self, version: u64) -> Option<oneshot::Receiver<beep_app::SearchReply>> {
+        let controller = self.controller.as_ref()?;
+
+        self.search.is_current(version).then(|| {
+            controller.search_sessions(self.project_id.clone(), self.search.query().to_owned())
+        })
+    }
+
+    fn read_history(&mut self, requests: Option<Vec<HistoryRequest>>, cx: &mut Context<Self>) {
+        let Some(controller) = &self.controller else {
+            self.history.apply(Vec::new());
+            return;
+        };
+        let pages = controller.project_history(self.project_id.clone(), requests);
+
+        cx.spawn(async move |tab, cx| {
+            let pages: Vec<MachinePage> = pages.await.unwrap_or_default();
+            let _ = tab.update(cx, |tab, cx| {
+                tab.history.apply(pages);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_more(&mut self, cx: &mut Context<Self>) {
+        if let Some(requests) = self.history.load_more() {
+            self.read_history(Some(requests), cx);
+        }
+
+        cx.notify();
+    }
+}
+
+#[derive(IntoElement)]
+struct SessionsDetail {
+    controller: Option<ControllerHandle>,
+    project_id: String,
+    live: Vec<SessionRow>,
+    show_subagents: bool,
+    palette: BeepPalette,
+    on_select_tab: Option<SelectProjectTabCallback>,
+    on_open_session: Option<ProjectSessionCallback>,
+    on_toggle_subagents: Option<ProjectsActionCallback>,
+}
+
+impl RenderOnce for SessionsDetail {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = SharedString::from(format!("project-sessions-{}", self.project_id));
+        let tab = window.use_keyed_state(key, cx, |window, cx| {
+            SessionsTab::new(self.controller.clone(), self.project_id.clone(), window, cx)
+        });
+        let state = tab.read(cx);
+        let palette = self.palette;
+        let fill = ctl_fill(&palette);
+        let fill_hi = ctl_fill_hi(&palette);
+        let merged = state.history.merged(&self.live.iter().collect::<Vec<_>>());
+        let searching = state.search.active();
+        let results = searching.then(|| state.search.results(&merged));
+        let problems = problem_line(&match &results {
+            Some(_) => state.search.problems().to_vec(),
+            None => state.history.problems(),
+        });
+        let folded = fold_project_sessions(&merged.iter().collect::<Vec<_>>());
+        let subagents = folded.folded_subagent_count;
+        let listed = if self.show_subagents {
+            &folded.all
+        } else {
+            &folded.top_level
+        };
+        let window_len = state.history.window();
+        let more = listed.len() > window_len || state.history.has_more();
+        let loading = state.history.loading();
+
+        let summary_text = match &results {
+            Some(results) => plural_count(results.len(), "result", "results"),
+            None => {
+                let count = plural_count(folded.top_level.len(), "session", "sessions");
+                let count = if state.history.has_more() {
+                    count.replacen(' ', "+ ", 1)
+                } else {
+                    count
+                };
+                match (subagents, self.show_subagents) {
+                    (0, _) => count,
+                    (n, true) => format!("{count} ({n} subagents shown)"),
+                    (n, false) => format!("{count} ({n} subagents folded)"),
+                }
+            }
+        };
+        let mut right_tools = div().flex().items_center().gap(px(8.0)).child(
+            div()
+                .font_family(chrome_font())
+                .text_size(px(11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(summary_text)),
+        );
+
+        if subagents > 0
+            && !searching
+            && let Some(toggle_cb) = self.on_toggle_subagents
+        {
+            right_tools = right_tools.child(
+                div()
+                    .id("project-sessions-toggle-subagents")
+                    .h(px(24.0))
+                    .px(px(9.0))
+                    .rounded(px(3.0))
+                    .bg(if self.show_subagents { fill_hi } else { fill })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(fill_hi))
+                    .flex()
+                    .items_center()
+                    .font_family(chrome_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(11.5))
+                    .text_color(palette.fg)
+                    .on_click(move |_, window, cx| toggle_cb(window, cx))
+                    .child(if self.show_subagents {
+                        "Fold subagents"
+                    } else {
+                        "Show subagents"
+                    }),
             );
-            let mut btn = div()
-                .id("project-sessions-show-more")
+        }
+
+        let search_field = div()
+            .w_full()
+            .h(px(CTL_HEIGHT_PX))
+            .px(px(8.0))
+            .rounded(px(RADIUS_SM))
+            .bg(palette.hover)
+            .border_1()
+            .border_color(palette.border)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(icons::render_glyph(UiGlyph::Search, 13.0, palette.muted))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&state.input)
+                        .appearance(false)
+                        .cleanable(true)
+                        .xsmall()
+                        .w_full()
+                        .font_family(sans_font())
+                        .text_size(px(13.0))
+                        .text_color(palette.fg),
+                ),
+            )
+            .children(state.search.searching().then(|| {
+                div()
+                    .flex_shrink_0()
+                    .font_family(chrome_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.dim)
+                    .child("Searching…")
+            }));
+
+        let mut column = div()
+            .w_full()
+            .px(px(18.0))
+            .py(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(render_subtab_back_bar(
+                Some(right_tools.into_any_element()),
+                &palette,
+                self.on_select_tab,
+            ))
+            .child(search_field)
+            .children(problems.map(|line| {
+                div()
+                    .w_full()
+                    .truncate()
+                    .font_family(chrome_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.muted)
+                    .child(SharedString::from(line))
+            }));
+
+        // A row found by history or search is listed before a click or drag acts on it.
+        let listing = |element: AnyElement, row: &SessionRow| {
+            let (controller, row) = (self.controller.clone(), row.clone());
+            div()
+                .w_full()
+                .capture_any_mouse_down(move |_, _, _| {
+                    if let Some(controller) = &controller {
+                        controller.adopt_session(row.clone());
+                    }
+                })
+                .child(element)
+        };
+        let mut panel = lit_panel(&palette);
+        let mut shown = 0;
+        match &results {
+            Some(results) => {
+                for (idx, hit) in results.iter().enumerate() {
+                    let entry = FoldedSessionRow {
+                        row: &hit.row,
+                        subagent_count: 0,
+                        is_subagent: false,
+                    };
+                    let element = render_past_session_hairline_row(
+                        "pj-found",
+                        idx,
+                        entry,
+                        false,
+                        idx > 0,
+                        hit.snippet.as_deref(),
+                        &palette,
+                        self.on_open_session.clone(),
+                    );
+                    panel = panel.child(listing(element, &hit.row));
+                    shown += 1;
+                }
+            }
+            None => {
+                for (idx, entry) in listed.iter().take(window_len).enumerate() {
+                    let element = render_past_session_hairline_row(
+                        "pj-sess",
+                        idx,
+                        *entry,
+                        self.show_subagents,
+                        idx > 0,
+                        None,
+                        &palette,
+                        self.on_open_session.clone(),
+                    );
+                    panel = panel.child(listing(element, entry.row));
+                    shown += 1;
+                }
+            }
+        }
+
+        let load_more = (!searching && (more || (loading && shown > 0))).then(|| {
+            let tab = tab.clone();
+            let mut button = div()
+                .id("project-sessions-load-more")
                 .self_start()
                 .mt(px(4.0))
                 .h(px(CTL_HEIGHT_PX))
@@ -6514,37 +6740,48 @@ fn render_project_sessions_detail(
                 .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
-                .text_color(palette.fg)
-                .child(SharedString::from(more_label));
-            if let Some(more_cb) = on_show_more {
-                btn = btn
+                .text_color(if loading { palette.muted } else { palette.fg })
+                .child(if loading { "Loading…" } else { "Load more" });
+            if !loading {
+                button = button
                     .cursor_pointer()
                     .hover(move |s| s.bg(fill_hi))
-                    .on_click(move |_, window, cx| more_cb(window, cx));
+                    .on_click(move |_, _, cx| tab.update(cx, |tab, cx| tab.load_more(cx)));
             }
-            btn.into_any_element()
+            button.into_any_element()
         });
 
-        column = column.child(render_overview_box(
-            "sess-tab-head",
-            "Sessions",
-            Some(active_list.len()),
-            None,
-            panel.into_any_element(),
-            show_more_btn,
-            &palette,
-            None,
-        ));
-    }
+        column = if shown > 0 {
+            column.child(render_overview_box(
+                "sess-tab-head",
+                if searching { "Results" } else { "Sessions" },
+                Some(if searching { shown } else { listed.len() }),
+                None,
+                panel.into_any_element(),
+                load_more,
+                &palette,
+                None,
+            ))
+        } else {
+            let message = match (searching, state.search.searching(), loading) {
+                (true, true, _) => "Searching across machines…",
+                (true, false, _) => "No matching sessions.",
+                (false, _, true) => "Loading sessions…",
+                (false, _, false) => "No sessions in this project yet.",
+            };
+            column
+                .child(render_quiet_empty_panel(message, &palette))
+                .children(load_more)
+        };
 
-    div()
-        .id("project-detail-sessions-scroll")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .overflow_y_scrollbar()
-        .child(column)
-        .into_any_element()
+        div()
+            .id("project-detail-sessions-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scrollbar()
+            .child(column)
+    }
 }
 
 fn render_project_running_detail(
@@ -7285,16 +7522,15 @@ fn render_project_machines_detail(
 mod tests {
     use super::{
         BOARD_DONE_TODAY_CAP, BOARD_READY_TO_REVIEW_CAP, DEFAULT_PROJECT_FORGE_PAGE_LIMIT,
-        DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX,
-        ProjectBoardLaneKind, ProjectTab, RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX,
-        SVG_GROUP, SVG_ISSUE, SVG_PIN, SVG_RUN, build_project_rail_buckets,
-        cached_project_board_lanes, cached_project_board_model, cached_project_index_model,
-        cached_project_rail_buckets, cached_project_rail_model, cached_project_workspace_model,
-        extract_forge_number_and_meta, filter_project_machines, filter_project_notices,
-        filter_project_sessions, fold_project_sessions, format_disk_space, format_project_activity,
-        format_rail_past_age, partition_folded_sessions, partition_project_board_lanes,
-        partition_project_sessions, project_repo_basename, project_row_status,
-        resolve_project_branch, resolve_project_host_or_group,
+        OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX, ProjectBoardLaneKind, ProjectTab,
+        RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_GROUP, SVG_ISSUE, SVG_PIN, SVG_RUN,
+        build_project_rail_buckets, cached_project_board_lanes, cached_project_board_model,
+        cached_project_index_model, cached_project_rail_buckets, cached_project_rail_model,
+        cached_project_workspace_model, extract_forge_number_and_meta, filter_project_machines,
+        filter_project_notices, filter_project_sessions, fold_project_sessions, format_disk_space,
+        format_project_activity, format_rail_past_age, partition_folded_sessions,
+        partition_project_board_lanes, partition_project_sessions, project_repo_basename,
+        project_row_status, resolve_project_branch, resolve_project_host_or_group,
     };
     use beep_app::{
         ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
@@ -7622,7 +7858,6 @@ mod tests {
         assert!(resvg::usvg::Tree::from_data(SVG_GROUP, &options).is_ok());
         assert!(resvg::usvg::Tree::from_data(SVG_RUN, &options).is_ok());
         assert_eq!(OVERVIEW_PAST_SESSIONS_CAP, 5);
-        assert_eq!(DEFAULT_PROJECT_SESSIONS_LIMIT, 40);
         assert_eq!(RAIL_PAST_CAP, 40);
         assert_eq!(PROJECT_RAIL_WIDTH_PX, 240.0);
         assert_eq!(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, 42.0);

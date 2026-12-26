@@ -35,9 +35,10 @@ pub use beep_proto::{FlshQuantization, FlshSort, ModelId};
 pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{
     AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings, GitQuery,
-    GitResult, PairingTarget, ProjectIndexSnapshot, ProjectSource, SessionMoveAction,
-    SessionMoveStatus, SharedChange, TerminalConnection, TerminalInput, TimelineHistory,
-    UploadDestination,
+    GitResult, HistoryRequest, MachineFailure, MachinePage, MachineProblem, PairingTarget,
+    ProjectHistory, ProjectIndexSnapshot, ProjectSource, SearchReply, SessionHit,
+    SessionMoveAction, SessionMoveStatus, SessionSearch, SharedChange, TerminalConnection,
+    TerminalInput, TimelineHistory, UploadDestination, problem_line,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
