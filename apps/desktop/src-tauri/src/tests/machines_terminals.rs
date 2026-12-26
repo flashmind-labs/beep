@@ -208,6 +208,7 @@ fn consecutive_resizes_coalesce_around_keystrokes() {
 }
 
 /// A Mac that has started on loopback, with no relay and no discovery.
+#[cfg(desktop)]
 async fn start(name: &str) -> (Arc<Fleet>, tempfile::TempDir) {
     let dir = tempfile::TempDir::new().expect("a temp dir");
     let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -226,6 +227,7 @@ async fn start(name: &str) -> (Arc<Fleet>, tempfile::TempDir) {
     (fleet, dir)
 }
 
+#[cfg(desktop)]
 #[tokio::test]
 async fn a_removed_terminal_ends_its_saved_tab_and_can_be_closed_again() {
     let (fleet, _dir) = start("build-box").await;

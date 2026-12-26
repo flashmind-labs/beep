@@ -895,10 +895,9 @@ fn setup(
     // Held by both until the commands that read it through Tauri have moved.
     backend.manage(fleet.clone());
     app.manage(fleet.clone());
-    backend.manage(fleet::session_lists::SessionLists::start(
-        backend.clone(),
-        fleet.clone(),
-    ));
+    backend.manage(tauri::async_runtime::block_on(async {
+        fleet::session_lists::SessionLists::start(backend.clone(), fleet.clone())
+    }));
     let opened_files = handle.path().app_cache_dir()?.join("agent-files");
     let files = uploads.cache.clone();
     app.manage(files.clone());
@@ -956,9 +955,11 @@ fn setup(
     let (views_signal, changes) = fleet::view_signal::ViewSignal::new();
     backend.manage(views_signal);
     tauri::async_runtime::spawn(views::follow_rows(handle.clone(), mirror.watch()));
-    backend
-        .state::<fleet::session_lists::SessionLists>()
-        .follow(mirror.watch());
+    tauri::async_runtime::block_on(async {
+        backend
+            .state::<fleet::session_lists::SessionLists>()
+            .follow(mirror.watch());
+    });
     let mirror = Arc::new(mirror);
     backend.manage(mirror.clone());
     app.manage(mirror);
