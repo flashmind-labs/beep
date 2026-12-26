@@ -70,13 +70,17 @@ async fn a_project_listed_by_another_device_is_listed_here() {
     let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
     app.manage(session);
 
-    let id = beep_fleet::project_id("example/repo");
-    let listed = runs::center_project_lists(app.state(), id, false)
+    let machines = page::project_machines(app.state(), "example/repo".to_owned())
         .await
-        .expect("the project is known");
+        .expect("the project is known")
+        .expect("its machines");
+    let there = machines
+        .iter()
+        .find(|machine| machine.machine_id == endpoint.id().to_string())
+        .expect("the other device");
 
-    assert!(listed.is_some());
-    let unknown = runs::center_project_lists(app.state(), uuid::Uuid::new_v4(), false).await;
+    assert_eq!(there.folder.as_deref(), Some("/srv/project"));
+    let unknown = page::project_machines(app.state(), "example/gone".to_owned()).await;
     assert!(matches!(
         unknown,
         Err(DesktopError::Api(ApiError::NotFound {}))
