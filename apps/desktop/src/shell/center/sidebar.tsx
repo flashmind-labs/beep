@@ -14,7 +14,7 @@ import { currentLocation, go, drawTop, aloneProject, windowAlone, openFromMain }
 import { fsync, syncProjectFollow } from "../../parts/project/sections.ts";
 import { conflictList } from "../../parts/project/filesync.ts";
 import { projectRail } from "../../screens/project/loads.tsx";
-import { railSessions } from "../../parts/project/sessionsload.ts";
+import { runningNow } from "../../parts/project/sessionsload.ts";
 import { openAddMachine, openProjects, addProject } from "../../parts/project/addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { projectWindowProps, setProjectOnTop } from "../../parts/project/projectops.ts";
@@ -124,7 +124,7 @@ const openKey = () => AG.open && !AG.draft ? runningKey({ machine_id: AG.open.ma
 // round to the first; ⌃⇧Tab the one before. A side pane with focus takes it for its tabs first.
 document.addEventListener("keydown", e => {
   if (e.key !== "Tab" || !e.ctrlKey || e.altKey || e.metaKey || e.isComposing || currentLocation()?.view !== "pane") return;
-  const project = projectHere()?.project, running = project ? railSessions(project)?.running ?? [] : [];
+  const project = projectHere()?.project, running = project ? runningNow(project) : [];
   if (!running.length) return;
   e.preventDefault();
   e.stopImmediatePropagation();

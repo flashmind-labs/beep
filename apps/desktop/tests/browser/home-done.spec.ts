@@ -34,6 +34,22 @@ test("Home's queue opens a review on its host or hands it to an agent", async ({
   })).toBe(true);
 });
 
+test("a pull request on the board that an agent reviewed opens the review or is reviewed again", async ({ page }) => {
+  const pull = { host: "example.test", repo: projectName, number: 13, kind: "pull_request", title: "Fix the feed", url: `https://example.test/${projectName}/pull/13`,
+    updated_at: 1, authored: false, assigned: false, review_requested: true, draft: false, review: "none", checks_failing: false };
+  const review = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "review-13", agent: "codex", title: "Review #13", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
+  await openDesktop(page, false, { git_items: { items: [pull], hosts: [] }, agent_sessions: [review],
+    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }] });
+  const row = page.locator("#sec-needs .cc-row", { hasText: "#13 Fix the feed" });
+  await expect(row.getByRole("button", { name: "Open review" })).toBeVisible();
+  await row.getByRole("button", { name: "Review again" }).click();
+  await expect(page.locator("textarea:focus")).toHaveValue(/pull\/13|#13/);
+
+  await page.evaluate(() => window.__navigation.open("home"));
+  await row.getByRole("button", { name: "Open review" }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_view" && call.args.session === "review-13"))).toBe(true);
+});
+
 test("a Done today list pushed while a read is out stays over the read's older answer", async ({ page }) => {
   const now = Date.now();
   const session = (id: string) => ({ machine_id: "m1", machine_name: "build-box", id, agent: "claude", title: `Session ${id}`,

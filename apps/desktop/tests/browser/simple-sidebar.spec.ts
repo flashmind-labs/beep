@@ -162,6 +162,36 @@ test("with Hide sidebar in conversations off, the column stays beside a conversa
   await expect(side).toBeVisible();
 });
 
+test("with the column hidden, Control+Tab and a close pass over a conversation that ended elsewhere", async ({ page }) => {
+  const one = chat("one", "Deploy notes", "idle"), gone = { ...chat("gone", "Ended on the phone", "idle"), started_at: 3 }, two = { ...chat("two", "Fix the build", "idle"), started_at: 0 };
+  const projects = [project(projectName, "/srv/project")];
+  await openDesktop(page, false, { center_home: home(projects, [one, gone, two]), agent_sessions: [one, gone, two], project_sessions: [one, gone, two], agent_steer: [] });
+  // Its project's page reads the list, which nothing keeps current once the conversation hides the column.
+  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
+  await expect(page.locator("#main")).toContainText("Ended on the phone");
+  await page.evaluate(agent => window.__navigation.open({ agent: agent as never }), one);
+  await expect(page.locator("#agshell")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "project_sessions_forget"))).toBe(true);
+
+  // Home hears that it ended. The new project shows that the push is in.
+  const now = home([...projects, project("team/sentinel", "/srv/sentinel")], [one, two]);
+  await page.evaluate(({ now, sessions }) => {
+    window.__navigation.respond("center_home", now);
+    window.__navigation.respond("agent_sessions", sessions);
+    window.__navigation.notify("home");
+  }, { now, sessions: [one, two] });
+  await expect(page.locator("#side").getByTitle("team/sentinel").first()).toBeAttached();
+  const opened = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_view").map(call => call.args.session));
+  await page.keyboard.press("Control+Tab");
+  await expect.poll(opened).toContain("two");
+  await page.keyboard.press("Control+Tab");
+  await expect(page.locator("#agshell")).toBeVisible();
+  await page.keyboard.press("Meta+Shift+w");
+  await expect.poll(() => closes(page)).toHaveLength(1);
+  await expect(page.locator("#agshell")).toBeVisible();
+  expect(await opened()).not.toContain("gone");
+});
+
 test("the first new conversation never shows beside the sidebar while it loads", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts });
   await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();

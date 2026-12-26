@@ -6,7 +6,7 @@ import { moveLabel } from "../../stores/agents/move-store.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
 import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
-import { Board, Card, CardRow, type BoardCard } from "./lanes-view.tsx";
+import { Board, Card, CardRow, type BoardCard, type CardAction } from "./lanes-view.tsx";
 import { LANES, STRETCHES, byLane, endedToday, laneOf, stretchOf, type Stretch } from "../../stores/center/lanes-state.ts";
 import { closeAsking, sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { conflictList, conflictSub } from "../../parts/project/filesync.ts";
@@ -18,7 +18,7 @@ import { type HomeView, needsLine } from "../../stores/center/home-state.ts";
 import { answerNeed, openAsking } from "./needs.ts";
 import { homeSessions } from "./homesessions.ts";
 import { itemChips, newestFirst, projectsWithOpen, waitsOnYou } from "../../stores/center/openitems-state.ts";
-import { continueButton, reviewButton, startIssue } from "../../parts/center/openitems.ts";
+import { continueButton, reviewAgain, reviewButton, startIssue } from "../../parts/center/openitems.ts";
 import { addProject, importFromPage, loadFound } from "../../parts/project/addflow.ts";
 import { projectName } from "../../stores/project/projects-state.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
@@ -28,6 +28,7 @@ import { FoundSection } from "../project/outside-lists.tsx";
 import { state } from "../../stores/center/state.ts";
 import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
+import { isMobile } from "../../ui/platform.ts";
 import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
 import { Button, ChipToggle, EmptyPanel, IconButton, LineCounts, LineRow, NO_AUTO, onRowKey, ProjectColumns, type ProjectGroup, Section, SectionHead, Spinner, WindowMark, workLine } from "../../ui/kit.tsx";
@@ -97,11 +98,16 @@ function needsCards(home: HomeView, managers: ReadonlySet<string>, openWindows: 
       : item.review_requested ? reviewButton(item, project, machines)
       : item.authored ? continueButton(item, project, machines) : null;
 
+    const button: CardAction | null = agent && { kind: "agent", item: agent };
+    // A phone's row has no room for both: there it is in the menu of the PRs tab.
+    const again = project && item.review_requested && agent?.state.kind === "done" && !isMobile();
+
     cards.push({ gitKind: item.kind, key: item.url, lane: "needs", project: project?.name ?? item.repo, color: projectColor(project?.name ?? null), session: false, lead: <span style={{ display: "contents" }}><Icon name={item.kind === "pull_request" ? "pr" : "issue"} /></span>,
       title: `#${item.number} ${item.title}`, sub: [item.repo, itemChips(item).map(c => c.text).join(", ")].filter(Boolean).join(" · "), foot: null,
       action: project && item.kind === "issue"
         ? { kind: "run", label: "Work on issue", primary: false, run: () => startIssue(project, item) }
-        : agent ? { kind: "agent", item: agent } : { kind: "run", label: "Open", primary: false, run: open }, dim: false, theirs: false, hint: item.url, open, menu: null });
+        : again && button ? { kind: "several", actions: [button, { kind: "run", label: "Review again", primary: false, run: () => reviewAgain(item, project) }] }
+        : button ?? { kind: "run", label: "Open", primary: false, run: open }, dim: false, theirs: false, hint: item.url, open, menu: null });
   }
 
   // A project's conflicts share one card: its Machines section lists them.

@@ -40,6 +40,12 @@ export function reviewButton(item: GitItemRow, project: StartProject, machines: 
   });
 }
 
+/// Asks the reviewer of a PR of `project` for what changed since, in the project's bar.
+export function reviewAgain(item: GitItemRow, project: StartProject) {
+  go("projects", { project: project.name });
+  void reviewPr(project.name, reviewed(item));
+}
+
 /// Continue opens the session that created the PR. Work on PR starts a session on its branch.
 export function continueButton(item: GitItemRow, project: StartProject, machines: Hosts): AgentButtonItem {
   const machine = projectStart(project, machines).machine;
@@ -65,7 +71,7 @@ export function itemMenu(item: GitItemRow, project: StartProject, machines: Host
   const reply = { label: "Reply with agent", on: () => go("pane", { agentnew: replyStart(item, project, machines) }) };
   const open = { label: "Open project", on: () => go("projects", { project: project.name, tile: item.kind === "issue" ? "issues" : "prs" }) };
   if (item.kind === "pull_request") {
-    const again = { label: "Review again", on: () => { go("projects", { project: project.name }); void reviewPr(project.name, reviewed(item)); } };
+    const again = { label: "Review again", on: () => reviewAgain(item, project) };
     return earlierReview(project.name, item.number) ? [again, reply, open] : [reply, open];
   }
 

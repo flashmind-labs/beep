@@ -29,20 +29,32 @@ export function railSessions(name: string) {
   const index = rows?.findIndex(row => row.name === name) ?? -1;
   const p = rows?.[index];
   if (!p) return null;
-  const sessions = sessionsOf(name), moves = [...moveStore.getState().records.values()];
+  const sessions = sessionsOf(name);
   if ((sessions === undefined || sessionsDue.has(name)) && p.imported) loadSessions(name);
-  const running = projectRunning(p, state.home?.running, sessions, moves).filter(sessionVisible);
-  const past = projectPastSessions(sessions, running, moves).filter(sessionVisible);
+  const running = runningOf(p, sessions);
+  const past = projectPastSessions(sessions, running, moved()).filter(sessionVisible);
 
   return {
     project: p,
     index,
-    running: running.toSorted(railOrder),
+    running,
     past,
     more: moreSessions.has(name),
     loadingMore: loadingMore.has(name),
     loadMore: () => void loadMoreSessions(name),
   };
+}
+
+const moved = () => [...moveStore.getState().records.values()];
+
+const runningOf = (p: Parameters<typeof projectRunning>[0], sessions: SessionRow[] | undefined) =>
+  projectRunning(p, state.home?.running, sessions, moved()).filter(sessionVisible).toSorted(railOrder);
+
+/// The sessions of project `name` that run now, in the rail's order. Its kept list counts only while
+/// it is current: a hidden rail's still has those that ended since.
+export function runningNow(name: string) {
+  const p = projectRows()?.find(row => row.name === name);
+  return p ? runningOf(p, current.has(name) ? sessionsOf(name) : undefined) : [];
 }
 
 type RailPlace = Pick<AgentRow, "machine_id" | "id" | "started_at" | "status" | "subagents">;
@@ -51,9 +63,9 @@ function railOrder(a: RailPlace, b: RailPlace) {
   return Number(sessionIdle(a)) - Number(sessionIdle(b)) || (b.started_at ?? 0) - (a.started_at ?? 0) || runningKey(a).localeCompare(runningKey(b));
 }
 
-/// The next open session in the rail, wrapping around after the last.
+/// The next running session in the rail's order, wrapping around after the last.
 export function nextRunning(name: string, s: RailPlace) {
-  const running = railSessions(name)?.running.filter(row => runningKey(row) !== runningKey(s)) ?? [];
+  const running = runningNow(name).filter(row => runningKey(row) !== runningKey(s));
   return running.find(row => railOrder(s, row) < 0) ?? running[0] ?? null;
 }
 
@@ -73,6 +85,8 @@ const sessionPushes = new Map<string, number>();
 
 /// The projects whose list native holds and pushes for this window.
 const held = new Set<string>();
+/// Those whose list came since, by a read or a push, so it is as the machines have it.
+const current = new Set<string>();
 /// The forgets sent and not yet done, so a read after one cannot overtake it.
 const forgetting = new Map<string, Promise<unknown>>();
 
@@ -80,6 +94,7 @@ const forgetting = new Map<string, Promise<unknown>>();
 // marks the rest due when next shown.
 listen("reconnected", () => {
   sessionChanges.changed();
+  current.clear();
   for (const name of held) {
     sessionsDue.add(name);
     void loadSessions(name);
@@ -106,6 +121,7 @@ export function releaseSessions(_page?: string | null) {
       if (name === page || name === rail || readingSessions.has(name)) continue;
 
       held.delete(name);
+      current.delete(name);
       moreSessions.delete(name);
       sessionsDue.add(name);
       const sent = invoke("project_sessions_forget", { project: name }).catch(e => console.warn("project sessions forget:", e))
@@ -169,7 +185,10 @@ async function readSessions(name: string) {
   // A list pushed while the read was out is newer than its answer.
   if ((sessionPushes.get(name) ?? 0) !== pushes) return;
 
-  if (got) setMore(name, more);
+  if (got) {
+    setMore(name, more);
+    if (held.has(name)) current.add(name);
+  }
   if (got || failed) showSessions(name, nextSessions(sessionsOf(name), got).list, got !== null);
   // The draw drops the Updating note. With no list yet it reads Reading sessions, and a draw
   // would ask again at once.
@@ -181,6 +200,7 @@ listen<SessionList>("session-list", ({ payload }) => {
   const name = payload.list.project;
   sessionPushes.set(name, (sessionPushes.get(name) ?? 0) + 1);
   setMore(name, Boolean(payload.more));
+  if (held.has(name)) current.add(name);
   const next = nextSessions(peekSessions(name), payload.sessions, payload.unanswered);
   showSessions(name, next.list, !payload.unanswered?.length);
 });
