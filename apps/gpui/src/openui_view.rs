@@ -15,7 +15,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px, relative, rgb,
+    Window, div, px, relative,
 };
 use serde_json::Value;
 
@@ -41,9 +41,6 @@ pub const OPENUI_LABEL_FONT_PX: f32 = 10.0;
 
 /// Standard OpenUI button and single-line control height (`26px`).
 pub const OPENUI_BUTTON_HEIGHT_PX: f32 = CTL_HEIGHT_PX;
-
-/// White foreground rendered on `#5e6ad2` primary action buttons.
-const ON_PRIMARY_HEX: u32 = 0xFFFFFF;
 
 /// Semantic tone used across OpenUI stats, status rows, text, badges, charts, and callouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3200,7 +3197,7 @@ pub fn button_visual_tokens(
     variant: OpenUiButtonVariant,
     palette: &BeepPalette,
 ) -> ButtonVisualTokens {
-    let on_primary = Hsla::from(rgb(ON_PRIMARY_HEX));
+    let on_primary = palette.on_accent;
     match variant {
         OpenUiButtonVariant::Primary => ButtonVisualTokens {
             bg: palette.accent,
@@ -3798,7 +3795,7 @@ impl RenderOnce for OpenUiFormElement {
                         );
                     }
 
-                    let thumb_color = Hsla::from(rgb(ON_PRIMARY_HEX));
+                    let thumb_color = palette.on_accent;
                     let switch_track = div()
                         .w(px(28.0))
                         .h(px(16.0))
@@ -4314,7 +4311,7 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
 
     #[test]
     fn linear_dark_tokens_and_metric_detection_match_beep_spec() {
-        let p = BeepPalette::dark();
+        let p = BeepPalette::linear();
         assert_eq!(p.bg_surface, Hsla::from(rgb(0x151617)));
         assert_eq!(p.border, Hsla::from(rgb(0xFFFFFF)).opacity(0.065));
         assert_eq!(OPENUI_CORNER_RADIUS_PX, 4.0);

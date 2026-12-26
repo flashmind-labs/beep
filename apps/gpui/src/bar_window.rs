@@ -14,7 +14,7 @@ use gpui_kit::{
     Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, div,
-    px, rgb, size,
+    px, size,
 };
 
 use crate::icons::{self, UiGlyph, render_harness_icon_sized};
@@ -22,7 +22,7 @@ use crate::palette_view::{
     clamp_selection_index, format_truncation_footer, score_text, step_selection_index,
 };
 use crate::status::render_status_indicator;
-use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_LG, RADIUS_SM, chrome_font, sans_font};
 
 /// Fixed width of the floating Quick Bar window (`640px`).
 pub const QUICK_BAR_WIDTH_PX: f32 = 640.0;
@@ -384,25 +384,13 @@ const fn status_priority_bonus(status: RowStatus) -> i32 {
 }
 
 fn bar_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
-    if palette.dark {
-        (
-            Hsla::from(rgb(0x131416)),
-            Hsla::from(rgb(0x2D2F36)),
-            Hsla::from(rgb(0x212226)),
-        )
-    } else {
-        (palette.bg_surface, palette.border_strong, palette.border)
-    }
+    (palette.bg_surface, palette.border_strong, palette.border)
 }
 
 fn send_control_colors(has_text: bool, palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
     if has_text {
-        let accent = if palette.dark {
-            Hsla::from(rgb(0x5E6AD2))
-        } else {
-            palette.accent
-        };
-        (accent, accent.opacity(0.9), Hsla::from(rgb(0xFFFFFF)))
+        let accent = palette.accent;
+        (accent, accent.opacity(0.9), palette.on_accent)
     } else {
         let transparent = palette.bg_sidebar.opacity(0.0);
         (transparent, transparent, palette.dim.opacity(0.55))
@@ -965,7 +953,7 @@ impl QuickBar {
             text_col = text_col.child(
                 div()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .line_height(px(15.0))
@@ -1061,7 +1049,7 @@ impl Render for QuickBar {
                 .gap(px(10.0))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(summary_color)
@@ -1084,7 +1072,7 @@ impl Render for QuickBar {
                         }))
                         .child(
                             div()
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(11.5))
                                 .text_color(palette.fg)
@@ -1164,7 +1152,7 @@ impl Render for QuickBar {
                     .w_full()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.dim)
@@ -1192,7 +1180,7 @@ impl Render for QuickBar {
             .child(render_kbd_tile("⌘O", &palette))
             .child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .child("open in window"),
@@ -1200,7 +1188,7 @@ impl Render for QuickBar {
 
         let esc_label = if has_text { "clear" } else { "to hide" };
         let hints_bg = if palette.dark {
-            Hsla::from(rgb(0x0F1011)).opacity(0.45)
+            palette.bg_surface.opacity(0.45)
         } else {
             bar_bg
         };
@@ -1319,7 +1307,7 @@ fn render_row_trailing(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
                             .text_color(palette.accent)
@@ -1331,7 +1319,7 @@ fn render_row_trailing(
                 let _ = updated_label;
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -1363,7 +1351,7 @@ fn render_dstate_badge(label: &'static str, color: Hsla) -> AnyElement {
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(10.5))
                 .text_color(color)
@@ -1383,7 +1371,7 @@ fn render_kbd_tile(keys: &'static str, palette: &BeepPalette) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.5))
         .text_color(palette.muted)
@@ -1399,7 +1387,7 @@ fn render_hint_pair(keys: &'static str, action: &'static str, palette: &BeepPale
         .child(render_kbd_tile(keys, palette))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.muted)
@@ -1411,7 +1399,6 @@ fn render_hint_pair(keys: &'static str, action: &'static str, palette: &BeepPale
 #[cfg(test)]
 mod tests {
     use beep_app::{RowStatus, SessionRow};
-    use gpui_kit::{Hsla, rgb};
 
     use super::{
         QUICK_BAR_HEIGHT_PX, QUICK_BAR_VISIBLE_CAP, QUICK_BAR_WIDTH_PX, QuickBarAction,
@@ -1663,16 +1650,16 @@ mod tests {
     fn linear_dark_bar_tokens_and_harness_lookup_match_spec() {
         let dark = BeepPalette::dark();
         let (bar_bg, outer_border, divider_border) = bar_surface_colors(&dark);
-        assert_eq!(bar_bg, Hsla::from(rgb(0x131416)));
-        assert_eq!(outer_border, Hsla::from(rgb(0x2D2F36)));
-        assert_eq!(divider_border, Hsla::from(rgb(0x212226)));
+        assert_eq!(bar_bg, dark.bg_surface);
+        assert_eq!(outer_border, dark.border_strong);
+        assert_eq!(divider_border, dark.border);
 
         let (empty_bg, _, _) = send_control_colors(false, &dark);
         assert_eq!(empty_bg.a, 0.0);
 
         let (active_bg, _, active_fg) = send_control_colors(true, &dark);
-        assert_eq!(active_bg, Hsla::from(rgb(0x5E6AD2)));
-        assert_eq!(active_fg, Hsla::from(rgb(0xFFFFFF)));
+        assert_eq!(active_bg, dark.accent);
+        assert_eq!(active_fg, dark.on_accent);
 
         let sessions = sample_sessions();
         let idle = find_session(&sessions, "m-1", "s-idle").expect("idle session");

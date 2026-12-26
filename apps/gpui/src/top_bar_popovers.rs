@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, HarnessKind, UiGlyph};
-use crate::theme::{BeepPalette, mono_font, sans_font};
+use crate::theme::{BeepPalette, chrome_font, sans_font};
 
 /// Above this percentage used, a limit reading or progress bar turns amber.
 const WARN_USED_PCT: u8 = 70;
@@ -145,7 +145,7 @@ pub fn render_top_bar_right_cluster(
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(p.fg)
@@ -252,11 +252,7 @@ fn count_badge(count: usize) -> Div {
 }
 
 fn quiet(p: BeepPalette) -> Hsla {
-    if p.dark {
-        rgb(0x787d88).into()
-    } else {
-        p.muted
-    }
+    p.muted
 }
 
 fn bright(p: BeepPalette) -> Hsla {
@@ -272,7 +268,7 @@ fn row(gap: f32) -> Div {
 }
 
 fn amount(value: String, suffix: &str, p: BeepPalette) -> Div {
-    let mut item = row(5.0).flex_shrink_0().font_family(mono_font()).child(
+    let mut item = row(5.0).flex_shrink_0().font_family(chrome_font()).child(
         div()
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg)
@@ -447,11 +443,7 @@ pub fn render_usage_popover(
         .w(px(460.0))
         .max_h(bounded_height)
         .rounded(px(10.0))
-        .bg(if p.dark {
-            Hsla::from(rgb(0x121316))
-        } else {
-            p.bg_surface
-        })
+        .bg(p.bg_surface)
         .border_1()
         .border_color(p.dark_tint(0.09, p.border_strong))
         .shadow_lg()
@@ -575,7 +567,7 @@ fn render_plan_card(plan: &UsagePlanDetail, now_ms: i64, p: BeepPalette) -> Div 
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(p.dim)
                 .child(as_of),
@@ -676,7 +668,7 @@ fn render_limit_meter_row(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.0))
                         .text_color(p.muted)
                         .child(right_summary),
@@ -743,7 +735,7 @@ fn render_inline_credit_rows(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(12.0))
                     .text_color(bright(p))
                     .child(format!("{remaining} remaining")),
@@ -776,7 +768,7 @@ fn render_inline_credit_rows(
                 .justify_between()
                 .items_center()
                 .gap(px(10.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(p.muted)
                 .child(div().flex_1().min_w_0().truncate().child(resets.to_owned()))
@@ -899,7 +891,7 @@ fn render_voice_card(voice: &UsageVoiceDetail, p: BeepPalette) -> Div {
         header = header.child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(p.dim)
                 .child(as_of.to_owned()),
@@ -950,7 +942,7 @@ fn render_voice_card(voice: &UsageVoiceDetail, p: BeepPalette) -> Div {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(12.0))
                             .text_color(bright(p))
                             .child(format_duration_ms(ms)),
@@ -1348,11 +1340,7 @@ pub(crate) fn compute_period_breakdown(
 }
 
 fn segmented_track_bg(p: BeepPalette) -> Hsla {
-    if p.dark {
-        rgb(0x18191d).into()
-    } else {
-        p.bg_elevated
-    }
+    p.bg_elevated
 }
 
 fn segmented_active_bg(p: BeepPalette) -> Hsla {
@@ -1382,7 +1370,7 @@ fn render_spend_card(
         .border_1()
         .border_color(p.dark_tint(0.06, p.border))
         .bg(segmented_track_bg(p))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5));
 
     for (tab, label) in [
@@ -1490,7 +1478,7 @@ fn render_spend_card(
         };
         card = card.child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.5))
                 .text_color(p.muted)
                 .child(fallback),
@@ -1574,7 +1562,7 @@ fn render_filter_pills_row(
         .border_1()
         .border_color(p.dark_tint(0.055, p.border))
         .bg(segmented_track_bg(p))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5));
 
     let all_active = selected.is_none();
@@ -1639,7 +1627,7 @@ fn render_filter_pills_row(
 
 fn section_caption(title: &'static str, p: BeepPalette) -> Div {
     div()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.5))
         .line_height(px(14.0))
@@ -1669,7 +1657,7 @@ fn render_daily_table(
 ) -> Div {
     let (caption, toggle, action) = match kind {
         SpendTable::Daily => (
-            "DAILY USAGE",
+            "Daily usage",
             "usage-daily-toggle",
             PopoverAction::ToggleUsageDailyExpanded,
         ),
@@ -1692,7 +1680,7 @@ fn render_daily_table(
         .pb(px(4.0))
         .border_b_1()
         .border_color(p.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5))
         .text_color(p.dim)
         .child(div().w(px(74.0)).flex_shrink_0().child("Date"))
@@ -1727,7 +1715,7 @@ fn render_daily_table(
             .items_center()
             .gap(px(8.0))
             .py(px(4.5))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(reading_text(p))
@@ -1783,7 +1771,7 @@ fn render_daily_table(
                 .debug_selector(move || toggle.into())
                 .pt(px(2.0))
                 .cursor_pointer()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.5))
                 .text_color(p.muted)
                 .hover(move |s| s.text_color(p.fg))
@@ -1811,7 +1799,7 @@ fn render_by_harness_table(
         .pb(px(4.0))
         .border_b_1()
         .border_color(p.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5))
         .text_color(p.dim)
         .child(div().flex_1().min_w_0().child("Harness"))
@@ -1837,7 +1825,7 @@ fn render_by_harness_table(
             .items_center()
             .gap(px(8.0))
             .py(px(4.5))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(reading_text(p))
@@ -1875,7 +1863,7 @@ fn render_by_harness_table(
         .pt(px(5.0))
         .border_t_1()
         .border_color(p.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(12.0))
         .line_height(px(16.0))
@@ -1901,7 +1889,7 @@ fn render_by_harness_table(
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(section_caption("BY HARNESS", p))
+        .child(section_caption("By harness", p))
         .child(header)
         .child(body)
         .child(footer)
@@ -1915,7 +1903,7 @@ fn render_by_model_table(models: &[UsageModelSpend], p: BeepPalette) -> Div {
         .pb(px(4.0))
         .border_b_1()
         .border_color(p.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5))
         .text_color(p.dim)
         .child(div().flex_1().min_w_0().child("Model"))
@@ -1934,7 +1922,7 @@ fn render_by_model_table(models: &[UsageModelSpend], p: BeepPalette) -> Div {
             .items_center()
             .gap(px(8.0))
             .py(px(4.5))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(reading_text(p))
@@ -1963,7 +1951,7 @@ fn render_by_model_table(models: &[UsageModelSpend], p: BeepPalette) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(section_caption("BY MODEL", p))
+        .child(section_caption("By model", p))
         .child(header)
         .child(body)
 }
@@ -1976,7 +1964,7 @@ fn render_by_project_table(projects: &[FilteredProjectSpend], p: BeepPalette) ->
         .pb(px(4.0))
         .border_b_1()
         .border_color(p.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.5))
         .text_color(p.dim)
         .child(div().flex_1().min_w_0().child("Project"))
@@ -2002,7 +1990,7 @@ fn render_by_project_table(projects: &[FilteredProjectSpend], p: BeepPalette) ->
             .items_center()
             .gap(px(8.0))
             .py(px(4.5))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(12.0))
             .line_height(px(16.0))
             .text_color(reading_text(p))
@@ -2038,7 +2026,7 @@ fn render_by_project_table(projects: &[FilteredProjectSpend], p: BeepPalette) ->
         .flex()
         .flex_col()
         .gap(px(4.0))
-        .child(section_caption("BY PROJECT", p))
+        .child(section_caption("By project", p))
         .child(header)
         .child(body)
 }
@@ -2197,7 +2185,7 @@ pub fn render_notifications_popover(
                 .id("notifications-clear-btn")
                 .debug_selector(|| "notifications-clear-btn".into())
                 .cursor_pointer()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(12.5))
                 .line_height(px(16.0))
                 .text_color(clear_color)
@@ -2248,11 +2236,7 @@ pub fn render_notifications_popover(
         .w(px(420.0))
         .max_h(bounded_height)
         .rounded(px(10.0))
-        .bg(if p.dark {
-            Hsla::from(rgb(0x141518))
-        } else {
-            p.bg_surface
-        })
+        .bg(p.bg_surface)
         .border_1()
         .border_color(p.dark_tint(0.09, p.border_strong))
         .shadow_lg()
@@ -2353,12 +2337,8 @@ fn render_notification_row(
     };
 
     let title_color: Hsla = if p.dark { rgb(0xd0d4dc).into() } else { p.fg };
-    let snippet_color: Hsla = if p.dark {
-        rgb(0x8a8f98).into()
-    } else {
-        p.muted
-    };
-    let age_color: Hsla = if p.dark { rgb(0x6e737e).into() } else { p.dim };
+    let snippet_color: Hsla = p.muted;
+    let age_color: Hsla = p.dim;
 
     let mut middle = div()
         .flex_1()

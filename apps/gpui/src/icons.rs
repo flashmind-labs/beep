@@ -136,6 +136,8 @@ const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="2
 const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"##;
 
 const SVG_ALERT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 2.6 17.5a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4.5"/><circle cx="12" cy="17" r="1" fill="#000" stroke="none"/></svg>"##;
+const SVG_WRITE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L13 15l-4 1 1-4z"/></svg>"##;
+const SVG_MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>"##;
 
 /// Supported coding-agent harnesses with dedicated bare vector SVG marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -410,6 +412,8 @@ pub enum UiGlyph {
     Refresh,
     Check,
     Alert,
+    Write,
+    More,
 }
 
 impl UiGlyph {
@@ -417,8 +421,8 @@ impl UiGlyph {
     #[allow(non_upper_case_globals)]
     pub const PullRequest: Self = Self::Pr;
 
-    /// All 29 UI vector glyphs.
-    pub const ALL: [Self; 29] = [
+    /// All 31 UI vector glyphs.
+    pub const ALL: [Self; 31] = [
         Self::Search,
         Self::Home,
         Self::Terminals,
@@ -448,6 +452,8 @@ impl UiGlyph {
         Self::Refresh,
         Self::Check,
         Self::Alert,
+        Self::Write,
+        Self::More,
     ];
 
     const fn svg_bytes(self) -> &'static [u8] {
@@ -481,6 +487,8 @@ impl UiGlyph {
             Self::Refresh => SVG_REFRESH,
             Self::Check => SVG_CHECK,
             Self::Alert => SVG_ALERT,
+            Self::Write => SVG_WRITE,
+            Self::More => SVG_MORE,
         }
     }
 }

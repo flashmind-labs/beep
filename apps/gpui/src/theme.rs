@@ -1,16 +1,20 @@
-//! Original Beep Linear dark and crisp light skin tokens for Beep GPUI.
+//! The looks of the app: Calm (the default), Linear and light.
 //!
 //! Typography rules:
 //! - Sans chrome (`Inter`) for navigation, prose, and labels.
 //! - Normal weight on sidebar items (selection is indicated by surface tone).
 //! - Monospace (`IBM Plex Mono`) for code, file paths, diffs, shortcuts, and counts.
 
-use std::sync::OnceLock;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use gpui_kit::component::Theme;
 pub use gpui_kit::component::ThemeMode;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::{App, FontWeight, Global, Hsla, Pixels, SharedString, px, rgb};
+use serde::{Deserialize, Serialize};
 
 /// Preferred sans-serif font for navigation chrome and reading prose when installed.
 pub const FONT_SANS: &str = "Inter";
@@ -84,9 +88,71 @@ pub fn swatch_color(index: u8) -> Hsla {
     Hsla::from(rgb(SWATCH_HEX[(index as usize) % SWATCH_HEX.len()]))
 }
 
-/// Beep surface and semantic token palette (Linear dark default and crisp light).
+/// A look for the whole app, as Settings names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Skin {
+    /// Neutral dark, sentence-case labels in the reading font, no glow.
+    #[default]
+    Calm,
+    /// The look before Calm: an indigo accent and small capitals in the mono font.
+    Linear,
+}
+
+impl Skin {
+    pub const ALL: [Self; 2] = [Self::Calm, Self::Linear];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Calm => "Calm",
+            Self::Linear => "Linear",
+        }
+    }
+
+    /// The look on screen.
+    pub fn current() -> Self {
+        if LINEAR.load(Ordering::Relaxed) {
+            Self::Linear
+        } else {
+            Self::Calm
+        }
+    }
+
+    pub fn set_current(self) {
+        LINEAR.store(self == Self::Linear, Ordering::Relaxed);
+    }
+}
+
+/// Fonts and labels read the look where no app context is at hand.
+static LINEAR: AtomicBool = AtomicBool::new(false);
+
+/// The font of labels, buttons and counts. Code and paths use `mono_font`.
+pub fn chrome_font() -> SharedString {
+    match Skin::current() {
+        Skin::Calm => sans_font(),
+        Skin::Linear => mono_font(),
+    }
+}
+
+/// A section label in the case the look sets it in.
+pub fn label(text: &str) -> SharedString {
+    match Skin::current() {
+        Skin::Calm => SharedString::from(text.to_owned()),
+        Skin::Linear => SharedString::from(text.to_uppercase()),
+    }
+}
+
+/// The size of a section label: small capitals read as large as a size below.
+pub fn label_size() -> f32 {
+    match Skin::current() {
+        Skin::Calm => 12.,
+        Skin::Linear => 10.5,
+    }
+}
+
+/// Beep surface and semantic token palette (Calm dark default and crisp light).
 ///
-/// Exposes both the canonical `skins.css` Linear names (`bg_base`, `bg_sidebar`,
+/// Exposes both the canonical `skins.css` names (`bg_base`, `bg_sidebar`,
 /// `bg_surface`, `bg_elevated`, `bg_hover`, `bg_selected`, `accent`, `warn`, `hot`, `link`)
 /// and the surface aliases (`sheet`, `frame`, `elevated`, `hover`, `active_pill`, `needs_you`)
 /// used across GPUI workspace panes.
@@ -110,6 +176,8 @@ pub struct BeepPalette {
     pub muted: Hsla,
     pub dim: Hsla,
     pub accent: Hsla,
+    /// Text and icons on top of `accent`.
+    pub on_accent: Hsla,
     pub warn: Hsla,
     pub needs_you: Hsla,
     pub hot: Hsla,
@@ -125,6 +193,50 @@ impl Global for BeepPalette {}
 impl BeepPalette {
     /// Keep panel backings opaque and composite interaction states over each surface.
     pub fn dark() -> Self {
+        let bg_base = Hsla::from(rgb(0x111112));
+        let bg_sidebar = Hsla::from(rgb(0x0A0A0B));
+        let bg_surface = Hsla::from(rgb(0x161618));
+        let bg_elevated = Hsla::from(rgb(0x19191B));
+        let fg = Hsla::from(rgb(0xEDEDEE));
+        let bg_hover = fg.opacity(0.05);
+        let bg_selected = fg.opacity(0.09);
+        let hot = Hsla::from(rgb(0xE8A14F));
+        let ok = Hsla::from(rgb(0x4FB286));
+        let err = Hsla::from(rgb(0xE5686A));
+
+        Self {
+            dark: true,
+            bg_base,
+            bg_sidebar,
+            bg_surface,
+            bg_elevated,
+            bg_hover,
+            bg_selected,
+            frame: bg_sidebar,
+            sheet: bg_base,
+            elevated: bg_elevated,
+            active_pill: bg_selected,
+            hover: bg_hover,
+            border: fg.opacity(0.08),
+            border_strong: fg.opacity(0.14),
+            fg,
+            muted: Hsla::from(rgb(0x8B8B90)),
+            dim: Hsla::from(rgb(0x7F7F84)),
+            accent: fg,
+            on_accent: bg_base,
+            warn: Hsla::from(rgb(0xE2BD5C)),
+            needs_you: hot,
+            hot,
+            link: Hsla::from(rgb(0x9DB1F5)),
+            ok,
+            err,
+            diff_add_bg: ok.opacity(0.14),
+            diff_del_bg: err.opacity(0.14),
+        }
+    }
+
+    /// The look before Calm.
+    pub fn linear() -> Self {
         let bg_base = Hsla::from(rgb(0x0F1011));
         let bg_sidebar = Hsla::from(rgb(0x121315));
         let bg_surface = Hsla::from(rgb(0x151617));
@@ -155,6 +267,7 @@ impl BeepPalette {
             muted: Hsla::from(rgb(0x8A8F98)),
             dim: Hsla::from(rgb(0x5E636D)),
             accent: Hsla::from(rgb(0x5E6AD2)),
+            on_accent: white,
             warn,
             needs_you: warn,
             hot: Hsla::from(rgb(0xF2994A)),
@@ -197,6 +310,7 @@ impl BeepPalette {
             muted: Hsla::from(rgb(0x62666F)),
             dim: Hsla::from(rgb(0x8A8F98)),
             accent: Hsla::from(rgb(0x5E6AD2)),
+            on_accent: Hsla::from(rgb(0xFFFFFF)),
             warn,
             needs_you: warn,
             hot: Hsla::from(rgb(0xD97706)),
@@ -236,9 +350,27 @@ impl BeepPalette {
         }
     }
 
-    /// Returns the dark or light palette for the given mode flag.
+    /// The palette of the look on screen, dark or light.
     pub fn for_mode(dark: bool) -> Self {
-        if dark { Self::dark() } else { Self::light() }
+        match (dark, Skin::current()) {
+            (false, _) => Self::light(),
+            (true, Skin::Calm) => Self::dark(),
+            (true, Skin::Linear) => Self::linear(),
+        }
+    }
+
+    /// The fill of the chosen row or segment of a list.
+    pub fn selection(self) -> Hsla {
+        match (Skin::current(), self.dark) {
+            (Skin::Calm, _) => self.fg.opacity(0.10),
+            (Skin::Linear, true) => self.accent.opacity(0.24),
+            (Skin::Linear, false) => self.accent.opacity(0.14),
+        }
+    }
+
+    /// Whether paintings and glows show behind content. Calm keeps them to empty screens.
+    pub fn paints(self) -> bool {
+        Skin::current() != Skin::Calm
     }
 
     /// Reads the active palette from app globals, falling back to `Theme` mode.
@@ -347,7 +479,7 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 
     let sans_family = sans_font();
     let mono_family = mono_font();
-    let on_accent = Hsla::from(rgb(0xFFFFFF));
+    let on_accent = palette.on_accent;
 
     // Switch mode first so `Theme::change` loads base mode defaults before
     // Beep's skin overrides are applied in `Theme::update`.
@@ -468,15 +600,15 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 mod tests {
     use super::{
         BeepPalette, CTL_HEIGHT_PX, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS,
-        IBM_PLEX_MONO_REGULAR, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, mono_font,
-        resolve_font_family, sans_font, swatch_color,
+        IBM_PLEX_MONO_REGULAR, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, Skin, label,
+        mono_font, resolve_font_family, sans_font, swatch_color,
     };
     use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
     #[test]
     fn dark_skin_composites_hairlines_and_selection_over_each_surface() {
         let white = Hsla::from(rgb(0xFFFFFF));
-        let p = BeepPalette::dark();
+        let p = BeepPalette::linear();
         assert!(p.dark);
         assert_eq!(p.bg_base, Hsla::from(rgb(0x0F1011)));
         assert_eq!(p.bg_sidebar, Hsla::from(rgb(0x121315)));
@@ -516,6 +648,18 @@ mod tests {
         let border = gpui_kit::Styled::border_color(gpui_kit::StyleRefinement::default(), p.border);
         assert_eq!(border.border_color, Some(p.border));
         assert!(p.border.opacity(0.55).a < p.border.a);
+    }
+
+    #[test]
+    fn calm_reads_in_white_on_near_black() {
+        let p = BeepPalette::dark();
+        assert_eq!(Skin::default(), Skin::Calm);
+        assert_eq!(p.accent, p.fg);
+        assert_eq!(p.on_accent, p.bg_base);
+        assert_eq!(p.needs_you, p.hot);
+        assert!(p.frame.l < p.sheet.l && p.sheet.l < p.bg_surface.l);
+        assert!(p.bg_surface.l < p.bg_elevated.l);
+        assert_eq!(label("Needs you"), "Needs you");
     }
 
     #[test]

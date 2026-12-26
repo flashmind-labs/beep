@@ -21,7 +21,10 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, Skin, chrome_font, label, label_size,
+    mono_font, sans_font,
+};
 
 /// Fixed height of the Settings right-column top breadcrumb bar (`44px`).
 pub const SETTINGS_HEADER_HEIGHT_PX: f32 = 44.0;
@@ -106,9 +109,9 @@ impl SettingsSection {
     const fn search_keywords(self) -> &'static str {
         match self {
             Self::General => {
-                "skin theme dark light appearance startup login autostart notifications restore window"
+                "skin theme calm linear dark light sidebar conversations appearance startup login autostart notifications restore window"
             }
-            Self::Accounts => "agents claude codex antigravity agy hermes pi flsh sign in models",
+            Self::Accounts => "agents claude codex antigravity agy pi flsh sign in models",
             Self::Providers => "openrouter zdr zero data retention api routing priority anthropic",
             Self::Instructions => "agents.md claude.md prompt rules global",
             Self::Skills => "skill libraries sync packs",
@@ -133,6 +136,7 @@ impl SettingsSection {
 /// Searchable individual setting rows indexed under their owning [`SettingsSection`].
 pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
     (SettingsSection::General, "Theme"),
+    (SettingsSection::General, "Hide sidebar in conversations"),
     (SettingsSection::General, "Launch at login"),
     (SettingsSection::General, "Coding agent notifications"),
     (SettingsSection::General, "Window restoration"),
@@ -177,6 +181,9 @@ pub struct SkillPackSummary {
 pub struct SettingsState {
     pub active_section: SettingsSection,
     pub dark_theme: bool,
+    pub skin: Skin,
+    /// A conversation has the whole window until the sidebar is asked for.
+    pub hide_sidebar_in_chats: bool,
     pub launch_at_login: bool,
     pub agent_notifications: bool,
     pub window_restoration: bool,
@@ -207,6 +214,8 @@ impl SettingsState {
         Self {
             active_section: SettingsSection::General,
             dark_theme,
+            skin: Skin::current(),
+            hide_sidebar_in_chats: true,
             launch_at_login: false,
             agent_notifications: true,
             window_restoration: true,
@@ -231,13 +240,12 @@ impl SettingsState {
         }
     }
 
-    /// Default coding agent harnesses (`Claude`, `Codex`, `Antigravity`, `Hermes`, `Pi`, `Flsh`).
+    /// Default coding agent harnesses (`Claude`, `Codex`, `Antigravity`, `Pi`, `Flsh`).
     pub fn default_accounts() -> Vec<HarnessAccountSummary> {
         [
             ("claude", "Claude"),
             ("codex", "Codex"),
             ("agy", "Antigravity"),
-            ("hermes", "Hermes"),
             ("pi", "Pi"),
             ("flsh", "Flsh"),
         ]
@@ -271,7 +279,7 @@ pub type SelectSettingsSectionCallback = Rc<dyn Fn(SettingsSection, &mut Window,
 pub type SettingsToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user switches between Dark and Light themes.
-pub type SettingsThemeCallback = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type SettingsLookCallback = Rc<dyn Fn(Skin, bool, &mut Window, &mut App)>;
 
 /// Callback invoked when the user opens a local folder or file path.
 pub type SettingsAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -280,7 +288,8 @@ pub type SettingsOpenPathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 /// Interactive callbacks emitted by [`render_settings_view`].
 pub struct SettingsHandlers {
     pub on_select_section: SelectSettingsSectionCallback,
-    pub on_set_dark_theme: SettingsThemeCallback,
+    pub on_set_look: SettingsLookCallback,
+    pub on_toggle_hide_sidebar: SettingsToggleCallback,
     pub on_toggle_launch_at_login: SettingsToggleCallback,
     pub on_toggle_notifications: SettingsToggleCallback,
     pub on_toggle_window_restoration: Option<SettingsToggleCallback>,
@@ -301,7 +310,8 @@ impl SettingsHandlers {
     pub fn noop() -> Self {
         Self {
             on_select_section: Rc::new(|_, _, _| {}),
-            on_set_dark_theme: Rc::new(|_, _, _| {}),
+            on_set_look: Rc::new(|_, _, _, _| {}),
+            on_toggle_hide_sidebar: Rc::new(|_, _, _| {}),
             on_toggle_launch_at_login: Rc::new(|_, _, _| {}),
             on_toggle_notifications: Rc::new(|_, _, _| {}),
             on_toggle_window_restoration: None,
@@ -522,7 +532,7 @@ impl Render for SettingsNavViewState {
                         .focus_bordered(false)
                         .cleanable(searching)
                         .w_full()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(12.0))
                         .text_color(palette.fg),
                 ),
@@ -539,7 +549,7 @@ impl Render for SettingsNavViewState {
                 div()
                     .px(px(10.0))
                     .py(px(6.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child("No settings match."),
@@ -569,10 +579,7 @@ impl Render for SettingsNavViewState {
                             _ => None,
                         };
 
-                        let active_bg =
-                            palette
-                                .accent
-                                .opacity(if palette.dark { 0.24 } else { 0.14 });
+                        let active_bg = palette.selection();
                         let icon_color = if active { palette.fg } else { palette.muted };
                         let label_color = if active {
                             palette.fg
@@ -623,7 +630,7 @@ impl Render for SettingsNavViewState {
                                     .py(px(1.0))
                                     .rounded_full()
                                     .bg(palette.dark_tint(0.07, palette.bg_elevated))
-                                    .font_family(mono_font())
+                                    .font_family(chrome_font())
                                     .text_size(px(10.5))
                                     .line_height(px(16.0))
                                     .text_color(palette.muted)
@@ -754,7 +761,7 @@ fn render_kbd_chip(text: &str, palette: &BeepPalette) -> AnyElement {
         .border_1()
         .border_color(palette.border)
         .bg(palette.dark_tint(0.04, palette.bg_elevated))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(10.5))
         .line_height(px(16.0))
         .text_color(palette.dim)
@@ -853,11 +860,17 @@ fn render_general_section(
         .clone()
         .unwrap_or_else(|| Rc::new(|_, _, _| {}));
 
-    let appearance_rows = [render_theme_row(
-        state.dark_theme,
-        palette,
-        Rc::clone(&handlers.on_set_dark_theme),
-    )];
+    let appearance_rows = [
+        render_look_row(state, palette, Rc::clone(&handlers.on_set_look)),
+        render_switch_row(
+            "settings-hide-sidebar",
+            "Hide sidebar in conversations",
+            "A conversation has the whole window. The button beside its title brings the left column back.",
+            state.hide_sidebar_in_chats,
+            palette,
+            Rc::clone(&handlers.on_toggle_hide_sidebar),
+        ),
+    ];
 
     let mut report = div()
         .id("report-problem")
@@ -1002,7 +1015,7 @@ fn render_accounts_section(
                     .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(if account.connected {
                                 palette.fg
@@ -1056,7 +1069,7 @@ fn render_providers_section(
             if idx > 0 {
                 chain = chain.child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(palette.dim)
                         .child("->"),
@@ -1262,7 +1275,7 @@ fn render_voice_section(
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.5))
                 .text_color(palette.fg)
                 .child(SharedString::from(state.voice_model_label.clone())),
@@ -1533,7 +1546,7 @@ fn render_mono_pill(text: &str, palette: &BeepPalette) -> AnyElement {
         .border_1()
         .border_color(palette.border)
         .bg(palette.dark_tint(0.035, palette.bg_elevated))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.0))
         .line_height(px(16.0))
         .text_color(palette.muted)
@@ -1580,20 +1593,20 @@ fn render_st_group(title: &str, body: AnyElement, palette: &BeepPalette) -> AnyE
         .child(
             div()
                 .px(px(2.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(10.5))
+                .text_size(px(label_size()))
                 .text_color(palette.dim)
-                .child(SharedString::from(title.to_ascii_uppercase())),
+                .child(label(title)),
         )
         .child(card)
         .into_any_element()
 }
 
-fn render_theme_row(
-    dark_theme: bool,
+fn render_look_row(
+    state: &SettingsState,
     palette: &BeepPalette,
-    on_set_dark: SettingsThemeCallback,
+    on_set_look: SettingsLookCallback,
 ) -> AnyElement {
     let palette = *palette;
     let mut control = div()
@@ -1606,14 +1619,12 @@ fn render_theme_row(
         .items_center()
         .gap(px(2.0));
 
-    for (id, label, dark) in [
-        ("settings-theme-dark", "Dark", true),
-        ("settings-theme-light", "Light", false),
-    ] {
-        let active = dark_theme == dark;
-        let select = Rc::clone(&on_set_dark);
+    let dark = Skin::ALL.map(|skin| (skin.name(), skin, true));
+    for (name, skin, dark) in dark.into_iter().chain([("Light", state.skin, false)]) {
+        let active = state.dark_theme == dark && (!dark || state.skin == skin);
+        let select = Rc::clone(&on_set_look);
         let mut segment = div()
-            .id(id)
+            .id(name)
             .h(px(22.0))
             .px(px(11.0))
             .rounded(px(RADIUS_XS))
@@ -1622,26 +1633,22 @@ fn render_theme_row(
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(12.0))
-            .child(label);
+            .child(name);
         segment = if active {
-            segment
-                .bg(palette
-                    .accent
-                    .opacity(if palette.dark { 0.28 } else { 0.16 }))
-                .text_color(palette.fg)
+            segment.bg(palette.selection()).text_color(palette.fg)
         } else {
             segment
                 .text_color(palette.muted)
                 .cursor_pointer()
                 .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
-                .on_click(move |_, window, cx| select(dark, window, cx))
+                .on_click(move |_, window, cx| select(skin, dark, window, cx))
         };
         control = control.child(segment);
     }
 
     render_row_shell(
         "Theme",
-        "Switch between Linear dark and crisp light skins.",
+        "Calm is quiet and neutral. Linear is the look before it, with small capitals.",
         control.into_any_element(),
         &palette,
     )
@@ -1728,7 +1735,11 @@ impl RenderOnce for SettingsSwitch {
                     .w(px(14.0))
                     .h(px(14.0))
                     .rounded_full()
-                    .bg(Hsla::from(rgb(0xFFFFFF))),
+                    .bg(if enabled {
+                        palette.on_accent
+                    } else {
+                        rgb(0xFFFFFF).into()
+                    }),
             )
     }
 }
@@ -1800,7 +1811,7 @@ fn render_static_value_row(
     palette: &BeepPalette,
 ) -> AnyElement {
     let right = div()
-        .font_family(if mono { mono_font() } else { sans_font() })
+        .font_family(if mono { chrome_font() } else { sans_font() })
         .font_weight(FontWeight::NORMAL)
         .text_size(px(if mono { 11.5 } else { 12.5 }))
         .text_color(palette.muted)
@@ -1947,7 +1958,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_all_seven_sections_and_six_harnesses() {
+    fn lists_all_seven_sections_and_five_harnesses() {
         assert_eq!(SettingsSection::ALL.len(), 7);
         assert_eq!(
             SettingsSection::ALL.map(SettingsSection::label),
@@ -1964,10 +1975,7 @@ mod tests {
 
         let state = SettingsState::default();
         let names: Vec<&str> = state.accounts.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["Claude", "Codex", "Antigravity", "Hermes", "Pi", "Flsh"]
-        );
+        assert_eq!(names, vec!["Claude", "Codex", "Antigravity", "Pi", "Flsh"]);
         assert!(!state.openrouter_zdr_only);
         assert!(state.skills.is_empty());
         assert!(state.accounts.iter().all(|account| !account.connected));

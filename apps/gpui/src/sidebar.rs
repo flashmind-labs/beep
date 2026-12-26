@@ -12,12 +12,12 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, px, rgb,
+    WindowControlArea, div, px,
 };
 
 use crate::icons;
 use crate::painted_art::{self, RailScene};
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, chrome_font, label, label_size, sans_font};
 
 /// Fixed width of the Beep left navigation sidebar.
 pub const SIDEBAR_WIDTH_PX: f32 = 246.0;
@@ -52,6 +52,9 @@ pub const STATUS_BAR_HEIGHT_PX: f32 = 36.0;
 
 /// Keyboard shortcut hint shown on the `Search` row.
 pub const SHORTCUT_SEARCH: &str = "⌘K";
+
+/// Shortcut chip label for `New conversation`.
+pub const SHORTCUT_NEW: &str = "⌘N";
 
 /// Keyboard shortcut hint shown on the `Settings` row.
 pub const SHORTCUT_SETTINGS: &str = "⌘,";
@@ -802,7 +805,9 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
 
     with_cached_sidebar_model(props.projects, props.sessions, props.machines, |model| {
         let _rail_scene = model.resolve_rail_scene(props.active_screen, props.selected_project);
-        let haze_backdrop = painted_art::render_haze_backdrop(palette.dark);
+        let haze_backdrop = palette
+            .paints()
+            .then(|| painted_art::render_haze_backdrop(palette.dark));
 
         let titlebar_spacer = div()
             .id("sidebar-macos-titlebar-spacer")
@@ -818,6 +823,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             attention_count,
             props.terminals_count,
             &palette,
+            Rc::clone(&props.handlers.on_new_session),
             Rc::clone(&props.handlers.on_open_palette),
             Rc::clone(&props.handlers.on_navigate),
         );
@@ -890,7 +896,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(haze_backdrop)
+            .children(haze_backdrop)
             .child(titlebar_spacer)
             .child(brand_row)
             .child(scroll_area)
@@ -907,6 +913,15 @@ pub fn sidebar_machine_dot_color(online: bool, palette: &BeepPalette) -> Hsla {
 
 fn sidebar_active_fill(palette: &BeepPalette) -> Hsla {
     palette.fg.opacity(0.10)
+}
+
+/// The edge of the current row. Calm marks it by its fill alone.
+fn sidebar_mark(palette: &BeepPalette) -> Hsla {
+    if palette.paints() {
+        palette.accent
+    } else {
+        palette.accent.opacity(0.)
+    }
 }
 
 fn sidebar_hover_fill(palette: &BeepPalette) -> Hsla {
@@ -986,7 +1001,7 @@ fn render_brand_row(palette: &BeepPalette, on_toggle_sidebar: SidebarAction) -> 
         .gap(px(10.0))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(16.0))
                 .text_color(palette.fg)
@@ -1001,43 +1016,11 @@ fn render_primary_nav(
     attention_count: usize,
     terminals_count: usize,
     palette: &BeepPalette,
+    on_new_session: SidebarAction,
     on_open_palette: SidebarAction,
     on_navigate: NavigateAction,
 ) -> AnyElement {
     let palette = *palette;
-    let hover_bg = sidebar_hover_fill(&palette);
-
-    let search_row = div()
-        .id("sidebar-nav-search")
-        .w_full()
-        .h(px(NAV_ROW_HEIGHT_PX))
-        .px(px(8.0))
-        .rounded(px(RADIUS_SM))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .on_click(move |_, window, cx| on_open_palette(window, cx))
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(icons::search(palette.muted))
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(13.0))
-                        .text_color(sidebar_item_color(false, &palette))
-                        .child("Search"),
-                ),
-        )
-        .child(render_shortcut_chip(SHORTCUT_SEARCH, &palette));
 
     let home_trailing = (attention_count > 0).then(|| render_hot_count(attention_count, &palette));
     let terms_trailing =
@@ -1048,7 +1031,22 @@ fn render_primary_nav(
         .flex()
         .flex_col()
         .gap(px(1.0))
-        .child(search_row)
+        .child(render_action_nav_row(
+            "sidebar-nav-new",
+            icons::render_glyph(icons::UiGlyph::Write, 14.0, palette.muted),
+            "New conversation",
+            SHORTCUT_NEW,
+            &palette,
+            on_new_session,
+        ))
+        .child(render_action_nav_row(
+            "sidebar-nav-search",
+            icons::search(palette.muted),
+            "Search",
+            SHORTCUT_SEARCH,
+            &palette,
+            on_open_palette,
+        ))
         .child(render_screen_nav_row(
             "sidebar-nav-home",
             MainScreen::Home,
@@ -1082,6 +1080,51 @@ fn render_primary_nav(
             &palette,
             on_navigate,
         ))
+        .into_any_element()
+}
+
+/// A link that acts at once instead of opening a page.
+fn render_action_nav_row(
+    id: &'static str,
+    icon: AnyElement,
+    name: &'static str,
+    shortcut: &'static str,
+    palette: &BeepPalette,
+    on_click: SidebarAction,
+) -> AnyElement {
+    let hover_bg = sidebar_hover_fill(palette);
+
+    div()
+        .id(id)
+        .w_full()
+        .h(px(NAV_ROW_HEIGHT_PX))
+        .px(px(8.0))
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon)
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(13.0))
+                        .text_color(sidebar_item_color(false, palette))
+                        .child(name),
+                ),
+        )
+        .child(render_shortcut_chip(shortcut, palette))
         .into_any_element()
 }
 
@@ -1134,7 +1177,7 @@ fn render_screen_nav_row(
             .pl(px(6.0))
             .pr(px(8.0))
             .border_l_2()
-            .border_color(palette.accent)
+            .border_color(sidebar_mark(&palette))
             .bg(active_bg);
     } else {
         row = row.px(px(8.0)).hover(move |s| s.bg(hover_bg));
@@ -1159,7 +1202,7 @@ fn render_pinned_section(
         .flex()
         .flex_col()
         .gap(px(1.0))
-        .child(render_section_header("PINNED", None, None, palette));
+        .child(render_section_header("Pinned", None, None, palette));
 
     for project in pinned {
         let is_selected = is_project_selected(active_screen, selected_project, &project.id);
@@ -1196,7 +1239,7 @@ fn render_projects_section(
         .flex_col()
         .gap(px(1.0))
         .child(render_section_header(
-            "PROJECTS",
+            "Projects",
             Some(("sidebar-section-projects", title_action)),
             Some(("sidebar-add-project-btn", plus_action)),
             palette,
@@ -1318,7 +1361,7 @@ fn render_group_heading_row(
             .pl(px(6.0))
             .pr(px(8.0))
             .border_l_2()
-            .border_color(palette.accent)
+            .border_color(sidebar_mark(&palette))
             .bg(active_bg);
     } else {
         row = row.px(px(8.0)).hover(move |s| s.text_color(palette.fg));
@@ -1381,7 +1424,7 @@ fn render_project_row(
             .pl(px(base_left_pad - 2.0))
             .pr(px(8.0))
             .border_l_2()
-            .border_color(palette.accent)
+            .border_color(sidebar_mark(&palette))
             .bg(active_bg);
     } else {
         row = row
@@ -1416,7 +1459,7 @@ fn render_machines_section(
         .flex_col()
         .gap(px(1.0))
         .child(render_section_header(
-            "MACHINES",
+            "Machines",
             Some(("sidebar-section-machines", title_action)),
             Some(("sidebar-add-machine-btn", plus_action)),
             palette,
@@ -1493,7 +1536,7 @@ fn render_machine_row(
             .pl(px(6.0))
             .pr(px(8.0))
             .border_l_2()
-            .border_color(palette.accent)
+            .border_color(sidebar_mark(&palette))
             .bg(active_bg);
     } else {
         row = row.px(px(8.0)).hover(move |s| s.bg(hover_bg));
@@ -1519,7 +1562,7 @@ fn render_beep_section(
         .flex()
         .flex_col()
         .gap(px(1.0))
-        .child(render_section_header("BEEP", None, None, palette))
+        .child(render_section_header("Beep", None, None, palette))
         .child(render_screen_nav_row(
             "sidebar-nav-settings",
             MainScreen::Settings,
@@ -1541,21 +1584,21 @@ fn render_section_header(
     let palette = *palette;
     let hover_bg = sidebar_ctl_fill(&palette);
 
-    let label = div()
-        .font_family(mono_font())
+    let title = div()
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.5))
+        .text_size(px(label_size()))
         .text_color(palette.fg)
-        .child(title);
+        .child(label(title));
     let title_el = if let Some((id, action)) = on_title {
-        label
+        title
             .id(id)
             .cursor_pointer()
             .hover(|s| s.opacity(0.8))
             .on_click(move |_, window, cx| action(window, cx))
             .into_any_element()
     } else {
-        label.into_any_element()
+        title.into_any_element()
     };
 
     let mut header = div()
@@ -1633,7 +1676,7 @@ fn render_footer_bar(
             .min_w_0()
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .child(
                 div()
@@ -1655,7 +1698,7 @@ fn render_footer_bar(
         div()
             .min_w_0()
             .truncate()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(11.0))
             .text_color(palette.muted)
@@ -1694,7 +1737,7 @@ fn render_shortcut_chip(label: &'static str, palette: &BeepPalette) -> AnyElemen
         .bg(sidebar_kbd_fill(palette))
         .flex()
         .items_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.5))
         .text_color(palette.muted)
@@ -1712,10 +1755,10 @@ fn render_hot_count(count: usize, palette: &BeepPalette) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(11.0))
-        .text_color(Hsla::from(rgb(0xFFFFFF)))
+        .text_color(palette.bg_sidebar)
         .child(SharedString::from(count.to_string()))
         .into_any_element()
 }
@@ -1727,7 +1770,7 @@ fn render_muted_count(count: usize, palette: &BeepPalette) -> AnyElement {
 fn render_muted_count_label(label: SharedString, palette: &BeepPalette) -> AnyElement {
     div()
         .flex_shrink_0()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(palette.dim)

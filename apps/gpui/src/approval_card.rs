@@ -332,7 +332,7 @@ pub fn render_approval_card(
 fn card_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
     if palette.dark {
         (
-            Hsla::from(rgb(0x161719)),
+            palette.bg_surface,
             Hsla::from(rgb(0xFFFFFF)).opacity(0.09),
             palette.bg_base,
         )
@@ -435,7 +435,7 @@ fn button_paint(tone: ApprovalButtonTone, palette: &BeepPalette) -> ButtonPaint 
             hover_bg: palette.accent.opacity(0.88),
             border: Hsla::transparent_black(),
             hover_border: Hsla::transparent_black(),
-            fg: Hsla::from(rgb(0xFFFFFF)),
+            fg: palette.on_accent,
         },
         ApprovalButtonTone::Secondary => ButtonPaint {
             bg: palette.dark_tint(0.07, palette.bg_elevated),
@@ -472,8 +472,8 @@ fn option_tooltip_text(
 fn render_kbd_chip(label: &'static str, on_primary: bool, palette: &BeepPalette) -> AnyElement {
     let (chip_bg, chip_fg) = if on_primary {
         (
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.18),
-            Hsla::from(rgb(0xFFFFFF)).opacity(0.92),
+            palette.on_accent.opacity(0.14),
+            palette.on_accent.opacity(0.92),
         )
     } else {
         (palette.dark_tint(0.09, palette.bg_selected), palette.muted)
@@ -614,7 +614,7 @@ fn render_option_button(
 
             if let Some(num) = choice_number {
                 let num_color = if opt.is_primary {
-                    Hsla::from(rgb(0xFFFFFF)).opacity(0.75)
+                    palette.on_accent.opacity(0.75)
                 } else {
                     palette.dim
                 };
@@ -641,12 +641,12 @@ fn render_option_button(
         }
         ApprovalOptionLayout::Stacked => {
             let desc_color = if opt.is_primary {
-                Hsla::from(rgb(0xFFFFFF)).opacity(0.82)
+                palette.on_accent.opacity(0.82)
             } else {
                 palette.muted
             };
             let num_color = if opt.is_primary {
-                Hsla::from(rgb(0xFFFFFF)).opacity(0.78)
+                palette.on_accent.opacity(0.78)
             } else {
                 palette.dim
             };
@@ -858,7 +858,7 @@ mod tests {
     fn linear_dark_surfaces_and_button_tones_match_original_beep_spec() {
         let dark = BeepPalette::dark();
         let (card_bg, card_border, command_bg) = card_surface_colors(&dark);
-        assert_eq!(card_bg, Hsla::from(rgb(0x161719)));
+        assert_eq!(card_bg, dark.bg_surface);
         assert_eq!(card_border, Hsla::from(rgb(0xFFFFFF)).opacity(0.09));
         assert_eq!(command_bg, dark.bg_base);
         assert_eq!(CTL_HEIGHT_PX, 26.0);
@@ -881,9 +881,9 @@ mod tests {
         assert_eq!(classify_button_tone(&resolved[2]), ApprovalButtonTone::Deny);
 
         let allow_paint = button_paint(ApprovalButtonTone::Primary, &dark);
-        assert_eq!(allow_paint.bg, Hsla::from(rgb(0x5E6AD2)));
+        assert_eq!(allow_paint.bg, dark.accent);
         assert_eq!(allow_paint.border, Hsla::transparent_black());
-        assert_eq!(allow_paint.fg, Hsla::from(rgb(0xFFFFFF)));
+        assert_eq!(allow_paint.fg, dark.on_accent);
 
         let secondary_paint = button_paint(ApprovalButtonTone::Secondary, &dark);
         assert_eq!(secondary_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.07));
@@ -893,7 +893,7 @@ mod tests {
         let deny_paint = button_paint(ApprovalButtonTone::Deny, &dark);
         assert_eq!(deny_paint.bg, Hsla::from(rgb(0xFFFFFF)).opacity(0.07));
         assert_eq!(deny_paint.border, Hsla::transparent_black());
-        assert_eq!(deny_paint.fg, Hsla::from(rgb(0xEB5757)));
+        assert_eq!(deny_paint.fg, dark.err);
 
         let multi_choice = vec![
             ApprovalOption::new("desktop", "Desktop", true),

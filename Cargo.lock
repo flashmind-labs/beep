@@ -1187,6 +1187,7 @@ dependencies = [
  "cc",
  "chrono",
  "dirs 7.0.0",
+ "fastrand",
  "ghostty-vt",
  "glam",
  "global-hotkey",

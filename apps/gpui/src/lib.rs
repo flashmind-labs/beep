@@ -26,6 +26,7 @@ mod plugin_view;
 pub mod projects_view;
 mod remotes;
 mod report_view;
+mod session_intro;
 pub mod settings_view;
 mod shared_settings;
 pub mod shortcuts;

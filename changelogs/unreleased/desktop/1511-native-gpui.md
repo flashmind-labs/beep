@@ -22,6 +22,10 @@
 - Desktop: Drag file and chat tabs below the conversation or between right panes, and right-click tabs for placement options.
 - Desktop: Keep stashed project drafts between sessions and filter the Needs you list.
 - Desktop: Choose another agent, model and reasoning level to continue a conversation.
+- Desktop: A conversation has the whole window. The button beside its title, or Shift+Cmd+E, brings back the left column with that project's sessions, and Back returns to the page you came from. Turn it off in Settings, General.
+- Desktop: The new default look is Calm. The previous look is Linear in Settings, General.
+- Desktop: New conversations open on a centered field with one button for the agent, model and machine. Pick another project under the heading.
+- Desktop: Files and Changes start folded to a strip at the right edge. The header shows the lines the agent changed, and its menu has the tabs, tokens, spend and shortcuts.
 
 ### Fixed
 

@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, label, sans_font};
 
 /// Fixed width of the centered `.cc-pal` Command Palette dialog (`560px`).
 pub const PALETTE_WIDTH_PX: f32 = 560.0;
@@ -98,9 +98,9 @@ impl PaletteEntryKind {
     /// Uppercase `11.5px` medium section heading label for this group.
     pub const fn section_label(self) -> &'static str {
         match self {
-            Self::Session => "SESSIONS",
-            Self::Project => "PROJECTS",
-            Self::Action => "ACTIONS",
+            Self::Session => "Sessions",
+            Self::Project => "Projects",
+            Self::Action => "Actions",
         }
     }
 }
@@ -238,11 +238,7 @@ pub const fn action_glyph(command: &PaletteCommand) -> UiGlyph {
 
 /// Panel fill for the command palette and keyboard shortcuts.
 pub fn palette_panel_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        rgb(0x141519).into()
-    } else {
-        palette.bg_surface
-    }
+    palette.bg_surface
 }
 
 /// Outer hairline for floating keyboard panels.
@@ -1712,7 +1708,7 @@ impl Render for CommandPalette {
                     }))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(10.5))
                             .text_color(palette.muted)
                             .child("←"),
@@ -1721,7 +1717,7 @@ impl Render for CommandPalette {
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(11.0))
                             .text_color(palette.fg)
@@ -1787,7 +1783,7 @@ impl Render for CommandPalette {
                 if show_header {
                     let header_text = match &drilldown_chip {
                         Some(chip) => SharedString::from(chip.to_ascii_uppercase()),
-                        None => SharedString::from(entry.kind.section_label()),
+                        None => label(entry.kind.section_label()),
                     };
                     list = list.child(render_section_label(header_text, idx == 0, &palette));
                 }
@@ -1815,7 +1811,7 @@ impl Render for CommandPalette {
                         .w_full()
                         .px(px(10.0))
                         .py(px(6.0))
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.dim)
@@ -1983,7 +1979,7 @@ impl CommandPalette {
                     .min_w_0()
                     .truncate()
                     .font_family(if entry.subtitle_is_path {
-                        mono_font()
+                        chrome_font()
                     } else {
                         sans_font()
                     })
@@ -2062,7 +2058,7 @@ fn render_section_label(label: SharedString, is_first: bool, palette: &BeepPalet
         .flex()
         .items_center()
         .truncate()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(10.5))
         .text_color(palette.dim)
@@ -2136,7 +2132,7 @@ fn render_entry_trailing(
                 .child(render_kbd_key("→", is_selected, palette))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(10.5))
                         .text_color(if is_selected {
@@ -2224,7 +2220,7 @@ fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElem
         .bg(palette_kbd_bg(palette))
         .border_1()
         .border_color(palette_kbd_border(palette, selected))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(10.5))
         .text_color(fg)
@@ -2234,7 +2230,7 @@ fn render_kbd_key(label: &str, selected: bool, palette: &BeepPalette) -> AnyElem
 
 fn render_footer_dot(palette: &BeepPalette) -> AnyElement {
     div()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(10.5))
         .text_color(palette.dim.opacity(0.75))
         .child("·")
@@ -2255,7 +2251,7 @@ fn render_footer_pair(
         .child(render_kbd_key(key_cap, false, palette))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.dim)
@@ -2770,13 +2766,13 @@ mod tests {
 
     #[test]
     fn cc_pal_surface_ladder_icons_and_sections_match_beep_spec() {
-        let dark = BeepPalette::dark();
+        let dark = BeepPalette::linear();
         assert_eq!(PALETTE_WIDTH_PX, 560.0);
         assert_eq!(PALETTE_SEARCH_HEIGHT_PX, 40.0);
         assert_eq!(PALETTE_ROW_HEIGHT_PX, 32.0);
         assert_eq!(PALETTE_ACCENT_BAR_WIDTH_PX, 2.0);
 
-        assert_eq!(palette_panel_bg(&dark), Hsla::from(rgb(0x141519)));
+        assert_eq!(palette_panel_bg(&dark), dark.bg_surface);
         assert_eq!(
             palette_panel_bg(&BeepPalette::light()),
             BeepPalette::light().bg_surface
@@ -2799,9 +2795,9 @@ mod tests {
         );
         assert_eq!(palette_kbd_border(&dark, true), dark.border_strong);
 
-        assert_eq!(PaletteEntryKind::Session.section_label(), "SESSIONS");
-        assert_eq!(PaletteEntryKind::Project.section_label(), "PROJECTS");
-        assert_eq!(PaletteEntryKind::Action.section_label(), "ACTIONS");
+        assert_eq!(PaletteEntryKind::Session.section_label(), "Sessions");
+        assert_eq!(PaletteEntryKind::Project.section_label(), "Projects");
+        assert_eq!(PaletteEntryKind::Action.section_label(), "Actions");
 
         assert_eq!(split_shortcut_keys("Cmd+N"), vec!["Cmd", "N"]);
         assert_eq!(split_shortcut_keys("Cmd+,"), vec!["Cmd", ","]);

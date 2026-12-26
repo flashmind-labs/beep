@@ -1407,6 +1407,15 @@ impl ComposerPickerState {
             .unwrap_or_default()
     }
 
+    /// The machine a new conversation starts on, unless it is this computer.
+    fn machine_elsewhere(&self, machines: &[MachineSummary]) -> Option<String> {
+        let selected = self.resolved_machine_id(machines);
+        machines
+            .iter()
+            .find(|machine| machine.id == selected && !machine.is_local)
+            .map(|machine| machine.name.clone())
+    }
+
     fn resolved_machine_label(&self, machines: &[MachineSummary]) -> (String, bool) {
         let selected = self
             .selected_machine_id
@@ -1610,7 +1619,6 @@ pub struct Composer {
     just_stashed: bool,
     attachment_notice: Option<String>,
     prewarmed: bool,
-    show_more_hints: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1738,7 +1746,6 @@ impl Composer {
             just_stashed: false,
             attachment_notice: None,
             prewarmed: false,
-            show_more_hints: false,
             _subscriptions: vec![sub, search_sub, voice_sub],
         }
     }
@@ -2833,6 +2840,21 @@ impl Composer {
         cx.notify();
     }
 
+    /// Shows the project's stashed messages above the field, or hides them.
+    pub(crate) fn toggle_stash(&mut self, cx: &mut Context<Self>) {
+        self.just_stashed = false;
+        if self.stash_panel.take().is_none() {
+            self.show_stash(None, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Puts the draft aside for this project, as Ctrl+S does.
+    pub(crate) fn stash_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stash_draft(false, None, window, cx);
+    }
+
     fn stash_draft(
         &mut self,
         pop: bool,
@@ -3274,9 +3296,9 @@ impl Composer {
     ) -> Stateful<Div> {
         let (label_fg, msg_fg, when_fg, action_fg, action_hover_fg) = if palette.dark {
             (
-                Hsla::from(rgb(0x7a808c)),
+                palette.muted,
                 Hsla::from(rgb(0xcfd4dc)),
-                Hsla::from(rgb(0x6e737e)),
+                palette.dim,
                 Hsla::from(rgb(0x9aa0aa)),
                 Hsla::from(rgb(0xffffff)),
             )
@@ -3541,14 +3563,14 @@ impl Composer {
         };
 
         let deep_bg = if palette.dark {
-            Hsla::from(rgb(0x101114))
+            palette.bg_base
         } else {
             palette.bg_surface
         };
         let border_col = palette.border;
         let rail_active_bg = palette.fg.opacity(0.09);
         let rail_hover_bg = palette.fg.opacity(0.05);
-        let row_active_bg = palette.accent.opacity(0.14);
+        let row_active_bg = palette.selection();
         let row_hi_bg = palette.fg.opacity(0.08);
         let row_hi_border = palette.accent.opacity(0.45);
         let think_hover_bg = palette.fg.opacity(0.04);
@@ -3980,7 +4002,11 @@ impl Composer {
             .text_color(palette.dim)
             .child(picker_footer_hint("\u{2191}\u{2193}", "move", palette))
             .child(picker_footer_hint("\u{21b5}", "choose", palette))
-            .child(picker_footer_hint("esc", "close", palette));
+            .child(picker_footer_hint("esc", "close", palette))
+            .children(
+                matches!(self.picker.target, ComposerTarget::NewDraft { .. })
+                    .then(|| self.render_machine_button(palette, cx)),
+            );
 
         let shade_color = if palette.dark {
             Hsla::from(rgb(0x000000)).opacity(0.50)
@@ -4022,6 +4048,41 @@ impl Composer {
                     .with_easing(cubic_bezier(0.23, 1.0, 0.32, 1.0)),
                 |panel, delta| panel.opacity(delta),
             )
+            .into_any_element()
+    }
+
+    /// Where a new conversation runs, at the end of the picker.
+    fn render_machine_button(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+        let (name, online) = self.resolved_machine_label();
+        let hover = palette.hover;
+
+        div()
+            .id("composer-machine-cycle")
+            .debug_selector(|| "machine-picker".into())
+            .ml_auto()
+            .h(px(22.0))
+            .px(px(6.0))
+            .rounded(px(RADIUS_XS))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(12.0))
+            .font_family(sans_font())
+            .text_color(palette.fg)
+            .child(
+                div()
+                    .size(px(6.0))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(if online { palette.ok } else { palette.dim }),
+            )
+            .child(div().max_w(px(180.0)).truncate().child(name))
+            .child(icons::chevron_down(palette.dim))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_menu(ComposerMenu::Machine, window, cx);
+            }))
             .into_any_element()
     }
 
@@ -4068,7 +4129,7 @@ impl Composer {
                 })),
             );
         }
-        self.menu_panel("composer-machine-menu", "MACHINE", 224.0, list, palette, cx)
+        self.menu_panel("composer-machine-menu", "Machine", 224.0, list, palette, cx)
     }
 
     fn menu_list(&self, id: &'static str, count: usize) -> Stateful<Div> {
@@ -4098,9 +4159,9 @@ impl Composer {
     ) -> AnyElement {
         let (background, border, dim) = if palette.dark {
             (
-                Hsla::from(rgb(0x18191E)).opacity(0.98),
+                palette.bg_elevated.opacity(0.98),
                 Hsla::from(rgb(0xffffff)).opacity(0.11),
-                Hsla::from(rgb(0x666b76)),
+                palette.dim,
             )
         } else {
             (palette.bg_surface, palette.border_strong, palette.dim)
@@ -4179,7 +4240,7 @@ fn picker_model_row(
     highlighted: bool,
     palette: &BeepPalette,
 ) -> Div {
-    let selected_fill = palette.accent.opacity(0.14);
+    let selected_fill = palette.selection();
     let hi_fill = palette.fg.opacity(0.08);
     let hi_border = palette.accent.opacity(0.45);
     let transparent_border = Hsla::default().opacity(0.0);
@@ -4325,8 +4386,12 @@ impl Render for Composer {
         let pill_model_label =
             format_model_pill_label(&model_name, &agent_id, active_effort.as_deref());
 
-        let desired_placeholder =
-            SharedString::from(format!("Message {}", display_agent_name(&agent_id)));
+        let desired_placeholder = match self.picker.target {
+            ComposerTarget::NewDraft { .. } => SharedString::from("Describe the task"),
+            ComposerTarget::Existing { .. } => {
+                SharedString::from(format!("Message {}", display_agent_name(&agent_id)))
+            }
+        };
         if self.placeholder != desired_placeholder {
             self.placeholder = desired_placeholder.clone();
             self.input.update(cx, |state, cx| {
@@ -4356,7 +4421,7 @@ impl Render for Composer {
             .is_focused(window);
 
         let bar_bg = if palette.dark {
-            Hsla::from(rgb(0x141519)).opacity(0.96)
+            palette.bg_surface.opacity(0.96)
         } else {
             palette.elevated
         };
@@ -4368,16 +4433,8 @@ impl Render for Composer {
             palette.border
         };
 
-        let muted = if palette.dark {
-            Hsla::from(rgb(0x8a8f98))
-        } else {
-            palette.muted
-        };
-        let hint_color = if palette.dark {
-            Hsla::from(rgb(0x5e636d))
-        } else {
-            palette.dim
-        };
+        let muted = palette.muted;
+        let hint_color = palette.dim;
         let attach_btn = div()
             .h(px(26.0))
             .flex_shrink_0()
@@ -4403,12 +4460,16 @@ impl Render for Composer {
             );
 
         let weak_for_paste = cx.weak_entity();
+        let starting = matches!(self.picker.target, ComposerTarget::NewDraft { .. });
         let input_el = div()
             .flex_1()
             .min_w_0()
-            .min_h(px(26.0))
+            .min_h(px(if starting { 72.0 } else { 26.0 }))
             .flex()
-            .items_center()
+            .map(|field| match starting {
+                true => field.items_start(),
+                false => field.items_center(),
+            })
             .child(
                 Textarea::new(&self.input)
                     .appearance(false)
@@ -4435,62 +4496,17 @@ impl Render for Composer {
             .gap(px(5.0))
             .flex_shrink_0();
 
-        if matches!(self.picker.target, ComposerTarget::NewDraft { .. }) {
-            let (machine_label, machine_online) = self.resolved_machine_label();
-            let machine_menu_open = self.picker.open_menu == Some(ComposerMenu::Machine);
-
-            let mut machine_btn = div()
-                .id("composer-machine-cycle")
-                .debug_selector(|| "machine-picker".into())
-                .h(px(24.0))
-                .px(px(6.0))
-                .rounded(px(RADIUS_XS))
-                .cursor_pointer()
-                .when(machine_menu_open, |s| s.bg(palette.active_pill))
-                .hover(move |s| s.bg(palette.hover))
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(if machine_online {
-                            palette.ok
-                        } else {
-                            palette.dim
-                        }),
-                )
-                .child(
-                    div()
-                        .max_w(px(120.0))
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font())
-                        .text_size(px(12.5))
-                        .text_color(if machine_menu_open {
-                            palette.fg
-                        } else {
-                            palette.muted
-                        })
-                        .child(SharedString::from(machine_label)),
-                )
-                .child(icons::chevron_down(palette.dim));
-
-            if !machine_menu_open {
-                machine_btn = machine_btn.on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_menu(ComposerMenu::Machine, window, cx);
-                }));
-            }
-
-            let mut machine_anchor = div().relative().flex_shrink_0().child(machine_btn);
-            if machine_menu_open {
-                let popover = self.render_machine_menu_popover(&palette, cx);
-                machine_anchor = machine_anchor.child(deferred(popover).with_priority(20));
-            }
-            right_controls = right_controls.child(machine_anchor);
+        // A new conversation picks its machine in the same menu, which the button names when it
+        // is not this computer.
+        let elsewhere = matches!(self.picker.target, ComposerTarget::NewDraft { .. })
+            .then(|| {
+                self.picker
+                    .machine_elsewhere(&self.controller.machines_arc())
+            })
+            .flatten();
+        if self.picker.open_menu == Some(ComposerMenu::Machine) {
+            let popover = self.render_machine_menu_popover(&palette, cx);
+            right_controls = right_controls.child(deferred(popover).with_priority(20));
         }
 
         let model_menu_open = self.picker.open_menu == Some(ComposerMenu::Model);
@@ -4523,6 +4539,15 @@ impl Render for Composer {
                     })
                     .child(SharedString::from(pill_model_label)),
             )
+            .children(elsewhere.map(|machine| {
+                div()
+                    .max_w(px(140.0))
+                    .truncate()
+                    .font_family(sans_font())
+                    .text_size(px(12.5))
+                    .text_color(palette.muted)
+                    .child(format!("on {machine}"))
+            }))
             .child(icons::chevron_down(palette.dim));
 
         if !model_menu_open {
@@ -4538,7 +4563,7 @@ impl Render for Composer {
         let show_stop = !has_content && session_running;
         let enabled = has_content || show_stop;
         let (action_bg, action_fg) = if enabled {
-            (Hsla::from(rgb(0xe6e8ec)), Hsla::from(rgb(0x141519)))
+            (palette.accent, palette.on_accent)
         } else if palette.dark {
             (Hsla::from(rgb(0xffffff)).opacity(0.06), palette.dim)
         } else {
@@ -4612,7 +4637,13 @@ impl Render for Composer {
         let mut container = div()
             .id("composer-card")
             .w_full()
-            .min_h(px(44.0))
+            .min_h(px(
+                if matches!(self.picker.target, ComposerTarget::NewDraft { .. }) {
+                    96.0
+                } else {
+                    44.0
+                },
+            ))
             .flex()
             .flex_col()
             .justify_center()
@@ -4771,71 +4802,22 @@ impl Render for Composer {
 
         container = container.child(main_row);
 
-        let hints_left_text = if self.show_more_hints {
-            "⇧Tab mode   ⌘. stop   esc back   ⌘2 files   ⌘3 changes   ⌘4 artifacts"
-        } else {
-            "⇧Tab mode   ⌘. stop   esc back"
-        };
-        let hints_right_text = if self.show_more_hints {
-            "Show less"
-        } else {
-            "Show more"
-        };
-
-        let hints_bar = div()
-            .w_full()
-            .h(px(22.0))
-            .px(px(4.0))
-            .pt(px(5.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(hint_color)
-                    .child(hints_left_text),
-            )
-            .child(div().flex_1())
-            .child(
+        // Under the field, only what needs the user. The other keys are in the shortcuts sheet.
+        let stashed = (self.just_stashed || self.stash_panel.is_some()).then(|| {
+            div().w_full().h(px(22.0)).px(px(4.0)).pt(px(5.0)).child(
                 div()
                     .id("stash-toggle")
                     .text_size(px(11.))
                     .text_color(hint_color)
                     .cursor_pointer()
                     .child(if self.just_stashed {
-                        "Stashed · Ctrl+P"
+                        "Stashed · Ctrl+P brings it back"
                     } else {
-                        "Stash"
+                        "Hide stashed messages"
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.just_stashed = false;
-                        if this.stash_panel.take().is_none() {
-                            this.show_stash(None, cx);
-                        } else {
-                            cx.notify();
-                        }
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_stash(cx))),
             )
-            .child(
-                div()
-                    .id("composer-hints-show-more")
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .font_family(mono_font())
-                    .text_size(px(11.0))
-                    .text_color(hint_color)
-                    .hover(move |s| s.text_color(palette.muted))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_more_hints = !this.show_more_hints;
-                        cx.notify();
-                    }))
-                    .child(hints_right_text),
-            );
+        });
 
         let stash = self.stash_panel.as_ref().map(|entries| {
             let mut panel = div()
@@ -4935,7 +4917,7 @@ impl Render for Composer {
             .when_some(stash, |root, panel| root.child(panel))
             .when_some(steer_queue, |root, queue| root.child(queue))
             .child(container)
-            .child(hints_bar)
+            .children(stashed)
     }
 }
 
@@ -5097,7 +5079,11 @@ mod tests {
             )
         });
         cx.run_until_parked();
-        let machine = cx.debug_bounds("machine-picker").expect("machine chip");
+        // One button holds the agent, the model and the machine.
+        assert!(cx.debug_bounds("machine-picker").is_none());
+        let agent = cx.debug_bounds("model-picker").expect("agent button");
+        cx.simulate_click(agent.center(), Modifiers::default());
+        let machine = cx.debug_bounds("machine-picker").expect("machine button");
         cx.simulate_click(machine.center(), Modifiers::default());
         let remote = cx.debug_bounds("gpu-box-preview").expect("remote machine");
         assert_eq!(remote.size.height, px(30.0));

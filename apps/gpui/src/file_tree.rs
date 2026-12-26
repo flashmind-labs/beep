@@ -18,10 +18,10 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollStrategy, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, point, px, rgb, size,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollStrategy,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, point, px, rgb, size,
 };
 
 use crate::icons::{self, UiGlyph};
@@ -2024,7 +2024,7 @@ impl FileTreePane {
             checkbox_box = checkbox_box
                 .bg(palette.accent)
                 .border_color(palette.accent)
-                .child(icons::check(Hsla::white()));
+                .child(icons::check(palette.on_accent));
         } else {
             checkbox_box = checkbox_box.border_color(palette.dark_tint(0.22, palette.dim));
         }
@@ -2104,11 +2104,7 @@ impl FileTreePane {
             .gap(px(8.0))
             .font_family(mono_font())
             .text_size(px(11.0))
-            .text_color(if palette.dark {
-                rgb(0x727782).into()
-            } else {
-                palette.muted
-            })
+            .text_color(palette.muted)
             .child(
                 div()
                     .flex_1()
@@ -2141,11 +2137,7 @@ impl FileTreePane {
         }
 
         let selected_count = self.visible_selected_count();
-        let default_dim = if palette.dark {
-            rgb(0x525762).into()
-        } else {
-            palette.dim
-        };
+        let default_dim = palette.dim;
         let active_meta_color = if palette.dark {
             rgb(0x9BA1AE).into()
         } else {
@@ -2241,8 +2233,6 @@ impl FileTreePane {
 
         let glyph_color = if is_selected {
             palette.accent
-        } else if palette.dark {
-            rgb(0x7B808A).into()
         } else {
             palette.muted
         };

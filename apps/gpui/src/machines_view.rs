@@ -15,7 +15,9 @@ use gpui_kit::{
 
 use crate::icons::{self, UiGlyph, format_bytes_compact};
 use crate::status::STATUS_SLOT_PX;
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, chrome_font, label, mono_font, sans_font,
+};
 
 /// Fixed height of the Machines top page header (`42px`).
 pub const MACHINES_HEADER_HEIGHT_PX: f32 = 42.0;
@@ -286,7 +288,7 @@ fn render_header(summary: &str, banner: Option<&MeshBanner>, palette: &BeepPalet
                 .border_1()
                 .border_color(color.opacity(0.35))
                 .bg(color.opacity(0.10))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(color)
                 .child(label),
@@ -366,15 +368,15 @@ fn render_machines_section(
         .gap(px(6.0))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(10.5))
                 .text_color(palette.dim)
-                .child("PAIRED MACHINES"),
+                .child(label("Paired machines")),
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(machines.len().to_string())),
@@ -462,7 +464,7 @@ impl RenderOnce for MachineCardRow {
             identity = identity.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(SharedString::from(platform)),
@@ -494,7 +496,7 @@ impl RenderOnce for MachineCardRow {
                     .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(palette.ok))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(palette.fg)
                             .child(SharedString::from(label)),
@@ -503,7 +505,7 @@ impl RenderOnce for MachineCardRow {
         } else {
             right_controls = right_controls.child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(if machine.online {
                         palette.muted
@@ -626,7 +628,7 @@ impl RenderOnce for MachineCardRow {
                     ))
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(if machine.online {
                                 palette.fg
@@ -781,7 +783,7 @@ fn render_badge_pill(label: &str, palette: &BeepPalette) -> AnyElement {
         .bg(palette.dark_tint(0.045, palette.bg_elevated))
         .border_1()
         .border_color(palette.border)
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(10.5))
         .line_height(px(17.0))
         .text_color(palette.muted)
@@ -800,7 +802,7 @@ fn render_disk_stat(machine: &MachineSummary, palette: &BeepPalette) -> Option<A
         .gap(px(8.0))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(free_label)),

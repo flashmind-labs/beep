@@ -13,7 +13,7 @@ use gpui_kit::{
 use crate::icons;
 use crate::painted_art;
 use crate::terminal::{TERMINAL_HEADER_HEIGHT_PX, TerminalPane};
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_XS, chrome_font, sans_font};
 
 /// Fixed height of the Terminals top page header (`40px`).
 pub const TERMINALS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -209,7 +209,7 @@ fn new_terminal_button(
         (
             palette.accent,
             palette.accent.opacity(0.88),
-            Hsla::from(rgb(0xFFFFFF)),
+            palette.on_accent,
             FontWeight::SEMIBOLD,
         )
     } else {
@@ -277,7 +277,7 @@ fn render_header(
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .truncate()
@@ -343,7 +343,7 @@ fn render_left_rail(
             div()
                 .px(px(9.0))
                 .py(px(8.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child("No machines linked yet."),
@@ -416,7 +416,7 @@ fn render_machine_group(
                 .child(
                     div()
                         .truncate()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(11.0))
                         .text_color(if group.online {
@@ -447,7 +447,7 @@ fn render_machine_group(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.muted)
                 .tooltip(|window, cx| {
@@ -471,7 +471,7 @@ fn render_machine_group(
             div()
                 .px(px(9.0))
                 .py(px(4.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child("No terminals."),
@@ -497,7 +497,7 @@ fn render_machine_group(
                 div()
                     .px(px(9.0))
                     .pt(px(2.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .line_height(px(15.0))
@@ -555,7 +555,7 @@ fn render_terminal_row(
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(12.5))
                 .text_color(palette.fg)
@@ -568,7 +568,7 @@ fn render_terminal_row(
                 .py(px(1.0))
                 .rounded(px(3.0))
                 .bg(badge_bg)
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.0))
                 .line_height(px(13.0))
                 .text_color(badge_fg)
@@ -583,7 +583,7 @@ fn render_terminal_row(
         .pl(px(15.0))
         .w_full()
         .truncate()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.0))
         .text_color(palette.muted)
         .child(where_line.to_owned());
@@ -805,7 +805,7 @@ fn render_right_pane(
             .child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12.5))
                     .text_color(palette.fg)
@@ -815,7 +815,7 @@ fn render_right_pane(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.5))
                     .text_color(palette.muted)
                     .child(format!("{local_machine} · {cwd_label}")),
@@ -831,7 +831,7 @@ fn render_right_pane(
             } else {
                 palette.bg_hover
             })
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(10.5))
             .text_color(if is_running {
                 palette.ok
@@ -909,7 +909,7 @@ fn render_right_pane(
             .items_center()
             .justify_between()
             .gap(px(10.0))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.muted)
             .child(

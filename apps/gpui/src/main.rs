@@ -304,6 +304,7 @@ fn main() -> Result<()> {
         .run(move |cx| {
             gpui_kit::init(cx);
             let preferences = beep_gpui::workspace::DesktopPreferences::load(&data_dir);
+            preferences.skin.set_current();
             apply_beep_theme(preferences.dark, cx);
 
             cx.on_action(|_: &Quit, cx| cx.quit());

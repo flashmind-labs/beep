@@ -1257,7 +1257,7 @@ impl DiffPane {
 
         if !binary_left_out {
             let hover_bg = if palette_copy.dark {
-                Hsla::from(rgb(0x212328))
+                palette.bg_elevated
             } else {
                 palette_copy.bg_hover
             };
@@ -2111,7 +2111,7 @@ fn file_header(
     let status_color = status.color(palette);
     let base_bg = if palette.dark {
         if is_focused {
-            Hsla::from(rgb(0x1E2028))
+            palette.bg_surface
         } else {
             palette.bg_elevated
         }

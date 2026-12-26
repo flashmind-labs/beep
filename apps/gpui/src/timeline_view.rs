@@ -26,7 +26,9 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_XS, mono_font, sans_font, swatch_color};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_XS, chrome_font, label, sans_font, swatch_color,
+};
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Timeline top page header (`40px`).
@@ -1880,7 +1882,7 @@ fn render_top_header(top_bar: &TopBarCluster<'_>, palette: &BeepPalette) -> AnyE
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child("Sessions and prompts across your machines"),
@@ -2170,7 +2172,7 @@ fn render_segment_button(
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(if active { palette.fg } else { palette.muted })
@@ -2208,12 +2210,12 @@ fn render_gantt_grid(
         .flex()
         .items_center()
         .justify_between()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(10.0))
         .text_color(palette.dim)
-        .child("SESSION")
-        .child("STATE");
+        .child(label("Session"))
+        .child(label("State"));
 
     let mut left_col = div()
         .w(px(TIMELINE_LEFT_COL_WIDTH_PX))
@@ -2350,7 +2352,7 @@ fn render_gantt_grid(
                 .hover(move |s| s.bg(palette.hover.opacity(0.65)).text_color(palette.fg))
                 .flex()
                 .items_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.muted)
@@ -2427,7 +2429,7 @@ fn render_time_axis_header(
                     .absolute()
                     .bottom(px(6.0))
                     .left(px(label_left))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(10.0))
                     .line_height(px(13.0))
@@ -2455,7 +2457,7 @@ fn render_time_axis_header(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(10.0))
                 .line_height(px(13.0))
@@ -2535,7 +2537,7 @@ fn render_left_session_cell(
         .child(
             div()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.5))
                 .line_height(px(13.0))
@@ -2633,7 +2635,7 @@ fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> Opti
             .py(px(1.0))
             .rounded(px(3.0))
             .bg(badge_fg.opacity(bg_alpha))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .font_weight(FontWeight::NORMAL)
             .text_size(px(10.0))
             .line_height(px(13.0))
@@ -2885,7 +2887,7 @@ fn render_turn_pill(
         bar_el = bar_el.child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.0))
                 .line_height(px(13.0))
@@ -3012,7 +3014,7 @@ fn render_keyboard_hints_footer(layout: &TimelineLayout, palette: &BeepPalette) 
                         .border_1()
                         .border_color(palette.border)
                         .bg(palette.elevated)
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(palette.muted)
                         .line_height(px(15.0))
@@ -3046,7 +3048,7 @@ fn render_keyboard_hints_footer(layout: &TimelineLayout, palette: &BeepPalette) 
         .flex()
         .items_center()
         .justify_between()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(11.0))
         .text_color(palette.dim)

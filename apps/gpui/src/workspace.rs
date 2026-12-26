@@ -44,8 +44,8 @@ use crate::artifact_router::{
 use crate::chat_pane::{
     CHAT_COLUMN_MAX_WIDTH_PX, ChatImageOpenCallback, ChatImageResolver, ChatImageStatus,
     ChatPaneHandlers, ChatPaneProps, MAX_INITIAL_VISIBLE_ENTRIES, SESSION_TOP_BAR_HEIGHT_PX,
-    SessionTopBarProps, ToolFoldOverride, chat_entry_matches_query, infer_worktree_branch,
-    render_chat_pane, render_session_top_bar,
+    SessionTopBarProps, StartScreen, ToolFoldOverride, chat_entry_matches_query, context_percent,
+    context_size_label, infer_worktree_branch, render_chat_pane, render_session_top_bar,
 };
 use crate::composer::{
     Composer, ComposerEvent, ComposerTarget, display_agent_name, is_supported_image_ext,
@@ -73,6 +73,7 @@ use crate::projects_view::{
     ProjectFloatingComposerProps, ProjectRailProps, ProjectTab, ProjectsView, ProjectsViewProps,
     render_project_rail,
 };
+use crate::session_intro::next_intro;
 use crate::settings_view::{
     SettingsHandlers, SettingsSection, SettingsState, SettingsViewProps, SkillPackSummary,
     render_settings_view,
@@ -91,7 +92,8 @@ use crate::svg_view::{SvgPreviewPane, qr_render_image};
 use crate::terminal::{TerminalPane, TerminalPaneEvent};
 use crate::terminals_view::{TerminalsViewHandlers, TerminalsViewProps, render_terminals_view};
 use crate::theme::{
-    BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, apply_beep_theme, mono_font, sans_font,
+    BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, Skin, apply_beep_theme, chrome_font, label,
+    mono_font, sans_font,
 };
 use crate::timeline_view::{
     TimelineKeyOutcome, TimelineLayoutInput, TimelineSplit, TimelineViewHandlers,
@@ -106,7 +108,7 @@ use crate::top_bar_popovers::{
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 
 /// Default width of the optional right dock (`Files`, `Changes`, `Artifacts`, `Subagents`, `Terminal`, `Devices`, or previews).
@@ -282,16 +284,16 @@ impl DockTabKind {
     /// Default ordered tabs mounted in the Top right dock on first launch.
     pub const DEFAULT_TOP: [Self; 4] = [Self::Files, Self::Changes, Self::Artifacts, Self::Agents];
 
-    /// Uppercase mono display label rendered inside the dock tab bar and drag ghost pill.
+    /// Label rendered inside the dock tab bar and drag ghost pill.
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Document(_) => "TAB",
-            Self::Files => "FILES",
-            Self::Changes => "CHANGES",
-            Self::Artifacts => "ARTIFACTS",
-            Self::Agents => "AGENTS",
-            Self::Terminal => "TERMINAL",
-            Self::Devices => "DEVICES",
+            Self::Document(_) => "Tab",
+            Self::Files => "Files",
+            Self::Changes => "Changes",
+            Self::Artifacts => "Artifacts",
+            Self::Agents => "Agents",
+            Self::Terminal => "Terminal",
+            Self::Devices => "Devices",
         }
     }
 
@@ -407,19 +409,20 @@ impl Drop for DragDockTabGhost {
 }
 
 impl Render for DragDockTabGhost {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = BeepPalette::current(cx);
         div()
             .px(px(10.0))
             .py(px(4.0))
             .rounded(px(RADIUS_SM))
-            .bg(Hsla::from(rgb(0x1B1C1F)))
+            .bg(palette.bg_elevated)
             .border_1()
-            .border_color(Hsla::from(rgb(0x5E6AD2)))
+            .border_color(palette.accent)
             .shadow_md()
             .font_family(mono_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.0))
-            .text_color(Hsla::from(rgb(0xF3F4F6)))
+            .text_color(palette.fg)
             .whitespace_nowrap()
             .child(self.label.clone())
     }
@@ -437,6 +440,14 @@ struct SavedDockLayout {
     below_tabs: Vec<DockTabKind>,
     #[serde(default)]
     below_height: f32,
+    /// The right pane is folded to its strip. Layouts from before it waited to be asked for
+    /// start folded.
+    #[serde(default = "folded_at_first")]
+    folded: bool,
+}
+
+const fn folded_at_first() -> bool {
+    true
 }
 
 impl Default for SavedDockLayout {
@@ -449,6 +460,7 @@ impl Default for SavedDockLayout {
             bottom_tabs: Vec::new(),
             below_tabs: vec![],
             below_height: DEFAULT_RIGHT_BOTTOM_HEIGHT_PX,
+            folded: folded_at_first(),
         }
     }
 }
@@ -500,6 +512,7 @@ impl SavedDockLayout {
             } else {
                 DEFAULT_RIGHT_BOTTOM_HEIGHT_PX
             },
+            folded: self.folded,
         }
     }
 
@@ -582,6 +595,8 @@ pub struct DesktopPreferences {
     pub window_restoration: bool,
     notifications: bool,
     push_to_talk: bool,
+    pub skin: Skin,
+    hide_sidebar_in_chats: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -591,6 +606,8 @@ impl Default for DesktopPreferences {
             window_restoration: true,
             notifications: true,
             push_to_talk: false,
+            skin: Skin::default(),
+            hide_sidebar_in_chats: true,
         }
     }
 }
@@ -757,6 +774,10 @@ pub struct BeepWorkspace {
     project_index: ProjectsView,
     seen_project_groups: HashSet<String>,
     sidebar_collapsed: bool,
+    /// What the start screen asks, until it opens again.
+    start_question: SharedString,
+    /// The left column was brought back beside a conversation that has the whole window.
+    chat_sidebar: bool,
     show_global_sidebar_in_session: bool,
     sidebar_width_px: f32,
     right_dock_width_px: f32,
@@ -916,6 +937,8 @@ impl BeepWorkspace {
         settings.agent_notifications = prefs.notifications;
         settings.window_restoration = prefs.window_restoration;
         settings.push_to_talk = prefs.push_to_talk;
+        settings.skin = prefs.skin;
+        settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
         if let Some(ref auto) = autostart
             && let Ok(enabled) = auto.is_enabled()
         {
@@ -1260,7 +1283,9 @@ impl BeepWorkspace {
         .detach();
 
         let saved_layout = SavedDockLayout::load(controller.paths().root());
-        let initial_top_dock = if saved_layout.top_tabs.contains(&DockTabKind::Files) {
+        let initial_top_dock = if saved_layout.folded {
+            RightDockMode::Closed
+        } else if saved_layout.top_tabs.contains(&DockTabKind::Files) {
             RightDockMode::Files
         } else {
             saved_layout
@@ -1299,6 +1324,8 @@ impl BeepWorkspace {
             project_index,
             seen_project_groups,
             sidebar_collapsed: false,
+            start_question: next_intro(),
+            chat_sidebar: false,
             show_global_sidebar_in_session: false,
             sidebar_width_px: saved_layout.sidebar_width_px,
             right_dock_width_px: saved_layout.right_dock_width_px,
@@ -1327,7 +1354,7 @@ impl BeepWorkspace {
             collapsed_below: None,
             extra_terminals: HashMap::new(),
             collapsed_tab: None,
-            right_dock_dismissed: false,
+            right_dock_dismissed: saved_layout.folded,
             right_dock_zoomed: false,
             selected_artifact: None,
             preview_origin: RightDockMode::Files,
@@ -1579,6 +1606,7 @@ impl BeepWorkspace {
                 self.controller.refresh_turn_history();
             }
             self.right_dock_zoomed = false;
+            self.chat_sidebar = false;
             if next != MainScreen::Session {
                 self.show_global_sidebar_in_session = false;
             }
@@ -1892,15 +1920,42 @@ impl BeepWorkspace {
 
     /// Toggles the left navigation sidebar collapsed or expanded.
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_collapsed = !self.sidebar_collapsed;
-        if self.sidebar_collapsed {
+        if self.chat_has_window() {
+            self.chat_sidebar = !self.chat_sidebar;
+        } else {
+            self.sidebar_collapsed = !self.sidebar_collapsed;
+        }
+        if self.sidebar_hidden() {
             self.show_global_sidebar_in_session = false;
         }
         cx.notify();
     }
 
+    /// Whether the conversation on screen takes the whole window, with the left column shown
+    /// only when asked for. A project's own window keeps its sessions beside it.
+    fn chat_has_window(&self) -> bool {
+        self.screen == MainScreen::Session
+            && self.settings.hide_sidebar_in_chats
+            && self.project_scope.is_none()
+    }
+
+    fn sidebar_hidden(&self) -> bool {
+        if self.chat_has_window() {
+            !self.chat_sidebar
+        } else {
+            self.sidebar_collapsed
+        }
+    }
+
+    /// Leaves the conversation for the page it was opened from.
+    fn leave_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.nav_back(window, cx) {
+            self.navigate(MainScreen::Home, cx);
+        }
+    }
+
     fn toggle_sidebar_for_shortcut(&mut self, cx: &mut Context<Self>) {
-        if self.project_scope.is_some() {
+        if self.project_scope.is_some() || self.chat_has_window() {
             self.toggle_sidebar(cx);
             return;
         }
@@ -2281,6 +2336,7 @@ impl BeepWorkspace {
 
         self.set_screen(MainScreen::Session);
         self.show_global_sidebar_in_session = false;
+        self.start_question = next_intro();
         self.new_session_mode = true;
         self.tool_fold_state = None;
         self.chat_find_match_idx = 0;
@@ -2292,17 +2348,9 @@ impl BeepWorkspace {
         {
             self.terminal
                 .update(cx, |term, _| term.set_cwd(Some(dir.clone())));
-            if !self.right_dock_dismissed && self.right_dock == RightDockMode::Closed {
-                self.restore_default_open_dock(cx);
-            }
-            if self.is_dock_mode_open(RightDockMode::Files) {
-                let root = dir.clone();
-                self.file_tree
-                    .update(cx, |pane, cx| pane.open_root(root, cx));
-            }
-        } else {
-            self.ensure_default_files_dock(cx);
         }
+        // The start page keeps its panes away until one is asked for.
+        self.set_dock_slot_mode(DockSlot::Top, RightDockMode::Closed, cx);
         self.sync_diff_pane(cx);
         self.composer.update(cx, |composer, cx| {
             composer.set_target(
@@ -2492,12 +2540,13 @@ impl BeepWorkspace {
         self.right_dock_dismissed = true;
         self.right_dock_zoomed = false;
         self.switch_right_dock(RightDockMode::Closed, cx);
+        self.save_dock_layout();
         cx.notify();
     }
 
     /// Restore the selected tab if it still belongs to this session.
     pub fn reopen_right_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         if let Some(tab) = self
             .collapsed_tab
             .take()
@@ -2513,7 +2562,7 @@ impl BeepWorkspace {
 
     /// Activates the `Files` tab in whichever dock slot (`Top` or `Bottom`) hosts `Files`.
     pub fn open_files_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         let slot = self
             .slot_for_tab(DockTabKind::Files)
             .unwrap_or(DockSlot::Top);
@@ -2524,7 +2573,7 @@ impl BeepWorkspace {
 
     /// Activates the `Changes` (`Diff`) tab immediately, refreshing only when no diff is loaded.
     pub fn open_diff_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         let had_custom_diff = self.custom_diff.take().is_some();
         let slot = self
             .slot_for_tab(DockTabKind::Changes)
@@ -2555,7 +2604,7 @@ impl BeepWorkspace {
 
     /// Activates the `Artifacts` tab in whichever dock slot hosts `Artifacts`.
     pub fn open_artifacts_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         let slot = self
             .slot_for_tab(DockTabKind::Artifacts)
             .unwrap_or(DockSlot::Top);
@@ -2565,7 +2614,7 @@ impl BeepWorkspace {
 
     /// Activates the `Subagents` (`Agents`) tab in whichever dock slot hosts `Agents`.
     pub fn open_subagents_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         let slot = self
             .slot_for_tab(DockTabKind::Agents)
             .unwrap_or(DockSlot::Top);
@@ -2575,7 +2624,7 @@ impl BeepWorkspace {
 
     /// Activates the `Devices` tab in the Right Dock without toggling it closed if already open.
     pub fn open_devices_dock(&mut self, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         if !self.has_dock_tab(DockTabKind::Devices) {
             if self.top_dock_tabs.is_empty() {
                 self.below_tabs.push(DockTabKind::Devices);
@@ -2646,7 +2695,7 @@ impl BeepWorkspace {
     }
 
     pub fn open_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         if !self.has_dock_tab(DockTabKind::Terminal) {
             if self.top_dock_tabs.is_empty() {
                 self.below_tabs.push(DockTabKind::Terminal);
@@ -2929,7 +2978,7 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
         self.selected_artifact =
             (self.preview_origin == RightDockMode::Artifacts).then(|| path.to_path_buf());
 
@@ -3131,7 +3180,7 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.right_dock_dismissed = false;
+        self.unfold_right_dock();
 
         match kind {
             ArtifactKind::Pdf => {
@@ -3285,13 +3334,19 @@ impl BeepWorkspace {
         self.set_dark_theme(!self.dark, cx);
     }
 
-    /// Sets the active dark/light Beep Linear palette and refreshes theme-sensitive textures.
+    /// Sets the active dark/light palette and refreshes theme-sensitive textures.
     pub fn set_dark_theme(&mut self, dark: bool, cx: &mut Context<Self>) {
-        if self.dark == dark {
+        self.set_look(self.settings.skin, dark, cx);
+    }
+
+    pub fn set_look(&mut self, skin: Skin, dark: bool, cx: &mut Context<Self>) {
+        if self.dark == dark && self.settings.skin == skin {
             return;
         }
         self.dark = dark;
         self.settings.dark_theme = dark;
+        self.settings.skin = skin;
+        skin.set_current();
         self.save_preferences();
         apply_beep_theme(dark, cx);
 
@@ -3336,6 +3391,8 @@ impl BeepWorkspace {
             notifications: self.settings.agent_notifications,
             window_restoration: self.settings.window_restoration,
             push_to_talk: self.settings.push_to_talk,
+            skin: self.settings.skin,
+            hide_sidebar_in_chats: self.settings.hide_sidebar_in_chats,
         };
         if let Err(error) = prefs.save(self.controller.paths().root()) {
             self.last_error = Some(format!("Could not save preferences: {error}"));
@@ -3431,6 +3488,7 @@ impl BeepWorkspace {
             bottom_tabs: self.bottom_dock_tabs.clone(),
             below_tabs: self.below_tabs.clone(),
             below_height: self.below_height,
+            folded: self.right_dock_dismissed,
         };
         layout.sanitized().save(self.controller.paths().root());
     }
@@ -3756,7 +3814,7 @@ impl BeepWorkspace {
             DockSlot::Below => {
                 self.top_dock_tabs.append(&mut self.below_tabs);
                 self.right_dock = self.below_mode.take().unwrap_or(self.right_dock);
-                self.right_dock_dismissed = false;
+                self.unfold_right_dock();
             }
         }
         for parked in self.parked_tabs.values_mut().flatten() {
@@ -6884,6 +6942,7 @@ impl Render for BeepWorkspace {
                                 draft_machine_name,
                                 draft_agent: Some(draft_agent_owned.as_str()),
                                 new_session_mode: false,
+                                start: None,
                                 dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                                 diff_open: self.is_dock_mode_open(RightDockMode::Diff),
                                 files_open: self.is_dock_mode_open(RightDockMode::Files),
@@ -7226,8 +7285,12 @@ impl Render for BeepWorkspace {
             MainScreen::Session => {
                 let usage = self.controller.usage_arc();
                 let top_bar = render_session_top_bar(SessionTopBarProps {
-                    sidebar_reopen: (cfg!(target_os = "macos") && self.sidebar_collapsed)
-                        .then(|| render_sidebar_reopen_button(&palette, cx)),
+                    lead: Some(self.render_chat_lead(&palette, cx)),
+                    under_window_buttons: cfg!(target_os = "macos") && self.sidebar_hidden(),
+                    changes: open_diff
+                        .as_deref()
+                        .map(|diff| (diff.total_additions, diff.total_deletions)),
+                    menu: active_detail.map(|detail| self.render_chat_menu(detail, &palette, cx)),
                     on_project: Rc::new({
                         let workspace = workspace.clone();
                         move |window, cx| {
@@ -7253,20 +7316,13 @@ impl Render for BeepWorkspace {
                     draft_machine_name,
                     draft_agent: Some(draft_agent_owned.as_str()),
                     new_session_mode: self.new_session_mode,
-                    dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                     usage: Some(usage.as_ref()),
                     bell_count: attention_count,
                     palette: &palette,
-                    on_reopen_dock: Rc::new({
+                    on_changes: Rc::new({
                         let workspace = workspace.clone();
                         move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.reopen_right_dock(cx));
-                        }
-                    }),
-                    on_toggle_diff: Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.toggle_diff(cx));
+                            let _ = workspace.update(cx, |this, cx| this.open_diff_dock(cx));
                         }
                     }),
                     usage_open,
@@ -7291,6 +7347,8 @@ impl Render for BeepWorkspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .px(px(SHEET_INSET_PX))
+                    .pb(px(SHEET_INSET_PX))
                     .flex()
                     .flex_row()
                     .overflow_hidden();
@@ -7335,6 +7393,10 @@ impl Render for BeepWorkspace {
                         draft_machine_name,
                         draft_agent: Some(draft_agent_owned.as_str()),
                         new_session_mode: self.new_session_mode,
+                        start: self.new_session_mode.then(|| StartScreen {
+                            question: self.start_question.clone(),
+                            project: self.render_start_project(&projects, &palette, cx),
+                        }),
                         dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                         diff_open: self.is_dock_mode_open(RightDockMode::Diff),
                         files_open: self.is_dock_mode_open(RightDockMode::Files),
@@ -7459,7 +7521,11 @@ impl Render for BeepWorkspace {
                             ));
                         }
                     }
-                    body_row = body_row.child(column);
+                    let has_dock = dock_el.is_some();
+                    body_row = body_row.child(sheet(column, &palette));
+                    if !has_dock && !self.new_session_mode && !self.top_dock_tabs.is_empty() {
+                        body_row = body_row.child(self.render_dock_strip(&palette, cx));
+                    }
                     if let Some(dock_el) = dock_el {
                         body_row = body_row
                             .child(self.render_vertical_splitter(
@@ -7469,7 +7535,10 @@ impl Render for BeepWorkspace {
                                 &palette,
                                 cx,
                             ))
-                            .child(dock_el);
+                            .child(sheet(
+                                div().flex_none().min_w_0().h_full().child(dock_el),
+                                &palette,
+                            ));
                     }
                 }
 
@@ -7480,6 +7549,7 @@ impl Render for BeepWorkspace {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .bg(palette.frame)
                     .child(top_bar)
                     .child(body_row)
                     .into_any_element()
@@ -7558,11 +7628,21 @@ impl Render for BeepWorkspace {
                             });
                         }
                     }),
-                    on_set_dark_theme: Rc::new({
+                    on_set_look: Rc::new({
                         let workspace = workspace.clone();
-                        move |dark, _, cx| {
+                        move |skin, dark, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
-                                this.set_dark_theme(dark, cx);
+                                this.set_look(skin, dark, cx);
+                            });
+                        }
+                    }),
+                    on_toggle_hide_sidebar: Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.hide_sidebar_in_chats = enabled;
+                                this.save_preferences();
+                                cx.notify();
                             });
                         }
                     }),
@@ -7769,8 +7849,8 @@ impl Render for BeepWorkspace {
             _ => None,
         };
 
-        if self.sidebar_collapsed {
-            if cfg!(target_os = "macos") && self.screen == MainScreen::Session {
+        if self.sidebar_hidden() {
+            if self.screen == MainScreen::Session {
                 panes = panes.child(center_pane);
             } else if cfg!(target_os = "macos") {
                 panes = panes.child(render_macos_collapsed_sidebar_shell(
@@ -8174,7 +8254,7 @@ impl BeepWorkspace {
     ) -> bool {
         match decode_frame_render_image(bytes) {
             Ok(image) => {
-                self.right_dock_dismissed = false;
+                self.unfold_right_dock();
 
                 self.mount_file(
                     LocalFilePreview::Image {
@@ -10268,7 +10348,7 @@ impl BeepWorkspace {
                             .font_family(sans_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(12.5))
-                            .text_color(Hsla::from(rgb(0xFFFFFF)))
+                            .text_color(palette.on_accent)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.confirm_workspace_dialog(window, cx);
@@ -10708,7 +10788,7 @@ impl BeepWorkspace {
     ) -> AnyElement {
         let palette = *palette;
         let bar_bg = if palette.dark {
-            Hsla::from(rgb(0x111214))
+            palette.bg_base
         } else {
             palette.frame
         };
@@ -11220,7 +11300,7 @@ impl BeepWorkspace {
         let palette = *palette;
         let accent = palette.accent;
         let bar_bg = if palette.dark {
-            Hsla::from(rgb(0x111214))
+            palette.bg_base
         } else {
             palette.frame
         };
@@ -11286,7 +11366,7 @@ impl BeepWorkspace {
                     "right-bottom-dock-tab-preview-close",
                 ),
             };
-            let preview_label = "PREVIEW".to_owned();
+            let preview_label = label("Preview").to_string();
             let fg = dock_tab_color(true, &palette);
             let close_hover = palette.dark_tint(0.08, palette.hover);
             left_tabs = left_tabs.child(
@@ -11557,6 +11637,363 @@ impl BeepWorkspace {
             .into_any_element()
     }
 
+    fn activate_tab(&mut self, tab: DockTabKind, window: &mut Window, cx: &mut Context<Self>) {
+        match tab {
+            DockTabKind::Document(key) => {
+                self.unfold_right_dock();
+                self.switch_right_dock(RightDockMode::Document(key), cx);
+                if let Some(term) = self.extra_terminals.get(&key) {
+                    term.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }
+            DockTabKind::Files => self.open_files_dock(cx),
+            DockTabKind::Changes => self.open_diff_dock(cx),
+            DockTabKind::Artifacts => self.open_artifacts_dock(cx),
+            DockTabKind::Agents => self.open_subagents_dock(cx),
+            DockTabKind::Terminal => self.open_terminal_dock(window, cx),
+            DockTabKind::Devices => self.open_devices_dock(cx),
+        }
+    }
+
+    fn unfold_right_dock(&mut self) {
+        if std::mem::take(&mut self.right_dock_dismissed) {
+            self.save_dock_layout();
+        }
+    }
+
+    fn tab_title(&self, tab: DockTabKind) -> SharedString {
+        let DockTabKind::Document(key) = tab else {
+            return label(tab.label());
+        };
+        let file = |file: &FileTab| match &file.file_preview {
+            Some(LocalFilePreview::Code { title, .. } | LocalFilePreview::Image { title, .. }) => {
+                Some(title.clone())
+            }
+            None => None,
+        };
+
+        self.conversations
+            .get(&key)
+            .map(|chat| chat.row.title.clone())
+            .or_else(|| {
+                self.extra_terminals
+                    .contains_key(&key)
+                    .then(|| label(DockTabKind::Terminal.label()).to_string())
+            })
+            .or_else(|| self.viewers.get(&key).map(|viewer| viewer.title.clone()))
+            .or_else(|| self.files.get(&key).and_then(file))
+            .map_or_else(|| label(tab.label()), SharedString::from)
+    }
+
+    fn tab_count(&self, tab: DockTabKind) -> Option<usize> {
+        let count = match tab {
+            DockTabKind::Changes => self
+                .controller
+                .open_diff_arc()
+                .map_or(0, |diff| diff.file_count()),
+            DockTabKind::Artifacts => self.cached_artifacts.len(),
+            DockTabKind::Agents => self.cached_subagents_count,
+            DockTabKind::Document(_)
+            | DockTabKind::Files
+            | DockTabKind::Terminal
+            | DockTabKind::Devices => 0,
+        };
+        (count > 0).then_some(count)
+    }
+
+    /// The folded right pane: its tabs down the window's edge. Picking one opens the pane on it.
+    fn render_dock_strip(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let tabs = self.top_dock_tabs.iter().chain(&self.bottom_dock_tabs);
+
+        let mut strip = div()
+            .id("right-dock-strip")
+            .ml(px(SHEET_INSET_PX))
+            .w(px(32.))
+            .flex_none()
+            .h_full()
+            .py(px(6.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .overflow_y_scroll();
+        for (at, &tab) in tabs.enumerate() {
+            let title = self.tab_title(tab);
+            strip = strip.child(
+                div()
+                    .id(("right-dock-strip-tab", at))
+                    .w(px(26.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.))
+                    .rounded(px(RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.activate_tab(tab, window, cx)),
+                    )
+                    .child(render_dock_tab_icon(self.tab_icon(tab), palette.muted))
+                    .children(self.tab_count(tab).map(|count| {
+                        div()
+                            .font_family(chrome_font())
+                            .text_size(px(10.))
+                            .text_color(palette.dim)
+                            .child(if count > 99 {
+                                "99+".to_owned()
+                            } else {
+                                count.to_string()
+                            })
+                    })),
+            );
+        }
+        strip.into_any_element()
+    }
+
+    fn tab_icon(&self, tab: DockTabKind) -> DockTabKind {
+        match tab {
+            DockTabKind::Document(key) if self.extra_terminals.contains_key(&key) => {
+                DockTabKind::Terminal
+            }
+            _ => tab,
+        }
+    }
+
+    /// At the start of a conversation's header: the button that shows the left column while it
+    /// is hidden, and the one that leaves the conversation.
+    fn render_chat_lead(&self, palette: &BeepPalette, cx: &mut Context<Self>) -> AnyElement {
+        let palette = *palette;
+        let hidden = self.sidebar_hidden();
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .children(hidden.then(|| render_sidebar_reopen_button(&palette, cx)))
+            .children(self.project_scope.is_none().then(|| {
+                dock_icon_button(&palette)
+                    .id("chat-back")
+                    .size(px(26.))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(if cfg!(target_os = "macos") {
+                            "Back (⌘[)"
+                        } else {
+                            "Back (Ctrl+[)"
+                        })
+                        .build(window, cx)
+                    })
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ChevronLeft,
+                        16.,
+                        palette.muted,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.leave_chat(window, cx);
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// The project a new conversation starts in, which opens the list of the others.
+    fn render_start_project(
+        &self,
+        projects: &[ProjectSummary],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = *palette;
+        let chosen = self.project_id.clone();
+        let name = projects
+            .iter()
+            .find(|project| Some(&project.id) == chosen.as_ref())
+            .map_or("Pick a project", |project| project.name.as_str())
+            .to_owned();
+        let all: Vec<(String, String)> = projects
+            .iter()
+            .map(|project| (project.id.clone(), project.name.clone()))
+            .collect();
+        let workspace = cx.weak_entity();
+
+        Button::new("start-project")
+            .ghost()
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(RADIUS_SM))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .text_color(palette.fg)
+                    .child(name)
+                    .child(icons::render_glyph(
+                        icons::UiGlyph::ChevronDown,
+                        12.,
+                        palette.muted,
+                    )),
+            )
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
+                let mut menu = menu.max_h(px(320.)).scrollable(true);
+                for (id, name) in all.clone() {
+                    let workspace = workspace.clone();
+                    let on = Some(&id) == chosen.as_ref();
+                    menu = menu.item(PopupMenuItem::new(name).checked(on).on_click(
+                        move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.enter_new_session_mode(Some(id.clone()), cx);
+                                this.focus_chat_composer(window, cx);
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    /// The menu at the end of a conversation's header: its tabs, what it has used and its other
+    /// actions.
+    fn render_chat_menu(
+        &self,
+        detail: &SessionDetail,
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mac = cfg!(target_os = "macos");
+        let keyed = move |name: &str, on_mac: &str, elsewhere: &str| {
+            format!("{name}   {}", if mac { on_mac } else { elsewhere })
+        };
+        let tabs: Vec<(DockTabKind, String)> = self
+            .top_dock_tabs
+            .iter()
+            .chain(&self.bottom_dock_tabs)
+            .chain(&self.below_tabs)
+            .map(|&tab| {
+                let title = self.tab_title(tab);
+                let name = match self.tab_count(tab) {
+                    Some(count) => format!("{title}   {count}"),
+                    None => title.to_string(),
+                };
+                (tab, name)
+            })
+            .collect();
+        let mut used = Vec::new();
+        if let Some(usage) = detail.context_usage.filter(|usage| usage.1 > 0) {
+            used.push(format!(
+                "Context   {:.0}% of {}",
+                context_percent(usage),
+                context_size_label(usage.1)
+            ));
+        }
+        if detail.tokens > 0 {
+            used.push(format!("Tokens   {}", context_size_label(detail.tokens)));
+        }
+        if let Some(spent) = detail.spent_micros {
+            used.push(format!("Spend   ${:.2}", spent as f64 / 1e6));
+        }
+        let workspace = cx.weak_entity();
+        let row = detail.row.clone();
+        let act = move |name: String, run: MenuAction| {
+            let workspace = workspace.clone();
+            PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                let run = Rc::clone(&run);
+                let _ = workspace.update(cx, |this, cx| run(this, window, cx));
+            })
+        };
+
+        Button::new("session-menu")
+            .ghost()
+            .xsmall()
+            .size(px(26.))
+            .rounded(px(RADIUS_SM))
+            .child(icons::render_glyph(
+                icons::UiGlyph::More,
+                14.,
+                palette.muted,
+            ))
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                for (tab, name) in tabs.clone() {
+                    menu = menu.item(act(
+                        name,
+                        Rc::new(move |this, window, cx| this.activate_tab(tab, window, cx)),
+                    ));
+                }
+                menu = menu.item(act(
+                    keyed("New terminal", "⌘T", "Ctrl+T"),
+                    Rc::new(|this, window, cx| {
+                        this.unfold_right_dock();
+                        this.open_terminal_dock(window, cx);
+                    }),
+                ));
+                if !used.is_empty() {
+                    menu = menu.separator().label("Used");
+                    for fact in used.clone() {
+                        menu = menu.item(PopupMenuItem::new(fact).disabled(true));
+                    }
+                }
+                let (continued, moved) = (row.clone(), row.clone());
+                let link = format!("beep://session/{}@{}", row.id, row.machine_id);
+                menu.separator()
+                    .item(act(
+                        keyed("Stash message", "⌃S", "Ctrl+S"),
+                        Rc::new(|this, window, cx| {
+                            this.composer
+                                .update(cx, |composer, cx| composer.stash_message(window, cx));
+                        }),
+                    ))
+                    .item(act(
+                        "Stashed messages".to_owned(),
+                        Rc::new(|this, _, cx| {
+                            this.composer
+                                .update(cx, |composer, cx| composer.toggle_stash(cx));
+                        }),
+                    ))
+                    .item(act(
+                        "Open in window".to_owned(),
+                        Rc::new(|this, _, cx| {
+                            cx.emit(WorkspaceWindowEvent::Open(this.window_target()));
+                        }),
+                    ))
+                    .item(act(
+                        keyed("Keyboard shortcuts", "⌘/", "Ctrl+/"),
+                        Rc::new(|this, window, cx| this.toggle_shortcuts_sheet(window, cx)),
+                    ))
+                    .separator()
+                    .item(act(
+                        "Continue with".to_owned(),
+                        Rc::new(move |this, window, cx| {
+                            this.project_session_action(
+                                continued.machine_id.clone(),
+                                continued.id.clone(),
+                                crate::projects_view::ProjectSessionAction::Continue,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .item(act(
+                        "Move session".to_owned(),
+                        Rc::new(move |this, _, cx| this.open_move_dialog(&moved, cx)),
+                    ))
+                    .item(
+                        PopupMenuItem::new("Copy session link").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                        }),
+                    )
+            })
+            .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_draggable_dock_tab(
         &self,
@@ -11575,35 +12012,13 @@ impl BeepWorkspace {
         } else {
             tab.element_id(slot).to_owned()
         };
-        let title = if let DockTabKind::Document(key) = tab {
-            self.conversations
-                .get(&key)
-                .map(|chat| chat.row.title.to_string())
-                .or_else(|| {
-                    self.extra_terminals
-                        .contains_key(&key)
-                        .then(|| "TERMINAL".to_owned())
-                })
-                .or_else(|| self.viewers.get(&key).map(|viewer| viewer.title.clone()))
-                .or_else(|| {
-                    self.files.get(&key).and_then(|f| match &f.file_preview {
-                        Some(
-                            LocalFilePreview::Code { title, .. }
-                            | LocalFilePreview::Image { title, .. },
-                        ) => Some(title.clone()),
-                        _ => None,
-                    })
-                })
-        } else {
-            None
-        };
-        let label = SharedString::from(title.unwrap_or_else(|| tab.label().to_owned()));
-        let ghost = label.clone();
+        let title = self.tab_title(tab);
+        let ghost = title.clone();
         let source = self.drag_source.clone();
         let fg = dock_tab_color(active, &palette);
         let hint_color = match (palette.dark, active) {
-            (true, true) => Hsla::from(rgb(0x757A85)),
-            (true, false) => Hsla::from(rgb(0x565B66)),
+            (true, true) => palette.muted,
+            (true, false) => palette.dim,
             (false, true) => palette.muted,
             (false, false) => palette.dim,
         };
@@ -11611,20 +12026,7 @@ impl BeepWorkspace {
         let mut item = dock_tab_pill(active, &palette)
             .id(SharedString::from(id))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| match tab {
-                DockTabKind::Document(key) => {
-                    this.switch_right_dock(RightDockMode::Document(key), cx);
-                    if let Some(term) = this.extra_terminals.get(&key) {
-                        term.read(cx).focus_handle(cx).focus(window, cx);
-                    }
-                }
-                DockTabKind::Files => this.open_files_dock(cx),
-                DockTabKind::Changes => this.open_diff_dock(cx),
-                DockTabKind::Artifacts => this.open_artifacts_dock(cx),
-                DockTabKind::Agents => this.open_subagents_dock(cx),
-                DockTabKind::Terminal => this.open_terminal_dock(window, cx),
-                DockTabKind::Devices => this.open_devices_dock(cx),
-            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.activate_tab(tab, window, cx)))
             .on_drag(
                 DraggedDockTab { tab, from: slot },
                 move |_drag, _offset, _window, cx| {
@@ -11644,15 +12046,7 @@ impl BeepWorkspace {
             .on_drop(cx.listener(move |this, drag: &DraggedDockTab, _, cx| {
                 this.drop_dock_tab(*drag, slot, Some(tab), cx);
             }))
-            .child(render_dock_tab_icon(
-                if matches!(tab,DockTabKind::Document(id) if self.extra_terminals.contains_key(&id))
-                {
-                    DockTabKind::Terminal
-                } else {
-                    tab
-                },
-                fg,
-            ))
+            .child(render_dock_tab_icon(self.tab_icon(tab), fg))
             .child(
                 div()
                     .whitespace_nowrap()
@@ -11666,7 +12060,7 @@ impl BeepWorkspace {
                     .text_color(fg)
                     .max_w(px(140.))
                     .truncate()
-                    .child(label),
+                    .child(title),
             );
 
         if let Some(n) = count {
@@ -11869,7 +12263,7 @@ impl BeepWorkspace {
     ) -> AnyElement {
         let palette = *palette;
         let menu_bg = if palette.dark {
-            Hsla::from(rgb(0x151617))
+            palette.bg_surface
         } else {
             palette.elevated
         };
@@ -12022,7 +12416,7 @@ impl BeepWorkspace {
             list = list.child(wt_row);
         }
 
-        let macos_collapsed_offset = if cfg!(target_os = "macos") && self.sidebar_collapsed {
+        let macos_collapsed_offset = if cfg!(target_os = "macos") && self.sidebar_hidden() {
             MACOS_TITLEBAR_SPACER_PX
         } else {
             0.0
@@ -14021,6 +14415,22 @@ fn apply_voice_to_settings(settings: &mut SettingsState, voice: &VoiceState) {
     );
 }
 
+/// What an entry of a menu on the workspace does.
+type MenuAction = Rc<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
+
+/// The gap between the window's frame and the sheets on it.
+const SHEET_INSET_PX: f32 = 6.;
+
+/// Content on the window's frame: a bordered sheet with round corners.
+fn sheet(content: gpui_kit::Div, palette: &BeepPalette) -> gpui_kit::Div {
+    content
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.sheet)
+        .overflow_hidden()
+}
+
 fn render_sidebar_reopen_button(
     palette: &BeepPalette,
     cx: &mut Context<BeepWorkspace>,
@@ -15250,6 +15660,8 @@ mod tests {
         assert!(!prefs.push_to_talk);
         let next = super::DesktopPreferences {
             push_to_talk: true,
+            skin: crate::theme::Skin::Linear,
+            hide_sidebar_in_chats: false,
             window_restoration: false,
             dark: false,
             notifications: false,
@@ -15437,6 +15849,69 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_conversation_has_the_window_until_its_column_is_asked_for(cx: &mut TestAppContext) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::new(tmp.path().to_path_buf()).expect("app paths");
+        let controller =
+            AppController::start_offline_preview(paths, Arc::new(NullSink), rt.handle().clone())
+                .expect("offline preview controller");
+        let (_tx, rx) = mpsc::unbounded_channel::<AppEvent>();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_beep_theme(true, cx);
+        });
+        let rows = controller.sessions();
+        let (workspace, cx) =
+            cx.add_window_view(move |window, cx| BeepWorkspace::new(controller, rx, window, cx));
+
+        workspace.update_in(cx, |ws, window, cx| {
+            let open = |ws: &mut BeepWorkspace, at: usize, cx: &mut _| {
+                ws.select_session(rows[at].machine_id.clone(), rows[at].id.clone(), cx);
+            };
+            assert!(!ws.sidebar_hidden());
+            open(ws, 0, cx);
+            assert!(ws.sidebar_hidden());
+
+            // Asked for, the column stays from one conversation to the next.
+            ws.toggle_sidebar(cx);
+            assert!(!ws.sidebar_hidden());
+            open(ws, 1, cx);
+            assert!(!ws.sidebar_hidden());
+
+            // It steps aside again for a conversation opened from another page.
+            ws.navigate(MainScreen::Timeline, cx);
+            assert!(!ws.sidebar_hidden());
+            open(ws, 0, cx);
+            assert!(ws.sidebar_hidden());
+            ws.leave_chat(window, cx);
+            assert_eq!(ws.active_screen(), MainScreen::Timeline);
+
+            ws.settings.hide_sidebar_in_chats = false;
+            open(ws, 0, cx);
+            assert!(!ws.sidebar_hidden());
+        });
+    }
+
+    #[test]
+    fn layouts_from_before_the_pane_waited_to_be_asked_for_start_folded() {
+        let mut old = serde_json::to_value(SavedDockLayout::default()).expect("a layout");
+        old.as_object_mut().expect("fields").remove("folded");
+        let read: SavedDockLayout = serde_json::from_value(old).expect("an old layout reads");
+        assert!(read.folded);
+
+        let opened = SavedDockLayout {
+            folded: false,
+            ..SavedDockLayout::default()
+        };
+        assert!(!opened.sanitized().folded);
+    }
+
+    #[gpui_kit::test]
     fn open_diff_dock_preserves_loaded_diff_and_double_click_resets_splitters(
         cx: &mut TestAppContext,
     ) {
@@ -15474,7 +15949,11 @@ mod tests {
                 "file_tree must remain unscanned on Home startup"
             );
             assert!(!ws.home_view_dirty);
-            assert_eq!(ws.right_dock_mode(), RightDockMode::Files);
+            assert_eq!(
+                ws.right_dock_mode(),
+                RightDockMode::Closed,
+                "the pane waits to be asked for"
+            );
             ws.open_diff_dock(cx);
             assert_eq!(ws.right_dock_mode(), RightDockMode::Diff);
             assert_eq!(ws.diff_pane.read(cx).revision(), initial_rev);

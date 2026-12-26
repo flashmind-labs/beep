@@ -367,8 +367,8 @@ fn inline_code_colors(palette: &BeepPalette) -> (Hsla, Hsla) {
 fn fence_surface_colors(palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
     if palette.dark {
         (
-            Hsla::from(rgb(0x141517)),
-            Hsla::from(rgb(0x18191C)),
+            palette.bg_surface,
+            palette.bg_elevated,
             palette.card_border(),
         )
     } else {
@@ -1834,10 +1834,7 @@ mod tests {
             Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.07))
         );
         assert_eq!(style.inline_code().font_style, Some(FontStyle::Normal));
-        assert_eq!(
-            style.code_block().background,
-            Some(Hsla::from(rgb(0x141517)).into())
-        );
+        assert_eq!(style.code_block().background, Some(dark.bg_surface.into()));
         assert_eq!(
             style.code_block().border_color,
             Some(Hsla::from(rgb(0xFFFFFF)).opacity(0.07))

@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, label, sans_font};
 
 /// Fixed width of the centered 2-column Keyboard Shortcuts dialog (`760px`).
 pub const SHORTCUTS_SHEET_WIDTH_PX: f32 = 760.0;
@@ -1083,7 +1083,7 @@ impl Render for ShortcutsSheet {
         if is_filtering {
             header_right = header_right.child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(format!(
@@ -1357,14 +1357,14 @@ fn render_shortcuts_footer(total_rows: usize, palette: &BeepPalette) -> AnyEleme
                 .child(render_kbd_cap(SharedString::from("↑↓"), true, palette))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.0))
                         .text_color(palette.dim)
                         .child("scroll"),
                 )
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(palette.dim.opacity(0.75))
                         .child("·"),
@@ -1384,7 +1384,7 @@ fn render_shortcuts_footer(total_rows: usize, palette: &BeepPalette) -> AnyEleme
                 .child(render_kbd_cap(SharedString::from("esc"), true, palette))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.0))
                         .text_color(palette.dim)
                         .child("close"),
@@ -1392,7 +1392,7 @@ fn render_shortcuts_footer(total_rows: usize, palette: &BeepPalette) -> AnyEleme
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(format!(
@@ -1430,10 +1430,7 @@ fn prepared_shortcuts_render_cache() -> &'static PreparedShortcutsRenderCache {
             section_ids.push(ElementId::Name(SharedString::from(format!(
                 "shortcuts-sec-{idx}"
             ))));
-            upper_titles.insert(
-                section.title,
-                SharedString::from(section.title.to_ascii_uppercase()),
-            );
+            upper_titles.insert(section.title, label(section.title));
             for row in section.rows {
                 key_tokens.entry(row.keys).or_insert_with(|| {
                     let display = format_keys_for_platform(row.keys, is_macos);
@@ -1552,7 +1549,7 @@ fn render_shortcut_section(
         .upper_titles
         .get(title)
         .cloned()
-        .unwrap_or_else(|| SharedString::from(title.to_ascii_uppercase()));
+        .unwrap_or_else(|| label(title));
     let section_id = prepared
         .section_ids
         .get(section_index)
@@ -1567,7 +1564,7 @@ fn render_shortcut_section(
         .mb(px(2.0))
         .border_b_1()
         .border_color(palette.border.opacity(0.65))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(10.5))
         .text_color(palette.dim)
@@ -1679,7 +1676,7 @@ fn render_kbd_cap(label: SharedString, subtle: bool, palette: &BeepPalette) -> A
         .flex()
         .items_center()
         .justify_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::NORMAL)
         .text_size(px(10.5))
         .text_color(text_color)
@@ -2316,7 +2313,7 @@ mod tests {
     #[test]
     fn sheet_tokens_keycap_formatting_and_column_split_match_linear_dark_spec() {
         let dark = BeepPalette::dark();
-        assert_eq!(shortcuts_panel_bg(&dark), Hsla::from(rgb(0x141519)));
+        assert_eq!(shortcuts_panel_bg(&dark), dark.bg_surface);
         assert_eq!(shortcuts_panel_border(&dark), dark.border_strong);
         assert_eq!(
             shortcuts_kbd_bg(&dark),

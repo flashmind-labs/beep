@@ -32,7 +32,10 @@ use crate::markdown::{
     cached_prompt_parts, extract_transcript_images, transcript_markdown,
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, chrome_font, label, label_size, mono_font,
+    sans_font,
+};
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
 /// Fixed height of the Beep session header (`44px`).
@@ -364,7 +367,14 @@ fn entry_matches_lower_query(entry: &ChatEntry, needle_lower: &str) -> bool {
 
 /// Props for the unified full-width `42px` Beep session top bar spanning Chat + Right Dock.
 pub struct SessionTopBarProps<'a> {
-    pub sidebar_reopen: Option<AnyElement>,
+    /// Shows the sidebar and leaves the conversation, at the start of the bar.
+    pub lead: Option<AnyElement>,
+    /// Whether the window's own buttons sit over the start of the bar.
+    pub under_window_buttons: bool,
+    /// Lines the agent added and removed in its folder.
+    pub changes: Option<(usize, usize)>,
+    /// The menu at the end of the bar.
+    pub menu: Option<AnyElement>,
     pub on_project: ChatAction,
     pub on_move: ChatAction,
     pub detail: Option<&'a SessionDetail>,
@@ -372,16 +382,21 @@ pub struct SessionTopBarProps<'a> {
     pub draft_machine_name: Option<&'a str>,
     pub draft_agent: Option<&'a str>,
     pub new_session_mode: bool,
-    pub dock_open: bool,
     pub usage: Option<&'a UsageSnapshot>,
     pub bell_count: usize,
     pub usage_open: bool,
     pub notifications_open: bool,
     pub on_open_usage: ChatAction,
     pub palette: &'a BeepPalette,
-    pub on_reopen_dock: ChatAction,
-    pub on_toggle_diff: ChatAction,
+    pub on_changes: ChatAction,
     pub on_open_notifications: ChatAction,
+}
+
+/// What the start screen asks, over the message field.
+pub struct StartScreen {
+    pub question: SharedString,
+    /// The project the agent starts in, and the way to another one.
+    pub project: AnyElement,
 }
 
 /// Snapshot props needed to render the main chat pane.
@@ -391,6 +406,8 @@ pub struct ChatPaneProps<'a> {
     pub draft_machine_name: Option<&'a str>,
     pub draft_agent: Option<&'a str>,
     pub new_session_mode: bool,
+    /// The start screen, in place of a conversation.
+    pub start: Option<StartScreen>,
     pub dock_open: bool,
     pub diff_open: bool,
     pub files_open: bool,
@@ -1254,10 +1271,14 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
         ));
     }
 
+    if let Some(start) = props.start {
+        return root
+            .child(render_start(start, props.composer_element, &palette))
+            .into_any_element();
+    }
+
     let transcript = render_transcript_area(
         detail,
-        props.draft_project_name,
-        props.new_session_mode,
         props.show_all_entries,
         props.find_query,
         props.tool_fold_override,
@@ -1454,7 +1475,7 @@ fn session_identity(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .text_size(px(11.))
                                 .line_height(px(14.))
                                 .text_color(palette.muted)
@@ -1484,7 +1505,7 @@ fn session_identity(
         )
 }
 
-fn context_size_label(size: u64) -> String {
+pub(crate) fn context_size_label(size: u64) -> String {
     let (unit, suffix) = match size {
         0..1000 => return size.to_string(),
         1000..1_000_000 => (1000., "k"),
@@ -1497,72 +1518,99 @@ fn context_size_label(size: u64) -> String {
     )
 }
 
-fn session_stats(meta: &SessionHeaderMeta<'_>, palette: BeepPalette) -> gpui_kit::Div {
-    let (label, color) = match meta.status {
-        RowStatus::Working => ("WORKING", palette.accent),
-        RowStatus::NeedsYou => ("WAITING FOR YOU", palette.hot),
-        RowStatus::Failed => ("FAILED", palette.err),
-        RowStatus::Unread => ("UNREAD", palette.accent),
-        RowStatus::Idle => ("IDLE", palette.muted),
+fn render_start(start: StartScreen, field: AnyElement, palette: &BeepPalette) -> gpui_kit::Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px(px(20.))
+        // The eye rests above the middle.
+        .pb(px(72.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(18.))
+        .child(
+            div()
+                .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
+                .text_center()
+                .font_family(sans_font())
+                .text_size(px(40.))
+                .line_height(px(48.))
+                .text_color(palette.fg)
+                .child(start.question),
+        )
+        .child(start.project)
+        .child(div().w_full().max_w(px(760.)).pt(px(14.)).child(field))
+}
+
+/// How full the context has to be before the header shows it. The menu always has it.
+const CONTEXT_SHOWN: f64 = 70.;
+
+fn session_state(meta: &SessionHeaderMeta<'_>, palette: BeepPalette) -> gpui_kit::Div {
+    let (name, color) = match meta.status {
+        RowStatus::Working => ("Working", palette.accent),
+        RowStatus::NeedsYou => ("Waiting for you", palette.hot),
+        RowStatus::Failed => ("Failed", palette.err),
+        RowStatus::Unread => ("Unread", palette.accent),
+        RowStatus::Idle => ("Idle", palette.muted),
     };
 
-    let mut stats = div()
+    div()
         .flex()
-        .min_w_0()
         .flex_shrink_0()
-        .max_w(gpui_kit::relative(0.42))
         .items_center()
-        .gap(px(10.0))
-        .font_family(mono_font())
-        .text_size(px(11.0))
-        .text_color(palette.muted);
+        .whitespace_nowrap()
+        .gap(px(6.))
+        .font_family(chrome_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(label_size() - 1.))
+        .text_color(color)
+        .child(div().size(px(5.5)).rounded_full().bg(color))
+        .child(label(name))
+}
 
-    if let Some((used, size)) = meta.context_usage
-        && size > 0
-    {
-        let percent = (used as f64 * 100. / size as f64).round();
-        let fill = if percent >= 90. {
-            palette.err
-        } else if percent >= 70. {
-            palette.hot
-        } else {
-            palette.accent
-        };
-        stats = stats
-            .child(
-                div()
-                    .w(px(36.))
-                    .h(px(4.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(palette.muted.opacity(0.25))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui_kit::relative((percent.min(100.) / 100.) as f32))
-                            .bg(fill),
-                    ),
-            )
-            .child(
-                div()
-                    .whitespace_nowrap()
-                    .text_color(palette.fg)
-                    .child(format!("{percent:.0}% of {}", context_size_label(size))),
-            );
-    }
+/// The share of the context window in use, in percent.
+pub(crate) fn context_percent((used, size): (u64, u64)) -> f64 {
+    (used as f64 * 100. / size as f64).round()
+}
 
-    stats.child(
-        div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .whitespace_nowrap()
-            .gap(px(5.5))
-            .text_size(px(10.5))
-            .text_color(color)
-            .child(div().size(px(5.5)).rounded_full().bg(color))
-            .child(label),
-    )
+fn context_meter(usage: (u64, u64), palette: BeepPalette) -> gpui_kit::Div {
+    let percent = context_percent(usage);
+    let fill = if percent >= 90. {
+        palette.err
+    } else {
+        palette.hot
+    };
+
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(36.))
+                .h(px(4.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(palette.muted.opacity(0.25))
+                .child(
+                    div()
+                        .h_full()
+                        .w(gpui_kit::relative((percent.min(100.) / 100.) as f32))
+                        .bg(fill),
+                ),
+        )
+        .child(
+            div()
+                .whitespace_nowrap()
+                .font_family(chrome_font())
+                .text_size(px(11.))
+                .text_color(palette.fg)
+                .child(format!("{percent:.0}% of {}", context_size_label(usage.1))),
+        )
 }
 
 /// Renders the unified full-width `42px` Beep Session Top Bar (`#0f1011`, `1px` bottom border,
@@ -1589,67 +1637,75 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .min_w_0()
         .items_center()
         .gap(px(8.))
-        .when_some(props.sidebar_reopen, |left, button| {
-            left.pl(px(64.)).child(button)
-        })
-        .child(session_identity(
-            &meta,
-            &palette,
-            detail
-                .filter(|d| d.row.project_name.is_some())
-                .map(|_| props.on_project),
-            detail
-                .is_some_and(|d| d.row.project_name.is_some())
-                .then_some(props.on_move),
-        ));
-    let stats = session_stats(&meta, palette);
+        .when(props.under_window_buttons, |left| left.pl(px(64.)))
+        .children(props.lead)
+        // The start page names its project in its heading.
+        .when(!props.new_session_mode, |left| {
+            left.child(session_identity(
+                &meta,
+                &palette,
+                detail
+                    .filter(|d| d.row.project_name.is_some())
+                    .map(|_| props.on_project),
+                detail
+                    .is_some_and(|d| d.row.project_name.is_some())
+                    .then_some(props.on_move),
+            ))
+        });
 
-    let mut right = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .min_w_0()
-        .max_w(gpui_kit::relative(0.5))
-        .gap(px(12.0));
-
-    let cluster = render_top_bar_right_cluster(
-        &TopBarCluster {
-            usage: props.usage,
-            bell_count: props.bell_count,
-            usage_open: props.usage_open,
-            notifications_open: props.notifications_open,
-            on_toggle_usage: props.on_open_usage,
-            on_toggle_notifications: props.on_open_notifications,
-        },
-        &palette,
-    );
-    let hover_bg = palette.hover;
-
-    if !props.dock_open {
-        let on_reopen = props.on_reopen_dock;
-        right = right.child(
+    let on_changes = props.on_changes;
+    let changes = props
+        .changes
+        .filter(|(added, removed)| detail.is_some() && added + removed > 0)
+        .map(|(added, removed)| {
             div()
-                .id("session-top-bar-reopen-dock-btn")
-                .w(px(26.0))
-                .h(px(26.0))
-                .flex_shrink_0()
-                .rounded(px(RADIUS_XS))
-                .cursor_pointer()
+                .id("session-changes")
+                .h(px(CTL_HEIGHT_PX))
+                .px(px(6.))
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover_bg))
+                .gap(px(6.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.hover))
+                .font_family(chrome_font())
+                .text_size(px(11.5))
+                .child(div().text_color(palette.ok).child(format!("+{added}")))
+                .child(div().text_color(palette.err).child(format!("-{removed}")))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    on_reopen(window, cx);
+                    on_changes(window, cx);
                 })
-                .child(icons::render_glyph(
-                    icons::UiGlyph::ChevronLeft,
-                    14.,
-                    palette.muted,
-                )),
-        );
-    }
+        });
+
+    let right = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_end()
+        .gap(px(10.0))
+        .children(changes)
+        .children(
+            meta.context_usage
+                .filter(|usage| usage.1 > 0 && context_percent(*usage) >= CONTEXT_SHOWN)
+                .map(|usage| context_meter(usage, palette)),
+        )
+        .when(detail.is_some(), |right| {
+            right.child(session_state(&meta, palette))
+        })
+        .children(props.menu)
+        .child(render_top_bar_right_cluster(
+            &TopBarCluster {
+                usage: props.usage,
+                bell_count: props.bell_count,
+                usage_open: props.usage_open,
+                notifications_open: props.notifications_open,
+                on_toggle_usage: props.on_open_usage,
+                on_toggle_notifications: props.on_open_notifications,
+            },
+            &palette,
+        ));
 
     div()
         .id("session-top-bar")
@@ -1657,17 +1713,14 @@ pub fn render_session_top_bar(props: SessionTopBarProps<'_>) -> AnyElement {
         .flex_shrink_0()
         .w_full()
         .px(px(14.0))
-        .bg(palette.bg_base)
-        .border_b_1()
-        .border_color(palette.dark_tint(0.06, palette.border))
+        .bg(palette.frame)
         .window_control_area(WindowControlArea::Drag)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(12.0))
         .child(left)
-        .child(stats)
-        .child(right.child(cluster))
+        .child(right)
         .into_any_element()
 }
 
@@ -1691,7 +1744,7 @@ fn render_header(
         new_session_mode,
     );
     let left = session_identity(&meta, &palette, None, None);
-    let mut right = session_stats(&meta, palette);
+    let mut right = session_state(&meta, palette);
     if !dock_open {
         let on_reopen = Rc::clone(&handlers.on_reopen_dock);
         right = right.child(
@@ -1783,8 +1836,6 @@ fn render_error_banner(
 #[allow(clippy::too_many_arguments)]
 fn render_transcript_area(
     detail: Option<&SessionDetail>,
-    draft_project_name: Option<&str>,
-    new_session_mode: bool,
     show_all_entries: bool,
     find_query: Option<&str>,
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
@@ -1800,19 +1851,8 @@ fn render_transcript_area(
     let palette = *palette;
 
     let Some(open) = detail else {
-        let heading = if new_session_mode {
-            match draft_project_name {
-                Some(name) => SharedString::from(format!("New session in {name}")),
-                None => SharedString::from("Start a new session"),
-            }
-        } else {
-            SharedString::from("No session selected")
-        };
-        let subtitle = if new_session_mode {
-            "Type a prompt below. Prewarming starts as soon as you begin typing."
-        } else {
-            "Pick a session from the sidebar or start a new session."
-        };
+        let heading = SharedString::from("No session selected");
+        let subtitle = "Pick a session from the sidebar or start a new session.";
 
         return div()
             .flex_1()
@@ -4077,23 +4117,24 @@ mod tests {
                 div()
                     .w(px(760.0))
                     .child(render_session_top_bar(SessionTopBarProps {
-                        sidebar_reopen: None,
+                        lead: None,
+                        under_window_buttons: false,
+                        changes: None,
+                        menu: None,
                         detail: None,
                         draft_project_name: None,
                         draft_machine_name: None,
                         draft_agent: None,
                         new_session_mode: true,
-                        dock_open: true,
                         usage: None,
                         bell_count: 7,
                         usage_open: false,
                         notifications_open: false,
                         on_open_usage: Rc::new(|_, _| {}),
                         palette: &BeepPalette::dark(),
-                        on_reopen_dock: Rc::new(|_, _| {}),
                         on_project: Rc::new(|_, _| {}),
                         on_move: Rc::new(|_, _| {}),
-                        on_toggle_diff: Rc::new(|_, _| {}),
+                        on_changes: Rc::new(|_, _| {}),
                         on_open_notifications: Rc::new(|_, _| {}),
                     }))
             }
@@ -4355,6 +4396,7 @@ mod tests {
                         draft_machine_name: None,
                         draft_agent: None,
                         new_session_mode: false,
+                        start: None,
                         dock_open: true,
                         diff_open: false,
                         files_open: false,
