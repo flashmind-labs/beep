@@ -6,6 +6,7 @@ pub mod bar_window;
 pub mod bench;
 pub mod chat_pane;
 pub mod composer;
+mod credential_settings;
 pub mod device_view;
 pub mod diff_view;
 pub mod file_tree;

@@ -15,7 +15,7 @@ use std::time::Instant;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
 };
@@ -50,6 +50,7 @@ pub enum SettingsSection {
     #[default]
     General,
     Accounts,
+    Credentials,
     Providers,
     Instructions,
     Skills,
@@ -59,9 +60,10 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// All settings sections in left-rail display order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Accounts,
+        Self::Credentials,
         Self::Providers,
         Self::Instructions,
         Self::Skills,
@@ -74,6 +76,7 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Accounts => "Accounts",
+            Self::Credentials => "Credentials",
             Self::Providers => "Providers",
             Self::Instructions => "Instructions",
             Self::Skills => "Skills",
@@ -89,6 +92,7 @@ impl SettingsSection {
             Self::Accounts => {
                 "Connected coding agent harnesses and their default model selections."
             }
+            Self::Credentials => "Git hosts and API keys, as your machines get them.",
             Self::Providers => {
                 "API routing, OpenRouter Zero Data Retention policy, and quantizations."
             }
@@ -112,6 +116,7 @@ impl SettingsSection {
                 "skin theme calm linear dark light sidebar conversations appearance startup login autostart notifications restore window"
             }
             Self::Accounts => "agents claude codex antigravity agy pi flsh sign in models",
+            Self::Credentials => "git hosts github forgejo gitea token api keys secrets",
             Self::Providers => "openrouter zdr zero data retention api routing priority anthropic",
             Self::Instructions => "agents.md claude.md prompt rules global",
             Self::Skills => "skill libraries sync packs",
@@ -124,6 +129,7 @@ impl SettingsSection {
         match self {
             Self::General => UiGlyph::Settings,
             Self::Accounts => UiGlyph::Subagents,
+            Self::Credentials => UiGlyph::Write,
             Self::Providers => UiGlyph::Terminals,
             Self::Instructions => UiGlyph::File,
             Self::Skills => UiGlyph::Artifacts,
@@ -347,6 +353,8 @@ pub struct SettingsViewProps<'a> {
     pub state: &'a SettingsState,
     pub palette: &'a BeepPalette,
     pub handlers: SettingsHandlers,
+    /// The Credentials section, while it shows.
+    pub credentials: Option<AnyView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,7 +431,8 @@ pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
     };
 
     let right_header = render_right_header(state.active_section, &palette);
-    let section_body = render_active_section_pane(state, &palette, &props.handlers);
+    let section_body =
+        render_active_section_pane(state, &palette, &props.handlers, props.credentials);
 
     let right_column = div()
         .flex_1()
@@ -831,10 +840,12 @@ fn render_active_section_pane(
     state: &SettingsState,
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
+    credentials: Option<AnyView>,
 ) -> AnyElement {
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
         SettingsSection::Accounts => render_accounts_section(state, palette, handlers),
+        SettingsSection::Credentials => div().children(credentials).into_any_element(),
         SettingsSection::Providers => render_providers_section(state, palette, handlers),
         SettingsSection::Instructions => render_instructions_section(state, palette, handlers),
         SettingsSection::Skills => render_skills_section(state, palette, handlers),
@@ -1967,6 +1978,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let view = cx.entity().downgrade();
                 render_settings_view(SettingsViewProps {
+                    credentials: None,
                     state: &self.0,
                     handlers: SettingsHandlers {
                         on_toggle_launch_at_login: Rc::new(move |enabled, _, cx| {
@@ -2017,13 +2029,14 @@ mod tests {
     }
 
     #[test]
-    fn lists_all_seven_sections_and_five_harnesses() {
-        assert_eq!(SettingsSection::ALL.len(), 7);
+    fn lists_all_eight_sections_and_five_harnesses() {
+        assert_eq!(SettingsSection::ALL.len(), 8);
         assert_eq!(
             SettingsSection::ALL.map(SettingsSection::label),
             [
                 "General",
                 "Accounts",
+                "Credentials",
                 "Providers",
                 "Instructions",
                 "Skills",
@@ -2043,7 +2056,7 @@ mod tests {
     #[test]
     fn filters_settings_nav_by_section_row_title_and_keywords() {
         let all = filter_settings_nav_entries("");
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 8);
 
         let zdr = filter_settings_nav_entries("zdr");
         assert!(zdr.contains(&SettingsNavEntry::SettingRow {

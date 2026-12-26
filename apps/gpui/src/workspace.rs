@@ -30,8 +30,8 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, AnyView, AppContext as _, ClipboardItem, Context, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, WindowControlArea, div, img, point, px, rgb,
@@ -49,6 +49,7 @@ use crate::chat_pane::{
     context_size_label, infer_worktree_branch, render_chat_pane, render_session_top_bar,
 };
 use crate::composer::{Composer, ComposerEvent, ComposerTarget, is_supported_image_ext};
+use crate::credential_settings::CredentialSettings;
 use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
@@ -911,6 +912,8 @@ pub struct BeepWorkspace {
     file_context_menu: Option<FileContextMenuState>,
     first_run: Option<Entity<crate::first_run::FirstRun>>,
     workspace_dialog: Option<WorkspaceDialog>,
+    /// Settings, Credentials, while it shows.
+    credential_settings: Option<Entity<CredentialSettings>>,
     workspace_dialog_sub: Option<Subscription>,
     session_image_cache: SessionImageCache,
     pending_image_tab: Option<u64>,
@@ -1456,6 +1459,7 @@ impl BeepWorkspace {
             file_context_menu: None,
             first_run: None,
             workspace_dialog: None,
+            credential_settings: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
             pending_image_tab: None,
@@ -3646,6 +3650,24 @@ impl BeepWorkspace {
             }
         }
         cx.notify();
+    }
+
+    /// The Credentials section while it shows. Leaving it drops what was typed.
+    fn credential_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        if self.settings.active_section != SettingsSection::Credentials {
+            self.credential_settings = None;
+            return None;
+        }
+        let view = self.credential_settings.get_or_insert_with(|| {
+            let controller = self.controller.clone();
+            cx.new(|cx| CredentialSettings::new(controller, window, cx))
+        });
+
+        Some(view.clone().into())
     }
 
     fn apply_node_updates(&mut self, cx: &mut Context<Self>) {
@@ -6411,7 +6433,10 @@ impl BeepWorkspace {
         for event in events {
             match event {
                 AppEvent::SettingsChanged => {
-                    apply_mesh_settings(&mut self.settings, &self.controller)
+                    apply_mesh_settings(&mut self.settings, &self.controller);
+                    if let Some(view) = &self.credential_settings {
+                        view.update(cx, |view, cx| view.reload(cx));
+                    }
                 }
                 AppEvent::MeshStatusChanged(banner) => {
                     apply_mesh_settings(&mut self.settings, &self.controller);
@@ -6812,6 +6837,7 @@ impl BeepWorkspace {
 
 impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let credentials = self.credential_settings(window, cx);
         self.sync_device_stream(window, cx);
         self.sync_on_screen(window);
         self.give_back_returned(window, cx);
@@ -7857,6 +7883,7 @@ impl Render for BeepWorkspace {
                 palette: &palette,
             }),
             MainScreen::Settings => render_settings_view(SettingsViewProps {
+                credentials,
                 state: &self.settings,
                 palette: &palette,
                 handlers: SettingsHandlers {

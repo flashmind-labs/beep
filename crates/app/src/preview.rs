@@ -3,6 +3,7 @@
 
 use crate::{
     approvals::{PendingQuestion, QuestionOption},
+    controller::SavedCredential,
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     machines::{BeepNode, InstalledAgent, NodeUpdate},
@@ -18,8 +19,8 @@ use crate::{
     usage::{Subscription, VoiceReading, snapshot_from_spend_at},
 };
 use beep_proto::{
-    AgentNoticeKey, CreditScope, CreditUnit, HarnessBill, ModelSpend, Notice, PlanLimits,
-    PlanWindow, ProviderCredits, SpendCell, SpendPeriod, SpendReport, UsageTableRow,
+    AgentNoticeKey, ApiKey, CreditScope, CreditUnit, HarnessBill, ModelSpend, Notice, PlanLimits,
+    PlanWindow, ProviderCredits, Service, SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
 use std::{
     collections::HashMap,
@@ -414,6 +415,39 @@ fn preview_node(version: &str, behind: Option<&str>, update: Option<NodeUpdate>)
         updatable: true,
         update,
     }
+}
+
+pub(crate) fn preview_credentials() -> Vec<SavedCredential> {
+    let row = |id: &str, service, name: &str, account: &str, env_var: &str| SavedCredential {
+        id: id.to_owned(),
+        service,
+        name: name.to_owned(),
+        account: account.to_owned(),
+        env_var: env_var.to_owned(),
+        default: id == "github",
+        unreadable: false,
+    };
+    let mut rows = vec![row("github", Service::GitHub, "GitHub", "@octo", "")];
+    if let Ok(url) = "https://git.example.com".parse() {
+        rows.push(row(
+            "forgejo",
+            Service::Forgejo { url },
+            "git.example.com",
+            "@octo",
+            "",
+        ));
+    }
+    rows.push(row(
+        "mistral",
+        Service::ApiKey {
+            provider: ApiKey::Mistral,
+        },
+        ApiKey::Mistral.human_readable_name(),
+        "…a1b2",
+        ApiKey::Mistral.env_var(),
+    ));
+
+    rows
 }
 
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {

@@ -87,8 +87,10 @@ use uuid::Uuid;
 const PENDING_ID: &str = "pending-";
 
 #[cfg(feature = "desktop")]
+mod credentials;
 mod forwards;
 mod history;
+pub use credentials::SavedCredential;
 pub use history::{
     HistoryRequest, MachineFailure, MachinePage, MachineProblem, ProjectHistory, SearchReply,
     SessionHit, SessionSearch, problem_line,
