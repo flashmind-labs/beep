@@ -291,3 +291,29 @@ fn managing_a_state_twice_keeps_the_first() {
     assert!(second.is_err());
     assert_eq!(*host.app.state::<u32>(), 1);
 }
+
+#[test]
+fn an_ask_nobody_answers_fails() {
+    let (events, mut asked) = mpsc::unbounded_channel();
+    let dirs = Dirs {
+        data: Default::default(),
+        cache: Default::default(),
+        home: Default::default(),
+        downloads: Default::default(),
+    };
+    let app = App::new(dirs, events);
+    let open = |answer| HostEvent::Open {
+        view: None,
+        target: OpenTarget::File("report.md".into()),
+        answer,
+    };
+
+    // A host that drops the event, its sender with it.
+    std::thread::scope(|scope| {
+        scope.spawn(|| drop(asked.blocking_recv()));
+        assert!(app.ask(open).is_err());
+    });
+    // A host that stopped following.
+    drop(asked);
+    assert!(app.ask(open).is_err());
+}

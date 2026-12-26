@@ -10,8 +10,9 @@ use url::Url;
 /// the host logs it.
 pub type Answer = Option<mpsc::SyncSender<Result<()>>>;
 
-/// What the backend asks of its host, which only the host can do. The host answers
-/// away from the runtime, so a caller may block on the answer.
+/// What the backend asks of its host, which only the host can do. The host answers every
+/// event that carries a sender, one it cannot do with why, and answers away from the
+/// runtime, so a caller may block on the answer.
 #[non_exhaustive]
 pub enum HostEvent {
     /// Opens a file or an address with what the user's computer uses for it.

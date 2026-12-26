@@ -107,12 +107,14 @@ impl App {
         let _ = self.0.host.send(event);
     }
 
-    /// Asks the host for the event `event` makes, and waits for how it went. A host
-    /// that stopped following has nothing to tell.
+    /// Asks the host for the event `event` makes, and waits for how it went. Fails when no
+    /// answer comes back: the host dropped the event or stopped following.
     pub fn ask(&self, event: impl FnOnce(Answer) -> HostEvent) -> Result<()> {
         let (answer, answered) = std::sync::mpsc::sync_channel(1);
         self.tell(event(Some(answer)));
-        answered.recv().unwrap_or(Ok(()))
+        answered
+            .recv()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the app could not do that here").into()))
     }
 
     /// Opens the view of window `label`, which hears through `sink`.
