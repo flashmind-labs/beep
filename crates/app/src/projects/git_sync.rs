@@ -1,15 +1,15 @@
 //! Pulling and pushing the branch a project's checkout has out, on the machine that holds it.
 
 use super::branches::placed;
+use crate::host::{App, State};
 use crate::{
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
+        Fleet,
         files::{Place, shell_on, snapshot_git},
         projections::GitStateRow,
     },
 };
-use beep_app::App;
 use beep_projects::{
     branches::switch_branch,
     checkout_sync::{Move, read_local_state, read_state, run_move},
@@ -19,9 +19,8 @@ use beep_proto::node::events::GitRead;
 use futures::future::join_all;
 use iroh::EndpointId;
 use serde::Serialize;
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::AppHandle;
-use tauri::Manager;
 use tokio::time::timeout;
 
 /// Event fired with a `GitChanged` when a checkout's Git branch/ahead-behind projection changes
@@ -109,10 +108,9 @@ async fn row(fleet: &Fleet, place: &Place, from: ReadFrom) -> GitStateRow {
 
 /// The branch each online machine's checkout of `project` has out, from local refs or after
 /// a `fetch`. Nothing for a project the mesh does not record.
-#[tauri::command]
 pub async fn project_git_state(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     project: String,
     fetch: bool,
 ) -> Result<Vec<GitRow>> {
@@ -152,7 +150,7 @@ pub async fn project_git_state(
                             let row = GitRow::new(machine, cached);
                             let slot = format!("{project}:{machine}");
                             let _ = crate::store::on_screen::emit_keyed(
-                                &app.state::<App>(),
+                                &app,
                                 GIT_CHANGED,
                                 slot,
                                 GitChanged {
@@ -204,7 +202,7 @@ pub async fn project_git_state(
 
             let ticket = fleet_arc.projections().git_state.begin(&key);
 
-            tauri::async_runtime::spawn(async move {
+            tokio::spawn(async move {
                 let cached = row(&fleet_bg, &place_bg, ReadFrom::Fetched).await;
                 let git_state = &fleet_bg.projections().git_state;
                 let changed = git_state.peek(&key_bg).as_ref() != Some(&cached);
@@ -217,7 +215,7 @@ pub async fn project_git_state(
                     let row = GitRow::new(place_bg.machine, cached);
                     let slot = format!("{project_bg}:{}", place_bg.machine);
                     let _ = crate::store::on_screen::emit_keyed(
-                        &app_bg.state::<App>(),
+                        &app_bg,
                         GIT_CHANGED,
                         slot,
                         GitChanged {
@@ -240,9 +238,8 @@ pub async fn project_git_state(
 
 /// Pulls (fast-forward only) or pushes `branch` of `project`'s checkout on `machine_id`, then
 /// reads the checkout again.
-#[tauri::command]
 pub async fn project_git_move(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     branch: String,
@@ -271,10 +268,9 @@ pub async fn project_git_move(
 }
 
 /// Switches the project's own checkout on the machine shown in Git history.
-#[tauri::command]
 pub async fn project_git_switch(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     root: String,
@@ -315,7 +311,7 @@ pub async fn project_git_switch(
         .put((machine, place.folder), cached);
     let slot = format!("{project}:{machine}");
     let _ = crate::store::on_screen::emit_keyed(
-        &app.state::<App>(),
+        &app,
         GIT_CHANGED,
         slot,
         GitChanged {

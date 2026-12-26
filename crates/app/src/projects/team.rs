@@ -2,15 +2,17 @@
 //! board's Needs you and teammates' cards, contacts and their invites, and
 //! assigning issues.
 
+use crate::host::{App, State};
 use crate::{
     beep::epoch_ms,
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
-        projects::{FleetState, desk, named},
+        Fleet,
+        projects::{desk, named},
     },
     machines::list::MachineLists,
 };
+use beep_fleet::Session;
 use beep_fleet::{Desk, ImportJob};
 use beep_proto::{
     FoundPlace, FoundProject,
@@ -20,7 +22,7 @@ use beep_proto::{
 use iroh::EndpointId;
 use serde::Serialize;
 use std::str::FromStr;
-use tauri::State;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A project's team as the Team page shows it.
@@ -177,8 +179,7 @@ pub(crate) fn team_view(desk: &Desk, name: &str) -> beep_fleet::Result<Option<Te
 }
 
 /// A new invite code for the project's team, which starts the team the first time.
-#[tauri::command]
-pub async fn team_invite(fleet: FleetState<'_>, project_id: Uuid) -> Result<String> {
+pub async fn team_invite(fleet: State<Arc<Session>>, project_id: Uuid) -> Result<String> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_invite(&name).await?)
@@ -195,8 +196,7 @@ pub struct TicketView {
     project: Option<String>,
 }
 
-#[tauri::command]
-pub async fn team_ticket(fleet: FleetState<'_>, ticket: String) -> Result<TicketView> {
+pub async fn team_ticket(fleet: State<Arc<Session>>, ticket: String) -> Result<TicketView> {
     let desk = desk(&fleet).await?;
     let (repo, project) = desk.team_ticket(&ticket)?;
 
@@ -217,14 +217,13 @@ pub struct PreparedProject {
     pub cloned: bool,
 }
 
-#[tauri::command]
 pub async fn team_prepare(
-    fleet: Machines<'_>,
-    session: FleetState<'_>,
-    backend: State<'_, beep_app::App>,
+    fleet: State<Arc<Fleet>>,
+    session: State<Arc<Session>>,
+    app: App,
     ticket: String,
 ) -> Result<PreparedProject> {
-    let held = backend.state::<MachineLists>();
+    let held = app.state::<MachineLists>();
     let desk = desk(&session).await?;
     let (repo, existing) = desk.team_ticket(&ticket)?;
 
@@ -307,39 +306,42 @@ pub(super) fn find_matching_place(
     Some((project.remote.clone(), place.clone()))
 }
 
-#[tauri::command]
-pub async fn team_join(fleet: FleetState<'_>, ticket: String) -> Result<TeamView> {
+pub async fn team_join(fleet: State<Arc<Session>>, ticket: String) -> Result<TeamView> {
     let desk = desk(&fleet).await?;
     let record = desk.team_join(&ticket).await?;
 
     Ok(TeamView::of(record, desk.mesh_id()))
 }
 
-#[tauri::command]
-pub async fn team_remove(fleet: FleetState<'_>, project_id: Uuid, login: String) -> Result<()> {
+pub async fn team_remove(
+    fleet: State<Arc<Session>>,
+    project_id: Uuid,
+    login: String,
+) -> Result<()> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_remove(&name, &parse(&login)?).await?)
 }
 
-#[tauri::command]
-pub async fn team_leave(fleet: FleetState<'_>, project_id: Uuid) -> Result<()> {
+pub async fn team_leave(fleet: State<Arc<Session>>, project_id: Uuid) -> Result<()> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_leave(&name).await?)
 }
 
 /// Lets a login removed or gone join the team again.
-#[tauri::command]
-pub async fn team_readmit(fleet: FleetState<'_>, project_id: Uuid, login: String) -> Result<()> {
+pub async fn team_readmit(
+    fleet: State<Arc<Session>>,
+    project_id: Uuid,
+    login: String,
+) -> Result<()> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_readmit(&name, &parse(&login)?).await?)
 }
 
-#[tauri::command]
 pub async fn team_settings(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     pickup: bool,
     pickup_limit: Option<u32>,
@@ -352,9 +354,8 @@ pub async fn team_settings(
         .await?)
 }
 
-#[tauri::command]
 pub async fn team_invite_contact(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     contact: String,
 ) -> Result<()> {
@@ -363,25 +364,22 @@ pub async fn team_invite_contact(
     Ok(desk.team_invite_contact(&name, parse(&contact)?).await?)
 }
 
-#[tauri::command]
-pub async fn contacts(fleet: FleetState<'_>) -> Result<Vec<ContactView>> {
+pub async fn contacts(fleet: State<Arc<Session>>) -> Result<Vec<ContactView>> {
     let desk = desk(&fleet).await?;
 
     Ok(desk.contacts().into_iter().map(ContactView::from).collect())
 }
 
 /// Removes a contact from every team shared with them, and forgets them.
-#[tauri::command]
-pub async fn contact_remove(fleet: FleetState<'_>, contact: String) -> Result<()> {
+pub async fn contact_remove(fleet: State<Arc<Session>>, contact: String) -> Result<()> {
     let desk = desk(&fleet).await?;
 
     Ok(desk.remove_contact(parse(&contact)?).await?)
 }
 
 /// Assigns `logins` to issue `number`; none assigns the user.
-#[tauri::command]
 pub async fn issue_assign(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     number: u64,
     logins: Vec<String>,
@@ -395,16 +393,18 @@ pub async fn issue_assign(
     Ok(desk.assign_issue(&name, number, logins).await?)
 }
 
-#[tauri::command]
-pub async fn team_cards(fleet: FleetState<'_>, project_id: Uuid) -> Result<TeamCardsView> {
+pub async fn team_cards(fleet: State<Arc<Session>>, project_id: Uuid) -> Result<TeamCardsView> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_cards(&name).await?.into())
 }
 
 /// Drops a Needs you card of the project's team.
-#[tauri::command]
-pub async fn team_dismiss(fleet: FleetState<'_>, project_id: Uuid, card: String) -> Result<()> {
+pub async fn team_dismiss(
+    fleet: State<Arc<Session>>,
+    project_id: Uuid,
+    card: String,
+) -> Result<()> {
     let (desk, name) = named(&fleet, project_id).await?;
 
     Ok(desk.team_dismiss(&name, &card).await?)
@@ -431,9 +431,8 @@ pub(crate) fn invite_views(desk: &Desk, invites: Vec<TeamInviteArgs>) -> Vec<Inv
 }
 
 /// Drops a contact's invite, once accepted or declined.
-#[tauri::command]
 pub async fn team_invite_drop(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     from: String,
     repo: String,
     ticket: String,

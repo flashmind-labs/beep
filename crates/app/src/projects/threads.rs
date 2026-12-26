@@ -1,16 +1,14 @@
 //! A mesh project's open issues and pull requests, one read in full, and
 //! commenting on one.
 
-use crate::{
-    beep::epoch_ms,
-    error::Result,
-    fleet::projects::{FleetState, named},
-    markdown::untrusted_html,
-};
+use crate::host::State;
+use crate::{beep::epoch_ms, error::Result, fleet::projects::named, markdown::untrusted_html};
+use beep_fleet::Session;
 use beep_proto::{
     GitItemKind, LinkedPr, ProjectIssue, ProjectPullRequest, PullRequestHead, ThreadDetail,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// An open issue no task tracks yet.
@@ -84,9 +82,8 @@ impl PullRequestRow {
 }
 
 /// The branch pull request `number` is made from, for Work on PR.
-#[tauri::command]
 pub async fn center_pull_request_head(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     number: u64,
 ) -> Result<PullRequestHead> {
@@ -162,9 +159,8 @@ impl From<ThreadDetail> for ThreadDetailRow {
 
 /// Pull request or issue `number` of the project read in full from its
 /// host now, through a machine of the mesh that has the project.
-#[tauri::command]
 pub async fn center_thread_detail(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     number: u64,
 ) -> Result<Option<ThreadDetailRow>> {
@@ -182,9 +178,8 @@ pub enum ThreadKind {
 
 /// Posts `body` as the user's comment on pull request or issue `number`,
 /// through a machine of the mesh that has the project.
-#[tauri::command]
 pub async fn center_comment_thread(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     kind: ThreadKind,
     number: u64,

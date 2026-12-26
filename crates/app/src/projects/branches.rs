@@ -1,14 +1,17 @@
 //! Branches with work before an import, and giving a branch a worktree.
 
+use crate::host::State;
 use crate::{
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
+        Fleet,
         files::{self as direct, FALLBACK_DEFAULT, Place},
-        projects::{FleetState, desk},
+        projects::desk,
     },
 };
+use beep_fleet::Session;
 use beep_proto::{ImportFork, ImportPreview, ProjectBranches};
+use std::sync::Arc;
 
 /// Where `project` has a checkout on a machine of the mesh that is online, nearest first. With
 /// none online, or a project the mesh does not record, that is an error.
@@ -35,19 +38,23 @@ pub(crate) fn placed(fleet: &Fleet, project: &str) -> Result<Vec<Place>> {
 }
 
 /// What importing `repo` would find.
-#[tauri::command]
-pub async fn preview_import(fleet: FleetState<'_>, repo: String) -> Result<Option<ImportPreview>> {
+pub async fn preview_import(
+    fleet: State<Arc<Session>>,
+    repo: String,
+) -> Result<Option<ImportPreview>> {
     Ok(Some(desk(&fleet).await?.preview(&repo).await?))
 }
 
 /// The user's fork that importing `repo` would clone.
-#[tauri::command]
-pub async fn find_import_fork(fleet: FleetState<'_>, repo: String) -> Result<Option<ImportFork>> {
+pub async fn find_import_fork(
+    fleet: State<Arc<Session>>,
+    repo: String,
+) -> Result<Option<ImportFork>> {
     Ok(Some(desk(&fleet).await?.find_fork(&repo).await?))
 }
 
 /// `project`'s branches, read at its nearest online checkout on a machine of the mesh.
-pub(crate) async fn read_branches(fleet: &Fleet, project: String) -> Result<ProjectBranches> {
+pub async fn read_branches(fleet: &Fleet, project: String) -> Result<ProjectBranches> {
     // `placed` lists one at least.
     let Some(place) = placed(fleet, &project)?.into_iter().next() else {
         return Err(DesktopError::BadRequest(
@@ -64,9 +71,8 @@ pub(crate) async fn read_branches(fleet: &Fleet, project: String) -> Result<Proj
 }
 
 /// `project`'s branches.
-#[tauri::command]
 pub async fn project_branches(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     project: String,
 ) -> Result<Option<ProjectBranches>> {
     Ok(Some(read_branches(&fleet, project).await?))

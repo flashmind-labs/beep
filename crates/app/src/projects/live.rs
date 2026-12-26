@@ -1,23 +1,26 @@
 //! Project views share one source per project while any window follows it.
 //! Periodic forge reads publish project changes locally.
 
+use crate::host::View as Window;
+
 use super::{team::team_view, team_live::TeamLive};
+use crate::host::{App, State};
 use crate::store::lock;
 use crate::{
     error::Result,
     fleet::{
-        projects::{FleetState, mesh_project},
+        projects::mesh_project,
         view_signal::{Change, LiveRow, View, ring},
     },
 };
-use beep_app::App;
+use beep_fleet::Session;
 use beep_fleet::{Changed, ProjectRead};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow, async_runtime::JoinHandle};
+use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval};
 use uuid::Uuid;
 
@@ -98,7 +101,7 @@ impl Followed {
 
     fn any_shown(
         &self,
-        on_screen: Option<&crate::center::window::OnScreen>,
+        on_screen: Option<&crate::store::on_screen::OnScreen>,
         project_id: Uuid,
     ) -> bool {
         let windows: Vec<String> = lock(&self.tasks)
@@ -126,7 +129,7 @@ impl Followed {
             .collect()
     }
 
-    pub(crate) fn clear(&self, window: &str) {
+    pub fn clear(&self, window: &str) {
         self.remove(window, None);
     }
 
@@ -212,12 +215,11 @@ impl Followed {
 }
 
 /// Follows `project_id` while this window's page shows, sharing its existing source.
-#[tauri::command]
 pub async fn follow_project(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: FleetState<'_>,
-    followed: State<'_, Followed>,
+    app: App,
+    window: Window,
+    fleet: State<Arc<Session>>,
+    followed: State<Followed>,
     project_id: Uuid,
 ) -> Result<()> {
     let Some((desk, project)) = mesh_project(&fleet, project_id).await? else {
@@ -231,18 +233,17 @@ pub async fn follow_project(
     followed.add(
         window.label(),
         project_id,
-        || alive_app.get_webview_window(window.label()).is_some(),
-        || tauri::async_runtime::spawn(poll(app, fleet.inner().clone(), project_id, project)),
+        || alive_app.view(window.label()).is_some(),
+        || tokio::spawn(poll(app, fleet.inner().clone(), project_id, project)),
     );
     Ok(())
 }
 
 /// Removes this window's ownership of one project, or all its projects without one.
-#[tauri::command]
 pub fn unfollow_project(
-    app: AppHandle,
-    window: WebviewWindow,
-    followed: State<'_, Followed>,
+    app: App,
+    window: Window,
+    followed: State<Followed>,
     project_id: Option<Uuid>,
 ) {
     followed.remove(window.label(), project_id);
@@ -251,10 +252,9 @@ pub fn unfollow_project(
 }
 
 /// One visible workflow detail per window shares its project's source reads.
-#[tauri::command]
 pub fn follow_project_run(
-    window: WebviewWindow,
-    followed: State<'_, Followed>,
+    window: Window,
+    followed: State<Followed>,
     project_id: Uuid,
     run_id: Option<u64>,
     host: Option<String>,
@@ -275,7 +275,7 @@ pub fn follow_project_run(
 
 /// What a background read of a mesh project tells its page: read the lists or the runs again.
 /// Usage that changed tells the usage pill to read it again.
-pub(crate) fn changed(app: &AppHandle, changed: Changed) {
+pub fn changed(app: &App, changed: Changed) {
     match changed {
         Changed::Project { project, read } => {
             let (lists_read, runs_read) = match read {
@@ -297,11 +297,11 @@ pub(crate) fn changed(app: &AppHandle, changed: Changed) {
             );
         }
         Changed::Sync => {
-            ring(&app.state::<App>(), Change::Sync { moving: false });
+            ring(app, Change::Sync { moving: false });
         }
         Changed::Usage => {
             ring(
-                &app.state::<App>(),
+                app,
                 Change::Topic(beep_proto::node::events::Topic::new("usage")),
             );
         }
@@ -310,15 +310,14 @@ pub(crate) fn changed(app: &AppHandle, changed: Changed) {
 
 /// Tells the page of a mesh project that it polls, then reads the host again every
 /// [`POLL_EVERY`].
-async fn poll(app: AppHandle, fleet: Arc<beep_fleet::Session>, project_id: Uuid, project: String) {
+async fn poll(app: App, fleet: Arc<beep_fleet::Session>, project_id: Uuid, project: String) {
     let mut ticks = interval(POLL_EVERY);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         ticks.tick().await;
         if !app.state::<Followed>().any_shown(
-            app.state::<App>()
-                .try_state::<crate::center::window::OnScreen>()
+            app.try_state::<crate::store::on_screen::OnScreen>()
                 .as_deref(),
             project_id,
         ) {
@@ -357,9 +356,9 @@ async fn poll(app: AppHandle, fleet: Arc<beep_fleet::Session>, project_id: Uuid,
     }
 }
 
-fn emit(app: &AppHandle, row: &LiveRow) {
+fn emit(app: &App, row: &LiveRow) {
     if app.state::<Followed>().contains(row.project_id) {
-        ring(&app.state::<App>(), Change::Project(row.clone()));
+        ring(app, Change::Project(row.clone()));
     }
 }
 
@@ -375,7 +374,7 @@ fn push_view<T: serde::Serialize>(
     }
 }
 
-pub(crate) async fn emit_snapshot(app: &AppHandle, mut row: LiveRow) {
+pub async fn emit_snapshot(app: &App, mut row: LiveRow) {
     if !app.state::<Followed>().contains(row.project_id) {
         return;
     }
@@ -429,20 +428,16 @@ pub(crate) async fn emit_snapshot(app: &AppHandle, mut row: LiveRow) {
     }
 
     let machine = app.state::<Arc<crate::fleet::Fleet>>().id();
-    app.state::<App>()
-        .state::<crate::fleet::outbox::WindowOutbox>()
+    app.state::<crate::fleet::outbox::WindowOutbox>()
         .publish_views(
             machine,
             beep_proto::node::events::Topic::keyed("forge", row.project_id.to_string()),
             serde_json::json!({ "views": row.views }),
         );
 
-    if let Err(e) = crate::store::on_screen::emit_keyed(
-        &app.state::<App>(),
-        "project-live",
-        row.project_id.to_string(),
-        row,
-    ) {
+    if let Err(e) =
+        crate::store::on_screen::emit_keyed(app, "project-live", row.project_id.to_string(), row)
+    {
         log::debug!("the project page missed an update: {e}");
     }
 }

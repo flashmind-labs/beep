@@ -8,15 +8,15 @@
 //! sends them again.
 
 use super::team::{InviteView, TeamCardsView, TeamView, invite_views, team_view};
+use crate::host::{App, State, View as Window};
 use crate::store::lock;
 use crate::{
     error::Result,
     fleet::{
         Fleet,
-        projects::{FleetState, desk, named},
+        projects::{desk, named},
     },
 };
-use beep_app::App;
 use beep_fleet::Session;
 use beep_proto::node::{
     events::{TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC, Topic, Value},
@@ -28,7 +28,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
@@ -51,7 +50,7 @@ impl Heard {
 }
 
 #[derive(Default)]
-pub(crate) struct TeamLive(Mutex<Held>);
+pub struct TeamLive(Mutex<Held>);
 
 #[derive(Default)]
 struct Held {
@@ -169,7 +168,7 @@ impl TeamLive {
 
     /// `window`'s page shows project `id`, which has a team or not: it hears the team's changes
     /// until the page leaves it.
-    pub(crate) fn show(&self, app: &AppHandle, window: &str, id: Uuid, name: &str, team: bool) {
+    pub(crate) fn show(&self, app: &App, window: &str, id: Uuid, name: &str, team: bool) {
         {
             let mut held = self.held();
             let project = held.projects.entry(id).or_insert_with(|| Project {
@@ -187,7 +186,7 @@ impl TeamLive {
 
         if team {
             let app = app.clone();
-            tauri::async_runtime::spawn(async move {
+            tokio::spawn(async move {
                 // A phone follows no topic: it asks, and again when the mesh changes.
                 #[cfg(mobile)]
                 ask(&app, id).await;
@@ -197,13 +196,13 @@ impl TeamLive {
     }
 
     /// `window`'s page left project `id`, or every project it showed.
-    pub(crate) fn hide(&self, app: &AppHandle, window: &str, id: Option<Uuid>) {
+    pub(crate) fn hide(&self, app: &App, window: &str, id: Option<Uuid>) {
         self.held().hide(window, id);
         self.hold(app);
     }
 
     /// Whether project `id` has a team, as the record last read says.
-    pub(crate) fn teamed(&self, app: &AppHandle, id: Uuid, team: bool) {
+    pub(crate) fn teamed(&self, app: &App, id: Uuid, team: bool) {
         let changed = self
             .held()
             .projects
@@ -216,26 +215,25 @@ impl TeamLive {
     }
 
     /// `window` read the invites: it hears them change until it closes.
-    pub(crate) fn follow_invites(&self, app: &AppHandle, window: &str) {
+    pub(crate) fn follow_invites(&self, app: &App, window: &str) {
         self.held().invites.insert(window.to_owned());
         self.hold(app);
     }
 
     /// `window` closed.
-    pub(crate) fn clear(&self, app: &AppHandle, window: &str) {
+    pub fn clear(&self, app: &App, window: &str) {
         self.held().forget(window);
         self.hold(app);
     }
 
     /// Keeps the nodes pushing what the windows follow, however the windows are shown.
-    fn hold(&self, app: &AppHandle) {
+    fn hold(&self, app: &App) {
         #[cfg(desktop)]
         {
             let fleet = app.state::<Arc<Fleet>>();
             let interests = self.held().interests(fleet.id());
 
             if let Err(error) = app
-                .state::<App>()
                 .state::<crate::fleet::outbox::WindowOutbox>()
                 .hold_set("team", interests)
             {
@@ -243,9 +241,8 @@ impl TeamLive {
             }
 
             if !self.held().projects.is_empty() || !self.held().invites.is_empty() {
-                app.state::<App>()
-                    .state::<crate::fleet::events::Events>()
-                    .start(app.state::<App>().inner().clone(), fleet.inner().clone());
+                app.state::<crate::fleet::events::Events>()
+                    .start(app.clone(), fleet.inner().clone());
             }
         }
         #[cfg(not(desktop))]
@@ -253,10 +250,9 @@ impl TeamLive {
     }
 }
 
-#[tauri::command]
 pub async fn team_record(
-    app: AppHandle,
-    fleet: FleetState<'_>,
+    app: App,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
 ) -> Result<Option<TeamView>> {
     let (desk, name) = named(&fleet, project_id).await?;
@@ -268,11 +264,10 @@ pub async fn team_record(
     Ok(record)
 }
 
-#[tauri::command]
 pub async fn team_invites(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: FleetState<'_>,
+    app: App,
+    window: Window,
+    fleet: State<Arc<Session>>,
 ) -> Result<Vec<InviteView>> {
     let desk = desk(&fleet).await?;
     app.state::<TeamLive>().follow_invites(&app, window.label());
@@ -281,7 +276,7 @@ pub async fn team_invites(
 }
 
 /// A node answered on a project's cards topic.
-fn cards_heard(app: &AppHandle, machine: EndpointId, topic: &Topic, heard: Heard) {
+fn cards_heard(app: &App, machine: EndpointId, topic: &Topic, heard: Heard) {
     let Some(name) = topic.key() else {
         return;
     };
@@ -295,7 +290,7 @@ fn cards_heard(app: &AppHandle, machine: EndpointId, topic: &Topic, heard: Heard
     }
 
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         for id in changed {
             emit(&app, id).await;
         }
@@ -304,7 +299,7 @@ fn cards_heard(app: &AppHandle, machine: EndpointId, topic: &Topic, heard: Heard
 
 /// Follows what the nodes say on the team topics, and the mesh: the record and the contacts are
 /// its, so a change to it sends them again.
-pub(crate) async fn follow(app: AppHandle, fleet: Arc<Fleet>) {
+pub async fn follow(app: App, fleet: Arc<Fleet>) {
     let mut heard = fleet.heard();
     let mut changes = fleet.changes();
 
@@ -336,7 +331,7 @@ pub(crate) async fn follow(app: AppHandle, fleet: Arc<Fleet>) {
 }
 
 /// A node answered on a team topic: the team pages hear it.
-fn team_heard(app: &AppHandle, machine: EndpointId, topic: &Topic, value: Option<&Value>) {
+fn team_heard(app: &App, machine: EndpointId, topic: &Topic, value: Option<&Value>) {
     match topic.name() {
         TEAM_CARDS_TOPIC => {
             if let Some(heard) = Heard::of(value) {
@@ -353,14 +348,14 @@ fn team_heard(app: &AppHandle, machine: EndpointId, topic: &Topic, value: Option
 }
 
 /// The invites waiting on this desktop's node changed.
-fn invites_heard(app: &AppHandle, invites: Vec<TeamInviteArgs>) {
+fn invites_heard(app: &App, invites: Vec<TeamInviteArgs>) {
     app.state::<TeamLive>().held().waiting = Some(invites);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { emit_invites(&app).await });
+    tokio::spawn(async move { emit_invites(&app).await });
 }
 
 /// The mesh changed: a team's record or a contact may have.
-fn mesh_changed(app: &AppHandle) {
+fn mesh_changed(app: &App) {
     let ids: Vec<Uuid> = app
         .state::<TeamLive>()
         .held()
@@ -375,7 +370,7 @@ fn mesh_changed(app: &AppHandle) {
     }
 
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         // Every project's team at once: each asks its own nodes.
         futures::future::join_all(ids.into_iter().map(|id| {
             let app = &app;
@@ -395,7 +390,7 @@ fn mesh_changed(app: &AppHandle) {
 
 /// The cards of a team as its request gives them, for a phone, which follows no topic.
 #[cfg(mobile)]
-async fn ask(app: &AppHandle, id: Uuid) {
+async fn ask(app: &App, id: Uuid) {
     let Some(name) = app
         .state::<TeamLive>()
         .held()
@@ -416,7 +411,7 @@ async fn ask(app: &AppHandle, id: Uuid) {
 }
 
 /// Tells the windows of project `id`'s team, unless they were told this already.
-async fn emit(app: &AppHandle, id: Uuid) {
+async fn emit(app: &App, id: Uuid) {
     let Ok(desk) = desk(&app.state::<Arc<Session>>()).await else {
         return;
     };
@@ -458,7 +453,7 @@ async fn emit(app: &AppHandle, id: Uuid) {
     };
 
     if let Err(error) = crate::store::on_screen::emit_keyed(
-        &app.state::<App>(),
+        app,
         "team-changed",
         payload.project_id.to_string(),
         payload,
@@ -467,7 +462,7 @@ async fn emit(app: &AppHandle, id: Uuid) {
     }
 }
 
-async fn emit_invites(app: &AppHandle) {
+async fn emit_invites(app: &App) {
     let Some(waiting) = app.state::<TeamLive>().held().waiting.clone() else {
         return;
     };
@@ -486,9 +481,7 @@ async fn emit_invites(app: &AppHandle) {
         held.sent_invites = Some(payload.clone());
     }
 
-    if let Err(error) =
-        crate::store::on_screen::emit_latest(&app.state::<App>(), "team-invites", payload)
-    {
+    if let Err(error) = crate::store::on_screen::emit_latest(app, "team-invites", payload) {
         log::debug!("the invites page missed an update: {error}");
     }
 }

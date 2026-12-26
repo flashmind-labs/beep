@@ -103,7 +103,7 @@ fn file_view(file: DiffFile) -> DiffFileView {
     }
 }
 
-pub(crate) fn view(diff: WorkDiff) -> DiffView {
+pub fn view(diff: WorkDiff) -> DiffView {
     DiffView {
         root: diff.root,
         base: diff.base,

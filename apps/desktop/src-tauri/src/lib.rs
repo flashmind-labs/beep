@@ -14,7 +14,6 @@ mod notices;
 mod palette;
 mod platform;
 mod plugins;
-mod projects;
 mod quit;
 mod report;
 mod store;
@@ -28,7 +27,7 @@ mod test_mac;
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
-pub(crate) use beep_app::{error, markdown, notes, palette_store, settings, targets};
+pub(crate) use beep_app::{error, markdown, notes, palette_store, projects, settings, targets};
 #[cfg(desktop)]
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
@@ -207,9 +206,13 @@ pub fn run() {
                 app.state::<beep_app::App>()
                     .state::<fleet::outbox::WindowOutbox>()
                     .clear(label);
-                app.state::<projects::live::Followed>().clear(label);
-                app.state::<projects::team_live::TeamLive>()
-                    .clear(app, label);
+                app.state::<beep_app::App>()
+                    .state::<projects::live::Followed>()
+                    .clear(label);
+                let backend = app.state::<beep_app::App>();
+                backend
+                    .state::<projects::team_live::TeamLive>()
+                    .clear(&backend, label);
                 app.state::<beep_app::App>()
                     .state::<fleet::session_lists::SessionLists>()
                     .closed(label);
@@ -440,85 +443,6 @@ pub fn run() {
             plugins::manage::plugins_cancel,
             #[cfg(desktop)]
             plugins::manage::plugins_open_folder,
-            projects::branches::find_import_fork,
-            projects::branches::preview_import,
-            projects::file_sync::project_sync,
-            projects::file_sync::project_syncthing_files,
-            projects::file_sync::syncthing_in_use,
-            projects::git_sync::project_git_move,
-            projects::git_sync::project_git_switch,
-            projects::file_sync::project_handoff_work,
-            projects::file_sync::project_git_auto_recovery,
-            projects::file_sync::project_syncthing_mode,
-            projects::file_sync::project_ignored_sync,
-            projects::file_sync::project_sync_rules,
-            projects::git_sync::project_git_state,
-            projects::file_sync::project_sync_detail,
-            projects::file_sync::project_sync_pause,
-            projects::file_sync::project_sync_resolve,
-            projects::file_sync::project_sync_start_over,
-            projects::git_items::git_items,
-            projects::groups::project_group_delete,
-            projects::groups::project_group_save,
-            projects::groups::project_groups,
-            projects::import::found_projects,
-            projects::import::found_machines,
-            projects::import::rescan_found,
-            projects::import::host_repos,
-            projects::create::create_project,
-            projects::create::project_forges,
-            projects::import::import_project,
-            projects::import::list_machine_folder,
-            projects::import::list_machine_tree,
-            projects::import::open_folder,
-            projects::list::pin_project_to_top,
-            projects::list::projects_on_top,
-            projects::list::remove_project,
-            projects::live::follow_project,
-            projects::live::follow_project_run,
-            projects::live::unfollow_project,
-            projects::list::rename_project,
-            projects::list::project_rename_repositories,
-            projects::list::project_remotes,
-            projects::list::save_project_remote,
-            projects::list::remove_project_remote,
-            projects::page::project_add_to_machine,
-            projects::page::project_change_folder,
-            projects::page::project_remove_from_machine,
-            projects::page::project_machines,
-            projects::page::project_sessions,
-            projects::page::project_sessions_more,
-            projects::page::project_task_session,
-            projects::page::project_sessions_forget,
-            projects::page::projects_sessions,
-            projects::page::project_syncthing,
-            projects::branches::project_branches,
-            projects::history::project_git_history,
-            projects::history::project_git_files,
-            projects::history::project_git_diff,
-            projects::runs::center_project_lists,
-            projects::runs::center_project_run,
-            projects::runs::center_project_runs,
-            projects::team::contact_remove,
-            projects::team::contacts,
-            projects::team::issue_assign,
-            projects::team::team_cards,
-            projects::team::team_dismiss,
-            projects::team::team_invite,
-            projects::team::team_invite_contact,
-            projects::team::team_invite_drop,
-            projects::team_live::team_invites,
-            projects::team::team_join,
-            projects::team::team_leave,
-            projects::team::team_prepare,
-            projects::team::team_readmit,
-            projects::team_live::team_record,
-            projects::team::team_remove,
-            projects::team::team_settings,
-            projects::team::team_ticket,
-            projects::threads::center_pull_request_head,
-            projects::threads::center_thread_detail,
-            projects::threads::center_comment_thread,
             report::report_collect,
             report::report_issue,
             report::report_issue_text,
@@ -802,7 +726,7 @@ fn setup(
             &endpoint,
             &dir.join("node"),
             beep::identity::computer_name(),
-            Some(projects::agent::tools(&handle)),
+            Some(projects::agent::tools(&backend)),
             extra,
         );
 
@@ -856,7 +780,7 @@ fn setup(
         },
     )?;
     let mut changes = session.changes().expect("taken once at startup");
-    let followed = handle.clone();
+    let followed = backend.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(changed) = changes.recv().await {
             projects::live::changed(&followed, changed);
@@ -902,8 +826,8 @@ fn setup(
     let mirror = Arc::new(mirror);
     backend.manage(mirror.clone());
     app.manage(mirror);
-    app.manage(projects::live::Followed::default());
-    app.manage(projects::team_live::TeamLive::default());
+    backend.manage(projects::live::Followed::default());
+    backend.manage(projects::team_live::TeamLive::default());
     app.manage(notices::Looks::new());
     backend.manage(settings::gh_sign_in::GhSignIn::default());
     app.manage(agents::accounts::ClaudeSignIn::default());
@@ -930,7 +854,7 @@ fn setup(
     let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
     tauri::async_runtime::spawn(notices::follow_reads(handle.clone(), forge_read));
     tauri::async_runtime::spawn(projects::git_items::forge_source(
-        handle.clone(),
+        backend.clone(),
         backend.state::<fleet::outbox::WindowOutbox>().forge(),
         forge_reads,
     ));
@@ -976,7 +900,7 @@ fn setup(
         desks.clone(),
     ));
     tauri::async_runtime::spawn(notices::follow(handle.clone(), fleet.clone(), desks));
-    tauri::async_runtime::spawn(projects::team_live::follow(handle.clone(), fleet.clone()));
+    tauri::async_runtime::spawn(projects::team_live::follow(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(notes::follow_reads(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(agents::sessions::follow_titles(
         handle.clone(),

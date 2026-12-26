@@ -8,7 +8,6 @@
 use super::index::build_index;
 use crate::{
     agents::overlay::overlaid,
-    center::{mesh_imports, section},
     fleet::{Fleet, session_mirror::SessionMirror},
     palette_store::{
         PaletteStore,
@@ -18,6 +17,7 @@ use crate::{
     store::lock,
 };
 use beep_app::App;
+use beep_app::home::{mesh_imports, section};
 use beep_fleet::Session as FleetSession;
 use beep_proto::MachineSession;
 use std::{

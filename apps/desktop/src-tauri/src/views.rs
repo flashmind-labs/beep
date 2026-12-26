@@ -552,7 +552,7 @@ async fn draw_projects(app: AppHandle) {
 
         let draws = projects
             .into_values()
-            .map(|row| crate::projects::live::emit_snapshot(&app, row))
+            .map(|row| crate::projects::live::emit_snapshot(app.state::<App>().inner(), row))
             .collect::<FuturesUnordered<_>>();
 
         draws.collect::<()>().await;
@@ -622,7 +622,11 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
         }
         "machine-details" => {
             views.extend(
-                crate::projects::page::page_views(app, crate::projects::page::Page::Machines).await,
+                crate::projects::page::page_views(
+                    &app.state::<App>(),
+                    crate::projects::page::Page::Machines,
+                )
+                .await,
             );
             views.extend(crate::fleet::agents::harness_views(&app.state::<Arc<Fleet>>()).await);
             views.extend(
@@ -639,30 +643,51 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "projects_on_top",
-                crate::projects::list::projects_on_top(app.state(), app.state()).await,
+                crate::projects::list::projects_on_top(
+                    app.state::<App>().state(),
+                    app.state::<App>().state(),
+                )
+                .await,
             );
             append(
                 &mut views,
                 "project_groups",
-                crate::projects::groups::project_groups(app.state(), app.state()).await,
+                crate::projects::groups::project_groups(
+                    app.state::<App>().state(),
+                    app.state::<App>().state(),
+                )
+                .await,
             );
             views.extend(
-                crate::projects::page::page_views(app, crate::projects::page::Page::Machines).await,
+                crate::projects::page::page_views(
+                    &app.state::<App>(),
+                    crate::projects::page::Page::Machines,
+                )
+                .await,
             );
         }
         "sync" => {
-            let rows = crate::projects::file_sync::project_sync(app.state(), app.state()).await;
+            let rows = crate::projects::file_sync::project_sync(
+                app.state::<App>().state(),
+                app.state::<App>().state(),
+            )
+            .await;
             let moving = rows
                 .as_deref()
                 .map(crate::projects::file_sync::unsettled)
                 .unwrap_or_default();
             append(&mut views, "project_sync", rows);
             views.extend(
-                crate::projects::page::page_views(app, crate::projects::page::Page::Sync).await,
+                crate::projects::page::page_views(
+                    &app.state::<App>(),
+                    crate::projects::page::Page::Sync,
+                )
+                .await,
             );
             // Home shows a copying project's detail without a page following it.
             let shown = app.state::<Views>().shown_unsettled(moving);
-            views.extend(crate::projects::page::sync_detail_views(app, shown).await);
+            views
+                .extend(crate::projects::page::sync_detail_views(&app.state::<App>(), shown).await);
         }
         "usage" => append(
             &mut views,
@@ -691,7 +716,11 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
         "forge" => append(
             &mut views,
             "git_items",
-            crate::projects::git_items::git_items(app.state(), app.state()).await,
+            crate::projects::git_items::git_items(
+                app.state::<App>().state(),
+                app.state::<App>().state(),
+            )
+            .await,
         ),
         "accounts" => {
             append(

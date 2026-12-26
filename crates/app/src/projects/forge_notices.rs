@@ -5,23 +5,23 @@ use std::collections::HashSet;
 
 /// What asks for the user on an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Flag {
+pub enum Flag {
     Review,
     Assigned,
 }
 
 /// An item of a git host as the diff reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Marked {
-    pub(crate) host: String,
-    pub(crate) repo: String,
-    pub(crate) number: u64,
-    pub(crate) title: String,
-    pub(crate) url: String,
+pub struct Marked {
+    pub host: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
     /// In milliseconds since the Unix epoch.
-    pub(crate) updated_at: u64,
-    pub(crate) review_requested: bool,
-    pub(crate) assigned: bool,
+    pub updated_at: u64,
+    pub review_requested: bool,
+    pub assigned: bool,
 }
 
 impl Marked {
@@ -37,16 +37,16 @@ impl Marked {
 
 /// What changed since the read before.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Changes<'a> {
+pub struct Changes<'a> {
     /// Items that began to ask for the user.
-    pub(crate) raised: Vec<(Flag, &'a Marked)>,
+    pub raised: Vec<(Flag, &'a Marked)>,
     /// The flag and url of what stopped, or whose item is gone.
-    pub(crate) cleared: Vec<(Flag, String)>,
+    pub cleared: Vec<(Flag, String)>,
 }
 
 /// The flags the last read saw. The first read of a host is its baseline: it raises nothing.
 #[derive(Debug, Default)]
-pub(crate) struct Seen {
+pub struct Seen {
     /// Host, url and flag.
     flags: HashSet<(String, String, Flag)>,
     /// The hosts that answered at least once.
@@ -56,7 +56,7 @@ pub(crate) struct Seen {
 impl Seen {
     /// Takes a read of `items` from `answered`, the hosts that answered. A host that did not
     /// answer keeps what it had, so its items are neither cleared nor raised when it is back.
-    pub(crate) fn update<'a>(&mut self, items: &'a [Marked], answered: &[String]) -> Changes<'a> {
+    pub fn update<'a>(&mut self, items: &'a [Marked], answered: &[String]) -> Changes<'a> {
         let mut changes = Changes::default();
         let mut now = HashSet::new();
 
@@ -90,10 +90,10 @@ impl Seen {
 
 /// One read of the git hosts, as the diff takes it.
 #[derive(Debug)]
-pub(crate) struct Found {
-    pub(crate) items: Vec<Marked>,
+pub struct Found {
+    pub items: Vec<Marked>,
     /// The hosts that answered.
-    pub(crate) answered: Vec<String>,
+    pub answered: Vec<String>,
 }
 
 #[cfg(test)]

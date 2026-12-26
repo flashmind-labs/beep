@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::oneshot;
 
 fn source(stopped: oneshot::Sender<()>) -> JoinHandle<()> {
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         let _stopped = stopped;
         std::future::pending::<()>().await;
     })
@@ -158,7 +158,7 @@ async fn one_windows_limit_cannot_stop_another_windows_source() {
 #[tokio::test]
 async fn hidden_following_windows_pause_project_polls_until_one_shows() {
     let followed = Followed::default();
-    let on_screen = crate::center::window::OnScreen::default();
+    let on_screen = crate::store::on_screen::OnScreen::default();
     let project = Uuid::new_v4();
     let (stop, _stopped) = oneshot::channel();
     followed.add("one", project, || true, || source(stop));

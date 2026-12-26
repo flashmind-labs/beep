@@ -1,17 +1,19 @@
 //! A project's page: its machines, folders and sessions.
 
+use crate::host::View as Window;
+
+use crate::host::{App, State};
 use crate::{
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines, agents as direct_agents, files as direct,
-        projects::{FleetState, desk},
+        Fleet, agents as direct_agents, files as direct,
+        projects::desk,
         session_lists::{ListId, SessionLists, SessionRow, SessionsPage},
         session_mirror::SessionMirror,
         view_signal::{Change, View, ring},
     },
     palette_store::places::within,
 };
-use beep_app::App;
 use beep_fleet::Session;
 use beep_proto::{ProjectMachine, SyncthingPlace, node::events::Topic};
 use futures::{StreamExt, stream};
@@ -22,7 +24,6 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
-use tauri::{AppHandle, Manager, State, Window};
 
 /// Where `project` has a checkout recorded in the mesh, nearest first.
 fn recorded_places(fleet: &Fleet, project: &str) -> Result<Vec<direct::Place>> {
@@ -41,27 +42,22 @@ fn recorded_places(fleet: &Fleet, project: &str) -> Result<Vec<direct::Place>> {
 /// The sessions coding agents ran in `project`'s folders, newest first (one page per machine).
 /// `None` until every machine with a checkout answered once; the list then comes as a
 /// `session-list` event.
-#[tauri::command]
 pub async fn project_sessions(
-    backend: State<'_, App>,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     window: Window,
     project: String,
 ) -> Result<Option<SessionsPage>> {
     let places = recorded_places(&fleet, &project)?;
-    Ok(backend
+    Ok(app
         .state::<SessionLists>()
         .want(ListId::Project(project), window.label(), places)
         .await)
 }
 
 /// Loads the next page of older past sessions for `project` from each machine that still has more.
-#[tauri::command]
-pub async fn project_sessions_more(
-    backend: State<'_, App>,
-    project: String,
-) -> Result<Option<SessionsPage>> {
-    Ok(backend
+pub async fn project_sessions_more(app: App, project: String) -> Result<Option<SessionsPage>> {
+    Ok(app
         .state::<SessionLists>()
         .more(ListId::Project(project))
         .await)
@@ -70,10 +66,9 @@ pub async fn project_sessions_more(
 /// Resolves the newest session of `project` whose saved mesh title equals
 /// `title` (such as `Review #307` or `Issue #52`), independent of session list
 /// pagination.
-#[tauri::command]
 pub async fn project_task_session(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     project: String,
     title: String,
 ) -> Result<Option<SessionRow>> {
@@ -127,7 +122,7 @@ pub async fn project_task_session(
                 } else {
                     #[cfg(desktop)]
                     let copied = crate::palette_store::copies::find_session(
-                        &app.state::<beep_app::App>(),
+                        &app,
                         &saved.session,
                         Some(ep),
                         Some(ep),
@@ -177,19 +172,16 @@ pub async fn project_task_session(
 
 /// This window no longer shows `project`'s sessions: once no window does, the list is not
 /// rebuilt or sent until `project_sessions` asks again. A window that closes lets go the same way.
-#[tauri::command]
-pub fn project_sessions_forget(backend: State<'_, App>, window: Window, project: String) {
-    backend
-        .state::<SessionLists>()
+pub fn project_sessions_forget(app: App, window: Window, project: String) {
+    app.state::<SessionLists>()
         .drop_list(ListId::Project(project), window.label());
 }
 
 /// The sessions coding agents ran in every project of the mesh, newest first: Home's Done
 /// today. `None` as for `project_sessions`.
-#[tauri::command]
 pub async fn projects_sessions(
-    backend: State<'_, App>,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     window: Window,
 ) -> Result<Option<Vec<SessionRow>>> {
     let Some(mesh) = fleet.mesh() else {
@@ -201,7 +193,7 @@ pub async fn projects_sessions(
         .map(|(machine, folder)| direct::Place { machine, folder })
         .collect();
 
-    Ok(backend
+    Ok(app
         .state::<SessionLists>()
         .want(ListId::Home, window.label(), places)
         .await
@@ -210,7 +202,7 @@ pub async fn projects_sessions(
 
 /// What a project's page reads that a topic's views carry.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Page {
+pub enum Page {
     /// The machines and the places the machines list changes.
     Machines,
     /// The sync status and the sync detail the sync topic changes.
@@ -221,7 +213,7 @@ pub(crate) enum Page {
 /// `project_sync_detail` for `Sync`, and `project_syncthing` for both, each for the project it
 /// is asked for. They ride the views of the topics that change them, so a page takes them from
 /// the push instead of asking again.
-pub(crate) async fn page_views(app: &AppHandle, page: Page) -> Vec<View> {
+pub async fn page_views(app: &App, page: Page) -> Vec<View> {
     let ids = app.state::<super::live::Followed>().ids();
 
     if ids.is_empty() {
@@ -286,7 +278,7 @@ fn same_syncthing(a: &[SyncthingPlace], b: &[SyncthingPlace]) -> bool {
         })
 }
 
-async fn syncthing_places(app: &AppHandle, project: &str) -> Vec<SyncthingPlace> {
+async fn syncthing_places(app: &App, project: &str) -> Vec<SyncthingPlace> {
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
     let session = app.state::<Arc<Session>>().inner().clone();
     let name = project.to_owned();
@@ -299,14 +291,8 @@ async fn syncthing_places(app: &AppHandle, project: &str) -> Vec<SyncthingPlace>
             Vec::new,
             |a, b| same_syncthing(a, b),
             move || {
-                ring(
-                    &app_notify.state::<App>(),
-                    Change::Topic(Topic::new("sync")),
-                );
-                ring(
-                    &app_notify.state::<App>(),
-                    Change::Topic(Topic::new("projects")),
-                );
+                ring(&app_notify, Change::Topic(Topic::new("sync")));
+                ring(&app_notify, Change::Topic(Topic::new("projects")));
             },
             move || async move {
                 let desk = desk(&session).await?;
@@ -318,7 +304,7 @@ async fn syncthing_places(app: &AppHandle, project: &str) -> Vec<SyncthingPlace>
 
 /// `project_sync_detail` of each of `names` that no page follows, which `page_views` pushes for
 /// the rest: Home shows the detail of a project that copies.
-pub(crate) async fn sync_detail_views(app: &AppHandle, names: BTreeSet<String>) -> Vec<View> {
+pub async fn sync_detail_views(app: &App, names: BTreeSet<String>) -> Vec<View> {
     if names.is_empty() {
         return Vec::new();
     }
@@ -358,9 +344,8 @@ pub(crate) async fn sync_detail_views(app: &AppHandle, names: BTreeSet<String>) 
 
 /// Every machine of the user's for `project`'s page: its folder there, or
 /// whether the machine is looking for one.
-#[tauri::command]
 pub async fn project_machines(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
 ) -> Result<Option<Vec<ProjectMachine>>> {
     Ok(Some(desk(&fleet).await?.project_machines(&project).await?))
@@ -368,10 +353,9 @@ pub async fn project_machines(
 
 /// Puts `project` on `machine_id` in `folder`: the machine makes the folder and joins the
 /// project's sync, which brings the files and `.git`. Gives the folder as the machine spells it.
-#[tauri::command]
 pub async fn project_add_to_machine(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     folder: String,
@@ -387,10 +371,9 @@ pub async fn project_add_to_machine(
 /// Points `project` on `machine_id` at `folder`, empty or missing (the others fill it) or a
 /// checkout of the same repository (it joins and merges). The old folder stays on disk as it is.
 /// Gives the folder as the machine spells it.
-#[tauri::command]
 pub async fn project_change_folder(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     folder: String,
@@ -408,12 +391,11 @@ pub async fn project_change_folder(
 /// syncing it; then says what became of it. Refused for the last machine, and while an agent
 /// session is open in the project there, so no agent is left working in a folder that no longer
 /// syncs.
-#[tauri::command]
 pub async fn project_remove_from_machine(
-    app: AppHandle,
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
-    mirror: State<'_, Arc<SessionMirror>>,
+    app: App,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
+    mirror: State<Arc<SessionMirror>>,
     project: String,
     machine_id: String,
     delete_folder: Option<bool>,
@@ -437,22 +419,19 @@ pub async fn project_remove_from_machine(
         )));
     }
 
-    let cache = app
-        .state::<beep_app::App>()
-        .state::<crate::palette_store::PaletteStore>();
+    let cache = app.state::<crate::palette_store::PaletteStore>();
     let desk = desk(&fleet).await?;
     let removed = desk
         .remove_from_machine(&project, &machine_id, delete_folder.unwrap_or(false))
         .await?;
     machines.projections().forget_syncthing(&project);
-    cache.place_removed(&app.state::<beep_app::App>());
+    cache.place_removed(&app);
     let read = cache.ticket();
-    cache.project_list(&app.state::<beep_app::App>(), read, desk.imported().await);
+    cache.project_list(&app, read, desk.imported().await);
     Ok(removed)
 }
 
 /// The machines on which Syncthing keeps `project`'s folder in step.
-#[tauri::command]
-pub async fn project_syncthing(app: AppHandle, project: String) -> Result<Vec<SyncthingPlace>> {
+pub async fn project_syncthing(app: App, project: String) -> Result<Vec<SyncthingPlace>> {
     Ok(syncthing_places(&app, &project).await)
 }

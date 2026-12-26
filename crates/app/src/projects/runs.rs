@@ -4,17 +4,20 @@
 //! repository pushed to GitHub and a Forgejo server runs on both: each run
 //! names its host.
 
+use crate::host::State;
 use crate::{
     beep::epoch_ms,
     error::{DesktopError, Result},
-    fleet::projects::{FleetState, desk},
+    fleet::projects::desk,
     projects::threads::{IssueRow, PullRequestRow},
 };
+use beep_fleet::Session;
 use beep_proto::{
     ApiError, HostedChecks, HostedRun, HostedRuns, LabeledProjectLists, PrChecks, ProjectRunDetail,
     RunJob, RunLog, RunProgress, RunsHost, StepProgress, WorkflowRun,
 };
 use serde::Serialize;
+use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 
@@ -23,7 +26,7 @@ fn ms(at: Option<SystemTime>) -> Option<u64> {
 }
 
 /// The name of the mesh project `project_id` is the id of.
-async fn named(fleet: &FleetState<'_>, project_id: Uuid) -> Result<String> {
+async fn named(fleet: &State<Arc<Session>>, project_id: Uuid) -> Result<String> {
     desk(fleet)
         .await?
         .project_name(project_id)
@@ -42,9 +45,8 @@ pub struct ListsRow {
 /// The pull requests and issues as last read, at once, with a newer read
 /// behind it when they are stale (the page hears of it as `project-live`);
 /// `refresh` reads the host now.
-#[tauri::command]
 pub async fn center_project_lists(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     refresh: bool,
 ) -> Result<Option<ListsRow>> {
@@ -218,9 +220,8 @@ impl From<HostedRuns> for RunsRow {
 
 /// The newest workflow runs with live progress and each pull request's
 /// checks, from every host the repository is on.
-#[tauri::command]
 pub async fn center_project_runs(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     refresh: bool,
 ) -> Result<RunsRow> {
@@ -254,9 +255,8 @@ impl From<ProjectRunDetail> for RunDetailRow {
 /// read from `host`, the host its row names; without one, from the primary
 /// host. A finished run is given as read before; `refresh` reads the host
 /// now.
-#[tauri::command]
 pub async fn center_project_run(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project_id: Uuid,
     run_id: u64,
     host: Option<String>,

@@ -2,16 +2,16 @@
 //! window's machine table, a project's Machines tile and its File sync
 //! view, which also pauses sync and settles conflicts.
 
+use crate::fleet::Fleet;
+use crate::host::State;
 use crate::{
     error::Result,
-    fleet::{
-        Machines,
-        projects::{FleetState, desk},
-    },
+    fleet::projects::desk,
     store::kept,
     store::view_cache::{View, ViewCache},
 };
 use beep_fleet::Desk;
+use beep_fleet::Session;
 use beep_projects::model::plain_path;
 use beep_proto::{
     ConflictKeep, MachineSync, MachineSyncDetail, ProjectSync, ProjectSyncDetail, SyncProgress,
@@ -20,11 +20,9 @@ use beep_proto::{
 };
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
-use tauri::State;
 
-#[tauri::command]
 pub async fn project_git_auto_recovery(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     enabled: Option<bool>,
 ) -> Result<bool> {
@@ -34,10 +32,9 @@ pub async fn project_git_auto_recovery(
         .await?)
 }
 
-#[tauri::command]
 pub async fn project_syncthing_mode(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     project: String,
     enabled: Option<bool>,
 ) -> Result<Option<bool>> {
@@ -51,9 +48,8 @@ pub async fn project_syncthing_mode(
     Ok(result)
 }
 
-#[tauri::command]
 pub async fn project_ignored_sync(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     settings: Option<beep_proto::node::sync::IgnoredSync>,
 ) -> Result<beep_proto::node::sync::IgnoredSync> {
@@ -63,9 +59,8 @@ pub async fn project_ignored_sync(
         .await?)
 }
 
-#[tauri::command]
 pub async fn project_sync_rules(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     rules: Option<String>,
 ) -> Result<String> {
@@ -75,9 +70,8 @@ pub async fn project_sync_rules(
         .await?)
 }
 
-#[tauri::command]
 pub async fn project_handoff_work(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     from: String,
     to: String,
@@ -89,15 +83,13 @@ pub async fn project_handoff_work(
 }
 
 /// Whether any machine runs Syncthing, so the add sheets offer its choice.
-#[tauri::command]
-pub async fn syncthing_in_use(fleet: FleetState<'_>) -> Result<bool> {
+pub async fn syncthing_in_use(fleet: State<Arc<Session>>) -> Result<bool> {
     Ok(desk(&fleet).await?.syncthing_in_use().await)
 }
 
-#[tauri::command]
 pub async fn project_syncthing_files(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     machine_id: String,
     folder: String,
     enabled: Option<bool>,
@@ -161,10 +153,9 @@ fn shown(status: SyncStatus, error: Option<&str>) -> &'static str {
 const SYNCTHING: &str = "Already synced by Syncthing";
 
 /// Every machine's sync of every project, one row each.
-#[tauri::command]
 pub async fn project_sync(
-    fleet: FleetState<'_>,
-    cache: State<'_, Arc<ViewCache>>,
+    fleet: State<Arc<Session>>,
+    cache: State<Arc<ViewCache>>,
 ) -> Result<Vec<SyncRow>> {
     let rows = match desk(&fleet).await {
         Ok(desk) => Ok(rows(desk.sync().await)),
@@ -174,7 +165,7 @@ pub async fn project_sync(
 }
 
 /// The projects of `rows` with a machine copying or scanning: the ones whose detail Home shows.
-pub(crate) fn unsettled(rows: &[SyncRow]) -> BTreeSet<String> {
+pub fn unsettled(rows: &[SyncRow]) -> BTreeSet<String> {
     rows.iter()
         .filter(|row| matches!(row.status, "syncing" | "scanning"))
         .map(|row| row.project.clone())
@@ -258,9 +249,8 @@ impl From<ProjectSyncDetail> for SyncDetailView {
 
 /// `project`'s sync in detail, with no machines for a project none of them
 /// sync.
-#[tauri::command]
 pub async fn project_sync_detail(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
 ) -> Result<Option<SyncDetailView>> {
     sync_detail_of(&desk(&fleet).await?, project).await
@@ -292,9 +282,8 @@ pub(crate) async fn sync_detail_of(desk: &Desk, project: String) -> Result<Optio
 }
 
 /// Pauses `project`'s sync on every machine, or resumes it.
-#[tauri::command]
 pub async fn project_sync_pause(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     paused: bool,
 ) -> Result<SyncDetailView> {
@@ -304,9 +293,8 @@ pub async fn project_sync_pause(
 
 /// Settles the conflict copy at `path` on `machine_id`: keeps the copy in
 /// place of the file beside it, or keeps that file and deletes the copy.
-#[tauri::command]
 pub async fn project_sync_resolve(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     machine_id: String,
     path: String,
@@ -325,9 +313,8 @@ pub async fn project_sync_resolve(
 
 /// Starts `project`'s sync over on `machine_id` in the folder now at its
 /// path, as for one that was replaced.
-#[tauri::command]
 pub async fn project_sync_start_over(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     machine_id: String,
 ) -> Result<()> {

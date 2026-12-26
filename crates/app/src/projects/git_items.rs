@@ -1,22 +1,18 @@
 //! The user's open pull requests and issues on their git hosts, for Home.
 
 use super::forge_notices::{Found, Marked};
+use crate::host::{App, State};
 use crate::{
     beep::epoch_ms,
     error::Result,
-    fleet::{
-        Fleet,
-        outbox::WindowOutbox,
-        projects::{FleetState, desk},
-        view_signal::View as ViewUpdate,
-    },
+    fleet::{Fleet, outbox::WindowOutbox, projects::desk, view_signal::View as ViewUpdate},
     store::{
         cache_view,
         view_cache::{View, ViewCache},
     },
 };
-use beep_app::App;
 use beep_fleet::GitKept;
+use beep_fleet::Session;
 use beep_projects::git_items::board::OpenedItems;
 use beep_proto::{GitHost, GitItem, LabeledGitItems};
 use beep_proto::{node::events::Topic, watched};
@@ -25,7 +21,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use tauri::{AppHandle, Manager, State};
 use tokio::sync::{mpsc, watch};
 
 /// What Home lists.
@@ -137,10 +132,9 @@ impl From<OpenedItems> for GitItemsView {
 
 /// The open PRs and issues on every host the user has a token for, starting from what the last
 /// run kept when the tokens and projects are the same.
-#[tauri::command]
 pub async fn git_items(
-    fleet: FleetState<'_>,
-    cache: State<'_, Arc<ViewCache>>,
+    fleet: State<Arc<Session>>,
+    cache: State<Arc<ViewCache>>,
 ) -> Result<Option<GitItemsView>> {
     let desk = desk(&fleet).await?;
     let kept = cache.get(View::GitItems).and_then(|saved| {
@@ -197,8 +191,8 @@ async fn wait_next_read(
 /// background on desktop for Home and the bell. Windows that follow the `forge` topic get the
 /// views as IPC events. Each read goes to `reads`, for the bell's notes. A phone reads only while
 /// a window follows.
-pub(crate) async fn forge_source(
-    app: AppHandle,
+pub async fn forge_source(
+    app: App,
     mut active: watch::Receiver<bool>,
     reads: mpsc::UnboundedSender<Found>,
 ) {
@@ -234,7 +228,7 @@ pub(crate) async fn forge_source(
                 if following && current != previous {
                     previous = current;
                     let fleet = app.state::<Arc<Fleet>>();
-                    app.state::<App>().state::<WindowOutbox>().publish_views(fleet.me, Topic::new("forge"),
+                    app.state::<WindowOutbox>().publish_views(fleet.me, Topic::new("forge"),
                         serde_json::json!({ "views": [{ "command": "git_items", "args": {}, "value": items }] }));
                 }
             }
@@ -246,7 +240,7 @@ pub(crate) async fn forge_source(
                     let fleet = app.state::<Arc<Fleet>>();
                     let view =
                         ViewUpdate::failed("git_items", serde_json::json!({}), &error.to_string());
-                    app.state::<App>().state::<WindowOutbox>().publish_views(
+                    app.state::<WindowOutbox>().publish_views(
                         fleet.me,
                         Topic::new("forge"),
                         serde_json::json!({ "views": [view] }),

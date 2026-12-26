@@ -1,29 +1,24 @@
 //! The Add a project sheet: checkouts and host repositories to pick from,
 //! the folder choice, and importing a project onto a machine.
 
+use crate::host::{App, State};
 use crate::{
     error::{DesktopError, Result},
-    fleet::{
-        Fleet, Machines, files as direct,
-        projects::{FleetState, desk},
-    },
+    fleet::{Fleet, files as direct, projects::desk},
     machines::list::MachineLists,
 };
 use beep_fleet::ImportJob;
+use beep_fleet::Session;
 use beep_proto::{BranchPlace, FoundProject, HostRepos, ImportedProject, MachineFolder};
 use iroh::EndpointId;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::State;
+use std::sync::Arc;
 
 /// The checkouts on the machines that are not projects yet, as each machine
 /// named them last: at once, for `rescan_found` to bring up to date.
-#[tauri::command]
-pub async fn found_projects(
-    session: FleetState<'_>,
-    backend: State<'_, beep_app::App>,
-) -> Result<Vec<FoundProject>> {
-    Ok(grouped(&session, &backend.state::<MachineLists>()).await)
+pub async fn found_projects(session: State<Arc<Session>>, app: App) -> Result<Vec<FoundProject>> {
+    Ok(grouped(&session, &app.state::<MachineLists>()).await)
 }
 
 /// A machine of the mesh to ask for its checkouts.
@@ -34,8 +29,7 @@ pub struct FoundMachine {
 }
 
 /// The machines of the mesh online now, this Mac among them.
-#[tauri::command]
-pub fn found_machines(fleet: Machines<'_>) -> Vec<FoundMachine> {
+pub fn found_machines(fleet: State<Arc<Fleet>>) -> Vec<FoundMachine> {
     fleet
         .online()
         .into_iter()
@@ -70,14 +64,13 @@ pub(super) async fn rescan_machine(
 
 /// Has `machine_id` walk its search folder again, quickly, and name its
 /// checkouts; gives the found list with what it named.
-#[tauri::command]
 pub async fn rescan_found(
-    fleet: Machines<'_>,
-    session: FleetState<'_>,
-    backend: State<'_, beep_app::App>,
+    fleet: State<Arc<Fleet>>,
+    session: State<Arc<Session>>,
+    app: App,
     machine_id: String,
 ) -> Result<FoundAfter> {
-    let held = backend.state::<MachineLists>();
+    let held = app.state::<MachineLists>();
     let machine = fleet.machine(&machine_id)?;
     let problem = rescan_machine(&fleet, &held, machine).await;
     Ok(FoundAfter {
@@ -88,7 +81,7 @@ pub async fn rescan_found(
 
 /// What the machines named last, without what the mesh already has as a
 /// project.
-async fn grouped(session: &FleetState<'_>, held: &MachineLists) -> Vec<FoundProject> {
+async fn grouped(session: &State<Arc<Session>>, held: &MachineLists) -> Vec<FoundProject> {
     let here = held.found_last();
     match desk(session).await {
         Ok(desk) => desk.group_found(here),
@@ -97,21 +90,19 @@ async fn grouped(session: &FleetState<'_>, held: &MachineLists) -> Vec<FoundProj
 }
 
 /// The user's repositories on their git hosts, to clone.
-#[tauri::command]
-pub async fn host_repos(fleet: FleetState<'_>) -> Result<Vec<HostRepos>> {
+pub async fn host_repos(fleet: State<Arc<Session>>) -> Result<Vec<HostRepos>> {
     Ok(desk(&fleet).await?.host_repos().await?)
 }
 
 /// Shows a project's folder on this Mac in Finder.
-#[tauri::command]
-pub fn open_folder(path: PathBuf) -> Result<()> {
+pub fn open_folder(app: App, path: PathBuf) -> Result<()> {
     if !openable(&path) {
         return Err(DesktopError::BadRequest(
             "That folder is not on this computer.".into(),
         ));
     }
 
-    crate::platform::open(&path)?;
+    crate::platform::open(&app, path)?;
     Ok(())
 }
 
@@ -123,11 +114,10 @@ fn openable(path: &Path) -> bool {
 /// Clones `repo` onto `machine_id`, or the machine that fits best, into
 /// `folder` when the user chose one, else the machine's projects folder,
 /// then gives each of `worktrees` its worktree.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn import_project(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     repo: String,
     machine_id: Option<String>,
     folder: Option<String>,
@@ -167,9 +157,8 @@ pub async fn import_project(
 
 /// One folder on `machine_id`, for completing a typed path: `path`, else
 /// the machine's home.
-#[tauri::command]
 pub async fn list_machine_folder(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     path: Option<String>,
 ) -> Result<MachineFolder> {
@@ -179,9 +168,8 @@ pub async fn list_machine_folder(
 
 /// A folder on `machine_id` for the folder picker, `path` else the
 /// machine's home, first, then the folders two levels below it.
-#[tauri::command]
 pub async fn list_machine_tree(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     path: Option<String>,
 ) -> Result<Vec<MachineFolder>> {

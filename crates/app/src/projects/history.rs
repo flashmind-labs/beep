@@ -4,10 +4,11 @@ use super::{
     branches::placed,
     diff_view::{DiffView, view},
 };
+use crate::host::State;
 use crate::{
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
+        Fleet,
         files::{Place, shell_on, snapshot_git},
     },
 };
@@ -15,6 +16,7 @@ use beep_projects::history::{self, ChangedFile, CommitId, History, HistoryAsk};
 use beep_proto::node::{agent::DiffAsk, events::GitRead};
 use serde::Serialize;
 use std::str::FromStr;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 pub struct HistoryView {
@@ -33,9 +35,8 @@ fn location(fleet: &Fleet, project: &str, machine: Option<&str>) -> Result<Place
         })
 }
 
-#[tauri::command]
 pub async fn project_git_history(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     project: String,
     machine_id: Option<String>,
     revision: Option<String>,
@@ -77,9 +78,8 @@ pub async fn project_git_history(
     })
 }
 
-#[tauri::command]
 pub async fn project_git_files(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     commit: String,
@@ -102,10 +102,9 @@ pub async fn project_git_files(
     Ok(history::parse_files(&files)?)
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri exposes each argument to the web view.
 pub async fn project_git_diff(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     project: String,
     machine_id: String,
     commit: String,

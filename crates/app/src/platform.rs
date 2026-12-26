@@ -2,8 +2,17 @@
 
 #[cfg(not(target_os = "ios"))]
 use crate::beep::state::Prefs;
-use crate::{App, error::Result};
+use crate::{App, HostEvent, OpenTarget, error::Result};
 use std::path::PathBuf;
+
+/// Opens a file or folder with what the user's computer uses for it.
+pub fn open(app: &App, path: PathBuf) -> Result<()> {
+    app.ask(|answer| HostEvent::Open {
+        view: None,
+        target: OpenTarget::File(path),
+        answer,
+    })
+}
 
 /// Keeps a background tool such as `gh` or `git` from opening a console
 /// window on Windows, where a GUI app's console child gets one unless told

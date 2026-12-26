@@ -2,7 +2,6 @@
 //! from the mesh in one go. Entry point: `center_home`; `section` and
 //! `is_unsupported` read any list.
 
-use crate::center::{is_unsupported, mesh_imports, section};
 use crate::markdown::inline_html;
 use crate::store::view_cache::{View, ViewCache, cache_view};
 use crate::{
@@ -16,6 +15,7 @@ use crate::{
         Fleet, projects::FleetState, session_lists::SessionRow, session_mirror::SessionMirror,
     },
 };
+use beep_app::home::{is_unsupported, mesh_imports, section};
 use beep_proto::node::agent::LineChanges;
 use beep_proto::{
     AgentNoticeKey, AgentQuestion, AgentStatus, ApiError, ImportedProject, Machine, MachineApp,

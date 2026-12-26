@@ -3,11 +3,11 @@
 //! projects of the checkouts the machines have. Each action does what the
 //! Add a project and New project sheets do.
 
+use crate::host::App;
 use crate::{
     fleet::{Fleet, projects::desk},
     machines::list::MachineLists,
 };
-use beep_app::App;
 use beep_fleet::{Desk, ImportJob, Imported, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
@@ -24,7 +24,6 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, future::Future, sync::Arc};
-use tauri::{AppHandle, Manager};
 
 /// Projects imported at once, as the Add a project sheet does
 /// (`IMPORTS_AT_ONCE` in `addproject-state.ts`).
@@ -119,11 +118,11 @@ struct Failure {
 }
 
 /// The desktop's answer to the assistant's project tools, for its node.
-pub(crate) fn tools(app: &AppHandle) -> Arc<dyn ProjectTools> {
+pub fn tools(app: &App) -> Arc<dyn ProjectTools> {
     Arc::new(Tools(app.clone()))
 }
 
-struct Tools(AppHandle);
+struct Tools(App);
 
 impl ProjectTools for Tools {
     fn call(&self, args: String) -> BoxFuture<'_, Reply> {
@@ -168,7 +167,7 @@ impl ProjectTools for Tools {
 }
 
 /// Saves the pi fields a node's file changed, and only those, where the mesh has not moved on.
-async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, String> {
+async fn import_pi_settings(app: &App, args: &str) -> Result<String, String> {
     let ImportPiSettingsArgs { settings, fields } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
@@ -190,7 +189,7 @@ async fn import_pi_settings(app: &AppHandle, args: &str) -> Result<String, Strin
 }
 
 /// Saves the keys a node's coding agents are signed in with, which the mesh lacks.
-async fn import_keys(app: &AppHandle, args: &str) -> Result<String, String> {
+async fn import_keys(app: &App, args: &str) -> Result<String, String> {
     let ImportKeysArgs { keys } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
@@ -242,7 +241,7 @@ fn shown<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Val
 /// Sets one setting. A key in the mesh is written by the desk; one this desktop keeps for itself
 /// (theme, layout) is checked by the desk and drawn by every window, which hears it as
 /// `settings-set`.
-async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
+async fn set_setting(app: &App, args: &str) -> Result<String, String> {
     let SettingArgs { key, value, before } =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let Some(session) = app.try_state::<Arc<Session>>() else {
@@ -255,7 +254,7 @@ async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
 
     if Settings::is_local(&key) {
         crate::store::on_screen::emit_keyed(
-            &app.state::<App>(),
+            app,
             "settings-set",
             key.clone(),
             json!({ "key": key, "value": value }),
@@ -271,7 +270,7 @@ async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
 }
 
 /// The answer to one call, as JSON text of what happened.
-async fn answer(app: &AppHandle, args: &str) -> Reply {
+async fn answer(app: &App, args: &str) -> Reply {
     match run(app, args).await {
         Ok(reply) => Reply::Done {
             text: reply.to_string(),
@@ -281,13 +280,13 @@ async fn answer(app: &AppHandle, args: &str) -> Reply {
     }
 }
 
-async fn run(app: &AppHandle, args: &str) -> Result<Value, String> {
+async fn run(app: &App, args: &str) -> Result<Value, String> {
     let action: Action =
         serde_json::from_str(args).map_err(|e| format!("The arguments do not fit: {e}"))?;
     let (Some(fleet), Some(session), Some(held)) = (
         app.try_state::<Arc<Fleet>>(),
         app.try_state::<Arc<Session>>(),
-        app.state::<beep_app::App>().try_state::<MachineLists>(),
+        app.try_state::<MachineLists>(),
     ) else {
         return Err("The desktop's mesh did not start.".to_owned());
     };
