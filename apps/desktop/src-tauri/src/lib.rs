@@ -609,28 +609,20 @@ fn setup(
     // This Mac's node, and the mesh it is in, which opens in the background.
     #[cfg(desktop)]
     let machine = {
-        let mut extra: Vec<Arc<dyn Protocol>> = Vec::new();
-        #[cfg(target_os = "macos")]
-        extra.push(Arc::new(machines::desktop::Desktop));
+        let extra: Vec<Arc<dyn Protocol>> = vec![
+            #[cfg(target_os = "macos")]
+            Arc::new(machines::desktop::Desktop),
+        ];
         // The embedded node logs to the app's own file.
         let logs = platform::logfile::dir().map(Logs::in_directory);
-        extra.extend(
-            logs.iter()
-                .map(|logs| Arc::new(logs.clone()) as Arc<dyn Protocol>),
-        );
-        let mut machine = machines::this_mac::Machine::new(
+        machines::this_mac::Machine::new(
             &endpoint,
             &dir.join("node"),
             beep::identity::computer_name(),
             Some(projects::agent::tools(&backend)),
             extra,
-        );
-
-        if let Some(logs) = logs {
-            machine.share_log(logs);
-        }
-
-        machine
+            logs,
+        )
     };
     #[cfg(desktop)]
     let fleet = Arc::new(

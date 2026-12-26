@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tokio::{runtime::Handle, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 /// This Mac as a machine of the mesh. Owned by the app.
 pub struct Machine {
@@ -50,23 +50,24 @@ impl Machine {
     /// here, so every copy, the MCP server's and the fleet's, shares them.
     ///
     /// `extra` are the protocols the host adds, such as the Mac's desktop control.
+    /// `logs` is the app's own file, which the embedded node logs to and shares.
     ///
     /// # Panics
     ///
-    /// Outside a Tokio runtime, or in a task of one: it binds and reads by blocking.
+    /// Outside a Tokio runtime.
     pub fn new(
         endpoint: &Endpoint,
         dir: &Path,
         name: String,
         project_tools: Option<Arc<dyn ProjectTools>>,
         extra: Vec<Arc<dyn Protocol>>,
+        logs: Option<Logs>,
     ) -> Self {
         let provision = Provision::new(dir);
         // The socket's folder exists before the bind.
         let _ = std::fs::create_dir_all(dir);
         // Bound here so sessions start with the server; `start` serves it.
-        let runtime = Handle::current();
-        let mcp = runtime.block_on(async { tools::bind(dir) });
+        let mcp = tools::bind(dir);
         let parts = Parts {
             kinds: detect(&[], Some(dir)),
             node_dir: Some(dir.to_path_buf()),
@@ -79,12 +80,17 @@ impl Machine {
         // The assistant's project tools on this Mac reach this app.
         offers.project_tools = project_tools;
         offers.extra.extend(extra);
+
+        if let Some(logs) = logs {
+            offers.extra.push(Arc::new(logs.clone()));
+            offers.log = logs;
+        }
         // The user's coding agent skills reach the mesh's other machines.
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             offers.skills = Skills::under(home.into());
         }
         // Searches read the agents' logs ahead on tasks of their own.
-        runtime.block_on(async { offers.offer_searches(dir, &Search::default()) });
+        offers.offer_searches(dir, &Search::default());
         Self {
             keeping: Mutex::default(),
             name,
@@ -93,12 +99,6 @@ impl Machine {
             offers,
             mcp: Mutex::new(mcp),
         }
-    }
-
-    /// Shares `logs`, the app's own file, which the embedded node logs to.
-    /// Before `offers` is read.
-    pub fn share_log(&mut self, logs: Logs) {
-        self.offers.log = logs;
     }
 
     /// Installs gh, teacli and the agent skills, and serves the agents' Beep
