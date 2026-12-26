@@ -73,3 +73,5 @@
 - Desktop: A conversation opened in a side tab follows its session as it happens, without a Refresh button.
 - Desktop: The model picker takes a model name that is not in the list, for agents that accept one.
 - Desktop: Settings, General has Session panel, to open files, changes and terminals on the right or at the bottom.
+- Desktop: The + button in the message field opens a menu with Files and Draw.
+- Desktop: Draw opens white paper with five colors, three sizes, an eraser, undo, redo and clear. Send the drawing at once with your message, or add it to the message for later.

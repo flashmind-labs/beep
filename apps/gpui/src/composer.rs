@@ -13,9 +13,11 @@ use beep_app::state::{
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
 use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, MoveUp, Paste, Textarea, TextareaState,
 };
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -59,6 +61,8 @@ pub enum ComposerMenu {
 pub enum ComposerEvent {
     Submitted,
     AttachFiles,
+    /// The + menu asked for the drawing page.
+    Draw,
 }
 
 /// Maximum number of image attachments queued on a single composer prompt.
@@ -2720,6 +2724,34 @@ impl Composer {
         cx.notify();
     }
 
+    /// Which conversation the field writes to.
+    pub fn target(&self) -> &ComposerTarget {
+        &self.picker.target
+    }
+
+    /// Adds a drawing to the message, and with `send` sends it at once. False when the
+    /// message takes no more pictures.
+    pub fn add_picture(
+        &mut self,
+        picture: ImageAttachment,
+        send: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.pending_images.len() >= MAX_ATTACHMENTS {
+            self.attachment_notice = Some(format!("At most {MAX_ATTACHMENTS} images at once."));
+            cx.notify();
+            return false;
+        }
+        self.attach(vec![picture], cx);
+        if send {
+            self.submit(window, cx);
+        }
+        self.focus_input(window, cx);
+        cx.notify();
+        true
+    }
+
     /// A queued message taken back to edit: before what was typed since.
     pub fn take_back(
         &mut self,
@@ -4569,28 +4601,33 @@ impl Render for Composer {
 
         let muted = palette.muted;
         let hint_color = palette.dim;
+        let composer = cx.weak_entity();
         let attach_btn = div()
+            .debug_selector(|| "composer-attach-btn".into())
             .h(px(26.0))
             .flex_shrink_0()
             .flex()
             .items_center()
             .child(
-                div()
-                    .id("composer-attach-btn")
-                    .debug_selector(|| "composer-attach-btn".into())
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .flex_shrink_0()
+                Button::new("composer-attach-btn")
+                    .ghost()
+                    .xsmall()
+                    .size(px(24.0))
                     .rounded(px(RADIUS_XS))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(palette.hover))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.prompt_attach_files(window, cx);
-                    }))
-                    .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted)),
+                    .tooltip("Attach files")
+                    .child(icons::render_glyph(icons::UiGlyph::Plus, 15.0, muted))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomLeft, move |menu, _, _| {
+                        let files = composer.clone();
+                        let draw = composer.clone();
+                        menu.item(PopupMenuItem::new("Files").on_click(move |_, window, cx| {
+                            let _ = files.update(cx, |this, cx| {
+                                this.prompt_attach_files(window, cx);
+                            });
+                        }))
+                        .item(PopupMenuItem::new("Draw").on_click(move |_, _, cx| {
+                            let _ = draw.update(cx, |_, cx| cx.emit(ComposerEvent::Draw));
+                        }))
+                    }),
             );
 
         let weak_for_paste = cx.weak_entity();

@@ -9,6 +9,7 @@ pub mod composer;
 mod credential_settings;
 pub mod device_view;
 pub mod diff_view;
+mod draw_view;
 pub mod file_tree;
 mod first_run;
 mod folder_picker;

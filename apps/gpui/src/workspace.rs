@@ -55,6 +55,7 @@ use crate::device_view::{
     fit_screenshot_dimensions,
 };
 use crate::diff_view::{DiffPane, DiffPaneEvent};
+use crate::draw_view::{DrawEvent, DrawView};
 use crate::file_tree::{
     FileNode, FileTreeEvent, FileTreePane, file_name_error, is_previewable_path, join_rel_path,
     parent_rel_path, selection_roots,
@@ -788,6 +789,11 @@ enum WorkspaceDialog {
         title: SharedString,
         view: gpui_kit::AnyView,
     },
+    /// The drawing page, over the message field `target` had when it opened.
+    Draw {
+        view: Entity<DrawView>,
+        target: ComposerTarget,
+    },
     History(Entity<crate::git_history::HistoryView>),
     Move {
         row: Box<SessionRow>,
@@ -925,6 +931,8 @@ pub struct BeepWorkspace {
     workspace_dialog: Option<WorkspaceDialog>,
     /// Settings, Credentials, while it shows.
     credential_settings: Option<Entity<CredentialSettings>>,
+    /// Keeps the drawing while its page is closed.
+    draw_view: Option<Entity<DrawView>>,
     workspace_dialog_sub: Option<Subscription>,
     session_image_cache: SessionImageCache,
     pending_image_tab: Option<u64>,
@@ -1162,6 +1170,7 @@ impl BeepWorkspace {
                 ComposerEvent::AttachFiles => {
                     this.open_files_dock(cx);
                 }
+                ComposerEvent::Draw => this.open_drawing(window, cx),
             },
         ));
 
@@ -1472,6 +1481,7 @@ impl BeepWorkspace {
             first_run: None,
             workspace_dialog: None,
             credential_settings: None,
+            draw_view: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
             pending_image_tab: None,
@@ -5992,6 +6002,14 @@ impl BeepWorkspace {
             return;
         }
 
+        if let Some(WorkspaceDialog::Draw { view, .. }) = &self.workspace_dialog {
+            let view = view.clone();
+            window.prevent_default();
+            cx.stop_propagation();
+            self.handle_draw_key(&view, ks, window, cx);
+            return;
+        }
+
         if self.workspace_dialog.is_some() {
             if !ks.modifiers.platform
                 && !ks.modifiers.control
@@ -6922,6 +6940,12 @@ impl Render for BeepWorkspace {
         let credentials = self.credential_settings(window, cx);
         self.sync_device_stream(window, cx);
         self.sync_side_follows(cx);
+        // A drawing never goes to a conversation opened under it.
+        if let Some(WorkspaceDialog::Draw { target, .. }) = &self.workspace_dialog
+            && self.composer.read(cx).target() != target
+        {
+            self.workspace_dialog = None;
+        }
         self.sync_on_screen(window);
         self.give_back_returned(window, cx);
         let palette = BeepPalette::current(cx);
@@ -9158,6 +9182,62 @@ impl BeepWorkspace {
         cx.notify();
     }
 
+    fn open_drawing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = match &self.draw_view {
+            Some(view) => view.clone(),
+            None => {
+                let view = cx.new(DrawView::new);
+                cx.subscribe_in(&view, window, Self::handle_draw_event)
+                    .detach();
+                self.draw_view = Some(view.clone());
+                view
+            }
+        };
+        view.update(cx, |view, cx| view.focus(window, cx));
+        let target = self.composer.read(cx).target().clone();
+        self.workspace_dialog = Some(WorkspaceDialog::Draw { view, target });
+        cx.notify();
+    }
+
+    fn handle_draw_event(
+        &mut self,
+        view: &Entity<DrawView>,
+        event: &DrawEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (picture, send) = match event {
+            DrawEvent::Close => return self.dismiss_workspace_dialog(window, cx),
+            DrawEvent::Add(picture) => (picture.clone(), false),
+            DrawEvent::Send(picture) => (picture.clone(), true),
+        };
+        self.dismiss_workspace_dialog(window, cx);
+        let taken = self.composer.update(cx, |composer, cx| {
+            composer.add_picture(picture, send, window, cx)
+        });
+        if taken {
+            view.update(cx, |view, _| view.forget());
+        }
+    }
+
+    /// The keys of the drawing page: none reaches what is behind it.
+    fn handle_draw_key(
+        &mut self,
+        view: &Entity<DrawView>,
+        ks: &gpui_kit::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let command = ks.modifiers.platform || ks.modifiers.control;
+        match ks.key.as_str() {
+            "escape" => self.dismiss_workspace_dialog(window, cx),
+            "z" if command && ks.modifiers.shift => view.update(cx, DrawView::redo),
+            "z" if command => view.update(cx, DrawView::undo),
+            "enter" if command => view.update(cx, DrawView::send),
+            _ => {}
+        }
+    }
+
     fn dismiss_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace_dialog = None;
         self.workspace_dialog_sub = None;
@@ -9266,7 +9346,11 @@ impl BeepWorkspace {
                     self.answer_home_question(&id, text, window, cx);
                 }
             }
-            Some(WorkspaceDialog::Panel { .. } | WorkspaceDialog::Continue { .. }) => {}
+            Some(
+                WorkspaceDialog::Panel { .. }
+                | WorkspaceDialog::Continue { .. }
+                | WorkspaceDialog::Draw { .. },
+            ) => {}
             Some(WorkspaceDialog::History(view)) => view.update(cx, |view, cx| view.search(cx)),
             Some(WorkspaceDialog::Move { .. }) => self.run_move(SessionMoveAction::Status, cx),
             Some(WorkspaceDialog::AddProject {
@@ -10010,6 +10094,18 @@ impl BeepWorkspace {
             .h(px(1.0))
             .bg(palette.dark_tint(0.08, palette.border));
 
+        // The drawing page is a sheet of its own over the whole window.
+        if let WorkspaceDialog::Draw { view, .. } = dialog_state {
+            return div()
+                .id("draw-scrim")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(scrim_bg)
+                .child(view.clone())
+                .into_any_element();
+        }
+
         let body = match dialog_state {
             WorkspaceDialog::Continue { row, agent, model } => {
                 use crate::composer::{
@@ -10206,6 +10302,7 @@ impl BeepWorkspace {
                     ),
                 )
                 .child(view.clone()),
+            WorkspaceDialog::Draw { .. } => div(), // returned above
             WorkspaceDialog::History(view) => div()
                 .flex()
                 .flex_col()
@@ -17092,6 +17189,34 @@ mod tests {
                 assert!(ws.below_tabs.is_empty());
                 assert_eq!(ws.top_dock_tabs.len(), tabs);
                 assert_eq!(ws.right_dock, RightDockMode::Closed);
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_drawing_goes_into_the_message(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            workspace.update_in(cx, |ws, window, cx| {
+                let row = ws.controller.sessions_arc()[0].clone();
+                ws.select_session(row.machine_id, row.id, cx);
+                ws.set_screen(MainScreen::Session);
+                ws.open_drawing(window, cx);
+            });
+            cx.run_until_parked();
+            let paper = cx.debug_bounds("draw-paper").expect("paper");
+            let from = paper.center();
+            let to = from + point(px(120.0), px(40.0));
+            cx.simulate_mouse_down(from, gpui_kit::MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, gpui_kit::MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to, gpui_kit::MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+
+            let add = cx.debug_bounds("draw-add").expect("add");
+            cx.simulate_click(add.center(), Modifiers::default());
+            cx.run_until_parked();
+            workspace.update(cx, |ws, cx| {
+                assert!(ws.workspace_dialog.is_none());
+                assert_eq!(ws.composer.read(cx).pending_image_count(), 1);
             });
         });
     }
