@@ -188,6 +188,9 @@ fn the_list_of_the_app_before_is_taken_over_and_left_alone() {
         {"id": "run:acme/widget:git:1", "kind": "run", "title": "Build failed", "text": "ci #1",
          "source": "acme/widget", "at": 5, "read": true, "done": false,
          "target": {"projects": {"project": "acme/widget"}}},
+        {"id": "move:s2:9", "kind": "move_failed", "title": "Moving a session to gpu-box failed",
+         "text": "", "source": "acme/widget", "at": 4, "read": true, "done": false,
+         "target": {"agent": {"kind": "agent", "machine_id": "m2", "id": "s2"}}},
         {"id": "x", "kind": "from_the_future", "title": "", "text": "", "source": "",
          "at": 5, "read": false, "done": false, "target": null},
     ]);
@@ -196,7 +199,14 @@ fn the_list_of_the_app_before_is_taken_over_and_left_alone() {
 
     let kept = notes(&dir);
     let list = kept.list();
-    assert_eq!(list.len(), 2);
+    assert_eq!(list.len(), 3);
+    assert_eq!(
+        list[2].target,
+        Some(NoteTarget::Session {
+            machine_id: "m2".into(),
+            session_id: "s2".into()
+        })
+    );
     assert!(list[0].allow_deny);
     assert!(
         matches!(&list[0].target, Some(NoteTarget::Session { session_id, .. }) if session_id == "s1")

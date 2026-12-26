@@ -20,8 +20,9 @@ const AGENT: &str = "beep";
 
 /// How long a found release is trusted before it is looked up again.
 const FRESH: Duration = Duration::from_secs(55 * 60);
-/// The same for beep-node, whose releases the Machines page offers.
-const NODE_FRESH: Duration = Duration::from_secs(60 * 60);
+/// The same for beep-node, whose releases the Machines page offers. Less than the hour between
+/// two checks, so each one looks again.
+const NODE_FRESH: Duration = Duration::from_secs(55 * 60);
 /// Where beep-node's `latest.txt` is published.
 const NODE_RELEASES: &str = "https://releases.flashmind.com/beep/node";
 /// How long a failed lookup waits before the next try.

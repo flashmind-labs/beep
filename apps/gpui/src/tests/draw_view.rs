@@ -30,10 +30,10 @@ fn undo_and_redo_take_back_strokes_and_a_clear() {
 
 #[test]
 fn the_picture_is_cropped_to_the_ink_on_white_paper() {
-    assert!(picture(&[stroke(Tool::Eraser, &[(9.0, 9.0)])]).is_none());
+    assert!(picture(&[Rc::new(stroke(Tool::Eraser, &[(9.0, 9.0)]))]).is_none());
 
     let line = stroke(Tool::Pen(0xe03131), &[(100.0, 100.0), (500.0, 100.0)]);
-    let sent = picture(&[line]).expect("a picture");
+    let sent = picture(&[Rc::new(line)]).expect("a picture");
     assert_eq!(
         (sent.name.as_str(), sent.mime.as_str()),
         ("Drawing.png", "image/png")

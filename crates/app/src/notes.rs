@@ -302,8 +302,13 @@ fn before(path: &Path) -> Vec<Note> {
                     machine_id: key.machine_id,
                     session_id: key.session.to_string(),
                 }),
-                Err(_) => words(&old.target["link"])
-                    .map(NoteTarget::Link)
+                Err(_) => words(&old.target["agent"]["machine_id"])
+                    .zip(words(&old.target["agent"]["id"]))
+                    .map(|(machine_id, session_id)| NoteTarget::Session {
+                        machine_id,
+                        session_id,
+                    })
+                    .or_else(|| words(&old.target["link"]).map(NoteTarget::Link))
                     .or_else(|| words(&old.target["projects"]["project"]).map(NoteTarget::Project))
                     .or_else(|| conflict_project(&old.id).map(NoteTarget::Project)),
             };

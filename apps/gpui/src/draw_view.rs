@@ -87,21 +87,28 @@ impl Stroke {
 /// A drawing in progress, with what it was before each change and what each undo took back.
 #[derive(Default)]
 struct Drawing {
-    strokes: Vec<Stroke>,
-    past: Vec<Vec<Stroke>>,
-    future: Vec<Vec<Stroke>>,
+    strokes: Vec<Rc<Stroke>>,
+    past: Vec<Vec<Rc<Stroke>>>,
+    future: Vec<Vec<Rc<Stroke>>>,
+    /// What every stroke so far covered, those undone too, so a stroke never moves what is
+    /// drawn.
+    known: Option<[f32; 4]>,
 }
 
 impl Drawing {
-    fn change(&mut self, strokes: Vec<Stroke>) {
+    fn change(&mut self, strokes: Vec<Rc<Stroke>>) {
         self.past
             .push(std::mem::replace(&mut self.strokes, strokes));
         self.future.clear();
     }
 
     fn add(&mut self, stroke: Stroke) {
+        self.known = [self.known, ink_bounds([&stroke])]
+            .into_iter()
+            .flatten()
+            .reduce(around);
         let mut strokes = self.strokes.clone();
-        strokes.push(stroke);
+        strokes.push(Rc::new(stroke));
         self.change(strokes);
     }
 
@@ -143,19 +150,22 @@ fn ink_bounds<'a>(strokes: impl IntoIterator<Item = &'a Stroke>) -> Option<[f32;
                 .iter()
                 .map(move |&(x, y)| [x - half, y - half, x + half, y + half])
         })
-        .reduce(|a, b| {
-            [
-                a[0].min(b[0]),
-                a[1].min(b[1]),
-                a[2].max(b[2]),
-                a[3].max(b[3]),
-            ]
-        })
+        .reduce(around)
+}
+
+/// The bounds around both.
+fn around(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
 }
 
 /// The picture of the drawing, cropped to what is drawn; `None` when nothing is.
-fn picture(strokes: &[Stroke]) -> Option<ImageAttachment> {
-    let [left, top, right, bottom] = ink_bounds(strokes)?;
+fn picture(strokes: &[Rc<Stroke>]) -> Option<ImageAttachment> {
+    let [left, top, right, bottom] = ink_bounds(strokes.iter().map(Rc::as_ref))?;
     let width = (right - left + 2.0 * MARGIN).max(LEAST);
     let height = (bottom - top + 2.0 * MARGIN).max(LEAST);
     let (x, y) = ((left + right - width) / 2.0, (top + bottom - height) / 2.0);
@@ -336,21 +346,9 @@ impl DrawView {
     }
 
     fn paper(&self) -> impl IntoElement {
-        let strokes: Vec<Stroke> = self
-            .drawing
-            .strokes
-            .iter()
-            .chain(&self.current)
-            .cloned()
-            .collect();
-        // With what undo and redo can bring back, so a stroke never moves what is drawn.
-        let known = ink_bounds(
-            self.drawing
-                .strokes
-                .iter()
-                .chain(self.drawing.past.iter().flatten())
-                .chain(self.drawing.future.iter().flatten()),
-        );
+        let strokes = self.drawing.strokes.clone();
+        let current = self.current.clone();
+        let known = self.drawing.known;
         let paper = Rc::clone(&self.paper);
 
         canvas(
@@ -368,7 +366,7 @@ impl DrawView {
                 paper.scale
             },
             move |bounds, scale, window, _| {
-                for stroke in &strokes {
+                for stroke in strokes.iter().map(Rc::as_ref).chain(&current) {
                     paint_stroke(stroke, bounds.origin, scale, window);
                 }
             },

@@ -598,7 +598,7 @@ type SessionImageCache = Rc<RefCell<SessionImageMap>>;
 type FileContextMenuAction =
     Box<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
 
-#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct DesktopPreferences {
     pub dark: bool,
@@ -653,6 +653,22 @@ impl DesktopPreferences {
         prefs.developer = prefs.developer.or_else(|| chosen("developer"));
 
         prefs
+    }
+
+    /// Saves what changed from `before` to this over what the file says now, which another
+    /// window can have changed since. The preferences as saved.
+    fn save_over(&self, before: &Self, root: &Path) -> anyhow::Result<Self> {
+        let mut saved = serde_json::to_value(Self::load(root))?;
+        let (before, now) = (serde_json::to_value(before)?, serde_json::to_value(self)?);
+        for (name, value) in now.as_object().into_iter().flatten() {
+            if before.get(name) != Some(value) {
+                saved[name] = value.clone();
+            }
+        }
+
+        let saved: Self = serde_json::from_value(saved)?;
+        saved.save(root)?;
+        Ok(saved)
     }
 
     fn save(&self, root: &Path) -> anyhow::Result<()> {
@@ -848,6 +864,8 @@ pub enum WorkspaceWindowEvent {
     Open(WindowTarget),
     Bounds(SavedWindowBounds),
     Restore(bool),
+    /// This window saved the preferences.
+    Preferences,
 }
 impl gpui_kit::EventEmitter<WorkspaceWindowEvent> for BeepWorkspace {}
 
@@ -861,6 +879,8 @@ pub struct BeepWorkspace {
     home_view: Entity<HomeView>,
     pub top_bar_popover: Option<TopBarPopover>,
     pub usage_popover_state: UsagePopoverState,
+    /// The preferences as this window last read or saved them.
+    saved_preferences: DesktopPreferences,
     /// Messages their machines did not take, until their conversation shows again.
     returned: Vec<Returned>,
     /// The notes that were unread when the bell's pane opened.
@@ -1420,6 +1440,12 @@ impl BeepWorkspace {
             home_view,
             top_bar_popover: None,
             usage_popover_state: UsagePopoverState::default(),
+            saved_preferences: DesktopPreferences {
+                dark,
+                node_auto_update: Some(prefs.node_auto_update.unwrap_or(true)),
+                developer: Some(prefs.developer.unwrap_or(false)),
+                ..prefs
+            },
             returned: Vec::new(),
             fresh_notes: HashSet::new(),
             projects_view_selection: None,
@@ -3670,7 +3696,7 @@ impl BeepWorkspace {
         self.settings.dark_theme = dark;
         self.settings.skin = skin;
         skin.set_current();
-        self.save_preferences();
+        self.save_preferences(cx);
         apply_beep_theme(dark, cx);
 
         if let Some(ticket) = self.pairing_ticket.clone()
@@ -3758,14 +3784,16 @@ impl BeepWorkspace {
     }
 
     fn apply_node_updates(&mut self, cx: &mut Context<Self>) {
+        // Saved first: what this window did not change can be older than the file.
+        self.save_preferences(cx);
         self.controller
             .set_node_updates(self.settings.node_auto_update, self.settings.developer);
-        self.save_preferences();
         cx.notify();
     }
 
-    fn save_preferences(&mut self) {
-        let prefs = DesktopPreferences {
+    /// The preferences as this window shows them.
+    fn preferences(&self) -> DesktopPreferences {
+        DesktopPreferences {
             dark: self.dark,
             notifications: self.settings.agent_notifications,
             forge_notifications: self.settings.forge_notifications,
@@ -3776,10 +3804,42 @@ impl BeepWorkspace {
             skin: self.settings.skin,
             hide_sidebar_in_chats: self.settings.hide_sidebar_in_chats,
             panel: self.settings.panel,
-        };
-        if let Err(error) = prefs.save(self.controller.paths().root()) {
-            self.last_error = Some(format!("Could not save preferences: {error}"));
         }
+    }
+
+    fn save_preferences(&mut self, cx: &mut Context<Self>) {
+        let root = self.controller.paths().root();
+        match self.preferences().save_over(&self.saved_preferences, root) {
+            Ok(saved) => {
+                self.show_preferences(saved);
+                cx.emit(WorkspaceWindowEvent::Preferences);
+            }
+            Err(error) => {
+                self.last_error = Some(format!("Could not save preferences: {error}"));
+            }
+        }
+    }
+
+    /// Takes the preferences another window saved.
+    pub fn reload_preferences(&mut self, cx: &mut Context<Self>) {
+        let saved = DesktopPreferences::load(self.controller.paths().root());
+        self.show_preferences(saved);
+        cx.notify();
+    }
+
+    fn show_preferences(&mut self, prefs: DesktopPreferences) {
+        self.dark = prefs.dark;
+        self.settings.dark_theme = prefs.dark;
+        self.settings.agent_notifications = prefs.notifications;
+        self.settings.forge_notifications = prefs.forge_notifications;
+        self.settings.window_restoration = prefs.window_restoration;
+        self.settings.node_auto_update = prefs.node_auto_update.unwrap_or(true);
+        self.settings.developer = prefs.developer.unwrap_or(false);
+        self.settings.push_to_talk = prefs.push_to_talk;
+        self.settings.skin = prefs.skin;
+        self.settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
+        self.settings.panel = prefs.panel;
+        self.saved_preferences = self.preferences();
     }
 
     fn switch_session_tabs(&mut self, machine: &str, session: &str, cx: &mut Context<Self>) {
@@ -4230,7 +4290,7 @@ impl BeepWorkspace {
     /// Moves the whole session panel to `panel`, folded if it was.
     fn set_panel_dock(&mut self, panel: PanelDock, cx: &mut Context<Self>) {
         self.settings.panel = panel;
-        self.save_preferences();
+        self.save_preferences(cx);
         match panel {
             PanelDock::Bottom
                 if !self.top_dock_tabs.is_empty() || !self.bottom_dock_tabs.is_empty() =>
@@ -8087,7 +8147,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.hide_sidebar_in_chats = enabled;
-                                this.save_preferences();
+                                this.save_preferences(cx);
                                 cx.notify();
                             });
                         }
@@ -8111,7 +8171,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.agent_notifications = enabled;
-                                this.save_preferences();
+                                this.save_preferences(cx);
                                 cx.notify();
                             });
                         }
@@ -8122,7 +8182,7 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.forge_notifications = enabled;
                                 this.controller.set_forge_notes(enabled);
-                                this.save_preferences();
+                                this.save_preferences(cx);
                                 cx.notify();
                             });
                         }
@@ -8151,7 +8211,7 @@ impl Render for BeepWorkspace {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.window_restoration = enabled;
                                 cx.emit(WorkspaceWindowEvent::Restore(enabled));
-                                this.save_preferences();
+                                this.save_preferences(cx);
                                 cx.notify();
                             });
                         }
@@ -8187,7 +8247,7 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.push_to_talk = enabled;
-                                this.save_preferences();
+                                this.save_preferences(cx);
                                 cx.notify();
                             });
                         }
@@ -13455,12 +13515,17 @@ impl BeepWorkspace {
                 loop {
                     let shown = beep_proto::watched::read_and_update(&mut follow, SideChat::clone);
                     let updated = weak.update(cx, |this, cx| {
-                        if let Some(chat) = this.conversations.get_mut(&id)
-                            && (!shown.loading || chat.shown.entries.is_empty())
-                        {
+                        let Some(chat) = this.conversations.get_mut(&id) else {
+                            return;
+                        };
+                        let empty = shown.entries.is_empty() && !chat.shown.entries.is_empty();
+                        if empty && shown.error.is_some() {
+                            // An offline machine leaves what was read on screen.
+                            chat.shown.error = shown.error;
+                        } else if !(empty && shown.loading) {
                             chat.shown = shown;
-                            cx.notify();
                         }
+                        cx.notify();
                     });
                     if updated.is_err() || follow.changed().await.is_err() {
                         break;
@@ -16424,6 +16489,33 @@ mod tests {
         };
         next.save(dir.path()).expect("write preferences");
         assert_eq!(super::DesktopPreferences::load(dir.path()), next);
+    }
+
+    #[test]
+    fn a_window_saves_only_the_preferences_it_changed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = super::DesktopPreferences {
+            node_auto_update: Some(true),
+            developer: Some(false),
+            ..Default::default()
+        };
+        first.save(dir.path()).expect("write preferences");
+
+        // One window turns updates off; another, which still shows them on, picks a theme.
+        let off = super::DesktopPreferences {
+            node_auto_update: Some(false),
+            ..first.clone()
+        };
+        off.save_over(&first, dir.path()).expect("saved");
+        let light = super::DesktopPreferences {
+            dark: false,
+            ..first.clone()
+        };
+        let saved = light.save_over(&first, dir.path()).expect("saved");
+
+        assert_eq!(saved.node_auto_update, Some(false));
+        assert!(!saved.dark);
+        assert_eq!(super::DesktopPreferences::load(dir.path()), saved);
     }
 
     #[test]

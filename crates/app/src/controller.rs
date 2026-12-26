@@ -1130,6 +1130,7 @@ struct Following {
 
 /// What the windows of one app share.
 struct Shared {
+    steers: Arc<Mutex<steers::Steers>>,
     effort: Arc<ThinkingPreferences>,
     notes: Arc<Notes>,
     #[cfg(feature = "desktop")]
@@ -1158,8 +1159,8 @@ struct Inner {
     prewarm: Mutex<Option<AbortHandle>>,
     /// The follow of the open conversation.
     following: Mutex<Option<Following>>,
-    /// The steers this window sent.
-    steers: Mutex<steers::Steers>,
+    /// The steers the windows of this app sent.
+    steers: Arc<Mutex<steers::Steers>>,
     history: RwLock<Arc<TimelineHistory>>,
     history_request: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
@@ -1223,6 +1224,7 @@ impl AppController {
             parent.offline_preview,
             parent.core.clone(),
             Some(Shared {
+                steers: parent.steers.clone(),
                 effort: parent.effort.clone(),
                 notes: parent.notes.clone(),
                 #[cfg(feature = "desktop")]
@@ -3432,6 +3434,7 @@ impl AppController {
 
         let inner = Arc::clone(&self.inner);
         let handle = self.inner.runtime.spawn(async move {
+            inner.take_ended(&steers::key_of(&req)).await;
             send_prompt_live(inner, req, uploads, was_running, known_agent, sending).await;
         });
         self.inner.track_task(handle.abort_handle());
@@ -3497,6 +3500,13 @@ impl AppController {
         }
         let key = (machine_id.to_owned(), session_id.to_owned());
         let held = inner.queue_of(&key);
+        let shares = inner.steers().shares_queue(&key, &held, index);
+        if shares {
+            inner.sink.emit(AppEvent::Error(
+                "Another app's message waits too, and taking yours back would drop it.".to_owned(),
+            ));
+            return false;
+        }
         let Some(take) = inner.steers().take(&key, held, index, edit) else {
             return false;
         };
@@ -4263,6 +4273,7 @@ impl Inner {
         shared: Option<Shared>,
     ) -> Arc<Self> {
         let shared = shared.unwrap_or_else(|| Shared {
+            steers: Arc::default(),
             effort: Arc::new(ThinkingPreferences::load(&paths)),
             notes: Arc::new(Notes::load(paths.root().to_path_buf())),
             #[cfg(feature = "desktop")]
@@ -4286,7 +4297,7 @@ impl Inner {
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
             following: Mutex::default(),
-            steers: Mutex::default(),
+            steers: shared.steers,
             history: RwLock::default(),
             history_request: Mutex::default(),
             diff_seq: AtomicU64::new(0),
@@ -7363,6 +7374,19 @@ impl Inner {
         self.steers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Waits until no take of the session's steers is under way.
+    async fn take_ended(&self, key: &steers::Key) {
+        loop {
+            let ended = self.steers().ended();
+            let mut ended = std::pin::pin!(ended.notified());
+            ended.as_mut().enable();
+            if !self.steers().taking(key) {
+                return;
+            }
+            ended.await;
+        }
+    }
+
     fn queue_of(&self, key: &steers::Key) -> Vec<String> {
         let snap = self.read_snapshot();
         snap.open_session
@@ -7624,28 +7648,47 @@ async fn drop_steers_live(
 }
 
 async fn take_live(inner: Arc<Inner>, key: steers::Key, waiting: Vec<String>) {
-    let dropped: Result<_> = async {
+    let opened: Result<_> = async {
         let core = inner.live_core().context("Mesh is not open yet.")?;
         let machine = parse_target_machine(&key.0, core.me)?;
         let client = core.machines.client(machine).await?;
         let session = SessionId::from(key.1.as_str());
-        let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
-            .await
-            .context("timed out listing sessions")??;
-        let agent = listed
-            .into_iter()
-            .find(|info| info.id == session)
-            .map(|info| info.agent)
+        let agent = inner
+            .read_snapshot()
+            .session_row(&key.0, &key.1)
+            .map(|row| row.agent.clone())
+            .filter(|agent| !agent.is_empty())
             .ok_or_else(|| anyhow!("Session {} was not found on machine.", key.1))?;
-        let mut opened = open_agent(&client, &agent, Request::Attach { session })
-            .await
-            .map_err(|error| anyhow!("{error:#}"))?;
-        order(&mut opened, Request::DropSteers { waiting }, ORDER_WAIT)
-            .await
-            .map_err(|error| anyhow!("{error:#}"))?;
-        Ok(opened)
+
+        timeout(
+            MACHINE_READ_LIMIT,
+            open_agent(&client, &agent, Request::Attach { session }),
+        )
+        .await
+        .context("the machine did not answer in time")?
+        .map_err(|error| anyhow!("{error:#}"))
     }
     .await;
+    let dropped = match opened {
+        Ok(mut opened) => {
+            match order(&mut opened, Request::DropSteers { waiting }, ORDER_WAIT).await {
+                Ok(()) => Ok(opened),
+                // The answer was lost, not the order: sending them again could double them.
+                Err(error) if error.is_transport() => {
+                    let lost = inner.steers().lost(&key);
+                    inner.give_back(&key, lost);
+                    inner.refused(
+                    "The machine did not say whether it let go of your messages. They are back in \
+                     the message field: look at the conversation before you send them again."
+                        .to_owned(),
+                );
+                    return;
+                }
+                Err(error) => Err(anyhow!("{error:#}")),
+            }
+        }
+        Err(error) => Err(error),
+    };
 
     let mut opened = match dropped {
         Ok(opened) => opened,

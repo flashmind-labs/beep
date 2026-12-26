@@ -1,9 +1,10 @@
-//! The steers this window sent, so one can be taken back exactly. The node drops all of a
-//! session's steers or none: the others go again behind it, each with its own pictures. Only a
-//! steer this window sent can be taken, because the queue also holds queued prompts.
+//! The steers this app sent, so one can be taken back exactly. The node drops all of a
+//! session's steers or none: the others go again behind it, each with its own pictures. That
+//! loses a steer another app sent, so none is taken while the queue holds one.
 
 use crate::state::{ImageAttachment, SendPromptRequest};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::Notify;
 
 /// How many sent steers are remembered.
 const KEPT: usize = 64;
@@ -26,10 +27,12 @@ struct Dropping {
     pushed: Option<Vec<String>>,
     /// The steers that stay, which go again.
     kept: Vec<Steer>,
-    /// The entries of the list this window did not send. The node holds on to them.
-    others: Vec<String>,
     /// The steers that go back in the field.
     edits: Vec<Steer>,
+    /// What the node was asked to drop.
+    dropped: Vec<String>,
+    /// What was sent since, which waits for the take to end.
+    later: Vec<String>,
     resending: bool,
 }
 
@@ -38,7 +41,7 @@ impl Dropping {
         self.kept
             .iter()
             .map(|steer| steer.form.clone())
-            .chain(self.others.iter().cloned())
+            .chain(self.later.iter().cloned())
             .collect()
     }
 }
@@ -55,6 +58,7 @@ pub(super) struct Take {
 pub(super) struct Steers {
     sent: Vec<(Key, Steer)>,
     dropping: HashMap<Key, Dropping>,
+    ended: Arc<Notify>,
 }
 
 impl Steers {
@@ -65,7 +69,36 @@ impl Steers {
             words,
             images: request.images.clone(),
         };
-        self.keep(key_of(request), steer);
+        let key = key_of(request);
+        if let Some(dropping) = self.dropping.get_mut(&key) {
+            dropping.later.push(steer.form.clone());
+        }
+        self.keep(key, steer);
+    }
+
+    /// Whether a take of `key` is under way. What is sent meanwhile waits for `ended`, or the
+    /// node would drop it along.
+    pub(super) fn taking(&self, key: &Key) -> bool {
+        self.dropping.contains_key(key)
+    }
+
+    pub(super) fn ended(&self) -> Arc<Notify> {
+        self.ended.clone()
+    }
+
+    /// Whether the queue holds an entry another app sent beside this app's at `index`.
+    pub(super) fn shares_queue(&self, key: &Key, held: &[String], index: usize) -> bool {
+        let own = self.own(key, held);
+
+        !self.taking(key)
+            && own.get(index).is_some_and(Option::is_some)
+            && own.iter().any(Option::is_none)
+    }
+
+    fn end(&mut self, key: &Key) -> Option<Dropping> {
+        let dropping = self.dropping.remove(key);
+        self.ended.notify_waiters();
+        dropping
     }
 
     pub(super) fn keep(&mut self, key: Key, steer: Steer) {
@@ -112,8 +145,8 @@ impl Steers {
         }
     }
 
-    /// Takes the entry at `index` of the queue `held` out; `None` when this window did not
-    /// send it.
+    /// Takes the entry at `index` of the queue `held` out; `None` when this app did not send
+    /// all of the queue.
     pub(super) fn take(
         &mut self,
         key: &Key,
@@ -135,16 +168,12 @@ impl Steers {
             });
         }
 
-        let mut own = self.own(key, &held);
-        let taken = own.get_mut(index).and_then(Option::take)?;
-        let others = held
-            .iter()
-            .enumerate()
-            .filter(|&(at, _)| at != index && own[at].is_none())
-            .map(|(_, form)| form.clone())
-            .collect();
-        let kept: Vec<Steer> = own.into_iter().flatten().collect();
-        let waiting = [&taken]
+        let mut kept: Vec<Steer> = self.own(key, &held).into_iter().collect::<Option<_>>()?;
+        if index >= kept.len() {
+            return None;
+        }
+        let taken = kept.remove(index);
+        let waiting: Vec<String> = [&taken]
             .into_iter()
             .chain(&kept)
             .map(|steer| steer.form.clone())
@@ -153,8 +182,9 @@ impl Steers {
             before: held,
             pushed: None,
             kept,
-            others,
             edits: if edit { vec![taken] } else { Vec::new() },
+            dropped: waiting.clone(),
+            later: Vec::new(),
             resending: false,
         };
         let queue = dropping.expected();
@@ -180,15 +210,42 @@ impl Steers {
 
     /// Ends a refused take; the queue to show again.
     pub(super) fn refused(&mut self, key: &Key) -> Option<Vec<String>> {
-        let dropping = self.dropping.remove(key)?;
+        let dropping = self.end(key)?;
+        let mut queue = dropping.pushed.unwrap_or(dropping.before);
+        queue.extend(dropping.later);
 
-        Some(dropping.pushed.unwrap_or(dropping.before))
+        Some(queue)
+    }
+
+    /// Nobody knows whether the node dropped them: every steer goes back to the user.
+    pub(super) fn lost(&mut self, key: &Key) -> Vec<Steer> {
+        self.forget_dropped(key);
+        self.end(key)
+            .map(|dropping| dropping.edits.into_iter().chain(dropping.kept).collect())
+            .unwrap_or_default()
+    }
+
+    fn forget_dropped(&mut self, key: &Key) {
+        let dropped = self
+            .dropping
+            .get(key)
+            .map(|dropping| dropping.dropped.clone())
+            .unwrap_or_default();
+        for form in dropped {
+            if let Some(at) = self
+                .sent
+                .iter()
+                .position(|(of, steer)| of == key && steer.form == form)
+            {
+                self.sent.remove(at);
+            }
+        }
     }
 
     /// The node dropped them: the steers to send again and those for the field. The take stays
     /// under way until [`Steers::finish`].
     pub(super) fn dropped(&mut self, key: &Key) -> Option<(Vec<Steer>, Vec<Steer>)> {
-        self.sent.retain(|(of, _)| of != key);
+        self.forget_dropped(key);
         let dropping = self.dropping.get_mut(key)?;
         dropping.resending = true;
 
@@ -197,8 +254,7 @@ impl Steers {
 
     /// Ends the take; the steers for the field that [`Steers::dropped`] has not given out.
     pub(super) fn finish(&mut self, key: &Key) -> Vec<Steer> {
-        self.dropping
-            .remove(key)
+        self.end(key)
             .map(|dropping| dropping.edits)
             .unwrap_or_default()
     }

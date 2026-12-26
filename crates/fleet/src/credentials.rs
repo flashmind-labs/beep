@@ -272,7 +272,7 @@ impl Desk {
         let secret = trimmed(secret)?;
 
         if *service == Service::GitHub {
-            self.save_github(&secret).await?;
+            self.save_github(&secret, None).await?;
             return self
                 .credentials()
                 .into_iter()
@@ -326,8 +326,25 @@ impl Desk {
         })
     }
 
-    /// Checks a GitHub token, reads its orgs and saves it as the default account.
-    async fn save_github(&self, secret: &SecretString) -> Result<()> {
+    /// Checks `secret` and saves it for the GitHub account `id`, which stays the default or not.
+    /// A token of another account is refused.
+    pub async fn replace_github(&self, id: &str, secret: &SecretText) -> Result<()> {
+        let account = self
+            .github_accounts()
+            .into_iter()
+            .find(|account| account.id == id)
+            .ok_or(FleetError::NotFound)?;
+
+        self.save_github(&trimmed(secret)?, Some(account)).await
+    }
+
+    /// Checks a GitHub token, reads its orgs and saves it as the default account, or in place
+    /// of the token of `replaced`.
+    async fn save_github(
+        &self,
+        secret: &SecretString,
+        replaced: Option<GitHubAccount>,
+    ) -> Result<()> {
         let checker = self.checker();
         let login = match self.check(&Service::GitHub, secret).await? {
             Some(login) => login,
@@ -337,9 +354,19 @@ impl Desk {
                 ));
             }
         };
+        if let Some(replaced) = &replaced
+            && !replaced.login.is_empty()
+            && !replaced.login.eq_ignore_ascii_case(&login)
+        {
+            return Err(FleetError::refused(format!(
+                "That token is for @{login}, not @{}.",
+                replaced.login
+            )));
+        }
         let orgs = checker.github_orgs(secret).await;
         let _write = WRITES.lock().await;
         let id = make_id(GITHUB, now_ms(), &login);
+        let default = replaced.as_ref().is_none_or(|account| account.default);
         // The same login saved again replaces its account.
         let mut kept: Vec<(String, SecretString, GitHubLogin)> = Vec::new();
 
@@ -348,11 +375,15 @@ impl Desk {
                 continue;
             };
 
-            if account.login.eq_ignore_ascii_case(&login) {
+            if account.login.eq_ignore_ascii_case(&login)
+                || replaced
+                    .as_ref()
+                    .is_some_and(|account| account.id == saved.id)
+            {
                 continue;
             }
 
-            account.default = false;
+            account.default &= !default;
             kept.push((saved.id, saved.secret, account));
         }
 
@@ -362,7 +393,7 @@ impl Desk {
             GitHubLogin {
                 login,
                 orgs,
-                default: true,
+                default,
             },
         ));
         self.write_github(kept).await?;

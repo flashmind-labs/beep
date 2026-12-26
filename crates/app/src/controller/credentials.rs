@@ -92,16 +92,17 @@ impl AppController {
         Some(rows(&core.desk.github_accounts(), &core.desk.credentials()))
     }
 
-    /// Checks `secret` with its host and saves it for `service`, in place of the one saved.
+    /// Checks `secret` with its host and saves it in place of the one of the row `id`.
     pub fn replace_credential(
         &self,
+        id: String,
         service: Service,
         secret: SecretText,
     ) -> oneshot::Receiver<Result<()>> {
         let (tx, rx) = oneshot::channel();
         let inner = self.inner.clone();
         let task = self.inner.runtime.spawn(async move {
-            let _ = tx.send(save(&inner, service, secret).await);
+            let _ = tx.send(save(&inner, &id, service, secret).await);
         });
         self.inner.track_task(task.abort_handle());
 
@@ -109,12 +110,22 @@ impl AppController {
     }
 }
 
-async fn save(inner: &Inner, service: Service, secret: SecretText) -> Result<()> {
+async fn save(inner: &Inner, id: &str, service: Service, secret: SecretText) -> Result<()> {
     if inner.offline_preview {
         return Ok(());
     }
     let core = inner.live_core().context("Mesh is unavailable")?;
-    core.desk.save_credential(&service, &secret).await?;
+    // A token Beep cannot open has no account, and is saved as a new one.
+    let account = core
+        .desk
+        .github_accounts()
+        .iter()
+        .any(|account| account.id == id);
+    if account {
+        core.desk.replace_github(id, &secret).await?;
+    } else {
+        core.desk.save_credential(&service, &secret).await?;
+    }
     inner.sink.emit(AppEvent::SettingsChanged);
 
     Ok(())

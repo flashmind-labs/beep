@@ -711,6 +711,8 @@ async fn github() -> String {
                 RUN.to_owned()
             } else if head.starts_with("GET /repos/acme/widget/actions/runs") {
                 format!(r#"{{"total_count":1,"workflow_runs":[{RUN}]}}"#)
+            } else if head.contains("hexa-token") {
+                r#"{"login":"hexa"}"#.to_owned()
             } else {
                 r#"{"login":"octo"}"#.to_owned()
             };
@@ -1448,6 +1450,48 @@ async fn a_bad_key_does_not_stop_the_others_and_a_replaced_key_is_not_imported_b
         .await
         .expect("imports");
     assert_eq!(again, vec![(ApiKey::Mistral, Imported::Removed)]);
+}
+
+#[tokio::test]
+async fn a_replaced_github_token_keeps_its_account_and_the_default() {
+    let f = fleet().await;
+    let api = github().await;
+    let studio = desk(&f.studio, &[]).await.github_api(&api);
+    for token in ["octo-token-1", "hexa-token-1"] {
+        studio
+            .save_credential(&Service::GitHub, &SecretText::new(token))
+            .await
+            .expect("the token is saved");
+    }
+    let account = |login: &str| {
+        studio
+            .github_accounts()
+            .into_iter()
+            .find(|account| account.login == login)
+            .expect("an account")
+    };
+    let octo = account("octo").id;
+
+    studio
+        .replace_github(&octo, &SecretText::new("hexa-token-2"))
+        .await
+        .expect_err("a token of another account");
+    assert_eq!(account("octo").id, octo);
+
+    studio
+        .replace_github(&octo, &SecretText::new("octo-token-2"))
+        .await
+        .expect("replaced");
+    assert_eq!(studio.github_accounts().len(), 2);
+    assert!(!account("octo").default);
+    assert!(account("hexa").default);
+
+    studio
+        .replace_github(&account("hexa").id, &SecretText::new("hexa-token-3"))
+        .await
+        .expect("replaced");
+    assert!(account("hexa").default);
+    assert!(!account("octo").default);
 }
 
 #[tokio::test]

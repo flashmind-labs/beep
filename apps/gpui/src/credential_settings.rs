@@ -90,7 +90,7 @@ impl CredentialSettings {
         if self.busy {
             return;
         }
-        let service = row.service.clone();
+        let (id, service) = (row.id.clone(), row.service.clone());
         let secret = SecretText::new(self.secret.read(cx).value().trim());
         if secret == SecretText::default() {
             self.error = if is_key(&service) {
@@ -104,7 +104,7 @@ impl CredentialSettings {
 
         self.busy = true;
         self.error.clear();
-        let saved = self.controller.replace_credential(service, secret);
+        let saved = self.controller.replace_credential(id, service, secret);
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
             let result = saved

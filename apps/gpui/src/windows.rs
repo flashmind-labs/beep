@@ -415,6 +415,18 @@ fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
                         state.save();
                     }
                 }
+                WorkspaceWindowEvent::Preferences => {
+                    let others: Vec<_> = manager
+                        .borrow()
+                        .slots
+                        .iter()
+                        .filter(|slot| slot.id != id)
+                        .filter_map(|slot| slot.open.clone())
+                        .collect();
+                    for (_, ws) in others {
+                        ws.update(cx, |ws, cx| ws.reload_preferences(cx));
+                    }
+                }
                 WorkspaceWindowEvent::Restore(enabled) => {
                     let mut state = manager.borrow_mut();
                     state.restore = *enabled;
