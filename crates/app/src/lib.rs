@@ -33,6 +33,7 @@ pub mod worktree;
 pub use approvals::{PendingQuestion, QuestionOption};
 pub use beep_projects::history::{CommitId, History};
 pub use beep_proto::node::agent::{CsvOp, CsvReply, StopReason};
+pub use beep_proto::node::mesh_state::{LibrarySkill, Pick, SkillLibrary};
 pub use beep_proto::node::{mcp_servers, sign_in};
 pub use beep_proto::{FlshQuantization, FlshSort, ModelId, SecretText, Service};
 #[cfg(feature = "desktop")]
@@ -40,9 +41,9 @@ pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{
     AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings, GitQuery,
     GitResult, HistoryRequest, MachineFailure, MachinePage, MachineProblem, PairingTarget,
-    ProjectHistory, ProjectIndexSnapshot, ProjectSource, SavedCredential, SearchReply, SessionHit,
-    SessionMoveAction, SessionMoveStatus, SessionSearch, SharedChange, TerminalConnection,
-    TerminalInput, TimelineHistory, UploadDestination, problem_line,
+    ProjectHistory, ProjectIndexSnapshot, ProjectLibraries, ProjectSource, SavedCredential,
+    SearchReply, SessionHit, SessionMoveAction, SessionMoveStatus, SessionSearch, SharedChange,
+    TerminalConnection, TerminalInput, TimelineHistory, UploadDestination, problem_line,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};

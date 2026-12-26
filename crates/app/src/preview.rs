@@ -3,7 +3,7 @@
 
 use crate::{
     approvals::{PendingQuestion, QuestionOption},
-    controller::SavedCredential,
+    controller::{ProjectLibraries, SavedCredential},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     machines::{BeepNode, InstalledAgent, NodeUpdate},
@@ -18,6 +18,7 @@ use crate::{
     transcript::{now_epoch_ms, system_time_ms},
     usage::{Subscription, VoiceReading, snapshot_from_spend_at},
 };
+use beep_proto::node::mesh_state::{LibrarySkill, Pick, SkillLibrary};
 use beep_proto::{
     AgentNoticeKey, ApiKey, CreditScope, CreditUnit, HarnessBill, ModelSpend, Notice, PlanLimits,
     PlanWindow, ProviderCredits, Service, SpendCell, SpendPeriod, SpendReport, UsageTableRow,
@@ -414,6 +415,41 @@ fn preview_node(version: &str, behind: Option<&str>, update: Option<NodeUpdate>)
         behind: behind.map(str::to_owned),
         updatable: true,
         update,
+    }
+}
+
+pub(crate) fn preview_libraries(project: &str) -> ProjectLibraries {
+    let library = |skills: &[(&str, &str)], global, pick| SkillLibrary {
+        url: "https://git.example.com/acme/skills.git".to_owned(),
+        revision: String::new(),
+        skills: skills
+            .iter()
+            .map(|&(name, description)| LibrarySkill {
+                name: name.to_owned(),
+                description: description.to_owned(),
+            })
+            .collect(),
+        global,
+        projects: [(project.to_owned(), pick)].into(),
+        chats: Default::default(),
+    };
+
+    ProjectLibraries {
+        libraries: vec![
+            (
+                "review-kit".to_owned(),
+                library(
+                    &[("lint", "Fix lint findings"), ("review", "Review a change")],
+                    Pick::None,
+                    Pick::Only(["review".to_owned()].into()),
+                ),
+            ),
+            (
+                "writing".to_owned(),
+                library(&[("docs", "Write short docs")], Pick::All, Pick::None),
+            ),
+        ],
+        keep_out_of_git: true,
     }
 }
 

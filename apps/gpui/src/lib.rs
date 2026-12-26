@@ -24,6 +24,7 @@ pub mod palette_view;
 pub mod pdf_view;
 pub mod platform;
 mod plugin_view;
+mod project_skills;
 pub mod projects_view;
 mod remotes;
 mod report_view;

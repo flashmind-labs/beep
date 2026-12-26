@@ -95,8 +95,10 @@ pub use history::{
     HistoryRequest, MachineFailure, MachinePage, MachineProblem, ProjectHistory, SearchReply,
     SessionHit, SessionSearch, problem_line,
 };
+pub use project_skills::ProjectLibraries;
 mod live;
 mod notes;
+mod project_skills;
 #[cfg(feature = "desktop")]
 mod updates;
 use live::{follow_open, follow_sessions, full_transcript};

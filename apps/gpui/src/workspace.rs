@@ -68,6 +68,7 @@ use crate::pdf_view::PdfPreviewPane;
 use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
+use crate::project_skills::{PanelEvent, ProjectSkillsView};
 use crate::projects_view::{
     GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab, ProjectsView,
     ProjectsViewProps, is_open_conversation, render_project_rail,
@@ -774,7 +775,7 @@ enum WorkspaceDialog {
         input: Entity<InputState>,
     },
     Panel {
-        title: &'static str,
+        title: SharedString,
         view: gpui_kit::AnyView,
     },
     History(Entity<crate::git_history::HistoryView>),
@@ -3668,6 +3669,34 @@ impl BeepWorkspace {
         });
 
         Some(view.clone().into())
+    }
+
+    /// Opens a sheet that can ask to close, or to open something.
+    fn open_panel<V: Render + gpui_kit::EventEmitter<PanelEvent>>(
+        &mut self,
+        title: SharedString,
+        view: Entity<V>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = cx.subscribe_in(&view, window, |this, _, event, _, cx| {
+            this.workspace_dialog = None;
+            match event {
+                PanelEvent::Close => {}
+                PanelEvent::ManageSkills => {
+                    this.set_screen(MainScreen::Settings);
+                    this.settings_section = SettingsSection::Skills;
+                    this.settings.active_section = SettingsSection::Skills;
+                }
+            }
+            cx.notify();
+        });
+        self.workspace_dialog_sub = Some(asked);
+        self.workspace_dialog = Some(WorkspaceDialog::Panel {
+            title,
+            view: view.into(),
+        });
+        cx.notify();
     }
 
     fn apply_node_updates(&mut self, cx: &mut Context<Self>) {
@@ -7431,10 +7460,23 @@ impl Render for BeepWorkspace {
                                     )
                                 });
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Git remotes",
+                                    title: "Git remotes".into(),
                                     view: view.into(),
                                 });
                                 cx.notify();
+                            });
+                        }) as crate::projects_view::ProjectsActionCallback
+                    }),
+                    on_skills: scoped_project.map(|project| {
+                        let project = project.name.clone();
+                        let workspace = workspace.clone();
+                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let controller = this.controller.clone();
+                                let title = format!("Skills in {project}").into();
+                                let project = project.clone();
+                                let view = cx.new(|_| ProjectSkillsView::new(controller, project));
+                                this.open_panel(title, view, window, cx);
                             });
                         }) as crate::projects_view::ProjectsActionCallback
                     }),
@@ -7857,7 +7899,7 @@ impl Render for BeepWorkspace {
                                 )
                             });
                             this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                title: "MCP servers",
+                                title: "MCP servers".into(),
                                 view: view.into(),
                             });
                             cx.notify();
@@ -8028,7 +8070,7 @@ impl Render for BeepWorkspace {
                                 let view =
                                     cx.new(|cx| crate::plugin_view::PluginView::new(dir, cx));
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Plugins",
+                                    title: "Plugins".into(),
                                     view: view.into(),
                                 });
                                 cx.notify();
@@ -8050,11 +8092,11 @@ impl Render for BeepWorkspace {
                                     )
                                 });
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: if skills {
+                                    title: SharedString::from(if skills {
                                         "Skill libraries"
                                     } else {
                                         "Agent defaults and routing"
-                                    },
+                                    }),
                                     view: view.into(),
                                 });
                                 cx.notify();
@@ -8073,7 +8115,7 @@ impl Render for BeepWorkspace {
                                     )
                                 });
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Agent sign-in",
+                                    title: "Agent sign-in".into(),
                                     view: view.into(),
                                 });
                                 cx.notify();
@@ -8092,7 +8134,7 @@ impl Render for BeepWorkspace {
                                     )
                                 });
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Report a problem",
+                                    title: "Report a problem".into(),
                                     view: view.into(),
                                 });
                                 cx.notify();
@@ -10079,7 +10121,7 @@ impl BeepWorkspace {
                 .p(px(14.))
                 .text_color(palette.fg)
                 .child(
-                    div().flex().justify_between().child(*title).child(
+                    div().flex().justify_between().child(title.clone()).child(
                         div()
                             .id("close-panel")
                             .cursor_pointer()
