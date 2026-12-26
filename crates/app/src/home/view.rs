@@ -5,6 +5,7 @@
 use super::{is_unsupported, mesh_imports, section};
 use crate::host::{App, State, View};
 use crate::markdown::inline_html;
+use crate::notices::{NeedsYou, needs_you};
 use crate::store::view_cache::{self, ViewCache, cache_view};
 use crate::{
     agents::{
@@ -17,8 +18,8 @@ use crate::{
 };
 use beep_proto::node::agent::LineChanges;
 use beep_proto::{
-    AgentNoticeKey, AgentQuestion, AgentStatus, ApiError, ImportedProject, Machine, MachineApp,
-    MachineDetails, MachineDisk, MachineEnv, MachineGpu, MachineSession, MachineStats,
+    AgentNoticeKey, AgentStatus, ApiError, ImportedProject, Machine, MachineApp, MachineDetails,
+    MachineDisk, MachineEnv, MachineGpu, MachineSession, MachineStats,
 };
 use beep_proto::{SessionId, watched};
 use iroh::EndpointId;
@@ -148,19 +149,6 @@ enum RunningRow {
         external: bool,
         /// Its subagents that still run.
         subagents: u32,
-    },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum NeedsYou {
-    Agent {
-        machine_id: String,
-        machine_name: String,
-        agent: String,
-        session: SessionId,
-        title: Option<String>,
-        question: AgentQuestion,
     },
 }
 
@@ -326,29 +314,6 @@ impl From<&MachineSession> for RunningRow {
             subagents: session.subagents,
         }
     }
-}
-
-/// Every question an agent session waits on, oldest first, counted from
-/// its session's last activity.
-pub fn needs_you<'a>(sessions: impl Iterator<Item = &'a MachineSession>) -> Vec<NeedsYou> {
-    let mut waiting: Vec<(u64, NeedsYou)> = sessions
-        .filter_map(|session| {
-            let question = session.question.as_ref()?;
-            Some((
-                epoch_ms(session.last_activity),
-                NeedsYou::Agent {
-                    machine_id: session.machine_id.clone(),
-                    machine_name: session.machine_name.clone(),
-                    agent: session.agent.clone(),
-                    session: session.id.clone(),
-                    title: session.title.clone(),
-                    question: question.clone(),
-                },
-            ))
-        })
-        .collect();
-    waiting.sort_by_key(|(since, _)| *since);
-    waiting.into_iter().map(|(_, item)| item).collect()
 }
 
 #[cfg(test)]

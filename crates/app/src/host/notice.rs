@@ -1,5 +1,4 @@
-//! A notification as the backend words it, for the host to show, and what a click
-//! or a button on one asks for.
+//! What the backend hands its host to show: a notification, and a row of what waits.
 
 use crate::{
     markdown::plain_text,
@@ -36,14 +35,6 @@ impl Buttons {
             Self::UpdateNodes => ("Update", "Later"),
         }
     }
-}
-
-/// What a click or a button on a notification asks for, which `follow_actions`
-/// carries out.
-pub enum Action {
-    Open(CenterTarget),
-    Answer(AgentNoticeKey, bool),
-    UpdateNodes,
 }
 
 impl Notice {
@@ -110,11 +101,16 @@ fn ask(notice: &beep_proto::Notice) -> Option<AgentNoticeKey> {
     key.question.is_some().then_some(key)
 }
 
-/// The reply that picks the agent's allow-once or reject-once option.
-pub(crate) fn agent_reply(allow: bool) -> &'static str {
-    if allow { "allow" } else { "deny" }
+/// One thing that waits on the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingRow {
+    /// Its menu id: `notices::ITEM` and then what names the question.
+    pub id: String,
+    pub label: String,
+    /// What a click opens: its agent session.
+    pub target: CenterTarget,
 }
 
 #[cfg(test)]
-#[path = "../tests/notices_notice.rs"]
+#[path = "../tests/host_notice.rs"]
 mod tests;

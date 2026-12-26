@@ -1,4 +1,5 @@
 use super::*;
+use beep_app::Dirs;
 #[cfg(desktop)]
 use beep_app::fleet::{
     events::Events,
@@ -14,6 +15,7 @@ use tauri::{
     test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets},
     webview::InvokeRequest,
 };
+use tokio::sync::mpsc;
 
 fn backend() -> App {
     let (events, _) = mpsc::unbounded_channel();

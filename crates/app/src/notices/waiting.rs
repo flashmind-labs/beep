@@ -2,14 +2,15 @@
 //! ask, as Home lists them under Needs you.
 
 use crate::{
-    App, HostEvent,
+    App, HostEvent, WaitingRow,
     agents::overlay::overlaid,
+    beep::epoch_ms,
     fleet::{Fleet, session_mirror::SessionMirror, view_signal::ViewSignal},
-    home::{NeedsYou, needs_you},
     notes,
     targets::{AgentTarget, CenterTarget},
 };
-use beep_proto::SessionId;
+use beep_proto::{AgentQuestion, MachineSession, SessionId};
+use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 use tokio::{select, time::sleep};
 
@@ -20,14 +21,17 @@ const LABEL_MAX: usize = 60;
 /// The least time between two reads of the mirror, so a burst of changes makes one.
 const GAP: Duration = Duration::from_secs(2);
 
-/// One thing that waits.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WaitingRow {
-    /// Its menu id, `ITEM` and then what names the question.
-    pub id: String,
-    pub label: String,
-    /// What a click opens: its agent session.
-    pub target: CenterTarget,
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NeedsYou {
+    Agent {
+        machine_id: String,
+        machine_name: String,
+        agent: String,
+        session: SessionId,
+        title: Option<String>,
+        question: AgentQuestion,
+    },
 }
 
 /// Tells the host what waits as it changes, for as long as the app runs: it follows the
@@ -61,6 +65,29 @@ pub async fn follow(app: App) {
             changed = pokes.changed() => if changed.is_err() { return },
         }
     }
+}
+
+/// Every question an agent session waits on, oldest first, counted from
+/// its session's last activity.
+pub fn needs_you<'a>(sessions: impl Iterator<Item = &'a MachineSession>) -> Vec<NeedsYou> {
+    let mut waiting: Vec<(u64, NeedsYou)> = sessions
+        .filter_map(|session| {
+            let question = session.question.as_ref()?;
+            Some((
+                epoch_ms(session.last_activity),
+                NeedsYou::Agent {
+                    machine_id: session.machine_id.clone(),
+                    machine_name: session.machine_name.clone(),
+                    agent: session.agent.clone(),
+                    session: session.id.clone(),
+                    title: session.title.clone(),
+                    question: question.clone(),
+                },
+            ))
+        })
+        .collect();
+    waiting.sort_by_key(|(since, _)| *since);
+    waiting.into_iter().map(|(_, item)| item).collect()
 }
 
 /// The entries for what Home lists under Needs you, in its order.

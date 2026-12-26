@@ -1,8 +1,5 @@
-use crate::{
-    error::Result,
-    notices::{Notice, WaitingRow},
-    targets::CenterTarget,
-};
+use super::{Notice, WaitingRow};
+use crate::{error::Result, targets::CenterTarget};
 use std::{path::PathBuf, sync::mpsc};
 use url::Url;
 

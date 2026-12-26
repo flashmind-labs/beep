@@ -4,10 +4,7 @@
 // Off macOS a notice is plain text, so the click and answer paths go unused.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use beep_app::{
-    notices::{Action, Buttons, Notice},
-    targets::CenterTarget,
-};
+use beep_app::{Buttons, Notice, notices::Action, targets::CenterTarget};
 use beep_proto::AgentNoticeKey;
 use tauri::{AppHandle, Manager};
 #[cfg(not(target_os = "macos"))]

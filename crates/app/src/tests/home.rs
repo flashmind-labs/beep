@@ -1,4 +1,5 @@
 use super::*;
+use beep_proto::AgentQuestion;
 use std::time::{Duration, SystemTime};
 
 fn at(ms: u64) -> SystemTime {

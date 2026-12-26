@@ -2,7 +2,7 @@
 //! ask, as Home lists them under Needs you.
 
 use beep_app::store::lock;
-use beep_app::{notices::WaitingRow, targets::CenterTarget};
+use beep_app::{WaitingRow, targets::CenterTarget};
 use std::sync::{Mutex, MutexGuard};
 
 /// The menu id of the item that opens Home for the rest.

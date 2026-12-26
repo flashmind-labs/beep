@@ -1,9 +1,8 @@
 //! What each notice a machine of the mesh sends does to the tray and the
 //! windows, and when it shows as a macOS notification.
 
-use super::notice::{Action, Notice, agent_reply};
 use crate::{
-    App, HostEvent,
+    App, HostEvent, Notice,
     agents::outbox,
     beep::state::Prefs,
     error::Result,
@@ -20,6 +19,19 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{sync::mpsc, time::sleep_until};
+
+/// What a click or a button on a notification asks for, which `follow_actions`
+/// carries out.
+pub enum Action {
+    Open(CenterTarget),
+    Answer(AgentNoticeKey, bool),
+    UpdateNodes,
+}
+
+/// The reply that picks the agent's allow-once or reject-once option.
+pub(crate) fn agent_reply(allow: bool) -> &'static str {
+    if allow { "allow" } else { "deny" }
+}
 
 /// How long after a machine's stream opens its news waits for the reads of the other apps. What
 /// a machine sends first may be news it held while this app was away, such as a phone in the

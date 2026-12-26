@@ -5,12 +5,14 @@ mod app;
 mod call;
 mod channel;
 mod event;
+mod notice;
 mod view;
 
 pub use app::{App, Dirs, HostFacts, State};
 pub use call::{Call, FromCall, Reply};
 pub use channel::{Body, Channel, ChannelMaker};
 pub use event::{Answer, HostEvent, OpenTarget};
+pub use notice::{Buttons, Notice, WaitingRow};
 pub use view::{Sink, View};
 
 #[cfg(test)]

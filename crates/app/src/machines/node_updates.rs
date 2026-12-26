@@ -5,10 +5,10 @@
 use crate::store::lock;
 use crate::{App, HostEvent};
 use crate::{
+    Notice,
     beep::state::Prefs,
     error::DesktopError,
     fleet::{Fleet, files},
-    notices::Notice,
 };
 use beep_mesh::Device;
 use futures::{StreamExt, stream::FuturesUnordered};

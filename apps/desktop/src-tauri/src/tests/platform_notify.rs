@@ -20,7 +20,7 @@ fn agent_notice(question: Option<u32>) -> (Notice, AgentNoticeKey) {
 }
 
 fn route(notice: &Notice) -> Route {
-    let shown = beep_app::notices::Notice::agent(notice, true, false);
+    let shown = beep_app::Notice::agent(notice, true, false);
     Route {
         target: shown.target,
         buttons: shown.buttons,

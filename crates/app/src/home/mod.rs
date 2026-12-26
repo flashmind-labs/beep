@@ -10,9 +10,7 @@ use std::sync::Arc;
 
 mod view;
 
-pub use view::{
-    NeedsYou, center_answer_agent, center_home, moves, needs_you, notes_answer, sessions,
-};
+pub use view::{center_answer_agent, center_home, moves, notes_answer, sessions};
 
 /// The projects the mesh holds, one row per machine of it that has one; none while the mesh is
 /// not open, so Home never waits for it.
