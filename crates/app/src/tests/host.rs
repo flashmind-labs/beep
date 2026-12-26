@@ -91,7 +91,7 @@ fn taken(heard: &Heard) -> Vec<(&'static str, Value)> {
 /// What `name` answered, for a command that runs inline.
 fn answer(name: &str, call: Call) -> std::result::Result<Value, Value> {
     match run(name, call) {
-        Ran::Now(Ok(Reply::Json(value))) => Ok(value),
+        Ran::Now(Ok(Reply::Json(json))) => Ok(serde_json::from_str(json.get()).expect("JSON")),
         Ran::Now(Ok(Reply::Raw(_))) => panic!("{name} answered bytes"),
         Ran::Now(Err(error)) => Err(error),
         Ran::Later(_) => panic!("{name} did not run inline"),
@@ -276,7 +276,7 @@ fn a_channel_argument_sends_on_the_channel_it_names() {
 
     let sent = sent.lock().expect("sent");
     assert!(
-        matches!(&sent[..], [(id, Body::Json(value))] if id == "__CHANNEL__:7" && value == &json!(1))
+        matches!(&sent[..], [(id, Body::Json(value))] if id == "__CHANNEL__:7" && value.get() == "1")
     );
 }
 

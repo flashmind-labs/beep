@@ -7,7 +7,7 @@ use super::{
         validate,
     },
     terminal_rows,
-    view_signal::{Change, Interest, ring},
+    view_signal::{Change, Interest, Update, ring},
 };
 use crate::{
     App, Channel, State, View,
@@ -18,7 +18,6 @@ use beep_mesh::{Key, Snapshots};
 use beep_proto::node::events::{AGENT_MODELS_TOPIC, CallReply, Operation, Topic};
 use beep_proto::watched;
 use iroh::EndpointId;
-use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -170,13 +169,11 @@ pub async fn mesh_watch(
     events: State<WindowOutbox>,
     id: Uuid,
     topics: Vec<Interest>,
-    on_event: Channel<Value>,
+    on_event: Channel<Update>,
     since: Option<u64>,
 ) -> Result<()> {
     validate(&topics)?;
-    let send: Sink = Arc::new(move |update| {
-        serde_json::to_value(update).is_ok_and(|update| on_event.send(update).is_ok())
-    });
+    let send: Sink = Arc::new(move |update| on_event.send(update).is_ok());
     let label = window.label();
     let Some((mut stopped, primed)) =
         events.register(label, id, topics, send, || app.view(label).is_some(), since)?

@@ -82,7 +82,7 @@ fn watch(
             let heard = heard.clone();
             Some(Channel::new(move |body| {
                 if let Body::Json(update) = body {
-                    let _ = heard.send(update);
+                    let _ = heard.send(serde_json::from_str(update.get()).expect("JSON"));
                 }
                 Ok(())
             }))
@@ -136,7 +136,7 @@ async fn a_closed_view_ends_its_mesh_watch() {
         .await
         .expect("the command returns")
         .expect("the command does not panic");
-    assert!(matches!(reply, Ok(Reply::Json(Value::Null))));
+    assert!(matches!(reply, Ok(Reply::Json(json)) if json.get() == "null"));
     assert!(!app.state::<WindowOutbox>().has_window("a"));
 }
 

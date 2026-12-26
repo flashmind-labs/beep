@@ -2,19 +2,14 @@
 
 use crate::error::Result;
 use bytes::Bytes;
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::value::{RawValue, to_raw_value};
 use std::{marker::PhantomData, sync::Arc};
 
 /// One value on a channel.
 pub enum Body {
-    Json(Value),
+    Json(Box<RawValue>),
     Raw(Bytes),
-}
-
-impl From<Value> for Body {
-    fn from(value: Value) -> Self {
-        Self::Json(value)
-    }
 }
 
 impl From<Bytes> for Body {
@@ -61,8 +56,17 @@ impl<T> Channel<T> {
     }
 }
 
-impl<T: Into<Body>> Channel<T> {
+impl<T: Serialize> Channel<T> {
     pub fn send(&self, value: T) -> Result<()> {
-        (self.send)(Into::<Body>::into(value))
+        let json = to_raw_value(&value).map_err(anyhow::Error::from)?;
+        (self.send)(Body::Json(json))
+    }
+}
+
+/// A stream of bytes, or of bytes and JSON mixed. `Body` is not `Serialize`, so this
+/// does not overlap the channels above.
+impl Channel<Body> {
+    pub fn send(&self, body: Body) -> Result<()> {
+        (self.send)(body)
     }
 }

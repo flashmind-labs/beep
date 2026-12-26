@@ -7,7 +7,7 @@ use beep_app::{
     App, Body, Call, Channel, ChannelMaker, Dirs, Ran, Reply, Sink, View,
     store::ui_storage::UiStorage,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
 use tauri::{
     AppHandle, Emitter, Manager, Runtime, Webview, WebviewWindow, WebviewWindowBuilder,
@@ -149,7 +149,7 @@ fn channels(webview: Webview) -> ChannelMaker {
 
         Some(Channel::<Body>::new(move |body| {
             let body = match body {
-                Body::Json(value) => InvokeResponseBody::Json(value.to_string()),
+                Body::Json(json) => InvokeResponseBody::Json(text(json)),
                 Body::Raw(bytes) => InvokeResponseBody::Raw(bytes.into()),
             };
             channel.send(body).map_err(failed)
@@ -159,9 +159,14 @@ fn channels(webview: Webview) -> ChannelMaker {
 
 fn body(reply: Reply) -> InvokeResponseBody {
     match reply {
-        Reply::Json(value) => InvokeResponseBody::Json(value.to_string()),
+        Reply::Json(json) => InvokeResponseBody::Json(text(json)),
         Reply::Raw(bytes) => InvokeResponseBody::Raw(bytes.into()),
     }
+}
+
+/// `json` as the text Tauri sends, without a copy.
+fn text(json: Box<RawValue>) -> String {
+    String::from(Box::<str>::from(json))
 }
 
 fn answer(resolver: InvokeResolver<tauri::Wry>, result: Result<Reply, Value>) {

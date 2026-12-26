@@ -1,5 +1,5 @@
 use super::*;
-use crate::fleet::{outbox::*, view_signal::Update};
+use crate::fleet::outbox::*;
 use beep_mesh::Snapshots;
 use beep_proto::node::events::Read;
 use beep_proto::watched;

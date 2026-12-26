@@ -5,7 +5,7 @@ use crate::error::{DesktopError, Result};
 use bytes::Bytes;
 use heck::ToLowerCamelCase;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, value::RawValue};
 
 pub struct Call {
     pub app: App,
@@ -15,7 +15,7 @@ pub struct Call {
 }
 
 pub enum Reply {
-    Json(Value),
+    Json(Box<RawValue>),
     Raw(Bytes),
 }
 

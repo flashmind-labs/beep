@@ -1,7 +1,10 @@
 use super::*;
-use crate::host::{App, Dirs, Sink};
+use crate::host::{App, Body, Channel, Dirs, Sink};
 use serde_json::{Map, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::mpsc;
 
 mod later {
@@ -10,12 +13,24 @@ mod later {
     }
 }
 
-commands! {
-    later::double(number) async,
+mod tenth {
+    pub fn plain_tenth() -> f32 {
+        0.1
+    }
+
+    pub fn checked_tenth() -> Result<f32, String> {
+        Ok(0.1)
+    }
 }
 
-#[tokio::test]
-async fn an_async_command_answers_when_awaited() {
+commands! {
+    later::double(number) async,
+    tenth::plain_tenth(),
+    tenth::checked_tenth(),
+}
+
+/// A call from view `a` with `args`.
+fn call(args: Map<String, Value>) -> Call {
     let (events, _) = mpsc::unbounded_channel();
     let dirs = Dirs {
         data: PathBuf::new(),
@@ -31,17 +46,50 @@ async fn an_async_command_answers_when_awaited() {
             visible: Box::new(|| true),
         },
     );
-    let call = Call {
+    Call {
         app,
         view,
-        args: Map::from_iter([("number".to_owned(), json!(21))]),
+        args,
         channels: Arc::new(|_| None),
-    };
+    }
+}
+
+#[tokio::test]
+async fn an_async_command_answers_when_awaited() {
+    let call = call(Map::from_iter([("number".to_owned(), json!(21))]));
 
     assert!(known("double"));
     let Ran::Later(answer) = run("double", call) else {
         panic!("it runs later");
     };
 
-    assert!(matches!(answer.await, Ok(Reply::Json(value)) if value == json!(42)));
+    assert!(matches!(answer.await, Ok(Reply::Json(value)) if value.get() == "42"));
+}
+
+/// A `f32` that passed through `Value` reads 0.10000000149011612.
+#[test]
+fn a_reply_is_written_from_the_commands_own_value() {
+    for name in ["plain_tenth", "checked_tenth"] {
+        let Ran::Now(Ok(Reply::Json(value))) = run(name, call(Map::new())) else {
+            panic!("{name} answers JSON inline");
+        };
+        assert_eq!(value.to_string(), "0.1", "{name}");
+    }
+}
+
+#[test]
+fn a_channel_sends_the_values_own_text() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let kept = sent.clone();
+    let channel = Channel::<f32>::new(move |body| {
+        let Body::Json(json) = body else {
+            panic!("a value goes as JSON");
+        };
+        kept.lock().expect("sent").push(json.get().to_owned());
+        Ok(())
+    });
+
+    channel.send(0.1).expect("sent");
+
+    assert_eq!(*sent.lock().expect("sent"), ["0.1"]);
 }

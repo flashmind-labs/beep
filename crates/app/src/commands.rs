@@ -8,7 +8,10 @@ use crate::{
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{
+    Value,
+    value::{RawValue, to_raw_value},
+};
 
 /// `Now` ran inline, `Later` is to be awaited. The error is what the command's own
 /// error serializes to.
@@ -25,7 +28,7 @@ impl<T: Serialize, E: Serialize> Answer<Result<T, E>> {
     fn reply(self) -> Result<Reply, Value> {
         match self.0 {
             Ok(value) => json(value).map(Reply::Json),
-            Err(error) => Err(json(error)?),
+            Err(error) => Err(refusal(error)?),
         }
     }
 }
@@ -40,8 +43,12 @@ impl<T: Serialize> Plain for Answer<T> {
     }
 }
 
-fn json(value: impl Serialize) -> Result<Value, Value> {
-    serde_json::to_value(value).map_err(|e| Value::String(e.to_string()))
+fn json(value: impl Serialize) -> Result<Box<RawValue>, Value> {
+    to_raw_value(&value).map_err(|e| Value::String(e.to_string()))
+}
+
+fn refusal(error: impl Serialize) -> Result<Value, Value> {
+    serde_json::to_value(error).map_err(|e| Value::String(e.to_string()))
 }
 
 /// Why an argument of `command` could not be read.
