@@ -140,12 +140,44 @@ fn heard_of(record: &SessionMove, pushed: &HashMap<EndpointId, Vec<MoveEntry>>, 
     }
 }
 
+/// What the machines pushed that the bell takes news from.
 #[derive(Default)]
 struct Looks {
     conflicts: Conflicts,
     /// The moves already told, or over.
     told: HashSet<String>,
     moves: HashMap<EndpointId, Vec<MoveEntry>>,
+}
+
+/// What a push asks of the bell.
+#[derive(Debug, PartialEq)]
+enum Took {
+    Nothing,
+    /// A machine's sync, whose conflicts are told at once.
+    Synced(Box<sync::Reply>),
+    /// The pushed moves changed.
+    Moves,
+    /// A move of a machine that does not push them changed, so it is read again.
+    Read,
+}
+
+impl Looks {
+    fn hear(&mut self, machine: EndpointId, topic: &str, value: Value) -> Took {
+        match (topic, value) {
+            ("sync", Value::Sync(reply)) => Took::Synced(reply),
+            (MOVE_PROGRESS_TOPIC, Value::Sessions(reply)) => {
+                let SessionsReply::Moves { moves } = *reply else {
+                    return Took::Nothing;
+                };
+                self.moves.insert(machine, moves);
+
+                Took::Moves
+            }
+            // A machine that pushes its moves says what changed itself.
+            ("moves", _) if !self.moves.contains_key(&machine) => Took::Read,
+            _ => Took::Nothing,
+        }
+    }
 }
 
 impl Inner {
@@ -411,19 +443,14 @@ pub(super) async fn follow(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 }
                 slow.wanted = true;
             }
-            Some((machine, topic, value)) = pushed.recv() => match value {
-                Value::Sync(reply) => synced(&inner, &core, &mut looks, machine, *reply),
-                Value::Sessions(reply) => {
-                    if let SessionsReply::Moves { moves } = *reply
-                        && topic == MOVE_PROGRESS_TOPIC
-                    {
-                        looks.moves.insert(machine, moves);
-                        moved = true;
-                    }
+            Some((machine, topic, value)) = pushed.recv() => {
+                match looks.hear(machine, topic, value) {
+                    Took::Nothing => {}
+                    Took::Synced(reply) => synced(&inner, &core, &mut looks, machine, *reply),
+                    Took::Moves => moved = true,
+                    Took::Read => slow.wanted = true,
                 }
-                // A machine that pushes its moves says what changed itself.
-                _ => slow.wanted |= topic == "moves" && !looks.moves.contains_key(&machine),
-            },
+            }
             () = sleep_until(wake.unwrap_or(now)), if wake.is_some() => {}
         }
     }

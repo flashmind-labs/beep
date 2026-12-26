@@ -216,8 +216,8 @@ pub(super) async fn follow_sessions(inner: Arc<Inner>, core: Arc<LiveCore>, mach
     }
 }
 
-/// Follows `topic` of `machine`, again after each break, until `take` says nothing wants it or
-/// the machine refuses it, as one from before it does.
+/// Follows `topic` of `machine`, again after each break or refusal, until `take` says nothing
+/// wants it.
 pub(super) async fn follow_topic(
     core: &LiveCore,
     machine: EndpointId,
@@ -263,9 +263,13 @@ async fn watch_topic(
                     return Ok(());
                 }
             }
-            Reply::SnapshotError { .. } | Reply::Error { .. } => return Ok(()),
-            Reply::Ready | Reply::ReadyCompressed | Reply::Watching { .. } | Reply::Pong { .. } => {
-            }
+            Reply::Error { reason, .. } => bail!(reason),
+            // One read can fail; the stream stays and the next change is read again.
+            Reply::SnapshotError { .. }
+            | Reply::Ready
+            | Reply::ReadyCompressed
+            | Reply::Watching { .. }
+            | Reply::Pong { .. } => {}
         }
     }
 }
