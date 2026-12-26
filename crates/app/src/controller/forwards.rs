@@ -1,8 +1,8 @@
 //! Ports on other machines, reached through a port on this computer's loopback. A forward
 //! listens until the app quits.
 
-use super::{AppController, LiveCore, parse_target_machine};
 use anyhow::{Context, Result};
+use beep_fleet::Machines;
 use beep_mesh::Mesh;
 use iroh::EndpointId;
 use std::{
@@ -13,7 +13,6 @@ use std::{
 use tokio::{
     io::{copy_bidirectional, join},
     net::{TcpListener, TcpStream},
-    sync::oneshot,
     task::{JoinHandle, JoinSet},
 };
 
@@ -32,64 +31,48 @@ impl Drop for Forward {
     }
 }
 
-impl AppController {
-    /// Forwards `port` of a machine to this computer and answers the local port: the same one
+impl Forwards {
+    /// Forwards `port` of `machine` to this computer and answers the local port: the same one
     /// when it is free. This computer's own ports need none.
-    pub fn forward_port(&self, machine_id: String, port: u16) -> oneshot::Receiver<Result<u16>> {
-        let (tx, rx) = oneshot::channel();
-        let inner = self.inner.clone();
-        let task = self.inner.runtime.spawn(async move {
-            let result = async {
-                let core = inner.live_core().context("Mesh is still opening.")?;
-                let machine = parse_target_machine(&machine_id, core.me)?;
+    pub(super) async fn forward(
+        &self,
+        machines: &Machines,
+        mesh: &Mesh,
+        machine: EndpointId,
+        port: u16,
+    ) -> Result<u16> {
+        if machine == mesh.me() {
+            return Ok(port);
+        }
+        if let Some(local) = self.open(machine, port) {
+            return Ok(local);
+        }
 
-                forward(&core, machine, port).await
-            }
-            .await;
-            let _ = tx.send(result);
-        });
-        self.inner.track_task(task.abort_handle());
-        rx
-    }
-}
-
-async fn forward(core: &LiveCore, machine: EndpointId, port: u16) -> Result<u16> {
-    if machine == core.me {
-        return Ok(port);
-    }
-    if let Some(local) = core.forwards.open(machine, port) {
-        return Ok(local);
-    }
-
-    // Offline first, so a failed dial below is most likely an older node.
-    core.machines.client(machine).await?;
-    core.mesh
-        .forward_connection(machine)
-        .await
-        .with_context(|| {
+        // Offline first, so a failed dial below is most likely an older node.
+        machines.client(machine).await?;
+        mesh.forward_connection(machine).await.with_context(|| {
             format!(
                 "Could not reach the ports of {}. Update beep-node there if it is older",
-                core.machines.name_of(machine)
+                machines.name_of(machine)
             )
         })?;
-    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
-        Ok(listener) => listener,
-        Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .context("could not listen on this computer")?,
-    };
-    let local = listener
-        .local_addr()
-        .context("could not listen on this computer")?
-        .port();
+        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            Ok(listener) => listener,
+            Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .context("could not listen on this computer")?,
+        };
+        let local = listener
+            .local_addr()
+            .context("could not listen on this computer")?
+            .port();
 
-    // Another click may have opened one while this one bound.
-    Ok(core.forwards.keep(machine, port, local, || {
-        tokio::spawn(serve(listener, core.mesh.clone(), machine, port))
-    }))
-}
+        // Another click may have opened one while this one bound.
+        Ok(self.keep(machine, port, local, || {
+            tokio::spawn(serve(listener, mesh.clone(), machine, port))
+        }))
+    }
 
-impl Forwards {
     fn open(&self, machine: EndpointId, port: u16) -> Option<u16> {
         self.0
             .lock()

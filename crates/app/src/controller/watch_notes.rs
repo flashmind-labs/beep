@@ -1,7 +1,10 @@
 //! What the bell learns by looking at the mesh: sync conflicts on a machine, a session move that
 //! failed, skills whose copies differ, and a temporary machine removed once gone for a day.
 
-use super::{Inner, LiveCore, live::follow_topic};
+use super::{
+    inner::{Inner, LiveCore},
+    live::follow_topic,
+};
 use crate::notes::{Note, NoteKind, now_ms};
 use beep_fleet::{
     MoveState, alerts,

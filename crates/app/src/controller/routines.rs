@@ -1,7 +1,13 @@
 //! The routines of a project's chats, as each machine pushes them, and cancelling one.
 
-use super::{AppController, LiveCore, live::follow_topic};
-use crate::{state::ProjectSummary, state::SessionRow, transcript};
+use super::{
+    inner::{AppController, LiveCore},
+    live::follow_topic,
+};
+use crate::{
+    state::{MachineRoutines, ProjectRoutine, ProjectSummary, SessionRow},
+    transcript,
+};
 use anyhow::{Context as _, Result, anyhow};
 use beep_mesh::MeshError;
 use beep_proto::{
@@ -19,22 +25,10 @@ use tokio::{
     time::timeout,
 };
 
-/// The routines one machine has now, by machine id.
-pub type MachineRoutines = (String, Vec<RoutineView>);
-
 /// Follows every machine's routines until it is dropped.
 pub struct RoutineWatch {
     pub pushes: mpsc::UnboundedReceiver<MachineRoutines>,
     _tasks: JoinSet<()>,
-}
-
-/// One routine of a project, with the chat it belongs to when it is known.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectRoutine {
-    pub machine_id: String,
-    pub machine_name: String,
-    pub routine: RoutineView,
-    pub chat_title: Option<String>,
 }
 
 /// The routines of the chats in project `project`, the soonest first.

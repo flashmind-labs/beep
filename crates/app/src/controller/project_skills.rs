@@ -1,19 +1,11 @@
 //! Which library skills a project's checkouts get on every machine.
 
-use super::{AppController, Inner};
-use crate::events::AppEvent;
+use super::inner::{AppController, Inner};
+use crate::{events::AppEvent, state::ProjectLibraries};
 use anyhow::{Context as _, Result};
-use beep_proto::node::mesh_state::{Pick, ProjectSkills, SkillLibrary};
+use beep_proto::node::mesh_state::{Pick, ProjectSkills};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
-
-/// What a project's Skills sheet starts from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectLibraries {
-    pub libraries: Vec<(String, SkillLibrary)>,
-    /// Lists the installed skills in `.git/info/exclude`.
-    pub keep_out_of_git: bool,
-}
 
 impl AppController {
     /// The skill libraries for `project`; `None` without a mesh.

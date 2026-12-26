@@ -5,6 +5,10 @@ use crate::{
     machines::{BeepNode, InstalledAgent},
     status::RowStatus,
 };
+use beep_proto::{
+    Service,
+    node::{agent::RoutineView, mesh_state::SkillLibrary},
+};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
@@ -703,4 +707,42 @@ pub struct StartSessionRequest {
     /// Names the session, so a task such as a review is found again by it.
     #[serde(default)]
     pub title: Option<String>,
+}
+
+/// A saved credential as its row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedCredential {
+    pub id: String,
+    /// What a replaced secret is saved for.
+    pub service: Service,
+    /// "GitHub", the server or the provider.
+    pub name: String,
+    /// Who the token signs in as, or the key's last four characters.
+    pub account: String,
+    /// Empty for a Forgejo server, whose token goes into teacli's config.
+    pub env_var: String,
+    /// The GitHub account the machines get.
+    pub default: bool,
+    /// Beep can no longer open it, so it has to be entered again.
+    pub unreadable: bool,
+}
+
+/// What a project's Skills sheet starts from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectLibraries {
+    pub libraries: Vec<(String, SkillLibrary)>,
+    /// Lists the installed skills in `.git/info/exclude`.
+    pub keep_out_of_git: bool,
+}
+
+/// The routines one machine has now, by machine id.
+pub type MachineRoutines = (String, Vec<RoutineView>);
+
+/// One routine of a project, with the chat it belongs to when it is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRoutine {
+    pub machine_id: String,
+    pub machine_name: String,
+    pub routine: RoutineView,
+    pub chat_title: Option<String>,
 }

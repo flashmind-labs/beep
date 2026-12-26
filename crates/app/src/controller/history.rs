@@ -1,7 +1,7 @@
 //! A project's past sessions, a page per machine, and the search of its sessions across
 //! machines. The state here is plain data: a view owns it and applies each reply.
 
-use super::{
+use super::inner::{
     AppController, Inner, LiveCore, MACHINE_READ_LIMIT, online_code_hosts, parse_target_machine,
 };
 use crate::{state::SessionRow, transcript};

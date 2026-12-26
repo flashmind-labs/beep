@@ -2,7 +2,7 @@
 //! notification while no app has read it. The first controller follows the mesh; every window
 //! shows and changes the same notes.
 
-use super::{AppController, Inner, LiveCore};
+use super::inner::{AppController, Inner, LiveCore};
 use crate::{
     approvals::PendingQuestion,
     events::AppEvent,

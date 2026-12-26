@@ -3,16 +3,16 @@
 
 use crate::{
     approvals::{PendingQuestion, QuestionOption},
-    controller::{MachineRoutines, ProjectLibraries, SavedCredential},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     machines::{BeepNode, InstalledAgent, NodeUpdate},
     notes::{MACHINE, Note, NoteKind, NoteTarget, now_ms},
     state::{
         ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
-        FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, MachineSummary, MeshBanner,
-        ModelChoice, ModelNaming, ProjectGroupSummary, ProjectSummary, SessionDetail, SessionRow,
-        TerminalSummary, TodoItem, TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
+        FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, MachineRoutines, MachineSummary,
+        MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary, ProjectLibraries,
+        ProjectSummary, SavedCredential, SessionDetail, SessionRow, TerminalSummary, TodoItem,
+        TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
     },
     status::{RowStatus, RowStatusFacts},
     transcript::{now_epoch_ms, system_time_ms},

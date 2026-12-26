@@ -1,14 +1,17 @@
 //! Keeps sessions current without polling. Each online machine pushes its session list on one
 //! stream, and the conversation on screen follows a stream of its own.
 
-use super::{
-    AppEvent, ChatEntryKind, Inner, LiveCore, MACHINE_READ_LIMIT, MAX_TRANSCRIPT_ENTRIES,
-    PendingQuestion, RawMachineSession, SessionRow, TranscriptLoad, apply_machine_session_rows,
-    build_machine_session_rows, fetch_machine_sessions, folders_on, merge_sessions,
+use super::inner::{
+    Following, Inner, LiveCore, MACHINE_READ_LIMIT, MAX_TRANSCRIPT_ENTRIES, PENDING_ID,
+    RawMachineSession, apply_machine_session_rows, build_machine_session_rows,
+    fetch_machine_sessions, folders_on, merge_sessions, session_info_is_running,
     set_open_load_failed,
 };
 use crate::{
-    state::{ChatEntry, TodoItem},
+    approvals::PendingQuestion,
+    events::AppEvent,
+    state::{ChatEntry, ChatEntryKind, SessionRow, TodoItem, TranscriptLoad},
+    status::RowStatus,
     transcript, worktree,
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -38,7 +41,7 @@ use std::{
     collections::BTreeMap,
     future::{Future, pending},
     pin::{Pin, pin},
-    sync::Arc,
+    sync::{Arc, PoisonError},
     time::Duration,
 };
 use tokio::{
@@ -872,7 +875,7 @@ impl Chat {
 
     fn running(&self) -> bool {
         match &self.source {
-            Some(SessionSource::Owned(info)) => super::session_info_is_running(info),
+            Some(SessionSource::Owned(info)) => session_info_is_running(info),
             Some(SessionSource::External(_)) | None => false,
         }
     }
@@ -1133,6 +1136,69 @@ fn unrecorded(open: &[ChatEntry], fresh: &[ChatEntry]) -> Vec<ChatEntry> {
         })
         .map(|(_, entry)| entry.clone())
         .collect()
+}
+
+impl Inner {
+    /// Follows `row`'s session into the open conversation, in place of the one before.
+    pub(super) fn follow_open(self: &Arc<Self>, row: SessionRow) {
+        let mut following = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(before) = following.take() {
+            before.task.abort();
+        }
+
+        // One that is still starting has nothing to follow yet.
+        if row.id.starts_with(PENDING_ID) {
+            return;
+        }
+        let (machine_id, session_id) = (row.machine_id.clone(), row.id.clone());
+        let task = self.runtime.spawn(follow_open(Arc::clone(self), row));
+        self.track_task(task.abort_handle());
+        *following = Some(Following {
+            machine_id,
+            session_id,
+            task: task.abort_handle(),
+        });
+    }
+
+    /// Follows the open conversation unless something already does: one that ended is followed no
+    /// more until it goes on.
+    fn keep_following(self: &Arc<Self>, wanted: impl FnOnce(&SessionRow) -> bool) {
+        let row = self
+            .read_snapshot()
+            .open_session
+            .as_ref()
+            .filter(|open| wanted(&open.row))
+            .map(|open| open.row.clone());
+        let Some(row) = row else {
+            return;
+        };
+        let followed = self
+            .following
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|now| {
+                now.machine_id == row.machine_id
+                    && now.session_id == row.id
+                    && !now.task.is_finished()
+            });
+
+        if !followed {
+            self.follow_open(row);
+        }
+    }
+
+    pub(super) fn follow_if_ended(self: &Arc<Self>, machine_id: &str, session_id: &str) {
+        self.keep_following(|row| row.machine_id == machine_id && row.id == session_id);
+    }
+
+    /// Follows an open conversation that ended and that another device started again.
+    pub(super) fn follow_if_running(self: &Arc<Self>) {
+        self.keep_following(|row| row.is_running || row.status == RowStatus::NeedsYou);
+    }
 }
 
 #[cfg(test)]

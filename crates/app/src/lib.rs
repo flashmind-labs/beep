@@ -42,10 +42,9 @@ pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{
     AppController, AttachmentUpload, ControllerHandle, DesktopSetting, DesktopSettings, GitQuery,
     GitResult, HistoryRequest, MachineFailure, MachinePage, MachineProblem, PairingTarget,
-    ProjectHistory, ProjectIndexSnapshot, ProjectLibraries, ProjectRoutine, ProjectSource,
-    SavedCredential, SearchReply, SessionHit, SessionMoveAction, SessionMoveStatus, SessionSearch,
-    SharedChange, SideChat, TerminalConnection, TerminalInput, TimelineHistory, UploadDestination,
-    problem_line,
+    ProjectHistory, ProjectIndexSnapshot, ProjectSource, SearchReply, SessionHit,
+    SessionMoveAction, SessionMoveStatus, SessionSearch, SharedChange, SideChat,
+    TerminalConnection, TerminalInput, TimelineHistory, UploadDestination, problem_line,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
@@ -55,11 +54,12 @@ pub use paths::AppPaths;
 pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeItemState, ForgeNotice,
     ForgeNoticeKind, ForgeReview, FoundFolderAgent, FoundFolderPlace, FoundFolderSummary,
-    ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary,
-    ProjectSummary, RemoteFileEntry, RemoteTreeEntry, SendPromptRequest, SessionDetail,
-    SessionImageState, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
-    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
-    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
+    ImageAttachment, MachineRoutines, MachineSummary, MeshBanner, ModelChoice, ModelNaming,
+    ProjectGroupSummary, ProjectLibraries, ProjectRoutine, ProjectSummary, RemoteFileEntry,
+    RemoteTreeEntry, SavedCredential, SendPromptRequest, SessionDetail, SessionImageState,
+    SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus,
+    ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill,
+    UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
     deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};

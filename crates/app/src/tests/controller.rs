@@ -1,7 +1,9 @@
 use super::*;
 use crate::events::FnSink;
 use crate::voice::VoiceStatus;
-use beep_proto::{AgentEntry, AgentEntryKind, AgentQuestion, AgentStatus, AgentToolCall};
+use beep_proto::{
+    AgentEntry, AgentEntryKind, AgentQuestion, AgentStatus, AgentToolCall, MachineSession,
+};
 use std::{process::Command, sync::Mutex as StdMutex, time::SystemTime};
 use tempfile::TempDir;
 use tokio::sync::Notify;

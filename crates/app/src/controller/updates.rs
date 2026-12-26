@@ -2,28 +2,27 @@
 //! automatic update of machines behind the newest release. The first controller follows; the
 //! rows of every window show the same state.
 
-use super::{AppController, Inner, LiveCore};
+use super::{
+    inner::{AppController, Inner, LiveCore},
+    nodes::{UpdatePrefs, lock},
+};
 use crate::{
     events::AppEvent,
-    machines::{Asked, BeepNode, NodeUpdate, node_behind, offered_node},
-    state::MachineSummary,
+    machines::{Asked, NodeUpdate, node_behind},
 };
-use beep_mesh::machine::{releases::ToolReleases, update_node};
+use beep_mesh::machine::update_node;
 use beep_proto::node::{
-    harness::is_newer,
     update::{self, ReleaseChannel},
     version::{self, Version},
 };
 use beep_proto::watched;
 use iroh::EndpointId;
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     select,
-    sync::watch,
     time::{Instant, MissedTickBehavior, interval_at, timeout_at},
 };
 
@@ -36,106 +35,6 @@ const RESTART_WITHIN: Duration = Duration::from_secs(3 * 60);
 const IDLE_WITHIN: Duration = Duration::from_secs(33 * 60);
 /// What a node says when an update is under way, which another desktop asked.
 const ALREADY_RUNNING: &str = "already running";
-
-/// What Settings says about updates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct UpdatePrefs {
-    auto: bool,
-    channel: ReleaseChannel,
-}
-
-/// The settings of every window; `None` until a window said them, and nothing is updated or
-/// looked up before.
-pub(super) type SharedPrefs = Arc<watch::Sender<Option<UpdatePrefs>>>;
-
-/// What is known of each machine's beep-node.
-pub(super) struct Nodes {
-    releases: ToolReleases,
-    released: Mutex<Option<String>>,
-    versions: Mutex<HashMap<EndpointId, String>>,
-    updates: Mutex<HashMap<EndpointId, NodeUpdate>>,
-    changed: watch::Sender<u64>,
-}
-
-impl Default for Nodes {
-    fn default() -> Self {
-        Self {
-            releases: ToolReleases::default(),
-            released: Mutex::default(),
-            versions: Mutex::default(),
-            updates: Mutex::default(),
-            changed: watch::Sender::new(0),
-        }
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Nodes {
-    fn changed(&self) {
-        self.changed
-            .send_modify(|count| *count = count.wrapping_add(1));
-    }
-
-    fn set_update(&self, machine: EndpointId, update: Option<NodeUpdate>) {
-        {
-            let mut updates = lock(&self.updates);
-            match update {
-                Some(update) => updates.insert(machine, update),
-                None => updates.remove(&machine),
-            };
-        }
-        self.changed();
-    }
-
-    /// Whether `machine` says it runs `to` or newer.
-    fn runs(&self, machine: EndpointId, to: &str) -> bool {
-        lock(&self.versions)
-            .get(&machine)
-            .is_some_and(|version| !version.is_empty() && !is_newer(to, version))
-    }
-}
-
-/// Fills in what the rows say of each machine's beep-node.
-pub(super) fn show_nodes(core: &LiveCore, machines: &mut [MachineSummary]) {
-    let versions = lock(&core.nodes.versions).clone();
-    let updates = lock(&core.nodes.updates).clone();
-    let released = lock(&core.nodes.released).clone();
-    let rows: Vec<_> = machines
-        .iter()
-        .map(|row| {
-            let id = row.id.parse::<EndpointId>().ok()?;
-            let version = versions.get(&id).cloned().unwrap_or_default();
-            let updatable = row.online && core.machines.offers_protocol(id, update::PROTOCOL);
-            Some((id, version, updatable))
-        })
-        .collect();
-    let newest = offered_node(
-        released.as_deref(),
-        rows.iter()
-            .flatten()
-            .filter(|(_, _, updatable)| *updatable)
-            .map(|(_, version, _)| version.as_str()),
-    )
-    .map(str::to_owned);
-
-    for (machine, row) in machines.iter_mut().zip(&rows) {
-        let Some((id, version, updatable)) = row else {
-            continue;
-        };
-        let behind = newest
-            .clone()
-            .filter(|_| *id != core.me && node_behind(version, newest.as_deref()));
-        machine.node = Some(BeepNode {
-            version: version.clone(),
-            behind,
-            updatable: *updatable,
-            update: updates.get(id).cloned(),
-        });
-    }
-}
 
 /// Reads the beep-node `machine` runs. A node from before `version/1` says nothing.
 pub(super) async fn read_version(core: &LiveCore, machine: EndpointId) {

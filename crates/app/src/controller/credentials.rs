@@ -1,28 +1,10 @@
 //! The saved credentials, as Settings lists them without their secrets, and replacing one.
 
-use super::{AppController, Inner};
-use crate::events::AppEvent;
+use super::inner::{AppController, Inner};
+use crate::{events::AppEvent, state::SavedCredential};
 use anyhow::{Context as _, Result};
 use beep_proto::{Credential, GitHubAccount, SecretText, Service};
 use tokio::sync::oneshot;
-
-/// A saved credential as its row shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedCredential {
-    pub id: String,
-    /// What a replaced secret is saved for.
-    pub service: Service,
-    /// "GitHub", the server or the provider.
-    pub name: String,
-    /// Who the token signs in as, or the key's last four characters.
-    pub account: String,
-    /// Empty for a Forgejo server, whose token goes into teacli's config.
-    pub env_var: String,
-    /// The GitHub account the machines get.
-    pub default: bool,
-    /// Beep can no longer open it, so it has to be entered again.
-    pub unreadable: bool,
-}
 
 /// The rows of `credentials`, with each GitHub account of `github` on a row of its own.
 pub(crate) fn rows(github: &[GitHubAccount], credentials: &[Credential]) -> Vec<SavedCredential> {
