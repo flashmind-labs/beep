@@ -2148,12 +2148,16 @@ impl Link for MeshLink {
                 session,
                 session,
             );
-            crate::fleet::view_signal::poke_home(&self.app);
+            crate::fleet::view_signal::poke_home(&self.app.state::<App>());
             return;
         }
 
         if matches!(order.kind, OrderKind::Close) {
-            closed(&self.app, &order.key.machine_id, &order.key.session);
+            closed(
+                &self.app.state::<App>(),
+                &order.key.machine_id,
+                &order.key.session,
+            );
         }
     }
 }
@@ -2271,6 +2275,7 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
             };
 
             if let Some(ack) = app
+                .state::<App>()
                 .state::<Events>()
                 .call_machine(machine, operation, ORDER_LIMIT)
                 .await?
@@ -2344,7 +2349,7 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
         let (machine_id, session) = (order.key.machine_id.clone(), order.key.session.clone());
         tauri::async_runtime::spawn(async move {
             direct::until_ended(&fleet, machine, opened).await;
-            closed(&app, &machine_id, &session);
+            closed(&app.state::<App>(), &machine_id, &session);
         });
     }
 

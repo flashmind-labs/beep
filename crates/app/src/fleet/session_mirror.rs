@@ -4,11 +4,11 @@
 //! a `JoinSet` and comes back as a message.
 
 use super::{Fleet, agents as direct};
+use crate::App;
 use crate::store::{
     cache_view,
     view_cache::{View, ViewCache},
 };
-use beep_app::App;
 use beep_mesh::machine::listing::{Host, IDLE_SHOWN, Linked, apply_presence};
 use beep_proto::{
     AgentStatus, MachineSession, SessionId,
@@ -27,7 +27,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
@@ -56,7 +55,7 @@ const MAX_CHILD_DEPTH: usize = 3;
 
 /// One machine's rows.
 #[derive(Clone, Default)]
-pub(crate) struct Machine {
+pub struct Machine {
     /// Beep's own sessions on it, as reported before child rollups.
     raw_beep: Vec<MachineSession>,
     /// Beep's own sessions on it, with running subagent children rolled in.
@@ -86,27 +85,27 @@ struct Reported {
 
 /// How a child session hangs under its parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Link {
+pub struct Link {
     parent: Option<ParentLink>,
     /// A temporary reviewer of its parent's changes.
-    pub(crate) reviewer: bool,
+    pub reviewer: bool,
 }
 
 /// The session that started another: where it runs and the ids it may be
 /// listed under.
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct SessionParent {
-    pub(crate) machine_id: String,
+pub struct SessionParent {
+    pub machine_id: String,
     /// The agent's own id for the parent.
-    pub(crate) id: SessionId,
+    pub id: SessionId,
     /// The id its node listed it under before the agent's own replaced it.
-    pub(crate) key: SessionId,
+    pub key: SessionId,
 }
 
 impl Link {
     /// The session that started it, when an agent did; `machine_id` is the
     /// machine the child runs on, where a parent without a machine runs too.
-    pub(crate) fn parent(&self, machine_id: &str) -> Option<SessionParent> {
+    pub fn parent(&self, machine_id: &str) -> Option<SessionParent> {
         let parent = self.parent.as_ref()?;
 
         Some(SessionParent {
@@ -119,19 +118,19 @@ impl Link {
     }
 
     /// An agent started it.
-    pub(crate) fn has_parent(&self) -> bool {
+    pub fn has_parent(&self) -> bool {
         self.parent.is_some()
     }
 
     /// Started in the background by its parent, so no thread of its chat.
-    pub(crate) fn background(&self) -> bool {
+    pub fn background(&self) -> bool {
         self.parent.as_ref().is_some_and(|parent| parent.background)
     }
 }
 
 /// Where a machine's Beep rows come from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     /// Kept from the last run, or from before the machine stopped answering.
     #[default]
     Kept,
@@ -141,9 +140,9 @@ pub(crate) enum Source {
 
 /// Every machine's rows, as the mirror publishes them.
 #[derive(Clone, Default)]
-pub(crate) struct Rows {
+pub struct Rows {
     /// Counts the changes to the rows.
-    pub(crate) revision: u64,
+    pub revision: u64,
     machines: HashMap<EndpointId, Machine>,
 }
 
@@ -173,17 +172,17 @@ impl Rows {
         rows
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &MachineSession> {
+    pub fn iter(&self) -> impl Iterator<Item = &MachineSession> {
         self.iter_of(None)
     }
 
     /// Every row, for the views file.
-    pub(crate) fn sessions(&self) -> Vec<MachineSession> {
+    pub fn sessions(&self) -> Vec<MachineSession> {
         self.iter().cloned().collect()
     }
 
     /// The rows of `shown` machines only; of every machine when `None`.
-    pub(crate) fn iter_of<'a>(
+    pub fn iter_of<'a>(
         &'a self,
         shown: Option<&'a HashSet<EndpointId>>,
     ) -> impl Iterator<Item = &'a MachineSession> {
@@ -194,7 +193,7 @@ impl Rows {
     }
 
     /// The machines whose Beep rows, children or links differ from `old`'s.
-    pub(crate) fn changed_since(&self, old: &Rows) -> HashSet<EndpointId> {
+    pub fn changed_since(&self, old: &Rows) -> HashSet<EndpointId> {
         self.machines
             .keys()
             .chain(old.machines.keys())
@@ -210,13 +209,13 @@ impl Rows {
     }
 
     /// No machine was read or kept yet.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.machines.is_empty()
     }
 
     /// The child and reviewer sessions of the `shown` machines, of every
     /// machine when `None`, with how each hangs under its parent.
-    pub(crate) fn children_of<'a>(
+    pub fn children_of<'a>(
         &'a self,
         shown: Option<&'a HashSet<EndpointId>>,
     ) -> impl Iterator<Item = (&'a MachineSession, &'a Link)> {
@@ -233,7 +232,7 @@ impl Rows {
 
     /// How `session` on `machine_id` hangs under its parent, when it is a
     /// child or a reviewer.
-    pub(crate) fn link(&self, machine_id: &str, session: &SessionId) -> Option<&Link> {
+    pub fn link(&self, machine_id: &str, session: &SessionId) -> Option<&Link> {
         let machine = self.machines.get(&machine_id.parse::<EndpointId>().ok()?)?;
 
         machine
@@ -245,7 +244,7 @@ impl Rows {
 
     /// Any session the mirror holds on `machine_id` with id `session`: Beep's own,
     /// a child or reviewer, or one found by scanning.
-    pub(crate) fn session(&self, machine_id: &str, session: &SessionId) -> Option<&MachineSession> {
+    pub fn session(&self, machine_id: &str, session: &SessionId) -> Option<&MachineSession> {
         let machine = self.machines.get(&machine_id.parse::<EndpointId>().ok()?)?;
         machine
             .beep
@@ -256,7 +255,7 @@ impl Rows {
     }
 
     /// Every Beep session the mirror holds, children and reviewers with how they hang.
-    pub(crate) fn linked(&self) -> Vec<Linked> {
+    pub fn linked(&self) -> Vec<Linked> {
         let top = |session: &MachineSession| Linked {
             session: session.clone(),
             parent: None,
@@ -282,12 +281,12 @@ impl Rows {
     }
 
     /// Beep's own top-level sessions on every machine.
-    pub(crate) fn beep(&self) -> impl Iterator<Item = &MachineSession> {
+    pub fn beep(&self) -> impl Iterator<Item = &MachineSession> {
         self.machines.values().flat_map(|machine| &machine.beep)
     }
 
     /// `scan`, a fresh scan of `machine`, with its native reports on top.
-    pub(crate) fn with_presence(&self, machine: EndpointId, scan: &mut Vec<MachineSession>) {
+    pub fn with_presence(&self, machine: EndpointId, scan: &mut Vec<MachineSession>) {
         if let Some(reported) = self
             .machines
             .get(&machine)
@@ -350,7 +349,7 @@ impl Rows {
 
     /// Rolls running subagent children held in the mirror into `session` and
     /// returns how many were added.
-    pub(crate) fn apply_children(&self, session: &mut MachineSession) -> u32 {
+    pub fn apply_children(&self, session: &mut MachineSession) -> u32 {
         let is_reviewer = self
             .link(&session.machine_id, &session.id)
             .is_some_and(|link| link.reviewer);
@@ -366,11 +365,7 @@ impl Rows {
     }
 
     /// How many running subagent children in the mirror hang under `session`.
-    pub(crate) fn active_child_subagents(
-        &self,
-        session: &MachineSession,
-        is_reviewer: bool,
-    ) -> u32 {
+    pub fn active_child_subagents(&self, session: &MachineSession, is_reviewer: bool) -> u32 {
         let count = self
             .children_of(None)
             .filter(|(child, _)| session_runs(child))
@@ -388,7 +383,7 @@ impl Rows {
 }
 
 /// What the mirror needs of the machines and the windows.
-pub(crate) trait Outside: Send + Sync + 'static {
+pub trait Outside: Send + Sync + 'static {
     /// The machines of the mesh that are online now, this Mac among them.
     fn online(&self) -> Vec<EndpointId>;
     /// This Mac, whose listing and scan wait for no free slot.
@@ -409,7 +404,7 @@ pub(crate) trait Outside: Send + Sync + 'static {
 
 /// A change in what the windows draw.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Drawn {
+pub enum Drawn {
     /// A listing of a machine came back and its rows differ.
     Listed,
     /// A local edit of this session.
@@ -479,7 +474,7 @@ enum Message {
 }
 
 /// The handle readers and edits use.
-pub(crate) struct SessionMirror {
+pub struct SessionMirror {
     inbox: mpsc::Sender<Message>,
     rows: watch::Receiver<Arc<Rows>>,
     started: Instant,
@@ -489,7 +484,7 @@ pub(crate) struct SessionMirror {
 impl SessionMirror {
     /// Starts the mirror on the running runtime, with the rows `kept` from
     /// the last run.
-    pub(crate) fn start(outside: impl Outside, kept: Vec<MachineSession>) -> Self {
+    pub fn start(outside: impl Outside, kept: Vec<MachineSession>) -> Self {
         let (inbox, messages) = mpsc::channel(WAITING);
         let (rows, follow) = watch::channel(Arc::new(Rows::kept(kept)));
         let actor = Actor {
@@ -514,23 +509,19 @@ impl SessionMirror {
     }
 
     /// The rows now, and a listing of what is older than `FRESH`.
-    pub(crate) fn rows(&self) -> Arc<Rows> {
+    pub fn rows(&self) -> Arc<Rows> {
         // A full inbox holds a read already.
         let _ = self.inbox.try_send(Message::Read);
         self.current()
     }
 
     /// Has the mirror list the machines that are due, as a reader that wants rows does.
-    pub(crate) fn list_now(&self) {
+    pub fn list_now(&self) {
         let _ = self.inbox.try_send(Message::Read);
     }
 
     /// As `rows`, once `ready` holds of them or `wait` has passed.
-    pub(crate) async fn rows_when(
-        &self,
-        ready: impl Fn(&Rows) -> bool,
-        wait: Duration,
-    ) -> Arc<Rows> {
+    pub async fn rows_when(&self, ready: impl Fn(&Rows) -> bool, wait: Duration) -> Arc<Rows> {
         self.list_now();
         let mut rows = self.rows.clone();
 
@@ -542,7 +533,7 @@ impl SessionMirror {
     /// The rows for a reader that cannot wait long: until `LOCAL_WAIT` after
     /// the launch each caller waits for this Mac's node to list, then they
     /// are as they stand.
-    pub(crate) async fn rows_of_launch(&self, fleet: &Fleet) -> Arc<Rows> {
+    pub async fn rows_of_launch(&self, fleet: &Fleet) -> Arc<Rows> {
         let me = fleet.id();
         // Without the mesh open this Mac is not online yet; the mesh gets no
         // longer than the wait.
@@ -568,49 +559,49 @@ impl SessionMirror {
     }
 
     /// The rows as they stand, without a read.
-    pub(crate) fn current(&self) -> Arc<Rows> {
+    pub fn current(&self) -> Arc<Rows> {
         watched::read(&self.rows, Arc::clone)
     }
 
     /// A subscription to the rows, for what follows them.
-    pub(crate) fn watch(&self) -> watch::Receiver<Arc<Rows>> {
+    pub fn watch(&self) -> watch::Receiver<Arc<Rows>> {
         self.rows.clone()
     }
 
     /// `machine` pushed its Beep rows: they replace the ones held.
-    pub(crate) fn pushed(&self, machine: EndpointId, rows: Vec<Linked>) {
+    pub fn pushed(&self, machine: EndpointId, rows: Vec<Linked>) {
         self.send(Message::Pushed { machine, rows });
     }
 
     /// `machine` no longer pushes its rows: they age and are listed again.
-    pub(crate) fn unpushed(&self, machine: EndpointId) {
+    pub fn unpushed(&self, machine: EndpointId) {
         self.send(Message::Unpushed(machine));
     }
 
     /// The next read lists `machine` again.
-    pub(crate) fn stale(&self, machine: EndpointId) {
+    pub fn stale(&self, machine: EndpointId) {
         self.send(Message::Stale(machine));
     }
 
     /// `machine` pushed what a scan of it reads: it is scanned again, from the push.
-    pub(crate) fn rescan(&self, machine: EndpointId) {
+    pub fn rescan(&self, machine: EndpointId) {
         self.send(Message::Rescan(machine));
     }
 
     /// The session is deleted on its machine.
-    pub(crate) fn deleted(&self, machine_id: &str, session: &SessionId) {
+    pub fn deleted(&self, machine_id: &str, session: &SessionId) {
         self.send(Message::Deleted {
             machine_id: machine_id.to_owned(),
             session: session.clone(),
         });
     }
 
-    pub(crate) fn delete_failed(&self, machine: EndpointId) {
+    pub fn delete_failed(&self, machine: EndpointId) {
         self.send(Message::DeleteFailed(machine));
     }
 
     /// The session ended on its machine.
-    pub(crate) fn closed(&self, machine_id: &str, session: &SessionId) {
+    pub fn closed(&self, machine_id: &str, session: &SessionId) {
         self.send(Message::Closed {
             machine_id: machine_id.to_owned(),
             session: session.clone(),
@@ -618,7 +609,7 @@ impl SessionMirror {
     }
 
     /// The question is answered, or every question of the session when `None`.
-    pub(crate) fn answered(&self, machine_id: &str, session: &SessionId, question: Option<u32>) {
+    pub fn answered(&self, machine_id: &str, session: &SessionId, question: Option<u32>) {
         self.send(Message::Answered {
             machine_id: machine_id.to_owned(),
             session: session.clone(),
@@ -626,13 +617,13 @@ impl SessionMirror {
         });
     }
 
-    pub(crate) fn moved(&self, machine: EndpointId) {
+    pub fn moved(&self, machine: EndpointId) {
         self.send(Message::Moved(machine));
     }
 
     /// `machine` reported its sessions started outside Beep: they win over
     /// its scans, now and in the scans to come.
-    pub(crate) fn presence(&self, machine: EndpointId, host: Host, sessions: Vec<ExternalSession>) {
+    pub fn presence(&self, machine: EndpointId, host: Host, sessions: Vec<ExternalSession>) {
         self.send(Message::Presence {
             machine,
             host,
@@ -640,7 +631,7 @@ impl SessionMirror {
         });
     }
 
-    pub(crate) fn reported(&self, machine_id: &str, report: &ExternalSession) {
+    pub fn reported(&self, machine_id: &str, report: &ExternalSession) {
         self.send(Message::Reported {
             machine_id: machine_id.to_owned(),
             report: Box::new(report.clone()),
@@ -650,7 +641,7 @@ impl SessionMirror {
     /// Keeps `session` in the mirror as soon as its machine names it, before
     /// the start placeholder leaves, so no read between sees neither or an
     /// untitled scan row beside it.
-    pub(crate) async fn started(&self, session: MachineSession) {
+    pub async fn started(&self, session: MachineSession) {
         let (done, settled) = oneshot::channel();
         if self
             .inbox
@@ -1417,9 +1408,9 @@ fn rows_changed(
 }
 
 /// The mirror's machines and windows, in the app.
-pub(crate) struct Desk {
-    pub(crate) app: AppHandle,
-    pub(crate) fleet: Arc<Fleet>,
+pub struct Desk {
+    pub app: App,
+    pub fleet: Arc<Fleet>,
 }
 
 impl Outside for Desk {
@@ -1464,7 +1455,7 @@ impl Outside for Desk {
             crate::fleet::view_signal::ring(app, crate::fleet::view_signal::Change::Edited);
 
             if let Err(e) = crate::store::on_screen::emit_keyed(
-                &app.state::<App>(),
+                app,
                 "sessions-changed",
                 session.to_string(),
                 session,
@@ -1479,7 +1470,7 @@ impl Outside for Desk {
 /// (their rows are kept while they connect or have not answered yet) and
 /// this Mac. A machine that is none of these is off: its rows stay in the
 /// mirror and show again when it is back.
-pub(crate) fn showing(
+pub fn showing(
     online: &[EndpointId],
     connecting: &[EndpointId],
     me: EndpointId,
@@ -1494,7 +1485,7 @@ pub(crate) fn showing(
 
 /// The rows the last run kept in `cache`, leaving out the starts the app
 /// holds itself.
-pub(crate) fn kept(cache: &ViewCache) -> Vec<MachineSession> {
+pub fn kept(cache: &ViewCache) -> Vec<MachineSession> {
     match cache
         .get(View::AgentSessions)
         .map(serde_json::from_value::<Vec<MachineSession>>)
@@ -1513,17 +1504,14 @@ pub(crate) fn kept(cache: &ViewCache) -> Vec<MachineSession> {
 }
 
 /// Keeps `rows` in `cache` for the next start.
-pub(crate) fn save(cache: &Arc<ViewCache>, rows: &[MachineSession]) {
+pub fn save(cache: &Arc<ViewCache>, rows: &[MachineSession]) {
     cache_view(cache, View::AgentSessions, &rows);
 }
 
 /// Hands `save` the rows for the next start, when what they hold changed
 /// and `KEEP_EVERY` has passed since the last time. The app saves them
 /// again when it quits.
-pub(crate) async fn keep(
-    mut rows: watch::Receiver<Arc<Rows>>,
-    mut save: impl FnMut(&[MachineSession]),
-) {
+pub async fn keep(mut rows: watch::Receiver<Arc<Rows>>, mut save: impl FnMut(&[MachineSession])) {
     let mut saved = watched::read(&rows, |rows| rows.sessions());
     let mut at: Option<Instant> = None;
 
@@ -1563,7 +1551,7 @@ fn kept_between(old: &[MachineSession], new: &[MachineSession]) -> bool {
 /// Shows a session its machine said ended as ended in the mirror's rows, so
 /// Home and the session lists drop it from Running at once rather than on a
 /// later read, and has the windows read them again.
-pub(crate) fn closed(app: &AppHandle, machine_id: &str, session: &SessionId) {
+pub fn closed(app: &App, machine_id: &str, session: &SessionId) {
     app.state::<Arc<SessionMirror>>()
         .closed(machine_id, session);
 }
@@ -1572,18 +1560,19 @@ pub(crate) fn closed(app: &AppHandle, machine_id: &str, session: &SessionId) {
 /// session: `start:<uuid>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(crate) struct StartId(Uuid);
+pub struct StartId(Uuid);
 
 const PREFIX: &str = "start:";
 
 impl StartId {
-    pub(crate) fn new() -> Self {
+    #[allow(clippy::new_without_default)] // Each new id differs: none is a default.
+    pub fn new() -> Self {
         Self(Uuid::new_v4())
     }
 
     /// What its images' files are named by: no colon, which a Windows file
     /// name cannot hold.
-    pub(crate) fn images(self) -> Uuid {
+    pub fn images(self) -> Uuid {
         self.0
     }
 }
@@ -1597,7 +1586,7 @@ impl fmt::Display for StartId {
 /// A session id that is not a start's.
 #[derive(Debug, thiserror::Error)]
 #[error("{0:?} is not a start")]
-pub(crate) struct NotAStart(String);
+pub struct NotAStart(String);
 
 impl FromStr for StartId {
     type Err = NotAStart;

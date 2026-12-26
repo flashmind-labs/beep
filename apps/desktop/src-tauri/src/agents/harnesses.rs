@@ -9,11 +9,12 @@ use crate::{
         projects::{FleetState, desk},
     },
 };
+use beep_app::App;
 use beep_proto::{
     AgentHarnesses, AgentSlug, HarnessSettings, MachineHarnessSettings, ModelId,
     node::harness::{AutoCompact, HarnessDriver, ModelCompact},
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 /// The harnesses on `machine_id`. `refresh` looks the newest versions up
 /// again.
@@ -45,7 +46,7 @@ pub async fn harness_settings_save(
         .await?;
     if let Some(machine) = machines.member(&machine_id) {
         machines.projections().harnesses.forget(&machine);
-        direct::models_changed(&app, &machines, machine);
+        direct::models_changed(&app.state::<App>(), &machines, machine);
     }
     Ok(())
 }
@@ -63,7 +64,7 @@ pub async fn agent_harness_update(
     let list = direct::update_harness(&fleet, machine, &agent)
         .await
         .map_err(plain)?;
-    direct::models_changed(&app, &fleet, machine);
+    direct::models_changed(&app.state::<App>(), &fleet, machine);
     Ok(list)
 }
 
@@ -80,7 +81,7 @@ pub async fn agent_adapters_install(
     fleet
         .node_ops()
         .submit(
-            Some(app),
+            Some(app.state::<App>().inner().clone()),
             fleet_arc,
             machine,
             JobKind::InstallAdapters,

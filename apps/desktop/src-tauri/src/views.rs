@@ -12,6 +12,7 @@ use crate::{
     },
     machines::terminals,
 };
+use beep_app::App;
 use beep_proto::node::events::{MOVE_PROGRESS_TOPIC, Topic};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::EndpointId;
@@ -213,13 +214,20 @@ fn files_heard(app: &AppHandle, machine: EndpointId, update: Update) {
     let initial = update.initial;
 
     match app.state::<FilesLive>().reserve(wanted, machine, &update) {
-        Reserve::Unfollowed => return app.state::<WindowOutbox>().dispatch_node(update),
+        Reserve::Unfollowed => {
+            return app
+                .state::<App>()
+                .state::<WindowOutbox>()
+                .dispatch_node(update);
+        }
         Reserve::Busy => {}
         Reserve::Start => views.spawn(files_read(app.clone(), machine, update.clone())),
     }
 
     if initial {
-        app.state::<WindowOutbox>().dispatch_node(update);
+        app.state::<App>()
+            .state::<WindowOutbox>()
+            .dispatch_node(update);
     }
 }
 
@@ -230,7 +238,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
         let changed = changed_paths(&update);
         let ignored = ignored_paths(&update);
         let views = files_live::read(&app, machine, &update.topic, &changed).await;
-        let events = app.state::<WindowOutbox>();
+        let events = app.state::<App>().state::<WindowOutbox>();
 
         if !views.is_empty() {
             events.push_node_views(
@@ -368,7 +376,7 @@ impl Views {
 /// Errors wake consumers without starting a read loop inside the source worker.
 fn failed(app: &AppHandle, topic: &Topic, reason: &str) {
     let machine = app.state::<Arc<Fleet>>().id();
-    let events = app.state::<WindowOutbox>();
+    let events = app.state::<App>().state::<WindowOutbox>();
 
     for &name in affected(topic.name()) {
         let views: Vec<_> = commands(name)
@@ -507,7 +515,7 @@ async fn draw(app: AppHandle, name: &'static str) {
 
             if !data.is_empty() {
                 let machine = app.state::<Arc<Fleet>>().id();
-                app.state::<WindowOutbox>().publish_views(
+                app.state::<App>().state::<WindowOutbox>().publish_views(
                     machine,
                     views_topic(name),
                     json!({ "views": data }),
@@ -591,7 +599,7 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "agent_hosts",
-                crate::fleet::agents::agent_hosts(app.state()).await,
+                crate::fleet::agents::agent_hosts(app.state::<App>().state()).await,
             );
             views.extend(View::new(
                 "device_hosts",
@@ -610,7 +618,10 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
                 crate::projects::page::page_views(app, crate::projects::page::Page::Machines).await,
             );
             views.extend(crate::fleet::agents::harness_views(&app.state::<Arc<Fleet>>()).await);
-            views.extend(crate::fleet::agents::model_views(app, &app.state::<Arc<Fleet>>()).await);
+            views.extend(
+                crate::fleet::agents::model_views(&app.state::<App>(), &app.state::<Arc<Fleet>>())
+                    .await,
+            );
             views.extend(crate::machines::add::ticket_views(app).await);
         }
         "tools" => {

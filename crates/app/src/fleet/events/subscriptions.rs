@@ -1,12 +1,15 @@
 //! One snapshot worker per demanded topic, independent of action delivery.
 
 use super::commands::{Idle, SEND_LIMIT, retrying};
-use crate::error::{DesktopError, Result};
 use crate::fleet::outbox::{WindowOutbox, controller_topic};
 use crate::fleet::{
     Fleet, agents as direct,
     session_mirror::SessionMirror,
     view_signal::{Change, Update, ring},
+};
+use crate::{
+    App,
+    error::{DesktopError, Result},
 };
 use beep_mesh::{Heard, Snapshots};
 use beep_proto::node::{
@@ -18,7 +21,6 @@ use beep_proto::node::{
 use beep_proto::watched;
 use iroh::EndpointId;
 use std::{collections::HashSet, sync::Arc, time::Instant};
-use tauri::{AppHandle, Manager};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -52,7 +54,7 @@ fn bump(next: u64) -> Result<u64> {
 
 /// Keeps a subscription to `topic` on `machine` going, again `RETRY` after each end.
 pub(super) async fn subscription_stream(
-    app: AppHandle,
+    app: App,
     fleet: Arc<Fleet>,
     machine: EndpointId,
     topic: Topic,
@@ -68,7 +70,7 @@ pub(super) async fn subscription_stream(
     .await;
 }
 
-async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &Topic) -> Result<()> {
+async fn connect(app: &App, fleet: &Fleet, machine: EndpointId, topic: &Topic) -> Result<()> {
     let client = fleet.client(machine).await?;
     let generation = Uuid::new_v4();
     let (mut tx, mut rx) = client.open_subscriptions().await?;
@@ -257,7 +259,7 @@ async fn connect(app: &AppHandle, fleet: &Fleet, machine: EndpointId, topic: &To
 }
 
 /// A node pushed its `tool-updates` list: the tools view is drawn again when it changed.
-fn tool_updates_heard(app: &AppHandle, fleet: &Fleet, machine: EndpointId, answer: &events::Value) {
+fn tool_updates_heard(app: &App, fleet: &Fleet, machine: EndpointId, answer: &events::Value) {
     if fleet.projections().tool_pushes.heard(machine, answer) {
         ring(app, Change::Topic(Topic::new("tools")));
     }
@@ -265,7 +267,7 @@ fn tool_updates_heard(app: &AppHandle, fleet: &Fleet, machine: EndpointId, answe
 
 /// A node pushed the models of one agent, which a session it started changed.
 fn models_heard(
-    app: &AppHandle,
+    app: &App,
     fleet: &Fleet,
     machine: EndpointId,
     topic: &Topic,
@@ -279,7 +281,7 @@ fn models_heard(
 }
 
 struct SnapshotConnection<'a> {
-    app: &'a AppHandle,
+    app: &'a App,
     topic: &'a Topic,
     snapshots: &'a Snapshots,
     machine: EndpointId,
@@ -309,7 +311,7 @@ impl Drop for SnapshotConnection<'_> {
 
 /// Drops what a snapshot of `topic` from `machine` makes out of date. One session's live report
 /// or the processes leave the session lists as they are; a live report updates its session.
-fn invalidate(app: &AppHandle, machine: EndpointId, topic: &Topic, value: Option<&events::Value>) {
+fn invalidate(app: &App, machine: EndpointId, topic: &Topic, value: Option<&events::Value>) {
     match topic.name() {
         // One machine's list changed: its pushed rows replace the ones held. Without them
         // the next read lists that machine again.

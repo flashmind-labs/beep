@@ -1,11 +1,13 @@
 //! One open window, as the host lets the backend reach it.
 
 use crate::disk::lock;
+use beep_proto::watched;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+use tokio::sync::watch;
 
 type Emit = Box<dyn Fn(&'static str, &Arc<Value>) -> bool + Send + Sync>;
 type Visible = Box<dyn Fn() -> bool + Send + Sync>;
@@ -24,15 +26,35 @@ pub struct View {
     label: Arc<str>,
     sink: Arc<Sink>,
     listeners: Arc<Listeners>,
+    closed: Closed,
 }
 
+/// Set once the window closed. A view opened again under its label shares it.
+#[derive(Clone, Default)]
+pub(super) struct Closed(Arc<watch::Sender<bool>>);
+
 impl View {
-    pub(super) fn new(label: &str, sink: Sink, listeners: Arc<Listeners>) -> Self {
+    pub(super) fn new(label: &str, sink: Sink, listeners: Arc<Listeners>, closed: Closed) -> Self {
         Self {
             label: label.into(),
             sink: Arc::new(sink),
             listeners,
+            closed,
         }
+    }
+
+    pub(super) fn closer(&self) -> Closed {
+        self.closed.clone()
+    }
+
+    pub(super) fn close(&self) {
+        self.closed.0.send_replace(true);
+    }
+
+    /// Resolves once the window closed, at once when it has already.
+    pub async fn closed(&self) {
+        // The view holds the sender, so the wait cannot fail.
+        let _ = watched::wait_for(&mut self.closed.0.subscribe(), |closed| *closed).await;
     }
 
     pub fn label(&self) -> &str {

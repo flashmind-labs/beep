@@ -17,6 +17,7 @@ use crate::{
     settings::cli_login::{find_tool, refused},
 };
 use anyhow::Context;
+use beep_app::App;
 use beep_fleet::Session;
 use beep_mesh::machine::codex_login;
 use beep_proto::node::events::Topic;
@@ -215,7 +216,7 @@ fn accounts_changed(app: &AppHandle, agent: &str) {
     app.state::<Arc<Fleet>>()
         .projections()
         .forget_models_of(agent);
-    ring(app, Change::Topic(Topic::new("accounts")));
+    ring(&app.state::<App>(), Change::Topic(Topic::new("accounts")));
 }
 
 #[tauri::command]

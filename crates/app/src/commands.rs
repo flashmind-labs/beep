@@ -2,6 +2,7 @@
 
 use crate::{
     error::DesktopError,
+    fleet,
     host::{Call, FromCall, Reply},
     store,
 };
@@ -99,6 +100,13 @@ commands! {
     store::view_memory::view_memory_set(app, window, memory, key, value),
     store::view_memory::view_memory_import(app, window, memory, entries),
     store::view_memory::view_memory_forget(app, window, memory, prefix),
+    fleet::agents::agent_hosts(fleet) async,
+    fleet::agents::agent_timeline(fleet, machine_id, before, since, limit) async,
+    fleet::events::mesh_topics(app, window, events, id, topics, paused) async,
+    fleet::events::mesh_watch(app, window, fleet, events, id, topics, on_event, since) async,
+    fleet::phone::mobile_paired(fleet) async,
+    fleet::phone::mobile_pair(fleet, ticket, name) async,
+    fleet::phone::mobile_network_changed(fleet) async,
 }
 
 #[cfg(test)]

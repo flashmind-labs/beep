@@ -7,8 +7,8 @@ use super::{
     view_signal::{Interest, Update, Wants, aliased, join_changed},
 };
 use crate::{
+    disk::lock,
     error::{DesktopError, Result},
-    store::lock,
 };
 use beep_proto::{
     node::events::{self, Topic},
@@ -26,35 +26,35 @@ use std::{
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub(crate) type Sink = Arc<dyn Fn(Update) -> bool + Send + Sync>;
+pub type Sink = Arc<dyn Fn(Update) -> bool + Send + Sync>;
 pub(super) type Delivery = Arc<Mutex<Sink>>;
 pub(super) struct Window {
-    pub(crate) id: Uuid,
-    pub(crate) topics: Vec<Interest>,
-    pub(crate) _stop: watch::Sender<()>,
-    pub(crate) send: Delivery,
-    pub(crate) paused: Option<Paused>,
+    pub id: Uuid,
+    pub topics: Vec<Interest>,
+    pub _stop: watch::Sender<()>,
+    pub send: Delivery,
+    pub paused: Option<Paused>,
 }
 
 /// A hidden window keeps its demand for `Registry::grace`, so showing it again sends only what
 /// changed meanwhile instead of reloading every snapshot.
 pub(super) struct Paused {
-    pub(crate) at: Instant,
+    pub at: Instant,
     /// The last update sequence the window had been sent.
-    pub(crate) seq: u64,
+    pub seq: u64,
     /// The topics the window had been sent; topics it takes while paused are primed in full.
-    pub(crate) topics: Vec<Interest>,
+    pub topics: Vec<Interest>,
     /// False once a retained update the window had not seen was dropped.
-    pub(crate) complete: bool,
+    pub complete: bool,
 }
 
 impl Window {
-    pub(crate) fn live(&self) -> bool {
+    pub fn live(&self) -> bool {
         self.paused.is_none()
     }
 
     /// Whether the window still holds node subscriptions and retained updates.
-    pub(crate) fn demands(&self, grace: Duration) -> bool {
+    pub fn demands(&self, grace: Duration) -> bool {
         self.paused
             .as_ref()
             .is_none_or(|paused| paused.at.elapsed() < grace)
@@ -69,7 +69,7 @@ pub(super) const PAUSE_GRACE: Duration = Duration::from_secs(300);
 
 /// What a window that shows again or reattaches was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Primed {
+pub enum Primed {
     /// Only updates it had not seen.
     Changes,
     /// It was hidden past the grace period, so its streams start again.
@@ -79,14 +79,14 @@ pub(crate) enum Primed {
 }
 
 pub(super) struct Pending {
-    pub(crate) window: String,
-    pub(crate) id: Uuid,
-    pub(crate) topics: Option<Vec<Interest>>,
+    pub window: String,
+    pub id: Uuid,
+    pub topics: Option<Vec<Interest>>,
 }
 
 pub(super) type SnapshotKey = (String, Topic, Option<u64>);
-pub(crate) const MAX_NODE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
-pub(crate) const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_NODE_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 struct CountBytes(usize);
 
@@ -114,38 +114,38 @@ pub(super) struct CachedSnapshot {
 
 #[derive(Default)]
 pub(super) struct Latest {
-    pub(crate) entries: BTreeMap<SnapshotKey, CachedSnapshot>,
-    pub(crate) bytes: usize,
+    pub entries: BTreeMap<SnapshotKey, CachedSnapshot>,
+    pub bytes: usize,
     /// The sequence of the last retained update.
-    pub(crate) seq: u64,
+    pub seq: u64,
     /// The sequence when a retained update was last dropped before being replaced.
-    pub(crate) lost: u64,
+    pub lost: u64,
 }
 
 impl Latest {
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Update> {
+    pub fn values(&self) -> impl Iterator<Item = &Update> {
         self.entries.values().map(|entry| &entry.update)
     }
 
     /// Whether the last update under `key` carried `data`.
-    pub(crate) fn holds(&self, key: &SnapshotKey, data: &serde_json::Value) -> bool {
+    pub fn holds(&self, key: &SnapshotKey, data: &serde_json::Value) -> bool {
         self.entries
             .get(key)
             .is_some_and(|entry| entry.update.data.as_ref() == Some(data))
     }
 
-    pub(crate) fn remove(&mut self, key: &SnapshotKey) {
+    pub fn remove(&mut self, key: &SnapshotKey) {
         if let Some(entry) = self.entries.remove(key) {
             self.bytes = self.bytes.saturating_sub(entry.bytes);
         }
     }
 
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&SnapshotKey, &Update) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&SnapshotKey, &Update) -> bool) {
         self.entries.retain(|key, entry| keep(key, &entry.update));
         self.bytes = self.entries.values().map(|entry| entry.bytes).sum();
     }
 
-    pub(crate) fn resources(&mut self, machine: &str, scope: &Topic, resources: &[Topic]) {
+    pub fn resources(&mut self, machine: &str, scope: &Topic, resources: &[Topic]) {
         if scope.name() != "files" || !scope.is_pattern() {
             return;
         }
@@ -160,14 +160,14 @@ impl Latest {
         });
     }
 
-    pub(crate) fn clear_node(&mut self, machine: &str, controller: bool) {
+    pub fn clear_node(&mut self, machine: &str, controller: bool) {
         self.retain(|(source, _, _), update| {
             source != machine || controller && controller_topic(&update.topic)
         });
     }
 
     /// Removes what no remaining interest receives and returns it.
-    pub(crate) fn drop_unwanted(
+    pub fn drop_unwanted(
         &mut self,
         interests: &[Interest],
         controller: &EndpointId,
@@ -192,7 +192,7 @@ impl Latest {
     }
 
     /// Stamps the next sequence on `update` and returns it.
-    pub(crate) fn stamp(&mut self, update: &mut Update) -> u64 {
+    pub fn stamp(&mut self, update: &mut Update) -> u64 {
         self.seq = self.seq.saturating_add(1);
         update.seq = self.seq;
         self.seq
@@ -200,7 +200,7 @@ impl Latest {
 
     /// Retains `update` and returns the updates it pushed out of the memory budget, itself
     /// included when it is too large to keep.
-    pub(crate) fn insert(&mut self, mut update: Update, mut bytes: usize) -> Vec<Update> {
+    pub fn insert(&mut self, mut update: Update, mut bytes: usize) -> Vec<Update> {
         let key = (
             update.machine_id.clone(),
             update.topic.clone(),
@@ -275,10 +275,10 @@ impl Latest {
 }
 
 pub(super) struct Registry {
-    pub(crate) windows: HashMap<String, Window>,
-    pub(crate) pending: VecDeque<Pending>,
-    pub(crate) latest: Latest,
-    pub(crate) grace: Duration,
+    pub windows: HashMap<String, Window>,
+    pub pending: VecDeque<Pending>,
+    pub latest: Latest,
+    pub grace: Duration,
 }
 
 impl Default for Registry {
@@ -294,7 +294,7 @@ impl Default for Registry {
 
 impl Registry {
     /// Windows that still hold node demand: shown, or hidden within the grace period.
-    pub(crate) fn demanding(&self) -> impl Iterator<Item = &Window> {
+    pub fn demanding(&self) -> impl Iterator<Item = &Window> {
         self.windows
             .values()
             .filter(|window| window.demands(self.grace))
@@ -302,7 +302,7 @@ impl Registry {
 
     /// Windows that are sent updates and keep them: the demanding ones but the tray's standing
     /// interest, which only keeps the node streams on and takes none of what they push.
-    pub(crate) fn receiving(&self) -> impl Iterator<Item = &Window> {
+    pub fn receiving(&self) -> impl Iterator<Item = &Window> {
         self.windows
             .iter()
             .filter(|(label, window)| !standing(label) && window.demands(self.grace))
@@ -310,7 +310,7 @@ impl Registry {
     }
 
     /// What the windows want now, for `Views`.
-    pub(crate) fn wants(&self) -> Wants {
+    pub fn wants(&self) -> Wants {
         let shown = self
             .windows
             .iter()
@@ -326,7 +326,7 @@ impl Registry {
     }
 
     /// A paused window that had not been sent a dropped update must be primed in full.
-    pub(crate) fn note_lost(&mut self, removed: &[Update], controller: &EndpointId) {
+    pub fn note_lost(&mut self, removed: &[Update], controller: &EndpointId) {
         for window in self.windows.values_mut() {
             if let Some(paused) = window.paused.as_mut()
                 && removed
@@ -338,7 +338,7 @@ impl Registry {
         }
     }
 
-    pub(crate) fn remember(&mut self, window: &str, id: Uuid, topics: Option<Vec<Interest>>) {
+    pub fn remember(&mut self, window: &str, id: Uuid, topics: Option<Vec<Interest>>) {
         self.pending
             .retain(|entry| entry.window != window || entry.id != id);
         if self.pending.len() == 256 {
@@ -352,7 +352,7 @@ impl Registry {
         });
     }
 
-    pub(crate) fn register(
+    pub fn register(
         &mut self,
         window: &str,
         id: Uuid,
@@ -384,7 +384,7 @@ impl Registry {
         Ok(Some(stopped))
     }
 
-    pub(crate) fn remove(&mut self, window: &str, id: Uuid) {
+    pub fn remove(&mut self, window: &str, id: Uuid) {
         if self
             .windows
             .get(window)
@@ -396,7 +396,7 @@ impl Registry {
         self.remember(window, id, None);
     }
 
-    pub(crate) fn topics(&mut self, window: &str, id: Uuid, topics: Vec<Interest>) -> Result<()> {
+    pub fn topics(&mut self, window: &str, id: Uuid, topics: Vec<Interest>) -> Result<()> {
         if self
             .pending
             .iter()
@@ -416,7 +416,7 @@ impl Registry {
         Ok(())
     }
 
-    pub(crate) fn interests(&self) -> Vec<Interest> {
+    pub fn interests(&self) -> Vec<Interest> {
         let mut topics: Vec<_> = self
             .demanding()
             .flat_map(|window| window.topics.clone())
@@ -427,22 +427,22 @@ impl Registry {
     }
 }
 
-pub(crate) struct WindowOutbox {
+pub struct WindowOutbox {
     pub(super) registry: Mutex<Registry>,
-    pub(crate) demand: watch::Sender<Vec<Interest>>,
+    pub demand: watch::Sender<Vec<Interest>>,
     /// What the windows want, for `Views` to follow.
-    pub(crate) wants: watch::Sender<Arc<Wants>>,
-    pub(crate) refresh: watch::Sender<()>,
+    pub wants: watch::Sender<Arc<Wants>>,
+    pub refresh: watch::Sender<()>,
     /// Whether a window wants the forge items, for `projects::git_items` to follow.
-    pub(crate) forge: watch::Sender<bool>,
+    pub forge: watch::Sender<bool>,
     /// Whether a window holds the usage topic, for `beep_fleet::Session::follow_usage`.
-    pub(crate) usage: watch::Sender<bool>,
-    pub(crate) controller: EndpointId,
-    pub(crate) revision: AtomicU64,
+    pub usage: watch::Sender<bool>,
+    pub controller: EndpointId,
+    pub revision: AtomicU64,
 }
 
 impl WindowOutbox {
-    pub(crate) fn new(controller: EndpointId) -> Self {
+    pub fn new(controller: EndpointId) -> Self {
         Self {
             registry: Mutex::default(),
             demand: watch::channel(Vec::new()).0,
@@ -455,32 +455,32 @@ impl WindowOutbox {
         }
     }
 
-    pub(crate) fn demand(&self) -> watch::Receiver<Vec<Interest>> {
+    pub fn demand(&self) -> watch::Receiver<Vec<Interest>> {
         self.demand.subscribe()
     }
 
-    pub(crate) fn refresh(&self) -> watch::Receiver<()> {
+    pub fn refresh(&self) -> watch::Receiver<()> {
         self.refresh.subscribe()
     }
 
-    pub(crate) fn grace(&self) -> Duration {
+    pub fn grace(&self) -> Duration {
         lock(&self.registry).grace
     }
 
     /// Whether a reader of `window` is attached, hidden or not.
-    pub(crate) fn has_window(&self, window: &str) -> bool {
+    pub fn has_window(&self, window: &str) -> bool {
         lock(&self.registry).windows.contains_key(window)
     }
 
     /// Forgets what other machines pushed, as the mesh swaps.
-    pub(crate) fn keep_only(&self, me: EndpointId) {
+    pub fn keep_only(&self, me: EndpointId) {
         let me = me.to_string();
         lock(&self.registry)
             .latest
             .retain(|(machine, _, _), _| machine == &me);
     }
 
-    pub(crate) fn clear(&self, window: &str) {
+    pub fn clear(&self, window: &str) {
         let mut registry = lock(&self.registry);
 
         for pending in registry
@@ -502,7 +502,7 @@ impl WindowOutbox {
 
     /// Changes a window's topics and primes it with what is held for the new ones, as a window
     /// that opens is, since an unchanged view is not sent again.
-    pub(crate) fn retopic(&self, window: &str, id: Uuid, topics: Vec<Interest>) -> Result<()> {
+    pub fn retopic(&self, window: &str, id: Uuid, topics: Vec<Interest>) -> Result<()> {
         let mut registry = lock(&self.registry);
         // A paused window is primed for the topics it took when it shows again.
         let before = registry
@@ -544,12 +544,12 @@ impl WindowOutbox {
         Ok(())
     }
 
-    pub(crate) fn remove(&self, window: &str, id: Uuid) {
+    pub fn remove(&self, window: &str, id: Uuid) {
         lock(&self.registry).remove(window, id);
         self.changed();
     }
 
-    pub(crate) fn changed(&self) {
+    pub fn changed(&self) {
         let controller = &self.controller;
         let mut registry = lock(&self.registry);
         let interests = registry.interests();
@@ -560,12 +560,7 @@ impl WindowOutbox {
 
     /// Stops sending to a hidden window while keeping its demand and what it was sent.
     /// Returns whether it was shown before, so the caller can time the grace period.
-    pub(crate) fn pause(
-        &self,
-        window: &str,
-        id: Uuid,
-        topics: Option<Vec<Interest>>,
-    ) -> Result<bool> {
+    pub fn pause(&self, window: &str, id: Uuid, topics: Option<Vec<Interest>>) -> Result<bool> {
         let mut registry = lock(&self.registry);
         let seq = registry.latest.seq;
 
@@ -603,7 +598,7 @@ impl WindowOutbox {
 
     /// Shows a paused window again, sending only the held updates it has not seen, unless
     /// some were lost or its grace period ended.
-    pub(crate) fn resume(
+    pub fn resume(
         &self,
         window: &str,
         id: Uuid,
@@ -728,7 +723,7 @@ impl WindowOutbox {
         });
     }
 
-    pub(crate) fn register(
+    pub fn register(
         &self,
         window: &str,
         id: Uuid,
@@ -805,7 +800,7 @@ impl WindowOutbox {
     /// nodes keep pushing them while every window is hidden. It replaces what `who` held; none
     /// ends it. It keeps the streams on and takes none of what they push.
     #[cfg(desktop)]
-    pub(crate) fn hold_set(&self, who: &str, topics: Vec<Interest>) -> Result<()> {
+    pub fn hold_set(&self, who: &str, topics: Vec<Interest>) -> Result<()> {
         let label = standing_label(who);
         let mut registry = lock(&self.registry);
 
@@ -822,7 +817,7 @@ impl WindowOutbox {
 
     /// Retains `update` for every window that wants it and sends it to the shown ones. Hidden
     /// windows within their grace period are sent it once they show.
-    pub(crate) fn dispatch(&self, mut update: Update) {
+    pub fn dispatch(&self, mut update: Update) {
         let controller = &self.controller;
         let destinations: Vec<_> = {
             let mut registry = lock(&self.registry);
@@ -867,7 +862,7 @@ impl WindowOutbox {
         }
     }
 
-    pub(crate) fn dispatch_node(&self, update: Update) {
+    pub fn dispatch_node(&self, update: Update) {
         let aliases: BTreeSet<_> = lock(&self.registry)
             .receiving()
             .flat_map(|window| &window.topics)
@@ -891,7 +886,7 @@ impl WindowOutbox {
     }
 
     /// The terminals whose screen a window follows.
-    pub(crate) fn terminals_followed(&self) -> BTreeSet<Uuid> {
+    pub fn terminals_followed(&self) -> BTreeSet<Uuid> {
         lock(&self.registry)
             .receiving()
             .flat_map(|window| &window.topics)
@@ -901,21 +896,21 @@ impl WindowOutbox {
 
     /// The windows that have a reader attached, hidden ones too.
     /// What the windows want, as of the last change to them.
-    pub(crate) fn wants(&self) -> watch::Receiver<Arc<Wants>> {
+    pub fn wants(&self) -> watch::Receiver<Arc<Wants>> {
         self.wants.subscribe()
     }
 
     /// Whether a window wants the forge items.
-    pub(crate) fn forge(&self) -> watch::Receiver<bool> {
+    pub fn forge(&self) -> watch::Receiver<bool> {
         self.forge.subscribe()
     }
 
     /// Whether a window holds the usage topic.
-    pub(crate) fn usage(&self) -> watch::Receiver<bool> {
+    pub fn usage(&self) -> watch::Receiver<bool> {
         self.usage.subscribe()
     }
 
-    pub(crate) fn forget_queries(&self, machine: EndpointId, queries: &[events::Query]) {
+    pub fn forget_queries(&self, machine: EndpointId, queries: &[events::Query]) {
         let machine = machine.to_string();
         let ids: BTreeSet<_> = queries.iter().map(|query| query.id).collect();
         lock(&self.registry).latest.retain(|(source, _, query), _| {
@@ -923,14 +918,14 @@ impl WindowOutbox {
         });
     }
 
-    pub(crate) fn clear_node(&self, machine: EndpointId) {
+    pub fn clear_node(&self, machine: EndpointId) {
         let controller = self.controller == machine;
         lock(&self.registry)
             .latest
             .clear_node(&machine.to_string(), controller);
     }
 
-    pub(crate) fn resources(&self, machine: EndpointId, scope: &Topic, resources: &[Topic]) {
+    pub fn resources(&self, machine: EndpointId, scope: &Topic, resources: &[Topic]) {
         lock(&self.registry)
             .latest
             .resources(&machine.to_string(), scope, resources);
@@ -938,7 +933,7 @@ impl WindowOutbox {
 
     /// Sends a rendered view to the windows that want it. One the same as the last sent is
     /// dropped: the windows hold it, and a window that opens is primed with it.
-    pub(crate) fn publish_views(&self, machine: EndpointId, topic: Topic, data: serde_json::Value) {
+    pub fn publish_views(&self, machine: EndpointId, topic: Topic, data: serde_json::Value) {
         if !watched::read_sent(&self.wants, |wants| wants.controller_held(&topic)) {
             return;
         }
@@ -956,7 +951,7 @@ impl WindowOutbox {
 
     /// Sends the views read for a node's topic as an update of that topic, with the revision the
     /// node gave, to the windows that follow it.
-    pub(crate) fn push_node_views(
+    pub fn push_node_views(
         &self,
         machine: EndpointId,
         topic: Topic,
@@ -998,17 +993,17 @@ pub(super) fn standing(label: &str) -> bool {
 }
 
 /// Ends a window's reader when dropped.
-pub(crate) struct Reading<'a> {
-    pub(crate) events: &'a WindowOutbox,
-    pub(crate) window: String,
-    pub(crate) id: Uuid,
+pub struct Reading<'a> {
+    pub events: &'a WindowOutbox,
+    pub window: String,
+    pub id: Uuid,
 }
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
         self.events.remove(&self.window, self.id);
     }
 }
-pub(crate) fn validate(topics: &[Interest]) -> Result<()> {
+pub fn validate(topics: &[Interest]) -> Result<()> {
     if topics
         .iter()
         .any(|interest| interest.machine.is_some() && controller_topic(&interest.topic))
@@ -1033,7 +1028,7 @@ pub(crate) fn validate(topics: &[Interest]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn controller_topic(topic: &Topic) -> bool {
+pub fn controller_topic(topic: &Topic) -> bool {
     matches!(
         topic.name(),
         "machines" | "telemetry" | "projects" | "forge" | "home" | "accounts" | "usage" | "tools"
@@ -1055,7 +1050,7 @@ pub(super) fn has_unkept(
 }
 
 /// Controller topics contain the controller's aggregate state and are never machine-scoped.
-pub(crate) fn receives(interests: &[Interest], update: &Update, controller: &EndpointId) -> bool {
+pub fn receives(interests: &[Interest], update: &Update, controller: &EndpointId) -> bool {
     interests.iter().any(|interest| {
         let source_matches = if controller_topic(&interest.topic) {
             controller.to_string() == update.machine_id
@@ -1069,7 +1064,7 @@ pub(crate) fn receives(interests: &[Interest], update: &Update, controller: &End
     })
 }
 
-pub(crate) fn compact_topics(mut topics: Vec<Topic>) -> Vec<Topic> {
+pub fn compact_topics(mut topics: Vec<Topic>) -> Vec<Topic> {
     if topics.iter().any(|topic| topic.name() == "home") {
         topics.extend(home_sources());
     }
@@ -1085,6 +1080,6 @@ pub(crate) fn compact_topics(mut topics: Vec<Topic>) -> Vec<Topic> {
         .cloned()
         .collect()
 }
-pub(crate) fn home_sources() -> [Topic; 2] {
+pub fn home_sources() -> [Topic; 2] {
     [Topic::new("agents"), Topic::new("moves")]
 }

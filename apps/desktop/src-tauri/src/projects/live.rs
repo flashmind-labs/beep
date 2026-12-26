@@ -297,11 +297,11 @@ pub(crate) fn changed(app: &AppHandle, changed: Changed) {
             );
         }
         Changed::Sync => {
-            ring(app, Change::Sync { moving: false });
+            ring(&app.state::<App>(), Change::Sync { moving: false });
         }
         Changed::Usage => {
             ring(
-                app,
+                &app.state::<App>(),
                 Change::Topic(beep_proto::node::events::Topic::new("usage")),
             );
         }
@@ -359,7 +359,7 @@ async fn poll(app: AppHandle, fleet: Arc<beep_fleet::Session>, project_id: Uuid,
 
 fn emit(app: &AppHandle, row: &LiveRow) {
     if app.state::<Followed>().contains(row.project_id) {
-        ring(app, Change::Project(row.clone()));
+        ring(&app.state::<App>(), Change::Project(row.clone()));
     }
 }
 
@@ -429,7 +429,8 @@ pub(crate) async fn emit_snapshot(app: &AppHandle, mut row: LiveRow) {
     }
 
     let machine = app.state::<Arc<crate::fleet::Fleet>>().id();
-    app.state::<crate::fleet::outbox::WindowOutbox>()
+    app.state::<App>()
+        .state::<crate::fleet::outbox::WindowOutbox>()
         .publish_views(
             machine,
             beep_proto::node::events::Topic::keyed("forge", row.project_id.to_string()),

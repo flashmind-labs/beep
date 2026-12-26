@@ -15,8 +15,9 @@ use crate::{
         session_mirror::{StartId, closed},
     },
 };
+use beep_app::App;
 use beep_proto::{AgentSteer, SessionId, node::agent::SessionDevice};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -71,7 +72,7 @@ pub async fn agent_steer(
         outbox::send_order(&app, window.label(), key, kind).await?;
 
         if close {
-            closed(&app, &machine_id, &session);
+            closed(&app.state::<App>(), &machine_id, &session);
         }
 
         return Ok(Vec::new());

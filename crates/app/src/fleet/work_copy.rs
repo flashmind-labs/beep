@@ -62,7 +62,7 @@ enum Miss {
 }
 
 /// `path` inside `root`, as the machine would name it.
-pub(crate) fn joined(root: &str, path: &str) -> String {
+pub fn joined(root: &str, path: &str) -> String {
     let root = root.trim_end_matches('/');
     let path = path.trim_start_matches('/');
     if path.is_empty() {
@@ -262,7 +262,7 @@ fn place_or_top(local: PathBuf, rel: &str) -> PathBuf {
 }
 
 /// The folder on this Mac for `dir` on `machine_id`, when this Mac has it.
-pub(crate) async fn folder_here(fleet: &Fleet, machine_id: &str, dir: &str) -> Option<PathBuf> {
+pub async fn folder_here(fleet: &Fleet, machine_id: &str, dir: &str) -> Option<PathBuf> {
     let copy = copy_of(fleet, machine_id, dir).await?;
     let rel = under(dir, &copy.remote)?.to_owned();
     spawn_blocking(move || place_or_top(copy.local, &rel))
@@ -273,11 +273,7 @@ pub(crate) async fn folder_here(fleet: &Fleet, machine_id: &str, dir: &str) -> O
 /// The folder on this Mac that is exactly `dir` on `machine_id`: `None` when
 /// this Mac has no copy of the project, or the copy lacks `dir` (unlike
 /// `folder_here`, which falls back to the copy's top).
-pub(crate) async fn exact_folder_here(
-    fleet: &Fleet,
-    machine_id: &str,
-    dir: &str,
-) -> Option<PathBuf> {
+pub async fn exact_folder_here(fleet: &Fleet, machine_id: &str, dir: &str) -> Option<PathBuf> {
     let copy = copy_of(fleet, machine_id, dir).await?;
     let rel = under(dir, &copy.remote)?.to_owned();
     spawn_blocking(move || {
@@ -296,7 +292,7 @@ fn parent(path: &str) -> &str {
 
 /// Part of the file `full` on `machine_id` from the copy here; `None` when
 /// the node has to give it.
-pub(crate) async fn read(
+pub async fn read(
     fleet: &Fleet,
     machine_id: &str,
     full: &str,
@@ -322,7 +318,7 @@ pub(crate) async fn read(
 
 /// The tree `ask` names from the copy here; `None` when the node has to
 /// give it.
-pub(crate) async fn tree(fleet: &Fleet, ask: &ListWorkTree) -> Option<WorkTree> {
+pub async fn tree(fleet: &Fleet, ask: &ListWorkTree) -> Option<WorkTree> {
     let root = &ask.root;
     let copy = copy_of(fleet, &ask.machine_id, root).await?;
     let local = copy.local.join(under(root, &copy.remote)?);
@@ -351,7 +347,7 @@ pub(crate) async fn tree(fleet: &Fleet, ask: &ListWorkTree) -> Option<WorkTree> 
 
 /// The hashes of `paths` in `root` from the copy here, which reads come
 /// from too; `None` when the node has to give them.
-pub(crate) async fn hashes(
+pub async fn hashes(
     fleet: &Fleet,
     machine_id: &str,
     root: &str,
@@ -383,7 +379,7 @@ pub(crate) async fn hashes(
 
 /// Runs a streaming CSV/TSV query on the local copy here; `None` when the node
 /// has to serve it.
-pub(crate) async fn csv(
+pub async fn csv(
     fleet: &Fleet,
     machine_id: &str,
     root: &str,

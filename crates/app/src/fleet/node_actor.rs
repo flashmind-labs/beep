@@ -8,8 +8,10 @@ use super::{
     session_lists::SessionLists,
     session_mirror::SessionMirror,
 };
-use crate::error::{DesktopError, Result};
-use beep_app::App;
+use crate::{
+    App,
+    error::{DesktopError, Result},
+};
 use beep_mesh::{
     PeerClient, RETRY,
     machine::{
@@ -29,15 +31,14 @@ use beep_proto::node::{
 use futures::FutureExt;
 use iroh::EndpointId;
 use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager};
 use tokio::{sync::oneshot, time::timeout};
 
 impl NodeOps {
     /// Submits a job to `machine`'s actor, returning its immediate outcome if the machine answers
     /// within `fast_wait` or `JobOutcome::Queued` if it is slow or offline.
-    pub(crate) async fn submit(
+    pub async fn submit(
         self: &Arc<Self>,
-        app: Option<AppHandle>,
+        app: Option<App>,
         fleet: Arc<Fleet>,
         machine: EndpointId,
         kind: JobKind,
@@ -59,13 +60,13 @@ impl NodeOps {
 
     fn spawn_worker(
         self: &Arc<Self>,
-        app: Option<AppHandle>,
+        app: Option<App>,
         fleet: Arc<Fleet>,
         machine: EndpointId,
         lane: Lane,
     ) {
         let this = self.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             this.run_lane(app, fleet, machine, lane).await;
         });
     }
@@ -74,7 +75,7 @@ impl NodeOps {
     /// machine runs meanwhile, so a long job, such as a device boot, holds back only its own.
     pub(super) async fn run_lane(
         self: &Arc<Self>,
-        app: Option<AppHandle>,
+        app: Option<App>,
         fleet: Arc<Fleet>,
         machine: EndpointId,
         lane: Lane,
@@ -111,13 +112,7 @@ impl NodeOps {
     }
 }
 
-fn on_settled(
-    app: Option<&AppHandle>,
-    fleet: &Fleet,
-    machine: EndpointId,
-    kind: &JobKind,
-    ok: bool,
-) {
+fn on_settled(app: Option<&App>, fleet: &Fleet, machine: EndpointId, kind: &JobKind, ok: bool) {
     match kind {
         // The command that asked for the delete took the session out of every list. Only a
         // refusal needs more: the machine still has it.
@@ -150,11 +145,7 @@ fn on_settled(
         JobKind::DevicePower { .. } => {
             fleet.projections().devices.forget(&machine);
             if let Some(app) = app {
-                let _ = crate::store::on_screen::emit_latest(
-                    &app.state::<App>(),
-                    "devices-changed",
-                    (),
-                );
+                let _ = crate::store::on_screen::emit_latest(app, "devices-changed", ());
             }
         }
         JobKind::SetSearch { .. } if !ok => {
@@ -433,7 +424,7 @@ async fn execute_job(
 }
 
 /// Optimistically marks `id` booting or off in `machine`'s cached device list.
-pub(crate) fn mark_device_power(fleet: &Fleet, machine: EndpointId, id: &DeviceId, boot: bool) {
+pub fn mark_device_power(fleet: &Fleet, machine: EndpointId, id: &DeviceId, boot: bool) {
     fleet.projections().devices.edit(&machine, |listing| {
         let Listing::Devices(devices) = listing else {
             return;

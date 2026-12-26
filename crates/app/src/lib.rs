@@ -4,6 +4,7 @@ pub mod beep;
 mod commands;
 mod disk;
 pub mod error;
+pub mod fleet;
 pub mod host;
 pub mod markdown;
 pub mod store;

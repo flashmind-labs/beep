@@ -206,3 +206,41 @@ fn consecutive_resizes_coalesce_around_keystrokes() {
         ]
     );
 }
+
+/// A Mac that has started on loopback, with no relay and no discovery.
+async fn start(name: &str) -> (Arc<Fleet>, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(iroh::SecretKey::generate())
+        .transport_config(beep_mesh::transport_config())
+        .bind()
+        .await
+        .expect("the endpoint binds");
+    let offers = beep_node::link::Offers::local(
+        beep_node::agents::Parts::default(),
+        beep_node::machine::provision::Provision::new(dir.path()),
+    )
+    .bound(&endpoint, dir.path(), name);
+    let fleet = Arc::new(Fleet::new(endpoint, dir.path(), name, offers).await);
+    fleet.run().await;
+    (fleet, dir)
+}
+
+#[tokio::test]
+async fn a_removed_terminal_ends_its_saved_tab_and_can_be_closed_again() {
+    let (fleet, _dir) = start("build-box").await;
+    let id = uuid::Uuid::new_v4();
+    let opened = attach(&fleet, id, 0, 100, 30)
+        .await
+        .expect("a missing terminal reports its end");
+    assert!(matches!(
+        opened,
+        Opened::Over(beep_proto::TerminalEvent::Ended {
+            state: beep_proto::TerminalState::Gone {}
+        })
+    ));
+    close(&fleet, id)
+        .await
+        .expect("closing a removed terminal is idempotent");
+    close(&fleet, id).await.expect("closing it again succeeds");
+}

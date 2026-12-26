@@ -9,6 +9,7 @@ use crate::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use beep_app::App;
 use beep_proto::SessionId;
 use beep_proto::{
     AgentSteer, ModelId, SteerAgentSession, Upload, check_agent_images, image_key,
@@ -238,11 +239,11 @@ pub(crate) async fn dispatch(
         session: session.clone(),
         request: beep_mesh::machine::node_request(steer.clone())?,
     };
-    let events = app.state::<Events>();
+    let events = app.state::<App>().state::<Events>();
     let called = if window.is_empty() {
         events.call_machine(machine, operation, limit).await?
     } else {
-        let outbox = app.state::<WindowOutbox>();
+        let outbox = app.state::<App>().state::<WindowOutbox>();
         match events
             .call(&outbox, window, machine, operation.clone())
             .await?

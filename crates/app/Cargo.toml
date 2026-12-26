@@ -12,6 +12,8 @@ ammonia = { workspace = true }
 anyhow.workspace = true
 beep-fleet.workspace = true
 beep-mesh.workspace = true
+beep-node.workspace = true
+beep-projects.workspace = true
 beep-proto.workspace = true
 bytes.workspace = true
 futures.workspace = true
@@ -26,12 +28,22 @@ secrecy.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+uuid = { workspace = true, features = ["serde", "v4"] }
+semver.workspace = true
+
+# A desktop embeds a node, which a phone does not.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+beep-mesh = { workspace = true, features = ["thumbs"] }
+beep-node = { workspace = true, features = ["host"] }
 
 # The iPhone keeps its key in the Keychain.
 [target.'cfg(target_os = "ios")'.dependencies]
 security-framework.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
-uuid = { workspace = true, features = ["v4"] }
+rmp-serde.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

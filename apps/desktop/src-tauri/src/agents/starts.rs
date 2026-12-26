@@ -613,7 +613,7 @@ impl Link for MeshLink {
         };
 
         match direct::steer(&fleet, machine, close).await {
-            Ok(_) => closed(&self.app, &session.machine_id, &session.id),
+            Ok(_) => closed(&self.app.state::<App>(), &session.machine_id, &session.id),
             Err(e) => log::warn!("closing the session of a cancelled start: {e}"),
         }
     }
@@ -628,7 +628,7 @@ fn sessions_changed(app: &AppHandle, id: StartId) {
         log::warn!("could not tell the windows a start changed: {e}");
     }
 
-    crate::fleet::view_signal::poke_home(app);
+    crate::fleet::view_signal::poke_home(&app.state::<App>());
 }
 
 /// Runs the runner of start `id`, which the caller marked as running.

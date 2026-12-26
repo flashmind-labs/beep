@@ -6,12 +6,13 @@ use crate::{
     error::{DesktopError, Result},
     fleet::{Fleet, Machines, agents, files as direct},
 };
+use beep_app::App;
 use beep_proto::{
     MachineUpdate,
     node::{events::Topic, harness::harness, logs::MAX_LINES, setup::Need, tool_update::Tool},
 };
 use iroh::EndpointId;
-use tauri::State;
+use tauri::{Manager, State};
 
 /// The recent log of one of the account's machines.
 #[tauri::command]
@@ -100,7 +101,7 @@ async fn update_agent(
     }
 
     let report = agents::update_harness(fleet, machine, agent).await?;
-    agents::models_changed(app, fleet, machine);
+    agents::models_changed(&app.state::<App>(), fleet, machine);
     report
         .harnesses
         .into_iter()

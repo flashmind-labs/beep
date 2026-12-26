@@ -8,11 +8,12 @@ use crate::{
         jobs::{FAST_JOB_WAIT, JobKind},
     },
 };
+use beep_app::App;
 use beep_mesh::MeshError;
 use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest};
 use beep_proto::{RoutineId, SessionId};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio::time::{error::Elapsed, timeout};
 
 #[tauri::command]
@@ -30,7 +31,7 @@ pub async fn agent_stop_process(
     fleet
         .node_ops()
         .submit(
-            Some(app),
+            Some(app.state::<App>().inner().clone()),
             fleet_arc,
             machine,
             JobKind::StopProcess { session, pid },

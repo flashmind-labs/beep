@@ -109,13 +109,18 @@ impl App {
 
     /// Opens the view of window `label`, which hears through `sink`.
     pub fn open_view(&self, label: &str, sink: Sink) -> View {
-        let view = View::new(label, sink, self.0.listeners.clone());
-        lock(&self.0.views).insert(label.to_owned(), view.clone());
+        let mut views = lock(&self.0.views);
+        // Commands the window holds open must end with it, whichever view they took.
+        let closed = views.get(label).map(View::closer).unwrap_or_default();
+        let view = View::new(label, sink, self.0.listeners.clone(), closed);
+        views.insert(label.to_owned(), view.clone());
         view
     }
 
     pub fn close_view(&self, label: &str) {
-        lock(&self.0.views).remove(label);
+        if let Some(view) = lock(&self.0.views).remove(label) {
+            view.close();
+        }
     }
 
     pub fn view(&self, label: &str) -> Option<View> {

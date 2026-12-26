@@ -15,6 +15,7 @@ use crate::{
         view_cache::{View, ViewCache},
     },
 };
+use beep_app::App;
 use beep_fleet::GitKept;
 use beep_projects::git_items::board::OpenedItems;
 use beep_proto::{GitHost, GitItem, LabeledGitItems};
@@ -233,7 +234,7 @@ pub(crate) async fn forge_source(
                 if following && current != previous {
                     previous = current;
                     let fleet = app.state::<Arc<Fleet>>();
-                    app.state::<WindowOutbox>().publish_views(fleet.me, Topic::new("forge"),
+                    app.state::<App>().state::<WindowOutbox>().publish_views(fleet.me, Topic::new("forge"),
                         serde_json::json!({ "views": [{ "command": "git_items", "args": {}, "value": items }] }));
                 }
             }
@@ -245,7 +246,7 @@ pub(crate) async fn forge_source(
                     let fleet = app.state::<Arc<Fleet>>();
                     let view =
                         ViewUpdate::failed("git_items", serde_json::json!({}), &error.to_string());
-                    app.state::<WindowOutbox>().publish_views(
+                    app.state::<App>().state::<WindowOutbox>().publish_views(
                         fleet.me,
                         Topic::new("forge"),
                         serde_json::json!({ "views": [view] }),

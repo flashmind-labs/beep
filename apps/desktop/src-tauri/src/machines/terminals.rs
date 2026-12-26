@@ -17,6 +17,7 @@ use crate::{
     },
     store::lock,
 };
+use beep_app::App;
 use beep_mesh::machine::{
     Tasks,
     terminals::{self, Heard, field, heard, optional, state_of},
@@ -514,7 +515,7 @@ pub(crate) async fn close(fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
     close_with(None, fleet, id).await
 }
 
-async fn close_with(app: Option<AppHandle>, fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
+async fn close_with(app: Option<App>, fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
     let Some(row) = find(fleet, id) else {
         return Ok(());
     };
@@ -596,7 +597,10 @@ pub(crate) fn output_pushed(app: &AppHandle, machine: EndpointId, topic: &Topic,
     };
     let pty = topic.name() == "terminal-output";
     let fleet = app.state::<Arc<Fleet>>();
-    let followed = app.state::<WindowOutbox>().terminals_followed();
+    let followed = app
+        .state::<App>()
+        .state::<WindowOutbox>()
+        .terminals_followed();
 
     for place in terminal_rows::places(&fleet) {
         if place.machine == machine
@@ -632,7 +636,10 @@ pub(crate) fn list_changed(app: &AppHandle, machine: EndpointId, topic: &Topic) 
     tauri::async_runtime::spawn(async move {
         loop {
             let fleet = app.state::<Arc<Fleet>>();
-            let followed = app.state::<WindowOutbox>().terminals_followed();
+            let followed = app
+                .state::<App>()
+                .state::<WindowOutbox>()
+                .terminals_followed();
 
             for place in terminal_rows::places(&fleet) {
                 if place.machine == machine && place.pty == pty && followed.contains(&place.id) {
@@ -659,7 +666,7 @@ fn publish_output(app: &AppHandle, fleet: &Arc<Fleet>, id: Uuid, output: Result<
             &error.to_string(),
         )),
     };
-    app.state::<WindowOutbox>().publish_views(
+    app.state::<App>().state::<WindowOutbox>().publish_views(
         fleet.id(),
         Topic::keyed("terminal-output", id.to_string()),
         serde_json::json!({ "views": view.into_iter().collect::<Vec<_>>() }),
@@ -678,9 +685,9 @@ pub async fn terminal_close(
     held: State<'_, MachineLists>,
     id: Uuid,
 ) -> Result<()> {
-    close_with(Some(app.clone()), &fleet, id).await?;
+    close_with(Some(app.state::<App>().inner().clone()), &fleet, id).await?;
     held.terminals.replace(Vec::new(), |t| t.id == id);
-    crate::fleet::view_signal::poke_home(&app);
+    crate::fleet::view_signal::poke_home(&app.state::<App>());
     Ok(())
 }
 

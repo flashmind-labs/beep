@@ -11,6 +11,7 @@ use crate::{
     },
     palette_store::places::within,
 };
+use beep_app::App;
 use beep_fleet::Session;
 use beep_proto::{ProjectMachine, SyncthingPlace, node::events::Topic};
 use futures::{StreamExt, stream};
@@ -42,13 +43,14 @@ fn recorded_places(fleet: &Fleet, project: &str) -> Result<Vec<direct::Place>> {
 /// `session-list` event.
 #[tauri::command]
 pub async fn project_sessions(
-    lists: State<'_, SessionLists>,
+    backend: State<'_, App>,
     fleet: Machines<'_>,
     window: Window,
     project: String,
 ) -> Result<Option<SessionsPage>> {
     let places = recorded_places(&fleet, &project)?;
-    Ok(lists
+    Ok(backend
+        .state::<SessionLists>()
         .want(ListId::Project(project), window.label(), places)
         .await)
 }
@@ -56,10 +58,13 @@ pub async fn project_sessions(
 /// Loads the next page of older past sessions for `project` from each machine that still has more.
 #[tauri::command]
 pub async fn project_sessions_more(
-    lists: State<'_, SessionLists>,
+    backend: State<'_, App>,
     project: String,
 ) -> Result<Option<SessionsPage>> {
-    Ok(lists.more(ListId::Project(project)).await)
+    Ok(backend
+        .state::<SessionLists>()
+        .more(ListId::Project(project))
+        .await)
 }
 
 /// Resolves the newest session of `project` whose saved mesh title equals
@@ -173,15 +178,17 @@ pub async fn project_task_session(
 /// This window no longer shows `project`'s sessions: once no window does, the list is not
 /// rebuilt or sent until `project_sessions` asks again. A window that closes lets go the same way.
 #[tauri::command]
-pub fn project_sessions_forget(lists: State<'_, SessionLists>, window: Window, project: String) {
-    lists.drop_list(ListId::Project(project), window.label());
+pub fn project_sessions_forget(backend: State<'_, App>, window: Window, project: String) {
+    backend
+        .state::<SessionLists>()
+        .drop_list(ListId::Project(project), window.label());
 }
 
 /// The sessions coding agents ran in every project of the mesh, newest first: Home's Done
 /// today. `None` as for `project_sessions`.
 #[tauri::command]
 pub async fn projects_sessions(
-    lists: State<'_, SessionLists>,
+    backend: State<'_, App>,
     fleet: Machines<'_>,
     window: Window,
 ) -> Result<Option<Vec<SessionRow>>> {
@@ -194,7 +201,8 @@ pub async fn projects_sessions(
         .map(|(machine, folder)| direct::Place { machine, folder })
         .collect();
 
-    Ok(lists
+    Ok(backend
+        .state::<SessionLists>()
         .want(ListId::Home, window.label(), places)
         .await
         .map(|page| page.sessions))
@@ -291,8 +299,14 @@ async fn syncthing_places(app: &AppHandle, project: &str) -> Vec<SyncthingPlace>
             Vec::new,
             |a, b| same_syncthing(a, b),
             move || {
-                ring(&app_notify, Change::Topic(Topic::new("sync")));
-                ring(&app_notify, Change::Topic(Topic::new("projects")));
+                ring(
+                    &app_notify.state::<App>(),
+                    Change::Topic(Topic::new("sync")),
+                );
+                ring(
+                    &app_notify.state::<App>(),
+                    Change::Topic(Topic::new("projects")),
+                );
             },
             move || async move {
                 let desk = desk(&session).await?;

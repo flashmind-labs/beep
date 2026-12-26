@@ -1,6 +1,6 @@
 //! What is known about the folders asked about so far, kept by `Fleet` for `work_copy`.
 
-use crate::store::lock;
+use crate::disk::lock;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -16,7 +16,7 @@ const MAX_KEPT: usize = 256;
 
 /// What is known about the folders asked about so far.
 #[derive(Default)]
-pub(crate) struct Copies {
+pub struct Copies {
     known: Mutex<HashMap<Asked, Known>>,
 }
 

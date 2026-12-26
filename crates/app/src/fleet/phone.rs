@@ -6,8 +6,7 @@ use crate::error::Result;
 
 /// Whether this phone belongs to a mesh. Waits for the mesh to be looked for on launch. A
 /// desktop reports `true`: it needs no pairing.
-#[tauri::command]
-pub async fn mobile_paired(fleet: Machines<'_>) -> Result<bool> {
+pub async fn mobile_paired(fleet: Machines) -> Result<bool> {
     #[cfg(mobile)]
     return Ok(fleet.paired().await);
     #[cfg(desktop)]
@@ -20,8 +19,7 @@ pub async fn mobile_paired(fleet: Machines<'_>) -> Result<bool> {
 /// Pairs this phone with the desktop that made `ticket`, a phone pairing ticket from its
 /// Add machine sheet, as `name` (this phone's model by default). The pairing is kept in the
 /// app's data folder.
-#[tauri::command]
-pub async fn mobile_pair(fleet: Machines<'_>, ticket: String, name: Option<String>) -> Result<()> {
+pub async fn mobile_pair(fleet: Machines, ticket: String, name: Option<String>) -> Result<()> {
     #[cfg(mobile)]
     {
         let name = name
@@ -40,8 +38,7 @@ pub async fn mobile_pair(fleet: Machines<'_>, ticket: String, name: Option<Strin
 }
 
 /// The phone moved to another network, as its webview heard: every machine is dialed again.
-#[tauri::command]
-pub async fn mobile_network_changed(fleet: Machines<'_>) -> Result<()> {
+pub async fn mobile_network_changed(fleet: Machines) -> Result<()> {
     fleet.reconnect().await;
     Ok(())
 }

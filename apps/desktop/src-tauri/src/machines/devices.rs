@@ -294,7 +294,7 @@ async fn power(
     let submitted = fleet
         .node_ops()
         .submit(
-            Some(app),
+            Some(app.state::<App>().inner().clone()),
             fleet.clone(),
             machine,
             JobKind::DevicePower { id, boot },

@@ -8,6 +8,7 @@ use crate::{
     fleet::{ClockOff, Fleet, Machines},
     store::lock,
 };
+use beep_app::App;
 use beep_projects::imports::found::MachineFound;
 use beep_proto::{
     Machine, MachineEnv, Terminal, TerminalState, node::AdapterInstall, node::device::PROTOCOL,
@@ -21,7 +22,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use uuid::Uuid;
 
@@ -217,7 +218,7 @@ impl<T: Clone + Send + 'static> Held<T> {
                 return;
             }
 
-            crate::fleet::view_signal::poke_home(&app);
+            crate::fleet::view_signal::poke_home(&app.state::<App>());
         }));
     }
 
@@ -229,7 +230,7 @@ impl<T: Clone + Send + 'static> Held<T> {
         same: fn(&T, &T) -> bool,
     ) -> Vec<T> {
         if self.finish(ask.await, same) {
-            crate::fleet::view_signal::poke_home(app);
+            crate::fleet::view_signal::poke_home(&app.state::<App>());
         }
 
         self.last()

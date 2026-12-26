@@ -7,7 +7,10 @@ use super::{
     asked::{BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_TIMELINE, newer_than},
     view_signal::{Change, ring},
 };
-use crate::error::{DesktopError, Result};
+use crate::{
+    App, State,
+    error::{DesktopError, Result},
+};
 use beep_mesh::{
     Key, MeshError, PeerClient,
     machine::{
@@ -46,7 +49,6 @@ use std::{
     sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
-use tauri::State;
 use tokio::time::{error::Elapsed, timeout};
 
 /// A machine that can run a coding agent.
@@ -61,8 +63,7 @@ pub struct HostRow {
 }
 
 /// The machines that can run an agent, without a harness the desktops switched off.
-#[tauri::command]
-pub async fn agent_hosts(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<HostRow>> {
+pub async fn agent_hosts(fleet: State<Arc<Fleet>>) -> Result<Vec<HostRow>> {
     let hosts = fleet.status().agent_hosts(|agent| fleet.harness_off(agent));
 
     Ok(hosts
@@ -177,9 +178,8 @@ fn timeline_row(host: &AgentHost, turn: TimelineTurn) -> TimelineTurnRow {
 
 /// Dated session turns across online agent machines (or one named machine),
 /// newest first, with older nodes listed in `needs_update`.
-#[tauri::command]
 pub async fn agent_timeline(
-    fleet: State<'_, Arc<Fleet>>,
+    fleet: State<Arc<Fleet>>,
     machine_id: Option<String>,
     before: Option<u64>,
     since: Option<u64>,
@@ -295,7 +295,7 @@ async fn limited<T>(call: impl Future<Output = std::result::Result<T, MeshError>
 }
 
 impl Fleet {
-    pub(crate) fn host_of(&self, machine: EndpointId) -> Host {
+    pub fn host_of(&self, machine: EndpointId) -> Host {
         Host {
             id: machine.to_string(),
             name: self.name_of(machine),
@@ -311,7 +311,7 @@ impl Fleet {
     }
 
     /// `machine` as a place to run agents; `None` when it offers none now.
-    pub(crate) fn agent_host(&self, machine: EndpointId) -> Option<AgentHost> {
+    pub fn agent_host(&self, machine: EndpointId) -> Option<AgentHost> {
         hosts(self)
             .into_iter()
             .find(|host| host.machine_id == machine.to_string())
@@ -320,7 +320,7 @@ impl Fleet {
 
 /// The online machines of the mesh that offer an agent, as their last
 /// status reports say.
-pub(crate) fn hosts(fleet: &Fleet) -> Vec<AgentHost> {
+pub fn hosts(fleet: &Fleet) -> Vec<AgentHost> {
     let mut found = fleet.status().agent_hosts(|agent| fleet.harness_off(agent));
     found.sort_by(|a, b| a.machine_name.cmp(&b.machine_name));
     found
@@ -335,7 +335,7 @@ const SCAN_LIMIT: Duration = Duration::from_secs(8);
 /// Beep's sessions on `machine` alone, children and reviewers with them, for
 /// its answer to replace only its rows; `None` when it could not be listed,
 /// so the rows held stay.
-pub(crate) async fn sessions_of(fleet: &Fleet, machine: EndpointId) -> Option<Vec<Linked>> {
+pub async fn sessions_of(fleet: &Fleet, machine: EndpointId) -> Option<Vec<Linked>> {
     let client = fleet.client(machine).await.ok()?;
     let host = fleet.host_of(machine);
 
@@ -349,7 +349,7 @@ pub(crate) async fn sessions_of(fleet: &Fleet, machine: EndpointId) -> Option<Ve
 
 /// Beep's sessions on `machine` as it pushed them, in the shape `sessions_of`
 /// answers; `None` when `value` is not a list of sessions.
-pub(crate) fn pushed_sessions(
+pub fn pushed_sessions(
     fleet: &Fleet,
     machine: EndpointId,
     value: &beep_proto::node::events::Value,
@@ -376,7 +376,7 @@ pub(crate) fn pushed_sessions(
 
 /// What only a scan of `machine` finds: the sessions started outside Beep
 /// that run now. `None` when it did not answer in time.
-pub(crate) async fn scanned_sessions_of(
+pub async fn scanned_sessions_of(
     fleet: &Fleet,
     machine: EndpointId,
 ) -> Option<Vec<MachineSession>> {
@@ -397,7 +397,7 @@ const EXTERNAL_LIMIT: u32 = 20;
 
 /// Looks up one session by id on `machine`, checking Beep's own sessions and
 /// every harness's external store. Returns `None` on miss or timeout.
-pub(crate) async fn find_session(
+pub async fn find_session(
     fleet: &Fleet,
     machine: EndpointId,
     session: &SessionId,
@@ -435,7 +435,7 @@ pub(crate) async fn find_session(
 
 /// Holds the reads a scan of `machine` makes, so its node keeps pushing them, until the
 /// stream that carries them ends. False when no stream was open to hold them on.
-pub(crate) async fn hold_scanned_reads(fleet: &Fleet, machine: EndpointId) -> bool {
+pub async fn hold_scanned_reads(fleet: &Fleet, machine: EndpointId) -> bool {
     let requests = SCANNED_AGENTS
         .iter()
         .map(|agent| SessionsRequest::External {
@@ -464,7 +464,7 @@ pub(crate) async fn hold_scanned_reads(fleet: &Fleet, machine: EndpointId) -> bo
 }
 
 /// One session in full; a transcript that cannot be read leaves `entries` empty.
-pub(crate) async fn session(
+pub async fn session(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSession,
@@ -539,7 +539,7 @@ pub(crate) async fn session(
 }
 
 /// The `last` entries before entry `before` of one session, without listing the sessions.
-pub(crate) async fn older(
+pub async fn older(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSession,
@@ -571,7 +571,7 @@ async fn info(client: &PeerClient, agent: &str, session: &SessionId) -> Result<a
 }
 
 /// The device session `session` of `agent` uses, as its node keeps it.
-pub(crate) async fn device(
+pub async fn device(
     fleet: &Fleet,
     machine: EndpointId,
     agent: &str,
@@ -585,7 +585,7 @@ pub(crate) async fn device(
 /// keeps them; empty when the source is offline or does not list the session,
 /// and an error when a connected source fails or times out answering so a move
 /// never silently drops existing worktrees.
-pub(crate) async fn created_worktrees(
+pub async fn created_worktrees(
     fleet: &Fleet,
     machine: EndpointId,
     agent: &str,
@@ -616,7 +616,7 @@ pub(crate) async fn created_worktrees(
     })?
 }
 
-pub(crate) async fn modes(
+pub async fn modes(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSessionModes,
@@ -637,7 +637,7 @@ pub(crate) async fn modes(
     })
 }
 
-pub(crate) async fn tasks(
+pub async fn tasks(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSessionTasks,
@@ -657,7 +657,7 @@ fn started(host: &Host, info: agent::SessionInfo, why: String) -> StartedAgent {
 
 /// Starts a session, with `images` sent after the prompt; with no machine
 /// named, Auto picks among the mesh's.
-pub(crate) async fn start(
+pub async fn start(
     fleet: &Fleet,
     start: StartAgentSession,
     images: Vec<Upload>,
@@ -669,32 +669,28 @@ pub(crate) async fn start(
 /// A start checked and ready for its machine: where it goes and what the
 /// node is sent.
 #[derive(Debug)]
-pub(crate) struct Planned {
-    pub(crate) machine: EndpointId,
-    pub(crate) agent: String,
+pub struct Planned {
+    pub machine: EndpointId,
+    pub agent: String,
     /// A `Request::Start`.
-    pub(crate) first: Request,
+    pub first: Request,
     /// Why Auto picked the machine; empty when the start named it.
-    pub(crate) why: String,
+    pub why: String,
     /// The named account `first` runs as, sent as `Request::StartAs`.
-    pub(crate) account: Option<AccountName>,
+    pub account: Option<AccountName>,
 }
 
 /// Checks `start` and builds what its machine is sent. Only Auto, when no
 /// machine is named, asks the machines; a named machine need not be on: it
 /// is held to the agents it last said it offers, or, before it said, to the
 /// agent named.
-pub(crate) async fn plan(
-    fleet: &Fleet,
-    start: StartAgentSession,
-    images: Vec<Upload>,
-) -> Result<Planned> {
+pub async fn plan(fleet: &Fleet, start: StartAgentSession, images: Vec<Upload>) -> Result<Planned> {
     plan_within(fleet, start, images, Duration::from_secs(5)).await
 }
 
 /// Like [`plan`], bounding Auto's per-machine probes tightly so starting a session never blocks
 /// on a degraded node before returning its `start:<uuid>` handle.
-pub(crate) async fn plan_fast(
+pub async fn plan_fast(
     fleet: &Fleet,
     start: StartAgentSession,
     images: Vec<Upload>,
@@ -806,7 +802,7 @@ fn named_host(fleet: &Fleet, machine: EndpointId, agent: Option<&str>) -> Result
 
 /// Why a start sent to its machine did not start a session.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum StartFailed {
+pub enum StartFailed {
     /// The machine could not be reached: the node never had the start.
     #[error(transparent)]
     Unreached(DesktopError),
@@ -828,7 +824,7 @@ impl From<StartFailed> for DesktopError {
 
 /// Sends a planned start to its machine and waits until the node names the
 /// session, however long the agent takes to start.
-pub(crate) async fn open(
+pub async fn open(
     fleet: &Fleet,
     planned: Planned,
 ) -> std::result::Result<StartedAgent, StartFailed> {
@@ -954,7 +950,7 @@ fn for_assistant(
 
 /// Whether `host` runs project managers: this computer's own node is this
 /// build, and another node must be newer than `BEFORE_ASSISTANT`.
-pub(crate) fn runs_assistant(fleet: &Fleet, host: &AgentHost) -> bool {
+pub fn runs_assistant(fleet: &Fleet, host: &AgentHost) -> bool {
     let Some(machine) = fleet.member(&host.machine_id) else {
         return false;
     };
@@ -969,7 +965,7 @@ pub(crate) fn runs_assistant(fleet: &Fleet, host: &AgentHost) -> bool {
 /// Whether the node of `machine` moves Antigravity sessions: this computer's
 /// own node is this build, and another node must be newer than
 /// `BEFORE_AGY_MOVES`.
-pub(crate) fn moves_agy(fleet: &Fleet, machine: EndpointId) -> bool {
+pub fn moves_agy(fleet: &Fleet, machine: EndpointId) -> bool {
     machine == fleet.id()
         || newer_than(
             fleet.status().version(machine).as_deref(),
@@ -979,7 +975,7 @@ pub(crate) fn moves_agy(fleet: &Fleet, machine: EndpointId) -> bool {
 
 /// Takes over a session started outside Beep; the node refuses one still in
 /// a terminal or whose folder is gone.
-pub(crate) async fn resume(
+pub async fn resume(
     fleet: &Fleet,
     machine: EndpointId,
     resume: ResumeAgentSession,
@@ -1008,7 +1004,7 @@ pub(crate) async fn resume(
 /// Orders a running session, and gives back its stream, still attached.
 /// Only sessions Beep runs take orders. A link that drops on the way says so
 /// in plain words.
-pub(crate) async fn steer(
+pub async fn steer(
     fleet: &Fleet,
     machine: EndpointId,
     steer: SteerAgentSession,
@@ -1073,14 +1069,14 @@ async fn ordered(fleet: &Fleet, machine: EndpointId, steer: SteerAgentSession) -
 /// Waits until a session `machine` took a close for has ended, on the stream
 /// the close went down: the node acknowledges it before the agent has stopped.
 #[tracing::instrument(skip_all, fields(peer = %machine.fmt_short()))]
-pub(crate) async fn until_ended(fleet: &Fleet, machine: EndpointId, mut opened: Attached) {
+pub async fn until_ended(fleet: &Fleet, machine: EndpointId, mut opened: Attached) {
     if let Err(e) = ended(&mut opened, CLOSE_WAIT).await {
         log::warn!("closing a session on {}: {e:#}", fleet.name_of(machine));
     }
 }
 
 /// The models `list.agent` can run on a machine; lookup failures remain errors.
-pub(crate) async fn models(
+pub async fn models(
     fleet: &Fleet,
     machine: EndpointId,
     list: &ListAgentModels,
@@ -1117,7 +1113,7 @@ fn configured_default_model(fleet: &Fleet, agent: &str) -> Option<String> {
 }
 
 /// Part of a media file on a machine; nothing is kept.
-pub(crate) async fn file(
+pub async fn file(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentFile,
@@ -1157,7 +1153,7 @@ pub(super) fn chunk(read: NodeFile, fleet: &Fleet, machine: EndpointId) -> Resul
 
 /// The picture a session's log shows by `key`. The windows draw it as it
 /// comes; there is no small copy to make on this Mac.
-pub(crate) async fn image(
+pub async fn image(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentImage,
@@ -1184,7 +1180,7 @@ fn picture(get: &GetAgentImage, found: Picture) -> AgentImageData {
 /// The picture a session's log shows by `key`, made small on its machine.
 /// `None` from a node from before thumbnails, which closes the stream: the
 /// caller then reads it whole.
-pub(crate) async fn thumb(
+pub async fn thumb(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentImage,
@@ -1198,7 +1194,7 @@ pub(crate) async fn thumb(
 }
 
 /// The custom agents the harnesses define for `folder` on a machine.
-pub(crate) async fn custom_agents(
+pub async fn custom_agents(
     fleet: &Fleet,
     machine: EndpointId,
     folder: &str,
@@ -1212,7 +1208,7 @@ pub(crate) async fn custom_agents(
 }
 
 /// The worktrees of the repository holding `folder` on a machine.
-pub(crate) async fn worktrees(
+pub async fn worktrees(
     fleet: &Fleet,
     machine: EndpointId,
     folder: &str,
@@ -1228,7 +1224,7 @@ pub(crate) async fn worktrees(
 
 /// The commands and skills the running session `session` offers on a
 /// machine.
-pub(crate) async fn commands(
+pub async fn commands(
     fleet: &Fleet,
     machine: EndpointId,
     session: &SessionId,
@@ -1246,7 +1242,7 @@ pub struct PlaceAsk {
 }
 
 impl PlaceAsk {
-    pub(crate) fn session(&self) -> &SessionId {
+    pub fn session(&self) -> &SessionId {
         &self.session
     }
 }
@@ -1254,7 +1250,7 @@ impl PlaceAsk {
 /// Where each session of `asks` works, in order, as its node worked it out
 /// from what the agent records; `None` for one the node does not say. Beep's
 /// sessions come from one listing, however many are asked.
-pub(crate) async fn places(
+pub async fn places(
     fleet: &Fleet,
     machine: EndpointId,
     asks: &[PlaceAsk],
@@ -1357,7 +1353,7 @@ pub(super) fn work<T>(fleet: &Fleet, machine: EndpointId, done: NodeWork<T>) -> 
 }
 
 /// What a machine finds of each harness, with the shared settings; `refresh` looks versions up again.
-pub(crate) async fn harnesses(
+pub async fn harnesses(
     fleet: &std::sync::Arc<Fleet>,
     machine: EndpointId,
     refresh: bool,
@@ -1392,7 +1388,7 @@ pub(crate) async fn harnesses(
 
 /// The harnesses of each machine online, as `agent_harnesses` gives them without a refresh,
 /// for the accounts view to push.
-pub(crate) async fn harness_views(fleet: &std::sync::Arc<Fleet>) -> Vec<super::view_signal::View> {
+pub async fn harness_views(fleet: &std::sync::Arc<Fleet>) -> Vec<super::view_signal::View> {
     use super::view_signal::View;
 
     let reads = fleet.online().into_iter().map(|machine| async move {
@@ -1421,10 +1417,7 @@ const MODELS_FRESH: Duration = Duration::from_secs(60 * 60);
 /// `agent_models` for each harness each machine offers, for the machines and accounts views to
 /// push: the models change only when a harness or an account does. One that the machine has not
 /// answered yet is left out and comes with the redraw its answer rings.
-pub(crate) async fn model_views(
-    app: &tauri::AppHandle,
-    fleet: &Arc<Fleet>,
-) -> Vec<super::view_signal::View> {
+pub async fn model_views(app: &App, fleet: &Arc<Fleet>) -> Vec<super::view_signal::View> {
     use super::view_signal::View;
 
     let reads = hosts(fleet).into_iter().flat_map(|host| {
@@ -1476,7 +1469,7 @@ pub(crate) async fn model_views(
 }
 
 /// Installs or updates `agent` on a machine.
-pub(crate) async fn update_harness(
+pub async fn update_harness(
     fleet: &Fleet,
     machine: EndpointId,
     agent: &str,
@@ -1499,7 +1492,7 @@ pub(crate) async fn update_harness(
 
 /// A harness or its settings changed on `machine`: its models are read again, and the views
 /// that list them draw with what the read finds.
-pub(crate) fn models_changed(app: &tauri::AppHandle, fleet: &Fleet, machine: EndpointId) {
+pub fn models_changed(app: &App, fleet: &Fleet, machine: EndpointId) {
     fleet.projections().forget_models_on(machine);
     ring(
         app,
@@ -1509,8 +1502,8 @@ pub(crate) fn models_changed(app: &tauri::AppHandle, fleet: &Fleet, machine: End
 
 /// A node pushed the models `agent` offers, changed by a session it started: the machine's
 /// pickers are drawn again when they differ from the ones held.
-pub(crate) fn models_pushed(
-    app: &tauri::AppHandle,
+pub fn models_pushed(
+    app: &App,
     fleet: &Fleet,
     machine: EndpointId,
     agent: &str,

@@ -11,6 +11,7 @@ use crate::{
     agents::overlay::overlaid,
     fleet::{Fleet, session_mirror::SessionMirror, view_signal::ViewSignal},
 };
+use beep_app::App;
 use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Manager};
 use tokio::{select, time::sleep};
@@ -26,7 +27,7 @@ pub(crate) async fn follow_waiting(app: AppHandle) {
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
     let mirror = app.state::<Arc<SessionMirror>>();
     let mut rows = mirror.watch();
-    let mut pokes = app.state::<ViewSignal>().follow_home();
+    let mut pokes = app.state::<App>().state::<ViewSignal>().follow_home();
 
     loop {
         let sessions = overlaid(&app, &fleet, &mirror.current());

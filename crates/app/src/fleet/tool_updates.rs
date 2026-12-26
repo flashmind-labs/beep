@@ -2,7 +2,7 @@
 //! agents behind their newest npm release.
 
 use super::Fleet;
-use crate::store::lock;
+use crate::disk::lock;
 use beep_proto::{
     Machine, ToolUpdate,
     node::harness::{harness, is_newer, parse_version},
@@ -28,7 +28,7 @@ static AGENT_RELEASES: Mutex<Option<(Instant, Releases)>> = Mutex::new(None);
 
 /// The updates found by each connected node, and its coding agents behind
 /// their newest release.
-pub(crate) async fn all(fleet: &Arc<Fleet>) -> Vec<ToolUpdate> {
+pub async fn all(fleet: &Arc<Fleet>) -> Vec<ToolUpdate> {
     let machines: Vec<Machine> = fleet
         .status()
         .machines()

@@ -15,6 +15,7 @@ use crate::{
         view_signal::View,
     },
 };
+use beep_app::App;
 use beep_mesh::{DeviceKind, Invitation, MeshError, ShortTicket};
 use iroh_tickets::Ticket;
 use qrcode::{EcLevel, QrCode, render::svg::Color};
@@ -240,7 +241,7 @@ pub async fn set_machine_search(
     fleet
         .node_ops()
         .submit(
-            Some(app),
+            Some(app.state::<App>().inner().clone()),
             fleet_arc,
             machine,
             JobKind::SetSearch { search },

@@ -148,3 +148,28 @@ fn only_a_phone_that_comes_after_the_first_list_is_new() {
         [phone("a")]
     );
 }
+
+#[test]
+fn only_a_permission_prompt_is_answered_with_allow_and_deny() {
+    let option = |id: &str, kind| AnswerOption {
+        id: id.into(),
+        name: id.into(),
+        kind,
+    };
+    let allow = option("allow", OptionKind::AllowOnce);
+    let always = option("always", OptionKind::AllowAlways);
+    let reject = option("reject", OptionKind::RejectOnce);
+    assert!(allow_deny(&[allow.clone(), always, reject.clone()]));
+    assert!(
+        !allow_deny(std::slice::from_ref(&allow)),
+        "nothing to deny with"
+    );
+    let choices = [
+        option("choice-0", OptionKind::AllowOnce),
+        option("choice-1", OptionKind::AllowOnce),
+        reject.clone(),
+    ];
+    assert!(!allow_deny(&choices), "Allow would pick the first choice");
+    let picks = [allow, option("Card lists", OptionKind::Other), reject];
+    assert!(!allow_deny(&picks));
+}

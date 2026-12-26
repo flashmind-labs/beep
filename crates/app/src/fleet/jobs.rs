@@ -1,7 +1,7 @@
 //! The jobs queued for each machine, and what the desktop shows while they
 //! wait.
 
-use crate::store::lock;
+use crate::disk::lock;
 use beep_proto::{
     SessionId,
     node::{
@@ -22,7 +22,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// Default fast window for interactive mutations before handing off to the node actor.
-pub(crate) const FAST_JOB_WAIT: Duration = Duration::from_millis(250);
+pub const FAST_JOB_WAIT: Duration = Duration::from_millis(250);
 /// Default TTL for queued node jobs if a machine stays offline.
 const DEFAULT_JOB_TTL: Duration = Duration::from_secs(600);
 /// Shorter TTL for transient process signals.
@@ -34,7 +34,7 @@ const NOT_SENT: &str = "the machine did not take it in time";
 
 /// Outbound node-level mutation handled asynchronously by a machine's actor.
 #[derive(Clone, Debug)]
-pub(crate) enum JobKind {
+pub enum JobKind {
     TerminalStop {
         id: uuid::Uuid,
         task: u32,
@@ -113,7 +113,7 @@ impl JobKind {
 
 /// Whether a submitted node job settled during the fast window or stayed queued for retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum JobOutcome {
+pub enum JobOutcome {
     Delivered,
     Queued,
 }
@@ -142,7 +142,7 @@ struct HeldOps {
 /// Per-machine outbound mutation actor: coalesces duplicate actions, gives healthy nodes a
 /// fast completion window, and retries degraded or offline nodes in the background.
 #[derive(Default)]
-pub(crate) struct NodeOps {
+pub struct NodeOps {
     next_id: AtomicU64,
     held: Mutex<HeldOps>,
 }
@@ -153,20 +153,20 @@ pub(super) enum JobFailure {
 }
 
 impl NodeOps {
-    pub(crate) fn is_deleting_session(&self, machine_id: &str, session: &SessionId) -> bool {
+    pub fn is_deleting_session(&self, machine_id: &str, session: &SessionId) -> bool {
         let Ok(machine) = machine_id.parse::<EndpointId>() else {
             return false;
         };
         self.is_deleting_session_on(machine, session)
     }
 
-    pub(crate) fn is_deleting_session_on(&self, machine: EndpointId, session: &SessionId) -> bool {
+    pub fn is_deleting_session_on(&self, machine: EndpointId, session: &SessionId) -> bool {
         lock(&self.held)
             .deleting
             .contains(&(machine, session.clone()))
     }
 
-    pub(crate) fn relocated_folder(&self, machine_id: &str, session: &SessionId) -> Option<String> {
+    pub fn relocated_folder(&self, machine_id: &str, session: &SessionId) -> Option<String> {
         let machine = machine_id.parse::<EndpointId>().ok()?;
         lock(&self.held)
             .relocating
@@ -174,7 +174,7 @@ impl NodeOps {
             .cloned()
     }
 
-    pub(crate) fn is_closing_terminal(&self, id: uuid::Uuid) -> bool {
+    pub fn is_closing_terminal(&self, id: uuid::Uuid) -> bool {
         lock(&self.held).closing_terminals.contains(&id)
     }
 

@@ -8,10 +8,7 @@ use crate::{
     markdown::plain_text,
     targets::{AgentTarget, CenterTarget},
 };
-use beep_proto::{
-    AgentNoticeKey, Notice,
-    node::agent::{AnswerOption, OptionKind},
-};
+use beep_proto::{AgentNoticeKey, Notice};
 use tauri::{AppHandle, Manager};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
@@ -111,17 +108,6 @@ pub fn notice(app: &AppHandle, notice: &Notice, allow_deny: bool, reviewer: bool
             buttons,
         },
     );
-}
-
-/// Whether Allow and Deny answer a question with `options`, as the machine
-/// reads them: one option allows once, one rejects once, and every option is
-/// a permission. A choice among answers opens the chat instead.
-pub(crate) fn allow_deny(options: &[AnswerOption]) -> bool {
-    let count = |kind: OptionKind| options.iter().filter(|o| o.kind == kind).count();
-
-    count(OptionKind::AllowOnce) == 1
-        && count(OptionKind::RejectOnce) == 1
-        && options.iter().all(|o| o.kind != OptionKind::Other)
 }
 
 /// A notification with nothing to answer that opens `target` when clicked.

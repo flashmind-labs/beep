@@ -15,6 +15,7 @@ use crate::fleet::{
 };
 use crate::palette_store::places::within;
 use crate::store::lock;
+use beep_app::App;
 use beep_proto::{
     SessionId,
     node::{agent::Worktree, events::Topic},
@@ -366,7 +367,7 @@ fn created_by(list: &[Worktree], session: Option<&SessionId>) -> Vec<Worktree> {
 /// Ends what no window follows each time what the windows want changes, which is also when the
 /// nodes' streams are subscribed again.
 pub(crate) async fn follow(app: AppHandle) {
-    let mut wants = app.state::<WindowOutbox>().wants();
+    let mut wants = app.state::<App>().state::<WindowOutbox>().wants();
 
     while wants.changed().await.is_ok() {
         let wants = beep_proto::watched::read_and_update(&mut wants, Arc::clone);

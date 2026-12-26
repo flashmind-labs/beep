@@ -1,6 +1,6 @@
 //! One action worker per machine, independent of topic subscriptions.
 
-use crate::store::lock;
+use crate::disk::lock;
 use crate::{
     error::{DesktopError, Result},
     fleet::Fleet,

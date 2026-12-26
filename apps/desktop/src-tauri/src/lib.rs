@@ -202,11 +202,14 @@ pub fn run() {
                 app.state::<agents::kept_transcripts::AgentsShown>()
                     .clear(label);
                 app.state::<agents::follow::Follows>().clear(label);
-                app.state::<fleet::outbox::WindowOutbox>().clear(label);
+                app.state::<beep_app::App>()
+                    .state::<fleet::outbox::WindowOutbox>()
+                    .clear(label);
                 app.state::<projects::live::Followed>().clear(label);
                 app.state::<projects::team_live::TeamLive>()
                     .clear(app, label);
-                app.state::<fleet::session_lists::SessionLists>()
+                app.state::<beep_app::App>()
+                    .state::<fleet::session_lists::SessionLists>()
                     .closed(label);
                 app.state::<machines::terminals::Attached>().clear(label);
                 app.state::<machines::devices::Attached>().clear(label);
@@ -316,8 +319,6 @@ pub fn run() {
             agents::sessions::agent_deletable,
             agents::sessions::agent_delete,
             agents::sessions::agent_relocate,
-            fleet::agents::agent_hosts,
-            fleet::agents::agent_timeline,
             agents::sessions::agent_models,
             agents::sessions::agent_resume,
             agents::sessions::agent_sessions,
@@ -337,8 +338,6 @@ pub fn run() {
             agents::kept_transcripts::transcript_kept,
             agents::kept_transcripts::transcript_forget,
             agents::follow::agent_follow,
-            fleet::events::mesh_watch,
-            fleet::events::mesh_topics,
             agents::follow::agent_unfollow,
             agents::follow::agent_follow_show,
             agents::steer::agent_steer,
@@ -409,9 +408,6 @@ pub fn run() {
             chat::files::copy_diagram_image,
             chat::files::reveal_file,
             chat::files::save_picture,
-            fleet::phone::mobile_paired,
-            fleet::phone::mobile_pair,
-            fleet::phone::mobile_network_changed,
             machines::add::mesh_join,
             machines::add::mesh_invite,
             machines::add::machine_search,
@@ -896,9 +892,11 @@ fn setup(
         let mesh = dir.join("workspace").join(endpoint.id().to_string());
         Arc::new(Fleet::observer(endpoint, &mesh).with_uploads(upload_server))
     };
+    // Held by both until the commands that read it through Tauri have moved.
+    backend.manage(fleet.clone());
     app.manage(fleet.clone());
-    app.manage(fleet::session_lists::SessionLists::start(
-        handle.clone(),
+    backend.manage(fleet::session_lists::SessionLists::start(
+        backend.clone(),
         fleet.clone(),
     ));
     let opened_files = handle.path().app_cache_dir()?.join("agent-files");
@@ -927,6 +925,7 @@ fn setup(
             projects::live::changed(&followed, changed);
         }
     });
+    backend.manage(session.clone());
     app.manage(session);
     app.manage(Arc::new(chat::voice_usage::VoiceUsage::load(
         dir.join("voice-usage.json"),
@@ -944,7 +943,7 @@ fn setup(
     let mirror = tauri::async_runtime::block_on(async {
         fleet::session_mirror::SessionMirror::start(
             fleet::session_mirror::Desk {
-                app: handle.clone(),
+                app: backend.clone(),
                 fleet: fleet.clone(),
             },
             fleet::session_mirror::kept(&cache),
@@ -955,11 +954,14 @@ fn setup(
         fleet::session_mirror::save(&kept, rows)
     }));
     let (views_signal, changes) = fleet::view_signal::ViewSignal::new();
-    app.manage(views_signal);
+    backend.manage(views_signal);
     tauri::async_runtime::spawn(views::follow_rows(handle.clone(), mirror.watch()));
-    app.state::<fleet::session_lists::SessionLists>()
+    backend
+        .state::<fleet::session_lists::SessionLists>()
         .follow(mirror.watch());
-    app.manage(Arc::new(mirror));
+    let mirror = Arc::new(mirror);
+    backend.manage(mirror.clone());
+    app.manage(mirror);
     app.manage(projects::live::Followed::default());
     app.manage(projects::team_live::TeamLive::default());
     app.manage(notices::Looks::new());
@@ -969,10 +971,10 @@ fn setup(
     app.manage(platform::update::Updates::default());
     app.manage(agents::kept_transcripts::AgentsShown::default());
     app.manage(agents::follow::Follows::default());
-    app.manage(fleet::events::Events::default());
-    app.manage(fleet::outbox::WindowOutbox::new(fleet.me));
+    backend.manage(fleet::events::Events::default());
+    backend.manage(fleet::outbox::WindowOutbox::new(fleet.me));
     app.manage(views::Views::new(
-        app.state::<fleet::outbox::WindowOutbox>().wants(),
+        backend.state::<fleet::outbox::WindowOutbox>().wants(),
     ));
     // What it applies is managed above: a change handled before that would panic it.
     tauri::async_runtime::spawn(views::follow_changes(handle.clone(), changes));
@@ -986,12 +988,12 @@ fn setup(
     tauri::async_runtime::spawn(notices::follow_reads(handle.clone(), forge_read));
     tauri::async_runtime::spawn(projects::git_items::forge_source(
         handle.clone(),
-        app.state::<fleet::outbox::WindowOutbox>().forge(),
+        backend.state::<fleet::outbox::WindowOutbox>().forge(),
         forge_reads,
     ));
     let usage_session = app.state::<Arc<beep_fleet::Session>>().inner().clone();
     tauri::async_runtime::spawn(
-        usage_session.follow_usage(app.state::<fleet::outbox::WindowOutbox>().usage()),
+        usage_session.follow_usage(backend.state::<fleet::outbox::WindowOutbox>().usage()),
     );
     app.manage(machines::terminals::Attached::default());
     app.manage(machines::devices::Attached::default());
@@ -1015,7 +1017,7 @@ fn setup(
     // The tray follows the `agents` rows, which no window pauses: the nodes keep pushing them
     // while every window is hidden.
     #[cfg(desktop)]
-    tauri::async_runtime::spawn(fleet::events::hold_tray(handle.clone()));
+    tauri::async_runtime::spawn(fleet::events::hold_tray(backend.clone()));
     // Plugins follow the mesh topics they want, and the host hears the updates from here.
     #[cfg(desktop)]
     if app.try_state::<beep_plugins::Host>().is_some() {

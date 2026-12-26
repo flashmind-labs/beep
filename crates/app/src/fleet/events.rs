@@ -7,20 +7,23 @@ use super::{
         validate,
     },
     terminal_rows,
-    view_signal::{Change, Interest, Update, ring},
+    view_signal::{Change, Interest, ring},
 };
-use crate::error::{DesktopError, Result};
-use crate::store::lock;
+use crate::{
+    App, Channel, State, View,
+    disk::lock,
+    error::{DesktopError, Result},
+};
 use beep_mesh::{Key, Snapshots};
 use beep_proto::node::events::{AGENT_MODELS_TOPIC, CallReply, Operation, Topic};
 use beep_proto::watched;
 use iroh::EndpointId;
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
 use tokio::{
     sync::{oneshot, watch},
     task::JoinSet,
@@ -37,13 +40,13 @@ use commands::{Call, Commands, command_stream};
 use subscriptions::{TOOL_UPDATES, subscription_stream};
 
 #[derive(Default)]
-pub(crate) struct Events {
+pub struct Events {
     commands: Commands,
     manager: Mutex<Option<AbortOnDropHandle<()>>>,
 }
 
 impl Events {
-    pub(crate) fn start(&self, app: AppHandle, fleet: Arc<Fleet>) {
+    pub fn start(&self, app: App, fleet: Arc<Fleet>) {
         let outbox = app.state::<WindowOutbox>();
         let mut manager = lock(&self.manager);
 
@@ -60,7 +63,7 @@ impl Events {
         outbox.changed();
     }
 
-    pub(crate) async fn call(
+    pub async fn call(
         &self,
         outbox: &WindowOutbox,
         window: &str,
@@ -75,7 +78,7 @@ impl Events {
             .await
     }
 
-    pub(crate) async fn call_machine(
+    pub async fn call_machine(
         &self,
         machine: EndpointId,
         operation: Operation,
@@ -106,7 +109,7 @@ impl Events {
 /// Keeps the nodes pushing the `agents` rows the tray lists while every window is hidden, and
 /// starts the streams.
 #[cfg(desktop)]
-pub(crate) async fn hold_tray(app: AppHandle) {
+pub async fn hold_tray(app: App) {
     let interests = vec![Interest {
         machine: None,
         topic: Topic::new("agents"),
@@ -123,11 +126,10 @@ pub(crate) async fn hold_tray(app: AppHandle) {
 /// Changes a reader's topics, or ends it when `topics` is null. With `paused`, a hidden window
 /// stops receiving updates but keeps its streams for a grace period, and showing it again
 /// sends only what changed.
-#[tauri::command]
 pub async fn mesh_topics(
-    app: AppHandle,
-    window: WebviewWindow,
-    events: State<'_, WindowOutbox>,
+    app: App,
+    window: View,
+    events: State<WindowOutbox>,
     id: Uuid,
     topics: Option<Vec<Interest>>,
     paused: Option<bool>,
@@ -160,29 +162,24 @@ pub async fn mesh_topics(
     Ok(())
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri passes each command argument separately.
+#[allow(clippy::too_many_arguments)] // The host passes each command argument separately.
 pub async fn mesh_watch(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    events: State<'_, WindowOutbox>,
+    app: App,
+    window: View,
+    fleet: Machines,
+    events: State<WindowOutbox>,
     id: Uuid,
     topics: Vec<Interest>,
-    on_event: Channel<Update>,
+    on_event: Channel<Value>,
     since: Option<u64>,
 ) -> Result<()> {
     validate(&topics)?;
-    let send: Sink = Arc::new(move |update| on_event.send(update).is_ok());
+    let send: Sink = Arc::new(move |update| {
+        serde_json::to_value(update).is_ok_and(|update| on_event.send(update).is_ok())
+    });
     let label = window.label();
-    let Some((mut stopped, primed)) = events.register(
-        label,
-        id,
-        topics,
-        send,
-        || app.get_webview_window(label).is_some(),
-        since,
-    )?
+    let Some((mut stopped, primed)) =
+        events.register(label, id, topics, send, || app.view(label).is_some(), since)?
     else {
         return Ok(());
     };
@@ -199,7 +196,11 @@ pub async fn mesh_watch(
         ring(&app, Change::Topic(Topic::new("*")));
     }
 
-    let _ = stopped.changed().await;
+    tokio::select! {
+        _ = stopped.changed() => {}
+        () = window.closed() => {}
+    }
+
     Ok(())
 }
 
@@ -366,7 +367,7 @@ fn wanted_topics(
 }
 
 async fn run(
-    app: AppHandle,
+    app: App,
     fleet: Arc<Fleet>,
     mut demand: watch::Receiver<Vec<Interest>>,
     commands: Commands,
@@ -603,3 +604,7 @@ fn telemetry(fleet: &Fleet) -> serde_json::Value {
 #[cfg(test)]
 #[path = "../tests/fleet_events.rs"]
 mod tests;
+
+#[cfg(all(test, desktop))]
+#[path = "../tests/fleet_view_closed.rs"]
+mod view_closed;

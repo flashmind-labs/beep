@@ -3,7 +3,7 @@
 //! per online member, started and stopped as the mesh changes, so a read
 //! never waits on the network.
 
-use crate::store::lock;
+use crate::disk::lock;
 use beep_fleet::Machines;
 use beep_mesh::{Device, Mesh, PeerClient, RETRY, SessionFn, machine::machine_capability};
 use beep_proto::watched;
@@ -38,7 +38,7 @@ use tokio::{
 /// How long a member that is not on counts as being connected to, after the
 /// mesh opens or its link goes: the mesh dials it at once, and a dial gives
 /// up after 10 seconds.
-pub(crate) const CONNECT_WAIT: Duration = Duration::from_secs(20);
+pub const CONNECT_WAIT: Duration = Duration::from_secs(20);
 /// When each machine was last seen, kept across restarts so one that is off
 /// is not shown as seen when it joined.
 const SEEN_FILE: &str = "machines-seen.json";
@@ -701,7 +701,7 @@ async fn follow_mesh(
 /// Counts the machines as changed once `CONNECT_WAIT` passed, so a reader
 /// draws a machine that was not reached as offline. Ends on its own.
 fn settle_later(shared: Arc<Shared>) {
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         tokio::time::sleep(CONNECT_WAIT).await;
         shared.bump_machines();
     });
@@ -725,8 +725,8 @@ fn write_seen(path: PathBuf, seen: &BTreeMap<String, u64>) {
         Ok(bytes) => bytes,
         Err(e) => return log::warn!("could not encode when machines were seen: {e}"),
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(e) = crate::store::write_part(&path, &bytes) {
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = crate::disk::write_part(&path, &bytes) {
             log::warn!("could not save when machines were seen: {e:#}");
         }
     });

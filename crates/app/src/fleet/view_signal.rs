@@ -1,6 +1,7 @@
 //! What the view layer follows. Whoever changes state a view shows rings it with a [`Change`];
 //! `views` follows it and draws. It depends on no feature, so any module may ring it.
 
+use crate::App;
 use beep_proto::{
     HostedRuns, LabeledProjectLists,
     node::events::{self, Topic},
@@ -9,7 +10,6 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -22,19 +22,19 @@ pub struct Interest {
 
 impl Interest {
     /// Whether this is an interest in a controller view that `topic` names.
-    pub(crate) fn wants_view(&self, topic: &Topic) -> bool {
+    pub fn wants_view(&self, topic: &Topic) -> bool {
         self.machine.is_none() && self.topic.matches(topic)
     }
 
     /// Whether this is an interest in what `machine` pushes on `topic`.
-    pub(crate) fn wants_node(&self, machine: &str, topic: &Topic) -> bool {
+    pub fn wants_node(&self, machine: &str, topic: &Topic) -> bool {
         self.machine.as_ref().is_none_or(|own| own == machine)
             && (self.topic.matches(topic) || aliased(topic, &self.topic))
     }
 }
 
 /// Whether an interest in `interest` also follows what the node pushes on `topic`.
-pub(crate) fn aliased(topic: &Topic, interest: &Topic) -> bool {
+pub fn aliased(topic: &Topic, interest: &Topic) -> bool {
     matches!(
         (topic.name(), interest.name()),
         ("agents", "agent") | ("processes", "process-output")
@@ -44,7 +44,7 @@ pub(crate) fn aliased(topic: &Topic, interest: &Topic) -> bool {
 /// What the windows want, as `Events` last published it. `Views` keeps this copy to decide what
 /// to draw, so a change never asks `Events`.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Wants {
+pub struct Wants {
     /// The windows that have a reader attached, hidden ones too.
     windows: HashSet<String>,
     /// What the shown windows follow, the standing interests aside.
@@ -54,7 +54,7 @@ pub(crate) struct Wants {
 }
 
 impl Wants {
-    pub(crate) fn new(
+    pub fn new(
         windows: HashSet<String>,
         mut shown: Vec<Interest>,
         mut held: Vec<Interest>,
@@ -72,25 +72,25 @@ impl Wants {
     }
 
     /// Whether a shown window wants the controller view `topic`, so it is drawn now.
-    pub(crate) fn controller_wanted(&self, topic: &Topic) -> bool {
+    pub fn controller_wanted(&self, topic: &Topic) -> bool {
         self.shown.iter().any(|interest| interest.wants_view(topic))
     }
 
     /// Whether a shown or briefly hidden window wants the controller view `topic`, so a drawn
     /// view is kept for it.
-    pub(crate) fn controller_held(&self, topic: &Topic) -> bool {
+    pub fn controller_held(&self, topic: &Topic) -> bool {
         self.held.iter().any(|interest| interest.wants_view(topic))
     }
 
     /// Whether a shown or briefly hidden window follows what `machine` pushes on `topic`.
-    pub(crate) fn node_wanted(&self, machine: EndpointId, topic: &Topic) -> bool {
+    pub fn node_wanted(&self, machine: EndpointId, topic: &Topic) -> bool {
         let machine = machine.to_string();
         self.held
             .iter()
             .any(|interest| interest.wants_node(&machine, topic))
     }
 
-    pub(crate) fn window_labels(&self) -> &HashSet<String> {
+    pub fn window_labels(&self) -> &HashSet<String> {
         &self.windows
     }
 }
@@ -98,14 +98,14 @@ impl Wants {
 #[derive(Clone, Serialize)]
 /// What a window is sent for a topic.
 pub struct Update {
-    pub(crate) machine_id: String,
-    pub(crate) revision: u64,
-    pub(crate) topic: Topic,
-    pub(crate) query: Option<u64>,
-    pub(crate) initial: bool,
-    pub(crate) data: Option<serde_json::Value>,
+    pub machine_id: String,
+    pub revision: u64,
+    pub topic: Topic,
+    pub query: Option<u64>,
+    pub initial: bool,
+    pub data: Option<serde_json::Value>,
     /// Local order of retained updates, for priming a window with only what it has not seen.
-    pub(crate) seq: u64,
+    pub seq: u64,
 }
 
 /// The most paths an update names, as the node does.
@@ -113,12 +113,12 @@ const MAX_CHANGED: usize = 256;
 
 /// The paths the node says changed in the folder, from the listing a `files` update carries;
 /// empty when it does not say.
-pub(crate) fn changed_paths(update: &Update) -> Vec<String> {
+pub fn changed_paths(update: &Update) -> Vec<String> {
     tree_paths(update, "changed")
 }
 
 /// Those of the changed paths Git ignores, as the node says.
-pub(crate) fn ignored_paths(update: &Update) -> Vec<String> {
+pub fn ignored_paths(update: &Update) -> Vec<String> {
     tree_paths(update, "ignored")
 }
 
@@ -132,7 +132,7 @@ fn tree_paths(update: &Update, field: &str) -> Vec<String> {
 }
 
 /// Gives `update` the paths of `earlier` too; unknown when either is.
-pub(crate) fn join_changed(earlier: &Update, update: &mut Update) {
+pub fn join_changed(earlier: &Update, update: &mut Update) {
     let (before, now) = (changed_paths(earlier), changed_paths(update));
     let unknown = before.is_empty() || now.is_empty();
     let (unseen_before, unseen_now) = (ignored_paths(earlier), ignored_paths(update));
@@ -169,7 +169,7 @@ fn union(mut paths: Vec<String>, more: Vec<String>) -> Vec<String> {
 }
 
 /// What changed, in the order it was rung.
-pub(crate) enum Change {
+pub enum Change {
     /// The state behind a topic changed; `*` is all of it.
     Topic(Topic),
     /// A sync change; `moving` when it only reports files in transit.
@@ -197,13 +197,13 @@ pub(crate) enum Change {
 }
 
 /// Takes the changes to `views::follow_changes` and notifies Home followers.
-pub(crate) struct ViewSignal {
+pub struct ViewSignal {
     changes: mpsc::UnboundedSender<Change>,
     home: tokio::sync::watch::Sender<u64>,
 }
 
 impl ViewSignal {
-    pub(crate) fn new() -> (Self, mpsc::UnboundedReceiver<Change>) {
+    pub fn new() -> (Self, mpsc::UnboundedReceiver<Change>) {
         let (sender, changes) = mpsc::unbounded_channel();
         (
             Self {
@@ -214,20 +214,20 @@ impl ViewSignal {
         )
     }
 
-    pub(crate) fn follow_home(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub fn follow_home(&self) -> tokio::sync::watch::Receiver<u64> {
         self.home.subscribe()
     }
 }
 
 /// Rings `change`.
-pub(crate) fn ring(app: &AppHandle, change: Change) {
+pub fn ring(app: &App, change: Change) {
     if app.state::<ViewSignal>().changes.send(change).is_err() {
         log::warn!("a change was rung after the views stopped following");
     }
 }
 
 /// Home must draw again.
-pub(crate) fn poke_home(app: &AppHandle) {
+pub fn poke_home(app: &App) {
     let signal = app.state::<ViewSignal>();
     let _ = signal.changes.send(Change::Topic(Topic::new("home")));
     signal
@@ -237,23 +237,23 @@ pub(crate) fn poke_home(app: &AppHandle) {
 
 /// What the page hears of one project.
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct LiveRow {
-    pub(crate) project_id: Uuid,
+pub struct LiveRow {
+    pub project_id: Uuid,
     /// None while it is not known.
-    pub(crate) live: Option<bool>,
-    pub(crate) polling_why: Option<String>,
-    pub(crate) lists: bool,
-    pub(crate) runs: bool,
+    pub live: Option<bool>,
+    pub polling_why: Option<String>,
+    pub lists: bool,
+    pub runs: bool,
     /// What the read that caused this row found, so the draw does not read again.
     #[serde(skip)]
-    pub(crate) lists_read: Option<LabeledProjectLists>,
+    pub lists_read: Option<LabeledProjectLists>,
     #[serde(skip)]
-    pub(crate) runs_read: Option<HostedRuns>,
-    pub(crate) views: Vec<View>,
+    pub runs_read: Option<HostedRuns>,
+    pub views: Vec<View>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct View {
+pub struct View {
     command: &'static str,
     args: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -263,7 +263,7 @@ pub(crate) struct View {
 }
 
 impl View {
-    pub(crate) fn new<T: Serialize>(command: &'static str, args: Value, value: T) -> Option<Self> {
+    pub fn new<T: Serialize>(command: &'static str, args: Value, value: T) -> Option<Self> {
         match serde_json::to_value(value) {
             Ok(value) => Some(Self {
                 command,
@@ -278,7 +278,7 @@ impl View {
         }
     }
 
-    pub(crate) fn failed(command: &'static str, args: Value, reason: &str) -> Self {
+    pub fn failed(command: &'static str, args: Value, reason: &str) -> Self {
         Self {
             command,
             args,

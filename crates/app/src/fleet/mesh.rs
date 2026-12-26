@@ -1,7 +1,7 @@
 //! This Mac's side of the mesh: opening or making it, and serving the
 //! endpoint's protocols for it.
 
-use crate::store::lock;
+use crate::disk::lock;
 use beep_mesh::{Mesh, MeshError};
 use beep_node::{
     files::{

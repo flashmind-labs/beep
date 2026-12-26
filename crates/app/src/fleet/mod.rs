@@ -4,34 +4,35 @@
 //! The mesh opens, or is made on first launch with this Mac as its first
 //! device, off the main thread. Nothing the first paint needs waits on it.
 
-pub(crate) mod agents;
-pub(crate) mod alerts;
-pub(crate) mod asked;
+pub mod agents;
+pub mod alerts;
+pub mod asked;
 #[cfg(desktop)]
 mod carry;
 mod copies;
-pub(crate) mod events;
-pub(crate) mod files;
-pub(crate) mod jobs;
+pub mod events;
+pub mod files;
+pub mod jobs;
 #[cfg(desktop)]
 mod mesh;
-pub(crate) mod node_actor;
-pub(crate) mod outbox;
-pub(crate) mod phone;
-pub(crate) mod projections;
-pub(crate) mod projects;
-pub(crate) mod session_lists;
-pub(crate) mod session_mirror;
+pub mod node_actor;
+pub mod outbox;
+pub mod phone;
+pub mod projections;
+pub mod projects;
+pub mod session_lists;
+pub mod session_mirror;
 mod status;
-pub(crate) mod terminal_rows;
-#[cfg(test)]
-use crate::machines::terminals;
-pub(crate) mod tool_updates;
-pub(crate) mod view_signal;
-pub(crate) mod work_copy;
+pub mod terminal_rows;
+pub mod tool_updates;
+pub mod view_signal;
+pub mod work_copy;
 
-use crate::error::{DesktopError, Result};
-use crate::store::lock;
+use crate::{
+    State,
+    disk::lock,
+    error::{DesktopError, Result},
+};
 use beep_fleet::MeshState;
 use beep_mesh::{
     DEFAULT_TICKET_TTL, DeviceKind, DeviceStatus, InUse, Invitation, JoinTicket, Mesh, PeerClient,
@@ -49,7 +50,7 @@ use iroh::{
 };
 #[cfg(desktop)]
 use mesh::Serving;
-pub(crate) use session_mirror::SessionParent;
+pub use session_mirror::SessionParent;
 pub use status::{ClockOff, Status};
 #[cfg(mobile)]
 use std::time::SystemTime;
@@ -58,13 +59,12 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::State;
 use tokio::{sync::watch, time::timeout};
 
 pub type AsyncMutex<T> = tokio::sync::Mutex<T>;
 
 /// The machines of the mesh, as a command takes them.
-pub(crate) type Machines<'a> = State<'a, Arc<Fleet>>;
+pub type Machines = State<Arc<Fleet>>;
 
 /// How long a phone app may stay in the background before its links are
 /// dialed again when it comes back. iOS suspends an app a few seconds after
@@ -102,7 +102,7 @@ fn members(opened: &mut watch::Receiver<MeshState>) -> Option<watch::Receiver<u6
 
 /// Follows the mesh opening or being replaced, its devices, state and who
 /// is online, and the machines' reports where they change the machine list.
-pub(crate) struct Changes {
+pub struct Changes {
     opened: watch::Receiver<MeshState>,
     members: Option<watch::Receiver<u64>>,
     status: watch::Receiver<status::Revision>,
@@ -111,7 +111,7 @@ pub(crate) struct Changes {
 
 impl Changes {
     /// Waits for the next change; false once the app is closing.
-    pub(crate) async fn changed(&mut self) -> bool {
+    pub async fn changed(&mut self) -> bool {
         loop {
             tokio::select! {
                 changed = self.opened.changed() => {
@@ -163,7 +163,7 @@ impl ProtocolHandler for Uploading {
 }
 
 pub struct Fleet {
-    pub(crate) me: EndpointId,
+    pub me: EndpointId,
     endpoint: Endpoint,
     /// The embedded node's folder, which holds the mesh.
     dir: PathBuf,
@@ -262,7 +262,7 @@ impl Fleet {
     }
 
     /// This fleet, serving the blobs of the files the app uploads on its endpoint.
-    pub(crate) fn with_uploads(mut self, uploads: Arc<dyn DynProtocolHandler>) -> Self {
+    pub fn with_uploads(mut self, uploads: Arc<dyn DynProtocolHandler>) -> Self {
         self.uploads = Some(uploads);
         self
     }
@@ -440,20 +440,20 @@ impl Fleet {
     }
 
     /// What is known of this Mac's copies of the machines' project folders.
-    pub(crate) fn copies(&self) -> &Copies {
+    pub fn copies(&self) -> &Copies {
         &self.copies
     }
 
     /// The newest release of each tool a node installs.
-    pub(crate) fn releases(&self) -> &ToolReleases {
+    pub fn releases(&self) -> &ToolReleases {
         &self.releases
     }
 
-    pub(crate) fn projections(&self) -> &projections::Projections {
+    pub fn projections(&self) -> &projections::Projections {
         &self.projections
     }
 
-    pub(crate) fn node_ops(&self) -> &Arc<jobs::NodeOps> {
+    pub fn node_ops(&self) -> &Arc<jobs::NodeOps> {
         &self.node_ops
     }
 
@@ -468,7 +468,7 @@ impl Fleet {
 
     /// Follows the mesh state from now on: its next change means the mesh a
     /// follower holds is going (a join closes it), so the follower lets it go.
-    pub(crate) fn mesh_moves(&self) -> watch::Receiver<MeshState> {
+    pub fn mesh_moves(&self) -> watch::Receiver<MeshState> {
         self.reach.opened()
     }
 
@@ -494,17 +494,17 @@ impl Fleet {
     }
 
     /// What the nodes say on the topics the windows and standing interests follow.
-    pub(crate) fn heard(&self) -> tokio::sync::broadcast::Receiver<beep_mesh::Heard> {
+    pub fn heard(&self) -> tokio::sync::broadcast::Receiver<beep_mesh::Heard> {
         self.reach.snapshots().heard()
     }
 
     /// What each node last said on the topics `heard` carries, for a follower that lagged.
-    pub(crate) fn heard_latest(&self) -> Vec<beep_mesh::Heard> {
+    pub fn heard_latest(&self) -> Vec<beep_mesh::Heard> {
         self.reach.snapshots().latest()
     }
 
     /// Wakes on each change to the mesh or to its list of machines.
-    pub(crate) fn changes(&self) -> Changes {
+    pub fn changes(&self) -> Changes {
         let mut opened = self.reach.opened();
         let members = members(&mut opened);
         let mut status = self.status.changes();
@@ -655,13 +655,13 @@ impl Fleet {
     }
 
     /// The mesh and the clients of its machines.
-    pub(crate) fn reach(&self) -> &Arc<beep_fleet::Machines> {
+    pub fn reach(&self) -> &Arc<beep_fleet::Machines> {
         &self.reach
     }
 
     /// Notes the phone app going to the background.
     #[cfg(mobile)]
-    pub(crate) fn went_away(&self) {
+    pub fn went_away(&self) {
         lock(&self.away).get_or_insert_with(SystemTime::now);
     }
 
@@ -670,7 +670,7 @@ impl Fleet {
     /// does not report network changes to native code. After `AWAY` the
     /// links may be dead while they look open, so each is dialed again.
     #[cfg(mobile)]
-    pub(crate) async fn came_back(&self) {
+    pub async fn came_back(&self) {
         let away = lock(&self.away)
             .take()
             .map(|since| since.elapsed().unwrap_or_default());
@@ -684,7 +684,7 @@ impl Fleet {
 
     /// The network changed, or the links may be dead: iroh probes the
     /// network again and every machine is dialed at once.
-    pub(crate) async fn reconnect(&self) {
+    pub async fn reconnect(&self) {
         match self.mesh() {
             Some(mesh) => mesh.reconnect().await,
             None => self.endpoint.network_change().await,
@@ -699,7 +699,7 @@ impl Fleet {
     }
 
     /// This app's key, which signs what it sends, such as a problem report.
-    pub(crate) fn secret_key(&self) -> SecretKey {
+    pub fn secret_key(&self) -> SecretKey {
         self.endpoint.secret_key().clone()
     }
 
@@ -726,7 +726,7 @@ impl Fleet {
     }
 
     /// What the mesh calls `machine`, or its short id.
-    pub(crate) fn name_of(&self, machine: EndpointId) -> String {
+    pub fn name_of(&self, machine: EndpointId) -> String {
         self.reach.name_of(machine)
     }
 }

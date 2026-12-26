@@ -1,8 +1,8 @@
 //! What the desktop remembers of each node's answers.
 
 use crate::{
+    disk::lock,
     error::{DesktopError, Result},
-    store::lock,
 };
 use beep_proto::{
     AgentModels, CustomAgent, SessionId, SyncthingPlace,
@@ -97,7 +97,7 @@ impl<K, V> Default for HeldProjected<K, V> {
 /// Stale-while-revalidate projection cache keyed by machine (and optional sub-key).
 /// Warm reads return in 0ms and trigger deduplicated background refreshes when stale;
 /// cold reads cap waiting on degraded nodes and fire `notify` when late answers arrive.
-pub(crate) struct Projected<K, V> {
+pub struct Projected<K, V> {
     held: Mutex<HeldProjected<K, V>>,
     fresh: Duration,
     first_wait: Duration,
@@ -109,7 +109,7 @@ where
     K: Clone + Eq + Hash + Send + Sync + 'static,
     V: Clone + Send + Sync + 'static,
 {
-    pub(crate) fn new(fresh: Duration, first_wait: Duration, cold_limit: Duration) -> Arc<Self> {
+    pub fn new(fresh: Duration, first_wait: Duration, cold_limit: Duration) -> Arc<Self> {
         Arc::new(Self {
             held: Mutex::default(),
             fresh,
@@ -118,21 +118,21 @@ where
         })
     }
 
-    pub(crate) fn put(&self, key: K, value: V) {
+    pub fn put(&self, key: K, value: V) {
         let mut held = lock(&self.held);
         let ticket = Self::ticket(&mut held, &key);
         Self::store(&mut held, key, value, ticket);
     }
 
     /// A ticket for a read about to start; give it to [`Self::put_begun`] with its value.
-    pub(crate) fn begin(&self, key: &K) -> u64 {
+    pub fn begin(&self, key: &K) -> u64 {
         let mut held = lock(&self.held);
         Self::ticket(&mut held, key)
     }
 
     /// Stores `value` unless a read or write that began after `ticket` was stored first. False
     /// when dropped.
-    pub(crate) fn put_begun(&self, key: K, value: V, ticket: u64) -> bool {
+    pub fn put_begun(&self, key: K, value: V, ticket: u64) -> bool {
         let mut held = lock(&self.held);
         if held.stored.get(&key).copied().unwrap_or(0) >= ticket {
             return false;
@@ -161,14 +161,14 @@ where
         );
     }
 
-    pub(crate) fn peek(&self, key: &K) -> Option<V> {
+    pub fn peek(&self, key: &K) -> Option<V> {
         lock(&self.held)
             .known
             .get(key)
             .map(|kept| kept.value.clone())
     }
 
-    pub(crate) fn edit(&self, key: &K, change: impl FnOnce(&mut V)) {
+    pub fn edit(&self, key: &K, change: impl FnOnce(&mut V)) {
         let mut held = lock(&self.held);
         held.in_flight.remove(key);
         held.refresh_ids.remove(key);
@@ -177,7 +177,7 @@ where
         }
     }
 
-    pub(crate) fn forget(&self, key: &K) {
+    pub fn forget(&self, key: &K) {
         let mut held = lock(&self.held);
         held.in_flight.remove(key);
         held.refresh_ids.remove(key);
@@ -187,7 +187,7 @@ where
         held.stored.remove(key);
     }
 
-    pub(crate) fn forget_where(&self, pred: impl Fn(&K) -> bool) {
+    pub fn forget_where(&self, pred: impl Fn(&K) -> bool) {
         let mut held = lock(&self.held);
         held.in_flight.retain(|key, _| !pred(key));
         held.refresh_ids.retain(|key, _| !pred(key));
@@ -230,7 +230,7 @@ where
         let fresh = self.fresh;
         let (tx, rx) = oneshot::channel();
 
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let outcome = match timeout(limit, fetch()).await {
                 Ok(Ok(value)) => Ok(value),
                 Ok(Err(err)) => Err(SharedFailure::from(&err)),
@@ -308,7 +308,7 @@ where
 
     /// Serves a cached value in 0ms (refreshing in the background if stale), or awaits a
     /// deduplicated cold fetch bounded by `cold_limit`.
-    pub(crate) async fn read<F, Fut>(
+    pub async fn read<F, Fut>(
         self: &Arc<Self>,
         key: K,
         same: impl Fn(&V, &V) -> bool + Send + 'static,
@@ -334,7 +334,7 @@ where
 
     /// Serves a cached value in 0ms, or waits at most `first_wait` on the very first cold read
     /// before returning `None` and letting the background task call `notify` when it finishes.
-    pub(crate) async fn read_fast_with_fresh<F, Fut>(
+    pub async fn read_fast_with_fresh<F, Fut>(
         self: &Arc<Self>,
         key: K,
         fresh_for: impl FnOnce(&V) -> Duration,
@@ -372,7 +372,7 @@ where
         }
     }
 
-    pub(crate) async fn read_or_default<F, Fut>(
+    pub async fn read_or_default<F, Fut>(
         self: &Arc<Self>,
         key: K,
         default: impl FnOnce() -> V,
@@ -397,53 +397,53 @@ where
 
 /// Cached Git branch and ahead/behind state for one checkout on one machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct GitStateRow {
+pub struct GitStateRow {
     /// `None` on a detached HEAD.
-    pub(crate) branch: Option<String>,
+    pub branch: Option<String>,
     /// `None` before the first push.
-    pub(crate) upstream: Option<String>,
-    pub(crate) ahead: u32,
-    pub(crate) behind: u32,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
     /// Why the checkout could not be read.
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
 }
 
 /// How long a machine has to list its devices: a Mac's `simctl` and
 /// `devicectl` take up to about 20 s with nothing attached, plus margin.
-pub(crate) const DEVICE_LIST_LIMIT: Duration = Duration::from_secs(35);
+pub const DEVICE_LIST_LIMIT: Duration = Duration::from_secs(35);
 
 /// What a machine's device list holds: its devices, or why the first read of
 /// them failed, kept so a window that stopped waiting hears of it.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Listing {
+pub enum Listing {
     Devices(Vec<Device>),
     Failed(String),
 }
 
 /// All per-node read projections shared on `Fleet`.
-pub(crate) struct Projections {
-    pub(crate) models: Arc<Projected<(EndpointId, String), AgentModels>>,
-    pub(crate) custom_agents: Arc<Projected<(EndpointId, String), Vec<CustomAgent>>>,
-    pub(crate) harnesses: Arc<Projected<EndpointId, HarnessReport>>,
-    pub(crate) git_state: Arc<Projected<(EndpointId, String), GitStateRow>>,
-    pub(crate) devices: Arc<Projected<EndpointId, Listing>>,
-    pub(crate) reviews: Arc<Projected<(EndpointId, SessionId), Vec<ReviewRun>>>,
-    pub(crate) search: Arc<Projected<EndpointId, String>>,
+pub struct Projections {
+    pub models: Arc<Projected<(EndpointId, String), AgentModels>>,
+    pub custom_agents: Arc<Projected<(EndpointId, String), Vec<CustomAgent>>>,
+    pub harnesses: Arc<Projected<EndpointId, HarnessReport>>,
+    pub git_state: Arc<Projected<(EndpointId, String), GitStateRow>>,
+    pub devices: Arc<Projected<EndpointId, Listing>>,
+    pub reviews: Arc<Projected<(EndpointId, SessionId), Vec<ReviewRun>>>,
+    pub search: Arc<Projected<EndpointId, String>>,
     /// Syncthing places of a project, cached across sync progress redraws.
-    pub(crate) syncthing: Arc<Projected<String, Vec<SyncthingPlace>>>,
-    pub(crate) tool_pushes: ToolPushes,
-    pub(crate) terminal_pushes: TerminalPushes,
+    pub syncthing: Arc<Projected<String, Vec<SyncthingPlace>>>,
+    pub tool_pushes: ToolPushes,
+    pub terminal_pushes: TerminalPushes,
 }
 
 /// The `tool-updates` list each machine pushed; a machine not here has not answered yet.
 #[derive(Default)]
-pub(crate) struct ToolPushes {
+pub struct ToolPushes {
     held: Mutex<HashMap<EndpointId, Vec<Available>>>,
 }
 
 impl ToolPushes {
     /// Takes a node's snapshot on its `tool-updates` topic. True when the machine's list changed.
-    pub(crate) fn heard(&self, machine: EndpointId, answer: &Value) -> bool {
+    pub fn heard(&self, machine: EndpointId, answer: &Value) -> bool {
         let mut held = lock(&self.held);
 
         match answer {
@@ -458,13 +458,13 @@ impl ToolPushes {
         }
     }
 
-    pub(crate) fn get(&self, machine: EndpointId) -> Option<Vec<Available>> {
+    pub fn get(&self, machine: EndpointId) -> Option<Vec<Available>> {
         lock(&self.held).get(&machine).cloned()
     }
 
     /// Drops `tool` from the list `machine` pushed, once it was installed there; the node's
     /// next list replaces it.
-    pub(crate) fn installed(&self, machine: EndpointId, tool: Tool) {
+    pub fn installed(&self, machine: EndpointId, tool: Tool) {
         if let Some(list) = lock(&self.held).get_mut(&machine) {
             list.retain(|update| update.tool != tool);
         }
@@ -474,14 +474,14 @@ impl ToolPushes {
 /// The interactive terminals each machine last pushed on its `terminals` topic. A machine
 /// not here has pushed none on this connection, so its terminals are asked for.
 #[derive(Default)]
-pub(crate) struct TerminalPushes {
+pub struct TerminalPushes {
     held: Mutex<HashMap<EndpointId, Vec<Task>>>,
 }
 
 impl TerminalPushes {
     /// Takes the list a node pushed; anything else it said on the topic (an error from a node
     /// that predates it) leaves the machine without one.
-    pub(crate) fn heard(&self, machine: EndpointId, value: Option<&Value>) {
+    pub fn heard(&self, machine: EndpointId, value: Option<&Value>) {
         let mut held = lock(&self.held);
 
         match value {
@@ -494,12 +494,12 @@ impl TerminalPushes {
         }
     }
 
-    pub(crate) fn get(&self, machine: EndpointId) -> Option<Vec<Task>> {
+    pub fn get(&self, machine: EndpointId) -> Option<Vec<Task>> {
         lock(&self.held).get(&machine).cloned()
     }
 
     /// The machine's subscription ended: what it pushed may be out of date.
-    pub(crate) fn forget(&self, machine: EndpointId) {
+    pub fn forget(&self, machine: EndpointId) {
         lock(&self.held).remove(&machine);
     }
 }
@@ -538,27 +538,27 @@ impl Default for Projections {
 }
 
 impl Projections {
-    pub(crate) fn forget_session(&self, machine: EndpointId, session: &SessionId) {
+    pub fn forget_session(&self, machine: EndpointId, session: &SessionId) {
         self.reviews.forget(&(machine, session.clone()));
     }
 
-    pub(crate) fn forget_models_on(&self, machine: EndpointId) {
+    pub fn forget_models_on(&self, machine: EndpointId) {
         self.models.forget_where(|(m, _)| *m == machine);
     }
 
-    pub(crate) fn forget_models_of(&self, agent: &str) {
+    pub fn forget_models_of(&self, agent: &str) {
         self.models.forget_where(|(_, a)| a == agent);
     }
 
-    pub(crate) fn forget_all_models(&self) {
+    pub fn forget_all_models(&self) {
         self.models.forget_where(|_| true);
     }
 
-    pub(crate) fn forget_syncthing(&self, project: &str) {
+    pub fn forget_syncthing(&self, project: &str) {
         self.syncthing.forget(&project.to_owned());
     }
 
-    pub(crate) fn forget_all_syncthing(&self) {
+    pub fn forget_all_syncthing(&self) {
         self.syncthing.forget_where(|_| true);
     }
 }

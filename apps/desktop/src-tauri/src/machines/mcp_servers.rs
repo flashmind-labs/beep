@@ -5,12 +5,13 @@ use crate::{
         jobs::{JobKind, JobOutcome},
     },
 };
+use beep_app::App;
 use beep_proto::node::mcp_servers::{EditableServer, Harness, PROTOCOL, Reply, Request, Server};
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use serde::Serialize;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio::time::timeout;
 
 const MCP_CALL_LIMIT: Duration = Duration::from_secs(6);
@@ -130,7 +131,7 @@ pub async fn apply_machine_mcp_server(
                 let outcome = fleet_arc
                     .node_ops()
                     .submit(
-                        Some(app),
+                        Some(app.state::<App>().inner().clone()),
                         fleet_arc.clone(),
                         target,
                         JobKind::ApplyMcpServer { harness, server },

@@ -8,8 +8,7 @@ use super::{
     files::{Place, in_any_folder},
     session_mirror::{Rows, SessionMirror},
 };
-use crate::{beep::epoch_ms, markdown, store::on_screen::emit_to_holders};
-use beep_app::App;
+use crate::{App, beep::epoch_ms, markdown, store::on_screen::emit_to_holders};
 use beep_mesh::machine::listing::{self, HistoryPage, PROJECT_HISTORY_PAGE};
 use beep_proto::{
     AccountName, AgentQuestion, MachineSession, ModelId, SessionId,
@@ -30,7 +29,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::timeout,
@@ -38,7 +36,7 @@ use tokio::{
 use tokio_util::task::AbortOnDropHandle;
 
 /// The event that carries a list to the windows.
-pub(crate) const SESSION_LIST: &str = "session-list";
+pub const SESSION_LIST: &str = "session-list";
 /// How long another machine's answer stays fresh when its node does not push the list; this
 /// Mac is asked on every read.
 const FRESH: Duration = Duration::from_secs(15);
@@ -50,19 +48,19 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(6);
 /// A list the windows show: one project's sessions, or every project's for Home.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum ListId {
+pub enum ListId {
     Project(String),
     Home,
 }
 
 /// A machine and the project folders asked of it.
-pub(crate) type MachineFolders = (EndpointId, Vec<String>);
+pub type MachineFolders = (EndpointId, Vec<String>);
 
 /// One project's loaded sessions and whether any machine has older pages left.
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionsPage {
-    pub(crate) sessions: Vec<SessionRow>,
-    pub(crate) more: bool,
+    pub sessions: Vec<SessionRow>,
+    pub more: bool,
 }
 
 /// What the windows hear when a list changes.
@@ -77,7 +75,7 @@ struct Update {
 }
 
 /// The handle the commands and session changes use.
-pub(crate) struct SessionLists {
+pub struct SessionLists {
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -144,11 +142,11 @@ enum Ask {
 }
 
 impl SessionLists {
-    pub(crate) fn start(app: AppHandle, fleet: Arc<Fleet>) -> Self {
+    pub fn start(app: App, fleet: Arc<Fleet>) -> Self {
         let (asks, queue) = mpsc::unbounded_channel();
         let online_fleet = fleet.clone();
         let online_asks = asks.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let mut changes = online_fleet.changes();
             while changes.changed().await {
                 let online: HashSet<EndpointId> = online_fleet.online().into_iter().collect();
@@ -157,13 +155,13 @@ impl SessionLists {
                 }
             }
         });
-        tauri::async_runtime::spawn(serve(app, fleet, asks.clone(), queue));
+        tokio::spawn(serve(app, fleet, asks.clone(), queue));
         Self { asks }
     }
 
     /// `list` as it stands, with `places` its checkouts now, and asks the machines whose answer
     /// is old. `None` until every machine in it answered once: its update follows.
-    pub(crate) async fn want(
+    pub async fn want(
         &self,
         list: ListId,
         holder: &str,
@@ -183,23 +181,23 @@ impl SessionLists {
 
     /// Reads the next page of older history for `list` from every machine that still has more,
     /// returning the updated list once those reads settle.
-    pub(crate) async fn more(&self, list: ListId) -> Option<SessionsPage> {
+    pub async fn more(&self, list: ListId) -> Option<SessionsPage> {
         let (reply, answer) = oneshot::channel();
         self.asks.send(Ask::More { list, reply }).ok()?;
         answer.await.ok().flatten()
     }
 
     /// `session` on `machine` is gone.
-    pub(crate) fn forget(&self, machine: EndpointId, session: SessionId) {
+    pub fn forget(&self, machine: EndpointId, session: SessionId) {
         let _ = self.asks.send(Ask::Forget { machine, session });
     }
 
     /// Sends again the lists whose rows differ now that the mirror's rows changed, until the
     /// mirror goes. A busy agent changes the rows many times a second, so the lists wait
     /// `REDRAW_GAP` between draws.
-    pub(crate) fn follow(&self, mut rows: watch::Receiver<Arc<Rows>>) {
+    pub fn follow(&self, mut rows: watch::Receiver<Arc<Rows>>) {
         let asks = self.asks.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             while rows.changed().await.is_ok() {
                 if asks.send(Ask::Mirrored).is_err() {
                     return;
@@ -211,13 +209,13 @@ impl SessionLists {
     }
 
     /// `machine`'s sessions changed: ask it again, keeping what it said until it answers.
-    pub(crate) fn stale(&self, machine: EndpointId) {
+    pub fn stale(&self, machine: EndpointId) {
         let _ = self.asks.send(Ask::Stale { machine });
     }
 
     /// `holder`'s window no longer shows `list`: once no window does, it is not rebuilt or sent
     /// again until asked for.
-    pub(crate) fn drop_list(&self, list: ListId, holder: &str) {
+    pub fn drop_list(&self, list: ListId, holder: &str) {
         let _ = self.asks.send(Ask::Drop {
             list,
             holder: holder.to_owned(),
@@ -225,13 +223,13 @@ impl SessionLists {
     }
 
     /// The window `holder` closed.
-    pub(crate) fn closed(&self, holder: &str) {
+    pub fn closed(&self, holder: &str) {
         let _ = self.asks.send(Ask::Closed(holder.to_owned()));
     }
 
     /// `session` on `machine` moved to `folder`: ask again only the answers that hold it or
     /// cover its new folder.
-    pub(crate) fn relocated(&self, machine: EndpointId, session: SessionId, folder: String) {
+    pub fn relocated(&self, machine: EndpointId, session: SessionId, folder: String) {
         let _ = self.asks.send(Ask::Relocated {
             machine,
             session,
@@ -241,7 +239,7 @@ impl SessionLists {
 }
 
 async fn serve(
-    app: AppHandle,
+    app: App,
     fleet: Arc<Fleet>,
     asks: mpsc::UnboundedSender<Ask>,
     mut queue: mpsc::UnboundedReceiver<Ask>,
@@ -281,7 +279,7 @@ async fn serve(
                 } else {
                     let fleet = fleet.clone();
                     let asks = asks.clone();
-                    tauri::async_runtime::spawn(async move {
+                    tokio::spawn(async move {
                         futures::future::join_all(
                             fetch_more
                                 .into_iter()
@@ -335,7 +333,7 @@ async fn serve(
         }
 
         for asked in moved.fetch {
-            tauri::async_runtime::spawn(ask_machine(fleet.clone(), asks.clone(), asked));
+            tokio::spawn(ask_machine(fleet.clone(), asks.clone(), asked));
         }
 
         for (list, sent) in moved.sent {
@@ -354,7 +352,7 @@ async fn serve(
             };
             let sessions = session_rows(sent.rows);
             if let Err(e) = emit_to_holders(
-                &app.state::<App>(),
+                &app,
                 holders,
                 SESSION_LIST,
                 key,
@@ -505,47 +503,47 @@ async fn ask_machine_more(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, a
 /// One session as the views list it.
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionRow {
-    pub(crate) machine_id: String,
-    pub(crate) machine_name: String,
-    pub(crate) id: SessionId,
-    pub(crate) agent: String,
-    pub(crate) title: Option<String>,
-    pub(crate) cwd: String,
-    pub(crate) status: &'static str,
-    pub(crate) doing: Option<String>,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub id: SessionId,
+    pub agent: String,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub status: &'static str,
+    pub doing: Option<String>,
     /// The first line of its last reply, shown while it is idle, as inline HTML.
-    pub(crate) reply_html: Option<String>,
+    pub reply_html: Option<String>,
     /// The lines changed in its checkout when its last turn ended.
-    pub(crate) changes: Option<LineChanges>,
+    pub changes: Option<LineChanges>,
     /// In milliseconds since the Unix epoch.
-    pub(crate) started_at: u64,
-    pub(crate) last_activity: u64,
-    pub(crate) external: bool,
-    pub(crate) question: Option<AgentQuestion>,
+    pub started_at: u64,
+    pub last_activity: u64,
+    pub external: bool,
+    pub question: Option<AgentQuestion>,
     /// The session whose agent started this one.
-    pub(crate) parent: Option<SessionParent>,
+    pub parent: Option<SessionParent>,
     /// A temporary reviewer of its parent's changes.
-    pub(crate) reviewer: bool,
+    pub reviewer: bool,
     /// Started in the background by its parent, so no thread of its chat.
-    pub(crate) background: bool,
+    pub background: bool,
     /// Its subagents that still run.
-    pub(crate) subagents: u32,
+    pub subagents: u32,
     /// The model it runs on, when its node says.
-    pub(crate) model: Option<ModelId>,
+    pub model: Option<ModelId>,
     /// The home assistant.
-    pub(crate) assistant: bool,
+    pub assistant: bool,
     /// The named account it runs as; `None` for the agent's default one.
-    pub(crate) account: Option<AccountName>,
+    pub account: Option<AccountName>,
     /// The custom agent it runs as.
-    pub(crate) persona: Option<Persona>,
+    pub persona: Option<Persona>,
     /// Where its node says it works: the checkout and branch.
-    pub(crate) place: Option<WorkPlace>,
+    pub place: Option<WorkPlace>,
     /// The session on the same machine this chat carries on.
-    pub(crate) continues: Option<SessionId>,
+    pub continues: Option<SessionId>,
 }
 
 impl SessionRow {
-    pub(crate) fn id(&self) -> &SessionId {
+    pub fn id(&self) -> &SessionId {
         &self.id
     }
 }
@@ -583,7 +581,7 @@ impl From<MachineSession> for SessionRow {
 
 /// Puts what this app knows on `session`: its new folder when moved and the
 /// user's title. False when it is being deleted and shows no more.
-pub(crate) fn overlay(fleet: &Fleet, session: &mut MachineSession) -> bool {
+pub fn overlay(fleet: &Fleet, session: &mut MachineSession) -> bool {
     let ops = fleet.node_ops();
 
     if ops.is_deleting_session(&session.machine_id, &session.id) {
@@ -678,7 +676,7 @@ fn with_mirrored(
 }
 
 /// The actor's state: each machine's last answer and each list's machines and last sent rows.
-pub(crate) struct Lists {
+pub struct Lists {
     me: EndpointId,
     answers: HashMap<MachineFolders, Answer>,
     lists: HashMap<ListId, Listed>,
@@ -769,10 +767,10 @@ fn below(row: &MachineSession, end: &HistoryCursor) -> bool {
 
 /// A list's rows, unanswered machines, and whether any machine has older pages left.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SentList {
-    pub(crate) rows: Vec<MachineSession>,
-    pub(crate) unanswered: Vec<String>,
-    pub(crate) more: bool,
+pub struct SentList {
+    pub rows: Vec<MachineSession>,
+    pub unanswered: Vec<String>,
+    pub more: bool,
 }
 
 struct Listed {
@@ -785,30 +783,30 @@ struct Listed {
 
 /// A machine asked for its newest page of sessions, and the generation of its answer then.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Asked {
-    pub(crate) key: MachineFolders,
+pub struct Asked {
+    pub key: MachineFolders,
     generation: u64,
 }
 
 /// A machine asked for its next older page of sessions after `before`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AskedMore {
-    pub(crate) key: MachineFolders,
-    pub(crate) before: HistoryCursor,
+pub struct AskedMore {
+    pub key: MachineFolders,
+    pub before: HistoryCursor,
 }
 
 /// What a change leads to: the lists to send and the machines to ask.
 #[derive(Default)]
-pub(crate) struct Moved {
-    pub(crate) sent: Vec<(ListId, SentList)>,
-    pub(crate) fetch: Vec<Asked>,
+pub struct Moved {
+    pub sent: Vec<(ListId, SentList)>,
+    pub fetch: Vec<Asked>,
 }
 
 /// Puts what the app knows on the rows a list merged, given the machines and folders it holds.
 type Finish<'a> = &'a dyn Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>;
 
 impl Lists {
-    pub(crate) fn new(me: EndpointId) -> Self {
+    pub fn new(me: EndpointId) -> Self {
         Self {
             me,
             answers: HashMap::new(),
@@ -818,7 +816,7 @@ impl Lists {
 
     /// `list` shown by `holder`, with `keys` its machines now: its rows once every machine
     /// answered, and the machines whose answer is old to ask. This Mac's is always old.
-    pub(crate) fn want(
+    pub fn want(
         &mut self,
         list: ListId,
         holder: &str,
@@ -866,7 +864,7 @@ impl Lists {
     }
 
     /// The machines of `list` that still have older pages and are not already loading one.
-    pub(crate) fn more(&mut self, list: &ListId) -> Vec<AskedMore> {
+    pub fn more(&mut self, list: &ListId) -> Vec<AskedMore> {
         let Some(keys) = self.lists.get(list).map(|listed| listed.keys.clone()) else {
             return Vec::new();
         };
@@ -889,7 +887,7 @@ impl Lists {
     }
 
     /// The current merged rows and pagination state for `list`, when every machine has answered.
-    pub(crate) fn snapshot(
+    pub fn snapshot(
         &self,
         list: &ListId,
         finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
@@ -906,7 +904,7 @@ impl Lists {
     /// A machine answered its newest page, or failed with `None`, which keeps what it said before
     /// and is asked again on the next want. An answer asked before its sessions changed here is
     /// dropped and the machine asked again.
-    pub(crate) fn answered(
+    pub fn answered(
         &mut self,
         asked: Asked,
         page: Option<HistoryPage>,
@@ -953,7 +951,7 @@ impl Lists {
 
     /// A machine answered an older history page. Failed reads leave `next` in place so the user
     /// can retry.
-    pub(crate) fn more_answered(
+    pub fn more_answered(
         &mut self,
         asked: AskedMore,
         page: Option<HistoryPage>,
@@ -994,7 +992,7 @@ impl Lists {
     }
 
     /// The keys some list holds.
-    pub(crate) fn keys(&self) -> HashSet<MachineFolders> {
+    pub fn keys(&self) -> HashSet<MachineFolders> {
         self.lists
             .values()
             .flat_map(|listed| listed.keys.iter().cloned())
@@ -1003,7 +1001,7 @@ impl Lists {
 
     /// The machine pushed its newest history page for `key`: it replaces the top page, keeps any
     /// older pages already loaded, and drops any initial read that was out.
-    pub(crate) fn fed(
+    pub fn fed(
         &mut self,
         key: MachineFolders,
         rows: Vec<MachineSession>,
@@ -1028,7 +1026,7 @@ impl Lists {
     }
 
     /// The push for `key` ended: the next ask reads it, and it is read now.
-    pub(crate) fn unfed(&mut self, key: &MachineFolders) -> Moved {
+    pub fn unfed(&mut self, key: &MachineFolders) -> Moved {
         let listed = self.listed(key);
         let Some(answer) = self.answers.get_mut(key) else {
             return Moved::default();
@@ -1048,7 +1046,7 @@ impl Lists {
     }
 
     /// `session` on `machine` is gone from every list.
-    pub(crate) fn forget(
+    pub fn forget(
         &mut self,
         machine: EndpointId,
         session: &SessionId,
@@ -1069,7 +1067,7 @@ impl Lists {
     }
 
     /// The lists of `machines` whose rows differ from what was sent, now sent.
-    pub(crate) fn redraw(
+    pub fn redraw(
         &mut self,
         machines: &HashSet<EndpointId>,
         finish: impl Fn(&[MachineFolders], Vec<MachineSession>) -> Vec<MachineSession>,
@@ -1084,12 +1082,12 @@ impl Lists {
     }
 
     /// Asks `machine` again for its lists; what it said stays until it answers.
-    pub(crate) fn stale(&mut self, machine: EndpointId) -> Moved {
+    pub fn stale(&mut self, machine: EndpointId) -> Moved {
         self.stale_where(machine, |_| true)
     }
 
     /// Asks the machines in `online` whose listed answers failed or went stale while offline.
-    pub(crate) fn online(&mut self, online: &HashSet<EndpointId>) -> Moved {
+    pub fn online(&mut self, online: &HashSet<EndpointId>) -> Moved {
         let listed: Vec<MachineFolders> = self
             .keys()
             .into_iter()
@@ -1109,12 +1107,7 @@ impl Lists {
 
     /// Asks `machine` again for the lists whose answer holds `session`, which has the old
     /// folder, or covers `folder`, which holds it now. The others cannot have changed.
-    pub(crate) fn relocated(
-        &mut self,
-        machine: EndpointId,
-        session: &SessionId,
-        folder: &str,
-    ) -> Moved {
+    pub fn relocated(&mut self, machine: EndpointId, session: &SessionId, folder: &str) -> Moved {
         self.stale_where(machine, |(key, answer)| {
             in_any_folder(folder, &key.1)
                 || answer
@@ -1154,7 +1147,7 @@ impl Lists {
     }
 
     /// `holder` no longer shows `list`: with no window left on it, the list goes.
-    pub(crate) fn drop_list(&mut self, list: &ListId, holder: &str) {
+    pub fn drop_list(&mut self, list: &ListId, holder: &str) {
         if let Some(listed) = self.lists.get_mut(list) {
             listed.holders.remove(holder);
         }
@@ -1163,7 +1156,7 @@ impl Lists {
     }
 
     /// The window `holder` closed shows no list.
-    pub(crate) fn closed(&mut self, holder: &str) {
+    pub fn closed(&mut self, holder: &str) {
         for listed in self.lists.values_mut() {
             listed.holders.remove(holder);
         }
@@ -1178,7 +1171,7 @@ impl Lists {
         self.keep_answers();
     }
 
-    pub(crate) fn holders(&self, list: &ListId) -> Option<&HashSet<String>> {
+    pub fn holders(&self, list: &ListId) -> Option<&HashSet<String>> {
         self.lists.get(list).map(|listed| &listed.holders)
     }
 

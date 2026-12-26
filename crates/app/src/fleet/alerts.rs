@@ -11,7 +11,10 @@ use beep_mesh::{MeshError, RETRY};
 use beep_proto::watched;
 use beep_proto::{
     AgentNoticeKey, Notice,
-    node::agent::{ExternalSession, RunNews, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
+    node::agent::{
+        AnswerOption, ExternalSession, OptionKind, RunNews, SESSIONS_PROTOCOL, SessionsReply,
+        SessionsRequest,
+    },
     node::device::{self, Device, DeviceId},
 };
 use iroh::EndpointId;
@@ -28,7 +31,7 @@ const QUEUE: usize = 64;
 const HELD: Duration = Duration::from_secs(30);
 
 /// What the streams tell the app.
-pub(crate) enum Direct {
+pub enum Direct {
     /// A stream to a machine opened: what the app shows from machines may
     /// have changed while it was closed.
     Connected,
@@ -53,10 +56,21 @@ pub(crate) enum Direct {
     },
 }
 
+/// Whether Allow and Deny answer a question with `options`, as the machine
+/// reads them: one option allows once, one rejects once, and every option is
+/// a permission. A choice among answers opens the chat instead.
+pub fn allow_deny(options: &[AnswerOption]) -> bool {
+    let count = |kind: OptionKind| options.iter().filter(|o| o.kind == kind).count();
+
+    count(OptionKind::AllowOnce) == 1
+        && count(OptionKind::RejectOnce) == 1
+        && options.iter().all(|o| o.kind != OptionKind::Other)
+}
+
 /// What follows every machine of the mesh, now and as it changes, and the
 /// receiver for what it hears. The future runs until the receiver is
 /// dropped; the caller spawns it.
-pub(crate) fn start(fleet: Arc<Fleet>) -> (impl Future<Output = ()>, mpsc::Receiver<Direct>) {
+pub fn start(fleet: Arc<Fleet>) -> (impl Future<Output = ()>, mpsc::Receiver<Direct>) {
     let (out, heard) = mpsc::channel(QUEUE);
     (follow(fleet, out), heard)
 }
@@ -112,7 +126,7 @@ fn direct(told: Told) -> Direct {
             notice, options, ..
         } => Direct::Notice {
             notice,
-            allow_deny: crate::platform::notify::allow_deny(&options),
+            allow_deny: allow_deny(&options),
         },
         Told::Run(news) => Direct::Run(news),
     }
@@ -211,7 +225,7 @@ impl Retry {
 /// not asked again until it comes back.
 /// Returns once `id` is online, or the mesh closed.
 #[tracing::instrument(skip_all, fields(peer = %id.fmt_short()))]
-pub(crate) async fn until_online(fleet: &Fleet, id: EndpointId) {
+pub async fn until_online(fleet: &Fleet, id: EndpointId) {
     let mut changes = fleet.changes();
 
     while !fleet.online().contains(&id) {
@@ -311,7 +325,7 @@ fn new_phones(known: &mut Option<HashSet<DeviceId>>, listed: Vec<Device>) -> Vec
 
 /// Answers the question `key` names, on the machine that asked it. Refused
 /// as a conflict when the session no longer asks it.
-pub(crate) async fn answer(fleet: &Fleet, key: &AgentNoticeKey, reply: &str) -> Result<()> {
+pub async fn answer(fleet: &Fleet, key: &AgentNoticeKey, reply: &str) -> Result<()> {
     Ok(shared::answer(fleet.reach(), key, reply).await?)
 }
 

@@ -11,35 +11,35 @@ use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 
 /// How long reading a session's log may take.
-pub(crate) const READ_LIMIT: Duration = Duration::from_secs(20);
+pub const READ_LIMIT: Duration = Duration::from_secs(20);
 /// How long a prompt, a steer or a resume may take to be taken.
-pub(crate) const ORDER_LIMIT: Duration = Duration::from_secs(30);
+pub const ORDER_LIMIT: Duration = Duration::from_secs(30);
 /// How long a small read about a session (usage, modes, tasks) may take.
-pub(crate) const SMALL_LIMIT: Duration = Duration::from_secs(10);
+pub const SMALL_LIMIT: Duration = Duration::from_secs(10);
 
 /// The last node that reads no `StopAll`.
-pub(crate) const BEFORE_STOP_ALL: Version = Version::new(0, 5, 0);
+pub const BEFORE_STOP_ALL: Version = Version::new(0, 5, 0);
 /// The last node that reads no `SetDevice`.
-pub(crate) const BEFORE_SET_DEVICE: Version = Version::new(0, 6, 28);
+pub const BEFORE_SET_DEVICE: Version = Version::new(0, 6, 28);
 /// The last released node, which starts no home assistant. This computer's
 /// own node is the desktop's build and is not held to it.
-pub(crate) const BEFORE_ASSISTANT: Version = Version::new(0, 7, 12);
+pub const BEFORE_ASSISTANT: Version = Version::new(0, 7, 12);
 /// The last released node, which runs no named account. This computer's own
 /// node is the desktop's build and is not held to it.
-pub(crate) const BEFORE_ACCOUNTS: Version = Version::new(0, 8, 4);
+pub const BEFORE_ACCOUNTS: Version = Version::new(0, 8, 4);
 
 /// The last released node, which cannot move an Antigravity session.
-pub(crate) const BEFORE_AGY_MOVES: Version = Version::new(0, 8, 39);
+pub const BEFORE_AGY_MOVES: Version = Version::new(0, 8, 39);
 /// The last released node, which does not say which session created a worktree.
-pub(crate) const BEFORE_WORKTREE_CREATORS: Version = Version::new(0, 8, 27);
+pub const BEFORE_WORKTREE_CREATORS: Version = Version::new(0, 8, 27);
 /// The last released node, which cannot fetch an upload from the app.
-pub(crate) const BEFORE_BLOB_UPLOADS: Version = Version::new(0, 8, 36);
+pub const BEFORE_BLOB_UPLOADS: Version = Version::new(0, 8, 36);
 /// The last released node, which has no `SessionsRequest::Timeline` turn log.
-pub(crate) const BEFORE_TIMELINE: Version = Version::new(0, 8, 36);
+pub const BEFORE_TIMELINE: Version = Version::new(0, 8, 36);
 
 /// Whether a node of `version` is newer than `last`, the last release
 /// without a request. A node that has not said its version is taken as older.
-pub(crate) fn newer_than(version: Option<&str>, last: &Version) -> bool {
+pub fn newer_than(version: Option<&str>, last: &Version) -> bool {
     version
         .and_then(|version| Version::parse(version).ok())
         .is_some_and(|version| version > *last)
@@ -49,7 +49,7 @@ impl Fleet {
     /// `call` to `machine` about `session`, given up after `limit`. `step`
     /// says what it does ("reading the session"), in the log and in the
     /// error the window shows.
-    pub(crate) async fn asked<T>(
+    pub async fn asked<T>(
         &self,
         machine: EndpointId,
         session: &SessionId,

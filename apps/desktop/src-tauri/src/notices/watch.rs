@@ -10,6 +10,7 @@ use crate::{
     fleet::Fleet,
     targets::{AgentTarget, CenterTarget},
 };
+use beep_app::App;
 use beep_fleet::{
     Desk, MoveState, Session,
     temporary::{Leftovers, sweep},
@@ -269,7 +270,7 @@ fn hold_pushes(app: &AppHandle, fleet: &Arc<Fleet>) -> Option<()> {
     use crate::fleet::{events::Events, outbox::WindowOutbox, view_signal::Interest};
     use beep_proto::node::events::Topic;
 
-    let events = app.state::<Events>();
+    let events = app.state::<App>().state::<Events>();
     let interests = ["sync", "moves", MOVE_PROGRESS_TOPIC]
         .map(|name| Interest {
             machine: None,
@@ -277,9 +278,13 @@ fn hold_pushes(app: &AppHandle, fleet: &Arc<Fleet>) -> Option<()> {
         })
         .to_vec();
 
-    match app.state::<WindowOutbox>().hold_set("notices", interests) {
+    match app
+        .state::<App>()
+        .state::<WindowOutbox>()
+        .hold_set("notices", interests)
+    {
         Ok(()) => {
-            events.start(app.clone(), fleet.clone());
+            events.start(app.state::<App>().inner().clone(), fleet.clone());
             Some(())
         }
         Err(error) => {

@@ -42,13 +42,13 @@ use tokio::time::timeout;
 const MACHINE_LIMIT: Duration = Duration::from_secs(30);
 /// What a project's default branch is taken to be until its checkout says:
 /// the scripts read `origin`'s HEAD first and `branches` gives what they found.
-pub(crate) const FALLBACK_DEFAULT: &str = "main";
+pub const FALLBACK_DEFAULT: &str = "main";
 /// The most checkouts one machine names.
 const FOLDERS_PER_MACHINE: u32 = 100;
 
 /// The shell of `machine`. Whether it is Windows comes from what it last reported, else from
 /// asking it.
-pub(crate) async fn shell_on(fleet: &Fleet, machine: EndpointId) -> Result<PeerShell> {
+pub async fn shell_on(fleet: &Fleet, machine: EndpointId) -> Result<PeerShell> {
     let client = fleet.client(machine).await?;
     let windows = match fleet.reach().last_env(machine) {
         Some(env) => is_windows(&env.os),
@@ -60,11 +60,7 @@ pub(crate) async fn shell_on(fleet: &Fleet, machine: EndpointId) -> Result<PeerS
 
 /// Answers the script of `query` on `root` from the current subscribed Git projection, when this
 /// view has a live files topic.
-pub(crate) async fn snapshot_git(
-    shell: PeerShell,
-    root: &str,
-    query: GitRead,
-) -> Result<PeerShell> {
+pub async fn snapshot_git(shell: PeerShell, root: &str, query: GitRead) -> Result<PeerShell> {
     let Some(value) = shell
         .client()
         .snapshot(Read::Git {
@@ -111,14 +107,14 @@ pub(crate) async fn snapshot_git(
 
 /// Where a project's checkout is: a machine and the folder on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Place {
+pub struct Place {
     pub machine: EndpointId,
     pub folder: String,
 }
 
 /// The folders `ask.depth` levels down from `ask.path` in a session's
 /// working folder; a pane that follows the folder keeps the read live.
-pub(crate) async fn tree(
+pub async fn tree(
     fleet: &Fleet,
     machine: EndpointId,
     ask: &ListWorkTree,
@@ -129,7 +125,7 @@ pub(crate) async fn tree(
 }
 
 /// One `ReadWorkFile`.
-pub(crate) async fn read(
+pub async fn read(
     fleet: &Fleet,
     machine: EndpointId,
     read: &ReadWorkFile,
@@ -148,7 +144,7 @@ pub(crate) async fn read(
 }
 
 /// Mutations always run on the owning machine, never on a synced copy.
-pub(crate) async fn edit_files(
+pub async fn edit_files(
     fleet: &Fleet,
     machine: EndpointId,
     root: String,
@@ -163,7 +159,7 @@ pub(crate) async fn edit_files(
 }
 
 /// Runs a streaming CSV/TSV operation on `machine`.
-pub(crate) async fn csv(
+pub async fn csv(
     fleet: &Fleet,
     machine: EndpointId,
     root: String,
@@ -180,7 +176,7 @@ pub(crate) async fn csv(
 
 /// Asks a language server on `machine` for the definition at 0-based `line` and
 /// UTF-16 `column` of `path` inside `root`.
-pub(crate) async fn lsp_definition(
+pub async fn lsp_definition(
     fleet: &Fleet,
     machine: EndpointId,
     root: String,
@@ -199,7 +195,7 @@ pub(crate) async fn lsp_definition(
 
 /// Whether each of `paths` is on `machine`, in order; `None` from a node from before the
 /// question.
-pub(crate) async fn present(
+pub async fn present(
     fleet: &Fleet,
     machine: EndpointId,
     paths: Vec<String>,
@@ -210,7 +206,7 @@ pub(crate) async fn present(
 
 /// The BLAKE3 hash of each of `paths` inside `root` on `machine`, in order;
 /// `None` from a node from before the question.
-pub(crate) async fn hashes(
+pub async fn hashes(
     fleet: &Fleet,
     machine: EndpointId,
     root: &str,
@@ -221,11 +217,7 @@ pub(crate) async fn hashes(
 }
 
 /// Writes one part of a file into a session's folder; gives the path it went to.
-pub(crate) async fn write(
-    fleet: &Fleet,
-    machine: EndpointId,
-    write: WriteWorkFile,
-) -> Result<String> {
+pub async fn write(fleet: &Fleet, machine: EndpointId, write: WriteWorkFile) -> Result<String> {
     if write.data.len() > AGENT_FILE_CHUNK {
         return Err(ApiError::bad_request("A part of the file is too large.").into());
     }
@@ -242,7 +234,7 @@ pub(crate) async fn write(
 }
 
 /// Writes an attachment into its session's cache on the owning host.
-pub(crate) async fn upload(
+pub async fn upload(
     fleet: &Fleet,
     machine: EndpointId,
     agent: String,
@@ -265,7 +257,7 @@ pub(crate) async fn upload(
 }
 
 /// Removes an upload abandoned before a new chat started.
-pub(crate) async fn discard_draft_attachment(
+pub async fn discard_draft_attachment(
     fleet: &Fleet,
     machine: EndpointId,
     draft: SessionId,
@@ -280,18 +272,14 @@ pub(crate) async fn discard_draft_attachment(
 }
 
 /// What changed in the checkout `ask.root`.
-pub(crate) async fn work_diff(
-    fleet: &Fleet,
-    machine: EndpointId,
-    ask: DiffAsk,
-) -> Result<WorkDiff> {
+pub async fn work_diff(fleet: &Fleet, machine: EndpointId, ask: DiffAsk) -> Result<WorkDiff> {
     let client = fleet.client(machine).await?;
     work(fleet, machine, sessions::diff(&client, ask).await?)
 }
 
 /// The checkouts `machine` has, after a quick walk of its search folder so one made since the
 /// last walk counts; `Err` says in words why it could not say.
-pub(crate) async fn found_on(
+pub async fn found_on(
     fleet: &Fleet,
     machine: EndpointId,
 ) -> std::result::Result<MachineFound, String> {
@@ -334,7 +322,7 @@ pub(super) fn in_any_folder(cwd: &str, folders: &[String]) -> bool {
 /// Strictly checks whether any session is currently open in `folders` on `machine` before
 /// removing or deleting a checkout. Refuses with an error if an online machine fails or times out
 /// instead of silently treating a slow node as having no active sessions.
-pub(crate) async fn has_open_project_session(
+pub async fn has_open_project_session(
     fleet: &Fleet,
     machine: EndpointId,
     folders: &[String],
@@ -404,7 +392,7 @@ pub(crate) async fn has_open_project_session(
 
 /// A folder of a machine for the folder picker, `path` else its home, then the folders two
 /// levels below it, read in one run so opening them is instant.
-pub(crate) async fn folder(
+pub async fn folder(
     fleet: &Fleet,
     machine: EndpointId,
     path: Option<&str>,
@@ -422,7 +410,7 @@ pub(crate) async fn folder(
 }
 
 /// The default branch and the branches of the checkout at `place`.
-pub(crate) async fn branches(
+pub async fn branches(
     fleet: &Fleet,
     place: &Place,
     default_branch: &str,
@@ -441,14 +429,14 @@ pub(crate) async fn branches(
 }
 
 /// The last `lines` lines of a machine's log.
-pub(crate) async fn machine_log(fleet: &Fleet, machine: EndpointId, lines: u32) -> Result<String> {
+pub async fn machine_log(fleet: &Fleet, machine: EndpointId, lines: u32) -> Result<String> {
     let client = fleet.client(machine).await?;
     Ok(machine::log(&client, lines).await?)
 }
 
 /// Has a machine update its beep-node, once its agent sessions are idle or,
 /// with `now`, at once.
-pub(crate) async fn update_machine(
+pub async fn update_machine(
     fleet: &Fleet,
     machine: EndpointId,
     now: bool,
@@ -467,13 +455,13 @@ pub(crate) async fn update_machine(
 }
 
 /// Where a machine looks for git checkouts, as written.
-pub(crate) async fn machine_search(fleet: &Fleet, machine: EndpointId) -> Result<String> {
+pub async fn machine_search(fleet: &Fleet, machine: EndpointId) -> Result<String> {
     let client = fleet.client(machine).await?;
     Ok(machine::search(&client).await?)
 }
 
 /// Installs release `latest` of `tool` on a machine.
-pub(crate) async fn update_tool(
+pub async fn update_tool(
     fleet: &Fleet,
     machine: EndpointId,
     tool: Tool,

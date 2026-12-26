@@ -602,7 +602,7 @@ pub async fn agent_delete(
     fleet
         .node_ops()
         .submit(
-            Some(app.clone()),
+            Some(app.state::<App>().inner().clone()),
             fleet_arc,
             machine,
             JobKind::DeleteSession {
@@ -616,7 +616,9 @@ pub async fn agent_delete(
     app.state::<Arc<SessionMirror>>()
         .deleted(&machine_id, &session);
     fleet.projections().forget_session(machine, &session);
-    app.state::<SessionLists>().forget(machine, session);
+    app.state::<App>()
+        .state::<SessionLists>()
+        .forget(machine, session);
 
     Ok(())
 }
@@ -921,7 +923,7 @@ pub async fn agent_relocate(
     fleet
         .node_ops()
         .submit(
-            Some(app.clone()),
+            Some(app.state::<App>().inner().clone()),
             fleet_arc,
             machine,
             JobKind::RelocateSession {
@@ -933,7 +935,7 @@ pub async fn agent_relocate(
         )
         .await?;
     // The settled job lists the machine again and has the lists ask it.
-    crate::fleet::view_signal::poke_home(&app);
+    crate::fleet::view_signal::poke_home(&app.state::<App>());
     Ok(())
 }
 

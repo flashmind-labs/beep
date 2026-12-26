@@ -6,6 +6,7 @@ use crate::error::{DesktopError, Result};
 use crate::fleet::projects::desk;
 use crate::fleet::view_signal::{Change, ring};
 use crate::store::lock;
+use beep_app::App;
 use beep_fleet::MeshState;
 use beep_mesh::Key;
 use beep_proto::{ApiKey, node::events::Topic, watched};
@@ -169,7 +170,7 @@ impl VoiceUsage {
             state.wanted.clone()
         };
 
-        ring(app, usage());
+        ring(&app.state::<App>(), usage());
 
         if let Some(key) = key {
             let (this, app) = (self.clone(), app.clone());
@@ -237,7 +238,7 @@ impl VoiceUsage {
             state.key = Some(key);
         }
 
-        ring(app, usage());
+        ring(&app.state::<App>(), usage());
     }
 
     /// Follows the saved key: starts a read for a new or unread key, clears the
@@ -261,7 +262,7 @@ impl VoiceUsage {
                     state.balance = Balance::Unknown;
 
                     if cleared {
-                        ring(app, usage());
+                        ring(&app.state::<App>(), usage());
                     }
 
                     None

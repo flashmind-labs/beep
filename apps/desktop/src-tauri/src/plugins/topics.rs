@@ -2,6 +2,7 @@
 //! does not carry them back.
 
 use crate::store::lock;
+use beep_app::App;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -30,7 +31,7 @@ pub(super) struct Wanted(pub(super) watch::Receiver<Vec<Topic>>);
 /// Follows the wanted mesh topics until the host is gone.
 pub(crate) async fn follow(app: AppHandle) {
     let wanted = app.state::<Wanted>().0.clone();
-    let events = app.state::<WindowOutbox>();
+    let events = app.state::<App>().state::<WindowOutbox>();
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
 
     let heard = Arc::new(Heard::default());
@@ -41,7 +42,9 @@ pub(crate) async fn follow(app: AppHandle) {
         let interests = watched::read_and_update(&mut topics, |wanted| interests(wanted));
 
         if reader.follow(&events, interests) {
-            app.state::<Events>().start(app.clone(), fleet.clone());
+            app.state::<App>()
+                .state::<Events>()
+                .start(app.state::<App>().inner().clone(), fleet.clone());
         }
 
         tokio::select! {
