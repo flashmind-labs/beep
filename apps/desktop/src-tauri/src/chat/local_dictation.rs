@@ -219,7 +219,8 @@ pub(crate) struct ModelPaths {
 
 impl ModelPaths {
     pub fn from_app(app: &AppHandle) -> Result<Self> {
-        let own_dir = beep::identity::data_dir(app)?.join("dictation-models");
+        let own_dir =
+            beep::identity::data_dir(&app.state::<beep_app::App>())?.join("dictation-models");
         let hex_dir = app.path().data_dir().ok().map(|dir| dir.join("hex/models"));
         Ok(Self { own_dir, hex_dir })
     }

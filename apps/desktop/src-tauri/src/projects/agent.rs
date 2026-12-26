@@ -7,6 +7,7 @@ use crate::{
     fleet::{Fleet, projects::desk},
     machines::list::MachineLists,
 };
+use beep_app::App;
 use beep_fleet::{Desk, ImportJob, Imported, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
@@ -254,7 +255,7 @@ async fn set_setting(app: &AppHandle, args: &str) -> Result<String, String> {
 
     if Settings::is_local(&key) {
         crate::store::on_screen::emit_keyed(
-            app,
+            &app.state::<App>(),
             "settings-set",
             key.clone(),
             json!({ "key": key, "value": value }),

@@ -9,6 +9,7 @@ use crate::{
     store::{lock, on_screen::emit_only_shown},
 };
 use anyhow::{Context, bail};
+use beep_app::App;
 use beep_fleet::alerts::each_machine;
 use beep_mesh::RETRY;
 use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest};
@@ -101,7 +102,7 @@ async fn copy_from(
                 copied = epoch;
 
                 if changed {
-                    let _ = emit_only_shown(app, "palette-text-changed", ());
+                    let _ = emit_only_shown(&app.state::<App>(), "palette-text-changed", ());
                 }
             }
             SessionsReply::Error { message } => bail!(message),

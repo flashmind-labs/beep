@@ -16,6 +16,7 @@ use crate::{
         projects::{FleetState, desk, named},
     },
 };
+use beep_app::App;
 use beep_fleet::Session;
 use beep_proto::node::{
     events::{TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC, Topic, Value},
@@ -455,7 +456,7 @@ async fn emit(app: &AppHandle, id: Uuid) {
     };
 
     if let Err(error) = crate::store::on_screen::emit_keyed(
-        app,
+        &app.state::<App>(),
         "team-changed",
         payload.project_id.to_string(),
         payload,
@@ -483,7 +484,9 @@ async fn emit_invites(app: &AppHandle) {
         held.sent_invites = Some(payload.clone());
     }
 
-    if let Err(error) = crate::store::on_screen::emit_latest(app, "team-invites", payload) {
+    if let Err(error) =
+        crate::store::on_screen::emit_latest(&app.state::<App>(), "team-invites", payload)
+    {
         log::debug!("the invites page missed an update: {error}");
     }
 }

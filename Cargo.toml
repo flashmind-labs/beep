@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/desktop/src-tauri",
+    "crates/app",
     "crates/fleet",
     "crates/mesh",
     "crates/node",
@@ -15,6 +16,7 @@ members = [
 # A bare `cargo build`, `clippy` or `test` leaves the Tauri app out: it needs
 # the platform's web view libraries. Name it with `-p beep-desktop`.
 default-members = [
+    "crates/app",
     "crates/fleet",
     "crates/mesh",
     "crates/node",
@@ -35,6 +37,7 @@ publish = false
 # One version for every crate. Entries carry the features all users share;
 # a crate adds its own with `features = [...]`.
 [workspace.dependencies]
+beep-app = { path = "crates/app" }
 beep-fleet = { path = "crates/fleet" }
 beep-mesh = { path = "crates/mesh" }
 # The phone leaves out the host; a node and the desktop turn it on.
@@ -74,6 +77,7 @@ gdkx11 = "0.18"
 gtk = "0.18"
 gix = { version = "0.90", default-features = false }
 gix-revision = { version = "0.52", default-features = false, features = ["merge_base"] }
+heck = "0.5"
 hex = "0.4"
 humantime = "2"
 http-body-util = "0.1"

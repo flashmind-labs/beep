@@ -9,6 +9,7 @@ use super::{
     session_mirror::{Rows, SessionMirror},
 };
 use crate::{beep::epoch_ms, markdown, store::on_screen::emit_to_holders};
+use beep_app::App;
 use beep_mesh::machine::listing::{self, HistoryPage, PROJECT_HISTORY_PAGE};
 use beep_proto::{
     AccountName, AgentQuestion, MachineSession, ModelId, SessionId,
@@ -353,7 +354,7 @@ async fn serve(
             };
             let sessions = session_rows(sent.rows);
             if let Err(e) = emit_to_holders(
-                &app,
+                &app.state::<App>(),
                 holders,
                 SESSION_LIST,
                 key,

@@ -53,7 +53,11 @@ struct FrameFile {
 }
 
 fn path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
-    Ok(app.path().app_data_dir()?.join(FILE))
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(crate::host::failed)?
+        .join(FILE))
 }
 
 #[cfg(any(desktop, test))]

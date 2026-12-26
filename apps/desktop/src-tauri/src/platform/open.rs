@@ -28,7 +28,7 @@ pub(crate) fn saves_dir<R: Runtime>(app: &AppHandle<R>) -> crate::error::Result<
 
         match picked {
             Some(folder) => Ok(folder),
-            None => Ok(app.path().download_dir()?),
+            None => Ok(app.path().download_dir().map_err(crate::host::failed)?),
         }
     }
 }

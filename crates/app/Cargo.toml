@@ -1,0 +1,37 @@
+[package]
+name = "beep-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The backend of Beep's app, for any host: it does not know Tauri"
+publish.workspace = true
+
+[dependencies]
+ammonia = { workspace = true }
+anyhow.workspace = true
+beep-fleet.workspace = true
+beep-mesh.workspace = true
+beep-proto.workspace = true
+bytes.workspace = true
+futures.workspace = true
+# The camel case names Tauri gives arguments.
+heck.workspace = true
+iroh.workspace = true
+log.workspace = true
+metrics.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
+pulldown-latex = { workspace = true }
+secrecy.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+# The iPhone keeps its key in the Keychain.
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+uuid = { workspace = true, features = ["v4"] }

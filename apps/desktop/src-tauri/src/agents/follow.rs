@@ -14,6 +14,7 @@ use crate::{
         session_mirror::{Rows, SessionMirror},
     },
 };
+use beep_app::App;
 use beep_mesh::machine;
 use beep_proto::watched;
 use beep_proto::{
@@ -351,7 +352,7 @@ pub async fn agent_follow(
             .ok_or_else(|| DesktopError::BadRequest("machine is not in the mesh".into()))?;
         let client = fleet.client(machine).await?;
         // A hidden window hears nothing until it shows again.
-        let mut window_shown = app.state::<OnScreen>().watch(window.label());
+        let mut window_shown = app.state::<App>().state::<OnScreen>().watch(window.label());
         let initial_shown = watched::read(&on_screen, |shown| *shown) && !hidden(&window_shown);
         let request = FollowSession {
             agent: Into::<AgentSlug>::into(agent),
@@ -527,7 +528,7 @@ pub async fn agent_follow(
                 }
                 Woke::Pace => {
                     if let Some(pushed) = pace.flush(Instant::now()) {
-                        on_event.send(pushed.into())?;
+                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
                     }
 
                     continue;
@@ -551,7 +552,7 @@ pub async fn agent_follow(
 
                     // Shown again: what was held goes at once.
                     if shown_now && let Some(pushed) = pace.flush(Instant::now()) {
-                        on_event.send(pushed.into())?;
+                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
                     }
 
                     continue;
@@ -572,7 +573,7 @@ pub async fn agent_follow(
                     }
 
                     if let Some(pushed) = pace.window(hidden, Instant::now()) {
-                        on_event.send(pushed.into())?;
+                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
                     }
 
                     continue;
@@ -683,7 +684,7 @@ pub async fn agent_follow(
             keeper.take(&pushed, Instant::now()).await;
 
             for pushed in pace.push(pushed, shown, Instant::now()) {
-                on_event.send(pushed.into())?;
+                on_event.send(pushed.into()).map_err(crate::host::failed)?;
             }
 
             if from_node && shown {

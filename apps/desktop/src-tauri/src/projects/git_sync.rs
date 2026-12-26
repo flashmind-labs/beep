@@ -9,6 +9,7 @@ use crate::{
         projections::GitStateRow,
     },
 };
+use beep_app::App;
 use beep_projects::{
     branches::switch_branch,
     checkout_sync::{Move, read_local_state, read_state, run_move},
@@ -20,6 +21,7 @@ use iroh::EndpointId;
 use serde::Serialize;
 use std::time::Duration;
 use tauri::AppHandle;
+use tauri::Manager;
 use tokio::time::timeout;
 
 /// Event fired with a `GitChanged` when a checkout's Git branch/ahead-behind projection changes
@@ -150,7 +152,7 @@ pub async fn project_git_state(
                             let row = GitRow::new(machine, cached);
                             let slot = format!("{project}:{machine}");
                             let _ = crate::store::on_screen::emit_keyed(
-                                &app,
+                                &app.state::<App>(),
                                 GIT_CHANGED,
                                 slot,
                                 GitChanged {
@@ -215,7 +217,7 @@ pub async fn project_git_state(
                     let row = GitRow::new(place_bg.machine, cached);
                     let slot = format!("{project_bg}:{}", place_bg.machine);
                     let _ = crate::store::on_screen::emit_keyed(
-                        &app_bg,
+                        &app_bg.state::<App>(),
                         GIT_CHANGED,
                         slot,
                         GitChanged {
@@ -313,7 +315,7 @@ pub async fn project_git_switch(
         .put((machine, place.folder), cached);
     let slot = format!("{project}:{machine}");
     let _ = crate::store::on_screen::emit_keyed(
-        &app,
+        &app.state::<App>(),
         GIT_CHANGED,
         slot,
         GitChanged {

@@ -1,5 +1,5 @@
 //! The views the window can be asked to open, as the bar, the tray, a notice or another window
-//! name them. Plain data: `center::open_on` carries them out.
+//! name them. Plain data: the command center carries them out.
 
 use beep_proto::{AgentNoticeKey, SessionId, node::agent::WorkPlace};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// over to.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum CenterTarget {
+pub enum CenterTarget {
     Home,
     Settings,
     Instructions,
@@ -37,22 +37,22 @@ pub(crate) enum CenterTarget {
 
 /// A CI run of a project: its id on `host`, as the Actions tile keys runs.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
-pub(crate) struct RunAt {
-    pub(crate) id: u64,
-    pub(crate) host: String,
+pub struct RunAt {
+    pub id: u64,
+    pub host: String,
 }
 
 /// A coding agent's session to open, shaped as the window's Running now
 /// row (`RunningAgent`) so it opens like one.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
-pub(crate) struct AgentTarget {
+pub struct AgentTarget {
     kind: String,
-    pub(crate) machine_id: String,
+    pub machine_id: String,
     machine_name: String,
-    pub(crate) id: SessionId,
+    pub id: SessionId,
     agent: String,
     title: Option<String>,
-    pub(crate) cwd: String,
+    pub cwd: String,
     status: String,
     doing: Option<String>,
     started_at: u64,
@@ -63,13 +63,13 @@ pub(crate) struct AgentTarget {
     reviewer: bool,
     /// Where it works now, so a project window recognizes a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) place: Option<WorkPlace>,
+    pub place: Option<WorkPlace>,
 }
 
 impl AgentTarget {
     /// Agent `agent`'s session `session` on machine `machine_id`, which
     /// waits on a question, boxed as `CenterTarget::Agent` holds it.
-    pub(crate) fn asking(
+    pub fn asking(
         machine_id: &str,
         machine_name: &str,
         agent: &str,
@@ -95,20 +95,20 @@ impl AgentTarget {
     }
 
     /// The same session, working in `cwd`.
-    pub(crate) fn in_folder(mut self: Box<Self>, cwd: &str) -> Box<Self> {
+    pub fn in_folder(mut self: Box<Self>, cwd: &str) -> Box<Self> {
         cwd.clone_into(&mut self.cwd);
         self
     }
 
     /// The same session, a temporary reviewer.
-    pub(crate) fn reviewing(mut self: Box<Self>) -> Box<Self> {
+    pub fn reviewing(mut self: Box<Self>) -> Box<Self> {
         self.reviewer = true;
         self
     }
 
     /// The session a coding-agent notice is about: asking while its
     /// question waits, idle once a turn ended.
-    pub(crate) fn notified(key: &AgentNoticeKey) -> Box<Self> {
+    pub fn notified(key: &AgentNoticeKey) -> Box<Self> {
         let mut target = Self::asking(
             &key.machine_id,
             &key.machine_name,

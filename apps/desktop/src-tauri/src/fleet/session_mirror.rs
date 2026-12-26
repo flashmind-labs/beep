@@ -8,6 +8,7 @@ use crate::store::{
     cache_view,
     view_cache::{View, ViewCache},
 };
+use beep_app::App;
 use beep_mesh::machine::listing::{Host, IDLE_SHOWN, Linked, apply_presence};
 use beep_proto::{
     AgentStatus, MachineSession, SessionId,
@@ -1463,7 +1464,7 @@ impl Outside for Desk {
             crate::fleet::view_signal::ring(app, crate::fleet::view_signal::Change::Edited);
 
             if let Err(e) = crate::store::on_screen::emit_keyed(
-                app,
+                &app.state::<App>(),
                 "sessions-changed",
                 session.to_string(),
                 session,

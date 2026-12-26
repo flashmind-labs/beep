@@ -11,6 +11,7 @@ use crate::{
     store::{lock, write_part},
     targets::{AgentTarget, CenterTarget, RunAt},
 };
+use beep_app::App;
 use beep_fleet::{Read, digest};
 use beep_proto::SessionId;
 use beep_proto::{
@@ -368,7 +369,8 @@ fn notes(app: &AppHandle) -> Arc<Notes> {
 
 /// Tells the windows and writes the file.
 fn changed(app: &AppHandle, notes: Arc<Notes>) {
-    if let Err(e) = crate::store::on_screen::emit_latest(app, "notes", notes.list()) {
+    if let Err(e) = crate::store::on_screen::emit_latest(&app.state::<App>(), "notes", notes.list())
+    {
         log::warn!("telling the windows about the notifications: {e}");
     }
 
@@ -641,7 +643,7 @@ pub fn notes_dismiss(app: AppHandle, notes: State<'_, Arc<Notes>>, ids: Vec<Stri
 /// `~/.claude/skills`, in Finder.
 #[tauri::command]
 pub fn skill_reveal(app: AppHandle, folder: String, name: String) -> Result<()> {
-    let home = app.path().home_dir()?;
+    let home = app.path().home_dir().map_err(crate::host::failed)?;
     let skill = match folder.strip_prefix("~/") {
         Some(rest) => home.join(rest).join(&name),
         None => PathBuf::from(&folder).join(&name),

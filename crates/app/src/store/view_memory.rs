@@ -1,7 +1,10 @@
 //! Per-session pane, diff and scroll memory, kept on disk in one file instead
 //! of WebView localStorage so it is not dropped when browser storage fills.
 
-use crate::error::{self, DesktopError};
+use crate::{
+    error::{self, DesktopError},
+    host::{App, State, View},
+};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +19,6 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 /// Raised whenever the file's own layout changes.
 const FORMAT: u32 = 1;
@@ -213,38 +215,36 @@ async fn write_later(memory: Arc<ViewMemory>) {
     }
 }
 
-fn emit_other_windows<T: Serialize + Clone>(
-    app: &AppHandle,
-    sender: &str,
-    event: &str,
-    payload: T,
-) {
-    for (label, target) in app.webview_windows() {
-        if label != sender {
-            let _ = target.emit(event, payload.clone());
+fn emit_other_windows(app: &App, sender: &str, event: &'static str, payload: impl Serialize) {
+    let Ok(payload) = serde_json::to_value(payload) else {
+        return;
+    };
+    let payload = Arc::new(payload);
+
+    for view in app.views() {
+        if view.label() != sender {
+            view.emit(event, &payload);
         }
     }
 }
 
 /// Every persisted view-memory entry, loaded once per window.
-#[tauri::command]
-pub fn view_memory_all(memory: State<'_, Arc<ViewMemory>>) -> BTreeMap<String, Value> {
+pub fn view_memory_all(memory: State<Arc<ViewMemory>>) -> BTreeMap<String, Value> {
     memory.all()
 }
 
 /// Persists one view-memory entry to disk and shares it with other windows.
-#[tauri::command]
 pub fn view_memory_set(
-    app: AppHandle,
-    window: WebviewWindow,
-    memory: State<'_, Arc<ViewMemory>>,
+    app: App,
+    window: View,
+    memory: State<Arc<ViewMemory>>,
     key: String,
     value: Value,
 ) -> error::Result<()> {
     check_entry(&key, &value)?;
     let (changed, schedule) = memory.set(key.clone(), value.clone());
     if schedule {
-        tauri::async_runtime::spawn(write_later(memory.inner().clone()));
+        tokio::spawn(write_later(memory.inner().clone()));
     }
     if changed {
         emit_other_windows(
@@ -258,11 +258,10 @@ pub fn view_memory_set(
 }
 
 /// Imports legacy view-memory entries for keys not yet on disk.
-#[tauri::command]
 pub fn view_memory_import(
-    app: AppHandle,
-    window: WebviewWindow,
-    memory: State<'_, Arc<ViewMemory>>,
+    app: App,
+    window: View,
+    memory: State<Arc<ViewMemory>>,
     entries: BTreeMap<String, Value>,
 ) -> error::Result<()> {
     let valid: BTreeMap<String, Value> = entries
@@ -274,7 +273,7 @@ pub fn view_memory_import(
     }
     let (added, schedule) = memory.import_missing(valid);
     if schedule {
-        tauri::async_runtime::spawn(write_later(memory.inner().clone()));
+        tokio::spawn(write_later(memory.inner().clone()));
     }
     for (key, value) in added {
         emit_other_windows(
@@ -288,11 +287,10 @@ pub fn view_memory_import(
 }
 
 /// Removes a session's view-memory entries (`prefix` and `<prefix>:*`).
-#[tauri::command]
 pub fn view_memory_forget(
-    app: AppHandle,
-    window: WebviewWindow,
-    memory: State<'_, Arc<ViewMemory>>,
+    app: App,
+    window: View,
+    memory: State<Arc<ViewMemory>>,
     prefix: String,
 ) -> error::Result<()> {
     if prefix.is_empty() || prefix.len() > MAX_KEY_BYTES {
@@ -303,7 +301,7 @@ pub fn view_memory_forget(
     }
     let (_, schedule) = memory.forget_prefix(&prefix);
     if schedule {
-        tauri::async_runtime::spawn(write_later(memory.inner().clone()));
+        tokio::spawn(write_later(memory.inner().clone()));
     }
     emit_other_windows(&app, window.label(), FORGOTTEN_EVENT, prefix);
     Ok(())

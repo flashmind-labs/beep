@@ -13,6 +13,7 @@ use crate::{
     platform::notify::{self, Action},
     targets::CenterTarget,
 };
+use beep_app::App;
 use beep_fleet::Read;
 use beep_mesh::machine::listing::Host;
 use beep_proto::{AgentNoticeKey, Notice};
@@ -124,7 +125,8 @@ pub(crate) async fn serve(app: AppHandle, mut direct: mpsc::Receiver<Direct>) {
             // meanwhile.
             Direct::Connected => {
                 settle = Instant::now() + SETTLE;
-                let _ = crate::store::on_screen::emit_latest(&app, "reconnected", ());
+                let _ =
+                    crate::store::on_screen::emit_latest(&app.state::<App>(), "reconnected", ());
             }
         }
     }

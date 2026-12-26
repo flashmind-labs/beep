@@ -2,14 +2,17 @@
 //! are hidden, minimized, covered or on another Space until they show again.
 
 use super::lock;
+use crate::{
+    error::{DesktopError, Result},
+    host::{App, View},
+};
 use beep_proto::watched;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::watch;
 
 const MAX_KEYED_PER_WINDOW: usize = 512;
@@ -115,14 +118,14 @@ impl HeldWindow {
 /// Whether each page was last told its window shows, `None` before it was told
 /// anything, plus coalesced events waiting for hidden windows to show again.
 #[derive(Default)]
-pub(crate) struct OnScreen {
+pub struct OnScreen {
     told: Mutex<HashMap<String, watch::Sender<Option<bool>>>>,
     held: Mutex<HashMap<String, HeldWindow>>,
 }
 
 impl OnScreen {
     /// Records that `label` shows or not, true if that changed.
-    pub(crate) fn record(&self, label: &str, shown: bool) -> bool {
+    pub fn record(&self, label: &str, shown: bool) -> bool {
         let mut told = lock(&self.told);
         let sender = told
             .entry(label.to_owned())
@@ -132,7 +135,7 @@ impl OnScreen {
 
     /// Whether window `label` was last told it is hidden; one never told is
     /// taken as shown.
-    pub(crate) fn is_hidden(&self, label: &str) -> bool {
+    pub fn is_hidden(&self, label: &str) -> bool {
         lock(&self.told)
             .get(label)
             .is_some_and(|shown| watched::read_sent(shown, |shown| *shown == Some(false)))
@@ -140,7 +143,7 @@ impl OnScreen {
 
     /// Whether window `label` shows, as it changes. The receiver closes with
     /// the window.
-    pub(crate) fn watch(&self, label: &str) -> watch::Receiver<Option<bool>> {
+    pub fn watch(&self, label: &str) -> watch::Receiver<Option<bool>> {
         lock(&self.told)
             .entry(label.to_owned())
             .or_insert_with(|| watch::Sender::new(None))
@@ -148,33 +151,33 @@ impl OnScreen {
     }
 
     /// The window closed for good.
-    pub(crate) fn clear(&self, label: &str) {
+    pub fn clear(&self, label: &str) {
         lock(&self.told).remove(label);
         lock(&self.held).remove(label);
     }
 
-    pub(crate) fn hold_latest(&self, label: &str, event: &'static str, payload: Value) {
+    pub fn hold_latest(&self, label: &str, event: &'static str, payload: Value) {
         lock(&self.held)
             .entry(label.to_owned())
             .or_default()
             .put_latest(event, payload);
     }
 
-    pub(crate) fn hold_keyed(&self, label: &str, event: &'static str, key: String, payload: Value) {
+    pub fn hold_keyed(&self, label: &str, event: &'static str, key: String, payload: Value) {
         lock(&self.held)
             .entry(label.to_owned())
             .or_default()
             .put_keyed(event, key, payload);
     }
 
-    pub(crate) fn hold_queued(&self, label: &str, event: &'static str, payload: Value) {
+    pub fn hold_queued(&self, label: &str, event: &'static str, payload: Value) {
         lock(&self.held)
             .entry(label.to_owned())
             .or_default()
             .push_queued(event, payload);
     }
 
-    pub(crate) fn take_held(&self, label: &str) -> Vec<(&'static str, Value)> {
+    pub fn take_held(&self, label: &str) -> Vec<(&'static str, Value)> {
         lock(&self.held)
             .remove(label)
             .map_or_else(Vec::new, HeldWindow::drain)
@@ -183,46 +186,59 @@ impl OnScreen {
 
 /// Whether a window `OnScreen::watch` follows is hidden. One never told is
 /// taken as shown.
-pub(crate) fn hidden(shown: &watch::Receiver<Option<bool>>) -> bool {
+pub fn hidden(shown: &watch::Receiver<Option<bool>>) -> bool {
     watched::read(shown, |shown| *shown == Some(false))
 }
 
-fn window_shown<R: Runtime>(app: &AppHandle<R>, label: &str, window: &WebviewWindow<R>) -> bool {
+fn window_shown(app: &App, view: &View) -> bool {
     let hidden_state = app
         .try_state::<OnScreen>()
-        .is_some_and(|told| told.is_hidden(label));
-    !hidden_state && window.is_visible().unwrap_or(true)
+        .is_some_and(|told| told.is_hidden(view.label()));
+    !hidden_state && view.is_visible()
+}
+
+/// Sends `event` to `view`, an error when it did not take it.
+fn send(view: &View, event: &'static str, payload: &Arc<Value>) -> Result<()> {
+    if view.emit(event, payload) {
+        return Ok(());
+    }
+
+    Err(DesktopError::Other(anyhow::anyhow!(
+        "sending {event} to {} failed",
+        view.label()
+    )))
+}
+
+fn to_payload(payload: impl Serialize) -> Result<Arc<Value>> {
+    Ok(Arc::new(
+        serde_json::to_value(payload).map_err(anyhow::Error::from)?,
+    ))
 }
 
 /// Delivers any events held for `label` while it was hidden.
-pub(crate) fn flush_held<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    let (Some(told), Some(window)) = (app.try_state::<OnScreen>(), app.get_webview_window(label))
-    else {
+pub fn flush_held(app: &App, label: &str) {
+    let (Some(told), Some(view)) = (app.try_state::<OnScreen>(), app.view(label)) else {
         return;
     };
 
     for (event, payload) in told.take_held(label) {
-        if let Err(e) = window.emit(event, payload) {
-            log::warn!("flushing held {event} to {label}: {e}");
+        if let Err(e) = send(&view, event, &Arc::new(payload)) {
+            log::warn!("flushing held events: {e}");
         }
     }
 }
 
 /// Sends `event` only to windows currently on screen; hidden windows drop it.
-pub(crate) fn emit_only_shown<R: Runtime, S: Serialize>(
-    app: &AppHandle<R>,
-    event: &'static str,
-    payload: S,
-) -> tauri::Result<()> {
-    let windows = app.webview_windows();
-    if windows.is_empty() {
+pub fn emit_only_shown(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
+    let views = app.views();
+    if views.is_empty() {
         return Ok(());
     }
 
-    let value = serde_json::to_value(payload)?;
-    for (label, window) in windows {
-        if window_shown(app, &label, &window) {
-            window.emit(event, &value)?;
+    let value = to_payload(payload)?;
+    for view in views {
+        if window_shown(app, &view) {
+            send(&view, event, &value)?;
         }
     }
 
@@ -231,23 +247,19 @@ pub(crate) fn emit_only_shown<R: Runtime, S: Serialize>(
 
 /// Sends `event` to shown windows now, and keeps only the newest payload for
 /// each hidden window until it shows again.
-pub(crate) fn emit_latest<R: Runtime, S: Serialize>(
-    app: &AppHandle<R>,
-    event: &'static str,
-    payload: S,
-) -> tauri::Result<()> {
-    let windows = app.webview_windows();
-    if windows.is_empty() {
+pub fn emit_latest(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
+    let views = app.views();
+    if views.is_empty() {
         return Ok(());
     }
 
-    let value = serde_json::to_value(payload)?;
+    let value = to_payload(payload)?;
     let told = app.try_state::<OnScreen>();
-    for (label, window) in windows {
-        if window_shown(app, &label, &window) {
-            window.emit(event, &value)?;
+    for view in views {
+        if window_shown(app, &view) {
+            send(&view, event, &value)?;
         } else if let Some(told) = &told {
-            told.hold_latest(&label, event, value.clone());
+            told.hold_latest(view.label(), event, Value::clone(&value));
         }
     }
 
@@ -256,25 +268,25 @@ pub(crate) fn emit_latest<R: Runtime, S: Serialize>(
 
 /// Sends `event` to shown windows now, and coalesces by `key` for each hidden
 /// window until it shows again.
-pub(crate) fn emit_keyed<R: Runtime, S: Serialize>(
-    app: &AppHandle<R>,
+pub fn emit_keyed(
+    app: &App,
     event: &'static str,
     key: impl Into<String>,
-    payload: S,
-) -> tauri::Result<()> {
-    let windows = app.webview_windows();
-    if windows.is_empty() {
+    payload: impl Serialize,
+) -> Result<()> {
+    let views = app.views();
+    if views.is_empty() {
         return Ok(());
     }
 
     let key = key.into();
-    let value = serde_json::to_value(payload)?;
+    let value = to_payload(payload)?;
     let told = app.try_state::<OnScreen>();
-    for (label, window) in windows {
-        if window_shown(app, &label, &window) {
-            window.emit(event, &value)?;
+    for view in views {
+        if window_shown(app, &view) {
+            send(&view, event, &value)?;
         } else if let Some(told) = &told {
-            told.hold_keyed(&label, event, key.clone(), value.clone());
+            told.hold_keyed(view.label(), event, key.clone(), Value::clone(&value));
         }
     }
 
@@ -283,23 +295,19 @@ pub(crate) fn emit_keyed<R: Runtime, S: Serialize>(
 
 /// Sends `event` to shown windows now, and queues each transition in order for
 /// hidden windows until they show again.
-pub(crate) fn emit_queued<R: Runtime, S: Serialize>(
-    app: &AppHandle<R>,
-    event: &'static str,
-    payload: S,
-) -> tauri::Result<()> {
-    let windows = app.webview_windows();
-    if windows.is_empty() {
+pub fn emit_queued(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
+    let views = app.views();
+    if views.is_empty() {
         return Ok(());
     }
 
-    let value = serde_json::to_value(payload)?;
+    let value = to_payload(payload)?;
     let told = app.try_state::<OnScreen>();
-    for (label, window) in windows {
-        if window_shown(app, &label, &window) {
-            window.emit(event, &value)?;
+    for view in views {
+        if window_shown(app, &view) {
+            send(&view, event, &value)?;
         } else if let Some(told) = &told {
-            told.hold_queued(&label, event, value.clone());
+            told.hold_queued(view.label(), event, Value::clone(&value));
         }
     }
 
@@ -308,30 +316,30 @@ pub(crate) fn emit_queued<R: Runtime, S: Serialize>(
 
 /// Sends `event` only to the windows in `holders`: immediately to shown ones,
 /// and coalesced by `key` for hidden ones.
-pub(crate) fn emit_to_holders<'a, R: Runtime, S: Serialize>(
-    app: &AppHandle<R>,
+pub fn emit_to_holders<'a>(
+    app: &App,
     holders: impl IntoIterator<Item = &'a str>,
     event: &'static str,
     key: impl Into<String>,
-    payload: S,
-) -> tauri::Result<()> {
+    payload: impl Serialize,
+) -> Result<()> {
     let holders: Vec<&str> = holders.into_iter().collect();
     if holders.is_empty() {
         return Ok(());
     }
 
     let key = key.into();
-    let value = serde_json::to_value(payload)?;
+    let value = to_payload(payload)?;
     let told = app.try_state::<OnScreen>();
     for holder in holders {
-        let Some(window) = app.get_webview_window(holder) else {
+        let Some(view) = app.view(holder) else {
             continue;
         };
 
-        if window_shown(app, holder, &window) {
-            window.emit(event, &value)?;
+        if window_shown(app, &view) {
+            send(&view, event, &value)?;
         } else if let Some(told) = &told {
-            told.hold_keyed(holder, event, key.clone(), value.clone());
+            told.hold_keyed(holder, event, key.clone(), Value::clone(&value));
         }
     }
 

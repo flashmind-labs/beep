@@ -8,6 +8,7 @@ use crate::store::{
     window_label::{Alone, alone},
 };
 use crate::{bar, beep::state::Prefs, error::Result};
+use beep_app::App;
 use serde::Deserialize;
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
@@ -70,12 +71,12 @@ fn frame<R: Runtime>(
 
 fn bring_up<R: Runtime>(window: &WebviewWindow<R>) -> Result<()> {
     #[cfg(desktop)]
-    if window.is_minimized()? {
-        window.unminimize()?;
+    if window.is_minimized().map_err(crate::host::failed)? {
+        window.unminimize().map_err(crate::host::failed)?;
     }
 
-    window.show()?;
-    window.set_focus()?;
+    window.show().map_err(crate::host::failed)?;
+    window.set_focus().map_err(crate::host::failed)?;
     Ok(())
 }
 
@@ -119,7 +120,7 @@ fn build<R: Runtime>(
     #[cfg(mobile)]
     let _ = restoring;
     join_dock(app);
-    let mut builder = crate::store::ui_storage::attach(
+    let mut builder = crate::host::attach_storage(
         app,
         crate::navigation::guard(WebviewWindowBuilder::new(
             app,
@@ -191,7 +192,8 @@ fn build<R: Runtime>(
             None => builder.inner_size(MIN_WIDTH, MIN_HEIGHT).center(),
         };
     }
-    let window = builder.build()?;
+    let window = builder.build().map_err(crate::host::failed)?;
+    crate::host::open_view(&app.state::<App>(), &window);
 
     if let Err(e) = watch_occlusion(&window) {
         log::warn!("watching whether {label} is covered: {e}");
@@ -218,7 +220,8 @@ fn build<R: Runtime>(
             {
                 log::warn!("focusing {}: {e}", window.label());
             }
-        })?;
+        })
+        .map_err(crate::host::failed)?;
         if is_alone {
             tell_windows(app, None);
         }
@@ -248,7 +251,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
         return build(app, LABEL, "Beep", 0.0, true, false);
     };
 
-    if !window.is_visible()? {
+    if !window.is_visible().map_err(crate::host::failed)? {
         join_dock(app);
         #[cfg(desktop)]
         if !crate::store::window_session::opens_on_active_desktop(app, LABEL) {
@@ -256,7 +259,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
             app.run_on_main_thread(move || {
                 crate::store::window_session::show_hidden_unfocused(&window);
                 tell(window.app_handle(), LABEL, on_screen(&window), Tell::Always);
-            })?;
+            })
+            .map_err(crate::host::failed)?;
             if let Err(e) = app.emit_to(LABEL, REOPENED_EVENT, ()) {
                 log::warn!("telling the command center it reopened: {e}");
             }
@@ -269,7 +273,8 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> Result<()> {
             let window = window.as_ref().window();
             app.run_on_main_thread(move || {
                 crate::store::window_session::opened(&window);
-            })?;
+            })
+            .map_err(crate::host::failed)?;
         }
         // WKWebView may still report a hidden window as visible, so the
         // page hears it from here.
@@ -322,7 +327,7 @@ pub(crate) fn hide_on_close<R: Runtime>(window: &Window<R>) -> bool {
 /// it (`hide_on_close`).
 #[tauri::command]
 pub fn center_close_window(window: Window) -> Result<()> {
-    Ok(window.close()?)
+    window.close().map_err(crate::host::failed)
 }
 
 /// Whether a command center window, the main one or a project's or chat's, is on
@@ -530,7 +535,7 @@ fn alone_windows<'a>(open: impl IntoIterator<Item = &'a str>, closing: Option<&s
 fn tell_windows<R: Runtime>(app: &AppHandle<R>, closing: Option<&str>) {
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
     let open = alone_windows(labels.iter().map(String::as_str), closing);
-    if let Err(e) = emit_latest(app, WINDOWS_EVENT, open) {
+    if let Err(e) = emit_latest(&app.state::<App>(), WINDOWS_EVENT, open) {
         log::warn!("telling windows which detached windows are open: {e}");
     }
 }
@@ -589,7 +594,7 @@ fn tell<R: Runtime>(app: &AppHandle<R>, label: &str, shown: bool, when: Tell) {
     }
 
     if shown {
-        flush_held(app, label);
+        flush_held(&app.state::<App>(), label);
     }
 }
 
@@ -791,7 +796,7 @@ fn watch_occlusion<R: Runtime>(_: &WebviewWindow<R>) -> Result<()> {
 /// Window `label` is gone: forgets what its page was told and stops
 /// watching it.
 pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    if let Some(told) = app.try_state::<OnScreen>() {
+    if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
         told.clear(label);
     }
 

@@ -95,7 +95,9 @@ pub async fn report_collect(
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
     };
     // Redaction runs regexes over every share's log: off the async workers.
-    let draft = spawn_blocking(move || draft("", period, since, sender, shares)).await?;
+    let draft = spawn_blocking(move || draft("", period, since, sender, shares))
+        .await
+        .map_err(crate::host::failed)?;
     Ok(draft.map_err(anyhow::Error::from)?)
 }
 
@@ -202,7 +204,8 @@ pub async fn report_send(fleet: State<'_, Arc<Fleet>>, draft: Draft, text: Strin
         draft.manifest.text = redact(&text)?;
         zip(&draft)
     })
-    .await?
+    .await
+    .map_err(crate::host::failed)?
     .map_err(anyhow::Error::from)?;
     let url = server_url().map_err(anyhow::Error::from)?;
     let receipt = send(&url, body, &fleet.secret_key())

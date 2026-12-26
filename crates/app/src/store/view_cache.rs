@@ -2,7 +2,10 @@
 //! at once. Only what the mesh lists goes in, never a key. A
 //! new app version keeps only the typed local search lists.
 
-use crate::error::{self, DesktopError};
+use crate::{
+    error::{self, DesktopError},
+    host::State,
+};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +20,6 @@ use std::{
     },
     time::Duration,
 };
-use tauri::State;
 
 /// Raised whenever the file's own layout changes.
 const FORMAT: u32 = 1;
@@ -198,7 +200,7 @@ fn read(path: &Path, app: &str) -> anyhow::Result<BTreeMap<View, Value>> {
 }
 
 /// `result`, kept as the latest `view` when it is an answer.
-pub(crate) fn kept<T: Serialize>(
+pub fn kept<T: Serialize>(
     cache: &Arc<ViewCache>,
     view: View,
     result: error::Result<T>,
@@ -213,7 +215,7 @@ pub(crate) fn kept<T: Serialize>(
 /// Keeps `value` as the latest `view` for the next window that opens. The
 /// file is written `WRITE_AFTER` later on a blocking thread, one write at a
 /// time, and on quitting.
-pub(crate) fn cache_view<T: Serialize>(cache: &Arc<ViewCache>, view: View, value: &T) {
+pub fn cache_view<T: Serialize>(cache: &Arc<ViewCache>, view: View, value: &T) {
     let value = match serde_json::to_value(value) {
         Ok(value) => value,
         Err(e) => {
@@ -223,7 +225,7 @@ pub(crate) fn cache_view<T: Serialize>(cache: &Arc<ViewCache>, view: View, value
     };
 
     if cache.put(view, value) {
-        tauri::async_runtime::spawn(write_later(cache.clone()));
+        tokio::spawn(write_later(cache.clone()));
     }
 }
 
@@ -238,8 +240,7 @@ async fn write_later(cache: Arc<ViewCache>) {
 
 /// What the window last drew, by view, for a window that opens to show
 /// before the machines answer.
-#[tauri::command]
-pub fn center_cached(cache: State<'_, Arc<ViewCache>>) -> Option<BTreeMap<View, Value>> {
+pub fn center_cached(cache: State<Arc<ViewCache>>) -> Option<BTreeMap<View, Value>> {
     let mut views = cache.views();
     // This side's own head starts, not the page's.
     views.remove(&View::AgentSessions);
@@ -253,8 +254,7 @@ pub fn center_cached(cache: State<'_, Arc<ViewCache>>) -> Option<BTreeMap<View, 
 const MAX_PAGES: usize = 4 * 1024 * 1024;
 
 /// Keeps project pages across windows and restarts.
-#[tauri::command]
-pub fn center_keep_pages(cache: State<'_, Arc<ViewCache>>, pages: Value) -> error::Result<()> {
+pub fn center_keep_pages(cache: State<Arc<ViewCache>>, pages: Value) -> error::Result<()> {
     let size = serde_json::to_vec(&pages)
         .map_err(anyhow::Error::from)?
         .len();

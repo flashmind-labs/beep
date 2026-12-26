@@ -27,6 +27,7 @@ use crate::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use beep_app::App;
 use beep_mesh::RETRY;
 use beep_proto::SessionId;
 use beep_proto::{
@@ -2142,7 +2143,7 @@ impl Link for MeshLink {
             // the machine's session as it was.
             let session = order.key.session.as_ref();
             let _ = crate::store::on_screen::emit_keyed(
-                &self.app,
+                &self.app.state::<App>(),
                 "sessions-changed",
                 session,
                 session,
@@ -2524,7 +2525,7 @@ fn lists(entry: &AgentEntry, message: &Message) -> bool {
 }
 
 fn emit(app: &AppHandle, changed: Changed) {
-    let _ = crate::store::on_screen::emit_queued(app, CHANGED, changed);
+    let _ = crate::store::on_screen::emit_queued(&app.state::<App>(), CHANGED, changed);
 }
 
 /// Whether `key` has sent rows or in-flight sends waiting for a session push to list them.

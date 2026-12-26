@@ -2,6 +2,10 @@
 //! WebKit while Tokio tasks stop, and `RunEvent::Exit` never calls `block_on`.
 
 use crate::store::lock;
+use beep_app::{
+    App,
+    store::{ui_storage::UiStorage, view_memory::ViewMemory},
+};
 use std::{
     fmt::Display,
     sync::{
@@ -360,9 +364,10 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
         return;
     }
 
+    let backend = app.state::<App>();
     app.state::<Arc<store::view_cache::ViewCache>>().flush();
-    app.state::<Arc<store::ui_storage::UiStorage>>().flush();
-    app.state::<Arc<store::view_memory::ViewMemory>>().flush();
+    backend.state::<Arc<UiStorage>>().flush();
+    backend.state::<Arc<ViewMemory>>().flush();
     app.state::<Arc<agents::outbox::Outbox>>().sync();
     app.state::<Arc<agents::starts::Starts>>().sync();
     #[cfg(desktop)]

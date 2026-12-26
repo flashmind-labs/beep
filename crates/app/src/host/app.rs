@@ -1,0 +1,151 @@
+//! The app as the backend sees it: what it holds, where it keeps files, and its
+//! open windows.
+
+use super::{
+    HostEvent,
+    view::{Listeners, Sink, View},
+};
+use crate::{
+    disk::lock,
+    error::{DesktopError, Result},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    any::{Any, TypeId, type_name},
+    collections::{BTreeMap, HashMap},
+    ops::Deref,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::mpsc;
+
+/// The folders the app keeps its files in.
+pub struct Dirs {
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub home: PathBuf,
+    pub downloads: PathBuf,
+}
+
+/// The app, cheap to clone.
+#[derive(Clone)]
+pub struct App(Arc<Inner>);
+
+struct Inner {
+    dirs: Dirs,
+    host: mpsc::UnboundedSender<HostEvent>,
+    states: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    views: Mutex<BTreeMap<String, View>>,
+    listeners: Arc<Listeners>,
+}
+
+/// A value the app holds.
+pub struct State<T>(Arc<T>);
+
+impl<T> State<T> {
+    pub fn inner(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Deref for State<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl App {
+    pub fn new(dirs: Dirs, host: mpsc::UnboundedSender<HostEvent>) -> Self {
+        Self(Arc::new(Inner {
+            dirs,
+            host,
+            states: Mutex::default(),
+            views: Mutex::default(),
+            listeners: Arc::default(),
+        }))
+    }
+
+    /// Holds `value` for the life of the app.
+    ///
+    /// # Panics
+    ///
+    /// When a `T` is held already: two owners of one state is a bug.
+    pub fn manage<T: Send + Sync + 'static>(&self, value: T) {
+        let held = lock(&self.0.states)
+            .insert(TypeId::of::<T>(), Arc::new(value))
+            .is_some();
+        assert!(!held, "{} is managed already", type_name::<T>());
+    }
+
+    /// The held `T`.
+    ///
+    /// # Panics
+    ///
+    /// When none is held: the app's setup manages every state before it is read.
+    pub fn state<T: Send + Sync + 'static>(&self) -> State<T> {
+        self.try_state()
+            .unwrap_or_else(|| panic!("no {} is managed", type_name::<T>()))
+    }
+
+    pub fn try_state<T: Send + Sync + 'static>(&self) -> Option<State<T>> {
+        let held = lock(&self.0.states).get(&TypeId::of::<T>()).cloned()?;
+        held.downcast().ok().map(State)
+    }
+
+    pub fn dirs(&self) -> &Dirs {
+        &self.0.dirs
+    }
+
+    /// Asks the host for `event`. A host that stopped following drops it.
+    pub fn tell(&self, event: HostEvent) {
+        let _ = self.0.host.send(event);
+    }
+
+    /// Opens the view of window `label`, which hears through `sink`.
+    pub fn open_view(&self, label: &str, sink: Sink) -> View {
+        let view = View::new(label, sink, self.0.listeners.clone());
+        lock(&self.0.views).insert(label.to_owned(), view.clone());
+        view
+    }
+
+    pub fn close_view(&self, label: &str) {
+        lock(&self.0.views).remove(label);
+    }
+
+    pub fn view(&self, label: &str) -> Option<View> {
+        lock(&self.0.views).get(label).cloned()
+    }
+
+    pub fn views(&self) -> Vec<View> {
+        lock(&self.0.views).values().cloned().collect()
+    }
+
+    /// Sends `event` to every view, shown or not, and to its listeners once.
+    pub fn emit(&self, event: &'static str, payload: impl Serialize) -> Result<()> {
+        let payload = Arc::new(serde_json::to_value(payload).map_err(anyhow::Error::from)?);
+        let mut failed = None;
+
+        for view in self.views() {
+            if !view.send(event, &payload) {
+                failed = Some(view);
+            }
+        }
+        self.0.listeners.hear(event, &payload);
+
+        match failed {
+            Some(view) => Err(DesktopError::Other(anyhow::anyhow!(
+                "sending {event} to {} failed",
+                view.label()
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Calls `heard` with each payload of `event` the app or one of its views sends.
+    pub fn listen(&self, event: &'static str, heard: impl Fn(&Value) + Send + Sync + 'static) {
+        self.0.listeners.add(event, Arc::new(heard));
+    }
+}

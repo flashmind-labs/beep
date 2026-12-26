@@ -1,6 +1,7 @@
 //! This computer's key: in the Keychain on an iPhone, elsewhere in a file
 //! only the user can read.
 
+use crate::host::App;
 use anyhow::{Context, Result};
 use beep_proto::MAX_MACHINE_NAME;
 use iroh::SecretKey;
@@ -12,7 +13,6 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager};
 
 /// The key's 32 bytes, which never print.
 pub type Identity = SecretBox<[u8; 32]>;
@@ -60,8 +60,8 @@ pub fn secret_key(identity: &Identity) -> SecretKey {
 }
 
 /// Beep's folder under Application Support, made on first use.
-pub fn data_dir(app: &AppHandle) -> Result<PathBuf> {
-    let dir = app.path().app_data_dir()?;
+pub fn data_dir(app: &App) -> Result<PathBuf> {
+    let dir = app.dirs().data.clone();
     fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
     Ok(dir)
 }

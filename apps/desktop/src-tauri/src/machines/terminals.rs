@@ -770,14 +770,14 @@ impl OutputBatch {
                 .collect(),
         };
         for event in events {
-            on_event.send(event.body()?)?;
+            on_event.send(event.body()?).map_err(crate::host::failed)?;
         }
         Ok(())
     }
 
     fn flush(&mut self, on_event: &Channel<InvokeResponseBody>) -> Result<()> {
         if let Some(event) = self.take(Instant::now()) {
-            on_event.send(event.body()?)?;
+            on_event.send(event.body()?).map_err(crate::host::failed)?;
         }
         Ok(())
     }
@@ -833,7 +833,9 @@ pub async fn terminal_attach(
     let (tx, mut rx) = match attach(&fleet, id, from, cols, rows).await? {
         Opened::Live { tx, rx } => (tx, rx),
         Opened::Over(event) => {
-            on_event.send(TermEvent::from(event).body()?)?;
+            on_event
+                .send(TermEvent::from(event).body()?)
+                .map_err(crate::host::failed)?;
             return Ok(());
         }
     };
@@ -854,7 +856,9 @@ pub async fn terminal_attach(
         return Ok(());
     }
 
-    on_event.send(TermEvent::Attached.body()?)?;
+    on_event
+        .send(TermEvent::Attached.body()?)
+        .map_err(crate::host::failed)?;
     let ended = |state| TerminalEvent::Ended { state };
     let mut batch = OutputBatch::default();
     let writes = send_pty_inputs(tx, input);

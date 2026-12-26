@@ -1,9 +1,10 @@
 //! The bar's window: showing it on the screen under the mouse, sizing it to
 //! the page, and handing focus back when it hides.
 
-#[cfg(desktop)]
 use crate::store::on_screen::flush_held;
 use crate::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
+#[cfg(desktop)]
+use beep_app::App;
 #[cfg(desktop)]
 use std::sync::{
     Mutex,
@@ -83,7 +84,7 @@ fn present<R: Runtime>(app: &AppHandle<R>, bar: &WebviewWindow<R>, view: Option<
         log::warn!("placing the bar: {e}");
     }
 
-    if let Some(told) = app.try_state::<OnScreen>() {
+    if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
         told.record(LABEL, true);
     }
 
@@ -91,7 +92,7 @@ fn present<R: Runtime>(app: &AppHandle<R>, bar: &WebviewWindow<R>, view: Option<
     activate();
     let _ = bar.set_focus();
     let _ = app.emit_to(LABEL, "bar-shown", view);
-    flush_held(app, LABEL);
+    flush_held(&app.state::<App>(), LABEL);
 }
 
 /// Finishes showing the bar once its lazily built page has loaded its listeners.
@@ -110,7 +111,7 @@ pub(crate) fn on_load<R: Runtime>(webview: &Webview<R>) {
     }
 
     if !is_open(app) {
-        if let Some(told) = app.try_state::<OnScreen>() {
+        if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
             told.record(LABEL, false);
         }
         let _ = app.emit_to(LABEL, "bar-hidden", ());
@@ -152,7 +153,7 @@ pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     }
 
     if let Some(bar) = window(app) {
-        if let Some(told) = app.try_state::<OnScreen>() {
+        if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
             told.record(LABEL, false);
         }
         let _ = bar.hide();
@@ -220,7 +221,7 @@ fn resize<R: Runtime>(app: &AppHandle<R>, height: f64) -> tauri::Result<()> {
 /// `height` is the page's, so the window takes it zoomed.
 #[tauri::command]
 pub fn resize_bar(app: AppHandle, prefs: State<'_, Prefs>, height: f64) -> Result<()> {
-    Ok(resize(&app, height * prefs.zoom().factor())?)
+    resize(&app, height * prefs.zoom().factor()).map_err(crate::host::failed)
 }
 
 #[tauri::command]
@@ -230,7 +231,7 @@ pub fn hide_bar(app: AppHandle) {
 
 #[cfg(desktop)]
 pub(crate) fn build<R: Runtime>(app: &AppHandle<R>) -> anyhow::Result<()> {
-    if let Some(told) = app.try_state::<OnScreen>() {
+    if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
         told.record(LABEL, false);
     }
     let bar = app
@@ -240,10 +241,11 @@ pub(crate) fn build<R: Runtime>(app: &AppHandle<R>) -> anyhow::Result<()> {
         .iter()
         .find(|window| window.label == LABEL)
         .ok_or_else(|| anyhow::anyhow!("bar window config missing"))?;
-    crate::store::ui_storage::attach(
+    let window = crate::host::attach_storage(
         app,
         crate::navigation::guard(tauri::WebviewWindowBuilder::from_config(app, bar)?),
     )
     .build()?;
+    crate::host::open_view(&app.state::<App>(), &window);
     Ok(())
 }

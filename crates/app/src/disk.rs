@@ -8,12 +8,12 @@ use std::{
     thread,
 };
 
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Spawns a named background disk-writer thread reading items from a channel.
-pub(crate) fn spawn_worker<T: Send + 'static>(
+pub fn spawn_worker<T: Send + 'static>(
     name: impl Into<String>,
     run: impl FnOnce(mpsc::Receiver<T>) + Send + 'static,
 ) -> mpsc::Sender<T> {
@@ -30,7 +30,7 @@ pub(crate) fn spawn_worker<T: Send + 'static>(
 
 /// Writes `bytes` to `path` through a `.part` sibling so a reader never sees
 /// half of it.
-pub(crate) fn write_part(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+pub fn write_part(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
     }

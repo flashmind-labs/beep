@@ -20,10 +20,10 @@ tauri-build.workspace = true
 sparkle = ["dep:tauri-plugin-sparkle-updater"]
 
 [dependencies]
-ammonia = { workspace = true }
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+beep-app.workspace = true
 beep-fleet.workspace = true
 beep-mesh.workspace = true
 beep-node.workspace = true
@@ -42,8 +42,6 @@ metrics.workspace = true
 metrics-exporter-prometheus = { workspace = true }
 open.workspace = true
 percent-encoding.workspace = true
-pulldown-cmark = { workspace = true, features = ["html"] }
-pulldown-latex = { workspace = true }
 qrcode = { workspace = true, features = ["svg"] }
 regex.workspace = true
 reqwest = { workspace = true, features = ["json"] }
@@ -108,11 +106,9 @@ tauri-plugin-haptics.workspace = true
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-qr-scan.workspace = true
 
-# The iPhone keeps its key in the Keychain.
 [target.'cfg(target_os = "ios")'.dependencies]
 # The camera scans the pairing QR code.
 tauri-plugin-barcode-scanner.workspace = true
-security-framework.workspace = true
 # Removes the web view's bar above the keyboard.
 objc2.workspace = true
 

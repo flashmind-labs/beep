@@ -5,11 +5,10 @@ mod bar;
 mod beep;
 mod center;
 mod chat;
-mod error;
 mod fleet;
 mod home;
+mod host;
 mod machines;
-mod markdown;
 mod navigation;
 mod notes;
 mod notices;
@@ -22,12 +21,13 @@ mod quit;
 mod report;
 mod settings;
 mod store;
-mod targets;
 mod tray;
 mod views;
 
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
+use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
+pub(crate) use beep_app::{error, markdown, targets};
 use beep_proto::port::bind_endpoint;
 use fleet::Fleet;
 #[cfg(desktop)]
@@ -198,6 +198,7 @@ pub fn run() {
             WindowEvent::Destroyed => {
                 let app = window.app_handle();
                 let label = window.label();
+                app.state::<beep_app::App>().close_view(label);
                 app.state::<agents::kept_transcripts::AgentsShown>()
                     .clear(label);
                 app.state::<agents::follow::Follows>().clear(label);
@@ -400,16 +401,6 @@ pub fn run() {
             center::targets::center_open_other,
             center::targets::center_pending,
             center::usage::usage_get,
-            store::view_cache::center_cached,
-            store::view_cache::center_keep_pages,
-            store::ui_storage::ui_storage_all,
-            store::ui_storage::ui_storage_set,
-            store::ui_storage::ui_storage_remove,
-            store::ui_storage::ui_storage_import,
-            store::view_memory::view_memory_all,
-            store::view_memory::view_memory_set,
-            store::view_memory::view_memory_import,
-            store::view_memory::view_memory_forget,
             center::window::center_close_window,
             center::targets::center_open_window,
             center::window::center_open_windows,
@@ -708,7 +699,19 @@ fn counted(
 ) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     move |invoke| {
         let name = invoke.message.command().to_owned();
-        let handled = handler(invoke);
+        // The backend's commands first: the rest are Tauri's own.
+        let backend = invoke
+            .message
+            .webview_ref()
+            .try_state::<beep_app::App>()
+            .map(|backend| backend.inner().clone());
+        let handled = match backend {
+            Some(backend) => match host::dispatch(&backend, invoke) {
+                Some(invoke) => handler(invoke),
+                None => true,
+            },
+            None => handler(invoke),
+        };
 
         if handled {
             metrics::counter!("beep_command_total", "name" => name).increment(1);
@@ -723,10 +726,11 @@ fn setup(
     #[cfg(desktop)] recorder: std::thread::JoinHandle<anyhow::Result<PrometheusHandle>>,
 ) -> anyhow::Result<()> {
     platform::startup::stage("setup");
+    let backend = host::start(app.handle())?;
+    app.manage(backend.clone());
     // Kept as state so it lives as long as the app.
     #[cfg(target_os = "android")]
-    if let Some(guard) = platform::logfile::start_android(&beep::identity::data_dir(app.handle())?)
-    {
+    if let Some(guard) = platform::logfile::start_android(&beep::identity::data_dir(&backend)?) {
         app.manage(std::sync::Mutex::new(guard));
     }
     let (actions, asked) = platform::notify::Actions::new();
@@ -761,16 +765,13 @@ fn setup(
     #[cfg(mobile)]
     let as_login_item = false;
 
-    let dir = beep::identity::data_dir(&handle)?;
-    let ui_storage = Arc::new(store::ui_storage::UiStorage::load(
-        dir.join("ui-storage.json"),
-    ));
-    app.manage(ui_storage);
+    let dir = beep::identity::data_dir(&backend)?;
+    backend.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
     #[cfg(desktop)]
     app.manage(store::window_session::WindowSession::load(
         dir.join("windows.json"),
     ));
-    app.manage(center::window::OnScreen::default());
+    backend.manage(center::window::OnScreen::default());
     // Opened by the user, not as a login item: show the window. It is made first, so its
     // page's process starts while the rest is set up; the page asks for nothing before then.
     #[cfg(desktop)]
@@ -792,17 +793,16 @@ fn setup(
         dir.join("views.json"),
         env!("CARGO_PKG_VERSION"),
     ));
-    let view_memory = Arc::new(store::view_memory::ViewMemory::load(
-        dir.join("view-memory.json"),
-    ));
+    backend.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
 
     let palette_store = palette_store::PaletteStore::load(&views);
     app.manage(palette::PaletteCache::load(&palette_store)?);
     app.manage(palette_store);
     #[cfg(desktop)]
     app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
+    // Held by both until the commands that read it through Tauri have moved.
+    backend.manage(views.clone());
     app.manage(views);
-    app.manage(view_memory);
     app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
         dir.join("transcripts"),
     )));

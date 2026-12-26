@@ -80,9 +80,11 @@ fn logical_size(app: &AppHandle, height: f64) -> LogicalSize<f64> {
 /// Moves `window` to `pos` in desktop units.
 fn set_position(window: &WebviewWindow, pos: PhysicalPosition<i32>) -> Result<()> {
     if cfg!(target_os = "macos") {
-        window.set_position(LogicalPosition::new(f64::from(pos.x), f64::from(pos.y)))?;
+        window
+            .set_position(LogicalPosition::new(f64::from(pos.x), f64::from(pos.y)))
+            .map_err(crate::host::failed)?;
     } else {
-        window.set_position(pos)?;
+        window.set_position(pos).map_err(crate::host::failed)?;
     }
 
     Ok(())
@@ -90,9 +92,12 @@ fn set_position(window: &WebviewWindow, pos: PhysicalPosition<i32>) -> Result<()
 
 /// Where `window` is, in desktop units.
 fn position(window: &WebviewWindow) -> Result<PhysicalPosition<i32>> {
-    let at = window.outer_position()?;
+    let at = window.outer_position().map_err(crate::host::failed)?;
 
-    Ok(desk_position(at, window.scale_factor()?))
+    Ok(desk_position(
+        at,
+        window.scale_factor().map_err(crate::host::failed)?,
+    ))
 }
 
 /// A window position the system reports in physical pixels at `scale`, in desktop units.
@@ -108,12 +113,12 @@ fn desk_position(at: PhysicalPosition<i32>, scale: f64) -> PhysicalPosition<i32>
 /// Shows the voice window, building it the first time. The page starts the session itself.
 pub(crate) fn open(app: &AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window(LABEL) {
-        window.show()?;
+        window.show().map_err(crate::host::failed)?;
         return Ok(());
     }
 
     let size = logical_size(app, MIN_HEIGHT);
-    let builder = crate::store::ui_storage::attach(
+    let builder = crate::host::attach_storage(
         app,
         crate::navigation::guard(WebviewWindowBuilder::new(
             app,
@@ -136,14 +141,15 @@ pub(crate) fn open(app: &AppHandle) -> Result<()> {
     .visible(false);
     #[cfg(target_os = "macos")]
     let builder = builder.background_throttling(BackgroundThrottlingPolicy::Disabled);
-    let window = builder.build()?;
+    let window = builder.build().map_err(crate::host::failed)?;
+    crate::host::open_view(&app.state::<beep_app::App>(), &window);
     voice::window_built();
 
-    window.set_focusable(false)?;
+    window.set_focusable(false).map_err(crate::host::failed)?;
     let wanted = app.state::<Prefs>().voice_window();
     place(app, &window, wanted, MIN_HEIGHT, None)?;
-    window.show()?;
-    app.emit(EVENT, true)?;
+    window.show().map_err(crate::host::failed)?;
+    app.emit(EVENT, true).map_err(crate::host::failed)?;
 
     Ok(())
 }
@@ -159,7 +165,7 @@ fn place(
     screen: Option<Monitor>,
 ) -> Result<()> {
     let Some(start) = wanted else {
-        let Some(monitor) = app.primary_monitor()? else {
+        let Some(monitor) = app.primary_monitor().map_err(crate::host::failed)? else {
             return Ok(());
         };
         let (origin, extent) = work_area(&monitor);
@@ -173,16 +179,22 @@ fn place(
     };
     let monitor = match screen {
         Some(monitor) => Some(monitor),
-        None => app.available_monitors()?.into_iter().find(|monitor| {
-            let size = card_size(app, monitor, height);
-            let centre =
-                PhysicalPosition::new(start.x + px(size.width / 2), start.y + px(size.height / 2));
-            let (origin, extent) = in_units(monitor, *monitor.position(), *monitor.size());
+        None => app
+            .available_monitors()
+            .map_err(crate::host::failed)?
+            .into_iter()
+            .find(|monitor| {
+                let size = card_size(app, monitor, height);
+                let centre = PhysicalPosition::new(
+                    start.x + px(size.width / 2),
+                    start.y + px(size.height / 2),
+                );
+                let (origin, extent) = in_units(monitor, *monitor.position(), *monitor.size());
 
-            holds(&origin, &extent, centre)
-        }),
+                holds(&origin, &extent, centre)
+            }),
     };
-    let Some(monitor) = monitor.or(app.primary_monitor()?) else {
+    let Some(monitor) = monitor.or(app.primary_monitor().map_err(crate::host::failed)?) else {
         return Ok(());
     };
     let size = card_size(app, &monitor, height);
@@ -269,7 +281,7 @@ pub fn voice_orb_close(app: AppHandle, voices: State<'_, Voices>) -> Result<()> 
     voices.clear(LABEL);
 
     if let Some(window) = app.get_webview_window(LABEL) {
-        window.close()?;
+        window.close().map_err(crate::host::failed)?;
     }
 
     Ok(())
@@ -290,17 +302,24 @@ pub fn voice_orb_fit(app: AppHandle, height: f64) -> Result<()> {
     };
     let size = logical_size(&app, height);
     let now = window
-        .inner_size()?
-        .to_logical::<f64>(window.scale_factor()?);
+        .inner_size()
+        .map_err(crate::host::failed)?
+        .to_logical::<f64>(window.scale_factor().map_err(crate::host::failed)?);
 
     if (now.width - size.width).abs() < 1.0 && (now.height - size.height).abs() < 1.0 {
         return Ok(());
     }
 
     let at = position(&window)?;
-    window.set_size(size)?;
+    window.set_size(size).map_err(crate::host::failed)?;
 
-    place(&app, &window, Some(at), height, window.current_monitor()?)
+    place(
+        &app,
+        &window,
+        Some(at),
+        height,
+        window.current_monitor().map_err(crate::host::failed)?,
+    )
 }
 
 #[cfg(test)]

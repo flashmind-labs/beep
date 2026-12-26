@@ -72,12 +72,6 @@ impl From<beep_fleet::FleetError> for DesktopError {
     }
 }
 
-impl From<tauri::Error> for DesktopError {
-    fn from(e: tauri::Error) -> Self {
-        Self::Other(e.into())
-    }
-}
-
 impl From<std::io::Error> for DesktopError {
     fn from(e: std::io::Error) -> Self {
         Self::Other(e.into())
@@ -93,7 +87,7 @@ impl Serialize for DesktopError {
 pub type Result<T, E = DesktopError> = std::result::Result<T, E>;
 
 /// A machine's reason on its own, without the "bad request:" before it.
-pub(crate) fn plain(e: DesktopError) -> DesktopError {
+pub fn plain(e: DesktopError) -> DesktopError {
     match e {
         DesktopError::Api(ApiError::BadRequest { message }) => DesktopError::BadRequest(message),
         other => other,

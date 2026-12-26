@@ -24,6 +24,7 @@ use crate::{
         session_mirror::{NotAStart, SessionMirror, StartId, closed},
     },
 };
+use beep_app::App;
 use beep_mesh::RETRY;
 use beep_node::tags::title;
 use beep_proto::SessionId;
@@ -589,7 +590,9 @@ impl Link for MeshLink {
             session: started.session.into(),
         };
 
-        if let Err(e) = crate::store::on_screen::emit_queued(&self.app, STARTED, event) {
+        if let Err(e) =
+            crate::store::on_screen::emit_queued(&self.app.state::<App>(), STARTED, event)
+        {
             log::warn!("could not tell the windows a session started: {e}");
         }
 
@@ -619,7 +622,9 @@ impl Link for MeshLink {
 /// Has the windows read their session lists again.
 fn sessions_changed(app: &AppHandle, id: StartId) {
     let id = id.to_string();
-    if let Err(e) = crate::store::on_screen::emit_keyed(app, SESSIONS_CHANGED, id.clone(), id) {
+    if let Err(e) =
+        crate::store::on_screen::emit_keyed(&app.state::<App>(), SESSIONS_CHANGED, id.clone(), id)
+    {
         log::warn!("could not tell the windows a start changed: {e}");
     }
 

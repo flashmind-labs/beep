@@ -15,6 +15,7 @@ use crate::{
     },
     machines::{Registry, Unfollow},
 };
+use beep_app::App;
 use beep_proto::{
     ApiError,
     node::{
@@ -129,7 +130,11 @@ pub async fn device_list(
             let fleet_arc = fleet_arc.clone();
             async move {
                 let notify = move || {
-                    let _ = crate::store::on_screen::emit_latest(&app, "devices-changed", ());
+                    let _ = crate::store::on_screen::emit_latest(
+                        &app.state::<App>(),
+                        "devices-changed",
+                        (),
+                    );
                 };
                 let fleet_fetch = fleet_arc.clone();
                 let outcome = read_devices(
@@ -520,11 +525,13 @@ pub async fn device_attach(
         return Ok(());
     }
 
-    on_event.send(ScreenEvent::Attached.body()?)?;
+    on_event
+        .send(ScreenEvent::Attached.body()?)
+        .map_err(crate::host::failed)?;
     let lost = format!("Lost the connection to {}.", fleet.name_of(machine));
 
     let send = |event: ScreenEvent| {
-        on_event.send(event.body()?)?;
+        on_event.send(event.body()?).map_err(crate::host::failed)?;
         Ok(())
     };
     if video {

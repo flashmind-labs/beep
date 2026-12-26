@@ -197,7 +197,11 @@ pub async fn agent_file_open(
         return Ok(());
     }
 
-    let dir = app.path().app_cache_dir()?.join("agent-files");
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(crate::host::failed)?
+        .join("agent-files");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(anyhow::Error::from)?;

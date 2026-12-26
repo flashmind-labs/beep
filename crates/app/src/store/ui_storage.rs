@@ -1,7 +1,10 @@
 //! UI preferences, layout state, drafts and picks kept on disk in one file
 //! instead of WebView localStorage so browser storage quotas never drop state.
 
-use crate::error::{self, DesktopError};
+use crate::{
+    error::{self, DesktopError},
+    host::{App, State, View},
+};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,7 +18,6 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow, WebviewWindowBuilder};
 
 /// Raised whenever the file's own layout changes.
 const FORMAT: u32 = 1;
@@ -180,18 +182,6 @@ impl UiStorage {
     }
 }
 
-/// Seeds a webview window builder with the current disk-backed UI storage snapshot.
-pub(crate) fn attach<'a, R: Runtime, M: Manager<R>>(
-    app: &AppHandle<R>,
-    builder: WebviewWindowBuilder<'a, R, M>,
-) -> WebviewWindowBuilder<'a, R, M> {
-    if let Some(storage) = app.try_state::<Arc<UiStorage>>() {
-        builder.initialization_script(storage.init_script())
-    } else {
-        builder
-    }
-}
-
 fn read(path: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -235,33 +225,36 @@ async fn write_later(storage: Arc<UiStorage>) {
     }
 }
 
-fn emit_other_windows(app: &AppHandle, sender: &str, payload: StorageChanged) {
-    for (label, target) in app.webview_windows() {
-        if label != sender {
-            let _ = target.emit(CHANGED_EVENT, payload.clone());
+fn emit_other_windows(app: &App, sender: &str, payload: StorageChanged) {
+    let Ok(payload) = serde_json::to_value(payload) else {
+        return;
+    };
+    let payload = Arc::new(payload);
+
+    for view in app.views() {
+        if view.label() != sender {
+            view.emit(CHANGED_EVENT, &payload);
         }
     }
 }
 
 /// Every persisted UI storage entry, loaded once per window.
-#[tauri::command]
-pub fn ui_storage_all(storage: State<'_, Arc<UiStorage>>) -> BTreeMap<String, String> {
+pub fn ui_storage_all(storage: State<Arc<UiStorage>>) -> BTreeMap<String, String> {
     storage.all()
 }
 
 /// Persists one UI storage entry to disk and shares it with other windows.
-#[tauri::command]
 pub fn ui_storage_set(
-    app: AppHandle,
-    window: WebviewWindow,
-    storage: State<'_, Arc<UiStorage>>,
+    app: App,
+    window: View,
+    storage: State<Arc<UiStorage>>,
     key: String,
     value: String,
 ) -> error::Result<()> {
     check_entry(&key, &value)?;
     let (changed, schedule) = storage.set(key.clone(), value.clone());
     if schedule {
-        tauri::async_runtime::spawn(write_later(storage.inner().clone()));
+        tokio::spawn(write_later(storage.inner().clone()));
     }
     if changed {
         emit_other_windows(
@@ -277,17 +270,16 @@ pub fn ui_storage_set(
 }
 
 /// Removes one UI storage entry from disk and shares the removal with other windows.
-#[tauri::command]
 pub fn ui_storage_remove(
-    app: AppHandle,
-    window: WebviewWindow,
-    storage: State<'_, Arc<UiStorage>>,
+    app: App,
+    window: View,
+    storage: State<Arc<UiStorage>>,
     key: String,
 ) -> error::Result<()> {
     check_key(&key)?;
     let (removed, schedule) = storage.remove(&key);
     if schedule {
-        tauri::async_runtime::spawn(write_later(storage.inner().clone()));
+        tokio::spawn(write_later(storage.inner().clone()));
     }
     if removed {
         emit_other_windows(&app, window.label(), StorageChanged { key, value: None });
@@ -296,11 +288,10 @@ pub fn ui_storage_remove(
 }
 
 /// Imports legacy UI storage entries for keys not yet on disk.
-#[tauri::command]
 pub fn ui_storage_import(
-    app: AppHandle,
-    window: WebviewWindow,
-    storage: State<'_, Arc<UiStorage>>,
+    app: App,
+    window: View,
+    storage: State<Arc<UiStorage>>,
     entries: BTreeMap<String, String>,
 ) -> error::Result<()> {
     let valid: BTreeMap<String, String> = entries
@@ -312,7 +303,7 @@ pub fn ui_storage_import(
     }
     let (added, schedule) = storage.import_missing(valid);
     if schedule {
-        tauri::async_runtime::spawn(write_later(storage.inner().clone()));
+        tokio::spawn(write_later(storage.inner().clone()));
     }
     for (key, value) in added {
         emit_other_windows(

@@ -9,6 +9,7 @@ use super::{
     session_mirror::SessionMirror,
 };
 use crate::error::{DesktopError, Result};
+use beep_app::App;
 use beep_mesh::{
     PeerClient, RETRY,
     machine::{
@@ -149,7 +150,11 @@ fn on_settled(
         JobKind::DevicePower { .. } => {
             fleet.projections().devices.forget(&machine);
             if let Some(app) = app {
-                let _ = crate::store::on_screen::emit_latest(app, "devices-changed", ());
+                let _ = crate::store::on_screen::emit_latest(
+                    &app.state::<App>(),
+                    "devices-changed",
+                    (),
+                );
             }
         }
         JobKind::SetSearch { .. } if !ok => {

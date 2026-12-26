@@ -573,14 +573,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "beep-app"
+version = "0.1.0"
+dependencies = [
+ "ammonia",
+ "anyhow",
+ "beep-fleet",
+ "beep-mesh",
+ "beep-proto",
+ "bytes",
+ "futures",
+ "heck 0.5.0",
+ "iroh",
+ "log",
+ "metrics",
+ "pulldown-cmark",
+ "pulldown-latex",
+ "secrecy",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "beep-desktop"
 version = "0.11.36"
 dependencies = [
- "ammonia",
  "anyhow",
  "arboard",
  "async-trait",
  "base64 0.23.1",
+ "beep-app",
  "beep-fleet",
  "beep-mesh",
  "beep-node",
@@ -619,8 +645,6 @@ dependencies = [
  "objc2-screen-capture-kit",
  "open",
  "percent-encoding",
- "pulldown-cmark",
- "pulldown-latex",
  "qrcode",
  "regex",
  "reqwest",
@@ -628,7 +652,6 @@ dependencies = [
  "rusqlite",
  "rust_decimal",
  "secrecy",
- "security-framework",
  "semver",
  "serde",
  "serde_bytes",

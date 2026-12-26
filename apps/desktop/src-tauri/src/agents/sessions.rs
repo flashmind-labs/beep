@@ -23,6 +23,7 @@ use crate::{
     markdown,
     projects::known,
 };
+use beep_app::App;
 use beep_mesh::machine::sessions::{self, NodeWork};
 use beep_node::tags::own_words;
 use beep_proto::SessionId;
@@ -440,9 +441,12 @@ pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
             }
 
             let slot = format!("{}:{}", retitled.machine_id, retitled.session);
-            if let Err(e) =
-                crate::store::on_screen::emit_keyed(&app, "agent-title-changed", slot, retitled)
-            {
+            if let Err(e) = crate::store::on_screen::emit_keyed(
+                &app.state::<App>(),
+                "agent-title-changed",
+                slot,
+                retitled,
+            ) {
                 log::warn!("could not tell the windows a session title changed: {e}");
             }
         }

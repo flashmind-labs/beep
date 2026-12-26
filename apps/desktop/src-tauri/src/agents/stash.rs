@@ -2,10 +2,12 @@
 
 use crate::{beep::identity::data_dir, error::Result};
 use anyhow::{Context, bail};
+use beep_app::App;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{fs::OpenOptions, path::Path, time::Duration};
 use tauri::AppHandle;
+use tauri::Manager;
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -128,14 +130,14 @@ async fn run<T: Send + 'static>(
     changed: bool,
     work: impl FnOnce(&mut Connection, &str) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T> {
-    let path = data_dir(&app)?.join("prompt-stash.sqlite");
+    let path = data_dir(&app.state::<App>())?.join("prompt-stash.sqlite");
     let event_project = project.clone();
     let result = tokio::task::spawn_blocking(move || work(&mut open(&path)?, &project))
         .await
         .map_err(anyhow::Error::from)??;
     if changed {
         let _ = crate::store::on_screen::emit_keyed(
-            &app,
+            &app.state::<App>(),
             "prompt-stash-changed",
             event_project.clone(),
             event_project,

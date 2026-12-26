@@ -17,6 +17,7 @@ use crate::{
     projects::branches::read_branches as read_project_branches,
     store::lock,
 };
+use beep_app::App;
 use beep_fleet::Session as FleetSession;
 use beep_proto::MachineSession;
 use std::{
@@ -122,7 +123,8 @@ impl PaletteCache {
         };
 
         if let Some(index) = changed
-            && let Err(e) = crate::store::on_screen::emit_latest(app, PALETTE_CHANGED, index)
+            && let Err(e) =
+                crate::store::on_screen::emit_latest(&app.state::<App>(), PALETTE_CHANGED, index)
         {
             log::warn!("telling the windows the palette changed: {e}");
         }

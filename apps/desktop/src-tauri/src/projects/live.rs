@@ -10,6 +10,7 @@ use crate::{
         view_signal::{Change, LiveRow, View, ring},
     },
 };
+use beep_app::App;
 use beep_fleet::{Changed, ProjectRead};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -316,7 +317,8 @@ async fn poll(app: AppHandle, fleet: Arc<beep_fleet::Session>, project_id: Uuid,
     loop {
         ticks.tick().await;
         if !app.state::<Followed>().any_shown(
-            app.try_state::<crate::center::window::OnScreen>()
+            app.state::<App>()
+                .try_state::<crate::center::window::OnScreen>()
                 .as_deref(),
             project_id,
         ) {
@@ -434,9 +436,12 @@ pub(crate) async fn emit_snapshot(app: &AppHandle, mut row: LiveRow) {
             serde_json::json!({ "views": row.views }),
         );
 
-    if let Err(e) =
-        crate::store::on_screen::emit_keyed(app, "project-live", row.project_id.to_string(), row)
-    {
+    if let Err(e) = crate::store::on_screen::emit_keyed(
+        &app.state::<App>(),
+        "project-live",
+        row.project_id.to_string(),
+        row,
+    ) {
         log::debug!("the project page missed an update: {e}");
     }
 }
