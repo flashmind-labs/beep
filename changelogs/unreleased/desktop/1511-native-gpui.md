@@ -1,6 +1,7 @@
 ### Added
 
 - Desktop: Search all of a project's sessions across machines from its Sessions tab, which now loads 20 past sessions at a time, and Review opens an earlier review from any machine.
+- Desktop: The bell keeps a list of finished turns, questions, builds, review requests, assignments and machines that went offline. Reading or dismissing one marks it read in Beep on your other computers. Answer a permission with Allow or Deny there, and turn off pull request notifications in Settings, General.
 
 ### Changed
 
@@ -55,3 +56,6 @@
 - Desktop: Files open in a session come back in their places after a restart.
 - Desktop: Links to localhost from a session on another machine open that machine's server through a forwarded port.
 - Desktop: Escape while dragging a tab cancels the drag and keeps the conversation open.
+- Desktop: Closing a conversation opens the next one that is open in its project, else the project. Ctrl+Tab and Option+Tab no longer stop at conversations that ended.
+- Desktop: A pull request that waits for your review on Home's board, and that an agent has reviewed, offers Review again beside Open review.
+- Desktop: Conversations in a subfolder on a Windows machine count as part of their project.

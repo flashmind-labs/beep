@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use beep_app::RowStatus;
 use beep_app::state::{
     ForgeNotice, ForgeNoticeKind, SessionRow, UsageCreditDetail, UsageDailyRow, UsageHarnessSpend,
     UsageModelSpend, UsagePeriodDetail, UsagePill, UsagePlanDetail, UsageSnapshot, UsageSpendCell,
@@ -13,11 +12,12 @@ use beep_app::state::{
 use beep_app::usage::{
     agent_label, as_of_label_at, plan_name, reset_label_at, token_count, window_name,
 };
+use beep_app::{Note, NoteKind, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, ease_out_quint, px, relative, rgb,
+    Styled as _, Window, div, ease_out_quint, prelude::FluentBuilder as _, px, relative, rgb,
 };
 
 use crate::icons::{self, HarnessKind, UiGlyph};
@@ -96,13 +96,17 @@ pub enum PopoverAction {
     SetUsageProject(Option<String>),
     ToggleUsageDailyExpanded,
     ToggleUsageHistoryExpanded,
-    DismissNotification(String),
-    ClearNotifications,
+    DismissNote(String),
+    ClearNotes,
+    OpenNote(String),
+    AnswerNote {
+        id: String,
+        allow: bool,
+    },
     OpenSession {
         machine_id: String,
         session_id: String,
     },
-    OpenNotice(String),
     OpenHome,
 }
 
@@ -2037,30 +2041,6 @@ pub enum NotificationItem<'a> {
     Notice(&'a ForgeNotice),
 }
 
-/// Stable dismiss identifier for a notification row.
-pub fn notification_item_id(item: NotificationItem<'_>) -> String {
-    match item {
-        NotificationItem::Session(session) => {
-            format!("session:{}:{}", session.machine_id, session.id)
-        }
-        NotificationItem::Notice(notice) => format!("forge:{}:{}", notice.id, notice.updated_ms),
-    }
-}
-
-fn is_notification_dismissed(item: NotificationItem<'_>, dismissed_ids: &HashSet<String>) -> bool {
-    if dismissed_ids.is_empty() {
-        return false;
-    }
-    let id = notification_item_id(item);
-    if dismissed_ids.contains(&id) {
-        return true;
-    }
-    match item {
-        NotificationItem::Session(s) => dismissed_ids.contains(&s.id),
-        NotificationItem::Notice(_) => false,
-    }
-}
-
 fn linked_session(notice: &ForgeNotice) -> Option<(&str, &str)> {
     notice
         .machine_id
@@ -2095,25 +2075,6 @@ pub fn notification_items<'a>(
     items
 }
 
-/// Returns active notification items filtered by `dismissed_ids` and sorted newest-first.
-pub fn visible_notification_items<'a>(
-    sessions: &'a [SessionRow],
-    notices: &'a [ForgeNotice],
-    dismissed_ids: &HashSet<String>,
-) -> Vec<NotificationItem<'a>> {
-    let mut items: Vec<NotificationItem<'a>> = notification_items(sessions, notices)
-        .into_iter()
-        .filter(|&item| !is_notification_dismissed(item, dismissed_ids))
-        .collect();
-    items.sort_by_key(|item| {
-        std::cmp::Reverse(match item {
-            NotificationItem::Session(row) => row.updated_ms,
-            NotificationItem::Notice(notice) => notice.updated_ms,
-        })
-    });
-    items
-}
-
 pub fn session_prompt(row: &SessionRow) -> &str {
     [row.doing.as_deref(), row.last_message_preview.as_deref()]
         .into_iter()
@@ -2141,10 +2102,10 @@ pub fn format_notification_age(updated_ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// The bell's pane. A note keeps the dot it had when the pane opened: `fresh` names those.
 pub fn render_notifications_popover(
-    sessions: &[SessionRow],
-    notices: &[ForgeNotice],
-    dismissed_ids: &HashSet<String>,
+    notes: &[Note],
+    fresh: &HashSet<String>,
     max_height: Pixels,
     palette: BeepPalette,
     dispatch: PopoverHandler,
@@ -2152,35 +2113,38 @@ pub fn render_notifications_popover(
     let p = palette;
     let now_ms = now_epoch_ms();
     let bounded_height = max_height.min(px(560.0)).max(px(140.0));
-    let items = visible_notification_items(sessions, notices, dismissed_ids);
+    let is_fresh = |note: &Note| note.unread() || fresh.contains(&note.id);
+    let unread = notes.iter().filter(|note| is_fresh(note)).count();
 
     let mut header = div()
         .flex_shrink_0()
-        .px(px(16.0))
-        .py(px(12.0))
+        .px(px(14.0))
+        .py(px(10.0))
         .border_b_1()
         .border_color(p.border)
         .flex()
-        .justify_between()
         .items_center()
         .gap(px(8.0))
         .child(
             div()
-                .text_size(px(15.0))
+                .text_size(px(14.0))
                 .line_height(px(20.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(bright(p))
                 .child("Notifications"),
         );
-
-    if !items.is_empty() {
-        let clear = dispatch.clone();
-        let clear_color: Hsla = if p.dark {
-            rgb(0x9aa0aa).into()
-        } else {
-            p.muted
-        };
+    if unread > 0 {
         header = header.child(
+            div()
+                .text_size(px(12.0))
+                .text_color(p.muted)
+                .child(format!("{unread} unread")),
+        );
+    }
+
+    if !notes.is_empty() {
+        let clear = dispatch.clone();
+        header = header.child(div().flex_1()).child(
             div()
                 .id("notifications-clear-btn")
                 .debug_selector(|| "notifications-clear-btn".into())
@@ -2188,43 +2152,40 @@ pub fn render_notifications_popover(
                 .font_family(chrome_font())
                 .text_size(px(12.5))
                 .line_height(px(16.0))
-                .text_color(clear_color)
+                .text_color(p.muted)
                 .hover(move |s| s.text_color(bright(p)))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    clear(PopoverAction::ClearNotifications, window, cx);
+                    clear(PopoverAction::ClearNotes, window, cx);
                 })
                 .child("Clear"),
         );
     }
 
-    let body = if items.is_empty() {
+    let body = if notes.is_empty() {
         div()
             .w_full()
-            .py(px(28.0))
-            .px(px(16.0))
+            .py(px(26.0))
+            .px(px(14.0))
             .flex()
-            .items_center()
             .justify_center()
             .text_size(px(13.0))
             .text_color(p.muted)
             .child("No notifications")
             .into_any_element()
     } else {
-        let len = items.len();
         let rows = div()
             .w_full()
             .flex()
             .flex_col()
-            .children(items.into_iter().enumerate().map(|(idx, item)| {
-                render_notification_row(item, sessions, idx + 1 < len, now_ms, p, dispatch.clone())
+            .children(notes.iter().enumerate().map(|(index, note)| {
+                render_note(note, is_fresh(note), index > 0, now_ms, p, &dispatch)
             }));
 
-        let list_max_h = (bounded_height - px(46.0)).max(px(120.0));
         div()
             .id("notifications-list")
             .w_full()
-            .max_h(list_max_h)
+            .max_h((bounded_height - px(46.0)).max(px(120.0)))
             .overflow_y_scrollbar()
             .child(rows)
             .into_any_element()
@@ -2254,173 +2215,171 @@ pub fn render_notifications_popover(
     with_popover_enter_animation(panel, "notifications-popover-pop-in")
 }
 
-fn format_project_prefixed_title(project: &str, title: &str) -> String {
-    let proj = project.trim();
-    let head = title.trim();
-    if proj.is_empty() {
-        return head.to_owned();
-    }
-    let prefix = format!("{proj}: ");
-    if head.starts_with(&prefix) {
-        head.to_owned()
-    } else {
-        format!("{proj}: {head}")
-    }
-}
-
-fn collapse_snippet_lines(raw: &str) -> String {
-    raw.lines()
+/// The text of a note on one line, without its Markdown marks.
+fn note_snippet(text: &str) -> String {
+    text.lines()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(", ")
+        .replace("**", "")
+        .replace('`', "")
 }
 
-fn render_notification_row(
-    item: NotificationItem<'_>,
-    sessions: &[SessionRow],
-    show_bottom_border: bool,
+fn render_note(
+    note: &Note,
+    fresh: bool,
+    divided: bool,
     now_ms: i64,
     p: BeepPalette,
-    dispatch: PopoverHandler,
+    dispatch: &PopoverHandler,
 ) -> AnyElement {
-    let dismiss_id = notification_item_id(item);
-    let (row_id, icon, headline, snippet, updated_ms, target) = match item {
-        NotificationItem::Session(session) => {
-            let project = session
-                .project_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&session.machine_name);
-            (
-                format!("notification-session-{}:{}", session.machine_id, session.id),
-                icons::render_harness_icon(&session.agent, &p),
-                format_project_prefixed_title(project, &session.title),
-                collapse_snippet_lines(session_prompt(session)),
-                session.updated_ms,
-                PopoverAction::OpenSession {
-                    machine_id: session.machine_id.clone(),
-                    session_id: session.id.clone(),
-                },
-            )
+    let agent = note.agent();
+    let icon = match (&agent, note.kind) {
+        (Some(agent), _) => icons::render_harness_icon(agent, &p),
+        (None, NoteKind::ReviewRequested) => {
+            icons::render_glyph(UiGlyph::PullRequest, 15.0, p.muted)
         }
-        NotificationItem::Notice(notice) => {
-            let linked = linked_session(notice);
-            let linked_agent = linked.and_then(|(m_id, s_id)| {
-                sessions
-                    .iter()
-                    .find(|s| s.machine_id == m_id && s.id == s_id)
-                    .map(|s| s.agent.as_str())
-            });
-            let icon = if let Some(agent) = linked_agent {
-                icons::render_harness_icon(agent, &p)
-            } else {
-                render_notice_kind_glyph_sized(notice.kind, 16.0, &p)
-            };
-            let target = linked.map_or_else(
-                || PopoverAction::OpenNotice(notice.id.clone()),
-                |(machine_id, session_id)| PopoverAction::OpenSession {
-                    machine_id: machine_id.to_owned(),
-                    session_id: session_id.to_owned(),
-                },
-            );
-            (
-                format!("notification-forge-{}", notice.id),
-                icon,
-                format_project_prefixed_title(&notice.project_name, &notice.title),
-                collapse_snippet_lines(&notice.subtitle),
-                notice.updated_ms,
-                target,
-            )
-        }
+        (None, _) => icons::render_glyph(UiGlyph::Bell, 15.0, p.muted),
+    };
+    let age = format_notification_age(i64::try_from(note.at_ms).unwrap_or(i64::MAX), now_ms);
+    let under = match agent {
+        Some(_) => age,
+        None => format!("{} · {age}", note.source),
+    };
+    let snippet = note_snippet(&note.text);
+
+    let action = |label: &'static str, allow: bool| {
+        let (dispatch, id) = (dispatch.clone(), note.id.clone());
+        let (fill, text) = if allow {
+            (p.accent, p.on_accent)
+        } else {
+            (p.hover, p.fg)
+        };
+        div()
+            .id(SharedString::from(format!("note-{label}-{}", note.id)))
+            .h(px(24.0))
+            .px(px(9.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .bg(fill)
+            .text_size(px(12.0))
+            .text_color(text)
+            .child(label)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                dispatch(
+                    PopoverAction::AnswerNote {
+                        id: id.clone(),
+                        allow,
+                    },
+                    window,
+                    cx,
+                );
+            })
     };
 
-    let title_color: Hsla = if p.dark { rgb(0xd0d4dc).into() } else { p.fg };
-    let snippet_color: Hsla = p.muted;
-    let age_color: Hsla = p.dim;
-
-    let mut middle = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(
-            div()
-                .truncate()
-                .text_size(px(13.0))
-                .line_height(px(17.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(title_color)
-                .child(headline),
-        );
-
+    let (title_color, weight) = if fresh {
+        (p.fg, FontWeight::SEMIBOLD)
+    } else {
+        (p.muted, FontWeight::NORMAL)
+    };
+    let mut middle = div().flex_1().min_w_0().flex().flex_col().child(
+        div()
+            .truncate()
+            .line_height(px(18.0))
+            .font_weight(weight)
+            .text_color(title_color)
+            .when(note.done, |title| title.opacity(0.55))
+            .child(note.title.clone()),
+    );
     if !snippet.is_empty() {
         middle = middle.child(
             div()
                 .line_clamp(2)
                 .text_ellipsis()
-                .text_size(px(12.5))
-                .line_height(px(17.0))
-                .text_color(snippet_color)
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(p.muted)
                 .child(snippet),
         );
     }
-
     middle = middle.child(
         div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
             .text_size(px(11.5))
-            .line_height(px(15.0))
-            .text_color(age_color)
-            .child(format_notification_age(updated_ms, now_ms)),
+            .line_height(px(16.0))
+            .text_color(p.muted)
+            .child(under)
+            .children(note.done_label().map(|label| {
+                div()
+                    .px(px(6.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_size(px(10.5))
+                    .child(label)
+            })),
     );
-
-    let dismiss_dispatch = dispatch.clone();
-    let dismiss_el_id = SharedString::from(format!("{row_id}-dismiss"));
-    let close_btn = div()
-        .id(dismiss_el_id)
-        .size(px(24.0))
-        .flex_shrink_0()
-        .rounded(px(5.0))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(move |s| s.bg(p.hover))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            dismiss_dispatch(
-                PopoverAction::DismissNotification(dismiss_id.clone()),
-                window,
-                cx,
-            );
-        })
-        .child(icons::render_glyph(UiGlyph::Close, 12.0, p.muted));
-
-    let mut row_el = div()
-        .id(SharedString::from(row_id))
-        .w_full()
-        .px(px(14.0))
-        .py(px(12.0))
-        .flex()
-        .items_center()
-        .gap(px(12.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(p.hover))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            dispatch(target.clone(), window, cx);
-        })
-        .child(icon)
-        .child(middle)
-        .child(close_btn);
-
-    if show_bottom_border {
-        row_el = row_el.border_b_1().border_color(p.border);
+    if note.allow_deny && !note.done {
+        middle = middle.child(
+            div()
+                .mt(px(6.0))
+                .flex()
+                .gap(px(6.0))
+                .child(action("Allow", true))
+                .child(action("Deny", false)),
+        );
     }
 
-    row_el.into_any_element()
+    let (open, open_id) = (dispatch.clone(), note.id.clone());
+    let (dismiss, dismiss_id) = (dispatch.clone(), note.id.clone());
+    div()
+        .id(SharedString::from(format!("note-{}", note.id)))
+        .w_full()
+        .px(px(14.0))
+        .py(px(9.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .cursor_pointer()
+        .when(divided, |row| row.border_t_1().border_color(p.border))
+        .hover(move |s| s.bg(p.hover))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            open(PopoverAction::OpenNote(open_id.clone()), window, cx);
+        })
+        .child(
+            div()
+                .size(px(8.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .when(fresh, |dot| dot.bg(p.accent)),
+        )
+        .child(icon)
+        .child(middle)
+        .child(
+            div()
+                .id(SharedString::from(format!("note-dismiss-{}", note.id)))
+                .size(px(24.0))
+                .flex_shrink_0()
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(p.hover))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    dismiss(PopoverAction::DismissNote(dismiss_id.clone()), window, cx);
+                })
+                .child(icons::render_glyph(UiGlyph::Close, 12.0, p.muted)),
+        )
+        .into_any_element()
 }
 
 pub fn notice_button_spec(notice: &ForgeNotice) -> (String, bool) {
@@ -2688,7 +2647,7 @@ mod tests {
     }
 
     #[test]
-    fn notification_items_deduplicate_and_filter_dismissed_ids() {
+    fn notification_items_deduplicate() {
         let mut sessions = vec![SessionRow {
             is_idle: false,
             manager: false,
@@ -2783,28 +2742,6 @@ mod tests {
                 NotificationItem::Session(row)
             ] if a.id == "n-approval" && b.id == "n-pr" && row.machine_id == "m2"
         ));
-
-        // Newest-first ordering and dismissed-id filtering.
-        let mut dismissed = HashSet::new();
-        let visible_all = visible_notification_items(&sessions, &notices, &dismissed);
-        assert_eq!(visible_all.len(), 3);
-        assert_eq!(notification_item_id(visible_all[0]), "session:m2:s1");
-        assert_eq!(notification_item_id(visible_all[1]), "forge:n-approval:100");
-        assert_eq!(notification_item_id(visible_all[2]), "forge:n-pr:90");
-
-        dismissed.insert("forge:n-pr:89".to_owned());
-        assert_eq!(
-            visible_notification_items(&sessions, &notices, &dismissed).len(),
-            3
-        );
-        dismissed.insert("forge:n-pr:90".to_owned());
-        dismissed.insert("session:m2:s1".to_owned());
-        let visible_filtered = visible_notification_items(&sessions, &notices, &dismissed);
-        assert_eq!(visible_filtered.len(), 1);
-        assert_eq!(
-            notification_item_id(visible_filtered[0]),
-            "forge:n-approval:100"
-        );
 
         // Relative age formatter matches original Beep `formatAgo(..., "since")`.
         let now_ms = 1_800_000_000_000;

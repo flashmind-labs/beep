@@ -18,8 +18,9 @@ use beep_app::state::{
 };
 use beep_app::{
     AppEvent, ChatEntry, ControllerHandle, DesktopSetting, DeviceAction, DiffScope, ForgeNotice,
-    PendingQuestion, ProjectSource, ProjectSummary, RowStatus, SessionDetail, SessionMoveAction,
-    SessionMoveStatus, SessionRow, VoiceState, VoiceStatus, WorktreeDiff, WorktreeSummary,
+    Note, NoteKind, NoteTarget, PendingQuestion, ProjectSource, ProjectSummary, RowStatus,
+    SessionDetail, SessionMoveAction, SessionMoveStatus, SessionRow, VoiceState, VoiceStatus,
+    WorktreeDiff, WorktreeSummary,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -68,7 +69,7 @@ use crate::platform::{
 };
 use crate::projects_view::{
     GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab, ProjectsView,
-    ProjectsViewProps, render_project_rail,
+    ProjectsViewProps, is_open_conversation, render_project_rail,
 };
 use crate::session_intro::next_intro;
 use crate::settings_view::{
@@ -100,8 +101,7 @@ use crate::timeline_view::{
 pub use crate::top_bar_popovers::TopBarPopover;
 use crate::top_bar_popovers::{
     PopoverAction, PopoverHandler, TopBarAction, TopBarCluster, UsagePopoverState,
-    notification_item_id, notification_items, render_notifications_popover, render_usage_popover,
-    visible_notification_items,
+    notification_items, render_notifications_popover, render_usage_popover,
 };
 use crate::viewer_3d::{Viewer3dPane, load_gltf_bytes, load_obj_bytes, load_stl_bytes};
 use crate::webview::LazyHtmlPreview;
@@ -590,7 +590,10 @@ type FileContextMenuAction =
 pub struct DesktopPreferences {
     pub dark: bool,
     pub window_restoration: bool,
-    notifications: bool,
+    /// Coding agents' questions and turns show as system notifications.
+    pub notifications: bool,
+    /// Review requests and assignments make notes.
+    forge_notifications: bool,
     push_to_talk: bool,
     pub skin: Skin,
     hide_sidebar_in_chats: bool,
@@ -602,6 +605,7 @@ impl Default for DesktopPreferences {
             dark: true,
             window_restoration: true,
             notifications: true,
+            forge_notifications: true,
             push_to_talk: false,
             skin: Skin::default(),
             hide_sidebar_in_chats: true,
@@ -809,7 +813,8 @@ pub struct BeepWorkspace {
     home_view: Entity<HomeView>,
     pub top_bar_popover: Option<TopBarPopover>,
     pub usage_popover_state: UsagePopoverState,
-    dismissed_notifications: HashSet<String>,
+    /// The notes that were unread when the bell's pane opened.
+    fresh_notes: HashSet<String>,
     projects_view_selection: Option<String>,
     project_tab: ProjectTab,
     project_show_subagents: bool,
@@ -894,7 +899,7 @@ pub struct BeepWorkspace {
     cached_artifacts_rev: u64,
     cached_artifacts_project_id: Option<String>,
     cached_artifacts: Vec<SessionArtifactItem>,
-    cached_attention_key: Option<(u64, usize)>,
+    cached_attention_rev: Option<u64>,
     cached_attention_count: usize,
     cached_subagents_revs: (u64, u64),
     cached_subagents_count: usize,
@@ -990,6 +995,8 @@ impl BeepWorkspace {
         let mut settings = SettingsState::new(dark, controller.paths().root().to_path_buf());
         let prefs = DesktopPreferences::load(controller.paths().root());
         settings.agent_notifications = prefs.notifications;
+        settings.forge_notifications = prefs.forge_notifications;
+        controller.set_forge_notes(prefs.forge_notifications);
         settings.window_restoration = prefs.window_restoration;
         settings.push_to_talk = prefs.push_to_talk;
         settings.skin = prefs.skin;
@@ -1031,6 +1038,7 @@ impl BeepWorkspace {
         };
         let home_view = cx.new(|cx| {
             let mut view = HomeView::new(window, cx);
+            view.set_unread_notes(note_ids(&controller.notes(), Note::unread).len(), cx);
             view.sync_data(initial_home_data, cx);
             view
         });
@@ -1283,6 +1291,7 @@ impl BeepWorkspace {
             this.sync_device_stream(window, cx);
         }));
         subscriptions.push(cx.observe_window_activation(window, |this, window, _| {
+            this.sync_on_screen(window);
             if !window.is_window_active() {
                 this.dock_prefix = None;
             }
@@ -1333,7 +1342,6 @@ impl BeepWorkspace {
             .first()
             .map(|tab| tab.to_dock_mode());
 
-        let dismissed_notifications = Self::load_dismissals(controller.paths().root());
         let saved_tabs = SavedSessionTabs::load(controller.paths().root());
         let reopening = initial_machine
             .clone()
@@ -1349,7 +1357,7 @@ impl BeepWorkspace {
             home_view,
             top_bar_popover: None,
             usage_popover_state: UsagePopoverState::default(),
-            dismissed_notifications,
+            fresh_notes: HashSet::new(),
             projects_view_selection: None,
             project_tab: ProjectTab::Overview,
             project_show_subagents: false,
@@ -1432,11 +1440,10 @@ impl BeepWorkspace {
             cached_artifacts_rev: 0,
             cached_artifacts_project_id: None,
             cached_artifacts: Vec::new(),
-            cached_attention_key: Some((initial_snapshot_rev, 0)),
+            cached_attention_rev: Some(initial_snapshot_rev),
             cached_attention_count: compute_attention_count(
                 &initial_sessions,
                 &initial_forge_notices,
-                &HashSet::new(),
             ),
             cached_subagents_revs: (0, 0),
             cached_subagents_count: 0,
@@ -2156,8 +2163,8 @@ impl BeepWorkspace {
                 let session = session_id.clone();
                 cx.spawn(async move |weak, cx| {
                     if matches!(reply.await, Ok(1)) {
-                        let _ = weak.update(cx, |this, _| {
-                            this.controller.close_session(machine, session)
+                        let _ = weak.update(cx, |this, cx| {
+                            this.close_conversation(machine, session, cx);
                         });
                     }
                 })
@@ -2341,11 +2348,7 @@ impl BeepWorkspace {
                 row.cwd.as_deref().and_then(|cwd| {
                     projects
                         .iter()
-                        .find(|p| {
-                            p.local_path
-                                .as_deref()
-                                .is_some_and(|lp| cwd == lp || cwd.starts_with(lp))
-                        })
+                        .find(|p| p.local_path.as_deref().is_some_and(|lp| in_folder(cwd, lp)))
                         .map(|p| p.id.clone())
                 })
             });
@@ -3553,6 +3556,7 @@ impl BeepWorkspace {
         let prefs = DesktopPreferences {
             dark: self.dark,
             notifications: self.settings.agent_notifications,
+            forge_notifications: self.settings.forge_notifications,
             window_restoration: self.settings.window_restoration,
             push_to_talk: self.settings.push_to_talk,
             skin: self.settings.skin,
@@ -4962,6 +4966,27 @@ impl BeepWorkspace {
         self.open_terminals_view(window, cx);
     }
 
+    /// Closes a conversation. The one on screen hands over to the next open one of its project,
+    /// else to the project.
+    fn close_conversation(&mut self, machine: String, session: String, cx: &mut Context<Self>) {
+        let shown = self.screen == MainScreen::Session
+            && !self.new_session_mode
+            && self.machine_id.as_deref() == Some(machine.as_str())
+            && self.session_id.as_deref() == Some(session.as_str());
+
+        if shown && let Some(project) = self.project_id.clone() {
+            let sessions = self.controller.sessions_arc();
+            let ordered = ordered_project_sessions(&sessions, &project);
+            let next = cycle_session_pair(&ordered, Some((&machine, &session)), true)
+                .filter(|next| *next != (machine.clone(), session.clone()));
+            match next {
+                Some((machine, session)) => self.select_session(machine, session, cx),
+                None => self.open_project_view(project, cx),
+            }
+        }
+        self.controller.close_session(machine, session);
+    }
+
     fn cycle_active_sessions(&mut self, forward: bool, cx: &mut Context<Self>) {
         let sessions = self.controller.sessions_arc();
         let ordered = ordered_active_sessions(&sessions);
@@ -5035,6 +5060,12 @@ impl BeepWorkspace {
             return;
         }
         self.top_bar_popover = next;
+        self.fresh_notes.clear();
+        if next == Some(TopBarPopover::Notifications) {
+            let unread = note_ids(&self.controller.notes(), Note::unread);
+            self.fresh_notes.extend(unread.iter().cloned());
+            self.controller.read_notes(&unread);
+        }
         self.home_view
             .update(cx, |home, cx| home.set_top_bar_popover(next, cx));
         cx.notify();
@@ -5047,30 +5078,6 @@ impl BeepWorkspace {
         if next == Some(TopBarPopover::Usage) {
             self.controller.refresh_usage();
         }
-    }
-
-    fn load_dismissals(root: &Path) -> HashSet<String> {
-        std::fs::read(root.join("dismissed-notices.json"))
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
-    }
-
-    fn save_dismissals(&mut self) {
-        let root = self.controller.paths().root();
-        self.dismissed_notifications
-            .extend(Self::load_dismissals(root));
-        let notices: Vec<_> = self
-            .dismissed_notifications
-            .iter()
-            .filter(|id| id.starts_with("forge:"))
-            .collect();
-        if let Ok(bytes) = serde_json::to_vec(&notices)
-            && let Err(error) = std::fs::write(root.join("dismissed-notices.json"), bytes)
-        {
-            self.last_error = Some(error.to_string());
-        }
-        self.cached_attention_key = None;
     }
 
     fn handle_popover_action(
@@ -5109,21 +5116,13 @@ impl BeepWorkspace {
                 self.usage_popover_state.show_all_daily = !self.usage_popover_state.show_all_daily;
                 cx.notify();
             }
-            PopoverAction::DismissNotification(id) => {
-                self.dismissed_notifications.insert(id);
-                self.save_dismissals();
-                cx.notify();
+            PopoverAction::DismissNote(id) => self.controller.dismiss_notes(&[id]),
+            PopoverAction::ClearNotes => {
+                let ids: Vec<String> = note_ids(&self.controller.notes(), |_| true);
+                self.controller.dismiss_notes(&ids);
             }
-            PopoverAction::ClearNotifications => {
-                let sessions = self.controller.sessions_arc();
-                let notices = self.controller.forge_notices_arc();
-                for item in notification_items(&sessions, &notices) {
-                    self.dismissed_notifications
-                        .insert(notification_item_id(item));
-                }
-                self.save_dismissals();
-                cx.notify();
-            }
+            PopoverAction::AnswerNote { id, allow } => self.controller.answer_note(&id, allow),
+            PopoverAction::OpenNote(id) => self.open_note(&id, window, cx),
             PopoverAction::OpenHome => {
                 self.set_top_bar_popover(None, cx);
                 self.sync_current_nav_substate(cx);
@@ -5131,38 +5130,6 @@ impl BeepWorkspace {
                     .update(cx, |home, cx| home.set_tab(HomeTab::Board, cx));
                 self.navigate(MainScreen::Home, cx);
                 self.focus_handle.focus(window, cx);
-            }
-            PopoverAction::OpenNotice(notice_id) => {
-                self.set_top_bar_popover(None, cx);
-                let target = self
-                    .controller
-                    .forge_notices_arc()
-                    .iter()
-                    .find(|n| n.id == notice_id)
-                    .map(|n| (n.machine_id.clone(), n.session_id.clone(), n.url.clone()));
-                if let Some((Some(m), Some(s), _)) = target.as_ref().map(|(m, s, u)| {
-                    (
-                        m.as_deref().filter(|v| !v.is_empty()),
-                        s.as_deref().filter(|v| !v.is_empty()),
-                        u,
-                    )
-                }) {
-                    self.select_session(m.to_owned(), s.to_owned(), cx);
-                } else if let Some(url) = target
-                    .and_then(|(_, _, u)| u)
-                    .filter(|u| !u.trim().is_empty())
-                {
-                    if let Err(err) = open_external_url(url.trim()) {
-                        self.last_error = Some(format!("{err}"));
-                        cx.notify();
-                    }
-                } else {
-                    self.sync_current_nav_substate(cx);
-                    self.home_view
-                        .update(cx, |home, cx| home.set_tab(HomeTab::Prs, cx));
-                    self.navigate(MainScreen::Home, cx);
-                    self.focus_handle.focus(window, cx);
-                }
             }
             PopoverAction::OpenSession {
                 machine_id,
@@ -5173,6 +5140,58 @@ impl BeepWorkspace {
                 self.focus_chat_composer(window, cx);
             }
         }
+    }
+
+    /// Opens what a note is about. A build that ended has nothing more to say then.
+    fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let notes = self.controller.notes();
+        let Some(note) = notes.iter().find(|note| note.id == id) else {
+            return;
+        };
+
+        self.set_top_bar_popover(None, cx);
+        if note.kind == NoteKind::Run {
+            self.controller
+                .dismiss_notes(std::slice::from_ref(&note.id));
+        }
+
+        match &note.target {
+            Some(NoteTarget::Session {
+                machine_id,
+                session_id,
+            }) => {
+                self.select_session(machine_id.clone(), session_id.clone(), cx);
+                self.focus_chat_composer(window, cx);
+            }
+            Some(NoteTarget::Project(name)) => {
+                let projects = self.controller.projects_arc();
+                match projects.iter().find(|project| project.name == *name) {
+                    Some(project) => self.open_project_view(project.id.clone(), cx),
+                    None => self.navigate(MainScreen::Projects, cx),
+                }
+            }
+            Some(NoteTarget::Link(url)) => {
+                if let Err(error) = open_external_url(url) {
+                    self.last_error = Some(error.to_string());
+                    cx.notify();
+                }
+            }
+            None => {
+                if let Some(machine_id) = note.machine_id() {
+                    self.open_machine_view(machine_id.to_owned(), cx);
+                }
+            }
+        }
+    }
+
+    /// Tells the bell which session has the user's eyes: its turns that end need no note.
+    fn sync_on_screen(&self, window: &Window) {
+        let shown = (window.is_window_active()
+            && self.screen == MainScreen::Session
+            && !self.new_session_mode)
+            .then(|| self.machine_id.clone().zip(self.session_id.clone()))
+            .flatten();
+        self.controller.set_on_screen(shown);
     }
 
     fn open_active_folder_external(&mut self, cx: &mut Context<Self>) {
@@ -6287,6 +6306,14 @@ impl BeepWorkspace {
                 AppEvent::UsageChanged | AppEvent::NoticesChanged => {
                     home_needs_sync = true;
                 }
+                AppEvent::NotesChanged => {
+                    let unread = note_ids(&self.controller.notes(), Note::unread).len();
+                    self.home_view
+                        .update(cx, |home, cx| home.set_unread_notes(unread, cx));
+                    cx.notify();
+                }
+                // The window manager shows these once for the whole app.
+                AppEvent::Notify { .. } => {}
                 AppEvent::TurnHistoryChanged | AppEvent::TerminalsChanged => {
                     cx.notify();
                 }
@@ -6623,6 +6650,7 @@ impl BeepWorkspace {
 impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_device_stream(window, cx);
+        self.sync_on_screen(window);
         let palette = BeepPalette::current(cx);
         let banner = self.controller.banner();
         for (&id, viewer) in &self.viewers {
@@ -6678,13 +6706,13 @@ impl Render for BeepWorkspace {
                 .map(|p| p.name.as_str())
         });
 
-        let attention_key = (snapshot_rev, self.dismissed_notifications.len());
-        if self.cached_attention_key != Some(attention_key) {
-            self.cached_attention_count =
-                compute_attention_count(&sessions, &forge_notices, &self.dismissed_notifications);
-            self.cached_attention_key = Some(attention_key);
+        if self.cached_attention_rev != Some(snapshot_rev) {
+            self.cached_attention_count = compute_attention_count(&sessions, &forge_notices);
+            self.cached_attention_rev = Some(snapshot_rev);
         }
         let attention_count = self.cached_attention_count;
+        let notes = self.controller.notes();
+        let unread_notes = notes.iter().filter(|note| note.unread()).count();
 
         let active_detail = if self.screen == MainScreen::Timeline {
             open_session.as_deref()
@@ -6919,7 +6947,7 @@ impl Render for BeepWorkspace {
                     projects: &projects,
                     open_session: open_session.as_deref(),
                     usage: &usage,
-                    attention_count,
+                    unread_notes,
                     usage_open,
                     notifications_open,
                     on_open_usage: Some(toggle(TopBarPopover::Usage)),
@@ -7239,7 +7267,7 @@ impl Render for BeepWorkspace {
                     show_subagents: self.project_show_subagents,
                     top_bar: TopBarCluster {
                         usage: Some(&usage),
-                        bell_count: attention_count,
+                        bell_count: unread_notes,
                         usage_open,
                         notifications_open,
                         on_toggle_usage: toggle(TopBarPopover::Usage),
@@ -7355,7 +7383,7 @@ impl Render for BeepWorkspace {
                     draft_agent: Some(draft_agent_owned.as_str()),
                     new_session_mode: self.new_session_mode,
                     usage: Some(usage.as_ref()),
-                    bell_count: attention_count,
+                    bell_count: unread_notes,
                     palette: &palette,
                     on_changes: Rc::new({
                         let workspace = workspace.clone();
@@ -7697,6 +7725,17 @@ impl Render for BeepWorkspace {
                         move |enabled, _, cx| {
                             let _ = workspace.update(cx, |this, cx| {
                                 this.settings.agent_notifications = enabled;
+                                this.save_preferences();
+                                cx.notify();
+                            });
+                        }
+                    }),
+                    on_toggle_forge_notifications: Rc::new({
+                        let workspace = workspace.clone();
+                        move |enabled, _, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.settings.forge_notifications = enabled;
+                                this.controller.set_forge_notes(enabled);
                                 this.save_preferences();
                                 cx.notify();
                             });
@@ -8100,9 +8139,8 @@ impl Render for BeepWorkspace {
                     dispatch,
                 ),
                 TopBarPopover::Notifications => render_notifications_popover(
-                    &sessions,
-                    &forge_notices,
-                    &self.dismissed_notifications,
+                    &notes,
+                    &self.fresh_notes,
                     max_height,
                     palette,
                     dispatch,
@@ -8182,11 +8220,7 @@ impl BeepWorkspace {
                 row.cwd.as_deref().and_then(|cwd| {
                     projects
                         .iter()
-                        .find(|p| {
-                            p.local_path
-                                .as_deref()
-                                .is_some_and(|lp| cwd == lp || cwd.starts_with(lp))
-                        })
+                        .find(|p| p.local_path.as_deref().is_some_and(|lp| in_folder(cwd, lp)))
                         .map(|p| p.id.clone())
                 })
             });
@@ -12781,7 +12815,7 @@ impl BeepWorkspace {
                         cx,
                     );
                 } else {
-                    self.controller.close_session(machine, session);
+                    self.close_conversation(machine, session, cx);
                 }
             }
         }
@@ -14253,6 +14287,18 @@ fn normalize_comparable_path(path: &Path) -> String {
     }
 }
 
+/// Whether `path` is `folder` or inside it. Windows machines send backslashes.
+fn in_folder(path: &Path, folder: &Path) -> bool {
+    let (path, folder) = (
+        normalize_comparable_path(path),
+        normalize_comparable_path(folder),
+    );
+    !folder.is_empty()
+        && path
+            .strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || folder.ends_with('/'))
+}
+
 fn paths_match_ui(a: &Path, b: &Path) -> bool {
     normalize_comparable_path(a) == normalize_comparable_path(b)
 }
@@ -14464,12 +14510,16 @@ fn populate_default_collapsed_groups(
     }
 }
 
-fn compute_attention_count(
-    sessions: &[SessionRow],
-    forge_notices: &[ForgeNotice],
-    dismissed_notifications: &HashSet<String>,
-) -> usize {
-    visible_notification_items(sessions, forge_notices, dismissed_notifications).len()
+fn compute_attention_count(sessions: &[SessionRow], forge_notices: &[ForgeNotice]) -> usize {
+    notification_items(sessions, forge_notices).len()
+}
+
+fn note_ids(notes: &[Note], which: impl Fn(&Note) -> bool) -> Vec<String> {
+    notes
+        .iter()
+        .filter(|note| which(note))
+        .map(|note| note.id.clone())
+        .collect()
 }
 
 fn format_local_node_status(banner: &MeshBanner) -> String {
@@ -14739,7 +14789,10 @@ fn session_priority_rank(row: &SessionRow) -> u8 {
 }
 
 fn ordered_active_sessions(sessions: &[SessionRow]) -> Vec<&SessionRow> {
-    let mut ordered: Vec<&SessionRow> = sessions.iter().collect();
+    let mut ordered: Vec<&SessionRow> = sessions
+        .iter()
+        .filter(|row| is_open_conversation(row))
+        .collect();
     ordered.sort_by(|left, right| {
         session_priority_rank(left)
             .cmp(&session_priority_rank(right))
@@ -14755,7 +14808,7 @@ fn ordered_project_sessions<'a>(
 ) -> Vec<&'a SessionRow> {
     let mut ordered: Vec<&SessionRow> = sessions
         .iter()
-        .filter(|row| row.project_id.as_deref() == Some(project_id))
+        .filter(|row| row.project_id.as_deref() == Some(project_id) && is_open_conversation(row))
         .collect();
     ordered.sort_by(|left, right| {
         session_priority_rank(left)
@@ -15533,7 +15586,7 @@ mod tests {
     fn cycles_active_and_project_sessions_and_right_dock_tabs() {
         let make_row =
             |id: &str, project_id: &str, status: RowStatus, running: bool, ms: i64| SessionRow {
-                is_idle: false,
+                is_idle: status == RowStatus::Idle,
                 manager: false,
                 id: id.into(),
                 machine_id: "m1".into(),
@@ -15561,6 +15614,10 @@ mod tests {
             make_row("s-running", "p2", RowStatus::Working, true, 200),
             make_row("s-needs-you", "p1", RowStatus::NeedsYou, false, 100),
             make_row("s-idle-old", "p1", RowStatus::Idle, false, 50),
+            SessionRow {
+                is_idle: false,
+                ..make_row("s-ended", "p1", RowStatus::Idle, false, 500)
+            },
         ];
 
         let active = ordered_active_sessions(&sessions);
@@ -15811,6 +15868,7 @@ mod tests {
             window_restoration: false,
             dark: false,
             notifications: false,
+            forge_notifications: false,
         };
         next.save(dir.path()).expect("write preferences");
         assert_eq!(super::DesktopPreferences::load(dir.path()), next);
@@ -16556,7 +16614,7 @@ mod tests {
             if let Some(clear_bounds) = cx.debug_bounds("notifications-clear-btn") {
                 cx.simulate_click(clear_bounds.center(), Modifiers::default());
                 cx.run_until_parked();
-                assert_eq!(workspace.update(cx, |ws, _| ws.cached_attention_count), 0);
+                assert!(workspace.update(cx, |ws, _| ws.controller.notes().is_empty()));
             }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);

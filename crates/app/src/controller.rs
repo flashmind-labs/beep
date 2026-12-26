@@ -8,7 +8,9 @@ use crate::{
     dictation,
     diff::{DiffFile, DiffScope, WorktreeDiff},
     events::{AppEvent, SharedSink},
-    git_diff, identity, notices,
+    git_diff, identity,
+    notes::Notes,
+    notices,
     paths::AppPaths,
     preview, project_index,
     state::{
@@ -91,6 +93,7 @@ pub use history::{
     SessionHit, SessionSearch, problem_line,
 };
 mod live;
+mod notes;
 use live::{follow_open, follow_sessions, full_transcript};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
@@ -1107,6 +1110,10 @@ struct Inner {
     runtime: tokio::runtime::Handle,
     snapshot: RwLock<Snapshot>,
     effort: Arc<ThinkingPreferences>,
+    /// The bell's notes, one list for every window.
+    notes: Arc<Notes>,
+    /// Names this window to `notes`.
+    window: Uuid,
     fast: RwLock<HashMap<(String, String), bool>>,
     session_images: Mutex<SessionImageCache>,
     core: Arc<RwLock<Option<Arc<LiveCore>>>>,
@@ -1139,6 +1146,7 @@ pub struct AppController {
 impl Drop for AppController {
     fn drop(&mut self) {
         self.inner.cancel_prewarm();
+        self.inner.notes.show(self.inner.window, None);
         #[cfg(feature = "desktop")]
         if let Some(running) = self.inner.write_snapshot().guard.dictation.take() {
             running.task.abort();
@@ -1175,7 +1183,7 @@ impl AppController {
             snapshot,
             parent.offline_preview,
             parent.core.clone(),
-            Some(parent.effort.clone()),
+            Some((parent.effort.clone(), parent.notes.clone())),
         );
         Arc::new(Self { inner })
     }
@@ -1192,6 +1200,7 @@ impl AppController {
                 | AppEvent::MeshStatusChanged(_)
                 | AppEvent::SessionsChanged
                 | AppEvent::NoticesChanged
+                | AppEvent::NotesChanged
                 | AppEvent::SettingsChanged
                 | AppEvent::TerminalsChanged
                 | AppEvent::DevicesChanged
@@ -1299,6 +1308,9 @@ impl AppController {
         let _ = snapshot.recompute_derived_raw(transcript::now_epoch_ms());
 
         let inner = Inner::new(paths, sink, runtime, snapshot, true, Arc::default(), None);
+        for note in seed.notes {
+            inner.notes.put(note);
+        }
 
         inner.sink.emit(AppEvent::MeshStatusChanged(banner));
         inner.sink.emit(AppEvent::MachinesChanged);
@@ -2497,6 +2509,8 @@ impl AppController {
             (agent, notices_changed)
         };
 
+        self.inner
+            .settle_question(&(machine_id.clone(), session_id.clone()));
         self.inner.sink.emit(AppEvent::SessionsChanged);
         if notices_changed {
             self.inner.sink.emit(AppEvent::NoticesChanged);
@@ -4190,9 +4204,14 @@ impl Inner {
         snapshot: Snapshot,
         offline_preview: bool,
         core: Arc<RwLock<Option<Arc<LiveCore>>>>,
-        shared_effort: Option<Arc<ThinkingPreferences>>,
+        shared: Option<(Arc<ThinkingPreferences>, Arc<Notes>)>,
     ) -> Arc<Self> {
-        let effort = shared_effort.unwrap_or_else(|| Arc::new(ThinkingPreferences::load(&paths)));
+        let (effort, notes) = shared.unwrap_or_else(|| {
+            (
+                Arc::new(ThinkingPreferences::load(&paths)),
+                Arc::new(Notes::load(paths.root().to_path_buf())),
+            )
+        });
         Arc::new(Self {
             #[cfg(feature = "desktop")]
             setup: Mutex::new(None),
@@ -4201,6 +4220,8 @@ impl Inner {
             runtime,
             snapshot: RwLock::new(snapshot),
             effort,
+            notes,
+            window: Uuid::new_v4(),
             fast: RwLock::new(HashMap::new()),
             session_images: Mutex::new(SessionImageCache::default()),
             core,
@@ -5559,6 +5580,11 @@ async fn boot_live_inner(inner: &Arc<Inner>) -> Result<()> {
     });
     inner.track_task(watch_handle.abort_handle());
 
+    let notes_handle = inner
+        .runtime
+        .spawn(notes::follow_notes(Arc::clone(inner), Arc::clone(&core)));
+    inner.track_task(notes_handle.abort_handle());
+
     Ok(())
 }
 
@@ -6256,6 +6282,7 @@ async fn refresh_git_notices_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
         drop(tx);
         let _ = forward.await;
         apply_opened_git_items(&inner, &update.items, Some(update.kept));
+        inner.forge_notes(&update.items.items);
     } else {
         drop(tx);
         let _ = forward.await;

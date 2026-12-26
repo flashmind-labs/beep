@@ -6,10 +6,10 @@ use beep_app::{
 };
 use beep_gpui::{
     platform::{
-        SavedWindowBounds,
+        SavedWindowBounds, send_notification,
         window_state::{SavedWorkspace, WindowTarget},
     },
-    workspace::{BeepWorkspace, WorkspaceWindowEvent},
+    workspace::{BeepWorkspace, DesktopPreferences, WorkspaceWindowEvent},
 };
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, point, px};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -82,6 +82,16 @@ impl Windows {
         }
     }
     fn dispatch(&self, id: usize, event: AppEvent) {
+        if let AppEvent::Notify { title, body, agent } = &event {
+            let root = self.root.paths().root();
+            if (!agent || DesktopPreferences::load(root).notifications)
+                && let Err(error) = send_notification(title, body)
+            {
+                tracing::warn!("Could not show a notification: {error:#}");
+            }
+            return;
+        }
+
         let source = if id == 0 {
             &self.root
         } else if let Some(slot) = self.slots.iter().find(|slot| slot.id == id) {

@@ -15,6 +15,15 @@ pub enum AppEvent {
     SettingsChanged,
     UsageChanged,
     NoticesChanged,
+    /// The bell's notes changed.
+    NotesChanged,
+    /// Something the system's notifications show, once for the whole app.
+    Notify {
+        title: String,
+        body: String,
+        /// A coding agent asks or finished, which the user can turn off.
+        agent: bool,
+    },
     TerminalsChanged,
     TurnHistoryChanged,
     TranscriptUpdated {

@@ -21,7 +21,7 @@ use super::git_state::{
 };
 use super::{
     DEFAULT_NOTICES_LIMIT, HomeTab, HomeView, HomeViewEvent, NOTICES_SHOW_MORE_STEP, home_ctl_fill,
-    home_ctl_fill_hi, home_row_hover_bg, home_swatch_color,
+    home_ctl_fill_hi, home_row_hover_bg, home_swatch_color, is_session_running,
 };
 use crate::icons::{self, UiGlyph};
 use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, sans_font};
@@ -275,11 +275,13 @@ impl HomeView {
             .into_any_element()
     }
 
-    /// The Review button and the row menu of an item of an imported project.
-    fn render_git_actions(
+    /// The Review button and the row menu of an item of an imported project. `again_beside` puts
+    /// Review again beside Open review, for a pull request that waits for the user.
+    pub(super) fn render_git_actions(
         &self,
         notice: &ForgeNotice,
         project: &ProjectSummary,
+        again_beside: bool,
         palette: &BeepPalette,
         cx: &Context<Self>,
     ) -> gpui_kit::Div {
@@ -345,6 +347,26 @@ impl HomeView {
                 prompt: review_prompt(notice, true)?,
             })
         });
+        let working = earlier.is_some_and(is_session_running);
+        let again = match again {
+            Some(again) if again_beside && !working => {
+                actions = actions.child(
+                    control(
+                        ElementId::Name(format!("home-git-again-{id}").into()),
+                        false,
+                        &palette,
+                    )
+                    .text_color(palette.fg)
+                    .child("Review again")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(again.clone());
+                    })),
+                );
+                None
+            }
+            again => again,
+        };
         let reply = notice.url.as_ref().map(|url| HomeViewEvent::Compose {
             session: None,
             project_id: Some(project_id.clone()),
@@ -520,7 +542,7 @@ impl HomeView {
         if let Some(project) = project {
             // Over the end of the title, so a row keeps its layout on hover.
             row = row.child(
-                self.render_git_actions(notice, project, &palette, cx)
+                self.render_git_actions(notice, project, false, &palette, cx)
                     .absolute()
                     .top(px(3.0))
                     .right(px(AGE_COLUMN_PX + 14.0))

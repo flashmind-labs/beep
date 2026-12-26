@@ -1010,6 +1010,7 @@ pub struct HomeView {
     notices_fingerprint: u64,
     derived_dirty: bool,
     top_bar_popover: Option<TopBarPopover>,
+    unread_notes: usize,
     needs_filter: Option<ForgeNoticeKind>,
     cached_needs_you_items: Vec<NeedsYouItem>,
     cached_running: Vec<usize>,
@@ -1107,6 +1108,7 @@ impl HomeView {
             notices_fingerprint: fingerprint_forge_notices(&[]),
             derived_dirty: false,
             top_bar_popover: None,
+            unread_notes: 0,
             needs_filter: None,
             cached_needs_you_items: Vec::new(),
             cached_running: Vec::new(),
@@ -1140,6 +1142,13 @@ impl HomeView {
             reply_placeholder: initial_placeholder,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![reply_sub, search_sub],
+        }
+    }
+
+    pub(crate) fn set_unread_notes(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.unread_notes != count {
+            self.unread_notes = count;
+            cx.notify();
         }
     }
 
@@ -1630,7 +1639,7 @@ impl HomeView {
         let right = render_top_bar_right_cluster(
             &TopBarCluster {
                 usage: Some(&self.usage),
-                bell_count: self.cached_needs_you_items.len(),
+                bell_count: self.unread_notes,
                 usage_open: self.top_bar_popover == Some(TopBarPopover::Usage),
                 notifications_open: self.top_bar_popover == Some(TopBarPopover::Notifications),
                 on_toggle_usage: toggle(TopBarPopover::Usage),
@@ -2178,6 +2187,21 @@ impl HomeView {
                     item.action_label.clone()
                 }));
 
+            // A pull request of an imported project has its agent's review a click away.
+            let git_actions = (item.kind == ForgeNoticeKind::PullRequest)
+                .then(|| {
+                    self.forge_notices
+                        .iter()
+                        .find(|notice| notice.id == item.id)
+                })
+                .flatten()
+                .filter(|notice| notice.item.review_requested)
+                .and_then(|notice| {
+                    let project = git_state::project_named(&self.projects, &notice.project_name)?;
+                    let actions = self.render_git_actions(notice, project, true, &palette, cx);
+                    Some(actions.flex_shrink_0().into_any_element())
+                });
+
             if item.action_has_menu {
                 action_btn = action_btn.child(icons::render_glyph(
                     icons::UiGlyph::ChevronDown,
@@ -2263,7 +2287,7 @@ impl HomeView {
                                 ),
                         ),
                 )
-                .child(action_btn);
+                .child(git_actions.unwrap_or_else(|| action_btn.into_any_element()));
 
             container = container.child(row);
         }

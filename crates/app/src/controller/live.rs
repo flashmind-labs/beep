@@ -345,6 +345,7 @@ fn publish_sessions(
     // The pushed list leaves the waiting messages out, which would read as none waiting.
     batch.queued = batch.queued.filter(|queued| !queued.is_empty());
 
+    inner.settle_listed(&batch.rows, &batch.questions);
     apply_machine_session_rows(inner, &machine.to_string(), batch, complete, now_ms);
     inner.follow_if_running();
 }

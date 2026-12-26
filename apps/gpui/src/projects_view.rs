@@ -2407,7 +2407,7 @@ fn cached_project_index_model(
 }
 
 /// A conversation that has not ended.
-fn is_open_conversation(row: &SessionRow) -> bool {
+pub(crate) fn is_open_conversation(row: &SessionRow) -> bool {
     row.is_running
         || row.is_idle
         || matches!(

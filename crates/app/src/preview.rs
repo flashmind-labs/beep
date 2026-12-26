@@ -5,6 +5,7 @@ use crate::{
     approvals::{PendingQuestion, QuestionOption},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
+    notes::{MACHINE, Note, NoteKind, NoteTarget, now_ms},
     state::{
         ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
         FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, MachineSummary, MeshBanner,
@@ -16,8 +17,8 @@ use crate::{
     usage::{Subscription, VoiceReading, snapshot_from_spend_at},
 };
 use beep_proto::{
-    CreditScope, CreditUnit, HarnessBill, ModelSpend, PlanLimits, PlanWindow, ProviderCredits,
-    SpendCell, SpendPeriod, SpendReport, UsageTableRow,
+    AgentNoticeKey, CreditScope, CreditUnit, HarnessBill, ModelSpend, Notice, PlanLimits,
+    PlanWindow, ProviderCredits, SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
 use std::{
     collections::HashMap,
@@ -45,6 +46,7 @@ pub(crate) struct PreviewSeed {
     pub(crate) transcripts: HashMap<(String, String), (Vec<ChatEntry>, Vec<TodoItem>)>,
     pub(crate) pending_questions: HashMap<(String, String), PendingQuestion>,
     pub(crate) devices: Vec<DeviceSummary>,
+    pub(crate) notes: Vec<Note>,
 }
 
 struct IdleSeed<'a> {
@@ -1731,7 +1733,74 @@ index 1111111..2222222 100644
         transcripts,
         pending_questions,
         devices,
+        notes: preview_notes(&studio_id),
     }
+}
+
+fn preview_notes(machine: &str) -> Vec<Note> {
+    let ago = |minutes: u64| now_ms().saturating_sub(minutes * 60_000);
+    let told = |session: &str, question: Option<u32>, title: &str, body: &str| {
+        let key = AgentNoticeKey {
+            machine_id: machine.to_owned(),
+            agent: "claude".to_owned(),
+            session: session.to_owned().into(),
+            question,
+            machine_name: "mac-studio".to_owned(),
+        };
+        let notice = Notice {
+            title: title.to_owned(),
+            body: body.to_owned(),
+            session_id: key.to_string(),
+            cwd: String::new(),
+        };
+        Note::from_agent(&key, &notice)
+    };
+
+    vec![
+        Note {
+            at_ms: ago(7),
+            allow_deny: true,
+            ..told(
+                "sess-104",
+                Some(1),
+                "example/desktop: Verify notarized macOS bundle layout",
+                "Sign dev bundle with local certificate?",
+            )
+        },
+        Note {
+            at_ms: ago(12),
+            ..told(
+                "sess-done",
+                None,
+                "acme/widget: Fix the diff counters",
+                "The tests pass. I changed `src/diff.rs` and added two cases.",
+            )
+        },
+        Note {
+            text: "acme/widget#42".to_owned(),
+            at_ms: ago(24),
+            target: Some(NoteTarget::Link(
+                "https://git.example.com/acme/widget/pulls/42".to_owned(),
+            )),
+            ..Note::new(
+                NoteKind::ReviewRequested,
+                "review:https://git.example.com/acme/widget/pulls/42:1".to_owned(),
+                "Review requested: Cache the project index".to_owned(),
+                "acme/widget".to_owned(),
+            )
+        },
+        Note {
+            at_ms: ago(190),
+            read: true,
+            done: true,
+            ..Note::new(
+                NoteKind::Offline,
+                format!("{MACHINE}gpu-box"),
+                "gpu-box went offline".to_owned(),
+                "gpu-box".to_owned(),
+            )
+        },
+    ]
 }
 
 fn seed_preview_workspace_files(widget_cwd: &std::path::Path, docs_cwd: &std::path::Path) {

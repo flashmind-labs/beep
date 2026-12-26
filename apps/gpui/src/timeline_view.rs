@@ -742,7 +742,7 @@ pub struct TimelineViewProps<'a> {
     pub projects: &'a [ProjectSummary],
     pub open_session: Option<&'a SessionDetail>,
     pub usage: &'a UsageSnapshot,
-    pub attention_count: usize,
+    pub unread_notes: usize,
     pub usage_open: bool,
     pub notifications_open: bool,
     pub on_open_usage: Option<TimelineActionCallback>,
@@ -1801,7 +1801,7 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
     let header = render_top_header(
         &TopBarCluster {
             usage: Some(props.usage),
-            bell_count: props.attention_count,
+            bell_count: props.unread_notes,
             usage_open: props.usage_open,
             notifications_open: props.notifications_open,
             on_toggle_usage,

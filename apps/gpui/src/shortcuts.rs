@@ -102,7 +102,7 @@ pub const SHORTCUTS: &[ShortcutSection] = &[
             },
             ShortcutRow {
                 keys: "⌘E",
-                does: "Fold the sidebar; beside a project's sessions, show it over them",
+                does: "Fold the sidebar; in a conversation or a project's window, hide or show it",
             },
             ShortcutRow {
                 keys: "⌘,",

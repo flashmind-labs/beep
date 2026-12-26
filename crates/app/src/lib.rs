@@ -15,6 +15,7 @@ mod git_diff;
 pub mod identity;
 #[cfg(feature = "desktop")]
 pub mod mcp_command;
+mod notes;
 mod notices;
 pub mod paths;
 mod preview;
@@ -43,6 +44,7 @@ pub use controller::{
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};
 pub use diff::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 pub use events::{AppEvent, NullSink, UiSink};
+pub use notes::{Note, NoteKind, NoteTarget};
 pub use paths::AppPaths;
 pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeItemState, ForgeNotice,

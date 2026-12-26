@@ -2,7 +2,11 @@
 //! happens, with no action in the app that shows it.
 
 use super::*;
-use crate::{events::FnSink, state::StartSessionRequest};
+use crate::{
+    events::FnSink,
+    notes::{NoteKind, NoteTarget},
+    state::StartSessionRequest,
+};
 use iroh_tickets::Ticket;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tempfile::TempDir;
@@ -287,6 +291,29 @@ async fn follow(bin: &Path, work: &Path) {
         .until("the second session's whole reply", |app| {
             reply(app).filter(|text| text == "First half, second half")
         })
+        .await;
+
+    // Both bells tell of the turn that ended, and one read is a read on the other.
+    let ended = |app: &AppController, read: bool| {
+        app.notes()
+            .iter()
+            .find(|note| {
+                note.kind == NoteKind::Finished
+                    && !matches!(&note.target, Some(NoteTarget::Session { session_id, .. })
+                        if *session_id == session.id)
+                    && note.read == read
+            })
+            .map(|note| note.id.clone())
+    };
+    owner
+        .until("its note of the turn", |app| ended(app, false))
+        .await;
+    let note = viewer
+        .until("the note of the turn", |app| ended(app, false))
+        .await;
+    viewer.app.read_notes(&[note]);
+    owner
+        .until("the note read elsewhere", |app| ended(app, true))
         .await;
 }
 

@@ -541,6 +541,8 @@ impl MobileAppEvent {
             AppEvent::Error(message) => Some(Self::Error { message }),
             AppEvent::UsageChanged
             | AppEvent::NoticesChanged
+            | AppEvent::NotesChanged
+            | AppEvent::Notify { .. }
             | AppEvent::TerminalsChanged
             | AppEvent::WorktreesUpdated
             | AppEvent::FilesUpdated

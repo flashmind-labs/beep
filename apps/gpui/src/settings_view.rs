@@ -139,6 +139,7 @@ pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
     (SettingsSection::General, "Hide sidebar in conversations"),
     (SettingsSection::General, "Launch at login"),
     (SettingsSection::General, "Coding agent notifications"),
+    (SettingsSection::General, "Pull request notifications"),
     (SettingsSection::General, "Window restoration"),
     (SettingsSection::Providers, "API routing"),
     (
@@ -186,6 +187,7 @@ pub struct SettingsState {
     pub hide_sidebar_in_chats: bool,
     pub launch_at_login: bool,
     pub agent_notifications: bool,
+    pub forge_notifications: bool,
     pub window_restoration: bool,
     pub accounts: Vec<HarnessAccountSummary>,
     pub api_routing_mode: String,
@@ -218,6 +220,7 @@ impl SettingsState {
             hide_sidebar_in_chats: true,
             launch_at_login: false,
             agent_notifications: true,
+            forge_notifications: true,
             window_restoration: true,
             accounts: Self::default_accounts(),
             api_routing_mode: "Loading".into(),
@@ -292,6 +295,7 @@ pub struct SettingsHandlers {
     pub on_toggle_hide_sidebar: SettingsToggleCallback,
     pub on_toggle_launch_at_login: SettingsToggleCallback,
     pub on_toggle_notifications: SettingsToggleCallback,
+    pub on_toggle_forge_notifications: SettingsToggleCallback,
     pub on_toggle_window_restoration: Option<SettingsToggleCallback>,
     pub on_toggle_zdr_only: Option<SettingsToggleCallback>,
     pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
@@ -314,6 +318,7 @@ impl SettingsHandlers {
             on_toggle_hide_sidebar: Rc::new(|_, _, _| {}),
             on_toggle_launch_at_login: Rc::new(|_, _, _| {}),
             on_toggle_notifications: Rc::new(|_, _, _| {}),
+            on_toggle_forge_notifications: Rc::new(|_, _, _| {}),
             on_toggle_window_restoration: None,
             on_toggle_zdr_only: None,
             on_toggle_skills_sync: None,
@@ -906,18 +911,32 @@ fn render_general_section(
         ),
     ];
 
-    let notification_rows = [render_switch_row(
-        "settings-agent-notifications",
-        "Coding agent notifications",
-        if state.agent_notifications {
-            "When a coding agent asks something or finishes a turn."
-        } else {
-            "Coding agents only show under Waiting."
-        },
-        state.agent_notifications,
-        palette,
-        Rc::clone(&handlers.on_toggle_notifications),
-    )];
+    let notification_rows = [
+        render_switch_row(
+            "settings-agent-notifications",
+            "Coding agent notifications",
+            if state.agent_notifications {
+                "When a coding agent asks something or finishes a turn."
+            } else {
+                "Coding agents only show under Waiting."
+            },
+            state.agent_notifications,
+            palette,
+            Rc::clone(&handlers.on_toggle_notifications),
+        ),
+        render_switch_row(
+            "settings-forge-notifications",
+            "Pull request notifications",
+            if state.forge_notifications {
+                "When someone asks for your review or assigns you a pull request or issue."
+            } else {
+                "Review requests and assignments only show on Home."
+            },
+            state.forge_notifications,
+            palette,
+            Rc::clone(&handlers.on_toggle_forge_notifications),
+        ),
+    ];
 
     div()
         .w_full()
