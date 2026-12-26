@@ -14,14 +14,14 @@ fn events_read_as_the_window_wants_them() {
         }
     );
     // Output reaches the window as raw bytes: the offset, then the data.
-    let InvokeResponseBody::Raw(raw) = output.body().unwrap() else {
+    let Body::Raw(raw) = output.body().unwrap() else {
         panic!("output went as JSON");
     };
-    assert_eq!(raw, [&7u64.to_le_bytes()[..], b"hi"].concat());
-    let InvokeResponseBody::Json(json) = TermEvent::Attached.body().unwrap() else {
+    assert_eq!(&raw[..], &[&7u64.to_le_bytes()[..], b"hi"].concat());
+    let Body::Json(json) = TermEvent::Attached.body().unwrap() else {
         panic!("a notice went as bytes");
     };
-    assert_eq!(json, r#"{"kind":"attached"}"#);
+    assert_eq!(json.get(), r#"{"kind":"attached"}"#);
     let ended = TermEvent::from(TerminalEvent::Ended {
         state: TerminalState::Exited { code: Some(1) },
     });

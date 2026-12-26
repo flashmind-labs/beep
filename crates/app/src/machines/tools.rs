@@ -2,33 +2,29 @@
 //! machines, and installing them.
 
 use crate::{
+    App, State,
     beep::state::Prefs,
     error::{DesktopError, Result},
     fleet::{Fleet, Machines, agents, files as direct},
 };
-use beep_app::App;
 use beep_proto::{
     MachineUpdate,
     node::{events::Topic, harness::harness, logs::MAX_LINES, setup::Need, tool_update::Tool},
 };
 use iroh::EndpointId;
-use tauri::{Manager, State};
 
 /// The recent log of one of the account's machines.
-#[tauri::command]
-pub async fn machine_log(fleet: Machines<'_>, id: String) -> Result<String> {
+pub async fn machine_log(fleet: Machines, id: String) -> Result<String> {
     direct::machine_log(&fleet, fleet.machine(&id)?, MAX_LINES).await
 }
 
 /// Has one of the account's machines update its beep-node and restart
 /// once its agent sessions are idle.
-#[tauri::command]
 pub async fn update_machine(
-    fleet: Machines<'_>,
-    backend: State<'_, App>,
+    fleet: Machines,
+    prefs: State<Prefs>,
     id: String,
 ) -> Result<MachineUpdate> {
-    let prefs = backend.state::<Prefs>();
     direct::update_machine(
         &fleet,
         fleet.machine(&id)?,
@@ -39,10 +35,9 @@ pub async fn update_machine(
 }
 
 /// Installs the newest `tool` on `machine_id`; gives the version installed.
-#[tauri::command]
 pub async fn update_machine_tool(
-    app: tauri::AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: String,
     tool: String,
 ) -> Result<String> {
@@ -76,8 +71,7 @@ pub async fn update_machine_tool(
 /// Has `machine_id` install `need` (`git` or `node`) for its agents: `true`
 /// once installed, `false` when the system finishes it in a window of its
 /// own, such as the Xcode tools dialog on macOS.
-#[tauri::command]
-pub async fn machine_set_up(fleet: Machines<'_>, machine_id: String, need: Need) -> Result<bool> {
+pub async fn machine_set_up(fleet: Machines, machine_id: String, need: Need) -> Result<bool> {
     let machine = fleet
         .member(&machine_id)
         .ok_or_else(|| DesktopError::BadRequest("The machine is not in the mesh.".into()))?;
@@ -90,7 +84,7 @@ pub async fn machine_set_up(fleet: Machines<'_>, machine_id: String, need: Need)
 /// Updates coding agent `agent` on `machine`; gives the version it reports
 /// after.
 async fn update_agent(
-    app: &tauri::AppHandle,
+    app: &App,
     fleet: &Fleet,
     machine: EndpointId,
     agent: &str,
@@ -102,7 +96,7 @@ async fn update_agent(
     }
 
     let report = agents::update_harness(fleet, machine, agent).await?;
-    agents::models_changed(&app.state::<App>(), fleet, machine);
+    agents::models_changed(app, fleet, machine);
     report
         .harnesses
         .into_iter()

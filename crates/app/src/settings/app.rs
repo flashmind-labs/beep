@@ -5,8 +5,11 @@ use crate::{
     App, HostEvent, OpenTarget, State, View,
     beep::{identity, state::Prefs},
     error::{DesktopError, Result},
+    fleet::Machines,
+    machines::{ThisMacView, this_mac::Machine},
     platform::saves_dir,
 };
+use beep_proto::node::desktop::Permissions;
 use serde::Serialize;
 use std::path::PathBuf;
 use url::Url;
@@ -17,6 +20,8 @@ pub struct HostFacts {
     pub version: String,
     /// Whether the app starts at login, read at each call.
     pub autostart: fn(&App) -> bool,
+    /// What macOS grants the app, read at each call.
+    pub permissions: fn() -> Permissions,
 }
 
 #[derive(Serialize)]
@@ -88,6 +93,36 @@ pub fn set_forge_notices(prefs: State<Prefs>, enabled: bool) {
 /// Whether machines running an older beep-node update themselves when seen online.
 pub fn set_node_auto_update(prefs: State<Prefs>, enabled: bool) {
     prefs.set_node_auto_update(enabled);
+}
+
+/// What Settings shows under This Mac.
+pub fn mac_control(
+    app: App,
+    prefs: State<Prefs>,
+    machine: State<Machine>,
+    fleet: Machines,
+) -> ThisMacView {
+    let permissions = (app.state::<HostFacts>().permissions)();
+    machine.view(&prefs, fleet.id(), permissions)
+}
+
+/// Lends this Mac to the other devices of the mesh, or not.
+pub fn set_mac_control(
+    app: App,
+    prefs: State<Prefs>,
+    machine: State<Machine>,
+    fleet: Machines,
+    enabled: bool,
+) -> Result<ThisMacView> {
+    if !cfg!(desktop) {
+        return Err(DesktopError::BadRequest(
+            "A phone does not host local work.".into(),
+        ));
+    }
+
+    prefs.set_use_mac(enabled);
+    machine.sync(&prefs);
+    Ok(mac_control(app, prefs, machine, fleet))
 }
 
 /// Opens a link from a reply in the browser, never in the bar.

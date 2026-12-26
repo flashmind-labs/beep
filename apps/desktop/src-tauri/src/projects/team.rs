@@ -221,9 +221,10 @@ pub struct PreparedProject {
 pub async fn team_prepare(
     fleet: Machines<'_>,
     session: FleetState<'_>,
-    held: State<'_, MachineLists>,
+    backend: State<'_, beep_app::App>,
     ticket: String,
 ) -> Result<PreparedProject> {
+    let held = backend.state::<MachineLists>();
     let desk = desk(&session).await?;
     let (repo, existing) = desk.team_ticket(&ticket)?;
 

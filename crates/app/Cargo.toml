@@ -21,12 +21,15 @@ futures.workspace = true
 # The camel case names Tauri gives arguments.
 heck.workspace = true
 iroh.workspace = true
+iroh-tickets.workspace = true
 log.workspace = true
 metrics.workspace = true
 pulldown-cmark = { workspace = true, features = ["html"] }
 pulldown-latex = { workspace = true }
+qrcode = { workspace = true, features = ["svg"] }
 secrecy.workspace = true
 serde = { workspace = true, features = ["rc"] }
+serde_bytes.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }

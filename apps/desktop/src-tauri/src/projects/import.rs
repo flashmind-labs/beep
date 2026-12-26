@@ -21,9 +21,9 @@ use tauri::State;
 #[tauri::command]
 pub async fn found_projects(
     session: FleetState<'_>,
-    held: State<'_, MachineLists>,
+    backend: State<'_, beep_app::App>,
 ) -> Result<Vec<FoundProject>> {
-    Ok(grouped(&session, &held).await)
+    Ok(grouped(&session, &backend.state::<MachineLists>()).await)
 }
 
 /// A machine of the mesh to ask for its checkouts.
@@ -74,9 +74,10 @@ pub(super) async fn rescan_machine(
 pub async fn rescan_found(
     fleet: Machines<'_>,
     session: FleetState<'_>,
-    held: State<'_, MachineLists>,
+    backend: State<'_, beep_app::App>,
     machine_id: String,
 ) -> Result<FoundAfter> {
+    let held = backend.state::<MachineLists>();
     let machine = fleet.machine(&machine_id)?;
     let problem = rescan_machine(&fleet, &held, machine).await;
     Ok(FoundAfter {

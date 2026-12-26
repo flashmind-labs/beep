@@ -47,9 +47,10 @@ pub(crate) struct Sent {
 #[tauri::command]
 pub async fn report_collect(
     fleet: State<'_, Arc<Fleet>>,
-    machine: State<'_, Machine>,
+    backend: State<'_, beep_app::App>,
     period: Period,
 ) -> Result<Draft> {
+    let machine = backend.state::<Machine>();
     let since = period.since_now();
     let me = fleet.id();
     let mut devices: Vec<Device> = fleet

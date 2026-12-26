@@ -1,29 +1,28 @@
 //! This computer's local node: coding agents, terminals, files and desktop
 //! control offered to the other devices while it is lent to the mesh.
 
-use crate::platform::logfile;
-use crate::store::lock;
+use crate::disk::lock;
 use crate::{
     beep::state::Prefs,
-    machines::{ThisMacStatus, ThisMacView, desktop},
+    machines::{ThisMacStatus, ThisMacView},
 };
 use beep_node::{
     agents::{Parts, detect, skills::Skills},
-    link::{self, Bound, Offers, state::Search},
+    link::{self, Bound, Offers, Protocol, state::Search},
     machine::{
         provision::{self, Provision},
         service::logs::Logs,
     },
     tools::{self, Node, ProjectTools, Socket},
 };
-use beep_proto::node::desktop::Permission;
+use beep_proto::node::desktop::Permissions;
 use iroh::{Endpoint, EndpointId};
 use std::{
     future::pending,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use tauri::async_runtime::{self, JoinHandle};
+use tokio::{runtime::Handle, task::JoinHandle};
 
 /// This Mac as a machine of the mesh. Owned by the app.
 pub struct Machine {
@@ -49,17 +48,25 @@ impl Machine {
     /// The machine whose node, on `endpoint`, keeps its tools, teacli config
     /// and sockets in `dir`. Its offers are made with the node's own values
     /// here, so every copy, the MCP server's and the fleet's, shares them.
+    ///
+    /// `extra` are the protocols the host adds, such as the Mac's desktop control.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, or in a task of one: it binds and reads by blocking.
     pub fn new(
         endpoint: &Endpoint,
         dir: &Path,
+        name: String,
         project_tools: Option<Arc<dyn ProjectTools>>,
+        extra: Vec<Arc<dyn Protocol>>,
     ) -> Self {
         let provision = Provision::new(dir);
-        let name = crate::beep::identity::computer_name();
         // The socket's folder exists before the bind.
         let _ = std::fs::create_dir_all(dir);
         // Bound here so sessions start with the server; `start` serves it.
-        let mcp = async_runtime::block_on(async { tools::bind(dir) });
+        let runtime = Handle::current();
+        let mcp = runtime.block_on(async { tools::bind(dir) });
         let parts = Parts {
             kinds: detect(&[], Some(dir)),
             node_dir: Some(dir.to_path_buf()),
@@ -71,20 +78,13 @@ impl Machine {
         let mut offers = Offers::local(parts, provision.clone()).bound(endpoint, dir, &name);
         // The assistant's project tools on this Mac reach this app.
         offers.project_tools = project_tools;
-        #[cfg(target_os = "macos")]
-        offers.extra.push(Arc::new(desktop::Desktop));
+        offers.extra.extend(extra);
         // The user's coding agent skills reach the mesh's other machines.
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             offers.skills = Skills::under(home.into());
         }
-        // The embedded node logs to the app's own file.
-        if let Some(dir) = logfile::dir() {
-            let logs = Logs::in_directory(dir);
-            offers.extra.push(Arc::new(logs.clone()));
-            offers.log = logs;
-        }
         // Searches read the agents' logs ahead on tasks of their own.
-        async_runtime::block_on(async { offers.offer_searches(dir, &Search::default()) });
+        runtime.block_on(async { offers.offer_searches(dir, &Search::default()) });
         Self {
             keeping: Mutex::default(),
             name,
@@ -93,6 +93,12 @@ impl Machine {
             offers,
             mcp: Mutex::new(mcp),
         }
+    }
+
+    /// Shares `logs`, the app's own file, which the embedded node logs to.
+    /// Before `offers` is read.
+    pub fn share_log(&mut self, logs: Logs) {
+        self.offers.log = logs;
     }
 
     /// Installs gh, teacli and the agent skills, and serves the agents' Beep
@@ -110,7 +116,7 @@ impl Machine {
         let provision = self.provision.clone();
         let offers = self.offers.clone();
         let mcp = lock(&self.mcp).take();
-        async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let _provision = provision.start();
             let _adapters = offers
                 .agents
@@ -145,7 +151,7 @@ impl Machine {
     fn reopen(&self) {
         let dir = self.dir.clone();
         let offers = self.offers.clone();
-        *lock(&self.keeping) = Some(async_runtime::spawn(async move {
+        *lock(&self.keeping) = Some(tokio::spawn(async move {
             link::reopen_and_keep(&dir, &offers.agents).await;
         }));
     }
@@ -180,7 +186,8 @@ impl Machine {
         &self.name
     }
 
-    pub fn view(&self, prefs: &Prefs, id: EndpointId) -> ThisMacView {
+    /// `permissions` are what macOS grants the app now.
+    pub fn view(&self, prefs: &Prefs, id: EndpointId, permissions: Permissions) -> ThisMacView {
         let enabled = prefs.use_mac();
         ThisMacView {
             id: id.to_string(),
@@ -191,7 +198,7 @@ impl Machine {
             } else {
                 ThisMacStatus::Off
             },
-            permissions: desktop::permissions(),
+            permissions,
         }
     }
 
@@ -200,11 +207,6 @@ impl Machine {
     pub fn sync(&self, prefs: &Prefs) {
         self.offers.lend_to_peers(prefs.use_mac());
     }
-}
-
-/// Asks macOS for `permission`, opening its page in System Settings.
-pub fn allow(permission: Permission) {
-    desktop::request(permission);
 }
 
 #[cfg(test)]

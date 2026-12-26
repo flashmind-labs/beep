@@ -2,13 +2,14 @@
 //! the mesh, each with its live status.
 
 use crate::{
+    App, State,
     beep::{epoch_ms, state::Prefs},
-    chat::files::{file_name, free_name},
     error::{DesktopError, Result},
+    files::{file_name, free_name},
     fleet::{ClockOff, Fleet, Machines},
+    platform::saves_dir,
     store::lock,
 };
-use beep_app::App;
 use beep_projects::imports::found::MachineFound;
 use beep_proto::{
     Machine, MachineEnv, Terminal, TerminalState, node::AdapterInstall, node::device::PROTOCOL,
@@ -22,29 +23,28 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Manager, State};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use uuid::Uuid;
 
 /// One terminal as the window shows it.
 #[derive(Clone, Debug, Serialize)]
 pub struct TerminalRow {
-    pub(crate) id: Uuid,
+    pub id: Uuid,
     /// `org/repo`, or empty for a terminal of no project.
-    pub(crate) project: String,
-    pub(crate) machine_id: String,
-    pub(crate) machine_name: String,
-    pub(crate) name: String,
-    pub(crate) command: String,
-    pub(crate) cwd: String,
+    pub project: String,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
     /// `running`, `exited`, `stopped`, `offline` or `gone`.
-    pub(crate) state: &'static str,
+    pub state: &'static str,
     /// How it exited, when it did on its own.
-    pub(crate) code: Option<i32>,
+    pub code: Option<i32>,
     /// In milliseconds since the Unix epoch.
-    pub(crate) started_at: u64,
+    pub started_at: u64,
     /// The coding agent session whose pane owns this terminal, when opened from one.
-    pub(crate) session_id: Option<String>,
+    pub session_id: Option<String>,
 }
 
 impl From<Terminal> for TerminalRow {
@@ -78,8 +78,7 @@ pub struct DeviceHost {
 
 /// The machines that are on and serve `device/1`, as last reported; no
 /// machine is asked.
-#[tauri::command]
-pub fn device_hosts(fleet: Machines<'_>) -> Vec<DeviceHost> {
+pub fn device_hosts(fleet: Machines) -> Vec<DeviceHost> {
     let mut hosts: Vec<DeviceHost> = fleet
         .status()
         .offering(PROTOCOL)
@@ -173,7 +172,7 @@ impl<T: Clone + Send + 'static> Held<T> {
         held.refresh = Some(queue);
         drop(held);
         // Only the individual requests hold the app or list. Closing the queue ends the worker.
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             refresh.await;
             while let Some(refresh) = requests.recv().await {
                 refresh.await;
@@ -208,7 +207,7 @@ impl<T: Clone + Send + 'static> Held<T> {
     /// the windows redraw when `same` tells the new list from the last.
     fn refresh_with(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &App,
         ask: impl Future<Output = Result<Vec<T>>> + Send + 'static,
         same: fn(&T, &T) -> bool,
     ) {
@@ -218,19 +217,19 @@ impl<T: Clone + Send + 'static> Held<T> {
                 return;
             }
 
-            crate::fleet::view_signal::poke_home(&app.state::<App>());
+            crate::fleet::view_signal::poke_home(&app);
         }));
     }
 
     /// Asks now, keeps the answer and gives the list, the last held when `ask` fails.
-    pub(crate) async fn read_now(
+    pub async fn read_now(
         &self,
-        app: &AppHandle,
+        app: &App,
         ask: impl Future<Output = Result<Vec<T>>>,
         same: fn(&T, &T) -> bool,
     ) -> Vec<T> {
         if self.finish(ask.await, same) {
-            crate::fleet::view_signal::poke_home(&app.state::<App>());
+            crate::fleet::view_signal::poke_home(app);
         }
 
         self.last()
@@ -238,9 +237,9 @@ impl<T: Clone + Send + 'static> Held<T> {
 
     /// What `ask` listed last, at once, and `ask` run again in the
     /// background for the next call.
-    pub(crate) fn refreshed(
+    pub fn refreshed(
         self: &Arc<Self>,
-        app: &AppHandle,
+        app: &App,
         ask: impl Future<Output = Result<Vec<T>>> + Send + 'static,
         same: fn(&T, &T) -> bool,
     ) -> Vec<T> {
@@ -250,7 +249,7 @@ impl<T: Clone + Send + 'static> Held<T> {
 
     /// Replaces the rows `of` picks with `rows`, for a change that one machine
     /// sent; the others stay as held.
-    pub(crate) fn replace(&self, rows: Vec<T>, of: impl Fn(&T) -> bool) {
+    pub fn replace(&self, rows: Vec<T>, of: impl Fn(&T) -> bool) {
         let mut held = lock(&self.state);
         held.list.retain(|row| !of(row));
         held.list.extend(rows);
@@ -262,27 +261,26 @@ impl<T: Clone + Send + 'static> Held<T> {
 #[derive(Default)]
 pub struct MachineLists {
     /// The terminals on the other machines of the mesh, as they stand.
-    pub(crate) terminals: Arc<Held<TerminalRow>>,
+    pub terminals: Arc<Held<TerminalRow>>,
     /// The checkouts each machine of the mesh named last.
     found: Mutex<Vec<MachineFound>>,
 }
 
 impl MachineLists {
     /// What each machine named last when asked for its checkouts.
-    pub(crate) fn found_last(&self) -> Vec<MachineFound> {
+    pub fn found_last(&self) -> Vec<MachineFound> {
         lock(&self.found).clone()
     }
 
     /// Keeps `found` in place of what its machine named before.
-    pub(crate) fn keep_found(&self, found: MachineFound) {
+    pub fn keep_found(&self, found: MachineFound) {
         let mut all = lock(&self.found);
         all.retain(|known| known.machine_id != found.machine_id);
         all.push(found);
     }
 }
 
-#[tauri::command]
-pub async fn list_machines(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<MachineView>> {
+pub async fn list_machines(fleet: State<Arc<Fleet>>) -> Result<Vec<MachineView>> {
     let machines = fleet.status().machines();
     let temporary = fleet
         .mesh()
@@ -310,20 +308,17 @@ pub async fn list_machines(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<MachineVi
 }
 
 /// The machines that are on with a clock far enough off to warn about.
-#[tauri::command]
-pub async fn machine_clocks(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<ClockOff>> {
+pub async fn machine_clocks(fleet: State<Arc<Fleet>>) -> Result<Vec<ClockOff>> {
     Ok(fleet.status().clocks_off())
 }
 
 /// Removes a machine of the mesh by its id as text.
-#[tauri::command]
-pub async fn remove_machine(fleet: State<'_, Arc<Fleet>>, id: String) -> Result<()> {
+pub async fn remove_machine(fleet: State<Arc<Fleet>>, id: String) -> Result<()> {
     fleet.remove(member(&fleet, &id)?).await
 }
 
 /// Renames a machine of the mesh by its id as text; an empty name restores its own.
-#[tauri::command]
-pub async fn rename_machine(fleet: State<'_, Arc<Fleet>>, id: String, name: String) -> Result<()> {
+pub async fn rename_machine(fleet: State<Arc<Fleet>>, id: String, name: String) -> Result<()> {
     fleet.rename(member(&fleet, &id)?, &name).await
 }
 
@@ -337,9 +332,7 @@ fn member(fleet: &Fleet, id: &str) -> Result<EndpointId> {
 
 /// The newest beep-node release, looked up at most hourly; `None` while the
 /// releases cannot be reached, and the page then goes by the machines alone.
-#[tauri::command]
-pub async fn node_release(fleet: Machines<'_>, backend: State<'_, App>) -> Result<Option<String>> {
-    let prefs = backend.state::<Prefs>();
+pub async fn node_release(fleet: Machines, prefs: State<Prefs>) -> Result<Option<String>> {
     Ok(fleet
         .releases()
         .latest_node(prefs.node_release_channel())
@@ -347,12 +340,8 @@ pub async fn node_release(fleet: Machines<'_>, backend: State<'_, App>) -> Resul
 }
 
 /// Saves a machine's log to Downloads for a report and returns where it went.
-#[tauri::command]
-pub fn save_machine_log(app: AppHandle, name: String, text: String) -> Result<PathBuf> {
-    let to = free_name(
-        &crate::platform::saves_dir(&app.state::<App>())?,
-        &file_name(&format!("{name}.log")),
-    );
+pub fn save_machine_log(app: App, name: String, text: String) -> Result<PathBuf> {
+    let to = free_name(&saves_dir(&app)?, &file_name(&format!("{name}.log")));
     fs::write(&to, text).map_err(anyhow::Error::from)?;
     Ok(to)
 }

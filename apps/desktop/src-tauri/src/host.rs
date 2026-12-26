@@ -53,6 +53,10 @@ pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
     app.manage(HostFacts {
         version: handle.package_info().version.to_string(),
         autostart,
+        #[cfg(desktop)]
+        permissions: crate::machines::desktop::permissions,
+        #[cfg(mobile)]
+        permissions: Default::default,
     });
 
     Ok(app)

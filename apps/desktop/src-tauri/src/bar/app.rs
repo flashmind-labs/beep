@@ -4,11 +4,6 @@
 use crate::{
     beep::state::Prefs,
     error::{DesktopError, Result},
-    fleet::Machines,
-    machines::{
-        ThisMacView,
-        this_mac::{self, Machine},
-    },
     platform::logfile,
 };
 use beep_proto::node::desktop::Permission;
@@ -67,34 +62,6 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn mac_control(
-    backend: State<'_, beep_app::App>,
-    machine: State<'_, Machine>,
-    fleet: Machines<'_>,
-) -> ThisMacView {
-    machine.view(&backend.state::<Prefs>(), fleet.id())
-}
-
-#[tauri::command]
-pub fn set_mac_control(
-    backend: State<'_, beep_app::App>,
-    machine: State<'_, Machine>,
-    fleet: Machines<'_>,
-    enabled: bool,
-) -> Result<ThisMacView> {
-    if !build_capabilities().local_host {
-        return Err(DesktopError::BadRequest(
-            "A phone does not host local work.".into(),
-        ));
-    }
-
-    let prefs = backend.state::<Prefs>();
-    prefs.set_use_mac(enabled);
-    machine.sync(&prefs);
-    Ok(machine.view(&prefs, fleet.id()))
-}
-
-#[tauri::command]
 pub fn allow_mac_permission(permission: Permission) -> Result<()> {
     if !build_capabilities().desktop_control {
         return Err(DesktopError::BadRequest(
@@ -102,7 +69,10 @@ pub fn allow_mac_permission(permission: Permission) -> Result<()> {
         ));
     }
 
-    this_mac::allow(permission);
+    #[cfg(desktop)]
+    crate::machines::desktop::request(permission);
+    #[cfg(mobile)]
+    let _ = permission;
     Ok(())
 }
 

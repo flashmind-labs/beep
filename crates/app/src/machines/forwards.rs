@@ -1,8 +1,9 @@
 //! Ports on other machines, reached through a port on this computer's
 //! loopback. A forward listens until the app quits.
 
-use crate::store::lock;
+use crate::disk::lock;
 use crate::{
+    State,
     error::{DesktopError, Result},
     fleet::Machines,
 };
@@ -10,7 +11,6 @@ use anyhow::Context;
 use beep_mesh::Mesh;
 use iroh::EndpointId;
 use std::{collections::HashMap, net::Ipv4Addr, sync::Mutex};
-use tauri::State;
 use tokio::{
     io::{copy_bidirectional, join},
     net::{TcpListener, TcpStream},
@@ -28,10 +28,9 @@ struct Forward {
 
 /// Forwards `port` on `machine` to this computer and returns the local port:
 /// the same one when it is free. This computer's own ports need none.
-#[tauri::command]
 pub async fn machine_forward_port(
-    fleet: Machines<'_>,
-    forwards: State<'_, Forwards>,
+    fleet: Machines,
+    forwards: State<Forwards>,
     machine_id: String,
     port: u16,
 ) -> Result<u16> {

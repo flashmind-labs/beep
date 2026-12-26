@@ -7,11 +7,15 @@ pub mod error;
 pub mod files;
 pub mod fleet;
 pub mod host;
+pub mod machines;
 pub mod markdown;
 pub mod platform;
 pub mod settings;
 pub mod store;
 pub mod targets;
+#[cfg(all(test, desktop))]
+#[path = "tests/mac.rs"]
+mod test_mac;
 
 pub use commands::{Ran, known, run};
 pub use host::{

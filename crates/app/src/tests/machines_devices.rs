@@ -24,10 +24,10 @@ fn only_the_newest_frame_waits_while_the_window_draws() {
 
 #[test]
 fn a_frame_goes_as_its_size_then_the_jpeg() {
-    let InvokeResponseBody::Raw(bytes) = ScreenEvent::Frame(frame(9)).body().unwrap() else {
+    let Body::Raw(bytes) = ScreenEvent::Frame(frame(9)).body().unwrap() else {
         panic!("a frame goes raw");
     };
-    assert_eq!(bytes, [2, 0, 0, 0, 4, 0, 0, 0, 9]);
+    assert_eq!(&bytes[..], [2, 0, 0, 0, 4, 0, 0, 0, 9]);
 }
 
 #[tokio::test]
@@ -184,7 +184,7 @@ async fn video_preserves_every_chunk_and_does_not_block_input_while_waiting_for_
 
 #[test]
 fn encoded_ipc_has_a_distinct_header_and_preserves_the_native_bytes() {
-    let InvokeResponseBody::Raw(bytes) = ScreenEvent::VideoData {
+    let Body::Raw(bytes) = ScreenEvent::VideoData {
         data: vec![0, 0, 1, 0x65],
         rotation: Rotation::Left,
     }

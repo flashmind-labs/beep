@@ -5,8 +5,9 @@
 //! Only a desktop mints tickets.
 
 use crate::beep::epoch_ms;
-use crate::store::lock;
+use crate::disk::lock;
 use crate::{
+    App, State,
     beep::identity::computer_name,
     error::{DesktopError, Result},
     fleet::{
@@ -15,7 +16,6 @@ use crate::{
         view_signal::View,
     },
 };
-use beep_app::App;
 use beep_mesh::{DeviceKind, Invitation, MeshError, ShortTicket};
 use iroh_tickets::Ticket;
 use qrcode::{EcLevel, QrCode, render::svg::Color};
@@ -24,14 +24,13 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
-use tauri::{AppHandle, Manager, State};
 
 /// The most tickets followed at once: the newest.
 const TICKETS_KEPT: usize = 16;
 
 /// The tickets this desktop minted that have not expired, with when each does.
 #[derive(Default)]
-pub(crate) struct Tickets(Mutex<Vec<(String, u64)>>);
+pub struct Tickets(Mutex<Vec<(String, u64)>>);
 
 impl Tickets {
     fn keep(&self, token: String, expires_at: u64) {
@@ -53,7 +52,7 @@ impl Tickets {
 }
 
 /// `ticket_machine` for each ticket minted and not expired, for the machines view to push.
-pub(crate) async fn ticket_views(app: &AppHandle) -> Vec<View> {
+pub async fn ticket_views(app: &App) -> Vec<View> {
     let fleet = app.state::<Arc<Fleet>>();
     let fleet: &Fleet = &fleet;
     let reads = app
@@ -92,10 +91,9 @@ pub struct TokenView {
 /// A ticket that brings a device of `kind` into the mesh, with what to copy: the line a node
 /// runs, or the ticket itself for another Mac to paste. A `temporary` node, such as a
 /// container, is removed after a day offline.
-#[tauri::command]
 pub async fn mesh_invite(
-    fleet: State<'_, Arc<Fleet>>,
-    tickets: State<'_, Tickets>,
+    fleet: State<Arc<Fleet>>,
+    tickets: State<Tickets>,
     kind: DeviceKind,
     temporary: Option<bool>,
     phone: Option<bool>,
@@ -158,8 +156,7 @@ const USED: &str = "This ticket expired or was already used. Ask for a new one."
 
 /// Joins the mesh a ticket from another desktop names, under this Mac's name. A Mac that is
 /// alone in its own mesh leaves it and brings its settings along.
-#[tauri::command]
-pub async fn mesh_join(fleet: State<'_, Arc<Fleet>>, ticket: String) -> Result<()> {
+pub async fn mesh_join(fleet: State<Arc<Fleet>>, ticket: String) -> Result<()> {
     let invite = ticket
         .parse::<Invitation>()
         .map_err(|e| DesktopError::BadRequest(e.to_string()))?;
@@ -188,11 +185,7 @@ fn qr_svg(code: &ShortTicket) -> Result<String> {
 
 /// The id of the machine that joined with `ticket`, `None` while it is
 /// unused. The desktop records the authenticated key that redeemed the secret.
-#[tauri::command]
-pub async fn ticket_machine(
-    fleet: State<'_, Arc<Fleet>>,
-    ticket: String,
-) -> Result<Option<String>> {
+pub async fn ticket_machine(fleet: State<Arc<Fleet>>, ticket: String) -> Result<Option<String>> {
     joined_by(&fleet, &ticket).await
 }
 
@@ -205,8 +198,7 @@ async fn joined_by(fleet: &Fleet, ticket: &str) -> Result<Option<String>> {
 }
 
 /// Where `machine_id` looks for git checkouts, `~/` for home.
-#[tauri::command]
-pub async fn machine_search(fleet: Machines<'_>, machine_id: String) -> Result<String> {
+pub async fn machine_search(fleet: Machines, machine_id: String) -> Result<String> {
     let machine = fleet.machine(&machine_id)?;
     let fleet_arc = fleet.inner().clone();
     fleet
@@ -222,10 +214,9 @@ pub async fn machine_search(fleet: Machines<'_>, machine_id: String) -> Result<S
 }
 
 /// Has `machine_id` look for git checkouts in `search` and walk it again.
-#[tauri::command]
 pub async fn set_machine_search(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: String,
     search: String,
 ) -> Result<String> {
@@ -241,7 +232,7 @@ pub async fn set_machine_search(
     fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet_arc,
             machine,
             JobKind::SetSearch { search },

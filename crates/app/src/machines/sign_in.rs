@@ -67,9 +67,8 @@ impl From<State> for SignInView {
 }
 
 /// Takes one `step` of `tool`'s sign-in on the machine `machine_id`.
-#[tauri::command]
 pub async fn machine_sign_in(
-    fleet: Machines<'_>,
+    fleet: Machines,
     machine_id: String,
     tool: String,
     step: Step,

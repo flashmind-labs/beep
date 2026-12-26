@@ -4,8 +4,9 @@
 //! mobile platforms a session's checkout builds for. Machines whose node
 //! does not serve `device/1` are left out.
 
-use crate::store::lock;
+use crate::disk::lock;
 use crate::{
+    App, Body, Channel, State, View,
     error::{DesktopError, Result},
     fleet::{
         Fleet, Machines,
@@ -15,7 +16,6 @@ use crate::{
     },
     machines::{Registry, Unfollow},
 };
-use beep_app::App;
 use beep_proto::{
     ApiError,
     node::{
@@ -30,6 +30,7 @@ use beep_proto::{
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use serde::Serialize;
+use serde_json::value::to_raw_value;
 use std::future::Future;
 use std::{
     sync::{
@@ -37,10 +38,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
-};
-use tauri::{
-    AppHandle, Manager, State, WebviewWindow,
-    ipc::{Channel, InvokeResponseBody},
 };
 use tokio::{
     sync::{Notify, mpsc, watch},
@@ -106,10 +103,9 @@ impl DeviceMachine {
 
 /// The devices of `machine_id`, or of every machine serving `device/1`,
 /// asked at once.
-#[tauri::command]
 pub async fn device_list(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: Option<String>,
 ) -> Result<Vec<DeviceMachine>> {
     let machines: Vec<EndpointId> = fleet
@@ -130,11 +126,7 @@ pub async fn device_list(
             let fleet_arc = fleet_arc.clone();
             async move {
                 let notify = move || {
-                    let _ = crate::store::on_screen::emit_latest(
-                        &app.state::<App>(),
-                        "devices-changed",
-                        (),
-                    );
+                    let _ = crate::store::on_screen::emit_latest(&app, "devices-changed", ());
                 };
                 let fleet_fetch = fleet_arc.clone();
                 let outcome = read_devices(
@@ -232,9 +224,8 @@ async fn list(fleet: &Fleet, machine: EndpointId) -> Result<Vec<Device>> {
 /// for. A node too old to tell, or one that may not read `root`, finds none;
 /// a machine that cannot be reached is an error, so the window asks again
 /// later.
-#[tauri::command]
 pub async fn device_platforms(
-    fleet: Machines<'_>,
+    fleet: Machines,
     machine_id: String,
     root: String,
 ) -> Result<Vec<Platform>> {
@@ -262,20 +253,18 @@ pub async fn device_platforms(
     }
 }
 
-#[tauri::command]
 pub async fn device_boot(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: String,
     id: DeviceId,
 ) -> Result<()> {
     power(app, fleet.inner().clone(), &machine_id, id, true).await
 }
 
-#[tauri::command]
 pub async fn device_shutdown(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: String,
     id: DeviceId,
 ) -> Result<()> {
@@ -283,7 +272,7 @@ pub async fn device_shutdown(
 }
 
 async fn power(
-    app: AppHandle,
+    app: App,
     fleet: Arc<Fleet>,
     machine_id: &str,
     id: DeviceId,
@@ -294,7 +283,7 @@ async fn power(
     let submitted = fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet.clone(),
             machine,
             JobKind::DevicePower { id, boot },
@@ -380,13 +369,13 @@ impl std::fmt::Debug for ScreenEvent {
 
 impl ScreenEvent {
     /// The message the window's channel gets.
-    pub fn body(self) -> Result<InvokeResponseBody> {
+    pub fn body(self) -> Result<Body> {
         if let Self::Frame(frame) = self {
             let mut bytes = Vec::with_capacity(8 + frame.jpeg.len());
             bytes.extend_from_slice(&frame.width.to_le_bytes());
             bytes.extend_from_slice(&frame.height.to_le_bytes());
             bytes.extend_from_slice(&frame.jpeg);
-            return Ok(InvokeResponseBody::Raw(bytes));
+            return Ok(Body::Raw(bytes.into()));
         }
 
         if let Self::VideoData { data, rotation } = self {
@@ -394,11 +383,11 @@ impl ScreenEvent {
             bytes.extend_from_slice(&VIDEO_TAG.to_le_bytes());
             bytes.extend_from_slice(&u32::from(rotation).to_le_bytes());
             bytes.extend_from_slice(&data);
-            return Ok(InvokeResponseBody::Raw(bytes));
+            return Ok(Body::Raw(bytes.into()));
         }
 
-        let json = serde_json::to_string(&self).map_err(anyhow::Error::from)?;
-        Ok(InvokeResponseBody::Json(json))
+        let json = to_raw_value(&self).map_err(anyhow::Error::from)?;
+        Ok(Body::Json(json))
     }
 }
 
@@ -471,18 +460,18 @@ pub type Attached = Registry<Uuid, DeviceControls>;
 /// longer side at most `max_side`, go to `on_event` one at a time, and what
 /// `device_input` gives for that view goes up, until the device's view ends
 /// or `device_detach`.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn device_attach(
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    attached: State<'_, Attached>,
+    app: App,
+    window: View,
+    fleet: Machines,
+    attached: State<Attached>,
     machine_id: String,
     id: DeviceId,
     view: Uuid,
     max_side: u32,
     video: Option<bool>,
-    on_event: Channel<InvokeResponseBody>,
+    on_event: Channel<Body>,
 ) -> Result<()> {
     let machine = member(&fleet, &machine_id)?;
     let client = fleet.client(machine).await?;
@@ -517,21 +506,15 @@ pub async fn device_attach(
     };
 
     // A window closed before the follow was recorded is not cleared.
-    if window
-        .app_handle()
-        .get_webview_window(window.label())
-        .is_none()
-    {
+    if app.view(window.label()).is_none() {
         return Ok(());
     }
 
-    on_event
-        .send(ScreenEvent::Attached.body()?)
-        .map_err(crate::host::failed)?;
+    on_event.send(ScreenEvent::Attached.body()?)?;
     let lost = format!("Lost the connection to {}.", fleet.name_of(machine));
 
     let send = |event: ScreenEvent| {
-        on_event.send(event.body()?).map_err(crate::host::failed)?;
+        on_event.send(event.body()?)?;
         Ok(())
     };
     if video {
@@ -760,8 +743,7 @@ async fn follow_screen(
 }
 
 /// Input to the device attached in `view`.
-#[tauri::command]
-pub async fn device_input(attached: State<'_, Attached>, view: Uuid, input: Input) -> Result<()> {
+pub async fn device_input(attached: State<Attached>, view: Uuid, input: Input) -> Result<()> {
     let controls = attached.get(&view, "device")?;
     send_device_input(&controls, input).await
 }
@@ -858,16 +840,14 @@ async fn send_device_input(controls: &DeviceControls, input: Input) -> Result<()
 }
 
 /// The window drew the last frame of the device attached in `view`.
-#[tauri::command]
-pub fn device_drawn(attached: State<'_, Attached>, view: Uuid) {
+pub fn device_drawn(attached: State<Attached>, view: Uuid) {
     if let Ok(up) = attached.get(&view, "device") {
         up.drawn.send_replace(());
     }
 }
 
 /// Stops following the device in `view`; it keeps running on its machine.
-#[tauri::command]
-pub fn device_detach(attached: State<'_, Attached>, view: Uuid) {
+pub fn device_detach(attached: State<Attached>, view: Uuid) {
     attached.detach(&view);
 }
 

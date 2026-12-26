@@ -341,9 +341,15 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
     let claude = app
         .state::<agents::accounts::ClaudeSignIn>()
         .stop_and_wait();
-    let gh = app.state::<settings::gh_sign_in::GhSignIn>().stop_on_quit();
+    let gh = app
+        .state::<beep_app::App>()
+        .state::<settings::gh_sign_in::GhSignIn>()
+        .stop_on_quit();
     let fleet = app.state::<Arc<fleet::Fleet>>().inner().clone();
-    let noting = app.state::<machines::this_mac::Machine>().quit();
+    let noting = app
+        .state::<beep_app::App>()
+        .state::<machines::this_mac::Machine>()
+        .quit();
     tauri::async_runtime::spawn(async move {
         let mut guard = StopGuard::new(stopped);
         tokio::join!(noting, fleet.stop(), claude, gh);

@@ -192,13 +192,13 @@ pub(crate) async fn follow_changes(app: AppHandle, mut changes: mpsc::UnboundedR
             Change::Failed { topic, reason } => failed(&app, &topic, &reason),
             Change::Project(row) => project_changed(app.clone(), row),
             Change::TerminalsChanged { machine, topic } => {
-                terminals::list_changed(&app, machine, &topic)
+                terminals::list_changed(&app.state::<App>(), machine, &topic)
             }
             Change::OutputPushed {
                 machine,
                 topic,
                 value,
-            } => terminals::output_pushed(&app, machine, &topic, &value),
+            } => terminals::output_pushed(&app.state::<App>(), machine, &topic, &value),
             Change::FilesHeard { machine, update } => files_heard(&app, machine, update),
         }
     }
@@ -584,12 +584,18 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "list_machines",
-                crate::machines::list::list_machines(app.state()).await,
+                crate::machines::list::list_machines(app.state::<App>().state()).await,
             );
+            let backend = app.state::<App>().inner().clone();
             views.extend(View::new(
                 "mac_control",
                 json!({}),
-                crate::bar::app::mac_control(app.state(), app.state(), app.state()),
+                crate::settings::app::mac_control(
+                    backend.clone(),
+                    backend.state(),
+                    backend.state(),
+                    backend.state(),
+                ),
             ));
             views.extend(View::new(
                 "updatable_machines",
@@ -604,7 +610,7 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             views.extend(View::new(
                 "device_hosts",
                 json!({}),
-                crate::machines::list::device_hosts(app.state()),
+                crate::machines::list::device_hosts(app.state::<App>().state()),
             ));
             // The clocks follow the same status change as the list.
             views.extend(View::new(
@@ -622,7 +628,7 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
                 crate::fleet::agents::model_views(&app.state::<App>(), &app.state::<Arc<Fleet>>())
                     .await,
             );
-            views.extend(crate::machines::add::ticket_views(app).await);
+            views.extend(crate::machines::add::ticket_views(&app.state::<App>()).await);
         }
         "tools" => {
             let found = crate::fleet::tool_updates::all(&app.state::<Arc<Fleet>>()).await;
@@ -674,9 +680,10 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             &mut views,
             "terminals_all",
             crate::machines::terminals::all_now(
-                app,
+                &app.state::<App>(),
                 &app.state::<Arc<Fleet>>(),
-                &app.state::<crate::machines::list::MachineLists>(),
+                &app.state::<App>()
+                    .state::<crate::machines::list::MachineLists>(),
             )
             .await,
         ),

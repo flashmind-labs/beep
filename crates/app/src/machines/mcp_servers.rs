@@ -1,28 +1,23 @@
 use crate::{
+    App,
     error::{DesktopError, Result},
     fleet::{
         Fleet, Machines,
         jobs::{JobKind, JobOutcome},
     },
 };
-use beep_app::App;
 use beep_proto::node::mcp_servers::{EditableServer, Harness, PROTOCOL, Reply, Request, Server};
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use serde::Serialize;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
 use tokio::time::timeout;
 
 const MCP_CALL_LIMIT: Duration = Duration::from_secs(6);
 const APPLY_FAST_WAIT: Duration = Duration::from_millis(600);
 const QUEUED_NOTE: &str = "Queued — will apply when online.";
 
-#[tauri::command]
-pub async fn machine_mcp_harnesses(
-    fleet: Machines<'_>,
-    machine_id: String,
-) -> Result<Vec<Harness>> {
+pub async fn machine_mcp_harnesses(fleet: Machines, machine_id: String) -> Result<Vec<Harness>> {
     match call(&fleet, fleet.machine(&machine_id)?, Request::Harnesses).await? {
         Reply::Harnesses(harnesses) => Ok(harnesses),
         _ => Err(DesktopError::BadRequest(
@@ -31,9 +26,8 @@ pub async fn machine_mcp_harnesses(
     }
 }
 
-#[tauri::command]
 pub async fn machine_mcp_servers(
-    fleet: Machines<'_>,
+    fleet: Machines,
     machine_id: String,
     harness: Harness,
 ) -> Result<Vec<Server>> {
@@ -45,9 +39,8 @@ pub async fn machine_mcp_servers(
     .await
 }
 
-#[tauri::command]
 pub async fn save_machine_mcp_server(
-    fleet: Machines<'_>,
+    fleet: Machines,
     machine_id: String,
     harness: Harness,
     previous: Option<Box<EditableServer>>,
@@ -79,9 +72,8 @@ pub enum SaveResult {
     Conflict { servers: Vec<Server> },
 }
 
-#[tauri::command]
 pub async fn remove_machine_mcp_server(
-    fleet: Machines<'_>,
+    fleet: Machines,
     machine_id: String,
     harness: Harness,
     name: String,
@@ -101,10 +93,9 @@ pub struct Applied {
 }
 
 /// Copies the selected server into the same harness on each other session host.
-#[tauri::command]
 pub async fn apply_machine_mcp_server(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: Machines,
     machine_id: String,
     harness: Harness,
     name: String,
@@ -131,7 +122,7 @@ pub async fn apply_machine_mcp_server(
                 let outcome = fleet_arc
                     .node_ops()
                     .submit(
-                        Some(app.state::<App>().inner().clone()),
+                        Some(app.clone()),
                         fleet_arc.clone(),
                         target,
                         JobKind::ApplyMcpServer { harness, server },

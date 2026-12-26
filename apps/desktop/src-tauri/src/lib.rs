@@ -31,6 +31,8 @@ use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
 pub(crate) use beep_app::{error, markdown, settings, targets};
+#[cfg(desktop)]
+use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
 use fleet::Fleet;
 #[cfg(desktop)]
@@ -156,7 +158,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(quit::Quitting::default()))
         .manage(artifacts::Pages::default())
-        .manage(machines::forwards::Forwards::default())
         .manage(Arc::new(chat::clipboard::ImageClipboard::default()))
         .register_asynchronous_uri_scheme_protocol(navigation::SCHEME, |ctx, request, responder| {
             artifacts::serve_uri(ctx.app_handle(), request, responder);
@@ -214,8 +215,12 @@ pub fn run() {
                 app.state::<beep_app::App>()
                     .state::<fleet::session_lists::SessionLists>()
                     .closed(label);
-                app.state::<machines::terminals::Attached>().clear(label);
-                app.state::<machines::devices::Attached>().clear(label);
+                app.state::<beep_app::App>()
+                    .state::<machines::terminals::Attached>()
+                    .clear(label);
+                app.state::<beep_app::App>()
+                    .state::<machines::devices::Attached>()
+                    .clear(label);
                 #[cfg(desktop)]
                 app.state::<chat::dictation::Dictations>().clear(label);
                 #[cfg(desktop)]
@@ -266,7 +271,6 @@ pub fn run() {
             agents::diff::agent_commands,
             agents::processes::agent_stop_process,
             agents::processes::agent_stop_container,
-            machines::forwards::machine_forward_port,
             agents::processes::agent_close_external,
             agents::processes::agent_cancel_routine,
             agents::sessions::agent_adopt,
@@ -350,13 +354,11 @@ pub fn run() {
             agents::outbox::outbox_cancel,
             agents::outbox::outbox_drain,
             bar::app::allow_mac_permission,
-            bar::app::mac_control,
             bar::app::build_capabilities,
             bar::app::quit,
             tray::menu::set_option_taps,
             bar::app::set_developer_mode,
             bar::app::set_autostart,
-            bar::app::set_mac_control,
             bar::pasted_image::read_pasted_image,
             chat::clipboard::read_clipboard_image,
             #[cfg(desktop)]
@@ -404,48 +406,7 @@ pub fn run() {
             chat::files::copy_diagram_image,
             chat::files::reveal_file,
             chat::files::save_picture,
-            machines::add::mesh_join,
-            machines::add::mesh_invite,
-            machines::add::machine_search,
-            machines::mcp_servers::machine_mcp_harnesses,
-            machines::mcp_servers::machine_mcp_servers,
-            machines::mcp_servers::save_machine_mcp_server,
-            machines::mcp_servers::remove_machine_mcp_server,
-            machines::mcp_servers::apply_machine_mcp_server,
-            machines::add::ticket_machine,
             bar::app::open_log,
-            machines::add::set_machine_search,
-            machines::list::list_machines,
-            machines::tools::machine_log,
-            machines::list::machine_clocks,
-            machines::list::node_release,
-            machines::list::remove_machine,
-            machines::list::rename_machine,
-            machines::list::save_machine_log,
-            machines::tools::update_machine,
-            machines::devices::device_attach,
-            machines::devices::device_boot,
-            machines::devices::device_detach,
-            machines::devices::device_drawn,
-            machines::list::device_hosts,
-            machines::devices::device_input,
-            machines::devices::device_list,
-            machines::devices::device_platforms,
-            machines::devices::device_shutdown,
-            machines::terminals::terminal_attach,
-            machines::terminals::terminal_bind_session,
-            machines::terminals::terminal_close,
-            machines::terminals::terminal_detach,
-            machines::terminals::terminal_input,
-            machines::terminals::terminal_open,
-            machines::terminals::terminal_output,
-            machines::terminals::terminal_resize,
-            machines::terminals::terminals_all,
-            machines::terminals::terminals_for_session,
-            machines::terminals::terminals_list,
-            machines::tools::update_machine_tool,
-            machines::tools::machine_set_up,
-            machines::sign_in::machine_sign_in,
             palette::search::center_find_prompts,
             palette::lists::center_palette_index,
             palette::lists::center_palette_refresh,
@@ -830,11 +791,31 @@ fn setup(
     let upload_server: Arc<dyn iroh::protocol::DynProtocolHandler> = Arc::new(uploads.server());
     // This Mac's node, and the mesh it is in, which opens in the background.
     #[cfg(desktop)]
-    let machine = machines::this_mac::Machine::new(
-        &endpoint,
-        &dir.join("node"),
-        Some(projects::agent::tools(&handle)),
-    );
+    let machine = {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut extra: Vec<Arc<dyn Protocol>> = Vec::new();
+        #[cfg(target_os = "macos")]
+        extra.push(Arc::new(machines::desktop::Desktop));
+        // The embedded node logs to the app's own file.
+        let logs = platform::logfile::dir().map(Logs::in_directory);
+        extra.extend(
+            logs.iter()
+                .map(|logs| Arc::new(logs.clone()) as Arc<dyn Protocol>),
+        );
+        let mut machine = machines::this_mac::Machine::new(
+            &endpoint,
+            &dir.join("node"),
+            beep::identity::computer_name(),
+            Some(projects::agent::tools(&handle)),
+            extra,
+        );
+
+        if let Some(logs) = logs {
+            machine.share_log(logs);
+        }
+
+        machine
+    };
     #[cfg(desktop)]
     let fleet = Arc::new(
         tauri::async_runtime::block_on(Fleet::new(
@@ -892,9 +873,10 @@ fn setup(
     )));
     let opening = fleet.clone();
     tauri::async_runtime::spawn(async move { opening.run().await });
-    app.manage(machine);
-    app.manage(machines::list::MachineLists::default());
-    app.manage(machines::add::Tickets::default());
+    backend.manage(machine);
+    backend.manage(machines::list::MachineLists::default());
+    backend.manage(machines::add::Tickets::default());
+    backend.manage(machines::forwards::Forwards::default());
     app.manage(agents::files_live::FilesLive::default());
     let cache = handle
         .state::<Arc<store::view_cache::ViewCache>>()
@@ -957,10 +939,11 @@ fn setup(
     tauri::async_runtime::spawn(
         usage_session.follow_usage(backend.state::<fleet::outbox::WindowOutbox>().usage()),
     );
-    app.manage(machines::terminals::Attached::default());
-    app.manage(machines::devices::Attached::default());
-    app.state::<machines::this_mac::Machine>().start();
-    app.state::<machines::this_mac::Machine>()
+    backend.manage(machines::terminals::Attached::default());
+    backend.manage(machines::devices::Attached::default());
+    backend.state::<machines::this_mac::Machine>().start();
+    backend
+        .state::<machines::this_mac::Machine>()
         .sync(&backend.state::<Prefs>());
 
     // Messages kept from the last run go once their machines answer.

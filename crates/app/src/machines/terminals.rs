@@ -3,6 +3,7 @@
 //! an interactive one live while typing into it.
 
 use crate::{
+    App, Body, Channel, State, View,
     beep::epoch_ms,
     error::{DesktopError, Result},
     fleet::{
@@ -17,7 +18,6 @@ use crate::{
     },
     store::lock,
 };
-use beep_app::App;
 use beep_mesh::machine::{
     Tasks,
     terminals::{self, Heard, field, heard, optional, state_of},
@@ -36,14 +36,11 @@ use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
+use serde_json::value::to_raw_value;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime},
-};
-use tauri::{
-    AppHandle, Manager, State, WebviewWindow,
-    ipc::{Channel, InvokeResponseBody},
 };
 use tokio::{
     sync::mpsc,
@@ -264,7 +261,7 @@ fn same_terminal(old: &TerminalRow, new: &TerminalRow) -> bool {
 }
 
 async fn load_all(
-    app: &AppHandle,
+    app: &App,
     fleet: &Arc<Fleet>,
     held: &MachineLists,
     now: bool,
@@ -284,19 +281,18 @@ async fn load_all(
 }
 
 /// Every terminal on every machine, each machine asked now: what the terminals view pushes.
-pub(crate) async fn all_now(
-    app: &AppHandle,
+pub async fn all_now(
+    app: &App,
     fleet: &Arc<Fleet>,
     held: &MachineLists,
 ) -> Result<Vec<TerminalRow>> {
     load_all(app, fleet, held, true).await
 }
 
-#[tauri::command]
 pub async fn terminals_list(
-    app: AppHandle,
-    fleet: Machines<'_>,
-    held: State<'_, MachineLists>,
+    app: App,
+    fleet: Machines,
+    held: State<MachineLists>,
     project: String,
 ) -> Result<Option<Vec<TerminalRow>>> {
     let rows = load_all(&app, &fleet, &held, false).await?;
@@ -305,20 +301,18 @@ pub async fn terminals_list(
     ))
 }
 
-#[tauri::command]
 pub async fn terminals_all(
-    app: AppHandle,
-    fleet: Machines<'_>,
-    held: State<'_, MachineLists>,
+    app: App,
+    fleet: Machines,
+    held: State<MachineLists>,
 ) -> Result<Option<Vec<TerminalRow>>> {
     Ok(Some(load_all(&app, &fleet, &held, false).await?))
 }
 
 /// The terminals owned by coding agent session `session_id`, checked against
 /// their machines.
-#[tauri::command]
 pub async fn terminals_for_session(
-    fleet: Machines<'_>,
+    fleet: Machines,
     session_id: String,
 ) -> Result<Option<Vec<TerminalRow>>> {
     let session_id = session_id.trim();
@@ -342,12 +336,7 @@ pub async fn terminals_for_session(
 
 /// Links terminal `id` to coding agent session `session_id`, such as when a
 /// project draft starts its session with a terminal tab already open.
-#[tauri::command]
-pub async fn terminal_bind_session(
-    fleet: Machines<'_>,
-    id: Uuid,
-    session_id: String,
-) -> Result<()> {
+pub async fn terminal_bind_session(fleet: Machines, id: Uuid, session_id: String) -> Result<()> {
     let session_id = field("session", &session_id)?.to_owned();
     let Some(mut row) = find(&fleet, id) else {
         return Ok(());
@@ -373,8 +362,7 @@ pub struct NewShell {
     session_id: Option<String>,
 }
 
-#[tauri::command]
-pub async fn terminal_open(fleet: Machines<'_>, terminal: NewShell) -> Result<Option<TerminalRow>> {
+pub async fn terminal_open(fleet: Machines, terminal: NewShell) -> Result<Option<TerminalRow>> {
     fleet.machine(&terminal.machine_id)?;
     let command = match terminal.command.trim() {
         "" => None,
@@ -511,7 +499,7 @@ fn pushed(fleet: &Fleet, id: Uuid, value: &Value) -> Result<OutputView> {
 }
 
 #[cfg(test)]
-pub(crate) async fn close(fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
+pub async fn close(fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
     close_with(None, fleet, id).await
 }
 
@@ -541,18 +529,12 @@ async fn close_with(app: Option<App>, fleet: &Arc<Fleet>, id: Uuid) -> Result<()
 }
 
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum Opened {
+pub enum Opened {
     Live { tx: LinkTx, rx: LinkRx },
     Over(TerminalEvent),
 }
 
-pub(crate) async fn attach(
-    fleet: &Fleet,
-    id: Uuid,
-    from: u64,
-    cols: u32,
-    rows: u32,
-) -> Result<Opened> {
+pub async fn attach(fleet: &Fleet, id: Uuid, from: u64, cols: u32, rows: u32) -> Result<Opened> {
     let Some(row) = find(fleet, id) else {
         return Ok(Opened::Over(TerminalEvent::Ended {
             state: TerminalState::Gone {},
@@ -591,16 +573,13 @@ pub(crate) async fn attach(
     Ok(Opened::Live { tx, rx })
 }
 
-pub(crate) fn output_pushed(app: &AppHandle, machine: EndpointId, topic: &Topic, value: &Value) {
+pub fn output_pushed(app: &App, machine: EndpointId, topic: &Topic, value: &Value) {
     let Some(task) = topic.key().and_then(|key| key.parse::<u32>().ok()) else {
         return;
     };
     let pty = topic.name() == "terminal-output";
     let fleet = app.state::<Arc<Fleet>>();
-    let followed = app
-        .state::<App>()
-        .state::<WindowOutbox>()
-        .terminals_followed();
+    let followed = app.state::<WindowOutbox>().terminals_followed();
 
     for place in terminal_rows::places(&fleet) {
         if place.machine == machine
@@ -616,7 +595,7 @@ pub(crate) fn output_pushed(app: &AppHandle, machine: EndpointId, topic: &Topic,
 static REREADS: LazyLock<Mutex<HashMap<(EndpointId, bool), bool>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn list_changed(app: &AppHandle, machine: EndpointId, topic: &Topic) {
+pub fn list_changed(app: &App, machine: EndpointId, topic: &Topic) {
     let fleet = app.state::<Arc<Fleet>>();
     if !terminal_rows::old_node(&fleet, machine) {
         return;
@@ -633,13 +612,10 @@ pub(crate) fn list_changed(app: &AppHandle, machine: EndpointId, topic: &Topic) 
     }
     let app = app.clone();
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             let fleet = app.state::<Arc<Fleet>>();
-            let followed = app
-                .state::<App>()
-                .state::<WindowOutbox>()
-                .terminals_followed();
+            let followed = app.state::<WindowOutbox>().terminals_followed();
 
             for place in terminal_rows::places(&fleet) {
                 if place.machine == machine && place.pty == pty && followed.contains(&place.id) {
@@ -656,7 +632,7 @@ pub(crate) fn list_changed(app: &AppHandle, machine: EndpointId, topic: &Topic) 
     });
 }
 
-fn publish_output(app: &AppHandle, fleet: &Arc<Fleet>, id: Uuid, output: Result<OutputView>) {
+fn publish_output(app: &App, fleet: &Arc<Fleet>, id: Uuid, output: Result<OutputView>) {
     let args = serde_json::json!({ "id": id });
     let view = match output {
         Ok(output) => crate::fleet::view_signal::View::new("terminal_output", args, output),
@@ -666,28 +642,26 @@ fn publish_output(app: &AppHandle, fleet: &Arc<Fleet>, id: Uuid, output: Result<
             &error.to_string(),
         )),
     };
-    app.state::<App>().state::<WindowOutbox>().publish_views(
+    app.state::<WindowOutbox>().publish_views(
         fleet.id(),
         Topic::keyed("terminal-output", id.to_string()),
         serde_json::json!({ "views": view.into_iter().collect::<Vec<_>>() }),
     );
 }
 
-#[tauri::command]
-pub async fn terminal_output(fleet: Machines<'_>, id: Uuid) -> Result<OutputView> {
+pub async fn terminal_output(fleet: Machines, id: Uuid) -> Result<OutputView> {
     get(&fleet, id).await
 }
 
-#[tauri::command]
 pub async fn terminal_close(
-    app: AppHandle,
-    fleet: Machines<'_>,
-    held: State<'_, MachineLists>,
+    app: App,
+    fleet: Machines,
+    held: State<MachineLists>,
     id: Uuid,
 ) -> Result<()> {
-    close_with(Some(app.state::<App>().inner().clone()), &fleet, id).await?;
+    close_with(Some(app.clone()), &fleet, id).await?;
     held.terminals.replace(Vec::new(), |t| t.id == id);
-    crate::fleet::view_signal::poke_home(&app.state::<App>());
+    crate::fleet::view_signal::poke_home(&app);
     Ok(())
 }
 
@@ -708,15 +682,15 @@ pub enum TermEvent {
 }
 
 impl TermEvent {
-    pub fn body(self) -> Result<InvokeResponseBody> {
+    pub fn body(self) -> Result<Body> {
         if let Self::Output { at, data } = self {
             let mut bytes = Vec::with_capacity(8 + data.len());
             bytes.extend_from_slice(&at.to_le_bytes());
             bytes.extend_from_slice(&data);
-            return Ok(InvokeResponseBody::Raw(bytes));
+            return Ok(Body::Raw(bytes.into()));
         }
-        let json = serde_json::to_string(&self).map_err(anyhow::Error::from)?;
-        Ok(InvokeResponseBody::Json(json))
+        let json = to_raw_value(&self).map_err(anyhow::Error::from)?;
+        Ok(Body::Json(json))
     }
 }
 
@@ -766,7 +740,7 @@ impl OutputBatch {
         })
     }
 
-    fn send(&mut self, on_event: &Channel<InvokeResponseBody>, event: TerminalEvent) -> Result<()> {
+    fn send(&mut self, on_event: &Channel<Body>, event: TerminalEvent) -> Result<()> {
         let now = Instant::now();
         let events = match event {
             TerminalEvent::Output { at, data } => self.add(at, &data, now),
@@ -777,14 +751,14 @@ impl OutputBatch {
                 .collect(),
         };
         for event in events {
-            on_event.send(event.body()?).map_err(crate::host::failed)?;
+            on_event.send(event.body()?)?;
         }
         Ok(())
     }
 
-    fn flush(&mut self, on_event: &Channel<InvokeResponseBody>) -> Result<()> {
+    fn flush(&mut self, on_event: &Channel<Body>) -> Result<()> {
         if let Some(event) = self.take(Instant::now()) {
-            on_event.send(event.body()?).map_err(crate::host::failed)?;
+            on_event.send(event.body()?)?;
         }
         Ok(())
     }
@@ -816,33 +790,31 @@ impl From<TerminalEvent> for TermEvent {
     }
 }
 
-pub(crate) type Attached = Registry<Viewer, mpsc::Sender<TerminalInput>>;
+pub type Attached = Registry<Viewer, mpsc::Sender<TerminalInput>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Viewer {
+pub struct Viewer {
     terminal: Uuid,
     view: Uuid,
 }
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn terminal_attach(
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    attached: State<'_, Attached>,
+    app: App,
+    window: View,
+    fleet: Machines,
+    attached: State<Attached>,
     id: Uuid,
     view: Uuid,
     from: u64,
     cols: u32,
     rows: u32,
-    on_event: Channel<InvokeResponseBody>,
+    on_event: Channel<Body>,
 ) -> Result<()> {
     let (tx, mut rx) = match attach(&fleet, id, from, cols, rows).await? {
         Opened::Live { tx, rx } => (tx, rx),
         Opened::Over(event) => {
-            on_event
-                .send(TermEvent::from(event).body()?)
-                .map_err(crate::host::failed)?;
+            on_event.send(TermEvent::from(event).body()?)?;
             return Ok(());
         }
     };
@@ -855,17 +827,11 @@ pub async fn terminal_attach(
         serial,
     };
 
-    if window
-        .app_handle()
-        .get_webview_window(window.label())
-        .is_none()
-    {
+    if app.view(window.label()).is_none() {
         return Ok(());
     }
 
-    on_event
-        .send(TermEvent::Attached.body()?)
-        .map_err(crate::host::failed)?;
+    on_event.send(TermEvent::Attached.body()?)?;
     let ended = |state| TerminalEvent::Ended { state };
     let mut batch = OutputBatch::default();
     let writes = send_pty_inputs(tx, input);
@@ -937,9 +903,8 @@ async fn send_pty_inputs(mut tx: LinkTx, mut input: mpsc::Receiver<TerminalInput
     true
 }
 
-#[tauri::command]
 pub async fn terminal_input(
-    attached: State<'_, Attached>,
+    attached: State<Attached>,
     id: Uuid,
     view: Uuid,
     data: String,
@@ -974,9 +939,8 @@ fn keys(data: &[u8]) -> Vec<TerminalInput> {
 static OVERFLOW_RESIZE: LazyLock<Mutex<HashMap<Viewer, (u32, u32)>>> =
     LazyLock::new(Mutex::default);
 
-#[tauri::command]
 pub async fn terminal_resize(
-    attached: State<'_, Attached>,
+    attached: State<Attached>,
     id: Uuid,
     view: Uuid,
     cols: u32,
@@ -996,7 +960,7 @@ pub async fn terminal_resize(
             drop(overflow);
 
             if start_drainer {
-                tauri::async_runtime::spawn(async move {
+                tokio::spawn(async move {
                     loop {
                         let Ok(permit) = input.reserve().await else {
                             lock(&OVERFLOW_RESIZE).remove(&viewer);
@@ -1018,8 +982,7 @@ pub async fn terminal_resize(
     }
 }
 
-#[tauri::command]
-pub fn terminal_detach(attached: State<'_, Attached>, id: Uuid, view: Uuid) {
+pub fn terminal_detach(attached: State<Attached>, id: Uuid, view: Uuid) {
     attached.detach(&Viewer { terminal: id, view });
 }
 

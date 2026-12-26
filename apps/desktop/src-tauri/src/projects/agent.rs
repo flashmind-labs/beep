@@ -287,7 +287,7 @@ async fn run(app: &AppHandle, args: &str) -> Result<Value, String> {
     let (Some(fleet), Some(session), Some(held)) = (
         app.try_state::<Arc<Fleet>>(),
         app.try_state::<Arc<Session>>(),
-        app.try_state::<MachineLists>(),
+        app.state::<beep_app::App>().try_state::<MachineLists>(),
     ) else {
         return Err("The desktop's mesh did not start.".to_owned());
     };
