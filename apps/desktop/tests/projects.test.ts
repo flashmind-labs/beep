@@ -6,7 +6,7 @@ import { START, folderHelp, folderUnder, goesInText, hasCustomFolder, projectUnd
 import { foundFor, mergeProjects, projectRunning, projectPastSessions, pastSessions, nextSessions, whereRows, whereCount, groupPath, inGroupPath, groupOf, folderOn, parseFolded, sideProjects, syncedBy, forgeLinks } from "../src/stores/project/projects-state.ts";
 import { became } from "../src/stores/agents/starting-state.ts";
 import { overviewGroups, overviewSub } from "../src/stores/project/overview-state.ts";
-import type { RunningAgent } from "../src/stores/agents/running-state.ts";
+import { projectOf, type RunningAgent } from "../src/stores/agents/running-state.ts";
 
 const imported = [
   { name: "org/app", url: "https://github.com/org/app", machine_id: "m1", machine_name: "build-box", folder: "/srv/work/projects/org/app" },
@@ -110,6 +110,15 @@ test("live project sessions move to Running before Home catches up", () => {
   assert.ok(running.every(s => s.kind === "agent"));
   assert.deepEqual(projectRunning(project, [], sessions.map(s => ({ ...s, status: "ended" }))), [], "ended rows return to history");
   assert.equal(projectRunning(project, null, undefined).length, 0);
+});
+
+test("a session in a worktree on Windows runs in its project", () => {
+  const row = (id: string, cwd: string) => ({ kind: "agent" as const, machine_id: "m1", machine_name: "winbox", id, agent: "codex", title: id, cwd, status: "idle", doing: null, started_at: 1, last_activity: 2, external: false });
+  const rows = [row("main", "C:\\work\\site"), row("tree", "C:\\work\\site\\.worktrees\\fix"), row("other", "C:\\work\\site-old")];
+  const project = { machines: [{ id: "m1", name: "winbox", folder: "C:\\work\\site" }] };
+  assert.deepEqual(projectRunning(project, rows, undefined).map(s => s.id), ["main", "tree"]);
+  const folders = [{ name: "acme/site", url: "", display_name: null, machine_id: "m1", folder: "C:\\work\\site\\" }];
+  assert.deepEqual(rows.map(s => projectOf(s, folders)?.name), ["acme/site", "acme/site", undefined]);
 });
 
 test("project Running keeps Home's live state and includes sessions in other worktrees", () => {

@@ -2,7 +2,7 @@ import { agentKind } from "../agents/agent-kind.ts";
 import { dedupe, type MoveRecord } from "../agents/move-state.ts";
 import { became } from "../agents/starting-state.ts";
 import { plural } from "../../ui/format.ts";
-import { byUse, projectOf, sessionIdle, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
+import { byUse, inFolder, projectOf, sessionIdle, type AgentQuestion, type RunningAgent } from "../agents/running-state.ts";
 import type { HostRow } from "../../parts/project/runs.tsx";
 import type { Persona } from "../agents/agents-state.ts";
 // Projects as the window lists them, their sessions, machines and groups,
@@ -149,12 +149,6 @@ export function parseSessionsPage(raw: unknown): SessionsPage | null {
   return null;
 }
 
-/// Whether `cwd` is `folder` or inside it.
-function within(cwd: string, folder: string) {
-  const f = String(folder || "").replace(/[\\/]+$/, "");
-  return !!f && (cwd === f || String(cwd || "").startsWith(f + "/"));
-}
-
 /// The imported projects, one row each, with the agents running in their
 /// folders counted.
 export function mergeProjects(
@@ -176,7 +170,7 @@ export function mergeProjects(
     // The deepest folder holds it, as running-state's projectOf says.
     for (const p of rows.values()) {
       for (const m of p.machines) {
-        if (m.id === r.machine_id && within(r.cwd, m.folder) && m.folder.length > deepest) { row = p; deepest = m.folder.length; }
+        if (m.id === r.machine_id && inFolder(r.cwd, m.folder) && m.folder.length > deepest) { row = p; deepest = m.folder.length; }
       }
     }
 
@@ -245,7 +239,7 @@ export const busyFirst = (chats: readonly RunningAgent[]): RunningAgent[] =>
 /// The project's running sessions, including live rows read from its history
 /// before Home has refreshed. Home supplies the full state when both have a row.
 export function projectRunning(project: Pick<Project, "machines">, running: readonly RunningAgent[] | null | undefined, sessions: readonly SessionRow[] | null | undefined, moves: readonly MoveRecord[] = []): RunningAgent[] {
-  const inside = (r: RunningAgent) => project.machines.some(m => r.machine_id === m.id && within(r.cwd, m.folder));
+  const inside = (r: RunningAgent) => project.machines.some(m => r.machine_id === m.id && inFolder(r.cwd, m.folder));
   const namedKeys = new Set<string>();
   for (const r of running || []) if (!r.id.startsWith("start:")) namedKeys.add(`${r.machine_id} ${r.id}`);
   for (const s of sessions || []) if (s.status !== "ended") namedKeys.add(`${s.machine_id} ${s.id}`);

@@ -110,7 +110,13 @@ export function repoOf(r: Pick<RunningAgent, "machine_id" | "cwd">, projects: re
 }
 
 /// `path` without trailing slashes: a moved session's folder can end in one.
-const trimSlash = (path: string) => path.replace(/(.)\/+$/, "$1");
+const trimSlash = (path: string) => path.replace(/[\\/]+$/, "");
+
+/// Whether `path` is `folder` or inside it, on any system: Windows machines send backslashes.
+export function inFolder(path: string, folder: string) {
+  const at = trimSlash(path), base = trimSlash(folder);
+  return folder !== "" && path === folder || (base !== "" && (at === base || at.startsWith(`${base}/`) || at.startsWith(`${base}\\`)));
+}
 
 /// The project whose folder holds a session's folder: the deepest one. `main` is the main
 /// checkout of the repository it works in now, which may be a linked worktree outside the
@@ -118,8 +124,7 @@ const trimSlash = (path: string) => path.replace(/(.)\/+$/, "$1");
 export function projectOf(r: Pick<RunningAgent, "machine_id" | "cwd"> & { main?: string | null }, projects: readonly ProjectFolder[] = []) {
   const holding = (path: string | null | undefined) => {
     if (!path) return undefined;
-    const at = trimSlash(path);
-    const holds = (p: ProjectFolder) => { const folder = trimSlash(p.folder); return p.machine_id === r.machine_id && (at === folder || at.startsWith(folder + "/")); };
+    const holds = (p: ProjectFolder) => p.machine_id === r.machine_id && inFolder(path, p.folder);
     return projects.filter(holds).sort((a, b) => b.folder.length - a.folder.length)[0];
   };
   return holding(r.cwd) ?? holding(r.main);
