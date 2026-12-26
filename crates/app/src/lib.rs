@@ -55,11 +55,11 @@ pub use paths::AppPaths;
 pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeItemState, ForgeNotice,
     ForgeNoticeKind, ForgeReview, FoundFolderAgent, FoundFolderPlace, FoundFolderSummary,
-    ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ProjectGroupSummary, ProjectSummary,
-    RemoteFileEntry, RemoteTreeEntry, SendPromptRequest, SessionDetail, SessionImageState,
-    SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus,
-    ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill,
-    UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
+    ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary,
+    ProjectSummary, RemoteFileEntry, RemoteTreeEntry, SendPromptRequest, SessionDetail,
+    SessionImageState, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
+    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
+    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
     deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};

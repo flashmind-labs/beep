@@ -71,3 +71,4 @@
 - Desktop: Closing a window or quitting asks first when a file has edits you did not save.
 - Desktop: Arrow Up in an empty message field edits your newest queued message. Taking a queued message back keeps the other ones in order, with their pictures.
 - Desktop: A conversation opened in a side tab follows its session as it happens, without a Refresh button.
+- Desktop: The model picker takes a model name that is not in the list, for agents that accept one.

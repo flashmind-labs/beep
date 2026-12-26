@@ -15,7 +15,7 @@ use crate::{
     preview, project_index,
     state::{
         AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, FoundFolderSummary,
-        ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ProjectGroupSummary,
+        ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary,
         ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionImageState,
         SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, ToolStep,
         TranscriptLoad, UsageSnapshot, WorktreeSummary, deterministic_color_index,
@@ -51,7 +51,7 @@ use beep_proto::{
     TerminalState, Upload, check_agent_images,
     node::{
         agent::{
-            CsvOp, CsvReply, DiffAsk, Effort, FileAction, RelPath, Request, SessionInfo,
+            CsvOp, CsvReply, DiffAsk, Effort, FileAction, ModelPick, RelPath, Request, SessionInfo,
             Status as NodeSessionStatus,
         },
         mesh_state::{StateValue, SyncSpec, TerminalRecord},
@@ -521,6 +521,7 @@ struct Snapshot {
     open_files_root: Option<PathBuf>,
     manual_worktrees: HashMap<(String, String), PathBuf>,
     models: Arc<[ModelChoice]>,
+    model_naming: Arc<HashMap<String, ModelNaming>>,
     usage: Arc<UsageSnapshot>,
     git_notices: Vec<ForgeNotice>,
     forge_notices: Arc<[ForgeNotice]>,
@@ -576,6 +577,7 @@ impl Snapshot {
             )
         ) {
             self.models = source.models.clone();
+            self.model_naming = source.model_naming.clone();
         }
         if matches!(event, None | Some(AppEvent::NoticesChanged)) {
             self.git_notices.clone_from(&source.git_notices);
@@ -859,6 +861,16 @@ impl SnapshotGuard<'_> {
             false
         } else {
             self.guard.models = Arc::from(next);
+            self.snapshot_dirty = true;
+            true
+        }
+    }
+
+    fn set_model_naming(&mut self, agent: &str, naming: ModelNaming) -> bool {
+        if self.guard.model_naming.get(agent) == Some(&naming) {
+            false
+        } else {
+            Arc::make_mut(&mut self.guard.model_naming).insert(agent.to_owned(), naming);
             self.snapshot_dirty = true;
             true
         }
@@ -1325,6 +1337,7 @@ impl AppController {
             open_files_root: None,
             manual_worktrees: HashMap::new(),
             models: Arc::from(seed.models),
+            model_naming: Arc::new(seed.model_naming),
             usage: Arc::new(seed.usage),
             git_notices: seed.git_notices,
             forge_notices: Arc::default(),
@@ -1477,6 +1490,10 @@ impl AppController {
 
     pub fn models_arc(&self) -> Arc<[ModelChoice]> {
         Arc::clone(&self.inner.read_snapshot().models)
+    }
+
+    pub fn model_naming(&self) -> Arc<HashMap<String, ModelNaming>> {
+        Arc::clone(&self.inner.read_snapshot().model_naming)
     }
 
     pub fn usage(&self) -> UsageSnapshot {
@@ -8053,6 +8070,8 @@ async fn fetch_models_for_agent(
         .chain(core.machines.hosts().then_some(core.me))
         .chain(online_code_hosts(core));
     let mut tried = HashSet::new();
+    // What the first machine with no list said, for when none has one.
+    let mut unlisted = None;
     for machine in targets.filter(|id| tried.insert(*id)) {
         let Ok(client) = core.machines.client(machine).await else {
             continue;
@@ -8061,8 +8080,17 @@ async fn fetch_models_for_agent(
             continue;
         };
         if list.models.is_empty() {
+            unlisted.get_or_insert(match list.pick {
+                ModelPick::Fixed => ModelNaming::Fixed,
+                _ => ModelNaming::Named,
+            });
             continue;
         }
+        let naming = match list.pick {
+            ModelPick::Fixed => ModelNaming::Fixed,
+            ModelPick::Named => ModelNaming::Named,
+            _ => ModelNaming::Listed { others: list.named },
+        };
 
         let new_choices: Vec<ModelChoice> = list
             .models
@@ -8096,12 +8124,19 @@ async fn fetch_models_for_agent(
                 .unwrap_or(models.len());
             models.retain(|m| m.agent != agent);
             models.splice(index..index, new_choices);
-            snap.set_models(models)
+            let named = snap.set_model_naming(agent, naming);
+            snap.set_models(models) || named
         };
         if changed {
             inner.sink.emit(AppEvent::SessionsChanged);
         }
         return;
+    }
+
+    let changed =
+        unlisted.is_some_and(|naming| inner.write_snapshot().set_model_naming(agent, naming));
+    if changed {
+        inner.sink.emit(AppEvent::SessionsChanged);
     }
 }
 

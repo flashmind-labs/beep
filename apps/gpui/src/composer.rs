@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use beep_app::state::{
-    ImageAttachment, MachineSummary, ModelChoice, SendPromptRequest, StartSessionRequest,
+    ImageAttachment, MachineSummary, ModelChoice, ModelNaming, SendPromptRequest,
+    StartSessionRequest,
 };
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
 use gpui_kit::base::animation::cubic_bezier;
@@ -657,11 +658,74 @@ fn search_readings(words_text: &str, levels: &[EffortLevel]) -> Vec<(Option<Effo
     out
 }
 
+const NOT_LISTED: &str = "not listed";
+
+fn naming_of(naming: &HashMap<String, ModelNaming>, agent: &str) -> Option<ModelNaming> {
+    let canon = canonical_agent_id(agent);
+    naming
+        .iter()
+        .find(|(of, _)| canonical_agent_id(of) == canon)
+        .map(|(_, naming)| *naming)
+}
+
+/// Whether a start can take `name` as a model: one word, short, no control characters.
+fn startable(name: &str) -> bool {
+    name.len() <= 200 && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// [`model_rows_for_agent`], with what the agent takes besides its list: with `typed`, the
+/// query is offered as a row when nothing else fits.
+fn named_rows(
+    agent: &str,
+    models: &[ModelChoice],
+    naming: &HashMap<String, ModelNaming>,
+    query: &str,
+    typed: bool,
+) -> (Vec<PickRow>, String) {
+    let q = query.trim();
+    let typed_row = |label: String, note: &str| PickRow {
+        value: q.to_owned(),
+        base_label: label.clone(),
+        label,
+        note: note.to_owned(),
+        agent: canonical_agent_id(agent),
+        effort: None,
+    };
+    let default_only = || {
+        let mut rows = model_rows_for_agent(agent, models, "").0;
+        rows.truncate(1);
+        rows
+    };
+    let naming = naming_of(naming, agent);
+
+    match naming {
+        Some(ModelNaming::Fixed) => (default_only(), "It runs its own model here.".to_owned()),
+        Some(ModelNaming::Named) => {
+            let mut rows = default_only();
+            if q.is_empty() {
+                return (rows, "Type a model name to use it.".to_owned());
+            }
+            rows.push(typed_row(q.to_owned(), "use this name"));
+            (rows, String::new())
+        }
+        _ => {
+            let (mut rows, note) = model_rows_for_agent(agent, models, q);
+            let others = naming == Some(ModelNaming::Listed { others: true });
+            if typed && others && rows.is_empty() && !q.is_empty() && startable(q) {
+                rows.push(typed_row(format!("Use {q}"), NOT_LISTED));
+                return (rows, String::new());
+            }
+            (rows, note)
+        }
+    }
+}
+
 /// Evaluates a picker query across `offered` harnesses (or `active_agent` when
 /// `allow_cross_harness == false`), parsing inline harness and effort words and sorting explicit
 /// model matches ahead of query-matched `Default` rows (1:1 with `searchRows` in `agentpick.ts`).
 pub fn search_picker_rows<S: AsRef<str>>(
     models: &[ModelChoice],
+    naming: &HashMap<String, ModelNaming>,
     active_agent: &str,
     query: &str,
     offered: &[S],
@@ -686,15 +750,22 @@ pub fn search_picker_rows<S: AsRef<str>>(
 
     let mut primary = Vec::new();
     let mut trailing_defaults = Vec::new();
+    let mut unlisted = Vec::new();
 
     for agent in &harnesses {
-        let has_listed = models.iter().any(|m| matches_agent(m, agent));
+        let has_listed = models.iter().any(|m| matches_agent(m, agent))
+            && naming_of(naming, agent) != Some(ModelNaming::Named);
         if !named && !has_listed {
             continue;
         }
         let readings = search_readings(&parsed.words, efforts_for_agent(agent));
         for (effort_opt, rest) in readings {
-            let (rows, _) = model_rows_for_agent(agent, models, &rest);
+            // A level word typed alone is a level, not a model name.
+            let takes_typed = named
+                && !efforts_for_agent(agent)
+                    .iter()
+                    .any(|level| starts_effort_level(&rest, level));
+            let (rows, _) = named_rows(agent, models, naming, &rest, takes_typed);
             let typed = !rest.trim().is_empty();
             for mut row in rows {
                 if let Some(level) = effort_opt {
@@ -711,7 +782,9 @@ pub fn search_picker_rows<S: AsRef<str>>(
                 if duplicate {
                     continue;
                 }
-                if !row.value.is_empty() || !typed {
+                if row.note == NOT_LISTED {
+                    unlisted.push(row);
+                } else if !row.value.is_empty() || !typed {
                     primary.push(row);
                 } else {
                     trailing_defaults.push(row);
@@ -721,6 +794,7 @@ pub fn search_picker_rows<S: AsRef<str>>(
     }
 
     primary.extend(trailing_defaults);
+    primary.extend(unlisted);
 
     let note = if named {
         let first_agent = harnesses
@@ -732,7 +806,7 @@ pub fn search_picker_rows<S: AsRef<str>>(
         } else {
             parsed.words.as_str()
         };
-        model_rows_for_agent(first_agent, models, check_query).1
+        named_rows(first_agent, models, naming, check_query, true).1
     } else if primary.is_empty() {
         "No model matches.".to_owned()
     } else {
@@ -3155,8 +3229,14 @@ impl Composer {
         } else {
             String::new()
         };
-        let (rows, note) =
-            search_picker_rows(models, &active_agent, &live_query, &offered, !is_existing);
+        let (rows, note) = search_picker_rows(
+            models,
+            &self.controller.model_naming(),
+            &active_agent,
+            &live_query,
+            &offered,
+            !is_existing,
+        );
         (active_agent, rail_items, rows, note)
     }
 
@@ -4990,8 +5070,9 @@ mod tests {
         format_model_pill_label, keep_effort_for_agent, model_rows_for_agent, model_search,
         search_picker_rows, searched_harnesses, supports_fast_mode,
     };
-    use beep_app::state::{MachineSummary, ModelChoice};
+    use beep_app::state::{MachineSummary, ModelChoice, ModelNaming};
     use gpui_kit::{Keystroke, Modifiers};
+    use std::collections::HashMap;
 
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
@@ -5734,8 +5815,14 @@ mod tests {
 
         // 4. Cross-harness search + `-`/`_` -> `.` normalization + inline effort parsing:
         //    - `"opus 5.5 high"` while active on `agy` finds Claude Opus 5.5 with `effort = Some("high")`.
-        let (opus_high_rows, opus_high_note) =
-            search_picker_rows(&catalog, "agy", "opus 5.5 high", &offered, true);
+        let (opus_high_rows, opus_high_note) = search_picker_rows(
+            &catalog,
+            &HashMap::new(),
+            "agy",
+            "opus 5.5 high",
+            &offered,
+            true,
+        );
         assert_eq!(opus_high_note, "");
         assert_eq!(opus_high_rows.len(), 1);
         assert_eq!(opus_high_rows[0].agent, "claude");
@@ -5745,8 +5832,14 @@ mod tests {
         assert_eq!(opus_high_rows[0].note, "");
 
         //    - Prefix `"opus 5.5 h"` also resolves `effort = Some("high")`.
-        let (opus_prefix_rows, _) =
-            search_picker_rows(&catalog, "codex", "opus 5.5 h", &offered, true);
+        let (opus_prefix_rows, _) = search_picker_rows(
+            &catalog,
+            &HashMap::new(),
+            "codex",
+            "opus 5.5 h",
+            &offered,
+            true,
+        );
         assert_eq!(opus_prefix_rows.len(), 1);
         assert_eq!(opus_prefix_rows[0].value, "claude-opus-5-5");
         assert_eq!(opus_prefix_rows[0].effort.as_deref(), Some("high"));
@@ -5757,13 +5850,27 @@ mod tests {
             model_id: "claude-opus-5-5".to_owned(),
             label: "Claude Opus".to_owned(),
         }];
-        let (dot_rows, _) = search_picker_rows(&slug_only_catalog, "claude", "5.5", &offered, true);
+        let (dot_rows, _) = search_picker_rows(
+            &slug_only_catalog,
+            &HashMap::new(),
+            "claude",
+            "5.5",
+            &offered,
+            true,
+        );
         assert_eq!(dot_rows.len(), 1);
         assert_eq!(dot_rows[0].value, "claude-opus-5-5");
 
         //    - `"codex gpt"` filters strictly to `codex` and sorts explicit `gpt-5.4` ahead of
         //      query-matched `Default` (whose resolved note is `"GPT-5.4"`).
-        let (codex_rows, _) = search_picker_rows(&catalog, "claude", "codex gpt", &offered, true);
+        let (codex_rows, _) = search_picker_rows(
+            &catalog,
+            &HashMap::new(),
+            "claude",
+            "codex gpt",
+            &offered,
+            true,
+        );
         assert_eq!(codex_rows.len(), 2);
         assert_eq!(codex_rows[0].agent, "codex");
         assert_eq!(codex_rows[0].value, "gpt-5.4");
@@ -5772,6 +5879,38 @@ mod tests {
         assert_eq!(codex_rows[1].value, "");
         assert_eq!(codex_rows[1].label, "Default");
         assert_eq!(codex_rows[1].note, "GPT-5.4");
+
+        //    - A name outside the list is offered only where the agent takes one, and any
+        //      name where it lists none.
+        let typed = |naming: ModelNaming, query: &str| {
+            let naming = HashMap::from([("claude".to_owned(), naming)]);
+            search_picker_rows(
+                &slug_only_catalog,
+                &naming,
+                "claude",
+                query,
+                &offered,
+                false,
+            )
+        };
+        let (rows, _) = typed(ModelNaming::Listed { others: true }, "my-model");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0].label.as_str(), rows[0].note.as_str()),
+            ("Use my-model", "not listed")
+        );
+        let (rows, note) = typed(ModelNaming::Listed { others: false }, "my-model");
+        assert!(rows.is_empty());
+        assert_eq!(note, "No model matches.");
+        let (rows, _) = typed(ModelNaming::Listed { others: true }, "two words");
+        assert!(rows.is_empty());
+        let (rows, _) = typed(ModelNaming::Named, "my-model");
+        assert_eq!(rows[0].value, "my-model");
+        assert_eq!(rows[0].note, "use this name");
+        assert_eq!(
+            typed(ModelNaming::Named, "").1,
+            "Type a model name to use it."
+        );
 
         // 5. `Default` row resolution & `twins` note disambiguation (no raw slugs on unique models!).
         assert_eq!(default_row_note_for_agent("agy", &catalog), "Gemini 4 Neon");

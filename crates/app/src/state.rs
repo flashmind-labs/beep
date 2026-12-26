@@ -640,6 +640,17 @@ pub struct ModelChoice {
     pub label: String,
 }
 
+/// Which models a coding agent takes besides those it lists, as `ListAgentModels` says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelNaming {
+    /// None can be picked: it runs its own.
+    Fixed,
+    /// It lists none, so it takes any name.
+    Named,
+    /// It lists its models, and with `others` takes names outside the list too.
+    Listed { others: bool },
+}
+
 /// Image attachment uploaded alongside a prompt or new session request.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ImageAttachment {
