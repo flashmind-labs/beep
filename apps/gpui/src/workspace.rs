@@ -2038,6 +2038,14 @@ impl BeepWorkspace {
                 project_id,
                 prompt,
             } => {
+                // A project window stays on its project.
+                if self
+                    .project_scope
+                    .as_ref()
+                    .is_some_and(|scope| project_id.as_ref() != Some(scope))
+                {
+                    return;
+                }
                 match session {
                     Some((machine, id)) => self.select_session(machine.clone(), id.clone(), cx),
                     None => self.enter_new_session_mode(project_id.clone(), cx),

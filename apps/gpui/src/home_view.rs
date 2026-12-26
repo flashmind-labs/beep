@@ -70,8 +70,6 @@ pub const HOME_PAIRING_QR_SLOT_PX: f32 = 148.0;
 /// Maximum width constant preserved for legacy callers.
 pub const HOME_MAX_WIDTH_PX: f32 = 1080.0;
 
-const LINEAR_INDIGO_HEX: u32 = 0x5E6AD2;
-
 const SWATCH_HEX: [u32; 8] = [
     0x4CB782, // 0: emerald
     0xEB5757, // 1: coral
@@ -106,11 +104,6 @@ pub const LANE_CARDS_SHOW_MORE_STEP: usize = 40;
 /// Deterministic 8-slot Beep swatch color for projects and machines.
 pub fn home_swatch_color(index: u8) -> Hsla {
     Hsla::from(rgb(SWATCH_HEX[(index as usize) % SWATCH_HEX.len()]))
-}
-
-/// Linear indigo (`#5e6ad2`) accent used for primary `Send` actions and active selection bars.
-pub fn linear_indigo() -> Hsla {
-    Hsla::from(rgb(LINEAR_INDIGO_HEX))
 }
 
 /// Sub-navigation tabs on the Home screen.
@@ -1818,7 +1811,7 @@ impl HomeView {
                     div()
                         .font_family(sans_font())
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .text_color(if active { palette.fg } else { palette.muted })
                         .child(tab_variant.label()),
                 );
@@ -1828,7 +1821,7 @@ impl HomeView {
                     div()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .text_color(if active { palette.muted } else { palette.dim })
                         .child(SharedString::from(count.to_string())),
                 );
@@ -1895,7 +1888,7 @@ impl HomeView {
             .items_center()
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(if active { palette.fg } else { palette.muted })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_board_layout(mode, cx);
@@ -2155,7 +2148,7 @@ impl HomeView {
                 .gap(px(5.0))
                 .font_family(sans_font())
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(palette.fg)
                 .on_click(cx.listener(move |_this, _, _, cx| {
                     cx.stop_propagation();
@@ -2303,7 +2296,7 @@ impl HomeView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = *palette;
-        let indigo = linear_indigo();
+        let indigo = palette.accent;
         let ctl_fill = home_ctl_fill(&palette);
         let ctl_fill_hi = home_ctl_fill_hi(&palette);
         let has_reply_text = !self.reply_input.read(cx).value().trim().is_empty();
@@ -2329,7 +2322,7 @@ impl HomeView {
             .items_center()
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(palette.muted)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
@@ -2353,7 +2346,7 @@ impl HomeView {
             .gap(px(6.0))
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(palette.fg)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_review(-1, cx);
@@ -2374,7 +2367,7 @@ impl HomeView {
             .gap(px(6.0))
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(palette.fg)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.step_review(1, cx);
@@ -2596,7 +2589,7 @@ impl HomeView {
                             .items_center()
                             .font_family(sans_font())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(palette.fg)
                             .on_click(cx.listener(move |_this, _, _, cx| {
                                 cx.emit(HomeViewEvent::OpenSession {
@@ -2633,7 +2626,7 @@ impl HomeView {
             .items_center()
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(palette.on_accent)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.submit_quick_reply(window, cx);
@@ -2695,7 +2688,7 @@ impl HomeView {
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(10.5))
+                    .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child(SharedString::from(header_title)),
             )
@@ -2908,7 +2901,7 @@ impl HomeView {
             .gap(px(5.0))
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(palette.fg)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.cycle_project_filter(cx);
@@ -2946,7 +2939,7 @@ impl HomeView {
                     .items_center()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.fg)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.review_closed = false;
@@ -3017,7 +3010,7 @@ impl HomeView {
                         div()
                             .font_family(sans_font())
                             .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(10.5))
+                            .text_size(px(12.0))
                             .text_color(palette.dim)
                             .child(bucket.label()),
                     )
@@ -3025,7 +3018,7 @@ impl HomeView {
                         div()
                             .font_family(sans_font())
                             .font_weight(FontWeight::NORMAL)
-                            .text_size(px(10.5))
+                            .text_size(px(12.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(row_indices.len().to_string())),
                     );
@@ -3135,7 +3128,7 @@ impl HomeView {
             .items_center()
             .font_family(sans_font())
             .font_weight(FontWeight::MEDIUM)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(if active { palette.fg } else { palette.muted })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_idle_order(order, cx);
@@ -3463,7 +3456,7 @@ impl HomeView {
                 RowStatus::NeedsYou => palette.hot,
                 RowStatus::Failed => palette.err,
                 RowStatus::Working => palette.accent,
-                RowStatus::Unread => linear_indigo(),
+                RowStatus::Unread => palette.accent,
                 RowStatus::Idle => palette.dim,
             }
         };
@@ -3577,7 +3570,7 @@ impl HomeView {
 
     fn render_board_empty(&self, palette: &BeepPalette, cx: &Context<Self>) -> AnyElement {
         let palette = *palette;
-        let indigo = linear_indigo();
+        let indigo = palette.accent;
         let no_projects = self.projects.is_empty();
         let (headline, description, cta_label) = if no_projects {
             (
@@ -3628,7 +3621,7 @@ impl HomeView {
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .line_height(px(17.5))
                     .text_color(palette.muted)
                     .child(description),
@@ -3647,7 +3640,7 @@ impl HomeView {
                     .items_center()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.on_accent)
                     .on_click(cx.listener(|_this, _, _, cx| {
                         cx.emit(HomeViewEvent::NewSession { project_id: None });
@@ -3780,7 +3773,7 @@ impl HomeView {
                     .items_center()
                     .font_family(sans_font())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(px(10.5))
+                    .text_size(px(12.0))
                     .text_color(palette.muted)
                     .child("local"),
             );
@@ -3832,7 +3825,7 @@ impl HomeView {
                 div()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(10.5))
+                    .text_size(px(12.0))
                     .text_color(palette.dim)
                     .child("Activity"),
             )
@@ -3893,7 +3886,7 @@ impl HomeView {
                     div()
                         .font_family(sans_font())
                         .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .text_color(palette.dim)
                         .child("Disk"),
                 )
@@ -3901,7 +3894,7 @@ impl HomeView {
                     div()
                         .truncate()
                         .font_family(sans_font())
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(disk_text)),
                 )
@@ -4018,7 +4011,7 @@ impl HomeView {
                     .items_center()
                     .font_family(sans_font())
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(palette.fg)
                     .on_click(cx.listener(|_this, _, _, cx| {
                         cx.emit(HomeViewEvent::RequestPairing);
@@ -4233,7 +4226,7 @@ fn render_deck_kbd(keys: &'static str, palette: &BeepPalette) -> AnyElement {
         .justify_center()
         .font_family(sans_font())
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(10.5))
+        .text_size(px(12.0))
         .text_color(palette.muted)
         .child(keys)
         .into_any_element()
@@ -4454,7 +4447,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(RADIUS_XS))
-                .bg(linear_indigo())
+                .bg(palette.accent)
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -4585,7 +4578,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                             div()
                                 .font_family(sans_font())
                                 .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(palette.muted)
                                 .child(SharedString::from(proj.to_owned())),
                         )
@@ -4593,7 +4586,7 @@ pub fn render_home_view(props: HomeViewProps<'_>) -> AnyElement {
                             div()
                                 .font_family(sans_font())
                                 .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(palette.dim)
                                 .child(SharedString::from(session_time_label(row, now_ms))),
                         ),
