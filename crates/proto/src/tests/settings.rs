@@ -197,14 +197,23 @@ fn desktop_keys_are_checked_but_hold_nothing() {
         set(&mut settings, "layout.project", json!("list")),
         Ok(Changed::Local)
     );
+    assert_eq!(
+        set(&mut settings, "layout.pane", json!("bottom")),
+        Ok(Changed::Local)
+    );
     assert!(
         set(&mut settings, "theme", json!("neon"))
             .unwrap_err()
             .contains("linear")
     );
     assert!(set(&mut settings, "layout.project", json!("grid")).is_err());
+    assert!(set(&mut settings, "layout.pane", json!("left")).is_err());
     assert_eq!(settings, Settings::default());
-    assert!(Settings::is_local("theme") && !Settings::is_local("flsh.zdr"));
+    assert!(
+        Settings::is_local("theme")
+            && Settings::is_local("layout.pane")
+            && !Settings::is_local("flsh.zdr")
+    );
     assert!(settings.get().get("theme").is_none());
 }
 

@@ -620,8 +620,14 @@ impl Call {
     fn title(&self) -> String {
         let args: serde_json::Value = serde_json::from_str(&self.args).unwrap_or_default();
 
-        if let Some(beep) = BeepTool::of_name(&self.name) {
+        if let Some(beep) = BeepTool::of_call(Some(&self.name), "", None, Some(&args)) {
             return beep.title(Some(&args));
+        }
+
+        if self.name == "call_mcp_tool"
+            && let Some(title) = crate::calls::mcp_title(&args)
+        {
+            return title;
         }
 
         let detail = ["CommandLine", "Path"]

@@ -3,11 +3,17 @@
 //! time, and offers what it can start now.
 
 use super::{
-    adapters::{install, layout},
+    adapters::{install, layout, prune},
     catalog::{Catalog, Install},
     kinds::{AgentKind, Detection},
+    models,
 };
-use crate::{known::Known, status::Agent};
+use crate::{
+    known::{Adapter, Known, known},
+    lock,
+    status::Agent,
+};
+use anyhow::Context;
 use beep_proto::node::AdapterInstall;
 use std::{
     collections::BTreeMap,
@@ -33,6 +39,8 @@ impl Catalog {
         extra: Vec<AgentKind>,
     ) -> AbortOnDropHandle<()> {
         self.set_detector(node_dir.clone(), extra);
+        // Before any session starts: none of an earlier run is alive.
+        prune::prune(&layout::root(&node_dir));
         let catalog = self.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
             loop {
@@ -99,6 +107,11 @@ impl Catalog {
         let root = layout::root(node_dir);
 
         for known in lacking {
+            // An update of it is under way: it ends the need or the next
+            // detection finds it still lacking.
+            let Some(_claim) = self.adapters.claim(known.name) else {
+                continue;
+            };
             log::info!("{} found, installing its adapter", known.cli);
             self.adapters.set(known.name, Install::Running);
 
@@ -121,6 +134,95 @@ impl Catalog {
                         .set(known.name, Install::Failed(format!("{e:#}")));
                 }
             }
+        }
+    }
+
+    /// A session of the agent `name` is starting: looks in the background
+    /// for a newer release of its adapter when it runs the node's own, and
+    /// installs it for the sessions after. One install or check per agent
+    /// runs at a time, so starts while offline do not pile up.
+    pub(in crate::agents) fn check_adapter(self: &Arc<Self>, name: &str) {
+        let Some(known) = known(name).filter(|known| matches!(known.adapter, Adapter::Npm { .. }))
+        else {
+            return;
+        };
+        let Some(root) = lock(&self.adapters.root).clone() else {
+            return;
+        };
+
+        if !self.adapters.is_own(name) {
+            return;
+        }
+
+        let catalog = self.clone();
+        tokio::spawn(async move {
+            let Some(_claim) = catalog.adapters.claim(known.name) else {
+                return;
+            };
+            catalog.update_adapter(&root, known).await;
+        });
+    }
+
+    /// Installs a newer release of `known`'s adapter when there is one and it
+    /// works, then points the agent at it and reads its models again.
+    async fn update_adapter(&self, root: &Path, known: &'static Known) {
+        let staged = match install::stage_update(root, known).await {
+            Ok(Some(staged)) => staged,
+            Ok(None) => return,
+            Err(e) => {
+                log::info!("{} adapter not updated: {e:#}", known.name);
+                return;
+            }
+        };
+
+        if let Err(e) = self.works(&staged).await {
+            log::warn!(
+                "the new {} adapter does not work, keeping the old one: {e:#}",
+                known.name
+            );
+            install::discard(staged).await;
+            return;
+        }
+
+        match install::commit(root, staged).await {
+            Ok(installed) => {
+                log::info!(
+                    "{} adapter updated to {}",
+                    known.name,
+                    installed.script.display()
+                );
+                self.detect_now().await;
+                self.refresh_models(known.name).await;
+            }
+            Err(e) => log::warn!("{} adapter not updated: {e:#}", known.name),
+        }
+    }
+
+    /// Whether the staged adapter starts and makes a session.
+    async fn works(&self, staged: &install::Staged) -> anyhow::Result<()> {
+        let mut kind = self
+            .configured(staged.known.name)
+            .context("this machine no longer has the agent")?;
+        kind.program = staged.node.to_string_lossy().into_owned();
+        kind.args = vec![staged.script.to_string_lossy().into_owned()];
+        kind.bridge = None;
+
+        models::works(&kind).await
+    }
+
+    /// Reads the models of the agent `name` again, and tells watchers when
+    /// they are not the ones kept.
+    async fn refresh_models(&self, name: &str) {
+        let Some(kind) = self.configured(name) else {
+            return;
+        };
+        let (old, list) = self.models.refresh(name, models::find(kind)).await;
+
+        if old.is_none_or(|old| old != list) {
+            crate::events::system().changed(beep_proto::node::events::Topic::keyed(
+                beep_proto::node::events::AGENT_MODELS_TOPIC,
+                name.to_owned(),
+            ));
         }
     }
 

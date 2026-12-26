@@ -66,3 +66,17 @@ fn the_report_says_what_waits_on_an_adapter() {
     assert_eq!(report[0].state, AgentState::OwnAdapter);
     assert!(matches!(report[1].state, AgentState::Failed { .. }));
 }
+
+#[test]
+fn a_second_claim_of_a_busy_adapter_is_refused_without_waiting() {
+    let installs = Installs::default();
+    let first = installs.claim("codex").expect("the first claim");
+
+    // A refused claim once dropped a `Claim` while holding the lock, and the
+    // thread waited on itself forever.
+    assert!(installs.claim("codex").is_none());
+    assert!(installs.claim("claude").is_some());
+
+    drop(first);
+    assert!(installs.claim("codex").is_some());
+}

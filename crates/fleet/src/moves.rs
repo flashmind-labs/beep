@@ -5,6 +5,7 @@
 use crate::{
     desk::Desk,
     error::{FleetError, Result},
+    left_folder::{normal, within},
     records::{Place, WRITES, now_ms, place_key, read, scan},
     session_titles,
 };
@@ -12,16 +13,14 @@ use beep_mesh::{
     Key,
     machine::sessions::{MoveState, move_progress},
 };
+use beep_projects::model::plain_path;
 use beep_proto::SessionId;
 use beep_proto::{
     AgentSlug, ModelId,
     node::mesh_state::{SessionMove, StateValue, SyncSpec},
 };
 use iroh::EndpointId;
-use std::{
-    path::{Component, Path},
-    time::Duration,
-};
+use std::time::Duration;
 use tokio::time::timeout;
 
 /// How long a move capability probe or progress poll waits on one target machine.
@@ -71,9 +70,9 @@ impl Desk {
 
         // The session resumes in the target's project folder, or the same
         // folder below it.
-        let path = inside(ask.cwd, &theirs)
-            .ok_or_else(|| FleetError::refused("the session works outside the project's checkout"))?
-            .to_owned();
+        let path = inside(ask.cwd, &theirs).ok_or_else(|| {
+            FleetError::refused("the session works outside the project's checkout")
+        })?;
         let record = SessionMove {
             agent: AgentSlug::from(ask.agent),
             id: ask.id.clone(),
@@ -228,19 +227,33 @@ const PROBE: &str = "probe";
 /// `cwd` relative to `base`, when it is `base` or a folder below it. A
 /// worktree under `base` (`.worktrees/` or `.claude/worktrees/`) is `base`
 /// itself: sessions run in the project folder.
-fn inside<'a>(cwd: &'a str, base: &str) -> Option<&'a str> {
-    let rest = Path::new(cwd).strip_prefix(base).ok()?;
-
-    if !rest
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
+///
+/// Compared as text: this machine's own path rules do not read the paths of a
+/// Windows machine.
+fn inside(cwd: &str, base: &str) -> Option<String> {
+    let base = normal(base);
+    if !within(&normal(cwd), &base) {
         return None;
     }
 
-    if rest.starts_with(".worktrees") || rest.starts_with(".claude/worktrees") {
-        return Some("");
+    let slashed = plain_path(cwd).replace('\\', "/");
+    let rest: Vec<&str> = slashed
+        .split('/')
+        .skip(base.split('/').count())
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+
+    if rest.contains(&"..") {
+        return None;
     }
 
-    rest.to_str()
+    if rest.starts_with(&[".worktrees"]) || rest.starts_with(&[".claude", "worktrees"]) {
+        return Some(String::new());
+    }
+
+    Some(rest.join("/"))
 }
+
+#[cfg(test)]
+#[path = "tests/moves.rs"]
+mod tests;

@@ -239,6 +239,25 @@ pub async fn edit_files(
     work_reply!(reply, SessionsReply::FilesEdited {} => ())
 }
 
+/// Runs a streaming CSV/TSV query on the node without loading the whole file.
+pub async fn csv(
+    node: &PeerClient,
+    root: String,
+    path: beep_proto::node::agent::RelPath,
+    op: beep_proto::node::agent::CsvOp,
+) -> Result<NodeWork<beep_proto::node::agent::CsvReply>, MeshError> {
+    let reply = hinted(
+        node.sessions(
+            SessionsRequest::Csv { root, path, op },
+            Reading::Once,
+            Duration::from_secs(60),
+        )
+        .await,
+        "to read CSV data",
+    )?;
+    work_reply!(reply, SessionsReply::Csv { reply } => reply)
+}
+
 /// Removes an upload that was taken off a draft.
 pub async fn discard_draft_attachment(
     node: &PeerClient,

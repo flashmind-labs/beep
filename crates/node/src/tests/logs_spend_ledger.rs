@@ -51,6 +51,7 @@ fn a_repeated_running_total_counts_once() {
             id: "t1".into(),
             cwd: "/srv/project".into(),
             provider: Some("openrouter".into()),
+            forked_at: None,
         },
         accounts,
     );
@@ -103,4 +104,82 @@ fn a_report_joins_a_session_across_logs() {
         session: "s1".into(),
     };
     assert!(ledger.report(&other, 0).is_none());
+}
+
+fn header(id: &str, forked_at: Option<u64>) -> Line {
+    Line::Session {
+        id: id.into(),
+        cwd: "/srv/project".into(),
+        provider: None,
+        forked_at,
+    }
+}
+
+/// A request in the log of the session its header names.
+fn spent(at: u64) -> Line {
+    let Line::Request(request) = request("", at, None, 1_000_000) else {
+        unreachable!()
+    };
+    Line::Request(Request {
+        session: None,
+        ..request
+    })
+}
+
+#[test]
+fn a_fork_does_not_count_what_it_copied() {
+    let accounts = &mut Accounts::default();
+    let mut log = LogFile::new(Agent::Pi);
+    log.take(header("fork", Some(100)), accounts);
+
+    assert_eq!(log.take(spent(99), accounts), None);
+    assert_eq!(log.take(spent(101), accounts), Some("fork".into()));
+}
+
+#[test]
+fn a_forked_codex_subagent_keeps_its_own_spend() {
+    let accounts = &mut Accounts::default();
+    let mut log = LogFile::new(Agent::Codex);
+    log.take(header("child", None), accounts);
+    log.take(header("parent", None), accounts);
+
+    assert_eq!(log.take(spent(100), accounts), Some("child".into()));
+}
+
+#[test]
+fn an_archived_codex_session_keeps_what_was_counted() {
+    use crate::logs::spend::{Roots, scan::pass};
+
+    let home = tempfile::tempdir().unwrap();
+    let day = home.path().join("sessions/2026/11/02");
+    let name = "rollout-2026-11-02T10-00-00-s1.jsonl";
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::create_dir_all(home.path().join("archived_sessions")).unwrap();
+    std::fs::write(
+        day.join(name),
+        concat!(
+            r#"{"timestamp":"2026-11-02T10:00:00.000Z","type":"session_meta","payload":{"id":"s1","cwd":"/srv/project"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-02T10:15:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let roots = Roots {
+        codex: Some(home.path().join("sessions")),
+        ..Roots::default()
+    };
+    let mut ledger = Ledger::default();
+    pass(&mut ledger, &roots, 0);
+    let read = ledger.logs[&day.join(name)].clone();
+    assert!(read.parts.contains_key("s1"));
+
+    let archived = home.path().join("archived_sessions").join(name);
+    std::fs::rename(day.join(name), &archived).unwrap();
+    // Marked as counted elsewhere, as a session moved here is: it stays so.
+    ledger.logs.get_mut(&day.join(name)).unwrap().parts.clear();
+    pass(&mut ledger, &roots, 0);
+
+    assert_eq!(ledger.logs.len(), 1);
+    assert!(ledger.logs[&archived].parts.is_empty());
 }

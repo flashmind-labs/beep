@@ -116,7 +116,17 @@ impl Reopen {
                 open.companion = self.sessions.companion_owner(&session.id);
                 Some(open)
             })
+            .chain(self.still_failed())
             .collect()
+    }
+
+    /// The sessions that could not be resumed and were not opened since.
+    fn still_failed(&self) -> Vec<OpenSession> {
+        let sessions = self.sessions.read();
+        let mut failed = crate::lock(&self.failed);
+        failed.retain(|open| find_session(&sessions, &open.session).is_none());
+
+        failed.clone()
     }
 
     /// What sessions here were, the ones running now last, added to those
@@ -155,6 +165,12 @@ impl Reopen {
     /// is deleted.
     pub(super) fn forget_saved(&self, id: &SessionId) {
         crate::lock(&self.saved).retain(|kept| kept.info.id != *id);
+        self.forget_failed(id);
+    }
+
+    /// No longer resumes session `id` at the next start: it is deleted, or runs elsewhere.
+    pub(in crate::agents) fn forget_failed(&self, id: &SessionId) {
+        crate::lock(&self.failed).retain(|open| open.session != *id);
     }
 
     /// The linked worktrees session `id` created, as `saved` gives them.
@@ -310,10 +326,12 @@ impl Starter {
 
         for group in depths.into_values() {
             futures::future::join_all(group.into_iter().map(|open| async move {
-                let id = open.session.clone();
-
-                if let Err(e) = self.reopen_one(open).await {
-                    log::warn!("could not resume session {id} after the restart: {e:#}");
+                if let Err(e) = self.reopen_one(open.clone()).await {
+                    log::warn!(
+                        "could not resume session {} after the restart: {e:#}",
+                        open.session
+                    );
+                    crate::lock(&self.reopen.failed).push(open);
                 }
             }))
             .await;

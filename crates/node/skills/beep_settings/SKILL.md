@@ -10,7 +10,7 @@ Use the `beep_settings` MCP tool. Never edit flsh's `config.toml` or pi's `model
 ## How it works
 
 - Most settings are shared by every machine of the user's mesh. Desktops write them and nodes read them.
-- `theme`, `theme.system` and `layout.project` belong to one desktop. They can be set, not read.
+- `theme`, `theme.system`, `layout.project` and `layout.pane` belong to one desktop. They can be set, not read.
 - Online machines write flsh's `config.toml` and pi's `models.json` right away (running flsh sessions pick up `config.toml` on the next turn). Agent launch arguments, environment variables, default models and other harnesses' routing apply from the next session start.
 
 ## Read first

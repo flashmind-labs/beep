@@ -80,8 +80,10 @@ pub(super) fn tools(reviewer: bool, alone: bool, assistant: bool) -> Value {
             never move. Waits up to 90 seconds, for machine when given, and reports each machine." },
         spec! { "send_files", World("Send files"), ["machine", "paths"], {
             "machine": Machine, "paths": StrList(Some(1), None), "dest": Str,
-        }, "Send files to a machine. paths are absolute or from your home; dest is a folder \
-            there (default home). A taken name gets a number, nothing is replaced." },
+            "from": Desc("The machine that has the files (default: yours)"),
+        }, "Send files between machines: from `from` to `machine`, which may be yours. paths are \
+            absolute or from home on `from`; dest is a folder on `machine` (default home). A \
+            taken name gets a number, nothing is replaced." },
     ];
     tools.extend(devices());
     tools.extend([

@@ -204,7 +204,12 @@ impl Task {
             return true;
         }
 
-        self.shared.ensure_loaded().await;
+        if let Err(e) = self.shared.ensure_loaded().await {
+            self.pending = 1;
+            self.fail("not syncing", &e);
+            self.publish_status(None);
+            return false;
+        }
         let (work, checkout) = {
             let state = self.shared.lock();
             let rules = read_lock(&self.shared.rules);

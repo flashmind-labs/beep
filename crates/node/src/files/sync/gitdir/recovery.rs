@@ -92,7 +92,7 @@ impl Repo {
         out.write_all(&serde_json::to_vec(&recovery)?)?;
         out.sync_all()?;
         drop(out);
-        let result = (|| -> Result<()> {
+        let result = (|| -> Result<bool> {
             let previous = self.stash_oid();
             self.run(&[
                 "stash",
@@ -101,10 +101,11 @@ impl Repo {
                 "-m",
                 &format!("Beep Git sync recovery {}", recovery.reference),
             ])?;
-            let stash = self
-                .stash_oid()
-                .filter(|stash| Some(*stash) != previous)
-                .context("Git did not create a new recovery stash")?;
+            let Some(stash) = self.stash_oid().filter(|stash| Some(*stash) != previous) else {
+                // Nothing was set aside, so nothing is left to restore.
+                fs::remove_file(&file)?;
+                return Ok(false);
+            };
             let message = self.run(&["show", "-s", "--format=%s", &stash.to_string()])?;
             ensure!(
                 String::from_utf8_lossy(&message.stdout).contains(&recovery.reference),
@@ -123,9 +124,15 @@ impl Repo {
                 "The checkout changed while restoring local work"
             );
             fs::remove_file(&file)?;
-            Ok(())
+            Ok(true)
         })();
-        result.with_context(|| format!("Git sync recovery needs review. Local work remains in {} or refs/stash. Inspect and restore the backup before removing .git/beep-recovery/pending.json", recovery.reference))
+        let recovered = result.with_context(|| format!("Git sync recovery needs review. Local work remains in {} or refs/stash. Inspect and restore the backup before removing .git/beep-recovery/pending.json", recovery.reference))?;
+        ensure!(
+            recovered,
+            "Git cannot set aside the changes here, such as those in a submodule or a nested repository. Commit or remove them to go on."
+        );
+
+        Ok(())
     }
 
     fn stash_oid(&self) -> Option<Oid> {

@@ -96,6 +96,29 @@ impl ModelCache {
             return list;
         }
 
+        self.ask(agent, find).await
+    }
+
+    /// Asks `agent` again whatever is kept: waits for a probe in flight, so
+    /// that one's list cannot be the answer. The list before and the one now.
+    pub(super) async fn refresh(
+        &self,
+        agent: &str,
+        find: impl Future<Output = ModelList>,
+    ) -> (Option<ModelList>, ModelList) {
+        let finding = lock(&self.finding)
+            .entry(agent.to_owned())
+            .or_default()
+            .clone();
+        let _finding = finding.lock().await;
+        let old = lock(&self.found).remove(agent).map(|found| found.list);
+
+        (old, self.ask(agent, find).await)
+    }
+
+    /// Asks the agent, with the agent's `finding` lock held, and keeps what
+    /// it says.
+    async fn ask(&self, agent: &str, find: impl Future<Output = ModelList>) -> ModelList {
         let _probe = self.probes.acquire().await;
         let list = find.await;
         self.keep(agent, list.clone(), Instant::now());
@@ -111,6 +134,28 @@ impl ModelCache {
             .map(|found| found.list.clone())
     }
 
+    /// `agent`'s list when one is kept, however old.
+    pub(super) fn kept(&self, agent: &str) -> Option<ModelList> {
+        lock(&self.found).get(agent).map(|found| found.list.clone())
+    }
+
+    /// Keeps the list a started session's agent offered, when one is kept
+    /// already (the probe makes the first). True when it differs. The kept
+    /// default model and time stay, so the hourly probe still reads the
+    /// default again: a session's own `current` may be the model it was
+    /// asked for.
+    pub(super) fn offer(&self, agent: &str, mut list: ModelList) -> bool {
+        let mut found = lock(&self.found);
+        let Some(old) = found.get_mut(agent) else {
+            return false;
+        };
+        list.current = old.list.current.clone();
+        let changed = old.list != list;
+        old.list = list;
+
+        changed
+    }
+
     fn keep(&self, agent: &str, list: ModelList, at: Instant) {
         let mut found = lock(&self.found);
         found.insert(agent.to_owned(), Found { list, at });
@@ -120,15 +165,12 @@ impl ModelCache {
 /// The models `kind` can run on here. Never fails: an agent that cannot
 /// say gives a list without models.
 pub(super) async fn find(kind: AgentKind) -> ModelList {
-    let flag = known(&kind.name).is_some_and(|known| known.model_flag);
-    let agent = kind.name.parse::<Agent>().ok();
-
-    if agent == Some(Agent::Flsh) {
+    if kind.name.parse::<Agent>().ok() == Some(Agent::Flsh) {
         return flsh(&kind).await;
     }
 
     let Some(home) = dirs::home_dir() else {
-        return listed(Offered::default(), flag);
+        return list_of(&kind, Offered::default()).await;
     };
     let offered = match tokio::time::timeout(PROBE_TIMEOUT, probe(&kind, &home)).await {
         Ok(Ok(offered)) => offered,
@@ -141,14 +183,35 @@ pub(super) async fn find(kind: AgentKind) -> ModelList {
             Offered::default()
         }
     };
+
+    list_of(&kind, offered).await
+}
+
+/// Starts `kind` and asks it for a session, as a probe does: whether it
+/// works, for an adapter not yet in use.
+pub(super) async fn works(kind: &AgentKind) -> Result<()> {
+    let home = dirs::home_dir().context("this machine has no home folder")?;
+    tokio::time::timeout(PROBE_TIMEOUT, probe(kind, &home))
+        .await
+        .context("it did not answer in time")??;
+    Ok(())
+}
+
+/// The list the models `kind` offered make, whether a probe or a started
+/// session heard them.
+pub(super) async fn list_of(kind: &AgentKind, offered: Offered) -> ModelList {
+    let flag = known(&kind.name).is_some_and(|known| known.model_flag);
+    let agent = kind.name.parse::<Agent>().ok();
     let mut list = listed(offered, flag);
+    // Claude Code takes any model id, listed or not, at launch and mid-session.
+    list.named |= agent == Some(Agent::Claude);
     if agent == Some(Agent::Pi) {
         for model in &mut list.models {
             names::split_pi_name(model);
         }
     }
 
-    context::enrich(&kind, &mut list).await;
+    context::enrich(kind, &mut list).await;
     list
 }
 
@@ -170,6 +233,7 @@ fn listed(offered: Offered, flag: bool) -> ModelList {
         pick,
         current: offered.current,
         models,
+        named: flag,
     }
 }
 
@@ -244,6 +308,7 @@ async fn flsh(kind: &AgentKind) -> ModelList {
         pick,
         current,
         models,
+        named: true,
     }
 }
 

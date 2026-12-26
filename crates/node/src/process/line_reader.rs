@@ -24,7 +24,11 @@ pub(crate) enum Line {
 pub(crate) struct LineReader<R> {
     reader: R,
     max: usize,
+    /// What has been read of the current line, kept between calls: `next` may
+    /// be dropped before the line ends.
     line: Vec<u8>,
+    /// The current line's length so far, with what was dropped of it.
+    length: usize,
 }
 
 impl<R: AsyncBufRead + Unpin> LineReader<R> {
@@ -33,28 +37,27 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
             reader,
             max,
             line: Vec::new(),
+            length: 0,
         }
     }
 
-    /// The next line; `None` at the end of the input.
+    /// The next line; `None` at the end of the input. Cancel safe: a call
+    /// dropped mid-line leaves what it read for the next one.
     pub(crate) async fn next(&mut self) -> io::Result<Option<Line>> {
-        self.line.clear();
-        let mut length = 0usize;
-
         loop {
             let available = self.reader.fill_buf().await?;
 
             if available.is_empty() {
                 // The end of the input ends a last line that has no newline.
-                return Ok((length > 0).then(|| self.finish(length)));
+                return Ok((self.length > 0).then(|| self.finish()));
             }
 
             let (part, used, ended) = match available.iter().position(|&b| b == b'\n') {
                 Some(at) => (&available[..at], at + 1, true),
                 None => (available, available.len(), false),
             };
-            length = length.saturating_add(part.len());
-            if length <= self.max {
+            self.length = self.length.saturating_add(part.len());
+            if self.length <= self.max {
                 self.line.extend_from_slice(part);
             } else {
                 // Nothing of an oversized line is kept.
@@ -63,17 +66,20 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
             self.reader.consume(used);
 
             if ended {
-                return Ok(Some(self.finish(length)));
+                return Ok(Some(self.finish()));
             }
         }
     }
 
-    fn finish(&mut self, length: usize) -> Line {
+    /// Takes the line read so far and starts the next one.
+    fn finish(&mut self) -> Line {
+        let length = std::mem::take(&mut self.length);
         if length > self.max {
             return Line::TooLong(length);
         }
 
         let mut text = String::from_utf8_lossy(&self.line).into_owned();
+        self.line.clear();
         self.line.shrink_to(KEEP_CAPACITY);
 
         if text.ends_with('\r') {

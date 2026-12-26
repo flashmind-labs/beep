@@ -42,8 +42,6 @@ pub(crate) const UPDATES_TOPIC: &str = "tool-updates";
 
 /// What the node readies on the machine, made once per node process.
 pub struct Provision {
-    /// The node's own folder: `bin` for the tools it installs, `shims` and
-    /// `teacli` for teacli's config.
     dir: PathBuf,
     /// The Forgejo servers from the last credentials, for when teacli is
     /// installed after they came.
@@ -113,7 +111,7 @@ impl Provision {
         Some(bin)
     }
 
-    /// Removes the teacli config a node before this one left, then
+    /// Clears stale shared logins, then
     /// installs the skills, then each missing tool in turn, in the
     /// background. A failure is logged and the node goes on without it.
     /// Dropping the handle stops the work.
@@ -448,15 +446,11 @@ impl Provision {
         let logins = lock(&self.forgejo).clone();
         let dir = self.dir.clone();
         let local_bin = self.local_teacli_bin();
-        let search = local_bin
-            .as_ref()
-            .and_then(|bin| env::join_paths([bin]).ok())
-            .unwrap_or_else(|| self.tool_path());
-        let teacli = which::which_in("teacli", Some(search), "/").ok();
         let managed_bin = self.bin();
         let preferred_bin = local_bin.clone();
+        let config = teacli::config_path(&dir);
         let configured = spawn_blocking(move || {
-            if preferred_bin.is_some_and(|bin| bin != managed_bin) && teacli.is_some() {
+            if preferred_bin.is_some_and(|bin| bin != managed_bin) {
                 let duplicate = managed_bin.join(format!("teacli{}", env::consts::EXE_SUFFIX));
                 match fs::remove_file(duplicate) {
                     Ok(()) => {}
@@ -464,24 +458,14 @@ impl Provision {
                     Err(err) => log::warn!("could not remove the duplicate node teacli: {err}"),
                 }
             }
-            let user_ini = dirs::home_dir()
-                .map(|home| teacli::user_config(&home))
-                .and_then(|path| fs::read_to_string(path).ok());
-            teacli::configure(&dir, &logins, user_ini.as_deref(), teacli.as_deref())
+            teacli::configure(&dir, &config.context("missing teacli home")?, &logins)
         })
         .await
         .context("configuring teacli stopped");
-        let shim = match configured {
-            Ok(Ok(shim)) => shim,
-            Ok(Err(e)) | Err(e) => {
-                log::warn!("teacli not configured: {e:#}");
-                false
-            }
-        };
-        let mut path = Vec::new();
-        if shim {
-            path.push(teacli::shims_dir(&self.dir));
+        if let Ok(Err(e)) | Err(e) = configured {
+            log::warn!("teacli not configured: {e:#}");
         }
+        let mut path = Vec::new();
         path.extend(local_bin);
         path.extend(self.tool_dirs());
         spawn_env::set_path(path);
@@ -495,8 +479,7 @@ impl Provision {
             .collect()
     }
 
-    /// The node's `bin`, flsh's, then the inherited `PATH`, without the
-    /// shims: where the real tools are.
+    /// The node's `bin`, flsh's, then the inherited `PATH`.
     fn tool_path(&self) -> OsString {
         let inherited = env::var_os("PATH").unwrap_or_default();
         let dirs = [self.bin(), self.flsh_bin()]

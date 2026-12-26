@@ -50,28 +50,11 @@ fn copies_alike_list_once_and_beeps_own_are_left_out() {
 }
 
 #[test]
-fn hermes_skills_sync_both_ways_without_replacing_local_edits() {
-    let source = tempfile::tempdir().unwrap();
-    skill(source.path(), ".hermes/skills", "notes", "A\n");
-    let listed = scan(source.path(), &mut Hashes::default()).listed;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].folders, ["~/.hermes/skills"]);
-    let files = files_of(source.path(), "notes", &listed[0].hash);
-    let target = tempfile::tempdir().unwrap();
-    fs::create_dir_all(target.path().join(".hermes")).unwrap();
-    assert!(install(target.path(), "notes", &files).unwrap());
-    assert!(
-        target
-            .path()
-            .join(".hermes/skills/notes/SKILL.md")
-            .is_file()
-    );
-    skill(target.path(), ".hermes/skills", "notes", "Local edits\n");
-    assert!(!install(target.path(), "notes", &files).unwrap());
-    assert_eq!(
-        fs::read_to_string(target.path().join(".hermes/skills/notes/SKILL.md")).unwrap(),
-        "Local edits\n"
-    );
+fn hermes_skills_are_ignored() {
+    let home = tempfile::tempdir().unwrap();
+    skill(home.path(), ".hermes/skills", "notes", "Local edits\n");
+    assert!(scan(home.path(), &mut Hashes::default()).listed.is_empty());
+    assert!(!targets(home.path()).contains(&home.path().join(".hermes/skills")));
 }
 
 #[test]
@@ -137,4 +120,77 @@ fn relevant_change_ignores_hidden_skill_entries() {
         &roots,
         &[codex_skills.join("my-skill/SKILL.md")],
     ));
+}
+
+#[test]
+fn an_update_keeps_what_the_listing_leaves_out() {
+    let home = tempfile::tempdir().unwrap();
+    let skills = home.path().join(".claude/skills");
+    skill(home.path(), ".claude/skills", "notes", "v1");
+    let own = [".git/HEAD", ".env", "scripts/.cache/state"];
+    for file in own {
+        let path = skills.join("notes").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "mine").unwrap();
+    }
+    assert!(holds_unlisted(&skills.join("notes")).unwrap());
+    let files = [SkillFile {
+        path: "SKILL.md".into(),
+        data: ByteBuf::from("v2"),
+    }];
+
+    write_skill(&skills, "notes", &files).unwrap();
+
+    let read = |file: &str| fs::read_to_string(skills.join("notes").join(file)).unwrap();
+    assert_eq!(read("SKILL.md"), "v2");
+    for file in own {
+        assert_eq!(read(file), "mine", "{file}");
+    }
+    assert!(!skills.join(".notes.beep-old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_of_a_skill_can_be_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = |path: &str, data: &str| SkillFile {
+        path: path.into(),
+        data: ByteBuf::from(data.to_owned()),
+    };
+    let files = [file("SKILL.md", "v1"), file("run.sh", "#!/bin/sh\n")];
+
+    write_skill(dir.path(), "notes", &files).unwrap();
+
+    let mode = |file: &str| {
+        let path = dir.path().join("notes").join(file);
+        fs::metadata(path).unwrap().permissions().mode() & 0o111
+    };
+    assert_ne!(mode("run.sh"), 0);
+    assert_eq!(mode("SKILL.md"), 0);
+}
+
+#[test]
+fn a_hidden_file_the_new_version_has_no_room_for_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("notes/data")).unwrap();
+    fs::write(dir.path().join("notes/data/.env"), "mine").unwrap();
+    let files = [SkillFile {
+        path: "data".into(),
+        data: ByteBuf::from("a file now"),
+    }];
+
+    write_skill(dir.path(), "notes", &files).unwrap();
+    write_skill(dir.path(), "notes", &files).unwrap();
+
+    let kept = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().contains("beep-kept"))
+        .expect("the old folder is kept");
+    assert_eq!(
+        fs::read_to_string(kept.path().join("data/.env")).unwrap(),
+        "mine"
+    );
 }

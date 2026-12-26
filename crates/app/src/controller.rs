@@ -7357,7 +7357,9 @@ async fn drop_steers_live(
         &machine_id,
         &session_id,
         known_agent,
-        Request::DropSteers {},
+        Request::DropSteers {
+            waiting: Vec::new(),
+        },
     )
     .await;
     match result {
@@ -7404,7 +7406,9 @@ async fn replace_queued_steers_live(
         let mut opened = open_agent(&client, &agent, Request::Attach { session: sid })
             .await
             .map_err(|err| anyhow!("{err:#}"))?;
-        order(&mut opened, Request::DropSteers {}, ORDER_WAIT).await?;
+        order(&mut opened, Request::DropSteers {
+            waiting: Vec::new(),
+        }, ORDER_WAIT).await?;
         for text in remaining {
             order_with_steer_fallback(
                 &mut opened,
@@ -8990,16 +8994,19 @@ fn apply_local_file_action_sync(root: &Path, action: &FileAction) -> Result<()> 
                 }
             }
         }
-        FileAction::Write { path, text } => {
-            let (parent_parts, file_name) = split_rel_parent_and_name(path)?;
-            let parent_dir = resolve_dir_parts_in_root(&canon_root, &parent_parts, true)?;
-            let target = parent_dir.join(file_name);
-            std::fs::write(&target, text.as_bytes())
-                .with_context(|| format!("failed to write {path}"))?;
-        }
+        FileAction::Write { path, text } => write_in_root(&canon_root, path, text.as_bytes())?,
+        FileAction::WriteBytes { path, data } => write_in_root(&canon_root, path, data)?,
     }
 
     Ok(())
+}
+
+fn write_in_root(canon_root: &Path, path: &RelPath, data: &[u8]) -> Result<()> {
+    let (parent_parts, file_name) = split_rel_parent_and_name(path)?;
+    let parent_dir = resolve_dir_parts_in_root(canon_root, &parent_parts, true)?;
+
+    std::fs::write(parent_dir.join(file_name), data)
+        .with_context(|| format!("failed to write {path}"))
 }
 
 fn machine_is_local(inner: &Inner, machine_id: &str) -> bool {

@@ -138,6 +138,7 @@ impl Starter {
         mut begin: Begin,
     ) -> Result<Arc<Session>> {
         let kind = &self.catalog.settings.configured(kind)?;
+        self.catalog.check_adapter(&kind.name);
         signs_in(&kind.name, begin.account.as_ref())?;
         let (cwd, brief) = in_project(cwd, begin.resume.is_some(), begin.brief.take())?;
         let brief = match begin.instructions.take() {
@@ -258,6 +259,7 @@ impl Starter {
             }
             false => None,
         };
+        let own_account = begin.account.is_none();
         let mut session = Session::start(Start {
             id: id.clone(),
             kind,
@@ -280,6 +282,7 @@ impl Starter {
             stopping: self.sessions.stopping.clone(),
             running: Some(running),
             docker,
+            models: own_account.then(|| super::catalog::Offering::new(self.catalog.clone(), kind)),
         })?;
         session.reviewer = review;
         let session = Arc::new(session);

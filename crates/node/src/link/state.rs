@@ -126,7 +126,7 @@ impl State {
             port: None,
             search: None,
         };
-        fs::write(dir.join(SETTINGS_FILE), toml::to_string(&settings)?)?;
+        write_settings(dir, &settings)?;
         Ok(Self::of(dir, key, settings))
     }
 
@@ -183,8 +183,15 @@ pub fn saved_search(dir: &Path) -> Result<Search> {
 pub fn save_search(dir: &Path, search: &Search) -> Result<()> {
     let mut settings = read_settings(dir)?;
     settings.search = search.0.clone();
-    fs::write(dir.join(SETTINGS_FILE), toml::to_string(&settings)?)?;
+    write_settings(dir, &settings)?;
     found::forget_checkouts(dir)
+}
+
+/// Written whole or not at all: a node with half a `node.toml` does not start.
+fn write_settings(dir: &Path, settings: &Settings) -> Result<()> {
+    let text = toml::to_string(settings)?;
+
+    crate::fs::note::replace(&dir.join(SETTINGS_FILE), text.as_bytes(), |_| Ok(()))
 }
 
 fn read_settings(dir: &Path) -> Result<Settings> {

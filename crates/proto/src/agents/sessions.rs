@@ -243,7 +243,7 @@ wire_enum! {
     /// `Steer` is `PromptImages` for the running turn: the node delivers it
     /// once the agent's current tool call finishes rather than after the
     /// whole turn, and like `Prompt` when no turn runs. `DropSteers` takes back the steers
-    /// not yet delivered. `SetMode` switches the running session to `mode`, one
+    /// not yet delivered, and `TakeSteers` only when all those `waiting` still wait. `SetMode` switches the running session to `mode`, one
     /// `GetAgentSessionModes` lists.
     /// `StopTask` stops one of the commands `GetAgentSessionTasks` lists
     /// without ending the turn.
@@ -264,6 +264,7 @@ wire_enum! {
         9 StopAll {}
         10 SetDevice { device: Option<SessionDevice> }
         11 ConfigureFast { model: Option<ModelId>, effort: Option<Effort>, fast: bool }
+        12 TakeSteers { waiting: Vec<String> }
     }
 }
 

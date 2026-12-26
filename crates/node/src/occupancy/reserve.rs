@@ -1,6 +1,6 @@
 //! Holding a checkout for Git recovery when nothing works in it.
 
-use super::{MAX_IN_FOLDERS, Occupancy, RepositoryHold};
+use super::{MAX_IN_FOLDERS, Occupancy, RepositoryHold, holders::Holding};
 use crate::logs::found::{self, Agent};
 use anyhow::{Result, ensure};
 use beep_proto::{
@@ -9,7 +9,7 @@ use beep_proto::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 use tokio::task::spawn_blocking;
@@ -66,6 +66,10 @@ impl Occupancy {
             .into_iter()
             .partition(|seen| seen.agent == Agent::Claude);
         let ids: HashSet<SessionId> = claude.into_iter().map(|seen| seen.id).collect();
+        let files: HashMap<PathBuf, SessionId> = others
+            .iter()
+            .filter_map(|seen| Some((seen.file.clone()?, seen.id.clone())))
+            .collect();
         let stores = self.stores().clone();
         let described = spawn_blocking(move || {
             let now = SystemTime::now();
@@ -77,8 +81,18 @@ impl Occupancy {
         let (claude, others) = tokio::join!(self.claude().named(ids, HashMap::new()), described);
         let mut sessions = claude?;
         // As the listing gives them: a recent write is not undone by finding
-        // no process that holds the file.
-        sessions.extend(others?);
+        // no process that holds the file. One that is quiet but still held
+        // open sits at its prompt.
+        let mut others = others?;
+        let held = self.held_files(files).await;
+        for session in &mut others {
+            if session.presence == Presence::Stopped
+                && matches!(held.get(&session.id), Some(Holding::Open(_)))
+            {
+                session.presence = Presence::Running;
+            }
+        }
+        sessions.extend(others);
 
         self.presence().merge(&mut sessions);
         let sessions = spawn_blocking(move || {

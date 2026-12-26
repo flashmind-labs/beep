@@ -241,8 +241,6 @@ pub async fn serve(
     stop.await;
     // Agents that end from here on ended with the node, whatever their exit.
     offers.agents.sessions.begin_stopping();
-    // Stopped, the machine keeps no token: teacli's config, its shim and
-    // the env vars go.
     if let Some(provision) = &offers.provision {
         stop_step("forgetting credentials", STOP_STEP, provision.forget()).await;
     }

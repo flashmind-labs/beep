@@ -110,6 +110,20 @@ impl Dir {
         Ok(File::from(openat(&self.fd, name, flags, mode)?))
     }
 
+    /// Gives the file `name` the mode of `old`, the file it is to replace. Who
+    /// may run it stays its own: those who may read it, or nobody.
+    pub(crate) fn take_mode(&self, name: &OsStr, old: &Metadata) -> io::Result<()> {
+        let file = self.read_file(name)?;
+        let mode = old.permissions().mode() & 0o666;
+        let run = if is_executable(&file.metadata()?) {
+            (mode & 0o444) >> 2
+        } else {
+            0
+        };
+
+        file.set_permissions(Permissions::from_mode(mode | run))
+    }
+
     /// What `name` is, `None` when missing; `InvalidInput` for a link.
     pub(crate) fn metadata(&self, name: &OsStr) -> io::Result<Option<Metadata>> {
         let flags = OFlags::RDONLY

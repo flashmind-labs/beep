@@ -4,7 +4,9 @@
 //! `local_tree`, `local_read` and `local_hashes`.
 
 mod actions;
+mod csv;
 pub(super) use actions::edit;
+pub(super) use csv::run as csv;
 
 use super::media_file::Chunk;
 use crate::fs::paths;
@@ -587,6 +589,16 @@ pub fn local_read(
         mime: chunk.mime.to_owned(),
         data: chunk.data,
     }))
+}
+
+/// Runs a streaming disk-backed CSV/TSV operation against `path` inside `root`
+/// on this machine. Blocks on the file system.
+pub fn local_csv(
+    root: &Path,
+    path: &beep_proto::node::agent::RelPath,
+    op: &beep_proto::node::agent::CsvOp,
+) -> Result<beep_proto::node::agent::CsvReply> {
+    csv(&local_root(root)?, path, op)
 }
 
 fn local_root(root: &Path) -> Result<WorkRoot> {

@@ -4,9 +4,10 @@ use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_sdk::{
     CloneProjectArgs, Companion, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
-    DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MetricsQueryArgs,
-    NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
+    DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MULTI_HOST_SETTLE,
+    MetricsQueryArgs, NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
     mcp::{self, LogLevel, McpOptions},
+    update::{self, UpdateOutcome},
 };
 use clap::{Parser, Subcommand};
 use std::{fs, path::PathBuf, str::FromStr, time::Duration};
@@ -50,7 +51,7 @@ enum SettingsCommand {
         key: String,
         /// New JSON value (e.g. `true`, `null`, `"tokyo"`, `'["--flag"]'`). Plain unquoted strings are accepted when not valid JSON literals.
         value: String,
-        /// Target desktop name for desktop-local settings (`theme`, `theme.system`, `layout.project`).
+        /// Target desktop name for desktop-local settings (`theme`, `theme.system`, `layout.project`, `layout.pane`).
         #[arg(long)]
         desktop: Option<String>,
     },
@@ -139,7 +140,7 @@ enum Command {
         #[arg(long)]
         machine: Option<String>,
     },
-    /// List active coding agent sessions across one or all online machines.
+    /// List active Beep chats and coding agent sessions across one or all online machines.
     #[command(visible_alias = "agents")]
     Sessions {
         #[arg(long)]
@@ -147,7 +148,7 @@ enum Command {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Start a standalone coding agent session on a machine.
+    /// Start a new Beep chat or coding agent session on a machine.
     Start {
         machine: String,
         /// Coding harness name (defaults to persona's or target machine's default harness).
@@ -173,15 +174,21 @@ enum Command {
         #[arg(long, num_args = 0..=1, default_missing_value = "45")]
         wait: Option<u64>,
     },
-    /// Show status of an agent session.
+    /// Show status of a Beep chat or coding agent session.
     AgentStatus { machine: String, session: String },
-    /// Send a follow-up message to a session.
+    /// Send a follow-up prompt to any live session.
     Send {
         machine: String,
         session: String,
         text: String,
+        /// Wait via push updates for the new turn to settle and print the session summary with `last_message`.
+        #[arg(long)]
+        wait: bool,
+        /// Maximum seconds to wait when `--wait` is set.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
     },
-    /// Stop an agent session or cancel its running turn.
+    /// Stop a session or cancel its running turn.
     Stop {
         machine: String,
         session: String,
@@ -196,6 +203,9 @@ enum Command {
         session: String,
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// Wait for a new turn past this turn count instead of returning an already-idle prior turn.
+        #[arg(long)]
+        after_turn: Option<u32>,
     },
     /// Read a page of transcript entries from a session.
     Transcript {
@@ -205,6 +215,9 @@ enum Command {
         last: u32,
         #[arg(long)]
         before: Option<u64>,
+        /// Keep only assistant outputs (`agent` entries), omitting prompts and tool calls.
+        #[arg(long)]
+        assistant_only: bool,
     },
     /// Start or poll a read-only diff review on a machine (`review`).
     Review {
@@ -453,6 +466,12 @@ enum Command {
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         install: Option<String>,
     },
+    /// Check for or install the newest beep-companion release.
+    Update {
+        /// Check whether a newer release is available without installing it.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 #[tokio::main]
@@ -559,6 +578,39 @@ async fn main() -> Result<()> {
                 )?;
             } else {
                 print!("{COMPANION_SKILL}");
+            }
+            return Ok(());
+        }
+        Command::Update { check } => {
+            let outcome = update::run(check).await?;
+            if cli.json {
+                print_json(&outcome)?;
+            } else {
+                match outcome {
+                    UpdateOutcome::UpToDate { current, .. } => {
+                        println!("beep-companion {current} is the newest");
+                    }
+                    UpdateOutcome::Ahead { current, latest } => {
+                        println!(
+                            "beep-companion {current} is newer than the newest release ({latest})"
+                        );
+                    }
+                    UpdateOutcome::Available { current, latest } => {
+                        println!(
+                            "beep-companion {latest} is available (installed: {current}). Run `beep-companion update` to install it."
+                        );
+                    }
+                    UpdateOutcome::Updated {
+                        current,
+                        latest,
+                        path,
+                    } => {
+                        println!(
+                            "Updated beep-companion from {current} to {latest} ({}). Restart any running `beep-companion mcp` process to use it.",
+                            path.display()
+                        );
+                    }
+                }
             }
             return Ok(());
         }
@@ -705,7 +757,21 @@ async fn main() -> Result<()> {
 
 async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result<()> {
     let companion = Companion::open(dir).await?;
-    let _ = companion.wait_online(CONNECT_WAIT).await;
+    let settle_all = matches!(
+        command,
+        Command::Status
+            | Command::Machines
+            | Command::Projects { .. }
+            | Command::BeepStatus
+            | Command::BeepReport { .. }
+    );
+    if settle_all {
+        let _ = companion
+            .wait_hosts_settled(None, CONNECT_WAIT, MULTI_HOST_SETTLE)
+            .await;
+    } else {
+        let _ = companion.wait_online(CONNECT_WAIT).await;
+    }
 
     let mut exit_code: Option<i32> = None;
     let outcome: Result<()> = async {
@@ -922,9 +988,23 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 machine,
                 session,
                 text,
+                wait,
+                timeout,
             } => {
-                let reply = companion.send_to_agent(&machine, &session, &text).await?;
-                print_text_or_json(json_out, "reply", &reply)?;
+                if wait {
+                    let settled = companion
+                        .send_to_agent_and_wait(
+                            &machine,
+                            &session,
+                            &text,
+                            Duration::from_secs(timeout.max(1)),
+                        )
+                        .await?;
+                    print_json(&settled)?;
+                } else {
+                    let reply = companion.send_to_agent(&machine, &session, &text).await?;
+                    print_text_or_json(json_out, "reply", &reply)?;
+                }
             }
             Command::Stop {
                 machine,
@@ -941,9 +1021,15 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 machine,
                 session,
                 timeout,
+                after_turn,
             } => {
                 let settled = companion
-                    .wait_for_session(&machine, &session, Duration::from_secs(timeout.max(1)))
+                    .wait_for_session_after(
+                        &machine,
+                        &session,
+                        Duration::from_secs(timeout.max(1)),
+                        after_turn,
+                    )
                     .await?;
                 print_json(&settled)?;
             }
@@ -952,9 +1038,10 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 session,
                 last,
                 before,
+                assistant_only,
             } => {
                 let page = companion
-                    .read_transcript(&machine, &session, last, before)
+                    .read_transcript_filtered(&machine, &session, last, before, assistant_only)
                     .await?;
                 print_json(&page)?;
             }
@@ -1375,7 +1462,8 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
             | Command::Mcp { .. }
             | Command::Watch { .. }
             | Command::WaitEvent { .. }
-            | Command::Skill { .. } => unreachable!(),
+            | Command::Skill { .. }
+            | Command::Update { .. } => unreachable!(),
         }
         Ok(())
     }
@@ -1502,8 +1590,8 @@ async fn shutdown_signal() {
 /// and returns a non-zero exit code when a foreground command did not complete cleanly.
 fn remote_run_exit_code(command: &str, output: &str) -> Option<i32> {
     let prefix = format!("{command}: ");
-    let first_line = output.lines().next()?;
-    let state = first_line.strip_prefix(&prefix)?;
+    // The command itself can span lines, so the state is found after all of it.
+    let state = output.strip_prefix(&prefix)?.lines().next()?;
     if state == "completed" {
         return None;
     }
@@ -1531,10 +1619,6 @@ async fn wait_for_target_host(
     deadline: tokio::time::Instant,
 ) {
     let connect_deadline = (tokio::time::Instant::now() + CONNECT_WAIT).min(deadline);
-    if let Some(remaining) = connect_deadline.checked_duration_since(tokio::time::Instant::now()) {
-        let _ = companion.wait_online(remaining).await;
-    }
-
     let wanted = machine
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1544,6 +1628,15 @@ async fn wait_for_target_host(
                 .map(|(_, host)| host.trim())
                 .filter(|s| !s.is_empty())
         });
+
+    if let Some(remaining) = connect_deadline.checked_duration_since(tokio::time::Instant::now()) {
+        if wanted.is_some() {
+            let _ = companion.wait_online(remaining).await;
+        } else {
+            let settle = MULTI_HOST_SETTLE.min(remaining);
+            let _ = companion.wait_hosts_settled(None, remaining, settle).await;
+        }
+    }
 
     if let Some(target) = wanted
         && let Ok(host) = companion.resolve_machine(target)
@@ -1557,8 +1650,20 @@ async fn wait_for_target_host(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command, SettingsCommand};
+    use super::{Cli, Command, SettingsCommand, remote_run_exit_code};
     use clap::Parser;
+
+    #[test]
+    fn a_failed_command_of_several_lines_gives_its_exit_code() {
+        let command = "cd /srv/project\nfalse";
+        let output = format!("{command}: failed (exit code 3)\nsome output");
+
+        assert_eq!(remote_run_exit_code(command, &output), Some(3));
+        assert_eq!(
+            remote_run_exit_code(command, &format!("{command}: completed")),
+            None
+        );
+    }
 
     #[test]
     fn cli_parses_all_parity_subcommands_and_backwards_compatible_forms() {
@@ -1763,6 +1868,71 @@ mod tests {
             Command::Settings {
                 action: SettingsCommand::Set { .. }
             }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "send",
+                "build-box",
+                "s1",
+                "continue",
+                "--wait",
+                "--timeout",
+                "90"
+            ])
+            .unwrap()
+            .command,
+            Command::Send {
+                wait: true,
+                timeout: 90,
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "wait",
+                "build-box",
+                "s1",
+                "--after-turn",
+                "4"
+            ])
+            .unwrap()
+            .command,
+            Command::Wait {
+                after_turn: Some(4),
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "beep-companion",
+                "transcript",
+                "build-box",
+                "s1",
+                "--last",
+                "1",
+                "--assistant-only"
+            ])
+            .unwrap()
+            .command,
+            Command::Transcript {
+                last: 1,
+                assistant_only: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["beep-companion", "update"])
+                .unwrap()
+                .command,
+            Command::Update { check: false }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["beep-companion", "update", "--check"])
+                .unwrap()
+                .command,
+            Command::Update { check: true }
         ));
     }
 }

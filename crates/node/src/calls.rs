@@ -76,8 +76,11 @@ pub(crate) enum Tool {
     BeepStatus,
     BeepLogs,
     BeepMetrics,
+    BeepSettings,
     #[strum(to_string = "beep_report", serialize = "file_report")]
     FileReport,
+    Team,
+    TeamAsk,
     TeamJoin,
     ProjectsHosts,
     ProjectsCreate,
@@ -289,7 +292,13 @@ impl Tool {
             Self::BeepStatus => "Read status".to_owned(),
             Self::BeepLogs => on_opt("Read logs"),
             Self::BeepMetrics => on_opt("Read metrics"),
+            Self::BeepSettings => match text("action") {
+                Some("set") => with("Change settings", text("key")),
+                _ => with("Read settings", text("key")),
+            },
             Self::FileReport => with("File a report", text("description")),
+            Self::Team => "See team".to_owned(),
+            Self::TeamAsk => with("Ask teammate", text("text")),
             Self::TeamJoin => "Join a team".to_owned(),
             Self::ProjectsHosts => "List Git hosts".to_owned(),
             Self::ProjectsCreate => with("Create project", text("name")),
@@ -354,23 +363,45 @@ impl TryFrom<&Value> for Tool {
     type Error = strum::ParseError;
 
     fn try_from(input: &Value) -> Result<Self, Self::Error> {
-        if input.get("server").and_then(Value::as_str) != Some(SERVER_NAME) {
+        let (server, tool) = wrapped_mcp(input).ok_or(strum::ParseError::VariantNotFound)?;
+        if server != SERVER_NAME {
             return Err(strum::ParseError::VariantNotFound);
         }
 
-        input
-            .get("tool")
-            .and_then(Value::as_str)
-            .ok_or(strum::ParseError::VariantNotFound)?
-            .parse()
+        tool.parse()
     }
 }
 
-/// The tool's own arguments: Codex wraps them with the server and tool.
+/// The `(server, tool)` named inside a wrapped MCP call's input: Codex's
+/// `{"server", "tool", "arguments"}` or Antigravity's `call_mcp_tool`
+/// `{"ServerName", "ToolName", "Arguments"}`.
+pub(crate) fn wrapped_mcp(input: &Value) -> Option<(&str, &str)> {
+    let pair = |server_key: &str, tool_key: &str| {
+        let server = input.get(server_key)?.as_str()?.trim();
+        let tool = input.get(tool_key)?.as_str()?.trim();
+        (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+    };
+
+    pair("server", "tool").or_else(|| pair("ServerName", "ToolName"))
+}
+
+/// A `mcp__<server>__<tool>` title for a wrapped MCP call that is not one of
+/// Beep's own named tools (for instance a third-party server or plugin tool
+/// invoked through Antigravity's `call_mcp_tool`).
+pub(crate) fn mcp_title(input: &Value) -> Option<String> {
+    let (server, tool) = wrapped_mcp(input)?;
+    Some(format!("mcp__{server}__{tool}"))
+}
+
+/// The tool's own arguments: Codex (`arguments`) and Antigravity's
+/// `call_mcp_tool` (`Arguments`) wrap them with the server and tool.
 fn arguments(input: &Value) -> &Value {
     match input.get("arguments") {
         Some(args) if args.is_object() && input.get("tool").is_some() => args,
-        _ => input,
+        _ => match input.get("Arguments") {
+            Some(args) if args.is_object() && input.get("ToolName").is_some() => args,
+            _ => input,
+        },
     }
 }
 

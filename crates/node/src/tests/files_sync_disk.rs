@@ -102,3 +102,38 @@ fn a_rename_never_replaces_and_links_are_not_files() {
     assert!(matches!(look(&folder, "l/x").unwrap(), OnDisk::Other));
     assert!(matches!(look(&folder, "nope/x").unwrap(), OnDisk::Missing));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_private_file_stays_private_when_it_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let folder = root(&dir);
+    let path = dir.path().join(".env");
+    fs::write(&path, "old").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    put(&folder, &dir, "new", 0, ".env", Some(&stat(&path))).unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_is_gone_when_a_file_or_a_folder_took_its_place_but_not_a_link() {
+    let dir = TempDir::new().unwrap();
+    let folder = root(&dir);
+    fs::write(dir.path().join("file"), "x").unwrap();
+    fs::create_dir(dir.path().join("dir")).unwrap();
+    std::os::unix::fs::symlink("dir", dir.path().join("link")).unwrap();
+
+    for gone in ["none", "none/a", "file/a", "dir", "dir/a"] {
+        assert!(is_gone(&folder, gone), "{gone}");
+    }
+    for kept in ["file", "link", "link/a"] {
+        assert!(!is_gone(&folder, kept), "{kept}");
+    }
+}

@@ -290,6 +290,54 @@ async fn file_snapshots_include_new_entries_and_enforce_reach() {
 }
 
 #[tokio::test]
+async fn a_folder_update_names_the_paths_git_ignores() {
+    if !crate::agents::checkout::tests::has_git() {
+        eprintln!("skipped: no git");
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    crate::agents::checkout::tests::run(root.path(), &["init", "-q"]);
+    std::fs::write(root.path().join(".gitignore"), "*.log\n").unwrap();
+    let offers = Offers::from_parts(Parts {
+        folders: vec![root.path().to_owned()],
+        ..Parts::default()
+    });
+    let (mut tx, mut rx, _task) = start(offers.clone()).await;
+    let (reached, reached_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release) = tokio::sync::oneshot::channel();
+    crate::lock(&offers.bind_gates).push(sources::Gate {
+        root: root.path().canonicalize().unwrap(),
+        reached,
+        release,
+    });
+    let topic = Topic::keyed("files", root.path().to_str().unwrap());
+    watch(&mut tx, &mut rx, 1, vec![topic.clone()], vec![]).await;
+    state(&mut rx, &topic).await;
+    reached_rx.await.unwrap();
+    // The bound watcher announces the folder again; a write after that is named.
+    release_tx.send(()).unwrap();
+    state(&mut rx, &topic).await;
+    std::fs::write(root.path().join("build.log"), "x").unwrap();
+
+    let Value::Sessions(reply) = state(&mut rx, &topic).await.value else {
+        panic!("a listing");
+    };
+    let SessionsReply::Tree {
+        changed, ignored, ..
+    } = *reply
+    else {
+        panic!("a tree");
+    };
+    // A watcher may batch the earlier `.gitignore` write with this one.
+    assert!(
+        changed.iter().any(|path| path == "build.log"),
+        "{changed:?}"
+    );
+    assert_eq!(ignored, ["build.log"]);
+}
+
+#[tokio::test]
 async fn a_blocked_topic_stream_does_not_block_another_subscription() {
     let offers = Offers::default();
     let large = Topic::keyed("plugin", "large");

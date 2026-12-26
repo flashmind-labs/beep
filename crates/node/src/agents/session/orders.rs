@@ -47,11 +47,6 @@ impl Actor {
             Command::Prompt(prompt) => self.enqueue(cx, prompt, false),
             Command::Steer(prompt) => self.enqueue(cx, prompt, true),
             Command::Answer { question, reply } => self.answer(cx, question, &reply),
-            Command::DropSteers => {
-                self.backlog.drop_steers();
-                self.show_queued();
-                Ok(Ok(()))
-            }
             Command::Cancel { by_user } => {
                 self.cancel(cx, by_user)?;
                 Ok(Ok(()))
@@ -61,7 +56,10 @@ impl Actor {
                 self.stop_tasks(cx);
                 Ok(Ok(()))
             }
-            Command::Close { .. } | Command::ParentGone | Command::CloseAtRest => Ok(Ok(())),
+            Command::DropSteers { .. }
+            | Command::Close { .. }
+            | Command::ParentGone
+            | Command::CloseAtRest => Ok(Ok(())),
             Command::Moving { stop } => {
                 self.moving = true;
 
@@ -251,13 +249,18 @@ impl Actor {
         }
         self.show_queued();
 
-        // A prompt waiting for the session to resume or retry is dropped.
-        if self.resend.take().is_some() || self.pending_retry.take().is_some() {
-            self.turn_done(cx, StopReason::Cancelled, None, by_user);
-        }
-
         while let Some(asked) = self.asked.pop_front() {
             asked.waiting.cancel()?;
+        }
+
+        // A prompt waiting for the session to resume or retry is dropped. The
+        // agent runs no turn then, and the steers may begin one right here:
+        // that turn is not the one to stop.
+        let resent = self.resend.take().is_some();
+        if self.pending_retry.take().is_some() || resent {
+            self.show_question();
+            self.turn_done(cx, StopReason::Cancelled, None, by_user);
+            return Ok(());
         }
 
         if let Some(session) = &self.acp_session

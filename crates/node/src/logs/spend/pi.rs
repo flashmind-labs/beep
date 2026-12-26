@@ -18,6 +18,9 @@ struct Entry {
     id: Option<SessionId>,
     cwd: Option<String>,
     timestamp: Option<String>,
+    /// The session it was forked from, whose messages it starts with.
+    #[serde(rename = "parentSession")]
+    parent_session: Option<String>,
     message: Option<Message>,
 }
 
@@ -91,6 +94,9 @@ pub(crate) fn line(text: &str) -> Option<Line> {
             id: entry.id?,
             cwd: entry.cwd.unwrap_or_default(),
             provider: None,
+            forked_at: entry
+                .parent_session
+                .and(entry.timestamp.as_deref().and_then(unix_seconds)),
         }),
         "message" => {
             let message = entry.message?;

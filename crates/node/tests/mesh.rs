@@ -2161,6 +2161,24 @@ async fn an_agent_syncs_a_project_and_sends_a_file_with_no_server() {
         fs::read_to_string(dest.join("site/index.html")).expect("the folder landed"),
         "hello"
     );
+    // An agent has the other machine send, here to itself.
+    let pulled = outside.path().join("pulled");
+    let (text, failed) = mcp
+        .call(
+            "send_files",
+            json!({
+                "from": "box-b",
+                "machine": "box-a",
+                "paths": [dest.join("site/index.html").display().to_string()],
+                "dest": pulled.display().to_string(),
+            }),
+        )
+        .await;
+    assert!(!failed, "{text}");
+    assert_eq!(
+        fs::read_to_string(pulled.join("index.html")).expect("the file came back"),
+        "hello"
+    );
     // A missing file is the one thing it refuses.
     let (text, failed) = mcp
         .call(

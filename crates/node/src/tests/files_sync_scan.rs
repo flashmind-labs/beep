@@ -65,3 +65,20 @@ fn a_walk_keeps_files_lists_folders_and_says_what_it_left_out() {
     assert_eq!(few.skipped.len(), 1);
     assert!(few.skipped_more);
 }
+
+#[test]
+fn a_change_inside_a_linked_worktree_stays_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub/src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(dir.path().join("sub/.git"), "gitdir: /elsewhere").unwrap();
+    fs::write(sub.join("a.rs"), "x").unwrap();
+    let paths = BTreeSet::from([PathBuf::from("sub/src/a.rs"), PathBuf::from("sub/src")]);
+
+    let rules = Rules::load(dir.path(), "").unwrap();
+
+    let walked = walk_changed(dir.path(), &rules, &paths, false, false).unwrap();
+
+    assert!(walked.files.is_empty());
+    assert!(walked.dirs.is_empty());
+}

@@ -43,14 +43,17 @@ pub(super) fn session_setup() -> String {
 
 /// Runs the script `source` evaluates to in the current scope, every
 /// stream merged into stdout, and sets `$__beep_code`: the last native
-/// program's exit code, else 1 if anything wrote an error, else 0. Errors
+/// program's exit code, else 1 if a command wrote an error, else 0. A native
+/// program's stderr comes as a `RemoteException` record and is no error. Errors
 /// print as their message alone, so a native program's stderr reads as it
 /// wrote it. A syntax error prints and fails like any other error.
 fn run(source: &str) -> String {
     format!(
         "$global:LASTEXITCODE = 0; $__beep_err = $false; \
          try {{ . ([ScriptBlock]::Create({source})) *>&1 | ForEach-Object {{ \
-         if ($_ -is [Management.Automation.ErrorRecord]) {{ $__beep_err = $true; $_.ToString() }} \
+         if ($_ -is [Management.Automation.ErrorRecord]) {{ \
+         if ($_.Exception -isnot [Management.Automation.RemoteException]) {{ $__beep_err = $true }}; \
+         $_.ToString() }} \
          else {{ $_ }} }} }} \
          catch {{ $__beep_err = $true; $__beep_e = $_.Exception; \
          if ($__beep_e.InnerException) {{ $__beep_e = $__beep_e.InnerException }}; $__beep_e.Message }}; \

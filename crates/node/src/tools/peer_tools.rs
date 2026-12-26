@@ -8,11 +8,17 @@
 //! this machine's compute.
 
 use super::{
-    caller::Caller, desktop::answer as answer_projects, settings::answer as answer_settings,
+    caller::Caller,
+    desktop::answer as answer_projects,
+    send::{SendArgs, send_files},
+    settings::answer as answer_settings,
     team::answer as answer_team,
 };
 use crate::{
-    agents::reply::{fail, from_result, parse},
+    agents::{
+        machine_list::find_or_id_named,
+        reply::{fail, from_result, parse},
+    },
     files::transfer::Incoming,
     run::tasks::{self, Table},
 };
@@ -190,6 +196,10 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
         });
     }
 
+    if request.tool == Tool::SendFilesFrom {
+        return send_call(&request, &caller).await.unwrap_or_else(fail);
+    }
+
     let args = request.args.as_str();
     from_result(match request.tool {
         Tool::RunOn => match (&caller.commands_off, parse(args)) {
@@ -206,6 +216,21 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
         },
         other => Err(format!("A node does not serve {other} for another node.")),
     })
+}
+
+/// Another machine's agent has this one send files. Reading any path here is
+/// compute, as `remote_run` is, so `commands_off` refuses it.
+async fn send_call(request: &Request, caller: &Caller) -> Result<Reply, String> {
+    if let Some(off) = &caller.commands_off {
+        return Err(off.clone());
+    }
+
+    let mesh = caller.mesh.as_ref().ok_or("This machine is in no mesh.")?;
+    let args: SendArgs = parse(&request.args)?;
+    let target = find_or_id_named(mesh, &args.machine)?;
+    let transfers = caller.transfers.as_ref();
+
+    send_files(transfers, mesh, &target, request, args, None).await
 }
 
 /// An agent tool another device's agent calls on this machine.

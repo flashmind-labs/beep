@@ -299,3 +299,39 @@ fn external_delta_rebuilds_query_list_and_detects_gaps() {
         Some(snap(2, whole_val(second)))
     );
 }
+
+#[test]
+fn a_tree_reply_reads_with_and_without_the_ignored_paths() {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    enum Before {
+        Tree {
+            tree: crate::WorkTree,
+            #[serde(default)]
+            changed: Vec<String>,
+        },
+    }
+
+    let tree = || crate::WorkTree {
+        folders: Vec::new(),
+        truncated: false,
+    };
+    let new = rmp_serde::to_vec(&agent::SessionsReply::Tree {
+        tree: tree(),
+        changed: vec!["a.log".into()],
+        ignored: vec!["a.log".into()],
+    })
+    .unwrap();
+    let Before::Tree { changed, .. } = crate::lenient::from_slice(&new).unwrap();
+    assert_eq!(changed, ["a.log"]);
+
+    let old = rmp_serde::to_vec(&Before::Tree {
+        tree: tree(),
+        changed: vec!["a.log".into()],
+    })
+    .unwrap();
+    let agent::SessionsReply::Tree { ignored, .. } = crate::lenient::from_slice(&old).unwrap()
+    else {
+        panic!("a tree");
+    };
+    assert!(ignored.is_empty());
+}

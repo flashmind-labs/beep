@@ -91,6 +91,9 @@ pub(crate) struct Inner {
     own_addr: Mutex<AddrNote>,
     /// Rung when any address changes, for dialers waiting to try again.
     pub addr_wake: Notify,
+    /// Counts the times every link was cut to dial again; a dialer that sees
+    /// it change drops its wait or its running dial.
+    pub redial: watch::Sender<u64>,
     /// Rung when a connection, an address or the device list changes.
     pub wake: Notify,
     /// Where the streams peers open after the sync stream go: to the last
@@ -140,6 +143,7 @@ impl Inner {
             last_seen: Mutex::default(),
             own_addr: Mutex::new(first),
             addr_wake: Notify::new(),
+            redial: watch::channel(0).0,
             wake: Notify::new(),
             incoming: Mutex::new(None),
             joins: Semaphore::new(8),

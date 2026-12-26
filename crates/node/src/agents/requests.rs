@@ -256,9 +256,13 @@ pub async fn serve_sessions(
                 .stream(send_index(tx, rx, &agents.search, &epoch, after))
                 .await;
         }
-        SessionsRequest::Search { query, sessions } => match agents.search.get() {
+        SessionsRequest::Search {
+            query,
+            sessions,
+            folders,
+        } => match agents.search.get() {
             Some(index) => index
-                .find(query, sessions)
+                .find_in(query, sessions, folders)
                 .await
                 .map_or_else(failed, |hits| SessionsReply::SearchHits { hits }),
             None => failed("this node's search index is not open yet"),
@@ -399,6 +403,14 @@ pub async fn serve_sessions(
                 let root = work_folder::WorkRoot::at(&real)?;
                 work_folder::edit(&root, &action)?;
                 Ok(SessionsReply::FilesEdited {})
+            })
+            .await
+        }
+        SessionsRequest::Csv { root, path, op } => {
+            work_request(&agents, &root, reach::Access::Work, move |real| {
+                let root = work_folder::WorkRoot::at(&real)?;
+                let reply = work_folder::csv(&root, &path, &op)?;
+                Ok(SessionsReply::Csv { reply })
             })
             .await
         }
@@ -968,6 +980,7 @@ async fn folder_reply(
             SessionsReply::Tree {
                 tree,
                 changed: Vec::new(),
+                ignored: Vec::new(),
             }
         })
     })

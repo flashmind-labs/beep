@@ -65,3 +65,33 @@ async fn only_the_device_topics_follow_the_devices() {
     assert!(followed("devices").await);
     assert!(!followed("*").await);
 }
+
+#[test]
+fn another_worktrees_git_files_are_not_named_as_the_folders_own() {
+    let root = Path::new("/srv/project/.worktrees/fix");
+    let common = Path::new("/srv/project/.git");
+    let own = common.join("worktrees/fix");
+    let git = [
+        own.join("HEAD"),
+        own.join("index"),
+        common.join("refs"),
+        common.join("worktrees"),
+    ];
+    let named = |path: PathBuf| touched_of(root, &git, Some(&[path])).into_list();
+
+    assert_eq!(
+        named(common.join("worktrees/other/index.lock")),
+        [".git/worktrees"]
+    );
+    assert_eq!(named(own.join("index")), [".git"]);
+    assert_eq!(named(common.join("refs/heads/main")), [".git"]);
+
+    // A subfolder of the main checkout has no worktree of its own under `worktrees`.
+    let git = [common.join("HEAD"), common.join("worktrees")];
+    let touched = touched_of(
+        Path::new("/srv/project/sub"),
+        &git,
+        Some(&[common.join("worktrees/other/HEAD")]),
+    );
+    assert_eq!(touched.into_list(), [".git/worktrees"]);
+}

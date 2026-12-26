@@ -63,9 +63,9 @@ impl Folders {
     }
 
     /// The whole disk, with relative paths starting in the first shared
-    /// folder, else the home folder. Only for `send_files`: its caller may
-    /// run any command on the machine anyway. `files/1` and a transfer asked
-    /// for by another machine keep to the shared folders.
+    /// folder, else the home folder. Only for `send_files`: its caller, on
+    /// this machine or one it lends compute to, may run any command here
+    /// anyway. `files/1` keeps to the shared folders.
     pub(crate) fn everywhere(&self) -> Self {
         let start = self.first().map(Path::to_path_buf).or_else(dirs::home_dir);
         let disks: Vec<PathBuf> = if cfg!(windows) {

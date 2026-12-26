@@ -1,11 +1,11 @@
 ---
 name: beep-companion
-description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list or create/clone/import projects, inspect machines and settings, run remote commands, start/message/review/stop coding agents, read transcripts, inspect Beep diagnostics, drive mobile simulators, or watch live session and machine events.
+description: Use when connecting an external AI assistant, voice agent, or bot to a Beep mesh via beep-companion (MCP or CLI) to list or control Beep chats and coding agent sessions (threads), read transcripts, send prompts, list or create/clone/import projects, inspect machines and settings, run remote commands, inspect Beep diagnostics, drive mobile simulators, or watch live session and machine events.
 ---
 
 # Beep Companion
 
-`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and coordinate all online machines, projects, coding agents, and mobile simulators.
+`beep-companion` joins a Beep mesh as a paired companion peer so an external assistant can inspect and control all online machines, projects, Beep chats/threads (sessions), and mobile simulators.
 
 ## Pair once
 
@@ -35,18 +35,20 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 - Or call `resources/subscribe` on `beep://events` (plus `beep://machines` and `beep://projects`) for `notifications/resources/updated` notices, then `resources/read`.
 - Event severities: `alert_waiting` is `warning`; `session_settled`, `machine_changed`, `machine_removed` are `notice`; `session_changed`, `session_removed`, `projects_changed`, `sessions_snapshot` are `info`.
 
-## Coordinating projects and agents
+## Coordinating threads, projects, and agents
 
-1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting an agent.
-2. Call `list_sessions` (or `list_agents`) to inspect existing sessions, or `start_agent` to launch new ones (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
+Every Beep chat or coding agent thread is a session. Companions can list, read, prompt, and stop any live session on online machines, not only sessions started by the companion.
+
+1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting a session.
+2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
 3. Call `read_events` to note the current `cursor`, then call `wait_for_event` with:
    ```json
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }
    ```
    This blocks on push updates across all machines and returns as soon as any agent finishes its turn, ends, or asks a question.
-4. Call `read_session_transcript` to inspect what happened, or `review` to run a read-only diff review on the session or checkout.
-5. Call `send_to_agent` to steer or give follow-up work, or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
-6. Pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
+4. Call `read_session_transcript` (pass `assistant_only: true` and `last: 1` for only the latest assistant output) to inspect what happened, or `review` to run a read-only diff review on the session or checkout.
+5. Call `send_to_agent` to steer or give follow-up work (pass `wait: true` when you need the agent's reply before answering the user; it waits via push updates and returns status plus `last_message`), or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
+6. Call `wait_for_session` to wait on an already-running session (returns `last_message`), or pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
 
 ## CLI workflow
 
@@ -63,8 +65,9 @@ beep-companion start <machine> --project org/repo --prompt "run tests"
 beep-companion review <machine> --project org/repo --base HEAD
 beep-companion read-events --event session_settled
 beep-companion wait-event --event session_settled --event alert_waiting --timeout 300
-beep-companion transcript <machine> <session> --last 20
-beep-companion send <machine> <session> "fix the failing test"
+beep-companion transcript <machine> <session> --last 1 --assistant-only
+beep-companion send <machine> <session> "fix the failing test" --wait
+beep-companion wait <machine> <session> --after-turn 4
 beep-companion stop <machine> <session>
 beep-companion run <machine> "git status" --cwd /srv/project
 beep-companion devices

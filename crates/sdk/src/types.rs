@@ -64,6 +64,8 @@ pub struct SessionSummary {
     pub turns: u32,
     #[serde(default)]
     pub subagents: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
     pub doing: Option<String>,
     pub error: Option<String>,
     pub question: Option<Question>,
@@ -94,6 +96,7 @@ impl SessionSummary {
             status,
             turns: info.turns,
             subagents,
+            last_message: (!info.last_message.is_empty()).then_some(info.last_message),
             doing,
             error: info.state.error,
             question: info.question,

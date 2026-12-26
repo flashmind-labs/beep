@@ -356,13 +356,17 @@ pub enum SessionsRequest {
         root: String,
         paths: Vec<String>,
     },
-    /// The sessions whose prompts or agent replies hold every word of
+    /// The sessions whose prompts, replies or titles hold every word of
     /// `query`, from the node's search index. Answered with `SearchHits`; a
     /// node from before it closes the stream.
     Search {
         query: String,
         /// Only these sessions, by the agent's own id; any when empty.
         sessions: Vec<SessionId>,
+        /// Only sessions in these folders (or a subfolder or worktree of one);
+        /// any when empty. Nodes from before this field ignore it.
+        #[serde(default)]
+        folders: Vec<String>,
     },
     /// Follows the node's search index from row `after` of index `epoch`:
     /// `IndexRows` batches up to the newest row, then each change as it
@@ -446,6 +450,79 @@ pub enum SessionsRequest {
         session: SessionId,
         #[serde(default)]
         machine: Option<EndpointId>,
+    },
+    /// Reads metadata, a row window, or streaming search hits from a CSV/TSV
+    /// file inside `root` without loading the whole file into memory.
+    /// Answered with `Csv` or `Error`. Older nodes refuse it.
+    Csv {
+        root: String,
+        path: RelPath,
+        op: CsvOp,
+    },
+}
+
+/// Operations on a CSV/TSV file served from disk without loading the whole file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CsvOp {
+    /// Inspect the file (streaming sparse row index) and return the first `preview_rows` rows.
+    Meta {
+        /// Optional explicit delimiter byte (e.g. `,` or `\t`); auto-detected when `None`.
+        #[serde(default)]
+        delimiter: Option<u8>,
+        /// How many initial rows to include in the reply (capped server-side).
+        preview_rows: u32,
+    },
+    /// Read a window of rows starting at 0-based `start`.
+    Rows {
+        #[serde(default)]
+        delimiter: Option<u8>,
+        start: u64,
+        count: u32,
+    },
+    /// Stream-search the file for `query`, returning matching `(row, col)` cells.
+    Search {
+        #[serde(default)]
+        delimiter: Option<u8>,
+        query: String,
+        start_row: u64,
+        limit: u32,
+        #[serde(default)]
+        case_sensitive: bool,
+    },
+}
+
+/// One matching cell from `CsvOp::Search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvHit {
+    pub row: u64,
+    pub col: u32,
+    pub value: String,
+}
+
+/// Reply to `SessionsRequest::Csv`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CsvReply {
+    Meta {
+        size: u64,
+        total_rows: u64,
+        cols: u32,
+        delimiter: u8,
+        /// True when the file is small enough to edit in place.
+        editable: bool,
+        rows: Vec<Vec<String>>,
+    },
+    Rows {
+        start: u64,
+        total_rows: u64,
+        rows: Vec<Vec<String>>,
+    },
+    Search {
+        hits: Vec<CsvHit>,
+        /// True when more matches exist after the returned hits.
+        has_more: bool,
+        /// Next row to pass as `start_row` to continue searching.
+        next_row: u64,
     },
 }
 
@@ -570,6 +647,13 @@ pub enum FileAction {
     Write {
         path: RelPath,
         text: String,
+    },
+    /// Replaces the bytes of the file `path`, keeping its permissions. Older
+    /// nodes refuse it.
+    WriteBytes {
+        path: RelPath,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
     },
 }
 
@@ -757,6 +841,9 @@ pub enum SessionsReply {
         tree: crate::WorkTree,
         #[serde(default)]
         changed: Vec<String>,
+        /// The `changed` paths Git ignores: no diff or history reads them.
+        #[serde(default)]
+        ignored: Vec<String>,
     },
     /// The answer to `WriteFile` (relative to its root), or `UploadFile`
     /// (an absolute path on the host).
@@ -885,6 +972,10 @@ pub enum SessionsReply {
     RoutineCancelled {},
     /// The answer to `AdoptSession`.
     Adopted {},
+    /// The answer to `Csv`.
+    Csv {
+        reply: CsvReply,
+    },
 }
 
 /// Who sent a turn's opening prompt on the Timeline.

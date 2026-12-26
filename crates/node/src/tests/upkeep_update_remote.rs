@@ -24,3 +24,13 @@ fn a_node_with_no_service_of_its_own_restarts_itself_on_unix() {
         assert!(next(restart, exe.clone(), false).is_none());
     }
 }
+
+#[test]
+fn an_update_dropped_midway_lets_the_next_one_run() {
+    let turn = Turn::take().expect("no update runs");
+    assert!(Turn::take().is_none(), "one at a time");
+
+    drop(turn);
+
+    assert!(Turn::take().is_some());
+}

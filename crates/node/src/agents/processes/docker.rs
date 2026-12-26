@@ -33,6 +33,10 @@ impl Docker {
         match *self {}
     }
 
+    pub(crate) async fn temporary_ids(&self) -> anyhow::Result<Vec<String>> {
+        match *self {}
+    }
+
     pub(crate) async fn stop(&self, _: &str) -> anyhow::Result<()> {
         match *self {}
     }
@@ -156,12 +160,29 @@ mod unix {
 
         /// The session's running containers.
         pub(crate) async fn containers(&self) -> anyhow::Result<Vec<RunningContainer>> {
-            timeout(LIST_WITHIN, self.list())
+            let listed = self.list().await?;
+
+            Ok(listed.into_iter().map(RunningContainer::from).collect())
+        }
+
+        /// Only explicitly temporary containers stop when the session closes.
+        pub(crate) async fn temporary_ids(&self) -> anyhow::Result<Vec<String>> {
+            let listed = self.list().await?;
+
+            Ok(listed
+                .into_iter()
+                .filter(|c| c.labels["beep.temp"] == "true")
+                .map(|c| c.id)
+                .collect())
+        }
+
+        async fn list(&self) -> anyhow::Result<Vec<Listed>> {
+            timeout(LIST_WITHIN, self.fetch())
                 .await
                 .map_err(|_| anyhow::anyhow!("Docker did not list its containers in time"))?
         }
 
-        async fn list(&self) -> anyhow::Result<Vec<RunningContainer>> {
+        async fn fetch(&self) -> anyhow::Result<Vec<Listed>> {
             let filters = format!(r#"{{"label":["{LABEL}={}"]}}"#, self.shared.token);
             let filters: String =
                 url::form_urlencoded::byte_serialize(filters.as_bytes()).collect();
@@ -180,10 +201,7 @@ mod unix {
                 bail!("Docker answered {status} for its containers");
             }
 
-            let listed: Vec<Listed> =
-                serde_json::from_slice(&body).context("Docker's containers do not read")?;
-
-            Ok(listed.into_iter().map(RunningContainer::from).collect())
+            serde_json::from_slice(&body).context("Docker's containers do not read")
         }
 
         /// Stops container `id`, keeping it.
@@ -221,6 +239,8 @@ mod unix {
     #[serde(rename_all = "PascalCase")]
     struct Listed {
         id: String,
+        #[serde(default)]
+        labels: Value,
         #[serde(default)]
         names: Vec<String>,
         #[serde(default)]

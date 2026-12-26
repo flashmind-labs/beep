@@ -129,3 +129,47 @@ fn timeline_messages_round_trip_and_skip_trailing_fields() {
     let decoded: TimelineTurn = crate::lenient::from_slice(&wire).expect("extended turn decodes");
     assert_eq!(decoded, turn);
 }
+
+#[test]
+fn search_request_folders_extends_the_released_wire_format() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Legacy {
+        Search {
+            query: String,
+            sessions: Vec<SessionId>,
+        },
+    }
+
+    let newer = SessionsRequest::Search {
+        query: "vpn".into(),
+        sessions: vec![SessionId::from("s1")],
+        folders: vec!["/srv/project".into()],
+    };
+    let wire = rmp_serde::to_vec(&newer).expect("new search request encodes");
+    let decoded: SessionsRequest = crate::lenient::from_slice(&wire).expect("new request decodes");
+    assert_eq!(decoded, newer);
+
+    // An older node skips the trailing `folders` field.
+    let older_reads: Legacy =
+        crate::lenient::from_slice(&wire).expect("older node decodes without folders");
+    assert_eq!(
+        older_reads,
+        Legacy::Search {
+            query: "vpn".into(),
+            sessions: vec![SessionId::from("s1")],
+        }
+    );
+
+    // A released client that omits `folders` decodes with an empty folder list.
+    let legacy_wire = rmp_serde::to_vec(&older_reads).expect("legacy encodes");
+    let round: SessionsRequest =
+        crate::lenient::from_slice(&legacy_wire).expect("legacy search decodes");
+    assert_eq!(
+        round,
+        SessionsRequest::Search {
+            query: "vpn".into(),
+            sessions: vec![SessionId::from("s1")],
+            folders: Vec::new(),
+        }
+    );
+}

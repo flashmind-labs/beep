@@ -103,7 +103,7 @@ impl Shared {
         file: PathBuf,
         occupancy: Occupancy,
     ) -> Result<Arc<Self>> {
-        let (mut saved, on_disk) = read_saved(&file);
+        let (mut saved, on_disk) = read_saved(&file, None)?;
         let migrated = saved.git_copy.is_none();
 
         if migrated {
@@ -210,13 +210,21 @@ impl Shared {
     }
 
     /// Locks the full project state, reloading `.state` from disk if it was
-    /// evicted while idle.
+    /// evicted while idle. Work that reads or changes files calls
+    /// `ensure_loaded` first, which can say that the file cannot be read.
     pub(super) fn lock(&self) -> StateGuard<'_> {
         let mut guard = crate::lock(&self.state);
 
         if guard.loaded.is_none() {
-            let (saved, on_disk) = read_saved(&self.file);
-            guard.install(State::new(saved), on_disk);
+            let counts = guard.summary.counts;
+
+            match read_saved(&self.file, Some(counts)) {
+                Ok((saved, on_disk)) => guard.install(State::new(saved), on_disk),
+                Err(e) => {
+                    log::error!("{}: its state cannot be read: {e:#}", self.name);
+                    guard.stand_in();
+                }
+            }
         }
 
         StateGuard(guard)
@@ -224,29 +232,28 @@ impl Shared {
 
     /// Ensures the full `.state` is loaded off the async runtime before a
     /// scan, apply, or resolve runs.
-    pub(super) async fn ensure_loaded(&self) {
+    pub(super) async fn ensure_loaded(&self) -> Result<()> {
         loop {
-            let expected = {
+            let (expected, counts) = {
                 let guard = crate::lock(&self.state);
                 if guard.is_loaded() {
-                    return;
+                    return Ok(());
                 }
-                guard.epoch
+                (guard.epoch, guard.summary.counts)
             };
 
             let file = self.file.clone();
-            let Ok((saved, on_disk)) = spawn_blocking(move || read_saved(&file)).await else {
-                return;
-            };
+            let (saved, on_disk) =
+                spawn_blocking(move || read_saved(&file, Some(counts))).await??;
             let mut guard = crate::lock(&self.state);
 
             if guard.is_loaded() {
-                return;
+                return Ok(());
             }
 
             if guard.epoch == expected {
                 guard.install(State::new(saved), on_disk);
-                return;
+                return Ok(());
             }
         }
     }
@@ -261,10 +268,7 @@ impl Shared {
     }
 
     pub(super) fn snapshot_for_save(&self) -> Option<Saved> {
-        crate::lock(&self.state)
-            .loaded
-            .as_mut()
-            .and_then(State::snapshot)
+        crate::lock(&self.state).snapshot()
     }
 
     pub(super) fn mark_persisted(&self) {
@@ -493,7 +497,7 @@ impl Shared {
         limit: usize,
         checkout: Checkout,
     ) -> Result<Changes> {
-        let file = {
+        let (file, counts) = {
             let guard = crate::lock(&self.state);
             let saved_seq = watched::read_sent(&self.saved_seq, |saved| *saved);
 
@@ -527,12 +531,12 @@ impl Shared {
                 });
             }
 
-            self.file.clone()
+            (self.file.clone(), guard.summary.counts)
         };
 
         // Read the `.state` file transiently off the async worker pool so a
         // peer catch-up never pins `map` and `seen` back in RAM.
-        let (saved, _) = spawn_blocking(move || read_saved(&file)).await?;
+        let (saved, _) = spawn_blocking(move || read_saved(&file, Some(counts))).await??;
 
         if saved.checkout != Some(checkout) {
             bail!("the file list changed base before this batch was sent");
@@ -644,7 +648,7 @@ impl Shared {
         self.observe_head(peer, checkout, branch);
         let copies_git = self.copies_git();
         if copies_git {
-            self.ensure_loaded().await;
+            self.ensure_loaded().await?;
             let mut state = self.lock();
             if let Some(GitCopy::Pending { peer: donor }) = &mut state.saved.git_copy {
                 if donor
@@ -760,26 +764,27 @@ impl Shared {
         Ok(())
     }
 
-    /// Merges what a peer sent, and where it got to.
+    /// Merges what a peer sent, and where it got to. An error leaves the cursor, and the peer
+    /// has moved on: only a new pull gets these again.
     pub(in crate::files::sync) async fn merge_from(
         &self,
         peer: &EndpointId,
         entries: &[Entry],
         cursor: Cursor,
-    ) {
+    ) -> Result<()> {
         if entries.is_empty() && self.cursor(peer) == cursor {
             self.merged.notify_one();
-            return;
+            return Ok(());
         }
 
-        self.ensure_loaded().await;
+        self.ensure_loaded().await?;
         let allowed_git = crate::read_lock(&self.rules).syncs_git();
         let mut state = self.lock();
         let copies_git =
             allowed_git && matches!(state.saved.git_copy, Some(GitCopy::Pending { .. }));
         if copies_git && let Some(GitCopy::Pending { peer: donor }) = &mut state.saved.git_copy {
             match donor {
-                Some(donor) if donor != &peer.to_string() => return,
+                Some(donor) if donor != &peer.to_string() => return Ok(()),
                 None if entries.iter().any(|entry| gitdir::in_git(&entry.path)) => {
                     *donor = Some(peer.to_string());
                     state.unsaved = true;
@@ -827,6 +832,8 @@ impl Shared {
         }
 
         self.merged.notify_one();
+
+        Ok(())
     }
 
     pub(super) fn publish(&self, update: impl FnOnce(&mut ProjectStatus)) {
@@ -898,7 +905,7 @@ impl Shared {
         let original =
             original_of(path).with_context(|| format!("{path} is not a conflict copy"))?;
 
-        self.ensure_loaded().await;
+        self.ensure_loaded().await?;
         let (copy, beside) = {
             let state = self.lock();
             let stat = |p: &str| state.saved.seen.get(p).map(|seen| seen.stat);

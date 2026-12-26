@@ -25,6 +25,9 @@ use tokio::sync::watch;
 pub struct Reopen {
     /// What sessions were, ended ones too, from the restart note.
     pub(super) saved: Mutex<Vec<SavedSession>>,
+    /// Those that could not be resumed after the last stop, with the prompts
+    /// they hold: the next start tries them again.
+    pub(super) failed: Mutex<Vec<OpenSession>>,
     /// Set once the sessions open before the last stop have been resumed, or
     /// there were none.
     pub(super) reopened: watch::Sender<bool>,

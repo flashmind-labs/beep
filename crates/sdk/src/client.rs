@@ -14,7 +14,7 @@ use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{
-        ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
+        EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
         valid_model,
     },
     device::{
@@ -61,6 +61,12 @@ const TRANSCRIPT_TEXT_BUDGET: usize = 64 * 1024;
 const DEFAULT_SCREENSHOT_SIDE: u32 = 1024;
 /// Default number of device log lines.
 const DEFAULT_LOG_LINES: u32 = 200;
+/// Grace window after the first code host connects so remaining online peers can
+/// finish their mesh handshake before cross-machine reads fan out.
+pub const MULTI_HOST_SETTLE: Duration = Duration::from_millis(1500);
+/// Cold-start window after `Companion::open` during which cross-machine reads
+/// give slower online code hosts a chance to connect before fanning out.
+const COLD_START_WINDOW: Duration = Duration::from_secs(3);
 
 struct Inner {
     mesh: Mesh,
@@ -69,6 +75,7 @@ struct Inner {
     blobs: Store,
     grants: Arc<BlobGrants>,
     cancel: CancellationToken,
+    started_at: Instant,
     _events_task: Option<AbortOnDropHandle<()>>,
     _lock: Option<File>,
 }
@@ -122,6 +129,7 @@ impl Companion {
                 blobs: runtime.blobs,
                 grants: runtime.grants,
                 cancel: CancellationToken::new(),
+                started_at: Instant::now(),
                 _events_task: runtime._events_task,
                 _lock: runtime._lock,
             }),
@@ -178,6 +186,113 @@ impl Companion {
             true
         };
         timeout(wait, wait_loop).await.unwrap_or(false)
+    }
+
+    /// Waits for `wanted` code hosts (or every known code host when `wanted` is `None`)
+    /// to come online: up to `first_wait` for the first host, then up to `settle` for
+    /// the remaining hosts, returning immediately once every wanted host is online.
+    pub async fn wait_hosts_settled(
+        &self,
+        wanted: Option<&[EndpointId]>,
+        first_wait: Duration,
+        settle: Duration,
+    ) -> bool {
+        let counts = || {
+            let hosts = self.code_hosts();
+            let mut total = 0usize;
+            let mut online = 0usize;
+            for host in hosts {
+                if wanted.is_some_and(|ids| !ids.contains(&host.id)) {
+                    continue;
+                }
+                total += 1;
+                if host.online {
+                    online += 1;
+                }
+            }
+            (online, total)
+        };
+
+        let (online, total) = counts();
+        if total == 0 {
+            return false;
+        }
+        if online >= total {
+            return true;
+        }
+
+        let mut updates = self.inner.mesh.updates();
+        if online == 0 && !first_wait.is_zero() {
+            let wait_first = async {
+                loop {
+                    let (online, _) = counts();
+                    if online > 0 {
+                        return true;
+                    }
+                    if updates.changed().await.is_err() {
+                        return false;
+                    }
+                }
+            };
+            if !timeout(first_wait, wait_first).await.unwrap_or(false) {
+                return false;
+            }
+        }
+
+        let (online, total) = counts();
+        if online == 0 {
+            return false;
+        }
+        if online >= total || settle.is_zero() {
+            return true;
+        }
+
+        let wait_rest = async {
+            loop {
+                let (online, total) = counts();
+                if total > 0 && online >= total {
+                    return;
+                }
+                if updates.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = timeout(settle, wait_rest).await;
+        counts().0 > 0
+    }
+
+    /// Waits for code hosts before a cross-machine fan-out. During cold start (or when
+    /// no wanted host is online yet), waits briefly so slower online hosts finish their
+    /// handshake; on a warm companion with online hosts, returns immediately.
+    pub(crate) async fn wait_for_fanout(&self, wanted: Option<&[EndpointId]>) {
+        if self.code_hosts().is_empty() {
+            return;
+        }
+        let any_wanted_online = self
+            .code_hosts()
+            .into_iter()
+            .any(|host| host.online && wanted.is_none_or(|ids| ids.contains(&host.id)));
+        let cold_remaining = COLD_START_WINDOW.saturating_sub(self.inner.started_at.elapsed());
+
+        if !any_wanted_online {
+            let first = if self.has_online_host() {
+                MULTI_HOST_SETTLE
+            } else {
+                Duration::from_secs(5)
+            };
+            let _ = self
+                .wait_hosts_settled(wanted, first, MULTI_HOST_SETTLE)
+                .await;
+        } else if !cold_remaining.is_zero() {
+            let _ = self
+                .wait_hosts_settled(
+                    wanted,
+                    Duration::ZERO,
+                    cold_remaining.min(MULTI_HOST_SETTLE),
+                )
+                .await;
+        }
     }
 
     fn has_online_host(&self) -> bool {
@@ -326,12 +441,16 @@ impl Companion {
             .map_err(CompanionError::Other)
     }
 
-    /// Lists active sessions across one machine or all online code hosts.
+    /// Lists active sessions (Beep chats and coding agent threads) across one machine
+    /// or all online code hosts.
     pub async fn list_sessions(
         &self,
         machine: Option<&str>,
         project: Option<&str>,
     ) -> Result<Vec<SessionSummary>> {
+        if project.is_some() && self.projects().is_empty() && !self.code_hosts().is_empty() {
+            let _ = self.wait_online(Duration::from_secs(5)).await;
+        }
         let resolved_project = match project {
             Some(wanted) => Some(self.resolve_project(wanted)?),
             None => None,
@@ -339,13 +458,21 @@ impl Companion {
         let targets = match machine {
             Some(name) => vec![self.resolve_online_machine(name).await?],
             None => {
-                if !self.has_online_host() && !self.code_hosts().is_empty() {
-                    let _ = self.wait_online(Duration::from_secs(5)).await;
+                if let Some(proj) = resolved_project.as_ref() {
+                    let checkout_ids: Vec<EndpointId> =
+                        proj.checkouts.iter().map(|c| c.machine_id).collect();
+                    self.wait_for_fanout(Some(&checkout_ids)).await;
+                    self.code_hosts()
+                        .into_iter()
+                        .filter(|host| host.online && checkout_ids.contains(&host.id))
+                        .collect()
+                } else {
+                    self.wait_for_fanout(None).await;
+                    self.code_hosts()
+                        .into_iter()
+                        .filter(|host| host.online)
+                        .collect()
                 }
-                self.code_hosts()
-                    .into_iter()
-                    .filter(|host| host.online)
-                    .collect()
             }
         };
 
@@ -644,6 +771,40 @@ impl Companion {
             .await
     }
 
+    /// Sends a follow-up message to a session and waits via push updates for the new turn
+    /// to settle (`Idle`, `Asking`, or `Ended`), returning the settled status with full
+    /// `last_message`. If `wait` elapses while the session is still working, returns its
+    /// current in-progress status instead of failing so callers do not resend the prompt.
+    pub async fn send_to_agent_and_wait(
+        &self,
+        machine: &str,
+        session: &str,
+        text: &str,
+        wait: Duration,
+    ) -> Result<SessionSummary> {
+        if text.trim().is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "text must not be empty".into(),
+            ));
+        }
+        let target = self.resolve_online_machine(machine).await?;
+        let before = self.agent_status(&target.name, session).await?;
+        let prior_turn = u32::try_from(before.turns).unwrap_or(u32::MAX);
+        self.send_to_agent(&target.name, session, text).await?;
+
+        match self
+            .wait_for_session_after(&target.name, session, wait, Some(prior_turn))
+            .await
+        {
+            Ok(summary) => Ok(summary),
+            Err(CompanionError::Timeout(_)) => {
+                let latest = self.agent_status(&target.name, session).await?;
+                Ok(summary_from_view(target.id, &target.name, latest))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Stops a visible coding agent session on `machine` (or only its current turn when `turn_only` is true).
     pub async fn stop_agent(
         &self,
@@ -675,6 +836,20 @@ impl Companion {
         session: &str,
         wait: Duration,
     ) -> Result<SessionSummary> {
+        self.wait_for_session_after(machine, session, wait, None)
+            .await
+    }
+
+    /// Waits using push updates (`peer-subscriptions/1`) until `session` on `machine`
+    /// settles, optionally requiring a new turn beyond `after_turn` (or an observed
+    /// working -> settled transition) so an already-idle session does not return stale state.
+    pub async fn wait_for_session_after(
+        &self,
+        machine: &str,
+        session: &str,
+        wait: Duration,
+        after_turn: Option<u32>,
+    ) -> Result<SessionSummary> {
         let waiting = async {
             let target = self.resolve_online_machine(machine).await?;
             let raw_id = parse_session_id(session, &target)?;
@@ -684,6 +859,7 @@ impl Companion {
             let mut wanted_key =
                 (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
             let wanted_raw = SessionId::from(raw_id);
+            let mut saw_working = current.state == "working";
 
             loop {
                 let (_tx, mut rx) = match open_agents_watch(&self.inner.mesh, target.id, true).await
@@ -732,12 +908,33 @@ impl Companion {
                                 wanted_key.as_ref().is_some_and(|key| row.id == *key)
                                     || row.id == wanted_raw
                             }) {
-                                if session_settled(&info.state) {
-                                    return Ok(SessionSummary::from_info(
+                                if !session_settled(&info.state) {
+                                    saw_working = true;
+                                } else if settled_after_turn(
+                                    info.state.status,
+                                    info.turns,
+                                    after_turn,
+                                    saw_working,
+                                ) {
+                                    let mut summary = SessionSummary::from_info(
                                         target.id,
                                         target.name.clone(),
                                         info.clone(),
-                                    ));
+                                    );
+                                    if let Ok(view) = self.agent_status(machine, session).await {
+                                        if !view.last_message.is_empty() {
+                                            summary.last_message = Some(view.last_message);
+                                        }
+                                        if summary.error.is_none() {
+                                            summary.error = view.error;
+                                        }
+                                        if summary.title.is_empty()
+                                            && let Some(title) = view.title
+                                        {
+                                            summary.title = title;
+                                        }
+                                    }
+                                    return Ok(summary);
                                 }
                             } else {
                                 // Session vanished (deleted/evicted) or restarted under a new key.
@@ -746,9 +943,19 @@ impl Companion {
                                 if !latest.key.is_empty() {
                                     wanted_key = Some(SessionId::from(latest.key.as_str()));
                                 }
-                                if matches!(
-                                    latest.state.as_str(),
-                                    "idle" | "waiting_on_user" | "ended"
+                                let latest_status = match latest.state.as_str() {
+                                    "idle" => Status::Idle,
+                                    "waiting_on_user" => Status::Asking,
+                                    "ended" => Status::Ended,
+                                    _ => Status::Working,
+                                };
+                                if latest_status == Status::Working {
+                                    saw_working = true;
+                                } else if settled_after_turn(
+                                    latest_status,
+                                    u32::try_from(latest.turns).unwrap_or(u32::MAX),
+                                    after_turn,
+                                    saw_working,
                                 ) {
                                     return Ok(summary_from_view(target.id, &target.name, latest));
                                 }
@@ -776,6 +983,20 @@ impl Companion {
         last: u32,
         before: Option<u64>,
     ) -> Result<TranscriptPage> {
+        self.read_transcript_filtered(machine, session, last, before, false)
+            .await
+    }
+
+    /// Reads bounded transcript entries for any session on `machine`,
+    /// optionally keeping only assistant (`EntryKind::Agent`) outputs.
+    pub async fn read_transcript_filtered(
+        &self,
+        machine: &str,
+        session: &str,
+        last: u32,
+        before: Option<u64>,
+        assistant_only: bool,
+    ) -> Result<TranscriptPage> {
         if !(1..=50).contains(&last) {
             return Err(CompanionError::InvalidArgument(
                 "last must be between 1 and 50".into(),
@@ -789,6 +1010,7 @@ impl Companion {
                 "session must be between 1 and 512 bytes".into(),
             ));
         }
+        let ask_last = if assistant_only { 50 } else { last };
         let client = PeerClient::over(self.inner.mesh.clone(), target.id);
         let reply: SessionsReply = client
             .call_within(
@@ -796,8 +1018,9 @@ impl Companion {
                 TRANSCRIPT_PROTOCOL,
                 &SessionsRequest::Transcript {
                     session: SessionId::from(session_id),
-                    last,
-                    thoughts: false,
+                    last: ask_last,
+                    // Left out below: a page without them does not say where each entry is.
+                    thoughts: assistant_only,
                     before,
                 },
             )
@@ -809,26 +1032,16 @@ impl Companion {
                 earlier,
                 at_start,
             } => {
-                // Spend the byte budget from newest entry backward so the most recent
-                // reply is never wiped out by an earlier giant tool output.
-                let mut used = 0usize;
-                let mut reversed = Vec::with_capacity(entries.len());
-                for entry in entries.into_iter().rev() {
-                    let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
-                    let (text, truncated) = truncate_utf8(entry.text, remaining);
-                    used = used.saturating_add(text.len());
-                    reversed.push(TranscriptEntry {
-                        kind: entry.kind,
-                        text,
-                        truncated,
-                    });
-                }
-                reversed.reverse();
-                let next_before = (!at_start && earlier > 0).then_some(u64::from(earlier));
+                let (entries, cut) =
+                    select_transcript_entries(entries, last as usize, assistant_only);
+                let next_before = match cut {
+                    Some(oldest) => Some(u64::from(earlier).saturating_add(oldest as u64)),
+                    None => (!at_start && earlier > 0).then_some(u64::from(earlier)),
+                };
                 Ok(TranscriptPage {
                     machine: target.name,
                     session: SessionId::from(session_id),
-                    entries: reversed,
+                    entries,
                     next_before,
                 })
             }
@@ -915,6 +1128,13 @@ impl Companion {
         if let Some(name) = machine.map(str::trim).filter(|m| !m.is_empty()) {
             return self.sync_project(name, project).await;
         }
+        if self.projects().is_empty() && !self.code_hosts().is_empty() {
+            let _ = self.wait_online(Duration::from_secs(5)).await;
+        }
+        let initial = self.resolve_project(project)?;
+        let checkout_ids: Vec<EndpointId> =
+            initial.checkouts.iter().map(|c| c.machine_id).collect();
+        self.wait_for_fanout(Some(&checkout_ids)).await;
         let found = self.resolve_project(project)?;
         let online_checkouts: Vec<String> = found
             .checkouts
@@ -1000,6 +1220,7 @@ impl Companion {
 
     /// Collects redacted multi-machine status across the mesh (`beep_status`).
     pub async fn beep_status(&self) -> Result<String> {
+        self.wait_for_fanout(None).await;
         crate::diagnostics::beep_status(&self.inner.mesh).await
     }
 
@@ -1162,9 +1383,7 @@ impl Companion {
         let targets = match machine.map(str::trim).filter(|m| !m.is_empty()) {
             Some(name) => vec![self.resolve_online_machine(name).await?],
             None => {
-                if !self.has_online_host() && !self.code_hosts().is_empty() {
-                    let _ = self.wait_online(Duration::from_secs(5)).await;
-                }
+                self.wait_for_fanout(None).await;
                 self.code_hosts()
                     .into_iter()
                     .filter(|host| host.online)
@@ -2039,6 +2258,7 @@ fn summary_from_view(
         status,
         turns: u32::try_from(view.turns).unwrap_or(u32::MAX),
         subagents: 0,
+        last_message: (!view.last_message.is_empty()).then_some(view.last_message),
         doing: None,
         error: view.error,
         question: None,
@@ -2054,6 +2274,56 @@ fn session_settled(state: &beep_proto::node::agent::State) -> bool {
         Status::Idle => state.subagents == 0,
         _ => false,
     }
+}
+
+fn settled_after_turn(
+    status: Status,
+    turns: u32,
+    after_turn: Option<u32>,
+    saw_working: bool,
+) -> bool {
+    match after_turn {
+        None => true,
+        Some(prior) => {
+            saw_working || turns > prior || matches!(status, Status::Asking | Status::Ended)
+        }
+    }
+}
+
+/// The newest `limit` entries, and the index of the oldest one kept when the
+/// limit left out older entries that the next page must still return.
+fn select_transcript_entries(
+    entries: Vec<beep_proto::node::agent::Entry>,
+    limit: usize,
+    assistant_only: bool,
+) -> (Vec<TranscriptEntry>, Option<usize>) {
+    // Spend the byte budget from newest entry backward so the most recent
+    // reply is never wiped out by an earlier giant tool output.
+    let mut used = 0usize;
+    let mut reversed = Vec::with_capacity(entries.len().min(limit));
+    let mut oldest = 0;
+    let mut cut = None;
+    for (index, entry) in entries.into_iter().enumerate().rev() {
+        if assistant_only && entry.kind != EntryKind::Agent {
+            continue;
+        }
+        if reversed.len() >= limit {
+            cut = Some(oldest);
+            break;
+        }
+        oldest = index;
+        let remaining = TRANSCRIPT_TEXT_BUDGET.saturating_sub(used);
+        let (text, truncated) = truncate_utf8(entry.text, remaining);
+        used = used.saturating_add(text.len());
+        reversed.push(TranscriptEntry {
+            kind: entry.kind,
+            text,
+            truncated,
+        });
+    }
+    reversed.reverse();
+
+    (reversed, cut)
 }
 
 fn truncate_utf8(mut text: String, limit: usize) -> (String, bool) {
@@ -2078,3 +2348,7 @@ fn is_executable(meta: &fs::Metadata) -> bool {
 fn is_executable(_meta: &fs::Metadata) -> bool {
     false
 }
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;

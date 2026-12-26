@@ -46,6 +46,7 @@ pub(crate) fn line(text: &str) -> Option<Line> {
             id: text_of("id").map(Into::<SessionId>::into)?,
             cwd: text_of("cwd").unwrap_or_default(),
             provider: text_of("model_provider"),
+            forked_at: None,
         }),
         "turn_context" => text_of("model").map(Line::Model),
         "event_msg" if payload.get("type").and_then(Value::as_str) == Some("token_count") => {

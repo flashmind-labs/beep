@@ -233,3 +233,49 @@ fn write_replaces_a_file_and_keeps_its_mode() {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new\r\n");
     }
 }
+
+#[test]
+fn write_bytes_replaces_binary_file_and_enforces_size_limit() {
+    let t = tempfile::tempdir().unwrap();
+    let r = root(&t);
+    let file = t.path().join("book.xlsx");
+    fs::write(&file, b"PK\x03\x04old").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+
+    let updated = b"PK\x03\x04\x00updated\xff";
+    edit(
+        &r,
+        &FileAction::WriteBytes {
+            path: rel("book.xlsx"),
+            data: updated.to_vec(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(fs::read(&file).unwrap(), updated);
+    assert!(!t.path().join(".book.xlsx.beep-part").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    assert!(
+        edit(
+            &r,
+            &FileAction::WriteBytes {
+                path: rel("book.xlsx"),
+                data: vec![0u8; MAX_WRITE_BYTES + 1],
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&file).unwrap(), updated);
+}

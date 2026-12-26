@@ -31,6 +31,22 @@ use tokio_util::task::AbortOnDropHandle;
 /// is refused.
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
+/// The one update that may run, over once dropped: a caller whose connection
+/// closes takes its update along, wherever it stands.
+struct Turn;
+
+impl Turn {
+    fn take() -> Option<Self> {
+        (!UPDATING.swap(true, AtomicOrdering::SeqCst)).then_some(Self)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        UPDATING.store(false, AtomicOrdering::SeqCst);
+    }
+}
+
 /// How long an update waits for the agent sessions to be idle before
 /// restarting anyway, in minutes. New prompts still start meanwhile, and a
 /// turn cut off resumes after the restart.
@@ -81,13 +97,13 @@ async fn serve(
         _ => anyhow::bail!("unsupported node update request"),
     };
 
-    if UPDATING.swap(true, AtomicOrdering::SeqCst) {
+    let Some(turn) = Turn::take() else {
         tx.send(&update::Event::Failed {
             reason: "An update is already running on this machine.".into(),
         })
         .await?;
         return tx.finish().await;
-    }
+    };
 
     let (event, restart) = match remote(&reopen, now, channel).await {
         Ok(Remote { event, restart }) => (event, restart),
@@ -99,7 +115,7 @@ async fn serve(
         }
     };
     let Some(next) = restart else {
-        UPDATING.store(false, AtomicOrdering::SeqCst);
+        drop(turn);
         tx.send(&event).await?;
         return tx.finish().await;
     };
@@ -137,7 +153,7 @@ async fn serve(
             Err(e) => log::warn!("the restart failed: {e}"),
         }
 
-        UPDATING.store(false, AtomicOrdering::SeqCst);
+        drop(turn);
     });
     *lock(&waiting) = Some(AbortOnDropHandle::new(restart));
     Ok(())

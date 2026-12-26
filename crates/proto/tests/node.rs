@@ -959,6 +959,29 @@ mod agent {
         }
 
         #[test]
+        fn taking_steers_back_reads_both_ways_across_the_waiting_field() {
+            #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+            enum Older {
+                DropSteers {},
+            }
+            let body = rmp_serde::to_vec(&Request::DropSteers {
+                waiting: vec!["make it blue".into()],
+            })
+            .unwrap();
+            assert_eq!(
+                beep_proto::lenient::from_slice::<Older>(&body).unwrap(),
+                Older::DropSteers {}
+            );
+            let body = rmp_serde::to_vec(&Older::DropSteers {}).unwrap();
+            assert_eq!(
+                beep_proto::lenient::from_slice::<Request>(&body).unwrap(),
+                Request::DropSteers {
+                    waiting: Vec::new()
+                }
+            );
+        }
+
+        #[test]
         fn a_start_with_assistant_reads_on_a_node_from_before_it() {
             // The node reads frames with `lenient::from_slice` (mesh wire `recv`).
             #[derive(Debug, PartialEq, Deserialize)]

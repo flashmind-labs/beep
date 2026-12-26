@@ -46,6 +46,19 @@ fn live() -> Live {
     )
 }
 
+fn live_agent(agent: &str) -> Live {
+    Live::new(
+        SessionInfo {
+            id: "a3f9c1".into(),
+            agent: agent.into(),
+            cwd: "/srv/project".into(),
+            ..SessionInfo::default()
+        },
+        Arc::default(),
+        Arc::default(),
+    )
+}
+
 fn thought(text: &str) -> SessionUpdate {
     update(json!({"sessionUpdate": "agent_thought_chunk",
         "content": {"type": "text", "text": text}}))
@@ -932,6 +945,34 @@ fn a_codex_subagent_shows_on_its_spawn_and_takes_its_rollouts_steps() {
         live.transcript(10).0[1].text,
         "sleep_test [completed]\n[steps] 0"
     );
+}
+
+#[test]
+fn a_codex_subagent_woken_past_a_full_tail_still_ends() {
+    let mut live = live_agent("codex");
+    let activity = |id: &str, kind: &str| {
+        update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": id, "title": "sleep_test",
+            "kind": "other", "status": "completed",
+            "rawInput": {"agentThreadId": "t1", "agentPath": "/root/sleep_test",
+                "activityKind": kind}
+        }))
+    };
+    live.apply(&activity("start", "started"));
+    live.apply(&activity("end1", "completed"));
+
+    for at in 0..=TAIL_ENTRIES {
+        live.apply(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": format!("read{at}"),
+            "title": "Read README.md", "kind": "read", "status": "completed"
+        })));
+    }
+
+    live.apply(&activity("wake", "interacted"));
+    assert_eq!(live.info.state.subagents, 1);
+
+    live.apply(&activity("end2", "completed"));
+    assert_eq!(live.info.state.subagents, 0);
 }
 
 #[test]
@@ -2481,5 +2522,79 @@ fn a_running_pi_subagent_records_its_child_file_from_progress() {
     assert!(
         entries.iter().any(|entry| entry.text.contains("[steps] 3")),
         "{entries:?}"
+    );
+}
+
+#[test]
+fn agy_call_mcp_tool_titles_beep_and_non_beep_calls_live() {
+    let mut live = live();
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c1",
+        "name": "call_mcp_tool", "title": "MCP Tool remote_run",
+        "status": "in_progress", "kind": "execute",
+        "rawInput": {
+            "ServerName": "beep",
+            "ToolName": "remote_run",
+            "Arguments": {"machine": "build-box", "command": "cargo test -p app"}
+        }
+    })));
+    assert_eq!(
+        live.transcript(10).0[0].text,
+        "Beep: Run on build-box: cargo test -p app [in_progress]"
+    );
+    assert_eq!(
+        live.info.state.summary,
+        "Beep: Run on build-box: cargo test -p app"
+    );
+
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "title": "MCP Tool remote_run", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]
+    })));
+    assert_eq!(
+        live.transcript(10).0[0].text,
+        "Beep: Run on build-box: cargo test -p app [completed]\nok"
+    );
+
+    // A non-Beep MCP tool via call_mcp_tool becomes mcp__<server>__<tool>, and
+    // keeps that title across later updates carrying the raw "MCP Tool ..." title.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c2",
+        "name": "call_mcp_tool", "title": "MCP Tool get_issue",
+        "status": "in_progress", "kind": "execute",
+        "rawInput": {
+            "ServerName": "linear",
+            "ToolName": "get_issue",
+            "Arguments": {"id": "ENG-1"}
+        }
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "c2",
+        "title": "MCP Tool get_issue", "status": "completed"
+    })));
+    assert_eq!(
+        live.transcript(10).0[1].text,
+        "mcp__linear__get_issue [completed]"
+    );
+
+    // send_files progress attaches to a running call_mcp_tool invocation too.
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c3",
+        "name": "call_mcp_tool", "title": "MCP Tool send_files",
+        "status": "in_progress", "kind": "execute",
+        "rawInput": {
+            "ServerName": "beep",
+            "ToolName": "send_files",
+            "Arguments": {"machine": "build-box", "paths": ["/srv/app.bin"]}
+        }
+    })));
+    assert!(live.sending(Sent {
+        done: 50,
+        total: 100
+    }));
+    assert_eq!(
+        live.transcript(10).0[2].text,
+        "Beep: Send 1 file to build-box [in_progress]\n[sent] 50 100"
     );
 }

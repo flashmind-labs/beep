@@ -305,6 +305,77 @@ async fn a_port_that_answers_with_a_page_is_one_of_its_pages_once_it_is_ready() 
     assert!(!serving.pages.contains(&silent_port));
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_port_that_closes_early_while_starting_is_retried_until_ready() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (processes, _task, _session) = watched("docker-proxy-start-session");
+    // Simulates docker-proxy accepting TCP and closing before the server inside
+    // the container binds, then answering HTTP 200 once ready.
+    let container = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    // A non-HTTP service (e.g. SSH) answers with a non-HTTP banner and settles at once.
+    let non_http = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let (container_port, non_http_port) = (
+        container.local_addr().unwrap().port(),
+        non_http.local_addr().unwrap().port(),
+    );
+    let ready = Arc::new(AtomicBool::new(false));
+    let serving = ready.clone();
+    let _container = AbortOnDropHandle::new(tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = container.accept().await.unwrap();
+            if !serving.load(Ordering::Relaxed) {
+                drop(stream);
+                continue;
+            }
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await;
+        }
+    }));
+    let _non_http = AbortOnDropHandle::new(tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = non_http.accept().await.unwrap();
+            let _ = stream.write_all(b"SSH-2.0-test\r\n").await;
+        }
+    }));
+
+    // Direct probe check: early close is unsettled (None), non-HTTP banner is definitively false.
+    let initial: HashMap<_, _> = pages::test([container_port, non_http_port])
+        .await
+        .into_iter()
+        .collect();
+    assert_eq!(initial.get(&container_port), Some(&None));
+    assert_eq!(initial.get(&non_http_port), Some(&Some(false)));
+
+    let me = || async {
+        let rows = processes.list().await.unwrap();
+        rows.processes
+            .into_iter()
+            .find(|row| row.pid == std::process::id())
+            .unwrap()
+    };
+
+    let starting = me().await;
+    assert!(starting.ports.contains(&container_port));
+    assert!(!starting.pages.contains(&container_port));
+    assert!(!starting.pages.contains(&non_http_port));
+
+    ready.store(true, Ordering::Relaxed);
+    processes.poll(true).await.unwrap();
+
+    let serving = me().await;
+    assert!(serving.pages.contains(&container_port));
+    assert!(!serving.pages.contains(&non_http_port));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn stop_returns_when_the_processes_exit_not_after_the_grace() {

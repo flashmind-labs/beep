@@ -302,6 +302,84 @@ async fn history_continues_after_filtered_pages_and_rejects_stuck_cursors() {
     );
 }
 
+#[tokio::test]
+async fn project_history_page_reads_one_page_at_a_time_and_advances_cursor() {
+    use crate::MeshError;
+    use crate::machine::sessions::Reading;
+    use beep_proto::node::agent::{HistoryCursor, SessionPage, SessionsReply, SessionsRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Node {
+        calls: AtomicUsize,
+    }
+    impl Sessions for Node {
+        async fn sessions(
+            &self,
+            request: SessionsRequest,
+            _: Reading,
+            _: Duration,
+        ) -> Result<SessionsReply, MeshError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let SessionsRequest::InFoldersPage { limit, before, .. } = request else {
+                panic!("only metadata pages are expected");
+            };
+            let start = before.map_or(0, |cursor| cursor.id.as_ref().parse::<usize>().unwrap() + 1);
+            let end = (start + usize::try_from(limit).unwrap()).min(45);
+            Ok(SessionsReply::SessionPage {
+                page: SessionPage {
+                    sessions: (start..end)
+                        .map(|i| ExternalSession {
+                            id: SessionId::from(i.to_string()),
+                            agent: "codex".into(),
+                            title: Some(format!("Session {i}")),
+                            last_activity: 1000 - u64::try_from(i).unwrap(),
+                            presence: Presence::Stopped,
+                            ..ExternalSession::default()
+                        })
+                        .collect(),
+                    next: (end < 45).then(|| HistoryCursor {
+                        id: SessionId::from((end - 1).to_string()),
+                        agent: "codex".into(),
+                        last_activity: 1000 - u64::try_from(end - 1).unwrap(),
+                    }),
+                },
+            })
+        }
+    }
+
+    let node = Node {
+        calls: AtomicUsize::new(0),
+    };
+    let host = Host {
+        id: "machine-a".into(),
+        name: "build-box".into(),
+    };
+
+    let first = project_history_page(&node, &host, vec!["/srv/project".into()], 20, None)
+        .await
+        .unwrap();
+    assert_eq!(node.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(first.rows.len(), 20);
+    assert_eq!(first.rows[0].id.as_ref(), "0");
+    assert_eq!(first.rows[19].id.as_ref(), "19");
+    assert!(first.next.is_some());
+
+    let second = project_history_page(&node, &host, vec!["/srv/project".into()], 20, first.next)
+        .await
+        .unwrap();
+    assert_eq!(node.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(second.rows.len(), 20);
+    assert_eq!(second.rows[0].id.as_ref(), "20");
+    assert!(second.next.is_some());
+
+    let third = project_history_page(&node, &host, vec!["/srv/project".into()], 20, second.next)
+        .await
+        .unwrap();
+    assert_eq!(node.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(third.rows.len(), 5);
+    assert!(third.next.is_none());
+}
+
 #[test]
 fn owned_rows_replace_only_their_own_machines_history() {
     let past = |machine: &str, id: &str| {

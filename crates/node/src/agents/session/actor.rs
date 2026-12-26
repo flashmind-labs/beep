@@ -20,7 +20,7 @@ use crate::process::STOP_GRACE;
 use crate::text::cut;
 use agent_client_protocol::{
     Agent, Builder, Client, ConnectionTo, Dispatch, Handled, JsonRpcMessage, JsonRpcRequest,
-    JsonRpcResponse, Responder, UntypedMessage, on_receive_dispatch,
+    JsonRpcResponse, RequestCancellationHandle, Responder, UntypedMessage, on_receive_dispatch,
     v1::schema::{
         CLIENT_METHOD_NAMES, ContentBlock, CreateElicitationRequest, CreateElicitationResponse,
         McpServer, PromptResponse, RequestPermissionRequest, RequestPermissionResponse,
@@ -281,6 +281,8 @@ pub(super) struct Actor {
     pub(super) moving: bool,
     /// The agent, such as `claude`.
     pub(super) agent: String,
+    /// Where the models the agent offers are kept.
+    pub(super) models: Option<crate::agents::catalog::Offering>,
     /// The agent's id for the session, once it made one.
     pub(super) acp_session: Option<SessionId>,
     /// What the adapter said it sends as the session's first message, which
@@ -426,6 +428,8 @@ pub(super) struct Offers {
     /// Whether the agent takes image blocks, once `initialize` said.
     pub(super) takes_images: Option<bool>,
     pub(super) steering: acp::Steering,
+    /// It gives back a steer it holds when asked.
+    pub(super) gives_steers_back: bool,
     pub(super) fast_option: Option<SessionConfigId>,
     /// The session's option that sets how hard it thinks, once it said.
     pub(super) thinking: Option<SessionConfigId>,
@@ -439,6 +443,7 @@ impl Offers {
         Self {
             takes_images: None,
             steering: acp::Steering::None,
+            gives_steers_back: false,
             fast_option: None,
             thinking: None,
             switch: None,
@@ -449,6 +454,7 @@ impl Offers {
     fn initialized(&mut self, initialized: &acp::Capabilities) {
         self.takes_images = Some(initialized.images);
         self.steering = initialized.steering;
+        self.gives_steers_back = initialized.gives_steers_back;
     }
 
     /// The session was made: its answer replaces every option.
@@ -830,6 +836,12 @@ impl Actor {
                         return Ok(End::StoppedAll);
                     }
 
+                    if let Command::DropSteers { waiting } = command {
+                        self.backlog.take_back(&waiting, done)?;
+                        self.show_queued();
+                        continue;
+                    }
+
                     let result = self.command(cx, command)?;
                     // The stream may have gone; the order still happened.
                     let _ = done.send(result);
@@ -851,11 +863,29 @@ impl Actor {
         Req: JsonRpcRequest,
         Req::Response: Send + 'static,
     {
+        let _ = self.send_cancellable(cx, request, reply);
+    }
+
+    /// `send`, with what asks the agent to cancel the request.
+    pub(super) fn send_cancellable<Req>(
+        &mut self,
+        cx: &ConnectionTo<Agent>,
+        request: Req,
+        reply: impl FnOnce(Result<Req::Response, agent_client_protocol::Error>) -> Reply
+        + Send
+        + 'static,
+    ) -> Option<RequestCancellationHandle>
+    where
+        Req: JsonRpcRequest,
+        Req::Response: Send + 'static,
+    {
         let mut trace = beep_proto::logging::RequestTrace::new(std::any::type_name::<Req>());
         trace.phase("waiting for agent");
         let method = request.method().to_owned();
         let request = request.to_untyped_message();
-        let answer = request.map(|request| cx.send_request(request).block_task());
+        let sent = request.map(|request| cx.send_request(request));
+        let cancel = sent.as_ref().ok().map(|sent| sent.cancellation_handle());
+        let answer = sent.map(|sent| sent.block_task());
         self.replies.push(
             async move {
                 let answer = match answer {
@@ -879,6 +909,8 @@ impl Actor {
             }
             .boxed(),
         );
+
+        cancel
     }
 
     fn event(&mut self, cx: &ConnectionTo<Agent>, event: Event) -> Result<()> {
@@ -1419,6 +1451,12 @@ impl Actor {
             live.restore_times(&earlier);
         });
         self.acp_session = Some(session.clone());
+
+        if let Some(models) = &self.models {
+            models
+                .catalog
+                .offered(&self.agent, &models.launch, offered.clone());
+        }
         self.model_is(offered.current.as_deref());
         self.offers.made(&offered);
 

@@ -3,6 +3,7 @@ use crate::inner::Retired;
 use crate::{DeviceKind, JOIN_ALPN, PEER_ALPN, PeerClient};
 use iroh::{Endpoint, endpoint::presets, protocol::Router};
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn protocol_connections_prefer_the_live_mesh_path_to_a_stale_saved_address() {
@@ -161,6 +162,65 @@ async fn reconnecting_dials_the_mesh_link_and_protocols_again() {
         .unwrap();
     let fresh = pair.controller.command_connection(peer).await.unwrap();
     assert_ne!(fresh.stable_id(), commands.stable_id());
+}
+
+/// A peer that ends every mesh link at once leaves its dialer pausing between tries.
+#[tokio::test]
+async fn reconnecting_ends_the_pause_between_dials() {
+    let endpoint = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let controller = Mesh::create(dir.path(), endpoint.clone(), "controller")
+        .await
+        .unwrap();
+    let (peer, join) = controller.protocols();
+    let _controller_router = Router::builder(endpoint)
+        .accept(PEER_ALPN, peer)
+        .accept(JOIN_ALPN, join)
+        .spawn();
+    let ticket = controller
+        .invite(DeviceKind::Node, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let node_endpoint = Endpoint::builder(presets::Minimal).bind().await.unwrap();
+    let (refused, mut dials) = mpsc::unbounded_channel();
+    let _node_router = Router::builder(node_endpoint.clone())
+        .accept(PEER_ALPN, Refuse(refused))
+        .spawn();
+    let node_dir = tempfile::tempdir().unwrap();
+    let node = Mesh::join(node_dir.path(), node_endpoint, &ticket, "node")
+        .await
+        .unwrap();
+    // Only the controller dials from here on.
+    node.close().await.unwrap();
+
+    // A quiet second, shorter than `RETRY`, means the dialer is in its pause.
+    timeout(Duration::from_secs(20), async {
+        dials.recv().await.unwrap();
+        while timeout(Duration::from_secs(1), dials.recv()).await.is_ok() {}
+    })
+    .await
+    .unwrap();
+
+    controller.reconnect().await;
+    timeout(Duration::from_secs(2), dials.recv())
+        .await
+        .expect("the peer is dialed before the pause is over")
+        .unwrap();
+}
+
+/// Reports each connection and ends it.
+#[derive(Debug)]
+struct Refuse(mpsc::UnboundedSender<()>);
+
+impl iroh::protocol::ProtocolHandler for Refuse {
+    async fn accept(
+        &self,
+        connection: iroh::endpoint::Connection,
+    ) -> Result<(), iroh::protocol::AcceptError> {
+        connection.close(0u32.into(), b"refused");
+        let _ = self.0.send(());
+        Ok(())
+    }
 }
 
 struct Pair {

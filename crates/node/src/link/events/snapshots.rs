@@ -9,9 +9,9 @@ use beep_proto::node::subscriptions::Reply;
 use beep_proto::node::{
     agent::{SessionsReply, SessionsRequest},
     events::{
-        CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC, Operation, Query,
-        ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC, TEAM_INVITES_TOPIC,
-        Topic, Value,
+        AGENT_MODELS_TOPIC, CallReply, ExternalDelta, FORGE_REACH_TOPIC, MOVE_PROGRESS_TOPIC,
+        Operation, Query, ROUTINE_LIST_TOPIC, Read, SessionsDelta, Snapshot, TEAM_CARDS_TOPIC,
+        TEAM_INVITES_TOPIC, Topic, Value,
     },
 };
 use beep_proto::{node::device::Device, watched};
@@ -63,6 +63,8 @@ enum Projected {
     Resources(Vec<Topic>),
     Devices,
     ToolUpdates,
+    /// What the node has kept of the models the named agent offers.
+    Models(String),
     /// How this node's calls to each code host went.
     ForgeReach,
     /// The cards of the team of the project with this name.
@@ -233,6 +235,8 @@ struct Completed {
     generation: u64,
     key: Key,
     result: Result<(Value, usize, [u8; 32])>,
+    /// The changed paths of a folder's listing that Git ignores.
+    ignored: Vec<String>,
 }
 
 pub(super) struct Snapshots {
@@ -348,6 +352,19 @@ impl Snapshots {
                 Projected::Read(Read::Sessions(Box::new(request))),
             ))
         }));
+
+        // The topic that names it, never `*`, has each agent's models, flsh's aside.
+        for kind in offers.agents.catalog.kinds().iter() {
+            let topic = Topic::keyed(AGENT_MODELS_TOPIC, kind.name.clone());
+
+            if kind.name != "flsh"
+                && topics
+                    .iter()
+                    .any(|wanted| wanted.name() == AGENT_MODELS_TOPIC && wanted.covers(&topic))
+            {
+                wanted.push((topic, Projected::Models(kind.name.clone())));
+            }
+        }
 
         wanted.extend(topics_named(topics, "routines").filter_map(|topic| {
             let session = topic.key().filter(|_| !topic.is_pattern())?;
@@ -637,12 +654,22 @@ impl Snapshots {
             let generation = self.generation;
             let stream = self.stream;
             let listed = key.clone();
+            // The paths a folder's own listing will name, to ask Git which of them it ignores.
+            let moved = match (&source, key.1) {
+                (Projected::Read(Read::Sessions(request)), None) => match request.as_ref() {
+                    SessionsRequest::Folder { root, .. } => {
+                        Some((PathBuf::from(root), entry.reading.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
             tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), "subscription snapshot scheduled");
             self.reads.spawn(async move {
                 let started = Instant::now();
                 tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), "subscription snapshot read started");
                 let result = timeout(Duration::from_secs(60), async {
-                    match source {
+                    let value = match source {
                         Projected::Read(read) => read_value(offers, caller, read).await,
                         Projected::Agent(session) => {
                             Ok(Value::Sessions(Box::new(SessionsReply::Sessions {
@@ -706,17 +733,40 @@ impl Snapshots {
                             .as_ref()
                             .and_then(|provision| provision.updatable())
                             .map_or(Value::Missing, Value::ToolUpdates)),
+                        Projected::Models(agent) => Ok(offers
+                            .agents
+                            .catalog
+                            .kept_models(&agent)
+                            .map_or(Value::Missing, |models| {
+                                Value::Sessions(Box::new(SessionsReply::Models { models }))
+                            })),
                         Projected::Plugin => offers
                             .agents
                             .events
                             .current(&key.0)
                             .context("no state has been published for this topic"),
-                    }
+                    }?;
+                    let ignored = match moved {
+                        Some((root, Touched::Some(paths))) => {
+                            tokio::task::spawn_blocking(move || {
+                                crate::fs::git_read::ignored(&root, &paths)
+                            })
+                            .await
+                            .context("asking Git what it ignores stopped")?
+                        }
+                        _ => Vec::new(),
+                    };
+
+                    anyhow::Ok((value, ignored))
                 })
                 .await
                 .context("snapshot read timed out")
                 .and_then(|r| r);
                 tracing::debug!(%stream, generation, query = key.1, topic = key.0.name(), success = result.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "subscription snapshot source completed");
+                let (result, ignored) = match result {
+                    Ok((value, ignored)) => (Ok(value), ignored),
+                    Err(error) => (Err(error), Vec::new()),
+                };
                 let result = match result {
                     Ok(value) => tokio::task::spawn_blocking(move || {
                         let value = shown(&listed, value);
@@ -737,6 +787,7 @@ impl Snapshots {
                     generation,
                     key,
                     result,
+                    ignored,
                 }
             });
         }
@@ -762,6 +813,7 @@ impl Snapshots {
             generation,
             key,
             result,
+            ignored,
         } = match result {
             Ok(completed) => completed,
             Err(error) if error.is_cancelled() => return Ok(None),
@@ -846,7 +898,7 @@ impl Snapshots {
                     .checked_add(1)
                     .context("snapshot revision exhausted")?;
                 entry.sent = self.revision;
-                let value = named(delta.unwrap_or(value), touched);
+                let value = named(delta.unwrap_or(value), touched, ignored);
                 let sent = match &value {
                     Value::SessionsDelta(_) | Value::ExternalDelta(_) => measure_encoded(&value)?,
                     _ => bytes,
@@ -881,12 +933,17 @@ impl Snapshots {
     }
 }
 
-/// `value`, a folder's listing, with the paths that changed since the one before it.
-fn named(value: Value, touched: Touched) -> Value {
+/// `value`, a folder's listing, with the paths that changed since the one before it and those
+/// of them Git ignores.
+fn named(value: Value, touched: Touched, unseen: Vec<String>) -> Value {
     match value {
         Value::Sessions(mut reply) => {
-            if let SessionsReply::Tree { changed, .. } = reply.as_mut() {
+            if let SessionsReply::Tree {
+                changed, ignored, ..
+            } = reply.as_mut()
+            {
                 *changed = touched.into_list();
+                *ignored = unseen;
             }
 
             Value::Sessions(reply)
@@ -897,7 +954,7 @@ fn named(value: Value, touched: Touched) -> Value {
 
 /// The names `replace` gives a source of their own. An exact topic of any other name is a
 /// plugin's, and a name missing here would be overwritten by `Projected::Plugin`.
-const PROJECTED: [&str; 20] = [
+const PROJECTED: [&str; 21] = [
     "files",
     "agents",
     "agent",
@@ -915,6 +972,7 @@ const PROJECTED: [&str; 20] = [
     "sign-in",
     crate::run::device::LIST_TOPIC,
     crate::machine::provision::UPDATES_TOPIC,
+    AGENT_MODELS_TOPIC,
     TEAM_CARDS_TOPIC,
     TEAM_INVITES_TOPIC,
     FORGE_REACH_TOPIC,

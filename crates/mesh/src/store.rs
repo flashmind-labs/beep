@@ -526,9 +526,12 @@ impl Core {
     }
 
     pub(crate) fn apply(&mut self, entries: Vec<Entry>) -> Result<Applied, MeshError> {
+        let heads = self.state.heads();
         let applied = self.state.apply(entries, &self.devices)?;
 
-        if !applied.changed.is_empty() {
+        // An entry that writes the value a key had still moves its stamp, and
+        // the other links have to pass it on.
+        if !applied.changed.is_empty() || self.state.heads() != heads {
             self.publish();
         }
 

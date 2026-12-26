@@ -565,12 +565,14 @@ fn read_journal(path: &Path) -> (Vec<TimelineTurn>, usize) {
     let mut turns = Vec::new();
     let mut ops = 0;
 
-    for line in reader.lines().map_while(Result::ok) {
-        let trimmed = line.trim();
+    // By bytes: a write cut inside a character spoils its own line, not the
+    // ones after it.
+    for line in reader.split(b'\n').map_while(Result::ok) {
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(op) = serde_json::from_str::<LogOp>(trimmed) else {
+        let Ok(op) = serde_json::from_slice::<LogOp>(trimmed) else {
             continue;
         };
         ops += 1;

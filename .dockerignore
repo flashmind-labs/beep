@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates/
 crates/*/target/
+!patches/
 # A workspace member: cargo reads its manifest and sources, never builds it here.
 !apps/
 apps/*
@@ -17,3 +18,4 @@ apps/desktop/src-tauri/sparkle/
 !deploy/onprem/entrypoint.sh
 !deploy/onprem/egress.sh
 !deploy/onprem/node-entrypoint.sh
+!scripts/package-companion-linux.sh

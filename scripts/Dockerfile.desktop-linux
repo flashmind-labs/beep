@@ -12,6 +12,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+COPY patches patches
 COPY apps/gpui apps/gpui
 COPY apps/diagrams/assets apps/diagrams/assets
 COPY apps/diagrams/engine.js apps/diagrams/engine.js

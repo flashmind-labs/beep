@@ -2,9 +2,10 @@
 
 use crate::files::sync::{
     disk::Stat,
-    map::{Map, Replica, Version, is_conflict},
+    map::{Counts, Map, Replica, Version, is_conflict},
     root::RootId,
 };
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -130,6 +131,8 @@ impl State {
 /// `seen`) is evicted to disk between active scans and merges.
 #[derive(Default)]
 pub(super) struct Summary {
+    /// What the list goes on from when it is read back.
+    pub(super) counts: Counts,
     pub(super) seq: u64,
     pub(super) last_change: u64,
     pub(super) git_only: bool,
@@ -158,6 +161,7 @@ impl Summary {
         let mut have: Vec<[u8; 32]> = state.have.keys().copied().collect();
         have.sort_unstable();
         Self {
+            counts: state.saved.map.counts(),
             seq: state.saved.map.seq(),
             last_change: state.saved.map.last_change(),
             git_only,
@@ -182,6 +186,9 @@ impl Summary {
 pub(super) struct StoredState {
     pub(super) summary: Summary,
     pub(super) loaded: Option<State>,
+    /// `loaded` is empty and only stands in for a file that could not be read:
+    /// it is never saved, and the file is read again at the next chance.
+    stands_in: bool,
     pub(super) on_disk: bool,
     pub(super) epoch: u64,
 }
@@ -193,6 +200,7 @@ impl StoredState {
             return Self {
                 summary,
                 loaded: None,
+                stands_in: false,
                 on_disk: true,
                 epoch: 0,
             };
@@ -201,6 +209,7 @@ impl StoredState {
         Self {
             summary: Summary::default(),
             loaded: Some(state),
+            stands_in: false,
             on_disk,
             epoch: 0,
         }
@@ -209,20 +218,42 @@ impl StoredState {
     pub(super) fn install(&mut self, state: State, on_disk: bool) {
         self.summary.have = Box::default();
         self.loaded = Some(state);
+        self.stands_in = false;
         self.on_disk = on_disk;
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    /// Puts an empty state in place while the file cannot be read.
+    pub(super) fn stand_in(&mut self) {
+        self.loaded = Some(State::new(Saved::default()));
+        self.stands_in = true;
+    }
+
     pub(super) fn is_loaded(&self) -> bool {
-        self.loaded.is_some()
+        self.loaded.is_some() && !self.stands_in
     }
 
     pub(super) fn unsaved(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|state| state.unsaved)
+        self.is_loaded() && self.loaded.as_ref().is_some_and(|state| state.unsaved)
+    }
+
+    /// What to save, once after each change.
+    pub(super) fn snapshot(&mut self) -> Option<Saved> {
+        if !self.is_loaded() {
+            return None;
+        }
+
+        self.loaded.as_mut().and_then(State::snapshot)
     }
 
     /// Drops `map` and `seen` from memory once the state on disk is current.
     pub(super) fn evict(&mut self) -> bool {
+        if self.stands_in {
+            self.loaded = None;
+            self.stands_in = false;
+            return true;
+        }
+
         if !self.on_disk {
             return false;
         }
@@ -242,20 +273,26 @@ impl StoredState {
     }
 }
 
-pub(super) fn read_saved(file: &Path) -> (Saved, bool) {
+/// What `file` holds, and whether it was there. `counts` are those of the
+/// list this process saved there and dropped, `None` for its first read. A
+/// file that is there but cannot be read now is an error: starting over would
+/// save an empty state over it.
+pub(super) fn read_saved(file: &Path, counts: Option<Counts>) -> Result<(Saved, bool)> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Saved::default(), false),
-        Err(e) => {
-            log::warn!("starting over: could not read {}: {e}", file.display());
-            return (Saved::default(), false);
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Saved::default(), false));
         }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
     };
 
     match beep_proto::lenient::from_slice::<Saved>(&bytes) {
         Ok(mut saved) => {
-            saved.map = saved.map.loaded();
-            (saved, true)
+            saved.map = match counts {
+                Some(counts) => saved.map.reloaded(counts),
+                None => saved.map.loaded(),
+            };
+            Ok((saved, true))
         }
         Err(e) => {
             // Kept aside, not lost, and a fresh replica starts.
@@ -270,7 +307,7 @@ pub(super) fn read_saved(file: &Path) -> (Saved, bool) {
                 log::warn!("could not keep {}: {e}", file.display());
             }
 
-            (Saved::default(), false)
+            Ok((Saved::default(), false))
         }
     }
 }

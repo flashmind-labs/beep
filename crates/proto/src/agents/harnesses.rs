@@ -378,6 +378,8 @@ pub struct AgentModels {
     pub current: Option<String>,
     /// The models to pick from, for `AgentModelPick::Listed`.
     pub models: Vec<AgentModel>,
+    /// Whether the agent takes a model name outside `models`.
+    pub named: bool,
 }
 
 /// How the start form picks a coding agent's model: `Fixed` when none

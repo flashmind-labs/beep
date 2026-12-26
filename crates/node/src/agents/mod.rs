@@ -156,7 +156,7 @@ pub(crate) mod work_folder;
 mod worktrees;
 
 #[cfg(feature = "host")]
-pub use work_folder::{local_hashes, local_read, local_tree};
+pub use work_folder::{local_csv, local_hashes, local_read, local_tree};
 
 #[cfg(feature = "host")]
 pub use kinds::{AgentKind, Bridge, detect};

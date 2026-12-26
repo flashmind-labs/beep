@@ -1,6 +1,6 @@
 //! Session startup, capabilities and model configuration.
 
-use super::prompt::{Steering, steering_mode, takes_images};
+use super::prompt::{Steering, gives_steers_back, steering_mode, takes_images};
 use crate::logs::subagent::CLAUDE_SPAWNS;
 use agent_client_protocol::{
     Error, UntypedMessage,
@@ -24,6 +24,8 @@ use std::path::Path;
 pub(in crate::agents) struct Capabilities {
     pub images: bool,
     pub steering: Steering,
+    /// It gives back a steer it holds when the request is cancelled.
+    pub gives_steers_back: bool,
     pub system_prompt: Option<SystemPromptFormat>,
     pub resume: Option<ResumeMethod>,
     /// The agent offers `session/resume`, which a lost session recovers by.
@@ -42,6 +44,7 @@ pub(in crate::agents) fn initialized(answer: Value) -> Result<Capabilities, Erro
     Ok(Capabilities {
         images: takes_images(&initialized),
         steering: steering_mode(&initialized),
+        gives_steers_back: gives_steers_back(&initialized),
         system_prompt: system_prompt_format(&initialized),
         resume: resume_method(&initialized),
         resumes: initialized

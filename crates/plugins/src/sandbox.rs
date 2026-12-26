@@ -72,6 +72,8 @@ pub(crate) enum SandboxError {
     TooLarge(usize),
     #[error("rendered {0} bytes in all, the limit is {MAX_TOTAL_BYTES}")]
     TooLargeInAll(usize),
+    #[error("placed something without the ui.add permission")]
+    MayNotPlace,
     #[error("the {0} slot takes no buttons, toggles or inputs")]
     NotInteractive(Slot),
     #[error("invalid tree: {0}")]
@@ -92,6 +94,9 @@ pub(crate) struct Sandbox {
     api: JsObject,
     context: Context,
     id: PluginId,
+    /// Whether the manifest has `ui.add`. Checked here too, because a script can
+    /// replace the built-ins the prelude's own check relies on.
+    can_place: bool,
     timers: Arc<Mutex<Timers>>,
     subscriptions: Arc<Mutex<Subscriptions>>,
     tools: Arc<Mutex<Tools>>,
@@ -280,6 +285,7 @@ impl Sandbox {
             context,
             jobs,
             id: manifest.id,
+            can_place,
             timers,
             subscriptions,
             tools,
@@ -370,8 +376,13 @@ impl Sandbox {
         locked(&self.subscriptions).take_changed()
     }
 
-    /// Tells the plugin which instances of its slots are on the page.
+    /// Tells the plugin which instances of its slots are on the page. They name
+    /// sessions, so a plugin that may not place anything never gets them.
     pub(crate) fn set_instances(&mut self, instances: &[Instance]) -> Result<(), SandboxError> {
+        if !self.can_place {
+            return Ok(());
+        }
+
         let json = serde_json::to_string(instances)?;
 
         self.enter("instances", &[js(&json)]).map(|_| ())
@@ -396,6 +407,9 @@ impl Sandbox {
         };
 
         let entries: Vec<String> = entries.try_js_into(&mut self.context)?;
+        if !self.can_place && !entries.is_empty() {
+            return Err(SandboxError::MayNotPlace);
+        }
         if entries.len() > MAX_ENTRIES {
             return Err(SandboxError::TooManyPlacements(entries.len()));
         }

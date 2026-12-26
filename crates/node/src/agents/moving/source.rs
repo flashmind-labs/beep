@@ -222,6 +222,7 @@ async fn landed(env: &Env, id: &SessionId, at: u64, to: EndpointId) -> Result<()
 
     // Routines stay behind: the session runs elsewhere now.
     env.starter.routines.forget(id);
+    env.starter.reopen.forget_failed(id);
 
     let mut saved = Saved::over(at, Phase::Done, None);
     saved.destination = Some(to);

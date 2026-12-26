@@ -333,6 +333,12 @@ async fn a_notice_carries_the_title_the_user_gave_its_session() {
     .await
     .expect("a notice came in time");
     assert_eq!(notice.title, "Renamed");
+    let listed = session_titles::list(&desktop.mesh);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].machine_id, node.id.to_string());
+    assert_eq!(listed[0].agent, "claude");
+    assert_eq!(listed[0].session, beep_proto::SessionId::from("s1"));
+    assert_eq!(listed[0].title, "Renamed");
 }
 
 #[tokio::test]

@@ -46,11 +46,12 @@ async fn forgetting_removes_the_tokens_from_disk() {
             agents: Vec::new(),
         })
         .await;
-    let config = teacli::config_path(dir.path());
+    let config = teacli::config_path(dir.path()).unwrap();
     assert!(config.exists());
+    assert!(!dir.path().join("shims").exists());
     provision.forget().await;
     assert!(!config.exists());
-    assert!(!teacli::shims_dir(dir.path()).join("teacli").exists());
+    assert!(!dir.path().join("shims").exists());
     let mut command = tokio::process::Command::new("sh");
     command.args(["-c", "printf %s \"$BEEP_TEST_FORGET\""]);
     spawn_env::apply(&mut command, spawn_env::Scope::Shell);

@@ -259,6 +259,13 @@ struct Stored {
 /// More changes than a node makes between two saves.
 const LOAD_GAP: u64 = 1 << 32;
 
+/// How far a list has counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    seq: u64,
+    clock: u64,
+}
+
 /// One node's copy of a project's list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Map {
@@ -297,6 +304,27 @@ impl Map {
     pub(super) fn loaded(mut self) -> Self {
         self.seq += LOAD_GAP;
         self.clock += LOAD_GAP;
+        self.rebuilt()
+    }
+
+    /// Rebuilds what is not saved, after reading back the list this process
+    /// saved and dropped: it goes on from the counts it had. Moving them on
+    /// again would make a list that is saved look unsaved, and `changes`
+    /// gives peers nothing of one.
+    pub(super) fn reloaded(mut self, counts: Counts) -> Self {
+        self.seq = self.seq.max(counts.seq);
+        self.clock = self.clock.max(counts.clock);
+        self.rebuilt()
+    }
+
+    pub(super) fn counts(&self) -> Counts {
+        Counts {
+            seq: self.seq,
+            clock: self.clock,
+        }
+    }
+
+    fn rebuilt(mut self) -> Self {
         self.by_seq = self
             .entries
             .iter()

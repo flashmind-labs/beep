@@ -357,7 +357,7 @@ fn uninstall(record: &mut Record, desired: &BTreeSet<PathBuf>) {
 
     for install in gone {
         match at(&install.path) {
-            At::Skill(found) if found == install.hash => {
+            At::Skill(found) if found == install.hash && !holds_own_files(&install.path) => {
                 if let Err(e) = skill_disk::remove_entry(&install.path) {
                     log::warn!(
                         "skill libraries: {} not removed: {e:#}",
@@ -368,13 +368,20 @@ fn uninstall(record: &mut Record, desired: &BTreeSet<PathBuf>) {
             }
             At::Missing => {}
             _ => log::info!(
-                "skill libraries: {} was edited here, so it stays",
+                "skill libraries: {} was edited or holds other files, so it stays",
                 install.path.display()
             ),
         }
 
         record.installs.remove(&install.path);
     }
+}
+
+/// Whether the real folder at `path` holds files no library put there, or cannot
+/// be read. Removing a link takes nothing with it.
+fn holds_own_files(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+        && skill_disk::holds_unlisted(path).unwrap_or(true)
 }
 
 /// Lists the library skills installed in `checkout` in its Git exclude file, between Beep's

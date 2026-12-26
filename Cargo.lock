@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "beep-node"
-version = "0.9.15"
+version = "0.9.23"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [[package]]
 name = "beep-sdk"
-version = "0.1.1"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1468,20 +1468,28 @@ dependencies = [
  "chrono",
  "clap",
  "dirs 7.0.0",
+ "dunce",
+ "flate2",
  "futures",
+ "hex",
  "humantime",
  "iroh",
  "iroh-blobs",
  "iroh-tickets",
  "regex",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "strum",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "zip",
 ]
 
 [[package]]
@@ -9026,8 +9034,6 @@ dependencies = [
 [[package]]
 name = "netwatch"
 version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acf7a1ca9205d7c1fc9a1595193a8cbaa7537b4a07dca93c6ae3de7c8d0e597"
 dependencies = [
  "atomic-waker",
  "bytes",

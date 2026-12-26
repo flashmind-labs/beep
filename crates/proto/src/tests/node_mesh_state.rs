@@ -218,3 +218,45 @@ fn an_empty_filter_list_is_not_a_plain_package() {
     package.skills = Some(vec![]);
     assert!(!package.is_plain());
 }
+
+#[test]
+fn terminal_record_session_id_preserves_positional_compatibility() {
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    struct ReleasedTerminal {
+        project: String,
+        machine: EndpointId,
+        task: u32,
+        pty: bool,
+        name: String,
+        command: String,
+        cwd: String,
+        started_at: u64,
+    }
+
+    let machine = iroh::SecretKey::generate().public();
+    let old = ReleasedTerminal {
+        project: "org/repo".into(),
+        machine,
+        task: 7,
+        pty: true,
+        name: "shell".into(),
+        command: "/bin/zsh".into(),
+        cwd: "/srv/project".into(),
+        started_at: 1234,
+    };
+
+    let decoded = TerminalRecord::from_bytes(&rmp_serde::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(decoded.session_id, None);
+    assert_eq!(decoded.task, 7);
+
+    let current = TerminalRecord {
+        session_id: Some("session-one".into()),
+        ..decoded
+    };
+    let bytes = current.to_bytes().unwrap();
+    assert_eq!(
+        crate::lenient::from_slice::<ReleasedTerminal>(&bytes).unwrap(),
+        old
+    );
+    assert_eq!(TerminalRecord::from_bytes(&bytes).unwrap(), current);
+}

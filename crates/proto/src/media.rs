@@ -32,6 +32,9 @@ pub fn media_mime(path: &str) -> Option<&'static str> {
         "obj" => "model/obj",
         "stl" => "model/stl",
         "pdf" => "application/pdf",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
         _ => return None,
     })
 }

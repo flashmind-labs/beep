@@ -24,8 +24,7 @@ pub(crate) enum Scope {
     Probe,
     /// The GitHub token, and the token Beep keeps for the agent itself
     /// (Claude Code's `CLAUDE_CODE_OAUTH_TOKEN`, Codex's `CODEX_API_KEY`)
-    /// when the process is that agent. teacli finds its logins through the
-    /// shim on `PATH`.
+    /// when the process is that agent.
     Agent(Option<AgentAccount>),
     /// The GitHub token and the named account's token in place of the
     /// default account's: an agent session started as that account.

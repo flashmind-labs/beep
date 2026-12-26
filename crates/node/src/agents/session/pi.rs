@@ -201,6 +201,9 @@ const acpProgram = process.env.BEEP_PI_ACP_PROGRAM || "pi-acp";
 const acpArgs = JSON.parse(process.env.BEEP_PI_ACP_ARGS || "[]");
 const passArgs = process.argv.slice(2);
 const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(acpProgram);
+// cmd.exe gets one line: a part with a space or a sign it reads is quoted.
+const shellPart = (part) =>
+    useShell && /[\s&()^|<>]/.test(part) ? `"${part}"` : part;
 
 if (passArgs.includes("--terminal-login")) {
     const res = spawnSync(acpProgram, [...acpArgs, ...passArgs], {
@@ -344,7 +347,7 @@ await new Promise((resolve, reject) => {
 });
 server.unref();
 
-const child = spawn(acpProgram, [...acpArgs, ...passArgs], {
+const child = spawn(shellPart(acpProgram), [...acpArgs, ...passArgs].map(shellPart), {
     stdio: ["pipe", "pipe", "inherit"],
     env: childEnv,
     shell: useShell,
@@ -374,7 +377,7 @@ childOut.on("line", (line) => {
             } else {
                 msg.result._meta = {
                     ...(msg.result._meta ?? {}),
-                    steering: { supported: true },
+                    steering: { supported: true, cancel: true },
                 };
             }
             writeJson(msg);
@@ -445,6 +448,14 @@ hostIn.on("line", (line) => {
         sock.write(`${JSON.stringify({ type: "steer", reqId, message, images })}\n`);
         return;
     }
+    if (msg?.method === "$/cancel_request") {
+        const held = [...pendingSteers].find(([, entry]) => entry.id === msg.params?.requestId);
+        if (held) {
+            const [reqId, entry] = held;
+            entry.sock.write(`${JSON.stringify({ type: "cancelSteer", reqId })}\n`);
+            return;
+        }
+    }
     child.stdin.write(`${line}\n`);
 });
 
@@ -472,12 +483,15 @@ const piCmd = process.env.BEEP_PI_COMMAND || (process.platform === "win32" ? "pi
 const extraArgs = JSON.parse(process.env.BEEP_PI_EXTRA_ARGS || "[]");
 const args = process.argv.slice(2);
 const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(piCmd);
+// cmd.exe gets one line: a part with a space or a sign it reads is quoted.
+const shellPart = (part) =>
+    useShell && /[\s&()^|<>]/.test(part) ? `"${part}"` : part;
 
 const modeIdx = args.indexOf("--mode");
 const isRpc = modeIdx !== -1 && args[modeIdx + 1] === "rpc";
 
 if (!isRpc) {
-    const res = spawnSync(piCmd, args, {
+    const res = spawnSync(shellPart(piCmd), args.map(shellPart), {
         stdio: "inherit",
         env: process.env,
         shell: useShell,
@@ -485,7 +499,7 @@ if (!isRpc) {
     process.exit(typeof res.status === "number" ? res.status : 1);
 }
 
-const child = spawn(piCmd, [...extraArgs, ...args], {
+const child = spawn(shellPart(piCmd), [...extraArgs, ...args].map(shellPart), {
     stdio: ["pipe", "pipe", "pipe"],
     env: process.env,
     shell: useShell,
@@ -546,6 +560,11 @@ if (sockPath || port > 0) {
         }
         if (msg?.type === "steer" && typeof msg.reqId === "string") {
             handleSteer(msg.reqId, String(msg.message ?? ""), Array.isArray(msg.images) ? msg.images : []);
+        } else if (msg?.type === "cancelSteer") {
+            const entry = pendingSteers.find((s) => s.reqId === msg.reqId);
+            if (!entry) return;
+            entry.cancelled = true;
+            if (entry.acked) takeBackSteer(entry);
         }
     });
 }
@@ -624,6 +643,20 @@ function handleSteer(reqId, message, images) {
     writePi({ id: rpcId, type: "steer", message, images });
 }
 
+// Asks Pi for a queued steer. Its answer lists the steers without a
+// `message_start` yet, so also one the run took at a `turn_end` and will still
+// say: that one stays pending until its `message_start`, or until the assistant
+// answers without it.
+function takeBackSteer(entry) {
+    entry.clearId = `__beep_clear_${++seq}`;
+    writePi({ id: entry.clearId, type: "clear_queue" });
+}
+
+function giveBackSteer(at) {
+    const [entry] = pendingSteers.splice(at, 1);
+    sendIpc({ type: "steerResult", reqId: entry.reqId, outcome: "promptRequired" });
+}
+
 const piOut = readline.createInterface({ input: child.stdout });
 piOut.on("line", (line) => {
     if (!line.trim()) {
@@ -653,8 +686,17 @@ piOut.on("line", (line) => {
                     entry.acked = true;
                     if (!inAgentRun || agentEnded || abortRequested) {
                         flushPendingSteersAsPromptRequired();
+                    } else if (entry.cancelled) {
+                        takeBackSteer(entry);
                     }
                 }
+            }
+            const back = pendingSteers.findIndex((s) => s.clearId === msg.id);
+            if (back !== -1 && msg.success && msg.data?.steering?.length > 0) {
+                prevSteeringLen = 0;
+                steersPopped = 0;
+                if (pendingSteers[back].inRun) pendingSteers[back].cleared = true;
+                else giveBackSteer(back);
             }
             return;
         }
@@ -702,6 +744,8 @@ piOut.on("line", (line) => {
             writeAcp(line);
             if (msg.message?.role === "assistant") {
                 hasSeenAssistantInRun = true;
+                const cleared = pendingSteers.findIndex((s) => s.cleared);
+                if (cleared !== -1) giveBackSteer(cleared);
             } else if (
                 msg.message?.role === "user" &&
                 pendingSteers.length > 0 &&
@@ -712,6 +756,10 @@ piOut.on("line", (line) => {
                 emitSteerFence(entry.reqId);
             }
             return;
+        case "turn_end":
+            if (prevSteeringLen > 0) for (const entry of pendingSteers) entry.inRun = true;
+            writeAcp(line);
+            return;
         case "agent_end":
             writeAcp(line);
             if (msg.willRetry !== true) {
@@ -720,6 +768,11 @@ piOut.on("line", (line) => {
                 hasSeenAssistantInRun = false;
                 flushPendingSteersAsPromptRequired();
                 fastSettleIfReady();
+            } else {
+                // The run failed before it took the queue, which the retry reads.
+                for (const entry of pendingSteers) entry.inRun = false;
+                const cleared = pendingSteers.findIndex((s) => s.cleared);
+                if (cleared !== -1) giveBackSteer(cleared);
             }
             return;
         case "agent_settled":
