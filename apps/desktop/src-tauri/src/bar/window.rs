@@ -1,6 +1,7 @@
 //! The bar's window: showing it on the screen under the mouse, sizing it to
 //! the page, and handing focus back when it hides.
 
+#[cfg(desktop)]
 use crate::store::on_screen::flush_held;
 use crate::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
 use beep_app::App;
