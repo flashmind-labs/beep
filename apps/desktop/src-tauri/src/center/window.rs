@@ -807,13 +807,8 @@ fn watch_occlusion<R: Runtime>(_: &WebviewWindow<R>) -> Result<()> {
     Ok(())
 }
 
-/// Window `label` is gone: forgets what its page was told and stops
-/// watching it.
+/// Window `label` is gone: stops watching it, and notes its size for the next one.
 pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, label: &str) {
-    if let Some(told) = app.state::<App>().try_state::<OnScreen>() {
-        told.clear(label);
-    }
-
     // The next project window opens at the size this one had.
     if alone(label) {
         if let Some(prefs) = app

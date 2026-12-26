@@ -471,7 +471,7 @@ impl CliSignIn {
         *crate::store::lock(&self.0) = None;
     }
 
-    pub fn stop_and_wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+    pub fn stop_and_wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
         let stopping = self.stop();
         async move {
             if let Some(stopping) = stopping {

@@ -159,7 +159,7 @@ impl Machine {
     /// For the app quitting: stops keeping the note, then notes what is
     /// open for the next start. Sessions that end from here on ended with
     /// the app and stay in the note.
-    pub fn quit(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn quit(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let keeping = lock(&self.keeping).take();
         let dir = self.dir.clone();
         let offers = self.offers.clone();

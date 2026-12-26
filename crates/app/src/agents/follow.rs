@@ -222,6 +222,12 @@ impl Follows {
     fn remove(&self, window: &str, id: Uuid) {
         self.readers().remove(window, id);
     }
+
+    #[cfg(test)]
+    pub(crate) fn holds(&self, window: &str) -> bool {
+        let readers = self.readers();
+        readers.active.contains_key(window) || readers.shown.contains_key(window)
+    }
 }
 
 struct Reading<'a> {

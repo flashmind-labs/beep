@@ -67,11 +67,18 @@ interface BuildCapabilities {
   desktop_control: boolean;
   /// Tapping Option twice opens the bar (macOS).
   option_taps: boolean;
+  /// The page runs on the computer whose files these are: open, reveal, editors, save folder.
+  native_files: boolean;
+  syncthing: boolean;
+  plugins: boolean;
+  /// Forwarded ports open on the computer the page runs on.
+  forwards: boolean;
 }
 
 const NO_CAPABILITIES: BuildCapabilities = {
   local_host: false, metrics_recording: false, autostart: false,
   image_clipboard: false, desktop_control: false, option_taps: false,
+  native_files: false, syncthing: false, plugins: false, forwards: false,
 };
 
 function capabilitiesFrom(value: unknown): BuildCapabilities {
@@ -81,7 +88,11 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     || !("autostart" in value) || typeof value.autostart !== "boolean"
     || !("image_clipboard" in value) || typeof value.image_clipboard !== "boolean"
     || !("desktop_control" in value) || typeof value.desktop_control !== "boolean"
-    || !("option_taps" in value) || typeof value.option_taps !== "boolean") {
+    || !("option_taps" in value) || typeof value.option_taps !== "boolean"
+    || !("native_files" in value) || typeof value.native_files !== "boolean"
+    || !("syncthing" in value) || typeof value.syncthing !== "boolean"
+    || !("plugins" in value) || typeof value.plugins !== "boolean"
+    || !("forwards" in value) || typeof value.forwards !== "boolean") {
     throw new Error("The app did not report its available features.");
   }
 
@@ -89,6 +100,8 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     local_host: value.local_host, metrics_recording: value.metrics_recording,
     autostart: value.autostart, image_clipboard: value.image_clipboard,
     desktop_control: value.desktop_control, option_taps: value.option_taps,
+    native_files: value.native_files, syncthing: value.syncthing,
+    plugins: value.plugins, forwards: value.forwards,
   };
 }
 

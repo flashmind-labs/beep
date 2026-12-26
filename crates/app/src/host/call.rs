@@ -23,6 +23,11 @@ pub enum Reply {
 pub trait FromCall: Sized {
     /// The parameter `name` of `call`'s command.
     fn from_call(call: &Call, name: &str) -> Result<Self>;
+
+    /// The type of the state it is read from, when `app` holds none.
+    fn unmanaged(_app: &App) -> Option<&'static str> {
+        None
+    }
 }
 
 impl FromCall for App {
@@ -38,6 +43,12 @@ impl FromCall for View {
 }
 
 impl<T: Send + Sync + 'static> FromCall for State<T> {
+    fn unmanaged(app: &App) -> Option<&'static str> {
+        app.try_state::<T>()
+            .is_none()
+            .then(std::any::type_name::<T>)
+    }
+
     fn from_call(call: &Call, name: &str) -> Result<Self> {
         call.app.try_state().ok_or_else(|| {
             DesktopError::Other(anyhow::anyhow!(

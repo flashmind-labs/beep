@@ -51,7 +51,7 @@ impl GhSignIn {
         self.0.stop();
     }
 
-    pub fn stop_on_quit(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn stop_on_quit(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         self.0.stop_and_wait()
     }
 }

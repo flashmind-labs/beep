@@ -6,31 +6,25 @@ use crate::{
     error::{DesktopError, Result},
     platform::logfile,
 };
+use beep_app::Capabilities;
 use beep_proto::node::desktop::Permission;
-use serde::Serialize;
 use tauri::{AppHandle, State};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
 
-#[derive(Serialize)]
-pub struct BuildCapabilities {
-    local_host: bool,
-    metrics_recording: bool,
-    autostart: bool,
-    image_clipboard: bool,
-    desktop_control: bool,
-    option_taps: bool,
-}
-
-#[tauri::command]
-pub fn build_capabilities() -> BuildCapabilities {
-    BuildCapabilities {
+/// What this build of the desktop app can do.
+pub(crate) fn capabilities() -> Capabilities {
+    Capabilities {
         local_host: cfg!(desktop),
         metrics_recording: true,
         autostart: cfg!(desktop),
         image_clipboard: cfg!(desktop),
         desktop_control: cfg!(target_os = "macos"),
         option_taps: cfg!(target_os = "macos"),
+        native_files: cfg!(desktop),
+        syncthing: true,
+        plugins: cfg!(desktop),
+        forwards: cfg!(desktop),
     }
 }
 
@@ -63,7 +57,7 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<()> {
 
 #[tauri::command]
 pub fn allow_mac_permission(permission: Permission) -> Result<()> {
-    if !build_capabilities().desktop_control {
+    if !capabilities().desktop_control {
         return Err(DesktopError::BadRequest(
             "Desktop control is only available on macOS.".into(),
         ));

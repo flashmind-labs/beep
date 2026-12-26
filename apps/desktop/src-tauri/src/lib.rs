@@ -21,18 +21,9 @@ mod tray;
 mod test_mac;
 
 use agents::artifacts;
-use beep::state::{Prefs, StateFile};
-use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
-pub(crate) use beep_app::{error, notes, palette_store, projects, settings, targets};
-use beep_app::{
-    notices, palette,
-    views::{self, Views},
-    voice_usage::{self, VoiceUsage},
-};
+pub(crate) use beep_app::{error, palette_store, settings, targets};
 #[cfg(desktop)]
-use beep_node::{link::Protocol, machine::service::logs::Logs};
-use beep_proto::port::bind_endpoint;
-use fleet::Fleet;
+use beep_node::machine::service::logs::Logs;
 #[cfg(desktop)]
 use metrics_exporter_prometheus::PrometheusHandle;
 use std::sync::Arc;
@@ -199,32 +190,7 @@ pub fn run() {
             WindowEvent::Destroyed => {
                 let app = window.app_handle();
                 let label = window.label();
-                app.state::<beep_app::App>().close_view(label);
-                app.state::<beep_app::App>()
-                    .state::<agents::kept_transcripts::AgentsShown>()
-                    .clear(label);
-                app.state::<beep_app::App>()
-                    .state::<agents::follow::Follows>()
-                    .clear(label);
-                app.state::<beep_app::App>()
-                    .state::<fleet::outbox::WindowOutbox>()
-                    .clear(label);
-                app.state::<beep_app::App>()
-                    .state::<projects::live::Followed>()
-                    .clear(label);
-                let backend = app.state::<beep_app::App>();
-                backend
-                    .state::<projects::team_live::TeamLive>()
-                    .clear(&backend, label);
-                app.state::<beep_app::App>()
-                    .state::<fleet::session_lists::SessionLists>()
-                    .closed(label);
-                app.state::<beep_app::App>()
-                    .state::<machines::terminals::Attached>()
-                    .clear(label);
-                app.state::<beep_app::App>()
-                    .state::<machines::devices::Attached>()
-                    .clear(label);
+                beep_app::closed(&app.state::<beep_app::App>(), label);
                 #[cfg(desktop)]
                 app.state::<chat::dictation::Dictations>().clear(label);
                 #[cfg(desktop)]
@@ -250,7 +216,6 @@ pub fn run() {
             agents::local_file::local_file,
             agents::local_file::open_local_file,
             bar::app::allow_mac_permission,
-            bar::app::build_capabilities,
             bar::app::quit,
             tray::menu::set_option_taps,
             bar::app::set_developer_mode,
@@ -457,12 +422,10 @@ fn setup(
         app.manage(std::sync::Mutex::new(guard));
     }
     let (actions, asked) = platform::notify::Actions::new();
-    tauri::async_runtime::spawn(notices::follow_actions(backend.clone(), asked));
+    tauri::async_runtime::spawn(beep_app::notices::follow_actions(backend.clone(), asked));
     app.manage(actions);
     #[cfg(target_os = "macos")]
     platform::notify::init(app.handle());
-    #[cfg(all(unix, desktop))]
-    beep_node::machine::raise_open_files();
     #[cfg(target_os = "macos")]
     app.set_activation_policy(ActivationPolicy::Accessory);
     #[cfg(target_os = "windows")]
@@ -488,13 +451,13 @@ fn setup(
     #[cfg(mobile)]
     let as_login_item = false;
 
+    // The page may ask for these as soon as its window is made.
+    beep_app::prepare(&backend)?;
     let dir = beep::identity::data_dir(&backend)?;
-    backend.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
     #[cfg(desktop)]
     app.manage(store::window_session::WindowSession::load(
         dir.join("windows.json"),
     ));
-    backend.manage(center::window::OnScreen::default());
     // Opened by the user, not as a login item: show the window. It is made first, so its
     // page's process starts while the rest is set up; the page asks for nothing before then.
     #[cfg(desktop)]
@@ -507,49 +470,57 @@ fn setup(
     }
     platform::startup::stage("window built");
     #[cfg(target_os = "macos")]
-    let existing_install = dir.join("identity.key").is_file();
-    let identity = beep::identity::load_or_create(&dir.join("identity.key"))?;
-    #[cfg(target_os = "macos")]
-    platform::notify::refresh_icon_cache_if_changed(dir.clone(), existing_install);
-    let prefs = Prefs::load(StateFile::new(dir.join("state.json")));
-    let views = Arc::new(store::view_cache::ViewCache::load(
-        dir.join("views.json"),
-        env!("CARGO_PKG_VERSION"),
-        tauri::async_runtime::handle().inner().clone(),
-    ));
-    backend.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
-
-    let palette_store = palette_store::PaletteStore::load(&views);
-    backend.manage(palette::PaletteCache::load(&palette_store)?);
-    backend.manage(palette_store);
-    #[cfg(desktop)]
-    {
-        backend.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
+    platform::notify::refresh_icon_cache_if_changed(
+        dir.clone(),
+        dir.join("identity.key").is_file(),
+    );
+    #[cfg(mobile)]
+    match platform::metrics::PhoneMetrics::start(&dir.join("metrics")) {
+        Ok(metrics) => {
+            app.manage(metrics);
+        }
+        Err(e) => log::warn!("metrics unavailable: {e:#}"),
     }
-    backend.manage(views.clone());
-    backend.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
-        dir.join("transcripts"),
-    )));
-    let cache = app.path().app_cache_dir()?;
-    backend.manage(Arc::new(agents::outbox::Outbox::load(
-        dir.join("outbox"),
-        cache.join("outbox"),
-        tauri::async_runtime::handle().inner().clone(),
-    )));
-    backend.manage(Arc::new(agents::starts::Starts::load(
-        dir.join("starts"),
-        cache.join("starts"),
-        tauri::async_runtime::handle().inner().clone(),
-    )));
-    let endpoint = tauri::async_runtime::block_on(bind_endpoint(
-        beep::identity::secret_key(&identity),
-        beep_mesh::transport_config(),
-    ))?;
+    #[cfg(desktop)]
+    app.manage(chat::mic_media::watch_status(
+        &app.state::<chat::mic_media::SystemMic>(),
+        handle.clone(),
+    ));
+    #[cfg(desktop)]
+    app.manage(plugins::Installer::new());
+    #[cfg(desktop)]
+    match plugins::start(&handle, &dir) {
+        Ok(host) => {
+            app.manage(host);
+        }
+        Err(e) => log::warn!("plugins unavailable: {e}"),
+    }
+    #[cfg(not(mobile))]
+    app.manage(platform::update::Updates::default());
+    app.manage(center::Pending::default());
+    app.manage(tray::waiting::WaitingList::default());
+
+    // The shared part: what the app keeps, this computer's node, the mesh and their tasks.
+    let parts = beep_app::Parts {
+        name: beep::identity::computer_name(),
+        version: env!("CARGO_PKG_VERSION"),
+        capabilities: bar::app::capabilities(),
+        preview_origin: navigation::preview_origin!().to_owned(),
+        #[cfg(desktop)]
+        extra: vec![
+            #[cfg(target_os = "macos")]
+            Arc::new(machines::desktop::Desktop),
+        ],
+        // The embedded node logs to the app's own file.
+        #[cfg(desktop)]
+        logs: platform::logfile::dir().map(Logs::in_directory),
+    };
+    let running = tauri::async_runtime::block_on(beep_app::start(&backend, parts))?;
     #[cfg(desktop)]
     tauri::async_runtime::spawn_blocking({
         let (app, endpoint, file) = (
             handle.clone(),
-            endpoint.clone(),
+            running.endpoint().clone(),
             dir.join("node/metrics.log"),
         );
 
@@ -569,215 +540,16 @@ fn setup(
             }
         }
     });
-    #[cfg(mobile)]
-    match platform::metrics::PhoneMetrics::start(&dir.join("metrics")) {
-        Ok(metrics) => {
-            app.manage(metrics);
-        }
-        Err(e) => log::warn!("metrics unavailable: {e:#}"),
-    }
-    backend.manage(prefs);
-    #[cfg(desktop)]
-    app.manage(chat::mic_media::watch_status(
-        &app.state::<chat::mic_media::SystemMic>(),
-        handle.clone(),
-    ));
-    #[cfg(desktop)]
-    app.manage(plugins::Installer::new());
-    #[cfg(desktop)]
-    match plugins::start(&handle, &dir) {
-        Ok(host) => {
-            app.manage(host);
-        }
-        Err(e) => log::warn!("plugins unavailable: {e}"),
-    }
-    // The files the app uploads, served to the nodes that fetch them.
-    let chat_files = handle.path().app_cache_dir()?.join("chat-files");
-    let uploads =
-        tauri::async_runtime::block_on(async { agents::uploads::Uploads::new(chat_files) });
-    let upload_server: Arc<dyn iroh::protocol::DynProtocolHandler> = Arc::new(uploads.server());
-    // This Mac's node, and the mesh it is in, which opens in the background.
-    #[cfg(desktop)]
-    let machine = {
-        let extra: Vec<Arc<dyn Protocol>> = vec![
-            #[cfg(target_os = "macos")]
-            Arc::new(machines::desktop::Desktop),
-        ];
-        // The embedded node logs to the app's own file.
-        let logs = platform::logfile::dir().map(Logs::in_directory);
-        machines::this_mac::Machine::new(
-            &endpoint,
-            &dir.join("node"),
-            beep::identity::computer_name(),
-            Some(projects::agent::tools(&backend)),
-            extra,
-            logs,
-        )
-    };
-    #[cfg(desktop)]
-    let fleet = Arc::new(
-        tauri::async_runtime::block_on(Fleet::new(
-            endpoint,
-            &dir.join("node"),
-            machine.name(),
-            machine.offers(),
-        ))
-        .with_uploads(upload_server),
-    );
-    // A phone embeds no node: it observes the mesh a desktop pairs it with, if any.
-    #[cfg(mobile)]
-    let machine = machines::this_mac::Machine;
-    #[cfg(mobile)]
-    let fleet = {
-        let mesh = dir.join("workspace").join(endpoint.id().to_string());
-        Arc::new(Fleet::observer(endpoint, &mesh).with_uploads(upload_server))
-    };
-    backend.manage(fleet.clone());
-    backend.manage(tauri::async_runtime::block_on(async {
-        fleet::session_lists::SessionLists::start(backend.clone(), fleet.clone())
-    }));
-    let opened_files = handle.path().app_cache_dir()?.join("agent-files");
-    let files = uploads.cache.clone();
-    backend.manage(files.clone());
-    backend.manage(uploads);
-    tauri::async_runtime::spawn(async move {
-        loop {
-            agents::media::sweep_open_files(&opened_files).await;
-            files.sweep().await;
-            tokio::time::sleep(agents::media::SWEEP_EVERY).await;
-        }
-    });
-    // What the projects pages read, kept for the run of the app.
-    let session = beep_fleet::Session::new(
-        fleet.reach().clone(),
-        beep_fleet::Options {
-            usage_file: Some(dir.join("usage.msgpack")),
-            ..beep_fleet::Options::default()
-        },
-    )?;
-    let mut changes = session.changes().expect("taken once at startup");
-    let followed = backend.clone();
-    tauri::async_runtime::spawn(async move {
-        while let Some(changed) = changes.recv().await {
-            projects::live::changed(&followed, changed);
-        }
-    });
-    backend.manage(session.clone());
-    backend.manage(Arc::new(VoiceUsage::load(
-        dir.join("voice-usage.json"),
-        tauri::async_runtime::handle().inner().clone(),
-    )));
-    let opening = fleet.clone();
-    tauri::async_runtime::spawn(async move { opening.run().await });
-    backend.manage(machine);
-    backend.manage(machines::list::MachineLists::default());
-    backend.manage(machines::add::Tickets::default());
-    backend.manage(machines::forwards::Forwards::default());
-    backend.manage(agents::files_live::FilesLive::default());
-    let mirror = tauri::async_runtime::block_on(async {
-        fleet::session_mirror::SessionMirror::start(
-            fleet::session_mirror::Desk {
-                app: backend.clone(),
-                fleet: fleet.clone(),
-            },
-            fleet::session_mirror::kept(&views),
-        )
-    });
-    let kept = views.clone();
-    tauri::async_runtime::spawn(fleet::session_mirror::keep(mirror.watch(), move |rows| {
-        fleet::session_mirror::save(&kept, rows)
-    }));
-    let (views_signal, changes) = fleet::view_signal::ViewSignal::new();
-    backend.manage(views_signal);
-    tauri::async_runtime::spawn(views::follow_rows(backend.clone(), mirror.watch()));
-    tauri::async_runtime::block_on(async {
-        backend
-            .state::<fleet::session_lists::SessionLists>()
-            .follow(mirror.watch());
-    });
-    let mirror = Arc::new(mirror);
-    backend.manage(mirror.clone());
-    backend.manage(projects::live::Followed::default());
-    backend.manage(projects::team_live::TeamLive::default());
-    backend.manage(notices::Looks::default());
-    backend.manage(settings::gh_sign_in::GhSignIn::default());
-    backend.manage(agents::accounts::ClaudeSignIn::default());
-    #[cfg(not(mobile))]
-    app.manage(platform::update::Updates::default());
-    backend.manage(agents::kept_transcripts::AgentsShown::default());
-    backend.manage(agents::follow::Follows::default());
-    backend.manage(fleet::events::Events::default());
-    backend.manage(fleet::outbox::WindowOutbox::new(fleet.me));
-    backend.manage(Views::new(
-        backend.state::<fleet::outbox::WindowOutbox>().wants(),
-        tauri::async_runtime::handle().inner().clone(),
-    ));
-    // What it applies is managed above: a change handled before that would panic it.
-    tauri::async_runtime::spawn(views::follow_changes(backend.clone(), changes));
-    tauri::async_runtime::spawn(agents::files_live::follow(backend.clone()));
-    views::listen(&backend);
-    app.manage(center::Pending::default());
-    app.manage(tray::waiting::WaitingList::default());
-    backend.manage(Arc::new(notes::Notes::load(
-        dir.join("notes.json"),
-        tauri::async_runtime::handle().inner().clone(),
-    )));
-    // Reads at once, and notes what it finds: the notes are managed above.
-    let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
-    tauri::async_runtime::spawn(notices::follow_reads(backend.clone(), forge_read));
-    tauri::async_runtime::spawn(projects::git_items::forge_source(
-        backend.clone(),
-        backend.state::<fleet::outbox::WindowOutbox>().forge(),
-        forge_reads,
-    ));
-    let usage_session = backend.state::<Arc<beep_fleet::Session>>().inner().clone();
-    tauri::async_runtime::spawn(
-        usage_session.follow_usage(backend.state::<fleet::outbox::WindowOutbox>().usage()),
-    );
-    backend.manage(machines::terminals::Attached::default());
-    backend.manage(machines::devices::Attached::default());
-    backend.state::<machines::this_mac::Machine>().start();
-    backend
-        .state::<machines::this_mac::Machine>()
-        .sync(&backend.state::<Prefs>());
+    app.manage(running);
 
-    // Messages kept from the last run go once their machines answer.
-    agents::outbox::resume(&backend);
-    // Starts kept from the last run go once their machines are online.
-    agents::starts::resume(&backend);
-
-    let (following, direct) = fleet::alerts::start(fleet.clone());
-    tauri::async_runtime::spawn(following);
-    tauri::async_runtime::spawn(notices::serve(backend.clone(), direct));
-    tauri::async_runtime::spawn(palette::lists::follow(backend.clone()));
-    tauri::async_runtime::spawn(voice_usage::follow(backend.clone()));
     tauri::async_runtime::spawn(platform::update::follow(handle.clone()));
-    #[cfg(desktop)]
-    tauri::async_runtime::spawn(machines::node_updates::follow(backend.clone()));
-    // The tray follows the `agents` rows, which no window pauses: the nodes keep pushing them
-    // while every window is hidden.
-    #[cfg(desktop)]
-    tauri::async_runtime::spawn(fleet::events::hold_tray(backend.clone()));
     // Plugins follow the mesh topics they want, and the host hears the updates from here.
     #[cfg(desktop)]
     if app.try_state::<beep_plugins::Host>().is_some() {
         tauri::async_runtime::spawn(plugins::follow_topics(handle.clone()));
     }
-    tauri::async_runtime::spawn(notices::follow_waiting(backend.clone()));
     #[cfg(desktop)]
     tauri::async_runtime::spawn(tray::follow_update(handle.clone()));
-    let desks = backend.state::<Arc<beep_fleet::Session>>().inner().clone();
-    tauri::async_runtime::spawn(settings::skill_libraries::follow(
-        fleet.clone(),
-        desks.clone(),
-    ));
-    tauri::async_runtime::spawn(notices::follow(backend.clone(), fleet.clone(), desks));
-    tauri::async_runtime::spawn(projects::team_live::follow(backend.clone(), fleet.clone()));
-    tauri::async_runtime::spawn(notes::follow_reads(backend.clone(), fleet.clone()));
-    tauri::async_runtime::spawn(agents::sessions::follow_titles(
-        backend.clone(),
-        fleet.clone(),
-    ));
     #[cfg(desktop)]
     bar::hotkey::start(handle.clone());
 

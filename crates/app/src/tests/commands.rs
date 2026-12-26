@@ -13,6 +13,10 @@ mod later {
     }
 }
 
+mod held {
+    pub fn read(_number: crate::State<u32>, _name: String) {}
+}
+
 mod tenth {
     pub fn plain_tenth() -> f32 {
         0.1
@@ -27,6 +31,7 @@ commands! {
     later::double(number) async,
     tenth::plain_tenth(),
     tenth::checked_tenth(),
+    held::read(number, name),
 }
 
 /// A call from view `a` with `args`.
@@ -92,4 +97,13 @@ fn a_channel_sends_the_values_own_text() {
     channel.send(0.1).expect("sent");
 
     assert_eq!(*sent.lock().expect("sent"), ["0.1"]);
+}
+
+#[test]
+fn a_state_no_one_manages_is_named_with_its_command() {
+    let app = call(Map::new()).app;
+
+    assert_eq!(unmanaged(&app), ["read: u32"]);
+    app.manage(3_u32);
+    assert!(unmanaged(&app).is_empty());
 }

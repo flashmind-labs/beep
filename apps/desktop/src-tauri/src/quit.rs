@@ -2,10 +2,7 @@
 //! WebKit while Tokio tasks stop, and `RunEvent::Exit` never calls `block_on`.
 
 use crate::store::lock;
-use beep_app::{
-    App,
-    store::{ui_storage::UiStorage, view_memory::ViewMemory},
-};
+use beep_app::Running;
 use std::{
     fmt::Display,
     sync::{
@@ -324,33 +321,17 @@ pub(crate) fn should_terminate_now(app: &tauri::AppHandle) -> bool {
 }
 
 fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
-    use crate::{agents, beep::state::Prefs, fleet, machines, platform, settings, store};
+    use crate::platform;
     use tauri::Manager;
 
     #[cfg(desktop)]
-    store::window_session::checkpoint(app);
+    crate::store::window_session::checkpoint(app);
 
     hide_windows(app);
-    let backend = app.state::<App>();
-    backend.state::<Prefs>().save();
-    fleet::session_mirror::save(
-        &backend.state::<Arc<store::view_cache::ViewCache>>(),
-        &backend
-            .state::<Arc<fleet::session_mirror::SessionMirror>>()
-            .current()
-            .sessions(),
-    );
-    let claude = backend
-        .state::<agents::accounts::ClaudeSignIn>()
-        .stop_and_wait();
-    let gh = backend
-        .state::<settings::gh_sign_in::GhSignIn>()
-        .stop_on_quit();
-    let fleet = backend.state::<Arc<fleet::Fleet>>().inner().clone();
-    let noting = backend.state::<machines::this_mac::Machine>().quit();
+    let stopping = app.state::<Running>().begin_stop();
     tauri::async_runtime::spawn(async move {
         let mut guard = StopGuard::new(stopped);
-        tokio::join!(noting, fleet.stop(), claude, gh);
+        stopping.await;
         guard.succeed();
     });
     platform::update::install(app);
@@ -358,7 +339,6 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
 
 /// Everything quitting does, within `QUIT_LIMIT` unless an update installs.
 pub(crate) fn quit(app: &tauri::AppHandle) {
-    use crate::{agents, store};
     use tauri::Manager;
 
     if !app
@@ -368,14 +348,7 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
         return;
     }
 
-    let backend = app.state::<App>();
-    backend.state::<Arc<store::view_cache::ViewCache>>().flush();
-    backend.state::<Arc<UiStorage>>().flush();
-    backend.state::<Arc<ViewMemory>>().flush();
-    backend.state::<Arc<agents::outbox::Outbox>>().sync();
-    backend.state::<Arc<agents::starts::Starts>>().sync();
-    #[cfg(desktop)]
-    beep_node::kill_tasks();
+    app.state::<Running>().flush();
 }
 
 #[cfg(test)]

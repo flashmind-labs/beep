@@ -18,6 +18,7 @@ pub mod palette_store;
 pub mod platform;
 pub mod projects;
 pub mod settings;
+mod start;
 pub mod store;
 pub mod targets;
 #[cfg(all(test, desktop))]
@@ -27,8 +28,9 @@ pub mod usage;
 pub mod views;
 pub mod voice_usage;
 
-pub use commands::{Ran, known, run};
+pub use commands::{Ran, known, run, unmanaged};
 pub use host::{
     Answer, App, Body, Call, Channel, ChannelMaker, Dirs, FromCall, HostEvent, OpenTarget, Reply,
     Sink, State, View,
 };
+pub use start::{Capabilities, Parts, Running, closed, prepare, start};

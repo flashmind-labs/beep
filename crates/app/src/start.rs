@@ -1,0 +1,371 @@
+//! Building every shared state and task, in order, for both hosts, and stopping them.
+//! Entry points: `prepare`, `start`, `closed`.
+
+use crate::{
+    App, State, agents,
+    beep::{
+        identity,
+        state::{Prefs, StateFile},
+    },
+    fleet::{self, Fleet},
+    machines, notes, notices, palette, palette_store, projects, settings,
+    store::{
+        on_screen::OnScreen, ui_storage::UiStorage, view_cache::ViewCache, view_memory::ViewMemory,
+    },
+    views::{self, Views},
+    voice_usage::{self, VoiceUsage},
+};
+#[cfg(desktop)]
+use beep_node::{link::Protocol, machine::service::logs::Logs};
+use beep_proto::port::bind_endpoint;
+use iroh::Endpoint;
+use serde::Serialize;
+use std::sync::Arc;
+use tokio::runtime::Handle;
+
+/// What a host's build can do, as its pages ask for it.
+#[derive(Clone, Copy, Serialize)]
+pub struct Capabilities {
+    pub local_host: bool,
+    pub metrics_recording: bool,
+    pub autostart: bool,
+    pub image_clipboard: bool,
+    pub desktop_control: bool,
+    pub option_taps: bool,
+    /// The page runs on the computer whose files these are: open, reveal, editors, save folder.
+    pub native_files: bool,
+    pub syncthing: bool,
+    pub plugins: bool,
+    /// Forwarded ports open on the computer the page runs on.
+    pub forwards: bool,
+}
+
+pub fn build_capabilities(capabilities: State<Capabilities>) -> Capabilities {
+    *capabilities
+}
+
+/// What `start` takes from its host.
+pub struct Parts {
+    /// The device's name in the mesh. A phone joins under the name it is paired with.
+    pub name: String,
+    pub version: &'static str,
+    pub capabilities: Capabilities,
+    /// Where the host serves the previews of agents' pages from.
+    pub preview_origin: String,
+    /// What this computer's node serves besides the node's own, such as desktop control.
+    #[cfg(desktop)]
+    pub extra: Vec<Arc<dyn Protocol>>,
+    /// The host's own log, which the embedded node logs to.
+    #[cfg(desktop)]
+    pub logs: Option<Logs>,
+}
+
+/// The shared part of the app while it runs.
+pub struct Running {
+    app: App,
+    endpoint: Endpoint,
+}
+
+/// Manages what a window asks for as soon as it opens: the UI storage its page is seeded with,
+/// and what each window was told about showing. A host that opens windows before `start` calls
+/// it first; `start` calls it otherwise.
+pub fn prepare(app: &App) -> anyhow::Result<()> {
+    if app.try_state::<Arc<UiStorage>>().is_some() {
+        return Ok(());
+    }
+
+    #[cfg(all(unix, desktop))]
+    beep_node::machine::raise_open_files();
+    let dir = identity::data_dir(app)?;
+    app.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
+    app.manage(OnScreen::default());
+
+    Ok(())
+}
+
+/// Opens what the app keeps, joins the mesh and starts every shared task. The tasks run on the
+/// runtime this is awaited on.
+pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
+    prepare(app)?;
+    app.manage(parts.capabilities);
+    app.manage(agents::artifacts::Pages::default());
+    app.manage(agents::artifacts::PreviewOrigin(parts.preview_origin));
+
+    // What the last run kept, and the endpoint.
+    let runtime = Handle::current();
+    let dir = identity::data_dir(app)?;
+    let cache = app.dirs().cache.clone();
+    let identity = identity::load_or_create(&dir.join("identity.key"))?;
+    let prefs = Prefs::load(StateFile::new(dir.join("state.json")));
+    let views = Arc::new(ViewCache::load(
+        dir.join("views.json"),
+        parts.version,
+        runtime.clone(),
+    ));
+    app.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
+
+    let palette_store = palette_store::PaletteStore::load(&views);
+    app.manage(palette::PaletteCache::load(&palette_store)?);
+    app.manage(palette_store);
+    #[cfg(desktop)]
+    app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
+    app.manage(views.clone());
+    app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
+        dir.join("transcripts"),
+    )));
+    app.manage(Arc::new(agents::outbox::Outbox::load(
+        dir.join("outbox"),
+        cache.join("outbox"),
+        runtime.clone(),
+    )));
+    app.manage(Arc::new(agents::starts::Starts::load(
+        dir.join("starts"),
+        cache.join("starts"),
+        runtime.clone(),
+    )));
+    let endpoint = bind_endpoint(
+        identity::secret_key(&identity),
+        beep_mesh::transport_config(),
+    )
+    .await?;
+    app.manage(prefs);
+
+    // This computer's node, and the mesh it is in, which opens in the background. The files
+    // the app uploads are served to the nodes that fetch them.
+    let uploads = agents::uploads::Uploads::new(cache.join("chat-files"));
+    let upload_server: Arc<dyn iroh::protocol::DynProtocolHandler> = Arc::new(uploads.server());
+    #[cfg(desktop)]
+    let machine = machines::this_mac::Machine::new(
+        &endpoint,
+        &dir.join("node"),
+        parts.name,
+        Some(projects::agent::tools(app)),
+        parts.extra,
+        parts.logs,
+    );
+    #[cfg(desktop)]
+    let fleet = Arc::new(
+        Fleet::new(
+            endpoint.clone(),
+            &dir.join("node"),
+            machine.name(),
+            machine.offers(),
+        )
+        .await
+        .with_uploads(upload_server),
+    );
+    // A phone embeds no node: it observes the mesh a desktop pairs it with, if any.
+    #[cfg(mobile)]
+    let machine = machines::this_mac::Machine;
+    #[cfg(mobile)]
+    let fleet = {
+        let mesh = dir.join("workspace").join(endpoint.id().to_string());
+        Arc::new(Fleet::observer(endpoint.clone(), &mesh).with_uploads(upload_server))
+    };
+    app.manage(fleet.clone());
+    app.manage(fleet::session_lists::SessionLists::start(
+        app.clone(),
+        fleet.clone(),
+    ));
+    let opened_files = cache.join("agent-files");
+    let files = uploads.cache.clone();
+    app.manage(files.clone());
+    app.manage(uploads);
+    tokio::spawn(async move {
+        loop {
+            agents::media::sweep_open_files(&opened_files).await;
+            files.sweep().await;
+            tokio::time::sleep(agents::media::SWEEP_EVERY).await;
+        }
+    });
+
+    // What the projects pages read, kept for the run of the app.
+    let session = beep_fleet::Session::new(
+        fleet.reach().clone(),
+        beep_fleet::Options {
+            usage_file: Some(dir.join("usage.msgpack")),
+            ..beep_fleet::Options::default()
+        },
+    )?;
+    let mut changes = session.changes().expect("taken once at startup");
+    let followed = app.clone();
+    tokio::spawn(async move {
+        while let Some(changed) = changes.recv().await {
+            projects::live::changed(&followed, changed);
+        }
+    });
+    app.manage(session.clone());
+    app.manage(Arc::new(VoiceUsage::load(
+        dir.join("voice-usage.json"),
+        runtime.clone(),
+    )));
+    let opening = fleet.clone();
+    tokio::spawn(async move { opening.run().await });
+    app.manage(machine);
+    app.manage(machines::list::MachineLists::default());
+    app.manage(machines::add::Tickets::default());
+    app.manage(machines::forwards::Forwards::default());
+    app.manage(agents::files_live::FilesLive::default());
+
+    // The mirror of the sessions, and the views drawn of it.
+    let mirror = fleet::session_mirror::SessionMirror::start(
+        fleet::session_mirror::Desk {
+            app: app.clone(),
+            fleet: fleet.clone(),
+        },
+        fleet::session_mirror::kept(&views),
+    );
+    let kept = views.clone();
+    tokio::spawn(fleet::session_mirror::keep(mirror.watch(), move |rows| {
+        fleet::session_mirror::save(&kept, rows)
+    }));
+    let (views_signal, changes) = fleet::view_signal::ViewSignal::new();
+    app.manage(views_signal);
+    tokio::spawn(views::follow_rows(app.clone(), mirror.watch()));
+    app.state::<fleet::session_lists::SessionLists>()
+        .follow(mirror.watch());
+    app.manage(Arc::new(mirror));
+    app.manage(projects::live::Followed::default());
+    app.manage(projects::team_live::TeamLive::default());
+    app.manage(notices::Looks::default());
+    app.manage(settings::gh_sign_in::GhSignIn::default());
+    app.manage(agents::accounts::ClaudeSignIn::default());
+    app.manage(agents::kept_transcripts::AgentsShown::default());
+    app.manage(agents::follow::Follows::default());
+    app.manage(fleet::events::Events::default());
+    app.manage(fleet::outbox::WindowOutbox::new(fleet.me));
+    app.manage(Views::new(
+        app.state::<fleet::outbox::WindowOutbox>().wants(),
+        runtime.clone(),
+    ));
+    // What it applies is managed above: a change handled before that would panic it.
+    tokio::spawn(views::follow_changes(app.clone(), changes));
+    tokio::spawn(agents::files_live::follow(app.clone()));
+    views::listen(app);
+    app.manage(Arc::new(notes::Notes::load(
+        dir.join("notes.json"),
+        runtime,
+    )));
+
+    // Reads at once, and notes what it finds: the notes are managed above.
+    let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(notices::follow_reads(app.clone(), forge_read));
+    tokio::spawn(projects::git_items::forge_source(
+        app.clone(),
+        app.state::<fleet::outbox::WindowOutbox>().forge(),
+        forge_reads,
+    ));
+    tokio::spawn(
+        session
+            .clone()
+            .follow_usage(app.state::<fleet::outbox::WindowOutbox>().usage()),
+    );
+    app.manage(machines::terminals::Attached::default());
+    app.manage(machines::devices::Attached::default());
+    app.state::<machines::this_mac::Machine>().start();
+    app.state::<machines::this_mac::Machine>()
+        .sync(&app.state::<Prefs>());
+
+    // Messages kept from the last run go once their machines answer.
+    agents::outbox::resume(app);
+    // Starts kept from the last run go once their machines are online.
+    agents::starts::resume(app);
+
+    let (following, direct) = fleet::alerts::start(fleet.clone());
+    tokio::spawn(following);
+    tokio::spawn(notices::serve(app.clone(), direct));
+    tokio::spawn(palette::lists::follow(app.clone()));
+    tokio::spawn(voice_usage::follow(app.clone()));
+    #[cfg(desktop)]
+    tokio::spawn(machines::node_updates::follow(app.clone()));
+    // A tray follows the `agents` rows, which no window pauses: the nodes keep pushing them
+    // while every window is hidden.
+    #[cfg(desktop)]
+    tokio::spawn(fleet::events::hold_tray(app.clone()));
+    tokio::spawn(notices::follow_waiting(app.clone()));
+    tokio::spawn(settings::skill_libraries::follow(
+        fleet.clone(),
+        session.clone(),
+    ));
+    tokio::spawn(notices::follow(app.clone(), fleet.clone(), session));
+    tokio::spawn(projects::team_live::follow(app.clone(), fleet.clone()));
+    tokio::spawn(notes::follow_reads(app.clone(), fleet.clone()));
+    tokio::spawn(agents::sessions::follow_titles(app.clone(), fleet));
+
+    Ok(Running {
+        app: app.clone(),
+        endpoint,
+    })
+}
+
+/// Ends all that a closed page or window held: its view, follows, outbox interests, terminals,
+/// devices and runs. Both hosts call it: when a window is destroyed on the desktop, and when a
+/// page is gone on the web.
+pub fn closed(app: &App, label: &str) {
+    app.close_view(label);
+    app.state::<agents::kept_transcripts::AgentsShown>()
+        .clear(label);
+    app.state::<agents::follow::Follows>().clear(label);
+    app.state::<fleet::outbox::WindowOutbox>().clear(label);
+    app.state::<projects::live::Followed>().clear(label);
+    app.state::<projects::team_live::TeamLive>()
+        .clear(app, label);
+    app.state::<fleet::session_lists::SessionLists>()
+        .closed(label);
+    app.state::<machines::terminals::Attached>().clear(label);
+    app.state::<machines::devices::Attached>().clear(label);
+    app.state::<OnScreen>().clear(label);
+}
+
+impl Running {
+    /// The endpoint this device is on, for a host that reports on it.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Saves what a quit must not lose and stops the rest, which the returned future waits for:
+    /// what is open is noted for the next start, the mesh stops and the sign-ins end. A host
+    /// that stops waiting still calls `flush`.
+    pub fn begin_stop(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let app = &self.app;
+        app.state::<Prefs>().save();
+        fleet::session_mirror::save(
+            &app.state::<Arc<ViewCache>>(),
+            &app.state::<Arc<fleet::session_mirror::SessionMirror>>()
+                .current()
+                .sessions(),
+        );
+        let claude = app
+            .state::<agents::accounts::ClaudeSignIn>()
+            .stop_and_wait();
+        let gh = app.state::<settings::gh_sign_in::GhSignIn>().stop_on_quit();
+        let fleet = app.state::<Arc<Fleet>>().inner().clone();
+        let noting = app.state::<machines::this_mac::Machine>().quit();
+
+        async move {
+            tokio::join!(noting, fleet.stop(), claude, gh);
+        }
+    }
+
+    /// Writes what is kept in memory, the last thing a quit does.
+    pub fn flush(&self) {
+        let app = &self.app;
+        app.state::<Arc<ViewCache>>().flush();
+        app.state::<Arc<UiStorage>>().flush();
+        app.state::<Arc<ViewMemory>>().flush();
+        app.state::<Arc<agents::outbox::Outbox>>().sync();
+        app.state::<Arc<agents::starts::Starts>>().sync();
+        #[cfg(desktop)]
+        beep_node::kill_tasks();
+    }
+
+    /// `begin_stop`, waited for, then `flush`.
+    pub async fn stop(self) {
+        self.begin_stop().await;
+        self.flush();
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/start.rs"]
+mod tests;

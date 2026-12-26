@@ -29,7 +29,7 @@ pub mod this_mac {
     impl Machine {
         pub fn start(&self) {}
         #[allow(clippy::manual_async_fn)]
-        pub fn quit(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        pub fn quit(&self) -> impl std::future::Future<Output = ()> + Send + 'static + use<> {
             async {}
         }
         pub fn name(&self) -> &str {

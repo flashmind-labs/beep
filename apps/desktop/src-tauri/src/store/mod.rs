@@ -1,6 +1,6 @@
 //! What this host keeps on disk beside the backend's own stores, and its window labels.
 
-pub(crate) use beep_app::store::{lock, on_screen, view_cache, write_part};
+pub(crate) use beep_app::store::{lock, on_screen, write_part};
 pub(crate) mod window_label;
 #[cfg(desktop)]
 pub(crate) mod window_session;

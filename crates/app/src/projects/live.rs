@@ -133,6 +133,13 @@ impl Followed {
         self.remove(window, None);
     }
 
+    #[cfg(test)]
+    pub(crate) fn holds(&self, window: &str) -> bool {
+        lock(&self.tasks)
+            .iter()
+            .any(|following| following.windows.contains(window))
+    }
+
     fn remove(&self, window: &str, project_id: Option<Uuid>) {
         let mut tasks = lock(&self.tasks);
 

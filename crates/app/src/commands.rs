@@ -4,8 +4,8 @@ use crate::{
     agents,
     error::DesktopError,
     fleet, home,
-    host::{Call, FromCall, Reply},
-    machines, notes, palette, projects, settings, store, usage,
+    host::{App, Call, FromCall, Reply},
+    machines, notes, palette, projects, settings, start, store, usage,
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -57,13 +57,74 @@ fn refused(command: &str, error: DesktopError) -> Ran {
     Ran::Now(Err(Value::String(format!("command `{command}`: {error}"))))
 }
 
-/// Defines `known` and `run` over the listed commands: each entry is a path and its
+/// A command's function, by the types of its parameters.
+trait Parameters<Types> {
+    /// The states it takes that `app` does not hold.
+    fn unmanaged(app: &App) -> Vec<&'static str>;
+}
+
+macro_rules! parameters {
+    ($($name:ident)*) => {
+        impl<Function, Output, $($name: FromCall),*> Parameters<($($name,)*)> for Function
+        where
+            Function: Fn($($name),*) -> Output,
+        {
+            fn unmanaged(app: &App) -> Vec<&'static str> {
+                let _ = app;
+                let states: &[Option<&'static str>] = &[$($name::unmanaged(app)),*];
+                states.iter().copied().flatten().collect()
+            }
+        }
+    };
+}
+
+parameters!();
+parameters!(A);
+parameters!(A B);
+parameters!(A B C);
+parameters!(A B C D);
+parameters!(A B C D E);
+parameters!(A B C D E F);
+parameters!(A B C D E F G);
+parameters!(A B C D E F G H);
+parameters!(A B C D E F G H I);
+parameters!(A B C D E F G H I J);
+parameters!(A B C D E F G H I J K);
+parameters!(A B C D E F G H I J K L);
+parameters!(A B C D E F G H I J K L M);
+parameters!(A B C D E F G H I J K L M N);
+parameters!(A B C D E F G H I J K L M N O);
+parameters!(A B C D E F G H I J K L M N O P);
+
+/// The states the command `_function` takes that `app` does not hold.
+fn unmanaged_by<Types, Function: Parameters<Types>>(
+    _function: &Function,
+    app: &App,
+) -> Vec<&'static str> {
+    Function::unmanaged(app)
+}
+
+/// Defines `known`, `run` and `unmanaged` over the listed commands: each entry is a path and its
 /// parameter names. An entry without `async` runs inline, in the order its caller
 /// sent it.
 macro_rules! commands {
     ($($($path:ident)::+ ($($arg:ident),*) $($later:ident)?),* $(,)?) => {
         pub fn known(name: &str) -> bool {
             [$(commands!(@name $($path)+)),*].contains(&name)
+        }
+
+        /// Each state a command takes that `app` does not hold, as `command: type`. None
+        /// after `start`.
+        pub fn unmanaged(app: &App) -> Vec<String> {
+            let mut missing = Vec::new();
+
+            $(
+                let name = commands!(@name $($path)+);
+                let states = unmanaged_by(&$($path)::+, app);
+                missing.extend(states.into_iter().map(|state| format!("{name}: {state}")));
+            )*
+
+            missing
         }
 
         /// Runs command `name`, which `known` answers for.
@@ -400,6 +461,7 @@ commands! {
     palette::lists::center_palette_index(app, cache),
     palette::lists::center_palette_refresh(app) async,
     usage::usage_get(fleet, voice, refresh) async,
+    start::build_capabilities(capabilities),
 }
 
 #[cfg(test)]

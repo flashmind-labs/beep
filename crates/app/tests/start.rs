@@ -1,0 +1,109 @@
+//! The app started as a host starts it, on folders of its own.
+#![cfg(not(any(target_os = "android", target_os = "ios")))]
+
+use beep_app::{
+    App, Capabilities, Dirs, Parts, Running, fleet::Fleet, settings::app::HostFacts, start,
+    unmanaged,
+};
+use beep_mesh::DeviceKind;
+use beep_proto::node::desktop::Permissions;
+use std::{
+    path::Path,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
+
+/// One app at a time: it keeps some things for the whole process. Taking the lock the first
+/// time gives the process a home of its own, since a started app writes skills and settings
+/// there.
+static ONE: LazyLock<(Mutex<()>, tempfile::TempDir)> = LazyLock::new(|| {
+    let home = tempfile::tempdir().expect("a home folder");
+    // SAFETY: every test takes this lock before anything reads the environment, and waits
+    // here until it is set.
+    unsafe {
+        std::env::set_var("HOME", home.path());
+    }
+    (Mutex::new(()), home)
+});
+
+fn parts() -> Parts {
+    Parts {
+        name: "build-box".into(),
+        version: "0.0.0",
+        capabilities: Capabilities {
+            local_host: true,
+            metrics_recording: false,
+            autostart: false,
+            image_clipboard: false,
+            desktop_control: false,
+            option_taps: false,
+            native_files: false,
+            syncthing: false,
+            plugins: false,
+            forwards: false,
+        },
+        preview_origin: "https://beep.example.com/preview/".into(),
+        extra: Vec::new(),
+        logs: None,
+    }
+}
+
+/// Starts an app on `root`, as a host does, and does `with` it before stopping it.
+fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let out = runtime.block_on(async {
+        let dirs = Dirs {
+            data: root.join("data"),
+            cache: root.join("cache"),
+            home: root.join("home"),
+            downloads: root.join("downloads"),
+        };
+        let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
+        app.manage(HostFacts {
+            version: "0.0.0".into(),
+            autostart: |_| false,
+            permissions: Permissions::default,
+            looking_at: |_| Vec::new(),
+        });
+        let running: Running = start(&app, parts()).await.expect("the app starts");
+        let out = with(&app).await;
+        running.stop().await;
+        out
+    });
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    out
+}
+
+#[test]
+fn start_makes_a_mesh_of_one_and_stop_saves_it() {
+    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = tempfile::tempdir().expect("a folder");
+    let mesh_of_one = async |app: &App| {
+        let fleet = app.state::<Arc<Fleet>>();
+        let mesh = fleet.ready().await.expect("a mesh");
+        let devices = mesh.devices();
+
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].device.kind, DeviceKind::Desktop);
+        assert_eq!(devices[0].device.name, "build-box");
+        mesh.id()
+    };
+
+    let first = started(root.path(), mesh_of_one);
+    let again = started(root.path(), mesh_of_one);
+
+    assert_eq!(first, again);
+}
+
+#[test]
+fn every_command_has_its_state() {
+    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = tempfile::tempdir().expect("a folder");
+
+    let missing = started(root.path(), async |app| unmanaged(app));
+
+    assert_eq!(missing, Vec::<String>::new());
+}
