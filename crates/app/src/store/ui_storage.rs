@@ -225,19 +225,6 @@ async fn write_later(storage: Arc<UiStorage>) {
     }
 }
 
-fn emit_other_windows(app: &App, sender: &str, payload: StorageChanged) {
-    let Ok(payload) = serde_json::to_value(payload) else {
-        return;
-    };
-    let payload = Arc::new(payload);
-
-    for view in app.views() {
-        if view.label() != sender {
-            view.emit(CHANGED_EVENT, &payload);
-        }
-    }
-}
-
 /// Every persisted UI storage entry, loaded once per window.
 pub fn ui_storage_all(storage: State<Arc<UiStorage>>) -> BTreeMap<String, String> {
     storage.all()
@@ -257,9 +244,9 @@ pub fn ui_storage_set(
         tokio::spawn(write_later(storage.inner().clone()));
     }
     if changed {
-        emit_other_windows(
-            &app,
+        app.emit_others(
             window.label(),
+            CHANGED_EVENT,
             StorageChanged {
                 key,
                 value: Some(value),
@@ -282,7 +269,11 @@ pub fn ui_storage_remove(
         tokio::spawn(write_later(storage.inner().clone()));
     }
     if removed {
-        emit_other_windows(&app, window.label(), StorageChanged { key, value: None });
+        app.emit_others(
+            window.label(),
+            CHANGED_EVENT,
+            StorageChanged { key, value: None },
+        );
     }
     Ok(())
 }
@@ -306,9 +297,9 @@ pub fn ui_storage_import(
         tokio::spawn(write_later(storage.inner().clone()));
     }
     for (key, value) in added {
-        emit_other_windows(
-            &app,
+        app.emit_others(
             window.label(),
+            CHANGED_EVENT,
             StorageChanged {
                 key,
                 value: Some(value),

@@ -215,19 +215,6 @@ async fn write_later(memory: Arc<ViewMemory>) {
     }
 }
 
-fn emit_other_windows(app: &App, sender: &str, event: &'static str, payload: impl Serialize) {
-    let Ok(payload) = serde_json::to_value(payload) else {
-        return;
-    };
-    let payload = Arc::new(payload);
-
-    for view in app.views() {
-        if view.label() != sender {
-            view.emit(event, &payload);
-        }
-    }
-}
-
 /// Every persisted view-memory entry, loaded once per window.
 pub fn view_memory_all(memory: State<Arc<ViewMemory>>) -> BTreeMap<String, Value> {
     memory.all()
@@ -247,12 +234,7 @@ pub fn view_memory_set(
         tokio::spawn(write_later(memory.inner().clone()));
     }
     if changed {
-        emit_other_windows(
-            &app,
-            window.label(),
-            CHANGED_EVENT,
-            MemoryChanged { key, value },
-        );
+        app.emit_others(window.label(), CHANGED_EVENT, MemoryChanged { key, value });
     }
     Ok(())
 }
@@ -276,12 +258,7 @@ pub fn view_memory_import(
         tokio::spawn(write_later(memory.inner().clone()));
     }
     for (key, value) in added {
-        emit_other_windows(
-            &app,
-            window.label(),
-            CHANGED_EVENT,
-            MemoryChanged { key, value },
-        );
+        app.emit_others(window.label(), CHANGED_EVENT, MemoryChanged { key, value });
     }
     Ok(())
 }
@@ -303,7 +280,7 @@ pub fn view_memory_forget(
     if schedule {
         tokio::spawn(write_later(memory.inner().clone()));
     }
-    emit_other_windows(&app, window.label(), FORGOTTEN_EVENT, prefix);
+    app.emit_others(window.label(), FORGOTTEN_EVENT, prefix);
     Ok(())
 }
 

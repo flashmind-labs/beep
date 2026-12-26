@@ -232,7 +232,7 @@ fn a_hidden_view_gets_only_the_latest_value_once_shown() {
 #[test]
 fn listeners_hear_what_the_app_and_its_views_send() {
     let host = Host::new();
-    let (a, heard_a) = host.view("a", shown());
+    let (_, heard_a) = host.view("a", shown());
     let (_, heard_b) = host.view("b", shown());
     let heard = Heard::default();
     let kept = heard.clone();
@@ -243,7 +243,7 @@ fn listeners_hear_what_the_app_and_its_views_send() {
     });
 
     host.app.emit("reconnected", 1).expect("sent");
-    assert!(a.emit("reconnected", &Arc::new(json!(2))));
+    host.app.emit_others("b", "reconnected", 2);
     host.app.close_view("b");
     host.app.emit("other", 3).expect("sent");
 

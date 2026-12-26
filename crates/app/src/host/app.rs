@@ -120,7 +120,7 @@ impl App {
         let mut views = lock(&self.0.views);
         // Commands the window holds open must end with it, whichever view they took.
         let closed = views.get(label).map(View::closer).unwrap_or_default();
-        let view = View::new(label, sink, self.0.listeners.clone(), closed);
+        let view = View::new(label, sink, closed);
         views.insert(label.to_owned(), view.clone());
         view
     }
@@ -160,12 +160,33 @@ impl App {
         }
     }
 
+    /// Sends `event` to every view but `sender`'s, and tells the listeners once of it.
+    pub(crate) fn emit_others(&self, sender: &str, event: &'static str, payload: impl Serialize) {
+        let Ok(payload) = serde_json::to_value(payload) else {
+            return;
+        };
+        let payload = Arc::new(payload);
+        let others: Vec<View> = self
+            .views()
+            .into_iter()
+            .filter(|view| view.label() != sender)
+            .collect();
+
+        for view in &others {
+            view.send(event, &payload);
+        }
+
+        if !others.is_empty() {
+            self.hear(event, &payload);
+        }
+    }
+
     /// Tells the app's listeners of an event that was sent to chosen views.
     pub(crate) fn hear(&self, event: &str, payload: &Value) {
         self.0.listeners.hear(event, payload);
     }
 
-    /// Calls `heard` with each payload of `event` the app or one of its views sends.
+    /// Calls `heard` once with each payload of `event` the app sends.
     pub fn listen(&self, event: &'static str, heard: impl Fn(&Value) + Send + Sync + 'static) {
         self.0.listeners.add(event, Arc::new(heard));
     }

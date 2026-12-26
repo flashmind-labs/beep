@@ -149,3 +149,49 @@ async fn burst_of_writes_flushes_once_after_debounce() {
     );
     cleanup(&saved);
 }
+
+#[tokio::test]
+async fn the_app_hears_once_of_a_change_the_other_windows_are_told_of() {
+    use crate::{App, Dirs, Sink};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let path = path();
+    let storage = Arc::new(UiStorage::load(path.clone()));
+    let dirs = Dirs {
+        data: Default::default(),
+        cache: Default::default(),
+        home: Default::default(),
+        downloads: Default::default(),
+    };
+    let app = App::new(dirs, tokio::sync::mpsc::unbounded_channel().0);
+    app.manage(storage);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let [sender, ..] = ["a", "b", "c"].map(|label| {
+        let sent = sent.clone();
+        app.open_view(
+            label,
+            Sink {
+                emit: Box::new(move |_, _| {
+                    sent.fetch_add(1, Ordering::Relaxed);
+                    true
+                }),
+                visible: Box::new(|| true),
+            },
+        )
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    app.listen(CHANGED_EVENT, move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let key = "beep.skin".to_owned();
+    ui_storage_set(app.clone(), sender, app.state(), key, "nord".to_owned()).expect("set");
+
+    assert_eq!(sent.load(Ordering::Relaxed), 2);
+    assert_eq!(heard.load(Ordering::Relaxed), 1);
+    cleanup(&app.state::<Arc<UiStorage>>());
+}

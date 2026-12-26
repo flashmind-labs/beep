@@ -25,7 +25,6 @@ pub struct Sink {
 pub struct View {
     label: Arc<str>,
     sink: Arc<Sink>,
-    listeners: Arc<Listeners>,
     closed: Closed,
 }
 
@@ -34,11 +33,10 @@ pub struct View {
 pub(super) struct Closed(Arc<watch::Sender<bool>>);
 
 impl View {
-    pub(super) fn new(label: &str, sink: Sink, listeners: Arc<Listeners>, closed: Closed) -> Self {
+    pub(super) fn new(label: &str, sink: Sink, closed: Closed) -> Self {
         Self {
             label: label.into(),
             sink: Arc::new(sink),
-            listeners,
             closed,
         }
     }
@@ -61,19 +59,11 @@ impl View {
         &self.label
     }
 
-    /// Sends `event` to this window, and to the app's listeners. False when the
-    /// window did not take it.
-    pub fn emit(&self, event: &'static str, payload: &Arc<Value>) -> bool {
-        let sent = self.send(event, payload);
-        self.listeners.hear(event, payload);
-        sent
-    }
-
     pub fn is_visible(&self) -> bool {
         (self.sink.visible)()
     }
 
-    /// Sends `event` to this window only.
+    /// Sends `event` to this window only: the app tells its listeners itself.
     pub(crate) fn send(&self, event: &'static str, payload: &Arc<Value>) -> bool {
         (self.sink.emit)(event, payload)
     }
