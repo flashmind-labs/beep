@@ -20,6 +20,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::runtime::Handle;
 
 /// Raised whenever the file's own layout changes.
 const FORMAT: u32 = 1;
@@ -70,12 +71,15 @@ pub struct ViewCache {
     unsaved: AtomicUsize,
     /// Held while the file is written, so an older write never lands last.
     saving: Mutex<()>,
+    /// Where the writer waits and writes: a view is also kept from threads of the
+    /// host that are outside it.
+    runtime: Handle,
 }
 
 impl ViewCache {
     /// Reads the file at `path`, written by app version `app`. A missing,
     /// unreadable or outdated one starts empty.
-    pub fn load(path: PathBuf, app: &str) -> Self {
+    pub fn load(path: PathBuf, app: &str, runtime: Handle) -> Self {
         let views = match read(&path, app) {
             Ok(views) => views,
             Err(e) => {
@@ -89,6 +93,7 @@ impl ViewCache {
             views: Mutex::new(views),
             unsaved: AtomicUsize::new(0),
             saving: Mutex::new(()),
+            runtime,
         }
     }
 
@@ -225,7 +230,7 @@ pub fn cache_view<T: Serialize>(cache: &Arc<ViewCache>, view: View, value: &T) {
     };
 
     if cache.put(view, value) {
-        tokio::spawn(write_later(cache.clone()));
+        cache.runtime.spawn(write_later(cache.clone()));
     }
 }
 

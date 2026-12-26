@@ -792,6 +792,7 @@ fn setup(
     let views = Arc::new(store::view_cache::ViewCache::load(
         dir.join("views.json"),
         env!("CARGO_PKG_VERSION"),
+        tauri::async_runtime::handle().inner().clone(),
     ));
     backend.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
 

@@ -74,10 +74,13 @@ impl App {
     ///
     /// When a `T` is held already: two owners of one state is a bug.
     pub fn manage<T: Send + Sync + 'static>(&self, value: T) {
-        let held = lock(&self.0.states)
-            .insert(TypeId::of::<T>(), Arc::new(value))
-            .is_some();
-        assert!(!held, "{} is managed already", type_name::<T>());
+        let mut states = lock(&self.0.states);
+        assert!(
+            !states.contains_key(&TypeId::of::<T>()),
+            "{} is managed already",
+            type_name::<T>()
+        );
+        states.insert(TypeId::of::<T>(), Arc::new(value));
     }
 
     /// The held `T`.

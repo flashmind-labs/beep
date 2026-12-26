@@ -67,6 +67,8 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 which.workspace = true
 
 [dev-dependencies]
+# The mock runtime, for windows without a display.
+tauri = { workspace = true, features = ["test"] }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 yawc.workspace = true

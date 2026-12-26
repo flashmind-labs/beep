@@ -583,6 +583,7 @@ enum Tell {
 /// Tells page `label` whether its window is on screen.
 fn tell<R: Runtime>(app: &AppHandle<R>, label: &str, shown: bool, when: Tell) {
     let changed = app
+        .state::<App>()
         .try_state::<OnScreen>()
         .is_none_or(|told| told.record(label, shown));
 

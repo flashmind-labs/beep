@@ -18,7 +18,7 @@ use tracing_appender::{
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::{EnvFilter, fmt::MakeWriter};
 
-const LOG_FILTER: &str = "info,beep_desktop=debug,beep_desktop_lib::fleet::events=info,\
+const LOG_FILTER: &str = "info,beep_desktop=debug,beep_app=debug,beep_desktop_lib::fleet::events=info,\
                           beep_node::link::events=warn,plugin=info,iroh=warn,iroh::protocol=info,noq=error,n0=warn,\
                           netwatch=error,netdev=warn,portmapper=warn,igd_next=warn,\
                           notify::inotify=warn";

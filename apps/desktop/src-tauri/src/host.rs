@@ -4,7 +4,8 @@
 use crate::error::DesktopError;
 use anyhow::Context;
 use beep_app::{
-    App, Body, Call, Channel, ChannelMaker, Dirs, Ran, Reply, Sink, store::ui_storage::UiStorage,
+    App, Body, Call, Channel, ChannelMaker, Dirs, Ran, Reply, Sink, View,
+    store::ui_storage::UiStorage,
 };
 use serde_json::{Map, Value};
 use std::{str::FromStr, sync::Arc};
@@ -76,7 +77,7 @@ pub(crate) fn dispatch(app: &App, invoke: Invoke) -> Option<Invoke> {
         message, resolver, ..
     } = invoke;
     let webview = message.webview();
-    let Some(view) = app.view(webview.label()) else {
+    let Some(view) = view_of(app, webview.app_handle(), webview.label()) else {
         resolver.reject(format!("window {} has no view", webview.label()));
         return None;
     };
@@ -99,6 +100,24 @@ pub(crate) fn dispatch(app: &App, invoke: Invoke) -> Option<Invoke> {
     }
 
     None
+}
+
+/// The view of window `label`, opened now when the window calls before its builder
+/// has returned. `None` for a destroyed window.
+fn view_of<R: Runtime>(app: &App, handle: &AppHandle<R>, label: &str) -> Option<View> {
+    if let Some(view) = app.view(label) {
+        return Some(view);
+    }
+
+    open_view(app, &handle.get_webview_window(label)?);
+
+    // Tauri drops a destroyed window before its handler closes the view: a window
+    // gone since the lookup above would otherwise keep one.
+    if handle.get_webview_window(label).is_none() {
+        app.close_view(label);
+    }
+
+    app.view(label)
 }
 
 /// Seeds a window's page with the UI storage held now.
@@ -151,3 +170,7 @@ fn answer(resolver: InvokeResolver<tauri::Wry>, result: Result<Reply, Value>) {
         Err(error) => resolver.reject(error),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/host.rs"]
+mod tests;

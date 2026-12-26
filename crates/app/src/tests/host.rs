@@ -279,3 +279,14 @@ fn a_channel_argument_sends_on_the_channel_it_names() {
         matches!(&sent[..], [(id, Body::Json(value))] if id == "__CHANNEL__:7" && value == &json!(1))
     );
 }
+
+#[test]
+fn managing_a_state_twice_keeps_the_first() {
+    let host = Host::new();
+    host.app.manage(1_u32);
+
+    let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.app.manage(2_u32)));
+
+    assert!(second.is_err());
+    assert_eq!(*host.app.state::<u32>(), 1);
+}

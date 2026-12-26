@@ -98,7 +98,7 @@ deps base="origin/main":
 # Format, lint and test the desktop app
 desktop-check:
     cd apps/desktop && npm ci --silent && npm run build && npm run check
-    cd apps/desktop/src-tauri && cargo fmt -p beep-desktop --check && cargo clippy -p beep-desktop --all-targets -- -D warnings && cargo test -p beep-desktop
+    cd apps/desktop/src-tauri && cargo fmt -p beep-app -p beep-desktop --check && cargo clippy -p beep-app -p beep-desktop --all-targets -- -D warnings && cargo test -p beep-app -p beep-desktop
     just desktop-smoke
 
 # Start the debug desktop app under a virtual display with scratch data and check setup finishes
