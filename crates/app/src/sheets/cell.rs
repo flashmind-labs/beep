@@ -1,6 +1,6 @@
 //! A cell, a sheet of them and how they are named: what both file formats read into.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::RangeInclusive};
 
 pub const MAX_ROWS: usize = 1_048_576;
 pub const MAX_COLS: usize = 16_384;
@@ -79,6 +79,9 @@ pub struct Sheet {
     /// What was typed since the file was read. Empty text clears the cell.
     pub dirty: BTreeMap<Pos, String>,
     pub(super) formulas_changed: bool,
+    /// The header rows of the sheet's tables. A table names its columns by them, so they are
+    /// not edited here.
+    pub(super) headers: Vec<(usize, RangeInclusive<usize>)>,
 }
 
 impl Sheet {
@@ -98,7 +101,15 @@ impl Sheet {
             col_widths: BTreeMap::new(),
             dirty: BTreeMap::new(),
             formulas_changed: false,
+            headers: Vec::new(),
         }
+    }
+
+    /// Whether `pos` is the header of a table's column.
+    pub fn is_table_header(&self, pos: Pos) -> bool {
+        self.headers
+            .iter()
+            .any(|(row, cols)| *row == pos.0 && cols.contains(&pos.1))
     }
 }
 

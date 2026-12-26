@@ -3282,13 +3282,13 @@ impl BeepWorkspace {
             rel,
             local,
         };
-        if let Some((&id, _)) = self.viewers.iter().find(|(id, viewer)| {
-            self.has_dock_tab(DockTabKind::Document(**id))
-                && viewer
-                    .sheet
-                    .as_ref()
-                    .is_some_and(|sheet| sheet.read(cx).shows(&source))
-        }) {
+        let open = self.viewers.iter().find_map(|(&id, viewer)| {
+            let sheet = viewer.sheet.as_ref()?;
+            (self.has_dock_tab(DockTabKind::Document(id)) && sheet.read(cx).shows(&source))
+                .then(|| (id, sheet.clone()))
+        });
+        if let Some((id, sheet)) = open {
+            sheet.update(cx, |sheet, cx| sheet.refresh(cx));
             self.switch_right_dock(RightDockMode::Document(id), cx);
             return;
         }
@@ -3304,6 +3304,19 @@ impl BeepWorkspace {
         }
         sheet.update(cx, |sheet, cx| sheet.focus(window, cx));
         cx.notify();
+    }
+
+    /// Whether closing the window would lose edits to a file.
+    pub fn has_unsaved_edits(&self, cx: &gpui_kit::App) -> bool {
+        self.files
+            .values()
+            .any(|file| file.file_edit_dirty || file.file_edit_saving)
+            || self.viewers.values().any(|viewer| {
+                viewer
+                    .sheet
+                    .as_ref()
+                    .is_some_and(|sheet| sheet.read(cx).unsaved(cx))
+            })
     }
 
     fn sheet_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {

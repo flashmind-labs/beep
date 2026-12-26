@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +18,9 @@ use std::{
 };
 use uuid::Uuid;
 
-const FILE: &str = "notes.json";
+const FILE: &str = "bell.json";
+/// The list of the desktop app before this one, which it still reads when it runs again.
+const BEFORE: &str = "notes.json";
 /// The most notes kept, newest first.
 const KEEP: usize = 200;
 /// How long a note is kept.
@@ -182,6 +184,60 @@ impl Note {
     }
 }
 
+/// A note as the desktop app before this one keeps it.
+#[derive(Deserialize)]
+struct Before {
+    id: String,
+    kind: NoteKind,
+    title: String,
+    text: String,
+    source: String,
+    at: u64,
+    read: bool,
+    done: bool,
+    #[serde(default)]
+    target: serde_json::Value,
+    #[serde(default)]
+    allow_deny: bool,
+}
+
+/// The notes in the list at `path` that this app shows too.
+fn before(path: &Path) -> Vec<Note> {
+    let words = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|note| serde_json::from_value::<Before>(note).ok())
+        .map(|old| {
+            let target = match old.id.parse::<AgentNoticeKey>() {
+                Ok(key) => Some(NoteTarget::Session {
+                    machine_id: key.machine_id,
+                    session_id: key.session.to_string(),
+                }),
+                Err(_) => words(&old.target["link"])
+                    .map(NoteTarget::Link)
+                    .or_else(|| words(&old.target["projects"]["project"]).map(NoteTarget::Project)),
+            };
+
+            Note {
+                id: old.id,
+                kind: old.kind,
+                title: old.title,
+                text: old.text,
+                source: old.source,
+                at_ms: old.at,
+                read: old.read,
+                done: old.done,
+                allow_deny: old.allow_deny,
+                target,
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -220,13 +276,14 @@ pub(crate) struct Changed {
 }
 
 impl Notes {
-    /// Reads the file in `root`; a missing or unreadable one starts empty.
+    /// Reads the file in `root`, or the list of the app before when there is none. An unreadable
+    /// one starts empty.
     pub(crate) fn load(root: PathBuf) -> Self {
         let path = root.join(FILE);
-        let list: Vec<Note> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let list: Vec<Note> = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => before(&root.join(BEFORE)),
+        };
 
         Self {
             path,
@@ -318,6 +375,11 @@ impl Notes {
                 })
         })
         .any
+    }
+
+    /// The question of the note `id` was answered.
+    pub(crate) fn answered(&self, id: &str) -> bool {
+        self.remove(|note| note.id == id).any
     }
 
     /// Removes the questions `answered` names by session and time.

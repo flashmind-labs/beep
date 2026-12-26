@@ -1,12 +1,13 @@
 //! Excel workbooks. Saving splices the edited cells into the sheet's XML as the file has it,
 //! and copies every other part of the archive without unpacking it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read as _, Write as _};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use anyhow::{Context as _, Result, bail};
-use chrono::{Days, NaiveDate};
+use chrono::{Days, NaiveDate, NaiveTime, Timelike as _};
 use roxmltree::{Document, Node};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -129,15 +130,26 @@ fn placed_cells<'a, 'i>(
     })
 }
 
+/// The number format Excel calls Text.
+const TEXT_FORMAT: u32 = 49;
+
+#[derive(Default)]
 struct Styles {
     /// Whether each cell style index shows a date.
     dates: Vec<bool>,
+    /// Whether each cell style index takes what is typed as text.
+    texts: Vec<bool>,
+    /// The workbook counts days from 1904.
+    date1904: bool,
 }
 
 impl Styles {
-    fn read(text: Option<String>) -> Result<Self> {
+    fn read(text: Option<String>, date1904: bool) -> Result<Self> {
         let Some(text) = text else {
-            return Ok(Self { dates: Vec::new() });
+            return Ok(Self {
+                date1904,
+                ..Self::default()
+            });
         };
         let doc = xml(&text)?;
         let root = doc.root_element();
@@ -147,25 +159,119 @@ impl Styles {
             .filter(|format| format.attribute("formatCode").is_some_and(is_date_format))
             .filter_map(|format| format.attribute("numFmtId")?.parse().ok())
             .collect();
-        let dates = child(root, "cellXfs")
+        let formats: Vec<Option<u32>> = child(root, "cellXfs")
             .into_iter()
             .flat_map(|styles| children(styles, "xf"))
-            .map(|style| {
-                style
-                    .attribute("numFmtId")
-                    .and_then(|id| id.parse::<u32>().ok())
-                    .is_some_and(|id| matches!(id, 14..=22 | 45..=47) || custom.contains(&id))
-            })
+            .map(|style| style.attribute("numFmtId")?.parse().ok())
             .collect();
-        Ok(Self { dates })
+        let is_date = |id: u32| matches!(id, 14..=22 | 45..=47) || custom.contains(&id);
+
+        Ok(Self {
+            dates: formats.iter().map(|id| id.is_some_and(is_date)).collect(),
+            texts: formats.iter().map(|id| *id == Some(TEXT_FORMAT)).collect(),
+            date1904,
+        })
+    }
+
+    fn has(list: &[bool], style: Option<&str>) -> bool {
+        style
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|s| list.get(s).copied())
+            .unwrap_or(false)
     }
 
     fn is_date(&self, style: Option<&str>) -> bool {
-        style
-            .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|s| self.dates.get(s).copied())
-            .unwrap_or(false)
+        Self::has(&self.dates, style)
     }
+
+    /// What `raw` means in a cell of `style` that held `was`: a date stays a day number, and a
+    /// number that is a name, such as `00123`, stays text.
+    fn value<'r>(&self, raw: &'r str, style: Option<&str>, was: Option<&Cell>) -> Value<'r> {
+        let trimmed = raw.trim();
+        let named = || {
+            let digits = trimmed.trim_start_matches(['+', '-']);
+            let zero =
+                digits.starts_with('0') && digits[1..].starts_with(|c: char| c.is_ascii_digit());
+            let long = digits.bytes().all(|b| b.is_ascii_digit()) && digits.len() > 15;
+            zero || long
+                || was.is_some_and(|was| was.kind == CellKind::Text && is_number(was.raw.trim()))
+        };
+
+        if raw.is_empty() {
+            Value::Empty
+        } else if Self::has(&self.texts, style) {
+            Value::Text(raw)
+        } else if self.is_date(style)
+            && let Some(serial) = parse_date(trimmed, self.date1904)
+        {
+            Value::Number(serial.to_string().into())
+        } else if is_number(trimmed) && named() {
+            Value::Text(raw)
+        } else {
+            Value::plain(raw)
+        }
+    }
+}
+
+/// What a cell is written as.
+enum Value<'r> {
+    Empty,
+    Formula(&'r str),
+    Boolean(bool),
+    Number(Cow<'r, str>),
+    Text(&'r str),
+}
+
+impl<'r> Value<'r> {
+    /// What typing `raw` in a plain cell makes.
+    fn plain(raw: &'r str) -> Self {
+        let trimmed = raw.trim();
+        if raw.is_empty() {
+            Self::Empty
+        } else if let Some(formula) = raw.strip_prefix('=') {
+            Self::Formula(formula)
+        } else if is_boolean(trimmed) {
+            Self::Boolean(trimmed.eq_ignore_ascii_case("true"))
+        } else if is_number(trimmed) {
+            Self::Number(trimmed.into())
+        } else {
+            Self::Text(raw)
+        }
+    }
+}
+
+/// The Excel serial day of a date as `format_date` shows it.
+fn parse_date(text: &str, date1904: bool) -> Option<f64> {
+    let (date, time) = match text.split_once(' ') {
+        Some((date, time)) => (date, Some(time.trim())),
+        None => (text, None),
+    };
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let fraction = match time {
+        Some(time) => {
+            let time = NaiveTime::parse_from_str(time, "%H:%M:%S")
+                .or_else(|_| NaiveTime::parse_from_str(time, "%H:%M"))
+                .ok()?;
+            f64::from(time.num_seconds_from_midnight()) / 86_400.0
+        }
+        None => 0.0,
+    };
+
+    let days = if date1904 {
+        date - NaiveDate::from_ymd_opt(1904, 1, 1)?
+    } else {
+        date - NaiveDate::from_ymd_opt(1899, 12, 31)?
+    }
+    .num_days();
+    // The 1900 system counts a 29 February 1900 that never was.
+    let days = if !date1904 && days >= 60 {
+        days + 1
+    } else {
+        days
+    };
+    (0..=2_958_465)
+        .contains(&days)
+        .then_some(days as f64 + fraction)
 }
 
 /// A format with day or time letters and no digit places, outside its quoted words.
@@ -214,7 +320,7 @@ pub fn format_date(serial: f64, date1904: bool) -> String {
     )
 }
 
-fn decode(node: Node<'_, '_>, shared: &[String], styles: &Styles, date1904: bool) -> Cell {
+fn decode(node: Node<'_, '_>, shared: &[String], styles: &Styles) -> Cell {
     let kind = node.attribute("t").unwrap_or("");
     let style = node.attribute("s").map(str::to_owned);
     let value = child(node, "v").map(text_of).unwrap_or_default();
@@ -223,7 +329,7 @@ fn decode(node: Node<'_, '_>, shared: &[String], styles: &Styles, date1904: bool
             .parse::<f64>()
             .ok()
             .filter(|_| styles.is_date(style.as_deref()))
-            .map(|serial| format_date(serial, date1904))
+            .map(|serial| format_date(serial, styles.date1904))
     };
     let boolean = || {
         let yes = value == "1" || value.eq_ignore_ascii_case("true");
@@ -280,14 +386,21 @@ fn decode(node: Node<'_, '_>, shared: &[String], styles: &Styles, date1904: bool
     }
 }
 
+fn shared_strings(archive: &mut Archive<'_>) -> Result<Vec<String>> {
+    let Some(text) = part(archive, "xl/sharedStrings.xml")? else {
+        return Ok(Vec::new());
+    };
+    Ok(children(xml(&text)?.root_element(), "si")
+        .map(rich_text)
+        .collect())
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Vec<Sheet>> {
     let mut archive = open(bytes)?;
     let workbook = part(&mut archive, "xl/workbook.xml")?
         .context("This file is not a valid .xlsx workbook.")?;
     let workbook = xml(&workbook)?;
-    let date1904 = child(workbook.root_element(), "workbookPr")
-        .and_then(|pr| pr.attribute("date1904"))
-        .is_some_and(|flag| flag == "1" || flag == "true");
+    let date1904 = counts_from_1904(&workbook);
 
     let mut targets = HashMap::new();
     if let Some(rels) = part(&mut archive, "xl/_rels/workbook.xml.rels")? {
@@ -304,13 +417,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Sheet>> {
         }
     }
 
-    let shared: Vec<String> = match part(&mut archive, "xl/sharedStrings.xml")? {
-        Some(text) => children(xml(&text)?.root_element(), "si")
-            .map(rich_text)
-            .collect(),
-        None => Vec::new(),
-    };
-    let styles = Styles::read(part(&mut archive, "xl/styles.xml")?)?;
+    let shared = shared_strings(&mut archive)?;
+    let styles = Styles::read(part(&mut archive, "xl/styles.xml")?, date1904)?;
 
     let mut sheets = Vec::new();
     let entries = child(workbook.root_element(), "sheets")
@@ -331,7 +439,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Vec<Sheet>> {
         let name = entry
             .attribute("name")
             .map_or_else(|| format!("Sheet {}", at + 1), str::to_owned);
-        sheets.push(read_sheet(name, target, &text, &shared, &styles, date1904)?);
+        // A chart sheet has no cells.
+        if let Some(mut sheet) = read_sheet(name, target, &text, &shared, &styles)? {
+            sheet.headers = table_headers(&mut archive, &sheet.target)?;
+            sheets.push(sheet);
+        }
     }
 
     if sheets.is_empty() {
@@ -346,19 +458,19 @@ fn read_sheet(
     text: &str,
     shared: &[String],
     styles: &Styles,
-    date1904: bool,
-) -> Result<Sheet> {
+) -> Result<Option<Sheet>> {
     let doc = xml(text)?;
     let root = doc.root_element();
     let mut cells = BTreeMap::new();
 
-    if let Some(data) = child(root, "sheetData") {
-        for (row, node) in placed(data) {
-            for (pos, node) in placed_cells(row, node) {
-                let cell = decode(node, shared, styles, date1904);
-                if cell.kind != CellKind::Empty || cell.style.is_some() {
-                    cells.insert(pos, cell);
-                }
+    let Some(data) = child(root, "sheetData") else {
+        return Ok(None);
+    };
+    for (row, node) in placed(data) {
+        for (pos, node) in placed_cells(row, node) {
+            let cell = decode(node, shared, styles);
+            if cell.kind != CellKind::Empty || cell.style.is_some() {
+                cells.insert(pos, cell);
             }
         }
     }
@@ -380,7 +492,54 @@ fn read_sheet(
             }
         }
     }
-    Ok(sheet)
+    Ok(Some(sheet))
+}
+
+fn counts_from_1904(workbook: &Document<'_>) -> bool {
+    child(workbook.root_element(), "workbookPr")
+        .and_then(|pr| pr.attribute("date1904"))
+        .is_some_and(|flag| flag == "1" || flag == "true")
+}
+
+/// The header row of each table of the sheet at `target`.
+fn table_headers(
+    archive: &mut Archive<'_>,
+    target: &str,
+) -> Result<Vec<(usize, RangeInclusive<usize>)>> {
+    let (folder, file) = target.rsplit_once('/').unwrap_or(("", target));
+    let Some(rels) = part(archive, &format!("{folder}/_rels/{file}.rels"))? else {
+        return Ok(Vec::new());
+    };
+    let tables: Vec<String> = children(xml(&rels)?.root_element(), "Relationship")
+        .filter(|rel| {
+            rel.attribute("Type")
+                .is_some_and(|kind| kind.ends_with("/table"))
+        })
+        .filter_map(|rel| rel.attribute("Target"))
+        .map(|to| match to.strip_prefix("../") {
+            Some(rest) => format!("xl/{rest}"),
+            None if to.starts_with('/') => to.to_owned(),
+            None => format!("{folder}/{to}"),
+        })
+        .collect();
+
+    let mut headers = Vec::new();
+    for table in tables {
+        let Some(text) = part(archive, &table)? else {
+            continue;
+        };
+        let doc = xml(&text)?;
+        let root = doc.root_element();
+        let mut ends = root.attribute("ref").unwrap_or_default().split(':');
+        let Some(first) = ends.next().and_then(parse_ref) else {
+            continue;
+        };
+        let last = ends.next().and_then(parse_ref).unwrap_or(first);
+        if root.attribute("headerRowCount") != Some("0") {
+            headers.push((first.0, first.1..=last.1));
+        }
+    }
+    Ok(headers)
 }
 
 fn escape(text: &str) -> String {
@@ -401,32 +560,26 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// The XML of a cell holding `raw`. `ns` is the sheet's own prefix with its colon, or empty.
-fn encode(ns: &str, pos: Pos, raw: &str, style: Option<&str>) -> String {
+/// The XML of a cell holding `value`. `ns` is the sheet's own prefix with its colon, or empty.
+fn encode(ns: &str, pos: Pos, value: &Value<'_>, style: Option<&str>) -> String {
     let style = style.map_or_else(String::new, |s| format!(" s=\"{}\"", escape(s)));
     let reference = cell_ref(pos);
     let cell = |attrs: &str, inner: String| {
         format!("<{ns}c r=\"{reference}\"{style}{attrs}>{inner}</{ns}c>")
     };
-    let trimmed = raw.trim();
 
-    if raw.is_empty() {
-        format!("<{ns}c r=\"{reference}\"{style}/>")
-    } else if let Some(formula) = raw.strip_prefix('=') {
-        cell("", format!("<{ns}f>{}</{ns}f>", escape(formula)))
-    } else if is_boolean(trimmed) {
-        let value = u8::from(trimmed.eq_ignore_ascii_case("true"));
-        cell(" t=\"b\"", format!("<{ns}v>{value}</{ns}v>"))
-    } else if is_number(trimmed) {
-        cell("", format!("<{ns}v>{trimmed}</{ns}v>"))
-    } else {
-        cell(
+    match value {
+        Value::Empty => format!("<{ns}c r=\"{reference}\"{style}/>"),
+        Value::Formula(formula) => cell("", format!("<{ns}f>{}</{ns}f>", escape(formula))),
+        Value::Boolean(yes) => cell(" t=\"b\"", format!("<{ns}v>{}</{ns}v>", u8::from(*yes))),
+        Value::Number(number) => cell("", format!("<{ns}v>{number}</{ns}v>")),
+        Value::Text(text) => cell(
             " t=\"inlineStr\"",
             format!(
                 "<{ns}is><{ns}t xml:space=\"preserve\">{}</{ns}t></{ns}is>",
-                escape(raw)
+                escape(text)
             ),
-        )
+        ),
     }
 }
 
@@ -604,7 +757,12 @@ fn write_out_shared(ns: &str, data: Node<'_, '_>, sheet: &Sheet, splices: &mut S
 }
 
 /// The sheet's XML with its edited cells in it.
-fn patch_sheet(original: &str, sheet: &Sheet) -> Result<String> {
+fn patch_sheet(
+    original: &str,
+    sheet: &Sheet,
+    shared: &[String],
+    styles: &Styles,
+) -> Result<String> {
     let text = original.strip_prefix(BOM).unwrap_or(original);
     let doc = xml(text)?;
     let root = doc.root_element();
@@ -635,7 +793,10 @@ fn patch_sheet(original: &str, sheet: &Sheet) -> Result<String> {
             let cells: String = cols
                 .iter()
                 .filter(|(col, raw)| !raw.is_empty() || style(**col).is_some())
-                .map(|(&col, raw)| encode(ns, (row, col), raw, style(col)))
+                .map(|(&col, raw)| {
+                    let value = styles.value(raw, style(col), None);
+                    encode(ns, (row, col), &value, style(col))
+                })
                 .collect();
             if cells.is_empty() {
                 continue;
@@ -657,9 +818,12 @@ fn patch_sheet(original: &str, sheet: &Sheet) -> Result<String> {
         let mut last = String::new();
         for (&col, raw) in cols {
             if let Some(cell) = cells.get(&col) {
-                splices.push((cell.range(), encode(ns, (row, col), raw, style(col))));
+                let was = decode(*cell, shared, styles);
+                let value = styles.value(raw, style(col), Some(&was));
+                splices.push((cell.range(), encode(ns, (row, col), &value, style(col))));
             } else if !raw.is_empty() || style(col).is_some() {
-                let new_cell = encode(ns, (row, col), raw, style(col));
+                let value = styles.value(raw, style(col), None);
+                let new_cell = encode(ns, (row, col), &value, style(col));
                 match cells.range(col + 1..).next() {
                     Some((_, next)) => {
                         let at = next.range().start;
@@ -722,15 +886,78 @@ fn without(original: &str, drop: impl Fn(Node<'_, '_>) -> bool) -> Result<String
     Ok(format!("{bom}{}", splice(text, splices)))
 }
 
+/// Has Excel work out every formula when it opens the workbook: the results in the file are
+/// from before the edit.
+fn recalculated(original: &str) -> Result<String> {
+    let text = original.strip_prefix(BOM).unwrap_or(original);
+    let doc = xml(text)?;
+    let root = doc.root_element();
+    let mut splices = Splices::new();
+
+    if let Some(calc) = child(root, "calcPr") {
+        match calc.attributes().find(|a| a.name() == "fullCalcOnLoad") {
+            Some(flag) => splices.push((flag.range_value(), "1".to_owned())),
+            None => {
+                let outer = &text[calc.range()];
+                let end = outer.find('>').context("Could not read the workbook")?;
+                let end = if outer[..end].ends_with('/') {
+                    end - 1
+                } else {
+                    end
+                };
+                let at = calc.range().start + end;
+                splices.push((at..at, " fullCalcOnLoad=\"1\"".to_owned()));
+            }
+        }
+    } else {
+        // The schema fixes the order: these come before it.
+        let before = [
+            "sheets",
+            "functionGroups",
+            "externalReferences",
+            "definedNames",
+        ];
+        let last = root
+            .children()
+            .rfind(|node| before.contains(&node.tag_name().name()))
+            .context("Could not read the workbook")?;
+        let ns = text[last.range().start + 1..]
+            .split_once(last.tag_name().name())
+            .map_or("", |(prefix, _)| prefix);
+        let at = last.range().end;
+        splices.push((at..at, format!("<{ns}calcPr fullCalcOnLoad=\"1\"/>")));
+    }
+
+    let bom = &original[..original.len() - text.len()];
+    Ok(format!("{bom}{}", splice(text, splices)))
+}
+
 pub(super) fn write(bytes: &[u8], sheets: &[Sheet]) -> Result<Vec<u8>> {
     let mut archive = open(bytes)?;
     let mut patched = HashMap::new();
     let mut formulas_changed = false;
 
+    let name = entry_name(&archive, "xl/workbook.xml")
+        .context("This file is not a valid .xlsx workbook.")?;
+    let workbook = part(&mut archive, &name)?.unwrap_or_default();
+    let date1904 = counts_from_1904(&xml(&workbook)?);
+    let styles = Styles::read(part(&mut archive, "xl/styles.xml")?, date1904)?;
+    let shared = shared_strings(&mut archive)?;
+    let formulas = sheets
+        .iter()
+        .flat_map(|sheet| sheet.cells.values())
+        .any(|cell| cell.kind == CellKind::Formula);
+    if formulas {
+        patched.insert(name, recalculated(&workbook)?);
+    }
+
     for sheet in sheets.iter().filter(|sheet| !sheet.dirty.is_empty()) {
         let original = part(&mut archive, &sheet.target)?
             .with_context(|| format!("{} is gone from the workbook", sheet.name))?;
-        patched.insert(sheet.target.clone(), patch_sheet(&original, sheet)?);
+        patched.insert(
+            sheet.target.clone(),
+            patch_sheet(&original, sheet, &shared, &styles)?,
+        );
         formulas_changed |= sheet.formulas_changed;
     }
 
@@ -811,7 +1038,7 @@ pub fn create(sheets: &[(&str, &[&[&str]])]) -> Result<Vec<u8>> {
                 .iter()
                 .enumerate()
                 .filter(|(_, value)| !value.is_empty())
-                .map(|(col, value)| encode("", (row, col), value, None))
+                .map(|(col, value)| encode("", (row, col), &Value::plain(value), None))
                 .collect();
             data.push_str(&format!(r#"<row r="{}">{cells}</row>"#, row + 1));
         }

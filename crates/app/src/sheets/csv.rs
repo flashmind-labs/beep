@@ -191,7 +191,7 @@ pub(super) fn write(source: &Source, sheet: &Sheet) -> Vec<u8> {
         let now_width = now
             .and_then(|fields| fields.last_key_value())
             .map_or(0, |(&col, _)| col + 1);
-        // Columns past those read are kept in the line but not in the grid.
+        // Rows and columns past those read are kept in the file but not in the grid.
         let fields: Vec<&str> = (0..was.len().max(now_width))
             .map(|col| {
                 if col >= MAX_COLS {
@@ -203,11 +203,12 @@ pub(super) fn write(source: &Source, sheet: &Sheet) -> Vec<u8> {
                 }
             })
             .collect();
-        let same = row < source.rows.len()
-            && fields
-                .iter()
-                .enumerate()
-                .all(|(col, &field)| field == was.get(col).map_or("", String::as_str));
+        let same = row >= MAX_ROWS
+            || row < source.rows.len()
+                && fields
+                    .iter()
+                    .enumerate()
+                    .all(|(col, &field)| field == was.get(col).map_or("", String::as_str));
 
         if same {
             let line = &source.lines[row];

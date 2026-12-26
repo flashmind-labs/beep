@@ -95,6 +95,24 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
+const TABLE_HEADER: &str = "That is the header of a table, which only Excel can rename.";
+
+/// What stands for a line end and a tab in a field, which holds one line.
+const LINE_END: char = '\u{21b5}';
+const TAB: char = '\u{21e5}';
+
+fn to_field(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .replace(['\n', '\r'], &LINE_END.to_string())
+        .replace('\t', &TAB.to_string())
+}
+
+/// What `value` of a field means in a cell that held `was`, with the line ends that one had.
+fn from_field(value: &str, was: &str) -> String {
+    let line_end = if was.contains("\r\n") { "\r\n" } else { "\n" };
+    value.replace(LINE_END, line_end).replace(TAB, "\t")
+}
+
 /// Where a spreadsheet is read from and written to.
 #[derive(Debug, Clone)]
 pub struct SheetSource {
@@ -161,8 +179,7 @@ struct Editing {
     field: Field,
     sheet: usize,
     pos: Pos,
-    /// What the field was given to start from. Leaving it so changes nothing, even where the
-    /// field cannot hold the cell as it is, such as one with line ends.
+    /// What the field was given to start from. Leaving it so changes nothing.
     initial: Option<String>,
 }
 
@@ -339,7 +356,8 @@ impl SheetView {
     /// What a field would put into its cell.
     fn pending(&self, edit: &Editing, cx: &App) -> Option<String> {
         let value = self.field_value(edit.field, cx);
-        (edit.initial.as_ref() != Some(&value)).then_some(value)
+        (edit.initial.as_ref() != Some(&value))
+            .then(|| from_field(&value, &self.raw_at(edit.sheet, edit.pos)))
     }
 
     fn book(&self) -> Option<&Book> {
@@ -518,6 +536,9 @@ impl SheetView {
         if !self.editable() {
             return;
         }
+        let header = updates
+            .iter()
+            .any(|(pos, raw)| self.is_header(sheet, *pos) && *raw != self.raw_at(sheet, *pos));
         if let Content::Book(book) = &mut self.content
             && Arc::get_mut(&mut book.workbook)
                 .is_some_and(|workbook| workbook.apply(sheet, updates))
@@ -525,7 +546,16 @@ impl SheetView {
             self.note = None;
             self.confirm_discard = false;
         }
+        if header {
+            self.note = Some(TABLE_HEADER.to_owned());
+        }
         cx.notify();
+    }
+
+    fn is_header(&self, sheet: usize, pos: Pos) -> bool {
+        self.book()
+            .and_then(|book| book.workbook.sheets.get(sheet))
+            .is_some_and(|sheet| sheet.is_table_header(pos))
     }
 
     /// Puts what a field holds into its cell.
@@ -543,11 +573,16 @@ impl SheetView {
         }
         self.commit(cx);
         let sheet = self.active_sheet();
+        if self.is_header(sheet, self.selected) {
+            self.note = Some(TABLE_HEADER.to_owned());
+            cx.notify();
+            return;
+        }
         let typed = value.is_some();
         let value = value.unwrap_or_else(|| self.raw_at(sheet, self.selected));
         self.anchor = self.selected;
         self.cell_input.update(cx, |input, cx| {
-            input.set_value(value, window, cx);
+            input.set_value(to_field(&value), window, cx);
             input.focus(window, cx);
         });
         self.editing = Some(Editing {
@@ -783,8 +818,12 @@ impl SheetView {
 
     // ----- saving -----
 
-    fn save(&mut self, overwrite: bool, cx: &mut Context<Self>) {
-        self.commit(cx);
+    fn save(&mut self, overwrite: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            // The field goes away with the edit: the keys go back to the grid.
+            self.commit(cx);
+            self.focus.focus(window, cx);
+        }
         let editable = self.editable();
         let Some(book) = self.book() else {
             return;
@@ -814,6 +853,11 @@ impl SheetView {
                         this.conflict = true;
                         this.note = Some(format!("{name} changed since you opened it."));
                     }
+                    Ok(Saved::Unknown(error)) => {
+                        this.conflict = true;
+                        this.note =
+                            Some(format!("Not saved. {name} could not be checked: {error}"));
+                    }
                     Ok(Saved::Done(mut workbook, baseline)) => {
                         if let Content::Book(book) = &mut this.content {
                             // Rows and columns added blank stay on screen.
@@ -836,6 +880,14 @@ impl SheetView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Reads the file again, as when it is opened again, unless that would lose edits.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.unsaved(cx) {
+            self.note = None;
+            self.load(cx);
+        }
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1114,7 +1166,7 @@ impl SheetView {
         let value = match &self.editing {
             Some(edit) if edit.field == Field::Formula => return,
             Some(edit) => self.field_value(edit.field, cx),
-            None => self.raw_at(self.active_sheet(), self.selected),
+            None => to_field(&self.raw_at(self.active_sheet(), self.selected)),
         };
         if self.field_value(Field::Formula, cx) != value {
             self.formula_input
@@ -1653,7 +1705,7 @@ impl SheetView {
                         self.button("sheet-overwrite", "Overwrite", palette),
                         !self.saving,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx))),
                 );
         } else {
             if dirty && !self.saving {
@@ -1672,7 +1724,7 @@ impl SheetView {
                     self.button("sheet-save", "Save", palette),
                     dirty && !self.saving,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx))),
             );
         }
         bar.into_any_element()
@@ -1729,7 +1781,7 @@ impl Render for SheetView {
             .on_action(cx.listener(|this, _: &NextCell, window, cx| this.tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousCell, window, cx| this.tab(-1, window, cx)))
             .on_action(cx.listener(Self::on_cancel))
-            .on_action(cx.listener(|this, _: &SaveSheet, _, cx| this.save(false, cx)))
+            .on_action(cx.listener(|this, _: &SaveSheet, window, cx| this.save(false, window, cx)))
             .on_action(cx.listener(|this, _: &FindCells, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &Redo, _, cx| this.history(true, cx)))
@@ -1840,6 +1892,8 @@ async fn read(controller: &ControllerHandle, source: &SheetSource) -> Result<Vec
 enum Saved {
     /// The file on disk is no longer the one that was read.
     Changed,
+    /// The file could not be read, so nobody knows whether it changed.
+    Unknown(String),
     Done(Box<Workbook>, Arc<[u8]>),
 }
 
@@ -1850,12 +1904,12 @@ async fn write(
     baseline: Arc<[u8]>,
     overwrite: bool,
 ) -> Result<Saved> {
-    // A file that cannot be read now is left to the write to report.
-    if !overwrite
-        && let Ok(current) = read(&controller, &source).await
-        && *current != *baseline
-    {
-        return Ok(Saved::Changed);
+    if !overwrite {
+        match read(&controller, &source).await {
+            Ok(current) if *current != *baseline => return Ok(Saved::Changed),
+            Ok(_) => {}
+            Err(error) => return Ok(Saved::Unknown(format!("{error:#}"))),
+        }
     }
     let bytes = workbook.save()?;
     if bytes.len() as u64 > MAX_EDITABLE_BYTES {
@@ -1868,4 +1922,18 @@ async fn write(
         .await
         .context("The save was cancelled")??;
     Ok(Saved::Done(Box::new(reread), saved))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_field, to_field};
+
+    #[test]
+    fn a_field_keeps_line_ends_and_tabs() {
+        for raw in ["Line 1\nLine 2", "Line 1\r\nLine 2\tend", "plain"] {
+            assert_eq!(from_field(&to_field(raw), raw), raw);
+        }
+        let edited = to_field("a\r\nb").replace('b', "c");
+        assert_eq!(from_field(&edited, "a\r\nb"), "a\r\nc");
+    }
 }

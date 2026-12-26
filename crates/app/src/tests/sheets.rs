@@ -120,10 +120,16 @@ fn saving_one_cell_keeps_every_other_byte() {
     let sheet = "xl/worksheets/sheet1.xml";
     let others = |bytes: &[u8]| {
         let mut parts = packed(bytes);
-        parts.retain(|(name, _)| name != sheet);
+        // Excel is asked to work out the formulas again.
+        parts.retain(|(name, _)| name != sheet && name != "xl/workbook.xml");
         parts
     };
     assert_eq!(others(&saved), others(&original));
+    assert!(
+        part(&saved, "xl/workbook.xml")
+            .expect("workbook")
+            .contains("</sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>")
+    );
     assert_eq!(
         part(&saved, sheet).expect("sheet"),
         part(&original, sheet).expect("sheet").replace(
@@ -311,8 +317,14 @@ fn search_runs_over_sheets_in_row_order() {
 #[test]
 fn clipboard_text_and_references() {
     assert_eq!(parse_tsv("a\tb\r\n1\t2\r\n"), [["a", "b"], ["1", "2"]]);
-    assert_eq!(to_tsv(&[vec!["a\tb", "c"], vec!["1", ""]]), "a b\tc\n1\t");
-    assert_eq!(to_tsv(&[vec!["two\nlines"]]), "two\nlines");
+    for rows in [
+        vec![vec!["a\tb", "c"], vec!["1", ""]],
+        vec![vec!["two\nlines", "\"quoted\" words"]],
+        vec![vec!["say \"hi\"", "\"open"]],
+    ] {
+        assert_eq!(parse_tsv(&to_tsv(&rows)), rows);
+    }
+    assert_eq!(parse_tsv("\"a\" b\tc"), [["\"a\" b", "c"]]);
     assert_eq!(col_letters(702), "AAA");
     assert_eq!(cell_ref((11, 27)), "AB12");
 }
@@ -329,4 +341,74 @@ fn the_page_cache_drops_the_page_used_longest_ago() {
     assert!(cache.has(0) && cache.has(16) && !cache.has(1));
     assert_eq!(cache.row(0), Some(&["0".to_owned()][..]));
     assert_eq!(cache.row(PAGE_SIZE), None);
+}
+
+#[test]
+fn a_date_stays_a_date_and_a_padded_id_stays_text() {
+    let mut book = open(styled_workbook());
+    book.apply(
+        0,
+        [
+            ((1, 0), "2025-12-21".to_owned()),
+            ((1, 1), "2025-12-21 18:00".to_owned()),
+            ((5, 0), "00124".to_owned()),
+            ((5, 1), "1234567890123456".to_owned()),
+            ((5, 2), "0.5".to_owned()),
+        ],
+    );
+    let saved = book.save().expect("saves");
+    let sheet = part(&saved, "xl/worksheets/sheet1.xml").expect("sheet");
+    assert!(
+        sheet.contains(r#"<c r="A2" s="1"><v>46012</v></c>"#),
+        "{sheet}"
+    );
+    assert!(
+        sheet.contains(r#"<c r="B2" s="2"><v>46012.75</v></c>"#),
+        "{sheet}"
+    );
+    assert!(sheet.contains(r#"<c r="C6"><v>0.5</v></c>"#), "{sheet}");
+
+    let again = open(saved);
+    let cell = |pos| {
+        (
+            again.sheets[0].cells[&pos].raw.as_str(),
+            again.sheets[0].cells[&pos].kind,
+        )
+    };
+    assert_eq!(cell((1, 0)), ("2025-12-21", CellKind::Date));
+    assert_eq!(cell((1, 1)), ("2025-12-21 18:00", CellKind::Date));
+    assert_eq!(cell((5, 0)), ("00124", CellKind::Text));
+    assert_eq!(cell((5, 1)), ("1234567890123456", CellKind::Text));
+}
+
+#[test]
+fn table_headers_are_locked_and_chart_sheets_left_out() {
+    let mut parts = unpack(&styled_workbook());
+    for (name, text) in &mut parts {
+        if name == "xl/worksheets/sheet2.xml" {
+            *text = format!(r#"<chartsheet xmlns="{MAIN}"><sheetViews/></chartsheet>"#);
+        }
+    }
+    parts.push((
+        "xl/worksheets/_rels/sheet1.xml.rels".to_owned(),
+        r#"<Relationships><Relationship Id="rId1" Type="http://x/relationships/table" Target="../tables/table1.xml"/></Relationships>"#.to_owned(),
+    ));
+    parts.push((
+        "xl/tables/table1.xml".to_owned(),
+        format!(r#"<table xmlns="{MAIN}" ref="A1:B3"/>"#),
+    ));
+
+    let mut book = open(xlsx::pack(&parts).expect("workbook"));
+    assert_eq!(book.sheets.len(), 1);
+    assert!(!book.apply(0, [((0, 1), "Renamed".to_owned())]));
+    assert!(book.apply(0, [((0, 2), "Beside".to_owned()), ((1, 1), "5".to_owned())]));
+    assert!(book.save().is_ok());
+}
+
+#[test]
+fn rows_past_the_grid_stay_in_a_csv() {
+    let text = "1\n".repeat(super::MAX_ROWS + 3);
+    let mut book = csv(&text);
+    book.apply(0, [((0, 0), "2".to_owned())]);
+    assert_eq!(saved_text(&book), text.replacen('1', "2", 1));
 }

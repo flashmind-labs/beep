@@ -85,7 +85,7 @@ fn handle_tray_action(action: TrayAction, live_slot: &LiveWindowSlot, cx: &mut A
             }
         }
         TrayAction::Quit => {
-            cx.quit();
+            cx.dispatch_action(&Quit);
         }
     }
 }
@@ -308,12 +308,6 @@ fn main() -> Result<()> {
             preferences.skin.set_current();
             apply_beep_theme(preferences.dark, cx);
 
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.on_action(|_: &CloseWindow, cx| {
-                if let Some(window) = cx.active_window() {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
-            });
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
@@ -327,13 +321,23 @@ fn main() -> Result<()> {
             let rx = events_rx
                 .take()
                 .expect("application run closure executes once");
-            let live_window = windows::start(
+            let (live_window, open_windows) = windows::start(
                 controller.clone(),
                 tx.clone(),
                 rx,
                 preferences.window_restoration,
                 cx,
             );
+            let quitting = Rc::clone(&open_windows);
+            // Both ask in a window, which takes nothing while it hands over the key.
+            cx.on_action(move |_: &Quit, cx| {
+                let windows = Rc::clone(&quitting);
+                cx.defer(move |cx| windows::quit(&windows, cx));
+            });
+            cx.on_action(move |_: &CloseWindow, cx| {
+                let windows = Rc::clone(&open_windows);
+                cx.defer(move |cx| windows::close_active(&windows, cx));
+            });
             let quick_bar_window: QuickBarSlot = Rc::new(RefCell::new(QuickBarState::default()));
 
             match TrayController::start() {

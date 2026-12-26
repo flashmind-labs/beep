@@ -96,6 +96,7 @@ impl Workbook {
             let before = sheet.cells.get(&pos);
             if pos.0 >= MAX_ROWS
                 || pos.1 >= MAX_COLS
+                || sheet.is_table_header(pos)
                 || raw == before.map_or("", |cell| cell.raw.as_str())
             {
                 continue;
@@ -215,17 +216,21 @@ impl Workbook {
     }
 }
 
-/// The text of a block of cells for the clipboard: tabs between columns, a line per row.
+/// The text of a block of cells for the clipboard: tabs between columns, a line per row. A
+/// value that holds either is quoted, as Excel does.
 pub fn to_tsv(rows: &[Vec<&str>]) -> String {
-    if let [row] = rows
-        && let [only] = row.as_slice()
-    {
-        return (*only).to_owned();
-    }
+    let field = |value: &str| {
+        if value.contains(['\t', '\r', '\n']) || value.starts_with('"') {
+            format!("\"{}\"", value.replace('"', "\"\""))
+        } else {
+            value.to_owned()
+        }
+    };
+
     rows.iter()
         .map(|row| {
             row.iter()
-                .map(|value| value.replace(['\t', '\r', '\n'], " "))
+                .map(|value| field(value))
                 .collect::<Vec<_>>()
                 .join("\t")
         })
@@ -235,12 +240,51 @@ pub fn to_tsv(rows: &[Vec<&str>]) -> String {
 
 /// Splits clipboard text into rows of fields.
 pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    text.strip_suffix('\n')
-        .unwrap_or(&text)
-        .split('\n')
-        .map(|line| line.split('\t').map(str::to_owned).collect())
-        .collect()
+    let (mut rows, mut row) = (Vec::new(), Vec::new());
+    let mut rest = text;
+
+    loop {
+        let (field, after) = quoted(rest).unwrap_or_else(|| {
+            let end = rest.find(['\t', '\r', '\n']).unwrap_or(rest.len());
+            (rest[..end].to_owned(), &rest[end..])
+        });
+        row.push(field);
+        if let Some(next) = after.strip_prefix('\t') {
+            rest = next;
+            continue;
+        }
+
+        rows.push(std::mem::take(&mut row));
+        let next = after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix(['\r', '\n']));
+        match next {
+            Some(next) if !next.is_empty() => rest = next,
+            _ => return rows,
+        }
+    }
+}
+
+/// A quoted field at the start of `text`, and what follows it. `None` when the quote is only
+/// part of the words.
+fn quoted(text: &str) -> Option<(String, &str)> {
+    let mut rest = text.strip_prefix('"')?;
+    let mut field = String::new();
+
+    loop {
+        let end = rest.find('"')?;
+        field.push_str(&rest[..end]);
+        rest = &rest[end + 1..];
+        match rest.strip_prefix('"') {
+            Some(next) => {
+                field.push('"');
+                rest = next;
+            }
+            None => break,
+        }
+    }
+
+    (rest.is_empty() || rest.starts_with(['\t', '\r', '\n'])).then_some((field, rest))
 }
 
 #[cfg(test)]

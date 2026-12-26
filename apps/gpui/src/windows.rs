@@ -11,7 +11,7 @@ use beep_gpui::{
     },
     workspace::{BeepWorkspace, DesktopPreferences, WorkspaceWindowEvent},
 };
-use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, point, px};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, PromptLevel, Window, point, px};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::sync::mpsc;
 
@@ -41,7 +41,7 @@ fn window_space(window: &gpui_kit::Window, restore: Option<uuid::Uuid>) -> Optio
 }
 
 type Bus = mpsc::UnboundedSender<(usize, AppEvent)>;
-type Manager = Rc<RefCell<Windows>>;
+pub(super) type Manager = Rc<RefCell<Windows>>;
 type OpenWindow = (AnyWindowHandle, Entity<BeepWorkspace>);
 
 pub(super) fn sink(bus: Bus, id: usize) -> SharedSink {
@@ -58,7 +58,7 @@ struct Slot {
     open: Option<OpenWindow>,
 }
 
-struct Windows {
+pub(super) struct Windows {
     root: ControllerHandle,
     live: LiveWindowSlot,
     bus: Bus,
@@ -121,7 +121,7 @@ pub(super) fn start(
     mut rx: mpsc::UnboundedReceiver<(usize, AppEvent)>,
     restore: bool,
     cx: &mut App,
-) -> LiveWindowSlot {
+) -> (LiveWindowSlot, Manager) {
     let live = Rc::new(RefCell::new(None));
     let saved = SavedWorkspace::restore(root.paths().root(), restore);
     let manager = Rc::new(RefCell::new(Windows {
@@ -207,13 +207,96 @@ pub(super) fn start(
         }
     })
     .detach();
+    let events = manager.clone();
     cx.spawn(async move |cx| {
         while let Some((id, event)) = rx.recv().await {
-            cx.update(|_| manager.borrow().dispatch(id, event));
+            cx.update(|_| events.borrow().dispatch(id, event));
         }
     })
     .detach();
-    live
+    (live, manager)
+}
+
+/// Closes the window with focus, after a question when that loses edits to a file.
+pub(super) fn close_active(manager: &Manager, cx: &mut App) {
+    let Some(active) = cx.active_window() else {
+        return;
+    };
+    let workspace = manager
+        .borrow()
+        .slots
+        .iter()
+        .filter_map(|slot| slot.open.as_ref())
+        .find(|(handle, _)| *handle == active)
+        .map(|(_, workspace)| workspace.clone());
+
+    let _ = active.update(cx, |_, window, cx| {
+        if workspace.is_none_or(|workspace| may_close(&workspace, window, cx)) {
+            window.remove_window();
+        }
+    });
+}
+
+/// Whether the window can close now. When that loses edits it asks, and closes on the answer.
+fn may_close(workspace: &Entity<BeepWorkspace>, window: &mut Window, cx: &mut App) -> bool {
+    if !workspace.read(cx).has_unsaved_edits(cx) {
+        return true;
+    }
+
+    let reply = ask_to_lose_edits("Close window", window, cx);
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        if reply.await {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+    })
+    .detach();
+    false
+}
+
+/// Quits, after a question when a window has edits to a file.
+pub(super) fn quit(manager: &Manager, cx: &mut App) {
+    let unsaved = manager
+        .borrow()
+        .slots
+        .iter()
+        .filter_map(|slot| slot.open.clone())
+        .find(|(_, workspace)| workspace.read(cx).has_unsaved_edits(cx));
+    let Some((handle, _)) = unsaved else {
+        cx.quit();
+        return;
+    };
+
+    let asked = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        ask_to_lose_edits("Quit", window, cx)
+    });
+    cx.spawn(async move |cx| {
+        let Ok(reply) = asked else {
+            cx.update(|cx| cx.quit());
+            return;
+        };
+        if reply.await {
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// Whether the user goes on with `action`.
+fn ask_to_lose_edits(
+    action: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl Future<Output = bool> + use<> {
+    let reply = window.prompt(
+        PromptLevel::Warning,
+        "A file has edits you did not save.",
+        Some("They are lost when you go on."),
+        &["Cancel", action],
+        cx,
+    );
+    async move { matches!(reply.await, Ok(1)) }
 }
 
 fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
@@ -283,6 +366,12 @@ fn open(manager: &Manager, mut saved: SavedWorkspace, cx: &mut App) {
             ws.set_detached(!saved.main);
             ws.restore_window(saved.target, cx);
             ws
+        });
+        let closing = workspace.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .upgrade()
+                .is_none_or(|workspace| may_close(&workspace, window, cx))
         });
         let manager = state.clone();
         cx.subscribe(

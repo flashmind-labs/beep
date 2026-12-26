@@ -68,11 +68,11 @@ impl AppController {
         let Ok(key) = id.parse::<AgentNoticeKey>() else {
             return;
         };
-        let session = (key.machine_id.clone(), key.session.to_string());
+        let id = id.to_owned();
         let inner = self.inner.clone();
 
         if inner.offline_preview {
-            inner.settle_question(&session);
+            inner.notes_moved(inner.notes.answered(&id));
             return;
         }
 
@@ -82,7 +82,8 @@ impl AppController {
         self.inner.runtime.spawn(async move {
             let reply = if allow { "allow" } else { "deny" };
             match alerts::answer(&core.machines, &key, reply).await {
-                Ok(()) => inner.settle_question(&session),
+                // The agent can have asked its next question by now, which still waits.
+                Ok(()) => inner.notes_moved(inner.notes.answered(&id)),
                 Err(error) => inner.sink.emit(AppEvent::Error(error.to_string())),
             }
         });

@@ -177,3 +177,47 @@ fn a_request_is_news_only_after_the_first_read_of_its_host() {
     assert!(raised.is_empty());
     assert_eq!(cleared, [(Flag::Review, new.url)]);
 }
+
+#[test]
+fn the_list_of_the_app_before_is_taken_over_and_left_alone() {
+    let dir = TempDir::new().unwrap();
+    let old = serde_json::json!([
+        {"id": key(Some(3)).to_string(), "kind": "asks", "title": "Fix", "text": "Run it?",
+         "html": "", "source": "build-box", "at": now_ms(), "read": false, "done": false,
+         "target": {"agent": {"kind": "agent"}}, "allow_deny": true},
+        {"id": "run:acme/widget:git:1", "kind": "run", "title": "Build failed", "text": "ci #1",
+         "source": "acme/widget", "at": 5, "read": true, "done": false,
+         "target": {"projects": {"project": "acme/widget"}}},
+        {"id": "conflict:x", "kind": "conflict", "title": "", "text": "", "source": "",
+         "at": 5, "read": false, "done": false, "target": null},
+    ]);
+    let path = dir.path().join(BEFORE);
+    std::fs::write(&path, old.to_string()).unwrap();
+
+    let kept = notes(&dir);
+    let list = kept.list();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].allow_deny);
+    assert!(
+        matches!(&list[0].target, Some(NoteTarget::Session { session_id, .. }) if session_id == "s1")
+    );
+    assert_eq!(
+        list[1].target,
+        Some(NoteTarget::Project("acme/widget".into()))
+    );
+
+    kept.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), old.to_string());
+}
+
+#[test]
+fn an_answer_settles_only_its_own_question() {
+    let dir = TempDir::new().unwrap();
+    let notes = notes(&dir);
+    notes.agent_notice(&key(Some(1)), &notice("First?"), true);
+    notes.agent_notice(&key(Some(2)), &notice("Second?"), true);
+
+    assert!(!notes.answered(&key(Some(1)).to_string()));
+    assert_eq!(notes.list().len(), 1);
+    assert!(notes.answered(&key(Some(2)).to_string()));
+}
