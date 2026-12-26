@@ -163,6 +163,7 @@ async fn follow(bin: &Path, work: &Path) {
             model: None,
             prompt: prompt.to_owned(),
             images: Vec::new(),
+            title: None,
         });
     };
     start("Do the work");

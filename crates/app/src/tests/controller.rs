@@ -241,6 +241,7 @@ async fn offline_select_send_and_start_update_snapshot_and_emit_events() {
         model: Some("claude-sonnet-4-6".to_owned()),
         prompt: "Refactor sidebar list state".to_owned(),
         images: Vec::new(),
+        title: None,
     });
     assert_eq!(ctrl.sessions().len(), before_count + 1);
     let started = ctrl.open_session().expect("started session is open");
@@ -2201,6 +2202,7 @@ async fn image_attachments_convert_to_uploads_and_support_image_only_start_and_s
         model: None,
         prompt: "   ".to_owned(),
         images: vec![attachment],
+        title: None,
     });
 
     assert!(
@@ -2395,6 +2397,7 @@ async fn configure_session_and_start_with_options_track_effort_and_fast_and_emit
             model: Some("gpt-5.4".to_owned()),
             prompt: "Verify streaming session startup".to_owned(),
             images: Vec::new(),
+            title: None,
         },
         Some("Medium".to_owned()),
         Some(true),
@@ -3008,6 +3011,7 @@ async fn send_prompt_and_start_session_immediately_cache_uploaded_session_images
             mime: "image/png".to_owned(),
             data: start_bytes.clone(),
         }],
+        title: None,
     });
     let started = ctrl.open_session().expect("started session");
     let start_arc: Arc<[u8]> = Arc::from(start_bytes.as_slice());

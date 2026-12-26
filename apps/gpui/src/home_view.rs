@@ -239,6 +239,12 @@ pub enum HomeViewEvent {
     NewSession {
         project_id: Option<String>,
     },
+    /// Starts an agent at once in the project, in a session named `title`.
+    StartTask {
+        project_id: String,
+        title: String,
+        prompt: String,
+    },
     /// Fills the composer of `session`, or of a new session in the project,
     /// with `prompt` for the user to send.
     Compose {
@@ -4108,7 +4114,11 @@ impl Render for HomeView {
             .h(px(64.0))
             .overflow_hidden()
             .opacity(0.45)
-            .child(painted_art::render_haze_backdrop(palette.dark));
+            .children(
+                palette
+                    .paints()
+                    .then(|| painted_art::render_haze_backdrop(palette.dark)),
+            );
 
         let view_box = div()
             .relative()

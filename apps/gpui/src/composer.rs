@@ -2710,6 +2710,7 @@ impl Composer {
                         model,
                         prompt: trimmed,
                         images,
+                        title: None,
                     },
                     effort,
                     fast,

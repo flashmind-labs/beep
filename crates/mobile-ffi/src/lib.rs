@@ -221,6 +221,7 @@ impl BeepMobileCore {
             model,
             prompt,
             images: Vec::new(),
+            title: None,
         });
     }
 

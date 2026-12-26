@@ -3476,6 +3476,7 @@ impl AppController {
                 model,
                 prompt,
                 images,
+                title: None,
             },
             effort,
             None,
@@ -3569,7 +3570,10 @@ impl AppController {
             project_id: req.project_id.clone(),
             project_name,
             parent_id: None,
-            title: first_line_title(&display_prompt),
+            title: req
+                .title
+                .clone()
+                .unwrap_or_else(|| first_line_title(&display_prompt)),
             agent: agent.clone(),
             model: req.model.clone(),
             status: RowStatus::from_facts(RowStatusFacts {
@@ -3648,6 +3652,7 @@ impl AppController {
 
         let inner = Arc::clone(&self.inner);
         let model = req.model;
+        let title = req.title;
         let handle = self.inner.runtime.spawn(async move {
             start_session_live(
                 inner,
@@ -3661,6 +3666,7 @@ impl AppController {
                 continues,
                 prompt,
                 uploads,
+                title,
             )
             .await;
         });
@@ -7377,6 +7383,7 @@ async fn start_session_live(
     continues: Option<SessionId>,
     prompt: String,
     images: Vec<Upload>,
+    title: Option<String>,
 ) {
     let result: Result<(String, SessionRow, Vec<String>)> = async {
         if !images.is_empty() {
@@ -7413,6 +7420,20 @@ async fn start_session_live(
             name: core.machines.name_of(machine),
         };
         let mut ms = beep_session(&host, opened.info);
+        if let Some(title) = title {
+            // The session runs either way. Without its name only finding it again is harder.
+            if let Err(error) = beep_fleet::session_titles::save(
+                &core.mesh,
+                &ms.machine_id,
+                &ms.agent,
+                &ms.id,
+                &title,
+            )
+            .await
+            {
+                tracing::warn!("the session was not named: {error}");
+            }
+        }
         beep_fleet::session_titles::apply(&core.mesh, &mut ms);
 
         let (projects, places) = {

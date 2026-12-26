@@ -16,8 +16,8 @@ use gpui_kit::{
 
 use super::git_state::{
     ChipTone, GitFilter, GitPeriod, GitSort, Repo, age_short, day_label, earlier_review,
-    item_chips, item_time, items_shown, project_named, repo_groups, review_prompt, shown_items,
-    starts_folded,
+    item_chips, item_time, items_shown, project_named, repo_groups, review_prompt, review_title,
+    shown_items, starts_folded,
 };
 use super::{
     DEFAULT_NOTICES_LIMIT, HomeTab, HomeView, HomeViewEvent, NOTICES_SHOW_MORE_STEP, home_ctl_fill,
@@ -313,7 +313,10 @@ impl HomeView {
                     });
                 })),
             );
-        } else if is_pr && let Some(prompt) = review_prompt(notice, false) {
+        } else if is_pr
+            && let Some(title) = review_title(notice)
+            && let Some(prompt) = review_prompt(notice, false)
+        {
             let project_id = project_id.clone();
             actions = actions.child(
                 control(
@@ -326,9 +329,9 @@ impl HomeView {
                 .child("Review")
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
-                    cx.emit(HomeViewEvent::Compose {
-                        session: None,
-                        project_id: Some(project_id.clone()),
+                    cx.emit(HomeViewEvent::StartTask {
+                        project_id: project_id.clone(),
+                        title: title.clone(),
                         prompt: prompt.clone(),
                     });
                 })),

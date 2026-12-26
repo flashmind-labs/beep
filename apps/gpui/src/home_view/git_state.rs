@@ -212,12 +212,17 @@ pub fn starts_folded(repo: &Repo<'_>, repos: usize, now_ms: i64) -> bool {
     repos * ROWS_LEAST > ROWS_SHARED && repo.waiting == 0 && now_ms - repo.last > QUIET_MS
 }
 
+/// The name a review session has, by which it is found again.
+pub fn review_title(notice: &ForgeNotice) -> Option<String> {
+    Some(format!("Review #{}", notice.item_number?))
+}
+
 /// The newest session named `Review #N` in the project of the item's repository.
 pub fn earlier_review<'a>(
     sessions: &'a [SessionRow],
     notice: &ForgeNotice,
 ) -> Option<&'a SessionRow> {
-    let title = format!("Review #{}", notice.item_number?);
+    let title = review_title(notice)?;
     sessions
         .iter()
         .filter(|row| {

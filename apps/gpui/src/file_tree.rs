@@ -2073,19 +2073,26 @@ impl FileTreePane {
             .items_center()
             .gap(px(6.0))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(search_input)
-                        .cleanable(true)
-                        .xsmall()
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .font_family(sans_font())
-                        .text_size(px(12.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(palette.dark_tint(0.035, palette.elevated))
-                        .border_1()
-                        .border_color(palette.dark_tint(0.075, palette.border)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(RADIUS_SM))
+                    .bg(palette.dark_tint(0.035, palette.elevated))
+                    .border_1()
+                    .border_color(palette.dark_tint(0.075, palette.border))
+                    .child(
+                        Input::new(search_input)
+                            .appearance(false)
+                            .cleanable(true)
+                            .xsmall()
+                            .w_full()
+                            .font_family(sans_font())
+                            .text_size(px(12.0)),
+                    ),
             )
             .child(show_ignored_toggle)
             .child(refresh_btn)

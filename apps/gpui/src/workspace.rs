@@ -2033,6 +2033,25 @@ impl BeepWorkspace {
                     self.focus_chat_composer(window, cx);
                 }
             }
+            HomeViewEvent::StartTask {
+                project_id,
+                title,
+                prompt,
+            } => {
+                // A project window stays on its project.
+                if self
+                    .project_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope == project_id)
+                {
+                    self.start_task(
+                        Some(project_id.clone()),
+                        prompt.clone(),
+                        Some(title.clone()),
+                        cx,
+                    );
+                }
+            }
             HomeViewEvent::Compose {
                 session,
                 project_id,
@@ -2364,12 +2383,22 @@ impl BeepWorkspace {
         if trimmed.is_empty() {
             return;
         }
-        self.sync_current_nav_substate(cx);
         if self.project_id.is_none() {
             self.project_id = self.controller.projects_arc().first().map(|p| p.id.clone());
         }
 
-        let project_id = self.project_id.clone();
+        self.start_task(self.project_id.clone(), trimmed, None, cx);
+    }
+
+    /// Starts an agent on `prompt` with the machine and model picked last, and opens it.
+    fn start_task(
+        &mut self,
+        project_id: Option<String>,
+        prompt: String,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_current_nav_substate(cx);
         let cwd = project_cwd(&self.controller, project_id.as_deref());
         let (machine_id, agent, model) = self.composer.read(cx).new_session_defaults();
 
@@ -2379,8 +2408,9 @@ impl BeepWorkspace {
             cwd,
             agent,
             model,
-            prompt: trimmed,
+            prompt,
             images: Vec::new(),
+            title,
         });
 
         self.set_screen(MainScreen::Session);
@@ -7643,6 +7673,26 @@ impl Render for BeepWorkspace {
                     })),
                 },
             }),
+        };
+
+        // A conversation lays out its own sheets, its side pane beside it.
+        let center_pane = if self.screen == MainScreen::Session || self.settings.skin != Skin::Calm
+        {
+            center_pane
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .py(px(SHEET_INSET_PX))
+                .pr(px(SHEET_INSET_PX))
+                .flex()
+                .bg(palette.frame)
+                .child(sheet(
+                    div().flex_1().min_w_0().h_full().flex().child(center_pane),
+                    &palette,
+                ))
+                .into_any_element()
         };
 
         let mut panes = div().size_full().flex().flex_row().overflow_hidden();

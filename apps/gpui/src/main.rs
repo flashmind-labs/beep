@@ -148,6 +148,7 @@ fn handle_quick_bar_event(
                     model: None,
                     prompt,
                     images: Vec::new(),
+                    title: None,
                 });
             }
         }

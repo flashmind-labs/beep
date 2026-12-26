@@ -680,4 +680,7 @@ pub struct StartSessionRequest {
     pub prompt: String,
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
+    /// Names the session, so a task such as a review is found again by it.
+    #[serde(default)]
+    pub title: Option<String>,
 }
