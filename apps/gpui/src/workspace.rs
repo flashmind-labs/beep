@@ -68,6 +68,7 @@ use crate::pdf_view::PdfPreviewPane;
 use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
+use crate::project_routines::ProjectRoutinesView;
 use crate::project_skills::{PanelEvent, ProjectSkillsView};
 use crate::projects_view::{
     GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab, ProjectsView,
@@ -3683,6 +3684,9 @@ impl BeepWorkspace {
             this.workspace_dialog = None;
             match event {
                 PanelEvent::Close => {}
+                PanelEvent::OpenSession { machine, session } => {
+                    this.select_session(machine.clone(), session.clone(), cx);
+                }
                 PanelEvent::ManageSkills => {
                     this.set_screen(MainScreen::Settings);
                     this.settings_section = SettingsSection::Skills;
@@ -7477,6 +7481,19 @@ impl Render for BeepWorkspace {
                                 let project = project.clone();
                                 let view = cx.new(|_| ProjectSkillsView::new(controller, project));
                                 this.open_panel(title, view, window, cx);
+                            });
+                        }) as crate::projects_view::ProjectsActionCallback
+                    }),
+                    on_routines: scoped_project.map(|project| {
+                        let project = project.id.clone();
+                        let workspace = workspace.clone();
+                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                let controller = this.controller.clone();
+                                let project = project.clone();
+                                let view =
+                                    cx.new(|cx| ProjectRoutinesView::new(controller, project, cx));
+                                this.open_panel("Routines".into(), view, window, cx);
                             });
                         }) as crate::projects_view::ProjectsActionCallback
                     }),

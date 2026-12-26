@@ -891,6 +891,7 @@ pub struct SingleProjectHeaderProps<'a> {
     pub on_window: Option<ProjectsActionCallback>,
     pub on_remotes: Option<ProjectsActionCallback>,
     pub on_skills: Option<ProjectsActionCallback>,
+    pub on_routines: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
 }
@@ -916,6 +917,7 @@ pub struct ProjectsViewProps<'a> {
     pub on_window: Option<ProjectsActionCallback>,
     pub on_remotes: Option<ProjectsActionCallback>,
     pub on_skills: Option<ProjectsActionCallback>,
+    pub on_routines: Option<ProjectsActionCallback>,
     pub on_history: Option<ProjectsActionCallback>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
     pub on_open_session: Option<ProjectSessionCallback>,
@@ -2795,6 +2797,17 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .text_color(palette.fg)
                 .child("Skills")
                 .on_click(move |_, window, cx| skills(window, cx)),
+        );
+    }
+    if let Some(routines) = props.on_routines {
+        right = right.child(
+            div()
+                .id("project-routines-link")
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(palette.fg)
+                .child("Routines")
+                .on_click(move |_, window, cx| routines(window, cx)),
         );
     }
     if let Some(history) = props.on_history {
@@ -5108,6 +5121,7 @@ fn render_single_project_screen(
         on_window: props.on_window.clone(),
         on_remotes: props.on_remotes.clone(),
         on_skills: props.on_skills.clone(),
+        on_routines: props.on_routines.clone(),
         on_history: props.on_history.clone(),
         on_new_session: props.on_new_session.clone(),
     });

@@ -96,9 +96,11 @@ pub use history::{
     SessionHit, SessionSearch, problem_line,
 };
 pub use project_skills::ProjectLibraries;
+pub use routines::{MachineRoutines, ProjectRoutine, RoutineWatch};
 mod live;
 mod notes;
 mod project_skills;
+mod routines;
 #[cfg(feature = "desktop")]
 mod updates;
 use live::{follow_open, follow_sessions, full_transcript};

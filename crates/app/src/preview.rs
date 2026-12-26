@@ -3,7 +3,7 @@
 
 use crate::{
     approvals::{PendingQuestion, QuestionOption},
-    controller::{ProjectLibraries, SavedCredential},
+    controller::{MachineRoutines, ProjectLibraries, SavedCredential},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
     machines::{BeepNode, InstalledAgent, NodeUpdate},
@@ -23,6 +23,7 @@ use beep_proto::{
     AgentNoticeKey, ApiKey, CreditScope, CreditUnit, HarnessBill, ModelSpend, Notice, PlanLimits,
     PlanWindow, ProviderCredits, Service, SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
+use beep_proto::{RoutineId, SessionId, node::agent::RoutineView};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -416,6 +417,25 @@ fn preview_node(version: &str, behind: Option<&str>, update: Option<NodeUpdate>)
         updatable: true,
         update,
     }
+}
+
+pub(crate) fn preview_routines() -> Vec<MachineRoutines> {
+    let routine = |id: &str, prompt: &str, schedule: &str, hours: u64| RoutineView {
+        id: RoutineId::from(id.to_owned()),
+        session: SessionId::from("sess-101".to_owned()),
+        prompt: prompt.to_owned(),
+        schedule: schedule.to_owned(),
+        next: u64::try_from(now_epoch_ms() / 1000).unwrap_or_default() + hours * 3600,
+        created_at: 0,
+        agent: "claude".to_owned(),
+        cwd: String::new(),
+        subagent: hours > 5,
+        model: None,
+        harness: None,
+    };
+    let ci = routine("ci", "Check the build logs and CI", "every 5h", 2);
+    let deps = routine("deps", "Update the dependencies", "every day at 09:00", 30);
+    vec![("local-preview".to_owned(), vec![ci, deps])]
 }
 
 pub(crate) fn preview_libraries(project: &str) -> ProjectLibraries {

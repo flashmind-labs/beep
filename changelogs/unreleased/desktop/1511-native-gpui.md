@@ -1,5 +1,6 @@
 ### Added
 
+- Desktop: A project page has Routines, which lists the routines of its chats, opens a chat and cancels a routine.
 - Desktop: A project page has Skills, where you pick which library skills its checkouts get and whether Git sees them.
 - Desktop: Settings has a Credentials page that lists your git host tokens and API keys, where you can replace a token or key.
 - Desktop: The Machines page shows the beep-node version of each machine, marks older ones and updates them with one button. Settings, General has Update machines automatically and Developer mode, with what you chose before.

@@ -141,7 +141,7 @@ fn fallback_title(session: &MachineSession) -> String {
 
 /// Finds the longest-matching project checkout for `(machine_id, cwd)`.
 /// `project_places` holds `(project_id, machine_id, folder)` entries.
-fn match_project(
+pub(crate) fn match_project(
     machine_id: &str,
     cwd: &str,
     projects: &[ProjectSummary],
