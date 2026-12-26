@@ -2840,6 +2840,11 @@ impl Composer {
         cx.notify();
     }
 
+    /// Whether nothing is typed or attached.
+    pub(crate) fn is_blank(&self, cx: &App) -> bool {
+        self.input.read(cx).value().trim().is_empty() && self.pending_images.is_empty()
+    }
+
     /// Shows the project's stashed messages above the field, or hides them.
     pub(crate) fn toggle_stash(&mut self, cx: &mut Context<Self>) {
         self.just_stashed = false;

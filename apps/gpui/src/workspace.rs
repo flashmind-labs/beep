@@ -47,9 +47,7 @@ use crate::chat_pane::{
     SessionTopBarProps, StartScreen, ToolFoldOverride, chat_entry_matches_query, context_percent,
     context_size_label, infer_worktree_branch, render_chat_pane, render_session_top_bar,
 };
-use crate::composer::{
-    Composer, ComposerEvent, ComposerTarget, display_agent_name, is_supported_image_ext,
-};
+use crate::composer::{Composer, ComposerEvent, ComposerTarget, is_supported_image_ext};
 use crate::device_view::{
     DeviceMirrorPane, DevicePaneEvent, DevicePaneItem, decode_frame_render_image,
     fit_screenshot_dimensions,
@@ -69,9 +67,8 @@ use crate::platform::{
     Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
 };
 use crate::projects_view::{
-    DEFAULT_PROJECT_SESSIONS_LIMIT, GroupAction, GroupActionCallback, ProjectComposerMode,
-    ProjectFloatingComposerProps, ProjectRailProps, ProjectTab, ProjectsView, ProjectsViewProps,
-    render_project_rail,
+    DEFAULT_PROJECT_SESSIONS_LIMIT, GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab,
+    ProjectsView, ProjectsViewProps, render_project_rail,
 };
 use crate::session_intro::next_intro;
 use crate::settings_view::{
@@ -764,9 +761,6 @@ pub struct BeepWorkspace {
     project_sessions_limit: usize,
     project_show_subagents: bool,
     project_rail_filter_input: Entity<InputState>,
-    project_composer_input: Entity<InputState>,
-    project_composer_placeholder: SharedString,
-    project_composer_mode: ProjectComposerMode,
     selected_machine_id: Option<String>,
     selected_terminal_id: Option<String>,
     timeline_state: TimelineViewState,
@@ -993,10 +987,6 @@ impl BeepWorkspace {
         let composer = cx.new(|cx| Composer::new(controller.clone(), initial_target, window, cx));
         let project_rail_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
-        let project_composer_placeholder = SharedString::from("Describe a task for a coding agent");
-        let project_composer_placeholder_init = project_composer_placeholder.clone();
-        let project_composer_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(project_composer_placeholder_init));
         let chat_find_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in conversation..."));
         let focus_handle = cx.focus_handle();
@@ -1025,22 +1015,6 @@ impl BeepWorkspace {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
                 }
-            },
-        ));
-
-        subscriptions.push(cx.subscribe_in(
-            &project_composer_input,
-            window,
-            |this, _state, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
-                    cx.notify();
-                }
-                InputEvent::PressEnter { shift, .. } => {
-                    if !shift {
-                        this.submit_project_composer(window, cx);
-                    }
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
             },
         ));
 
@@ -1314,9 +1288,6 @@ impl BeepWorkspace {
             project_sessions_limit: DEFAULT_PROJECT_SESSIONS_LIMIT,
             project_show_subagents: false,
             project_rail_filter_input,
-            project_composer_input,
-            project_composer_placeholder,
-            project_composer_mode: ProjectComposerMode::Agent,
             selected_machine_id: None,
             selected_terminal_id: None,
             timeline_state: TimelineViewState::new(cx),
@@ -5001,11 +4972,8 @@ impl BeepWorkspace {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let project_composer_focused = self
-            .project_composer_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
+        let on_project =
+            self.screen == MainScreen::Projects && self.projects_view_selection.is_some();
 
         if on_session
             && (composer_focused || file_filter_focused || file_edit_focused || chat_find_focused)
@@ -5018,10 +4986,7 @@ impl BeepWorkspace {
         {
             return true;
         }
-        if project_composer_focused
-            && self.screen == MainScreen::Projects
-            && self.projects_view_selection.is_some()
-        {
+        if composer_focused && on_project {
             return true;
         }
 
@@ -5031,7 +4996,6 @@ impl BeepWorkspace {
             || file_edit_focused
             || chat_find_focused
             || rail_filter_focused
-            || project_composer_focused
         {
             return false;
         }
@@ -5235,18 +5199,8 @@ impl BeepWorkspace {
                     cx.notify();
                     return true;
                 }
-                if self
-                    .project_composer_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-                    && !self
-                        .project_composer_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .is_empty()
-                {
+                let composer = self.composer.read(cx);
+                if composer.is_input_focused(window, cx) && !composer.is_blank(cx) {
                     return true;
                 }
 
@@ -5323,47 +5277,6 @@ impl BeepWorkspace {
                 false
             }
         }
-    }
-
-    fn submit_project_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.project_composer_input.read(cx).value().to_string();
-        let trimmed = raw.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-
-        self.sync_current_nav_substate(cx);
-        self.project_composer_input
-            .update(cx, |state, cx| state.clean(window, cx));
-
-        let project_id = self
-            .projects_view_selection
-            .clone()
-            .or_else(|| self.project_id.clone());
-        let cwd = project_cwd(&self.controller, project_id.as_deref());
-        let (machine_id, agent, model) = self.composer.read(cx).new_session_defaults();
-
-        self.controller.start_session(StartSessionRequest {
-            machine_id,
-            project_id,
-            cwd,
-            agent,
-            model,
-            prompt: trimmed,
-            images: Vec::new(),
-        });
-
-        self.set_screen(MainScreen::Session);
-        self.show_global_sidebar_in_session = false;
-        self.new_session_mode = false;
-        self.tool_fold_state = None;
-        self.worktree_menu_open = false;
-        self.ensure_default_files_dock(cx);
-        self.sync_selection_from_controller(cx);
-        self.record_current_nav(cx);
-        self.chat_pin_next_transcript = true;
-        self.pin_chat_scroll_to_bottom();
-        cx.notify();
     }
 
     fn handle_unconsumed_input_escape(
@@ -5698,28 +5611,6 @@ impl BeepWorkspace {
         }
 
         let Some(shortcut) = resolve_workspace_shortcut(ks, ctx) else {
-            if !overlay_open
-                && !ks.modifiers.platform
-                && !ks.modifiers.control
-                && !ks.modifiers.alt
-                && self.screen == MainScreen::Projects
-                && self.projects_view_selection.is_some()
-                && self
-                    .project_composer_input
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-                && ks.key.eq_ignore_ascii_case("tab")
-            {
-                window.prevent_default();
-                cx.stop_propagation();
-                self.project_composer_mode = match self.project_composer_mode {
-                    ProjectComposerMode::Agent => ProjectComposerMode::Manager,
-                    ProjectComposerMode::Manager => ProjectComposerMode::Agent,
-                };
-                cx.notify();
-                return;
-            }
             if !overlay_open && cmd_or_ctrl && !ks.modifiers.alt && !ks.modifiers.shift {
                 if self.screen == MainScreen::Projects
                     && self.projects_view_selection.is_some()
@@ -5735,18 +5626,13 @@ impl BeepWorkspace {
                 if (ks.key.eq_ignore_ascii_case("enter") || ks.key.eq_ignore_ascii_case("return"))
                     && !has_pending_question
                 {
-                    if on_session {
+                    let on_project = self.screen == MainScreen::Projects
+                        && self.projects_view_selection.is_some();
+                    if on_session || on_project {
                         window.prevent_default();
                         cx.stop_propagation();
                         self.composer
                             .update(cx, |composer, cx| composer.submit(window, cx));
-                        return;
-                    }
-                    if self.screen == MainScreen::Projects && self.projects_view_selection.is_some()
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        self.submit_project_composer(window, cx);
                         return;
                     }
                 }
@@ -5791,9 +5677,7 @@ impl BeepWorkspace {
                 window.prevent_default();
                 cx.stop_propagation();
                 if self.screen == MainScreen::Projects && self.projects_view_selection.is_some() {
-                    self.project_composer_input
-                        .update(cx, |state, cx| state.focus(window, cx));
-                    cx.notify();
+                    self.focus_chat_composer(window, cx);
                 } else {
                     let target_project = self.project_id.clone();
                     self.enter_new_session_mode(target_project, cx);
@@ -5941,16 +5825,11 @@ impl BeepWorkspace {
             WorkspaceShortcut::OpenModelPicker => {
                 window.prevent_default();
                 cx.stop_propagation();
-                if self.screen == MainScreen::Projects && self.projects_view_selection.is_some() {
-                    self.composer
-                        .update(cx, |composer, cx| composer.cycle_model(cx));
-                } else {
-                    if self.screen == MainScreen::Session && self.right_dock_zoomed {
-                        self.right_dock_zoomed = false;
-                    }
-                    self.composer
-                        .update(cx, |composer, cx| composer.toggle_model_menu(window, cx));
+                if self.screen == MainScreen::Session && self.right_dock_zoomed {
+                    self.right_dock_zoomed = false;
                 }
+                self.composer
+                    .update(cx, |composer, cx| composer.toggle_model_menu(window, cx));
                 cx.notify();
             }
             WorkspaceShortcut::ApprovePending => {
@@ -6517,35 +6396,17 @@ impl Render for BeepWorkspace {
         let needs_draft_defaults = (self.screen == MainScreen::Session
             && (self.new_session_mode || open_session.is_none()))
             || (self.screen == MainScreen::Projects && self.projects_view_selection.is_some());
-        let (draft_machine, draft_machine_name, draft_agent_owned, draft_model_label) =
-            if needs_draft_defaults {
-                let (draft_machine_id, agent, draft_model_id) =
-                    self.composer.read(cx).new_session_defaults();
-                let machine = machines
-                    .iter()
-                    .find(|m| m.id == draft_machine_id)
-                    .or_else(|| machines.iter().find(|m| m.is_local))
-                    .or_else(|| machines.first());
-                let models_catalog = self.controller.models_arc();
-                let model_label = draft_model_id
-                    .as_deref()
-                    .and_then(|mid| {
-                        models_catalog
-                            .iter()
-                            .find(|m| m.agent == agent && m.model_id == mid)
-                            .map(|m| m.label.clone())
-                    })
-                    .or(draft_model_id)
-                    .unwrap_or_else(|| display_agent_name(&agent));
-                (
-                    machine,
-                    machine.map(|m| m.name.as_str()),
-                    agent,
-                    model_label,
-                )
-            } else {
-                (None, None, String::new(), String::new())
-            };
+        let (draft_machine_name, draft_agent_owned) = if needs_draft_defaults {
+            let (draft_machine_id, agent, _) = self.composer.read(cx).new_session_defaults();
+            let machine = machines
+                .iter()
+                .find(|m| m.id == draft_machine_id)
+                .or_else(|| machines.iter().find(|m| m.is_local))
+                .or_else(|| machines.first());
+            (machine.map(|m| m.name.as_str()), agent)
+        } else {
+            (None, String::new())
+        };
 
         self.settings.active_section = self.settings_section;
         self.settings.machines_count = machines.len();
@@ -7047,86 +6908,16 @@ impl Render for BeepWorkspace {
                     .as_deref()
                     .and_then(|pid| projects.iter().find(|p| p.id == pid));
 
-                let project_composer_props = if let Some(proj) = scoped_project {
-                    let desired_placeholder = SharedString::from(format!(
-                        "Describe a task for a coding agent in {}",
-                        proj.name
-                    ));
-                    if self.project_composer_placeholder != desired_placeholder {
-                        self.project_composer_placeholder = desired_placeholder.clone();
-                        self.project_composer_input.update(cx, |state, cx| {
-                            state.set_placeholder(desired_placeholder, window, cx);
-                        });
-                    }
-
-                    let composer_input_el = Input::new(&self.project_composer_input)
-                        .appearance(false)
-                        .xsmall()
-                        .w_full()
-                        .font_family(sans_font())
-                        .text_size(px(13.0))
-                        .text_color(palette.fg)
-                        .into_any_element();
-                    let has_text = !self
-                        .project_composer_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .is_empty();
-
-                    Some(ProjectFloatingComposerProps {
-                        input_element: Some(composer_input_el),
-                        has_text,
-                        mode: self.project_composer_mode,
-                        machine_name: draft_machine.map_or("local", |m| m.name.as_str()),
-                        machine_online: draft_machine.is_none_or(|m| m.online),
-                        machine_color_index: draft_machine
-                            .map_or(proj.color_index, |m| m.color_index),
-                        agent_id: draft_agent_owned.as_str(),
-                        model_label: draft_model_label.as_str(),
-                        on_set_mode: Some(Rc::new({
-                            let workspace = workspace.clone();
-                            move |mode, _, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.project_composer_mode = mode;
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                        on_cycle_machine: Some(Rc::new({
-                            let workspace = workspace.clone();
-                            move |_, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.composer.update(cx, |composer, cx| {
-                                        composer.cycle_machine(cx);
-                                    });
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                        on_cycle_model: Some(Rc::new({
-                            let workspace = workspace.clone();
-                            move |_, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.composer.update(cx, |composer, cx| {
-                                        composer.cycle_model(cx);
-                                    });
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                        on_submit: Some(Rc::new({
-                            let workspace = workspace.clone();
-                            move |window, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.submit_project_composer(window, cx);
-                                });
-                            }
-                        })),
-                    })
-                } else {
-                    None
-                };
+                // The page has the one message field, set to start an agent in its project.
+                let project_composer = scoped_project.map(|project| {
+                    let target = ComposerTarget::NewDraft {
+                        project_id: Some(project.id.clone()),
+                        cwd: project_cwd(&self.controller, Some(&project.id)),
+                    };
+                    self.composer
+                        .update(cx, |composer, cx| composer.set_target(target, cx));
+                    self.composer.clone().into_any_element()
+                });
 
                 self.project_index.render(ProjectsViewProps {
                     on_window: scoped_project.map(|project| {
@@ -7195,7 +6986,7 @@ impl Render for BeepWorkspace {
                         on_toggle_usage: toggle(TopBarPopover::Usage),
                         on_toggle_notifications: toggle(TopBarPopover::Notifications),
                     },
-                    composer: project_composer_props,
+                    composer: project_composer,
                     palette: &palette,
                     on_select_project: Rc::new({
                         let workspace = workspace.clone();

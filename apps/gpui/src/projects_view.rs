@@ -34,7 +34,7 @@ use gpui_kit::{
 use crate::icons::{self, UiGlyph};
 use crate::painted_art;
 use crate::theme::{
-    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font,
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, sans_font,
 };
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
@@ -634,23 +634,6 @@ impl ProjectTab {
     }
 }
 
-/// Mode toggle inside the floating bottom Project Composer (`Agent | Manager`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ProjectComposerMode {
-    #[default]
-    Agent,
-    Manager,
-}
-
-impl ProjectComposerMode {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Agent => "Agent",
-            Self::Manager => "Manager",
-        }
-    }
-}
-
 /// Canonical board lanes on `ProjectTab::Overview`, matching `LANES` in `lanes-state.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProjectBoardLaneKind {
@@ -664,11 +647,11 @@ pub enum ProjectBoardLaneKind {
 impl ProjectBoardLaneKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::NeedsYou => "NEEDS YOU",
-            Self::Working => "WORKING",
-            Self::ReadyToReview => "READY TO REVIEW",
-            Self::Idle => "IDLE",
-            Self::DoneToday => "DONE TODAY",
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::ReadyToReview => "Ready to review",
+            Self::Idle => "Idle",
+            Self::DoneToday => "Done today",
         }
     }
 }
@@ -798,9 +781,6 @@ pub type ProjectNewSessionCallback = Rc<dyn Fn(Option<String>, &mut Window, &mut
 /// Callback invoked when opening an external forge URL from Pull Requests or Issues.
 pub type ProjectOpenUrlCallback = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-/// Callback invoked when switching `Agent | Manager` mode in the floating project composer.
-pub type ProjectComposerModeCallback = Rc<dyn Fn(ProjectComposerMode, &mut Window, &mut App)>;
-
 /// Partitioned sessions within a single project (`Needs you`, `Running`, `Idle`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProjectSessionBuckets<'a> {
@@ -897,22 +877,6 @@ pub struct ProjectRailProps<'a> {
     pub on_open_session: Option<ProjectSessionCallback>,
 }
 
-/// Props for the floating `.cc-pjc` project composer anchored over the bottom of the Project Board.
-pub struct ProjectFloatingComposerProps<'a> {
-    pub input_element: Option<AnyElement>,
-    pub has_text: bool,
-    pub mode: ProjectComposerMode,
-    pub machine_name: &'a str,
-    pub machine_online: bool,
-    pub machine_color_index: u8,
-    pub agent_id: &'a str,
-    pub model_label: &'a str,
-    pub on_set_mode: Option<ProjectComposerModeCallback>,
-    pub on_cycle_machine: Option<ProjectsActionCallback>,
-    pub on_cycle_model: Option<ProjectsActionCallback>,
-    pub on_submit: Option<ProjectsActionCallback>,
-}
-
 /// Props for rendering the standalone `38px` single-project `.cc-top` header bar.
 pub struct SingleProjectHeaderProps<'a> {
     pub project: &'a ProjectSummary,
@@ -940,7 +904,8 @@ pub struct ProjectsViewProps<'a> {
     pub sessions_limit: usize,
     pub show_subagents: bool,
     pub top_bar: TopBarCluster<'a>,
-    pub composer: Option<ProjectFloatingComposerProps<'a>>,
+    /// The field that starts an agent in the project.
+    pub composer: Option<AnyElement>,
     pub palette: &'a BeepPalette,
     pub on_select_project: SelectProjectCallback,
     pub on_select_tab: Option<SelectProjectTabCallback>,
@@ -2732,7 +2697,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.muted)
@@ -2757,7 +2722,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -2782,7 +2747,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(if pinned { palette.fg } else { palette.muted })
@@ -2842,7 +2807,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -3466,7 +3431,7 @@ impl ProjectIndex {
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.0))
                         .text_color(palette.dim)
                         .child(hint.clone()),
@@ -4168,7 +4133,8 @@ fn project_badge(color_index: u8, width: f32, height: f32) -> impl IntoElement {
 }
 
 fn project_color(palette: &BeepPalette, dark: u32, light: Hsla) -> Hsla {
-    if palette.dark {
+    // The hex steps belong to the Linear ladder. Every other look has its own tokens.
+    if palette.dark && palette.paints() {
         rgb(dark).into()
     } else {
         light
@@ -4176,7 +4142,7 @@ fn project_color(palette: &BeepPalette, dark: u32, light: Hsla) -> Hsla {
 }
 
 fn project_tint(palette: &BeepPalette, alpha: f32) -> Hsla {
-    project_color(palette, 0xffffff, palette.fg).opacity(alpha)
+    palette.fg.opacity(alpha)
 }
 
 /// `--ctl-fill` (`color-mix(in srgb, var(--fg) 7%, transparent)` in `native.css:275`).
@@ -4236,7 +4202,7 @@ fn index_card(palette: &BeepPalette) -> gpui_kit::Div {
 /// transparent corners to a centered accent-tinted highlight peak).
 fn render_lit_top_edge(palette: &BeepPalette) -> AnyElement {
     let peak = if palette.dark {
-        Hsla::from(rgb(0x9BA3E8)).opacity(0.26)
+        palette.fg.opacity(if palette.paints() { 0.18 } else { 0. })
     } else {
         palette.accent.opacity(0.16)
     };
@@ -4294,7 +4260,7 @@ fn render_status_chip(label: &'static str, tone: Hsla) -> AnyElement {
         .bg(tone.opacity(0.08))
         .flex()
         .items_center()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.5))
         .text_color(tone)
@@ -4331,7 +4297,7 @@ fn render_running_status(
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(crate::status::render_neural_spark(
@@ -4349,7 +4315,7 @@ fn render_running_status(
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(crate::status::render_neural_spark(
@@ -4362,7 +4328,7 @@ fn render_running_status(
             } else {
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(age_label)
@@ -4373,11 +4339,7 @@ fn render_running_status(
 }
 
 fn rail_surface_bg(palette: &BeepPalette) -> Hsla {
-    if palette.dark {
-        Hsla::from(rgb(0x131416))
-    } else {
-        palette.bg_sidebar
-    }
+    palette.bg_sidebar
 }
 
 /// Renders the left Project Rail (`.cc-rail`, `240px` by default or `props.width_px` when resized)
@@ -4411,10 +4373,11 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .overflow_hidden()
         .debug_selector(|| "project-rail-backdrop".into())
         .opacity(if list_is_short { 1.0 } else { 0.85 })
-        .child(painted_art::render_project_rail_art(
-            &project.name,
-            palette.dark,
-        ));
+        .children(
+            palette
+                .paints()
+                .then(|| painted_art::render_project_rail_art(&project.name, palette.dark)),
+        );
 
     #[cfg(target_os = "macos")]
     let top_spacer = div()
@@ -4478,7 +4441,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(3.5))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.0))
         .text_color(palette.fg)
@@ -4579,7 +4542,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     if !rail_model.running.is_empty() {
         list_col = list_col.child(render_rail_section_heading(
-            "RUNNING",
+            "Running",
             rail_model.running_count_label.clone(),
             8.0,
             &palette,
@@ -4606,12 +4569,12 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
 
     for (heading, count, entries) in [
         (
-            "IDLE",
+            "Idle",
             SharedString::from(rail_model.idle.len().to_string()),
             &rail_model.idle,
         ),
         (
-            "PAST",
+            "Past",
             rail_model.past_total_label.clone(),
             &rail_model.past_shown,
         ),
@@ -4650,7 +4613,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
                 .flex()
                 .items_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.muted)
@@ -4673,7 +4636,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
             div()
                 .px(px(14.0))
                 .py(px(8.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(empty_hint),
@@ -4804,7 +4767,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::NORMAL)
                         .text_size(px(11.0))
                         .text_color(palette.dim)
@@ -4851,7 +4814,7 @@ fn render_rail_section_heading(
         .gap(px(6.0))
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(10.5))
                 .text_color(palette.dim)
@@ -4859,7 +4822,7 @@ fn render_rail_section_heading(
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(10.5))
                 .text_color(palette.muted)
@@ -4931,7 +4894,7 @@ fn render_rail_running_row(
                 .w_full()
                 .min_h(px(17.0))
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .line_height(px(15.0))
@@ -4958,7 +4921,7 @@ fn render_rail_running_row(
         if add > 0 {
             diff_row = diff_row.child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.ok)
                     .child(SharedString::from(format!("+{add}"))),
@@ -4967,7 +4930,7 @@ fn render_rail_running_row(
         if del > 0 {
             diff_row = diff_row.child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.err)
                     .child(SharedString::from(format!("-{del}"))),
@@ -4980,7 +4943,7 @@ fn render_rail_running_row(
                 .px(px(4.5))
                 .rounded(px(2.5))
                 .bg(hover_bg)
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.muted)
                 .child(badge.clone()),
@@ -4998,7 +4961,7 @@ fn render_rail_running_row(
                 .px(px(4.5))
                 .rounded(px(2.5))
                 .bg(hover_bg)
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(branch.to_owned())),
@@ -5103,7 +5066,7 @@ fn render_rail_past_row(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.dim)
@@ -5155,7 +5118,6 @@ fn render_single_project_screen(
             &palette,
             props.on_select_tab,
             props.on_open_session,
-            props.on_new_session,
         ),
         ProjectTab::Running => render_project_running_detail(
             &workspace_model.folded.needs_you,
@@ -5180,7 +5142,7 @@ fn render_single_project_screen(
             &project.id,
             "prs",
             "project-prs-show-more",
-            "PULL REQUESTS",
+            "Pull requests",
             Arc::clone(&workspace_model.prs),
             "No open pull requests.",
             &palette,
@@ -5192,7 +5154,7 @@ fn render_single_project_screen(
             &project.id,
             "issues",
             "project-issues-show-more",
-            "ISSUES",
+            "Issues",
             Arc::clone(&workspace_model.issues),
             "No open issues.",
             &palette,
@@ -5350,7 +5312,7 @@ fn render_project_status_strip(
             )
             .child(
                 div()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -5368,11 +5330,10 @@ fn render_project_board_overview(
     project: &ProjectSummary,
     workspace_model: &CachedProjectWorkspaceModel,
     all_sessions: &[SessionRow],
-    composer: Option<ProjectFloatingComposerProps<'_>>,
+    composer: Option<AnyElement>,
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
     on_open_session: Option<ProjectSessionCallback>,
-    on_new_session: Option<ProjectNewSessionCallback>,
 ) -> AnyElement {
     let palette = *palette;
     let now_ms = quantize_board_now_ms(current_epoch_ms());
@@ -5421,7 +5382,7 @@ fn render_project_board_overview(
                     )
                     .child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.5))
                             .text_color(palette.muted)
                             .child("Describe a task below, or open Pull requests and Issues."),
@@ -5459,7 +5420,7 @@ fn render_project_board_overview(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(10.5))
                         .text_color(palette.dim)
@@ -5467,7 +5428,7 @@ fn render_project_board_overview(
                 )
                 .child(
                     div()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(10.5))
                         .text_color(palette.muted)
@@ -5535,7 +5496,7 @@ fn render_project_board_overview(
                             .hover(move |s| s.bg(fill_hi))
                             .flex()
                             .items_center()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(11.0))
                             .text_color(palette.fg)
@@ -5574,22 +5535,22 @@ fn render_project_board_overview(
         .child(lanes_content);
 
     let floating_composer =
-        render_project_floating_composer(project, composer, &palette, on_new_session);
+        composer.map(|composer| render_project_floating_composer(composer, &palette));
 
-    let mut root = div()
-        .id("project-board-overview")
-        .relative()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .bg(palette.bg_base)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(painted_art::render_project_horizon_backdrop(
-            &project.name,
-            palette.dark,
-        ));
+    let mut root =
+        div()
+            .id("project-board-overview")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(palette.bg_base)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(palette.paints().then(|| {
+                painted_art::render_project_horizon_backdrop(&project.name, palette.dark)
+            }));
 
     if veil_alpha > 0.0 {
         root = root.child(
@@ -5601,7 +5562,7 @@ fn render_project_board_overview(
     }
 
     root.child(board_scroll)
-        .child(floating_composer)
+        .children(floating_composer)
         .into_any_element()
 }
 
@@ -5670,7 +5631,7 @@ fn render_project_board_done_row(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(age),
@@ -5710,7 +5671,7 @@ fn render_project_board_card(
                 .rounded(px(3.0))
                 .border_1()
                 .border_color(palette.accent.opacity(0.42))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.0))
                 .text_color(palette.accent)
                 .child(badge.clone()),
@@ -5737,7 +5698,7 @@ fn render_project_board_card(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::NORMAL)
                 .text_size(px(11.0))
                 .text_color(palette.muted)
@@ -5771,7 +5732,7 @@ fn render_project_board_card(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .text_size(px(11.0))
                                 .text_color(palette.muted)
                                 .child(card.footer_text.clone()),
@@ -5786,10 +5747,10 @@ fn render_project_board_card(
                         .bg(palette.accent)
                         .flex()
                         .items_center()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(11.5))
-                        .text_color(Hsla::from(rgb(0xFFFFFF)))
+                        .text_color(palette.on_accent)
                         .child("Answer"),
                 )
                 .into_any_element()
@@ -5810,7 +5771,7 @@ fn render_project_board_card(
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(card.footer_text.clone()),
@@ -5823,7 +5784,7 @@ fn render_project_board_card(
             .min_h(px(22.0))
             .flex()
             .items_center()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.muted)
             .child(card.footer_text.clone())
@@ -5856,323 +5817,29 @@ fn render_project_board_card(
         .session_actions(row, on_open_session)
 }
 
-fn render_project_floating_composer(
-    project: &ProjectSummary,
-    composer: Option<ProjectFloatingComposerProps<'_>>,
-    palette: &BeepPalette,
-    on_new_session: Option<ProjectNewSessionCallback>,
-) -> AnyElement {
-    let palette = *palette;
-    let fill = ctl_fill(&palette);
-    let fill_hi = ctl_fill_hi(&palette);
-
-    let (
-        input_area,
-        has_text,
-        mode,
-        machine_name,
-        machine_online,
-        machine_color_index,
-        agent_id,
-        model_label,
-        on_set_mode,
-        on_cycle_machine,
-        on_cycle_model,
-        on_submit,
-    ) = if let Some(comp) = composer {
-        let field = if let Some(el) = comp.input_element {
-            div().w_full().min_h(px(22.0)).child(el).into_any_element()
-        } else {
-            render_fallback_project_composer_prompt(project, &palette, on_new_session.clone())
-        };
-        (
-            field,
-            comp.has_text,
-            comp.mode,
-            comp.machine_name.to_owned(),
-            comp.machine_online,
-            comp.machine_color_index,
-            comp.agent_id.to_owned(),
-            comp.model_label.to_owned(),
-            comp.on_set_mode,
-            comp.on_cycle_machine,
-            comp.on_cycle_model,
-            comp.on_submit,
-        )
-    } else {
-        (
-            render_fallback_project_composer_prompt(project, &palette, on_new_session.clone()),
-            false,
-            ProjectComposerMode::Agent,
-            "local".to_owned(),
-            true,
-            project.color_index,
-            "claude".to_owned(),
-            "Claude".to_owned(),
-            None,
-            None,
-            None,
-            None,
-        )
-    };
-
-    let mut mode_pill = div()
-        .flex_shrink_0()
-        .mr(px(4.0))
-        .rounded(px(3.0))
-        .overflow_hidden()
-        .border_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center();
-
-    for entry_mode in [ProjectComposerMode::Agent, ProjectComposerMode::Manager] {
-        let is_selected = mode == entry_mode;
-        let mode_cb = on_set_mode.clone();
-        let btn_id = match entry_mode {
-            ProjectComposerMode::Agent => "project-composer-mode-agent",
-            ProjectComposerMode::Manager => "project-composer-mode-manager",
-        };
-        mode_pill = mode_pill.child(
-            div()
-                .id(btn_id)
-                .h(px(22.0))
-                .px(px(8.0))
-                .bg(if is_selected {
-                    fill_hi
-                } else {
-                    palette.bg_base.opacity(0.0)
-                })
-                .cursor_pointer()
-                .hover(move |s| {
-                    if is_selected {
-                        s.bg(fill_hi)
-                    } else {
-                        s.bg(fill).text_color(palette.fg)
-                    }
-                })
-                .flex()
-                .items_center()
-                .font_family(mono_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
-                .text_color(if is_selected {
-                    palette.fg
-                } else {
-                    palette.muted
-                })
-                .on_click(move |_, window, cx| {
-                    if let Some(ref cb) = mode_cb {
-                        cb(entry_mode, window, cx);
-                    }
-                })
-                .child(entry_mode.label()),
-        );
-    }
-
-    let machine_btn = div()
-        .id("project-composer-machine-btn")
-        .flex_shrink_0()
-        .h(px(CTL_HEIGHT_PX))
-        .px(px(6.0))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(fill))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_cycle_machine {
-                cb(window, cx);
-            }
-        })
-        .child(icons::render_machine_dot(
-            machine_online,
-            machine_color_index,
-            &palette,
-        ))
-        .child(
-            div()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(machine_name)),
-        );
-
-    let checkout_pill = div()
-        .min_w_0()
-        .h(px(CTL_HEIGHT_PX))
-        .px(px(6.0))
-        .rounded(px(3.0))
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .font_family(mono_font())
-        .text_size(px(11.5))
-        .child(
-            div()
-                .truncate()
-                .text_color(palette.muted)
-                .child("Current checkout"),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(palette.dim)
-                .child("as it is"),
-        );
-
-    let left_controls = div()
-        .min_w_0()
-        .flex_1()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .child(mode_pill)
-        .child(machine_btn)
-        .child(checkout_pill);
-
-    let model_btn = div()
-        .id("project-composer-model-btn")
-        .h(px(CTL_HEIGHT_PX))
-        .px(px(7.0))
-        .rounded(px(3.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(fill))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_cycle_model {
-                cb(window, cx);
-            }
-        })
-        .child(icons::render_harness_icon_sized(&agent_id, 15.0, &palette))
-        .child(
-            div()
-                .max_w(px(168.0))
-                .truncate()
-                .font_family(mono_font())
-                .text_size(px(11.5))
-                .text_color(palette.muted)
-                .child(SharedString::from(model_label)),
-        )
-        .child(icons::render_glyph(UiGlyph::ChevronDown, 10.0, palette.dim));
-
-    let project_id_fallback = project.id.clone();
-    let send_btn = div()
-        .id("project-composer-send-btn")
-        .w(px(CTL_HEIGHT_PX))
-        .h(px(CTL_HEIGHT_PX))
-        .flex_shrink_0()
-        .rounded(px(3.0))
-        .bg(if has_text { palette.accent } else { fill })
-        .cursor_pointer()
-        .hover(move |s| {
-            if has_text {
-                s.opacity(0.92)
-            } else {
-                s.bg(fill_hi)
-            }
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, window, cx| {
-            if let Some(ref submit) = on_submit {
-                submit(window, cx);
-            } else if let Some(ref fallback_new) = on_new_session {
-                fallback_new(Some(project_id_fallback.clone()), window, cx);
-            }
-        })
-        .child(icons::render_glyph(
-            UiGlyph::Send,
-            12.0,
-            if has_text {
-                Hsla::from(rgb(0xFFFFFF))
-            } else {
-                palette.dim
-            },
-        ));
-
-    let right_controls = div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(4.0))
-        .child(model_btn)
-        .child(send_btn);
-
-    let controls_row = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(left_controls)
-        .child(right_controls);
-
-    let card = div()
-        .id("project-floating-composer-card")
-        .relative()
-        .overflow_hidden()
-        .w_full()
-        .max_w(px(PROJECT_COMPOSER_MAX_WIDTH_PX))
-        .occlude()
-        .pl(px(12.0))
-        .pr(px(8.0))
-        .pt(px(8.0))
-        .pb(px(6.0))
-        .rounded(px(10.0))
-        .bg(project_color(&palette, 0x131417, palette.bg_surface).opacity(0.88))
-        .border_1()
-        .border_color(project_tint(&palette, 0.16))
-        .shadow_lg()
-        .flex()
-        .flex_col()
-        .gap(px(6.0))
-        .child(render_lit_top_edge(&palette))
-        .child(input_area)
-        .child(controls_row);
-
+/// The field over the bottom of the board, on a fade that keeps the lanes readable behind it.
+fn render_project_floating_composer(composer: AnyElement, palette: &BeepPalette) -> AnyElement {
     div()
         .absolute()
-        .bottom(px(14.0))
+        .bottom_0()
         .left_0()
         .right_0()
         .px(px(16.0))
+        .pt(px(26.0))
+        .pb(px(12.0))
         .flex()
-        .flex_col()
-        .items_center()
-        .child(card)
-        .into_any_element()
-}
-
-fn render_fallback_project_composer_prompt(
-    project: &ProjectSummary,
-    palette: &BeepPalette,
-    on_new_session: Option<ProjectNewSessionCallback>,
-) -> AnyElement {
-    let palette = *palette;
-    let project_id = project.id.clone();
-    let placeholder = format!("Start an agent in {}", project_repo_basename(&project.name));
-
-    div()
-        .id("project-floating-composer-fallback")
-        .w_full()
-        .min_h(px(24.0))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .font_family(sans_font())
-        .text_size(px(13.5))
-        .text_color(palette.dim)
-        .on_click(move |_, window, cx| {
-            if let Some(ref cb) = on_new_session {
-                cb(Some(project_id.clone()), window, cx);
-            }
-        })
-        .child(SharedString::from(placeholder))
+        .justify_center()
+        .bg(gpui_kit::linear_gradient(
+            0.0,
+            gpui_kit::linear_color_stop(palette.bg_base, 0.55),
+            gpui_kit::linear_color_stop(palette.bg_base.opacity(0.0), 1.0),
+        ))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(PROJECT_COMPOSER_MAX_WIDTH_PX))
+                .child(composer),
+        )
         .into_any_element()
 }
 
@@ -6196,7 +5863,7 @@ fn render_subtab_back_bar(
         .flex()
         .items_center()
         .gap(px(5.0))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(11.5))
         .text_color(palette.fg)
@@ -6238,7 +5905,7 @@ fn render_overview_box(
 
     let mut head_left = div().flex().items_center().gap(px(6.0)).child(
         div()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(10.5))
             .text_color(palette.dim)
@@ -6250,7 +5917,7 @@ fn render_overview_box(
     {
         head_left = head_left.child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.muted)
                 .child(SharedString::from(n.to_string())),
@@ -6358,7 +6025,7 @@ fn render_active_hairline_row(
             div()
                 .w_full()
                 .truncate()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(if attention {
                     palette.needs_you
@@ -6457,7 +6124,7 @@ fn render_past_session_hairline_row(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(SharedString::from(row.updated_label.clone())),
@@ -6469,7 +6136,7 @@ fn render_past_session_hairline_row(
         .flex_wrap()
         .items_center()
         .gap(px(8.0))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(11.0))
         .text_color(palette.muted)
         .child(icons::render_harness_icon_sized(&row.agent, 14.0, &palette))
@@ -6533,7 +6200,7 @@ fn render_subagent_count_badge(count: usize, palette: &BeepPalette) -> AnyElemen
         .px(px(5.0))
         .rounded(px(2.5))
         .bg(ctl_fill(palette))
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .text_size(px(10.5))
         .text_color(palette.muted)
         .child(SharedString::from(plural_count(
@@ -6599,7 +6266,7 @@ fn render_forge_hairline_row(
         lead = lead.child(
             div()
                 .min_w(px(30.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(num.clone()),
@@ -6630,7 +6297,7 @@ fn render_forge_hairline_row(
             sub_row = sub_row.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(num.clone()),
@@ -6671,7 +6338,7 @@ fn render_forge_hairline_row(
     }
     right = right.child(
         div()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.dim)
             .child(SharedString::from(age_label)),
@@ -6752,7 +6419,7 @@ fn render_project_sessions_detail(
 
     let mut right_tools = div().flex().items_center().gap(px(8.0)).child(
         div()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.muted)
             .child(SharedString::from(summary_text)),
@@ -6772,7 +6439,7 @@ fn render_project_sessions_detail(
                 .hover(move |s| s.bg(fill_hi))
                 .flex()
                 .items_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -6801,7 +6468,7 @@ fn render_project_sessions_detail(
     if active_list.is_empty() {
         column = column.child(render_overview_box(
             "sess-tab-empty",
-            "PAST SESSIONS",
+            "Past sessions",
             None,
             None,
             render_quiet_empty_panel("No sessions in this project yet.", &palette),
@@ -6844,7 +6511,7 @@ fn render_project_sessions_detail(
                 .bg(fill)
                 .flex()
                 .items_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -6860,7 +6527,7 @@ fn render_project_sessions_detail(
 
         column = column.child(render_overview_box(
             "sess-tab-head",
-            "SESSIONS",
+            "Sessions",
             Some(active_list.len()),
             None,
             panel.into_any_element(),
@@ -6901,7 +6568,7 @@ fn render_project_running_detail(
     if needs_you.is_empty() && running.is_empty() {
         column = column.child(render_overview_box(
             "run-tab-empty",
-            "AGENTS",
+            "Agents",
             None,
             None,
             render_quiet_empty_panel("No agent is working in this project right now.", &palette),
@@ -6930,7 +6597,7 @@ fn render_project_running_detail(
             }
             column = column.child(render_overview_box(
                 "run-tab-needs",
-                "NEEDS YOU",
+                "Needs you",
                 Some(needs_you.len()),
                 None,
                 panel.into_any_element(),
@@ -6960,7 +6627,7 @@ fn render_project_running_detail(
             }
             column = column.child(render_overview_box(
                 "run-tab-live",
-                "AGENTS",
+                "Agents",
                 Some(running.len()),
                 None,
                 panel.into_any_element(),
@@ -7042,7 +6709,7 @@ fn render_bounded_forge_section(
                 .hover(move |s| s.bg(fill_hi))
                 .flex()
                 .items_center()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(11.5))
                 .text_color(palette.fg)
@@ -7136,7 +6803,7 @@ impl RenderOnce for ProjectForgeListDetailElement {
                         .hover(move |s| s.bg(fill_hi))
                         .flex()
                         .items_center()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(11.5))
                         .text_color(if active { palette.fg } else { palette.muted })
@@ -7162,7 +6829,7 @@ impl RenderOnce for ProjectForgeListDetailElement {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(11.5))
                     .text_color(palette.fg)
@@ -7281,7 +6948,7 @@ impl RenderOnce for ProjectCombinedForgeDetailElement {
             "comb-prs-head",
             "comb-pr",
             "comb-prs-show-more",
-            "PULL REQUESTS",
+            "Pull requests",
             "No open pull requests.",
             &self.prs,
             prs_limit,
@@ -7296,7 +6963,7 @@ impl RenderOnce for ProjectCombinedForgeDetailElement {
             "comb-issues-head",
             "comb-issue",
             "comb-issues-show-more",
-            "ISSUES",
+            "Issues",
             "No open issues.",
             &self.issues,
             issues_limit,
@@ -7379,7 +7046,7 @@ fn render_project_machines_detail(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online} of {total} online")))
@@ -7396,7 +7063,7 @@ fn render_project_machines_detail(
     } else {
         Some(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(format!("{online} of 1 online")))
@@ -7467,7 +7134,7 @@ fn render_project_machines_detail(
                         .px(px(5.0))
                         .rounded(px(2.5))
                         .bg(fill)
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(palette.muted)
                         .child("this computer"),
@@ -7480,7 +7147,7 @@ fn render_project_machines_detail(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(folder)),
@@ -7494,7 +7161,7 @@ fn render_project_machines_detail(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0));
             if let Some(platform) = machine.platform.as_deref().filter(|p| !p.trim().is_empty()) {
                 head_right = head_right.child(
@@ -7535,7 +7202,7 @@ fn render_project_machines_detail(
                 .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .child(div().text_color(palette.muted).child("Git sync"))
                 .child(sync_chip)
@@ -7572,7 +7239,7 @@ fn render_project_machines_detail(
 
         let note = div()
             .pt(px(2.0))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.dim)
             .child("Git checkouts sync commits. Uncommitted edits stay on their machine.")
@@ -7619,15 +7286,15 @@ mod tests {
     use super::{
         BOARD_DONE_TODAY_CAP, BOARD_READY_TO_REVIEW_CAP, DEFAULT_PROJECT_FORGE_PAGE_LIMIT,
         DEFAULT_PROJECT_SESSIONS_LIMIT, OVERVIEW_PAST_SESSIONS_CAP, PROJECT_RAIL_WIDTH_PX,
-        ProjectBoardLaneKind, ProjectComposerMode, ProjectTab, RAIL_PAST_CAP,
-        SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, SVG_GROUP, SVG_ISSUE, SVG_PIN, SVG_RUN,
-        build_project_rail_buckets, cached_project_board_lanes, cached_project_board_model,
-        cached_project_index_model, cached_project_rail_buckets, cached_project_rail_model,
-        cached_project_workspace_model, extract_forge_number_and_meta, filter_project_machines,
-        filter_project_notices, filter_project_sessions, fold_project_sessions, format_disk_space,
-        format_project_activity, format_rail_past_age, partition_folded_sessions,
-        partition_project_board_lanes, partition_project_sessions, project_repo_basename,
-        project_row_status, resolve_project_branch, resolve_project_host_or_group,
+        ProjectBoardLaneKind, ProjectTab, RAIL_PAST_CAP, SINGLE_PROJECT_TOP_BAR_HEIGHT_PX,
+        SVG_GROUP, SVG_ISSUE, SVG_PIN, SVG_RUN, build_project_rail_buckets,
+        cached_project_board_lanes, cached_project_board_model, cached_project_index_model,
+        cached_project_rail_buckets, cached_project_rail_model, cached_project_workspace_model,
+        extract_forge_number_and_meta, filter_project_machines, filter_project_notices,
+        filter_project_sessions, fold_project_sessions, format_disk_space, format_project_activity,
+        format_rail_past_age, partition_folded_sessions, partition_project_board_lanes,
+        partition_project_sessions, project_repo_basename, project_row_status,
+        resolve_project_branch, resolve_project_host_or_group,
     };
     use beep_app::{
         ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
@@ -7960,8 +7627,6 @@ mod tests {
         assert_eq!(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, 42.0);
         assert_eq!(project_repo_basename("flashmind-labs/beep"), "beep");
         assert_eq!(project_repo_basename("standalone"), "standalone");
-        assert_eq!(ProjectComposerMode::default(), ProjectComposerMode::Agent);
-        assert_eq!(ProjectComposerMode::Manager.label(), "Manager");
     }
 
     #[test]
