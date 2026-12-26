@@ -48,6 +48,8 @@ pub enum AppEvent {
     VoiceChanged(VoiceState),
     /// A machine did not take a message: it goes back to the user to send again.
     PromptRefused(SendPromptRequest),
+    /// The node let go of a queued message the user took back to edit.
+    SteerTaken(SendPromptRequest),
     Notice(String),
     Error(String),
 }

@@ -103,6 +103,7 @@ mod routines;
 mod updates;
 #[cfg(feature = "desktop")]
 mod watch_notes;
+mod steers;
 use live::{follow_open, follow_sessions, full_transcript};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
@@ -1144,6 +1145,8 @@ struct Inner {
     prewarm: Mutex<Option<AbortHandle>>,
     /// The follow of the open conversation.
     following: Mutex<Option<Following>>,
+    /// The steers this window sent.
+    steers: Mutex<steers::Steers>,
     history: RwLock<Arc<TimelineHistory>>,
     history_request: Mutex<Option<AbortHandle>>,
     diff_seq: AtomicU64,
@@ -3339,10 +3342,11 @@ impl AppController {
             });
 
             if was_running {
+                let queued = steers::listed(req.text.trim(), &req.images);
                 snap.queued_messages_mut()
                     .entry((machine_id.clone(), session_id.clone()))
                     .or_default()
-                    .push(display_text.clone());
+                    .push(queued.clone());
 
                 snap.update_open_session_if(
                     |open| open.row.machine_id == machine_id && open.row.id == session_id,
@@ -3352,7 +3356,7 @@ impl AppController {
                         }
                         open.row.updated_ms = now_ms;
                         open.row.updated_label = "just now".to_owned();
-                        open.queued_messages.push(display_text.clone());
+                        open.queued_messages.push(queued);
                     },
                 );
             } else {
@@ -3390,6 +3394,10 @@ impl AppController {
             let notices_changed = snap.recompute_derived(now_ms);
             (agent, was_running, notices_changed)
         };
+
+        if was_running {
+            self.inner.record_steer(&req);
+        }
 
         self.inner.sink.emit(AppEvent::SessionsChanged);
         if notices_changed {
@@ -3449,82 +3457,6 @@ impl AppController {
             drop_steers_live(inner, machine_id, session_id, known_agent).await;
         });
         self.inner.track_task(handle.abort_handle());
-    }
-
-    /// Removes the queued steer at `index` on `(machine_id, session_id)`, returning its text so
-    /// the UI can restore it into the composer or discard it, and syncing remaining steers live.
-    pub fn remove_queued_steer(
-        &self,
-        machine_id: String,
-        session_id: String,
-        index: usize,
-    ) -> Option<String> {
-        if machine_id.trim().is_empty() || session_id.trim().is_empty() {
-            return None;
-        }
-
-        let (removed, remaining, known_agent) = {
-            let mut snap = self.inner.write_snapshot();
-            let agent = snap
-                .session_row(&machine_id, &session_id)
-                .map(|row| row.agent.clone());
-            let key = (machine_id.clone(), session_id.clone());
-
-            let mut extracted: Option<(String, Vec<String>)> = None;
-            snap.update_open_session_if(
-                |open| {
-                    open.row.machine_id == machine_id
-                        && open.row.id == session_id
-                        && index < open.queued_messages.len()
-                },
-                |open| {
-                    let text = open.queued_messages.remove(index);
-                    extracted = Some((text, open.queued_messages.clone()));
-                },
-            );
-
-            let (removed, remaining) = match extracted {
-                Some((removed, remaining)) => {
-                    if remaining.is_empty() {
-                        snap.queued_messages_mut().remove(&key);
-                    } else {
-                        snap.queued_messages_mut().insert(key, remaining.clone());
-                    }
-                    (removed, remaining)
-                }
-                None => {
-                    let list = snap.queued_messages_mut().get_mut(&key)?;
-                    if index >= list.len() {
-                        return None;
-                    }
-                    let removed = list.remove(index);
-                    let remaining = list.clone();
-                    if remaining.is_empty() {
-                        snap.queued_messages_mut().remove(&key);
-                    }
-                    (removed, remaining)
-                }
-            };
-
-            (removed, remaining, agent)
-        };
-
-        self.inner.sink.emit(AppEvent::SessionsChanged);
-        self.inner.sink.emit(AppEvent::TranscriptUpdated {
-            machine_id: machine_id.clone(),
-            session_id: session_id.clone(),
-        });
-
-        if !self.inner.offline_preview {
-            let inner = Arc::clone(&self.inner);
-            let handle = self.inner.runtime.spawn(async move {
-                replace_queued_steers_live(inner, machine_id, session_id, remaining, known_agent)
-                    .await;
-            });
-            self.inner.track_task(handle.abort_handle());
-        }
-
-        Some(removed)
     }
 
     /// Starts a new coding-agent session in a project or directory.
@@ -4286,6 +4218,7 @@ impl Inner {
             tasks: Mutex::new(Vec::new()),
             prewarm: Mutex::new(None),
             following: Mutex::default(),
+            steers: Mutex::default(),
             history: RwLock::default(),
             history_request: Mutex::default(),
             diff_seq: AtomicU64::new(0),
@@ -7397,8 +7330,9 @@ impl Inner {
     /// Takes a refused message out of the conversation, where it showed as sent or waiting.
     fn take_back(&self, request: &SendPromptRequest) {
         let shown = prompt_display_text(request.text.trim(), &request.images);
+        let queued = steers::listed(request.text.trim(), &request.images);
         let drop_last = |waiting: &mut Vec<String>| {
-            if let Some(at) = waiting.iter().rposition(|text| *text == shown) {
+            if let Some(at) = waiting.iter().rposition(|text| *text == queued) {
                 waiting.remove(at);
             }
         };
@@ -7481,6 +7415,9 @@ async fn send_prompt_live(
         let resumed = match open_agent(&client, &agent, attach).await {
             Ok(mut opened) => {
                 if was_running || session_info_is_running(&opened.info) {
+                    if !was_running {
+                        inner.record_steer(&request);
+                    }
                     order_with_steer_fallback(&mut opened, Request::Steer { text, images }).await?;
                 } else if !images.is_empty() {
                     order(
@@ -7536,6 +7473,7 @@ async fn send_prompt_live(
             inner.follow_if_ended(&machine_id, &session_id);
         }
         Err(err) => {
+            inner.forget_steer(&request);
             inner.take_back(&request);
             inner.refused(format!("Could not send prompt: {err:#}"));
             inner.sink.emit(AppEvent::PromptRefused(request));
@@ -7566,71 +7504,6 @@ async fn drop_steers_live(
         }
         Err(err) => {
             inner.refused(format!("Could not drop queued messages: {err:#}"));
-        }
-    }
-}
-
-async fn replace_queued_steers_live(
-    inner: Arc<Inner>,
-    machine_id: String,
-    session_id: String,
-    remaining: Vec<String>,
-    known_agent: Option<String>,
-) {
-    let result: Result<()> = async {
-        let core = inner
-            .live_core()
-            .ok_or_else(|| anyhow!("Mesh is not open yet."))?;
-        let machine = parse_target_machine(&machine_id, core.me)?;
-        let client = core.machines.client(machine).await?;
-        let sid: SessionId = Into::<SessionId>::into(session_id.as_str());
-
-        let agent = match known_agent {
-            Some(agent) if !agent.is_empty() => agent,
-            _ => {
-                let listed = timeout(MACHINE_READ_LIMIT, sessions::list_all(&client))
-                    .await
-                    .context("timed out listing sessions")??;
-                listed
-                    .into_iter()
-                    .find(|info| info.id == sid)
-                    .map(|info| info.agent)
-                    .ok_or_else(|| anyhow!("Session {session_id} was not found on machine."))?
-            }
-        };
-
-        let mut opened = open_agent(&client, &agent, Request::Attach { session: sid })
-            .await
-            .map_err(|err| anyhow!("{err:#}"))?;
-        order(
-            &mut opened,
-            Request::DropSteers {
-                waiting: Vec::new(),
-            },
-            ORDER_WAIT,
-        )
-        .await?;
-        for text in remaining {
-            order_with_steer_fallback(
-                &mut opened,
-                Request::Steer {
-                    text,
-                    images: Vec::new(),
-                },
-            )
-            .await?;
-        }
-        Ok(())
-    }
-    .await;
-
-    match result {
-        Ok(()) => {
-            inner.ordered();
-            inner.follow_if_ended(&machine_id, &session_id);
-        }
-        Err(err) => {
-            inner.refused(format!("Could not update queued messages: {err:#}"));
         }
     }
 }

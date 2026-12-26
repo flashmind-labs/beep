@@ -12,16 +12,18 @@ use beep_app::state::{
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
 use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, MoveUp, Paste, Textarea, TextareaState,
+};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, BoxShadow,
     ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
     Focusable as _, FontWeight, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    KeyDownEvent, Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render, RenderImage,
-    Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Window, deferred, div, img, point, px, rgb,
+    KeyDownEvent, KeyUpEvent, Keystroke, ObjectFit, ParentElement as _, PathPromptOptions, Render,
+    RenderImage, Rgba, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Window, deferred, div, img, point, px, rgb,
 };
 use image::{DynamicImage, Frame, RgbaImage, imageops};
 
@@ -1619,6 +1621,8 @@ pub struct Composer {
     just_stashed: bool,
     attachment_notice: Option<String>,
     prewarmed: bool,
+    /// Arrow Up took a queued message and has not been let go.
+    up_held: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1746,6 +1750,7 @@ impl Composer {
             just_stashed: false,
             attachment_notice: None,
             prewarmed: false,
+            up_held: false,
             _subscriptions: vec![sub, search_sub, voice_sub],
         }
     }
@@ -2641,6 +2646,47 @@ impl Composer {
         cx.notify();
     }
 
+    /// A queued message taken back to edit: before what was typed since.
+    pub fn take_back(
+        &mut self,
+        text: &str,
+        images: Vec<ImageAttachment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = images.len();
+        self.attach(images, cx);
+        self.pending_images.rotate_right(before);
+        let typed = self.input.read(cx).value().to_string();
+        let text = match (text.is_empty(), typed.is_empty()) {
+            (true, _) => typed,
+            (false, true) => text.to_owned(),
+            (false, false) => format!("{text}\n{typed}"),
+        };
+        self.input
+            .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+        self.handle_draft_change(&text, cx);
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    /// Arrow Up in an empty field takes the newest queued message back, as its Edit does.
+    fn take_newest_queued(&mut self, cx: &mut Context<Self>) -> bool {
+        let empty = self.input.read(cx).value().is_empty()
+            && self.pending_images.is_empty()
+            && self.pending_mentions.is_empty()
+            && self.uploads.is_empty();
+        let ComposerTarget::Existing {
+            machine_id,
+            session_id,
+        } = &self.picker.target
+        else {
+            return false;
+        };
+
+        empty && self.controller.take_newest_steer(machine_id, session_id)
+    }
+
     fn attach(&mut self, images: Vec<ImageAttachment>, cx: &mut Context<Self>) {
         for image in images {
             let format = match image.mime.as_str() {
@@ -2823,6 +2869,18 @@ impl Composer {
             }
         }
         cx.notify();
+    }
+
+    /// The field takes Arrow Up as an action, before any key listener.
+    fn handle_move_up(&mut self, _: &MoveUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.open_menu.is_some() || !self.is_input_focused(window, cx) {
+            return;
+        }
+        // A key held down takes one message, not the whole queue.
+        if !self.up_held && self.take_newest_queued(cx) {
+            self.up_held = true;
+            cx.stop_propagation();
+        }
     }
 
     fn handle_paste_action(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -3274,53 +3332,6 @@ impl Composer {
         ))
     }
 
-    fn edit_queued_steer(
-        &mut self,
-        machine_id: &str,
-        session_id: &str,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(removed) = self.controller.remove_queued_steer(
-            machine_id.to_owned(),
-            session_id.to_owned(),
-            index,
-        ) else {
-            return;
-        };
-        let updated = self.input.update(cx, |state, cx| {
-            let existing = state.value().to_string();
-            let combined = if existing.trim().is_empty() {
-                removed
-            } else if existing.ends_with(char::is_whitespace) {
-                format!("{existing}{removed}")
-            } else {
-                format!("{existing} {removed}")
-            };
-            state.set_value(combined.clone(), window, cx);
-            state.focus(window, cx);
-            combined
-        });
-        self.handle_draft_change(&updated, cx);
-    }
-
-    fn drop_queued_steer_at(
-        &mut self,
-        machine_id: &str,
-        session_id: &str,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .controller
-            .remove_queued_steer(machine_id.to_owned(), session_id.to_owned(), index)
-            .is_some()
-        {
-            cx.notify();
-        }
-    }
-
     fn render_steer_queue_bar(
         &self,
         machine_id: String,
@@ -3421,7 +3432,9 @@ impl Composer {
                                 .text_color(action_fg)
                                 .hover(move |s| s.text_color(action_hover_fg))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_queued_steer(&mid_edit, &sid_edit, idx, window, cx);
+                                    this.controller
+                                        .take_queued_steer(&mid_edit, &sid_edit, idx, true);
+                                    this.focus_input(window, cx);
                                 }))
                                 .child("Edit"),
                         )
@@ -3437,7 +3450,13 @@ impl Composer {
                                 .justify_center()
                                 .hover(move |s| s.bg(hover_bg))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.drop_queued_steer_at(&mid_remove, &sid_remove, idx, cx);
+                                    this.controller.take_queued_steer(
+                                        &mid_remove,
+                                        &sid_remove,
+                                        idx,
+                                        false,
+                                    );
+                                    cx.notify();
                                 }))
                                 .child(icons::render_glyph(icons::UiGlyph::Close, 11.0, action_fg)),
                         ),
@@ -4937,6 +4956,12 @@ impl Render for Composer {
             .rounded(px(10.0))
             .track_focus(&self.menu_focus)
             .capture_action(cx.listener(Self::handle_paste_action))
+            .capture_action(cx.listener(Self::handle_move_up))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "up" {
+                    this.up_held = false;
+                }
+            }))
             .capture_key_down(cx.listener(Self::handle_key_down))
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(root_drop_accent).bg(root_drop_tint)
@@ -6257,12 +6282,7 @@ mod tests {
             vec!["Second steer step".to_owned()]
         );
         cx.update(|window, cx| {
-            let composer_ref = composer.read(cx);
-            assert_eq!(
-                composer_ref.input.read(cx).value().as_ref(),
-                "First steer step"
-            );
-            assert!(composer_ref.is_input_focused(window, cx));
+            assert!(composer.read(cx).is_input_focused(window, cx));
         });
 
         let remove_remaining = cx

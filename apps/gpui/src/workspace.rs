@@ -185,6 +185,14 @@ const DOCK_CYCLE_TABS: [RightDockMode; 5] = [
 ];
 
 /// Destination recorded in the lightweight back/forward navigation stack (`Cmd+[` / `Cmd+]`).
+/// A message on its way back to the field of its conversation.
+enum Returned {
+    /// The machine did not take it.
+    Refused(SendPromptRequest),
+    /// Taken out of the queue to edit.
+    Taken(SendPromptRequest),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavEntry {
     Home(HomeTab),
@@ -838,7 +846,7 @@ pub struct BeepWorkspace {
     pub top_bar_popover: Option<TopBarPopover>,
     pub usage_popover_state: UsagePopoverState,
     /// Messages their machines did not take, until their conversation shows again.
-    returned: Vec<SendPromptRequest>,
+    returned: Vec<Returned>,
     /// The notes that were unread when the bell's pane opened.
     fresh_notes: HashSet<String>,
     projects_view_selection: Option<String>,
@@ -5372,19 +5380,20 @@ impl BeepWorkspace {
         }
     }
 
-    /// Gives the refused messages of the conversation on screen back to the message field.
+    /// Gives the refused and taken messages of the conversation on screen back to the message
+    /// field.
     fn give_back_returned(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.returned.is_empty() || self.screen != MainScreen::Session || self.new_session_mode {
             return;
         }
 
         let (machine, session) = (self.machine_id.as_deref(), self.session_id.as_deref());
-        let (here, elsewhere) = self.returned.drain(..).partition(|request| {
+        let (here, elsewhere): (Vec<Returned>, _) = self.returned.drain(..).partition(|returned| {
+            let (Returned::Refused(request) | Returned::Taken(request)) = returned;
             machine == Some(request.machine_id.as_str())
                 && session == Some(request.session_id.as_str())
         });
         self.returned = elsewhere;
-        let here: Vec<SendPromptRequest> = here;
         if here.is_empty() {
             return;
         }
@@ -5392,8 +5401,18 @@ impl BeepWorkspace {
         let composer = self.composer.clone();
         window.defer(cx, move |window, cx| {
             composer.update(cx, |composer, cx| {
-                for request in here.into_iter().rev() {
+                let (mut refused, mut taken) = (Vec::new(), Vec::new());
+                for returned in here {
+                    match returned {
+                        Returned::Refused(request) => refused.push(request),
+                        Returned::Taken(request) => taken.push(request),
+                    }
+                }
+                for request in refused.into_iter().rev() {
                     composer.give_back(&request.text, request.images, window, cx);
+                }
+                for request in taken {
+                    composer.take_back(&request.text, request.images, window, cx);
                 }
             });
         });
@@ -6532,7 +6551,11 @@ impl BeepWorkspace {
                     cx.notify();
                 }
                 AppEvent::PromptRefused(request) => {
-                    self.returned.push(request.clone());
+                    self.returned.push(Returned::Refused(request.clone()));
+                    cx.notify();
+                }
+                AppEvent::SteerTaken(request) => {
+                    self.returned.push(Returned::Taken(request.clone()));
                     cx.notify();
                 }
                 // The window manager shows these once for the whole app.
@@ -16930,6 +16953,73 @@ mod tests {
             }
             cx.simulate_click(point(px(10.0), px(120.0)), Modifiers::default());
             assert_eq!(workspace.update(cx, |ws, _| ws.top_bar_popover), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn arrow_up_takes_the_newest_queued_message_back(cx: &mut TestAppContext) {
+        with_preview_workspace(cx, |workspace, cx| {
+            let running = workspace
+                .update(cx, |ws, _| ws.controller.sessions_arc())
+                .iter()
+                .find(|row| row.is_running)
+                .expect("running session")
+                .clone();
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.select_session(running.machine_id.clone(), running.id.clone(), cx);
+                for text in ["One", "Two"] {
+                    ws.controller
+                        .send_prompt(beep_app::state::SendPromptRequest {
+                            machine_id: running.machine_id.clone(),
+                            session_id: running.id.clone(),
+                            text: text.into(),
+                            images: Vec::new(),
+                        });
+                }
+                ws.composer
+                    .update(cx, |composer, cx| composer.focus_input(window, cx));
+            });
+            cx.run_until_parked();
+
+            let queued = |cx: &mut gpui_kit::VisualTestContext| {
+                workspace.update(cx, |ws, _| {
+                    ws.controller
+                        .open_session_arc()
+                        .expect("open")
+                        .queued_messages
+                        .clone()
+                })
+            };
+            let before = queued(cx);
+
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+            assert_eq!(queued(cx), before[..before.len() - 1].to_vec());
+
+            // What the node let go of goes before the text typed since.
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.composer.update(cx, |composer, cx| {
+                    composer.give_back("Next", vec![], window, cx)
+                });
+                ws.handle_controller_events(
+                    &[AppEvent::SteerTaken(beep_app::state::SendPromptRequest {
+                        machine_id: running.machine_id.clone(),
+                        session_id: running.id.clone(),
+                        text: "Two".into(),
+                        images: Vec::new(),
+                    })],
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.composer.read(cx).text(cx), "Two\nNext");
+            });
+
+            // With text in the field Arrow Up only moves the cursor.
+            cx.simulate_keystrokes("up");
+            cx.run_until_parked();
+            assert_eq!(queued(cx).len(), before.len() - 1);
         });
     }
 

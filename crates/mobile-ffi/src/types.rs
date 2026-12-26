@@ -544,6 +544,7 @@ impl MobileAppEvent {
             | AppEvent::NotesChanged
             | AppEvent::Notify { .. }
             | AppEvent::PromptRefused(_)
+            | AppEvent::SteerTaken(_)
             | AppEvent::TerminalsChanged
             | AppEvent::WorktreesUpdated
             | AppEvent::FilesUpdated

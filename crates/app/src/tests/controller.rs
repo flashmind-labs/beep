@@ -2124,16 +2124,34 @@ async fn running_session_send_prompt_queues_steers_and_supports_remove_and_drop(
         3
     );
 
-    // Removing a single queued steer returns its text and preserves remaining order.
-    let removed = ctrl.remove_queued_steer(running.machine_id.clone(), running.id.clone(), 1);
-    assert_eq!(removed.as_deref(), Some("Second steer"));
+    // Taking one steer back gives it to the field and keeps the order of the others.
+    sink.events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    assert!(ctrl.take_queued_steer(&running.machine_id, &running.id, 1, true));
     assert_eq!(
-        ctrl.open_session().expect("after remove").queued_messages,
+        ctrl.open_session().expect("after take").queued_messages,
         vec!["First steer".to_owned(), "[Image: mock.png]".to_owned()]
     );
+    let taken = |sink: &RecordingSink| {
+        sink.snapshot()
+            .into_iter()
+            .filter_map(|event| match event {
+                AppEvent::SteerTaken(request) => Some((request.text, request.images.len())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(taken(&sink), vec![("Second steer".to_owned(), 0)]);
+    assert!(!ctrl.take_queued_steer(&running.machine_id, &running.id, 99, false));
+
+    // The newest one comes back with its picture, and no image line as words.
+    assert!(ctrl.take_newest_steer(&running.machine_id, &running.id));
+    assert_eq!(taken(&sink).last(), Some(&(String::new(), 1)));
     assert_eq!(
-        ctrl.remove_queued_steer(running.machine_id.clone(), running.id.clone(), 99),
-        None
+        ctrl.open_session().expect("after newest").queued_messages,
+        vec!["First steer".to_owned()]
     );
 
     sink.events

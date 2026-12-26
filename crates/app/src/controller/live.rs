@@ -954,12 +954,13 @@ impl Chat {
         });
 
         let session_key = (self.machine_id.clone(), self.row.id.clone());
+        let queued = inner.shown_queue(&session_key, details.queued);
         let mut whole = true;
         let shown = {
             let mut snap = inner.write_snapshot();
-            if snap.queued_messages.get(&session_key) != Some(&details.queued) {
+            if snap.queued_messages.get(&session_key) != Some(&queued) {
                 snap.queued_messages_mut()
-                    .insert(session_key.clone(), details.queued.clone());
+                    .insert(session_key.clone(), queued.clone());
             }
             let manual_pick = snap.manual_worktrees.get(&session_key).cloned();
             snap.update_open_session_if(
@@ -993,7 +994,7 @@ impl Chat {
                     open.row = row;
                     open.todos = details.todos;
                     open.pending_question = details.question;
-                    open.queued_messages = details.queued;
+                    open.queued_messages = queued;
                     open.context_usage = details.context;
                     open.tokens = details.tokens;
                     open.spent_micros = details.spent_micros;
