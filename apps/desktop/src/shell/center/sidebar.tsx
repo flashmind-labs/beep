@@ -25,7 +25,7 @@ import { goPrevious } from "../../parts/session/leave.ts";
 import type { MachineCard } from "../../parts/machines/machine-state.ts";
 import { type ReactNode } from "react";
 import { placeWindowParts } from "../../parts/center/window-root.tsx";
-import { type Rail, railProject, setRail, shell } from "../../parts/center/window-shell.tsx";
+import { type Rail, railProject, setRail, shell, sideHidden } from "../../parts/center/window-shell.tsx";
 import { sessionsRead } from "../../stores/agents/sessions.ts";
 import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideFooter, type SideLink } from "./sidebar-shell.tsx";
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
@@ -77,11 +77,11 @@ const inChat = () => !windowAlone && !onPhone() && !isMobile() && currentLocatio
 /// it is laid out once, at the width it keeps.
 export function openingChat(on: boolean | null) {
   chatOpening = on;
-  setRail(railNow(), inChat());
+  drawRail();
 }
 
 /// The project whose sessions take the left column: a project window's own, or that of the conversation
-/// on screen once the user brings the column back, so a hidden one reads nothing. One just hidden keeps
+/// on screen while the column shows, so a hidden one reads nothing. One just hidden keeps
 /// them while it slides out. The phone layout has no column for them.
 function railNow(): Rail | null {
   if (onPhone() || isMobile()) return null;
@@ -90,11 +90,11 @@ function railNow(): Rail | null {
 
   const project = inChat() ? projectHere()?.project : null;
   if (!project || !projectRows()?.some(row => row.name === project)) return null;
-  return side.inChatShown || railProject(side.rail) === project ? { kind: "project", project } : null;
+  return !sideHidden({ ...side, inChat: true }) || railProject(side.rail) === project ? { kind: "project", project } : null;
 }
 
 // Brought back beside a conversation, the column draws its project's sessions.
-shell.subscribe((now, was) => { if (now.side.inChatShown && !was.side.inChatShown) drawRail(); });
+shell.subscribe((now, was) => { if (now.side.inChat && !sideHidden(now.side) && sideHidden(was.side)) drawRail(); });
 
 /// Leaves the conversation the window is given to, beside the button that shows the sidebar.
 function ChatBack() {

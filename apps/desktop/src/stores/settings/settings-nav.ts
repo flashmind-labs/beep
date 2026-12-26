@@ -57,6 +57,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
   ["appearance", "System theme"],
   ["appearance", "Projects"],
   ["appearance", "Session panel"],
+  ["appearance", "Hide sidebar in conversations"],
   ["appearance", "Conversation scrollbar"],
   ["appearance", "Prompt marks"],
   ["mac", "Let Beep use this computer"],
@@ -64,7 +65,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
 ];
 
 /// Rows a phone does not draw, so its search does not offer them.
-const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Voice dictation", "Session panel"]);
+const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Voice dictation", "Session panel", "Hide sidebar in conversations"]);
 
 /// A subpage, by what it shows: a machine, or a coding agent's settings.
 export type SettingsSub =

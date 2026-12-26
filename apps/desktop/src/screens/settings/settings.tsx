@@ -68,6 +68,7 @@ function AppearanceView() {
     {groups.map(group => <div className="dskins" key={group.label}><small>{group.label}</small><div>{group.skins.map(skin => <button className="dskin" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)} onClick={() => setSkin(skin.id)}><i style={{ background: skin.swatch }} />{skin.name}</button>)}</div></div>)}
     {FRONT_PAGES.map(front => <LayoutPick key={front.page} {...front}/>)}
     {!onPhone() && <PaneLayoutPick />}
+    {!onPhone() && <SettingRow title="Hide sidebar in conversations" note="A conversation you open gets the whole window"><Switch label="Hide sidebar in conversations" on={appearance.hideSidebar} flip={() => setConversationAppearance("hideSidebar", !appearance.hideSidebar)} /></SettingRow>}
     <SettingRow title="Conversation scrollbar" note="Show the scrollbar beside agent conversations"><Switch label="Conversation scrollbar" on={appearance.scrollbar} flip={() => setConversationAppearance("scrollbar", !appearance.scrollbar)} /></SettingRow>
     <SettingRow title="Prompt marks" note="Mark your messages in the conversation scrollbar"><Switch label="Prompt marks" on={appearance.promptMarks} flip={() => setConversationAppearance("promptMarks", !appearance.promptMarks)} /></SettingRow>
   </>;

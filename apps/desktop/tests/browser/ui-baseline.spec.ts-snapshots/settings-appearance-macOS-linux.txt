@@ -288,6 +288,11 @@ body.cbody
                   button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Bottom"
               div.dtoggle
                 span
+                  b "Hide sidebar in conversations"
+                  small "A conversation you open gets the whole window"
+                button.dswitch [aria-checked="true" aria-label="Hide sidebar in conversations" role="switch" type="button"]
+              div.dtoggle
+                span
                   b "Conversation scrollbar"
                   small "Show the scrollbar beside agent conversations"
                 button.dswitch [aria-checked="true" aria-label="Conversation scrollbar" role="switch" type="button"]
