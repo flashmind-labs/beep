@@ -35,7 +35,7 @@ use beep_mesh::{JOIN_ALPN, PEER_ALPN};
 use beep_mesh::{
     Key, Mesh, RETRY,
     machine::{
-        Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session, entries_for,
+        Host, NodeFile, NodeWork, WorkRead, WorkWrite, beep_session,
         listing::{self, Linked},
         open_agent, open_agent_staged, order, queued_instead, sessions,
         terminals::{self as mesh_terminals, Kept as KeptTerminal},
@@ -99,12 +99,13 @@ mod live;
 mod notes;
 mod project_skills;
 mod routines;
+mod steers;
 #[cfg(feature = "desktop")]
 mod updates;
 #[cfg(feature = "desktop")]
 mod watch_notes;
-mod steers;
-use live::{follow_open, follow_sessions, full_transcript};
+pub use live::SideChat;
+use live::{follow_open, follow_sessions, follow_side};
 
 /// Shared handle held by GPUI, SwiftUI, or Compose views.
 pub type ControllerHandle = Arc<AppController>;
@@ -3940,36 +3941,32 @@ impl AppController {
         rx
     }
 
-    pub fn dock_transcript(&self, row: SessionRow) -> oneshot::Receiver<Result<Vec<ChatEntry>>> {
-        let (tx, rx) = oneshot::channel();
-        let inner = self.inner.clone();
-        let task = self.inner.runtime.spawn(async move {
-            let result: Result<Vec<ChatEntry>> = async {
-                if inner.offline_preview {
-                    return Ok(inner
-                        .read_snapshot()
-                        .preview_transcripts
-                        .get(&(row.machine_id, row.id))
-                        .map(|pair| pair.0.clone())
-                        .unwrap_or_default());
-                }
-                let core = inner.live_core().context("Mesh unavailable")?;
-                let client = core
-                    .machines
-                    .client(parse_target_machine(&row.machine_id, core.me)?)
-                    .await?;
-                let id = SessionId::from(row.id.as_str());
-                let page = full_transcript(&client, &id).await?;
-                Ok(transcript::chat_entries(
-                    entries_for(page, true),
-                    &row.agent,
-                    row.model.as_deref(),
-                    0,
-                ))
-            }
-            .await;
-            let _ = tx.send(result);
+    /// Follows `row`'s session beside the open conversation, until the receiver is dropped.
+    pub fn follow_side(&self, row: SessionRow) -> watch::Receiver<SideChat> {
+        let (tx, rx) = watch::channel(SideChat {
+            loading: true,
+            ..SideChat::default()
         });
+        // The sample data is all there is to show.
+        if self.inner.offline_preview {
+            let entries = self
+                .inner
+                .read_snapshot()
+                .preview_transcripts
+                .get(&(row.machine_id, row.id))
+                .map(|pair| pair.0.clone())
+                .unwrap_or_default();
+            tx.send_replace(SideChat {
+                entries,
+                ..SideChat::default()
+            });
+            return rx;
+        }
+
+        let task = self
+            .inner
+            .runtime
+            .spawn(follow_side(Arc::clone(&self.inner), row, tx));
         self.inner.track_task(task.abort_handle());
         rx
     }

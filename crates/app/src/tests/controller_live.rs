@@ -343,3 +343,47 @@ fn a_sent_message_shows_until_the_session_records_it() {
         [two[2].clone()]
     );
 }
+
+#[tokio::test]
+async fn a_side_conversation_follows_without_touching_the_open_one() {
+    let dir = TempDir::new().expect("a folder");
+    let controller = preview(&dir);
+    let row = controller.sessions_arc()[0].clone();
+    let open = controller.open_session_arc();
+    let (side, shown) = watch::channel(SideChat::default());
+    let mut chat = Chat {
+        side: Some(side.clone()),
+        machine_id: row.machine_id.clone(),
+        host: host(),
+        row,
+        source: None,
+        cursor: None,
+        transcript: Transcript::default(),
+        drawn: None,
+    };
+    let words = |shown: &watch::Receiver<SideChat>| {
+        watched::read(shown, |shown| {
+            shown
+                .entries
+                .iter()
+                .map(|entry| entry.markdown.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    chat.transcript.splice(
+        0,
+        vec![
+            said_by(EntryKind::User, "go"),
+            said_by(EntryKind::Agent, "On"),
+        ],
+    );
+    chat.publish_side(&side, 0);
+    assert_eq!(words(&shown), ["go", "On"]);
+
+    chat.transcript
+        .splice(1, vec![said_by(EntryKind::Agent, "On it")]);
+    chat.publish_side(&side, 1);
+    assert_eq!(words(&shown), ["go", "On it"]);
+    assert_eq!(controller.open_session_arc(), open);
+}

@@ -19,8 +19,8 @@ use beep_app::state::{
 use beep_app::{
     AppEvent, ChatEntry, ControllerHandle, DesktopSetting, DeviceAction, DiffScope, ForgeNotice,
     Note, NoteKind, NoteTarget, PendingQuestion, ProjectSource, ProjectSummary, RowStatus,
-    SessionDetail, SessionMoveAction, SessionMoveStatus, SessionRow, VoiceState, VoiceStatus,
-    WorktreeDiff, WorktreeSummary,
+    SessionDetail, SessionMoveAction, SessionMoveStatus, SessionRow, SideChat, VoiceState,
+    VoiceStatus, WorktreeDiff, WorktreeSummary,
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -745,10 +745,9 @@ struct ViewerTab {
 struct DockConversation {
     row: SessionRow,
     input: Entity<InputState>,
-    entries: Vec<ChatEntry>,
-    loading: bool,
-    pending: bool,
-    error: Option<String>,
+    shown: SideChat,
+    /// The live follow, while the tab shows a session other than the one on screen.
+    follow: Option<gpui_kit::Task<()>>,
     _subscription: gpui_kit::Subscription,
 }
 
@@ -3815,9 +3814,6 @@ impl BeepWorkspace {
             if saved.selected {
                 self.set_dock_slot_mode(saved.slot, tab.to_dock_mode(), cx);
             }
-            if self.conversations.contains_key(&saved.id) {
-                self.refresh_conversation(saved.id, cx);
-            }
         }
     }
 
@@ -6518,19 +6514,16 @@ impl BeepWorkspace {
                 }
                 AppEvent::SessionsChanged => {
                     let rows = self.controller.sessions_arc();
-                    let mut refresh = Vec::new();
-                    for (&id, chat) in &mut self.conversations {
+                    for chat in self.conversations.values_mut() {
                         if let Some(row) = rows.iter().find(|row| {
                             row.machine_id == chat.row.machine_id && row.id == chat.row.id
                         }) && row != &chat.row
                         {
                             chat.row = row.clone();
-                            refresh.push(id);
-                        }
-                    }
-                    for id in refresh {
-                        if self.has_dock_tab(DockTabKind::Document(id)) {
-                            self.refresh_conversation(id, cx);
+                            // A follow that ended with its session starts again once that runs.
+                            if chat.shown.over && row.is_running {
+                                chat.follow = None;
+                            }
                         }
                     }
                     if self.screen == MainScreen::Timeline {
@@ -6897,6 +6890,7 @@ impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let credentials = self.credential_settings(window, cx);
         self.sync_device_stream(window, cx);
+        self.sync_side_follows(cx);
         self.sync_on_screen(window);
         self.give_back_returned(window, cx);
         let palette = BeepPalette::current(cx);
@@ -13145,7 +13139,6 @@ impl BeepWorkspace {
                 && chat.row.machine_id == row.machine_id
         }) {
             self.switch_right_dock(RightDockMode::Document(id), cx);
-            self.refresh_conversation(id, cx);
             return;
         }
         self.next_document += 1;
@@ -13168,15 +13161,12 @@ impl BeepWorkspace {
             DockConversation {
                 row,
                 input,
-                entries: Vec::new(),
-                loading: false,
-                pending: false,
-                error: None,
+                shown: SideChat::default(),
+                follow: None,
                 _subscription: subscription,
             },
         );
         self.pick_conversation = false;
-        self.refresh_conversation(id, cx);
     }
 
     fn send_conversation(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -13194,45 +13184,62 @@ impl BeepWorkspace {
             images: Vec::new(),
         });
         chat.input.update(cx, |field, cx| field.clean(window, cx));
-        self.refresh_conversation(id, cx);
     }
 
-    fn refresh_conversation(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(chat) = self.conversations.get_mut(&id) else {
-            return;
-        };
-        if chat.loading {
-            chat.pending = true;
+    /// Whether `row` is the session on screen.
+    fn on_screen(&self, row: &SessionRow) -> bool {
+        self.controller
+            .open_session_arc()
+            .is_some_and(|open| open.row.machine_id == row.machine_id && open.row.id == row.id)
+    }
+
+    /// Keeps one live follow per conversation tab. A closed or hidden tab has none, and the
+    /// session on screen is followed already.
+    fn sync_side_follows(&mut self, cx: &mut Context<Self>) {
+        if self.conversations.is_empty() {
             return;
         }
-        chat.loading = true;
-        chat.error = None;
-        let key = chat.input.entity_id();
-        let reply = self.controller.dock_transcript(chat.row.clone());
-        cx.notify();
-        cx.spawn(async move |weak, cx| {
-            let result = reply
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Conversation request interrupted")));
-            let _ = weak.update(cx, |this, cx| {
-                let Some(chat) = this.conversations.get_mut(&id) else {
-                    return;
-                };
-                if chat.input.entity_id() != key {
-                    return;
+        let wanted: Vec<(u64, bool)> = self
+            .conversations
+            .iter()
+            .map(|(&id, chat)| {
+                let wanted =
+                    self.has_dock_tab(DockTabKind::Document(id)) && !self.on_screen(&chat.row);
+                (id, wanted)
+            })
+            .collect();
+        for (id, wanted) in wanted {
+            let Some(chat) = self.conversations.get_mut(&id) else {
+                continue;
+            };
+            if !wanted {
+                chat.follow = None;
+                continue;
+            }
+            if chat.follow.is_some() {
+                continue;
+            }
+
+            chat.shown.over = false;
+            chat.shown.loading = chat.shown.entries.is_empty();
+            let mut follow = self.controller.follow_side(chat.row.clone());
+            chat.follow = Some(cx.spawn(async move |weak, cx| {
+                loop {
+                    let shown = beep_proto::watched::read_and_update(&mut follow, SideChat::clone);
+                    let updated = weak.update(cx, |this, cx| {
+                        if let Some(chat) = this.conversations.get_mut(&id)
+                            && (!shown.loading || chat.shown.entries.is_empty())
+                        {
+                            chat.shown = shown;
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() || follow.changed().await.is_err() {
+                        break;
+                    }
                 }
-                chat.loading = false;
-                match result {
-                    Ok(entries) => chat.entries = entries,
-                    Err(error) => chat.error = Some(format!("{error:#}")),
-                }
-                if std::mem::take(&mut chat.pending) {
-                    this.refresh_conversation(id, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            }));
+        }
     }
 
     fn render_conversation(
@@ -13250,7 +13257,14 @@ impl BeepWorkspace {
             .flex()
             .flex_col()
             .gap(px(12.));
-        for entry in &chat.entries {
+        let open = self
+            .controller
+            .open_session_arc()
+            .filter(|_| self.on_screen(&chat.row));
+        let entries = open
+            .as_ref()
+            .map_or(&chat.shown.entries, |open| &open.entries);
+        for entry in entries {
             if entry.markdown.trim().is_empty() {
                 continue;
             }
@@ -13282,48 +13296,37 @@ impl BeepWorkspace {
                     .child(markdown),
             );
         }
-        let mut root =
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .p(px(10.))
-                .gap(px(10.))
-                .text_color(palette.fg)
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.))
-                        .text_size(px(12.))
-                        .child(
-                            div()
-                                .id("back-agents")
-                                .cursor_pointer()
-                                .text_color(palette.accent)
-                                .child("Agents")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.close_tab(DockTabKind::Document(id), cx);
-                                    this.open_subagents_dock(cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(div().flex_1().truncate().child(chat.row.title.clone()))
-                        .child(
-                            div()
-                                .id("reload-secondary")
-                                .cursor_pointer()
-                                .child(if chat.loading {
-                                    "Loading..."
-                                } else {
-                                    "Refresh"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.refresh_conversation(id, cx)
-                                })),
-                        ),
-                )
-                .child(messages);
-        if let Some(error) = &chat.error {
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(10.))
+            .gap(px(10.))
+            .text_color(palette.fg)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .id("back-agents")
+                            .cursor_pointer()
+                            .text_color(palette.accent)
+                            .child("Agents")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_tab(DockTabKind::Document(id), cx);
+                                this.open_subagents_dock(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1().truncate().child(chat.row.title.clone()))
+                    .when(open.is_none() && chat.shown.loading, |head| {
+                        head.child("Loading...")
+                    }),
+            )
+            .child(messages);
+        if let Some(error) = &chat.shown.error {
             root = root.child(div().text_color(palette.err).child(error.clone()));
         }
         root.child(
@@ -16881,8 +16884,20 @@ mod tests {
                     None,
                     cx,
                 );
+                let followed = |ws: &super::BeepWorkspace| {
+                    ws.conversations
+                        .values()
+                        .next()
+                        .expect("secondary")
+                        .follow
+                        .is_some()
+                };
+                ws.sync_side_follows(cx);
+                assert!(followed(ws));
                 ws.select_session(rows[1].machine_id.clone(), rows[1].id.clone(), cx);
                 assert!(!ws.has_dock_tab(tab));
+                ws.sync_side_follows(cx);
+                assert!(!followed(ws), "a hidden tab is not followed");
                 ws.select_session(first.machine_id.clone(), first.id.clone(), cx);
                 assert_eq!(ws.below_mode, Some(tab.to_dock_mode()));
                 assert!(!ws.new_session_mode);

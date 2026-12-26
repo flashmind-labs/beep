@@ -44,7 +44,7 @@ pub use controller::{
     GitResult, HistoryRequest, MachineFailure, MachinePage, MachineProblem, PairingTarget,
     ProjectHistory, ProjectIndexSnapshot, ProjectLibraries, ProjectRoutine, ProjectSource,
     SavedCredential, SearchReply, SessionHit, SessionMoveAction, SessionMoveStatus, SessionSearch,
-    SharedChange, TerminalConnection, TerminalInput, TimelineHistory, UploadDestination,
+    SharedChange, SideChat, TerminalConnection, TerminalInput, TimelineHistory, UploadDestination,
     problem_line,
 };
 pub use devices::{DeviceAction, DeviceKind, DeviceScreenFrame, DeviceSummary};

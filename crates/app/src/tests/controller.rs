@@ -3109,7 +3109,7 @@ fn clearing_missing_images_preserves_cached_and_in_flight_images() {
 }
 
 #[tokio::test]
-async fn dock_transcript_keeps_primary_selection_and_uses_the_requested_machine() {
+async fn a_side_conversation_keeps_the_primary_selection_and_uses_its_machine() {
     let dir = TempDir::new().expect("temp dir");
     let paths = AppPaths::new(dir.path().to_path_buf()).expect("paths");
     let ctrl = AppController::start_offline_preview(
@@ -3132,22 +3132,14 @@ async fn dock_transcript_keeps_primary_selection_and_uses_the_requested_machine(
                     .contains_key(&(row.machine_id.clone(), row.id.clone()))
         })
         .expect("other session");
-    let entries = ctrl
-        .dock_transcript(other.clone())
-        .await
-        .expect("reply")
-        .expect("history");
-    assert!(!entries.is_empty());
+    let has_entries = |side: tokio::sync::watch::Receiver<crate::controller::SideChat>| {
+        beep_proto::watched::read(&side, |shown| !shown.entries.is_empty())
+    };
+    assert!(has_entries(ctrl.follow_side(other.clone())));
     assert_eq!(ctrl.open_session_arc().expect("primary").row.id, first.id);
     let mut missing = other.clone();
     missing.machine_id = "unknown".into();
-    assert!(
-        ctrl.dock_transcript(missing)
-            .await
-            .expect("reply")
-            .expect("history")
-            .is_empty()
-    );
+    assert!(!has_entries(ctrl.follow_side(missing)));
     assert!(
         ctrl.session_move(other.clone(), SessionMoveAction::Start("offline".into()))
             .await

@@ -31,6 +31,7 @@ use beep_proto::{
         events::{HeldSessions, Query, Read, Topic, Value},
         subscriptions::{Reply, Request},
     },
+    watched,
 };
 use iroh::EndpointId;
 use std::{
@@ -41,6 +42,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    sync::watch,
     task::JoinHandle,
     time::{Instant, sleep, sleep_until, timeout},
 };
@@ -509,8 +511,20 @@ struct Drawn {
     before: usize,
 }
 
+/// A conversation beside the one on screen, as far as its follow has read it.
+#[derive(Clone, Debug, Default)]
+pub struct SideChat {
+    pub entries: Vec<ChatEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// The follow ended with the session: it has to be followed again once that runs.
+    pub over: bool,
+}
+
 /// One conversation as its node pushes it.
 struct Chat {
+    /// Set when it shows beside the open conversation instead of in it.
+    side: Option<watch::Sender<SideChat>>,
     machine_id: String,
     row: SessionRow,
     host: Host,
@@ -530,8 +544,24 @@ enum Refused {
 
 /// Follows `row`'s session into the open conversation until the window opens another one.
 pub(super) async fn follow_open(inner: Arc<Inner>, row: SessionRow) {
+    follow(inner, row, None).await;
+}
+
+/// Follows `row`'s session into `side` for as long as someone reads it.
+pub(super) async fn follow_side(inner: Arc<Inner>, row: SessionRow, side: watch::Sender<SideChat>) {
+    tokio::select! {
+        () = side.closed() => {}
+        () = follow(inner, row, Some(side.clone())) => side.send_modify(|shown| {
+            shown.loading = false;
+            shown.over = true;
+        }),
+    }
+}
+
+async fn follow(inner: Arc<Inner>, row: SessionRow, side: Option<watch::Sender<SideChat>>) {
     let (machine_id, session_id) = (row.machine_id.clone(), row.id.clone());
     let mut chat = Chat {
+        side,
         host: Host {
             id: machine_id.clone(),
             name: row.machine_name.clone(),
@@ -554,7 +584,18 @@ pub(super) async fn follow_open(inner: Arc<Inner>, row: SessionRow) {
                 Ok(()) => return,
                 Err(error) => error,
             },
-            Ok(Refused::Full) => anyhow!("The machine already follows as many sessions as it can."),
+            Ok(Refused::Full) => {
+                // A side conversation with nothing to show yet is read once.
+                if chat
+                    .side
+                    .as_ref()
+                    .is_some_and(|side| watched::read_sent(side, |shown| shown.loading))
+                    && let Err(error) = read_once(&inner, &mut chat).await
+                {
+                    tracing::debug!("conversation not read: {error:#}");
+                }
+                anyhow!("The machine already follows as many sessions as it can.")
+            }
             Err(error) => error,
         };
         tracing::debug!("conversation stream ended: {error:#}");
@@ -565,7 +606,14 @@ pub(super) async fn follow_open(inner: Arc<Inner>, row: SessionRow) {
 
         // With the conversation on screen, a lost link heals without a word.
         if chat.source.is_none() && !std::mem::replace(&mut told, true) {
-            set_open_load_failed(&inner, &machine_id, &session_id, &format!("{error:#}"));
+            let error = format!("{error:#}");
+            match &chat.side {
+                Some(side) => side.send_modify(|shown| {
+                    shown.loading = false;
+                    shown.error = Some(error);
+                }),
+                None => set_open_load_failed(&inner, &machine_id, &session_id, &error),
+            }
         }
         sleep(RETRY).await;
     }
@@ -760,7 +808,7 @@ async fn read_once(inner: &Arc<Inner>, chat: &mut Chat) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn full_transcript(client: &PeerClient, id: &SessionId) -> Result<Vec<Entry>> {
+async fn full_transcript(client: &PeerClient, id: &SessionId) -> Result<Vec<Entry>> {
     let mut pages = Vec::new();
     let mut before = None;
 
@@ -787,6 +835,9 @@ pub(super) async fn full_transcript(client: &PeerClient, id: &SessionId) -> Resu
 }
 
 fn refresh_diff(inner: &Arc<Inner>, chat: &Chat) -> Option<JoinHandle<()>> {
+    if chat.side.is_some() {
+        return None;
+    }
     let cwd = chat.row.cwd.clone()?;
     let scope = {
         let snap = inner.read_snapshot();
@@ -917,11 +968,8 @@ impl Chat {
         }
     }
 
-    /// Draws the conversation in the window, converting only the turns from entry `dirty` on.
-    fn publish(&mut self, inner: &Arc<Inner>, core: &LiveCore, dirty: u64) {
-        let details = self.details(inner, core);
-        self.row = details.row.clone();
-
+    /// The rows from the first turn that entry `dirty` changed, with how many stay before them.
+    fn redraw(&mut self, dirty: u64) -> (usize, Vec<ChatEntry>) {
         // Tool steps fold into the reply before them, but never across a user message.
         let kept = self
             .drawn
@@ -953,6 +1001,33 @@ impl Chat {
             },
         });
 
+        (before, fresh)
+    }
+
+    fn publish_side(&mut self, side: &watch::Sender<SideChat>, dirty: u64) {
+        let (mut before, mut fresh) = self.redraw(dirty);
+        if watched::read_sent(side, |shown| shown.entries.len()) < before {
+            self.drawn = None;
+            (before, fresh) = self.redraw(0);
+        }
+
+        side.send_modify(|shown| {
+            shown.entries.truncate(before);
+            shown.entries.extend(fresh);
+            shown.loading = false;
+            shown.error = None;
+        });
+    }
+
+    /// Draws the conversation in the window, converting only the turns from entry `dirty` on.
+    fn publish(&mut self, inner: &Arc<Inner>, core: &LiveCore, dirty: u64) {
+        if let Some(side) = self.side.clone() {
+            return self.publish_side(&side, dirty);
+        }
+
+        let details = self.details(inner, core);
+        self.row = details.row.clone();
+        let (before, fresh) = self.redraw(dirty);
         let session_key = (self.machine_id.clone(), self.row.id.clone());
         let queued = inner.shown_queue(&session_key, details.queued);
         let mut whole = true;
