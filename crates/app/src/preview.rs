@@ -5,6 +5,7 @@ use crate::{
     approvals::{PendingQuestion, QuestionOption},
     devices::{DeviceKind, DeviceSummary},
     diff::{WorktreeDiff, parse_unified_diff},
+    machines::InstalledAgent,
     notes::{MACHINE, Note, NoteKind, NoteTarget, now_ms},
     state::{
         ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
@@ -395,6 +396,17 @@ fn preview_period_from_cells(cells: Vec<SpendCell>, daily: Vec<UsageTableRow>) -
     }
 }
 
+fn preview_agents(agents: &[(&str, &str, bool)]) -> Vec<InstalledAgent> {
+    agents
+        .iter()
+        .map(|&(name, version, signed_in)| InstalledAgent {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            signed_in: Some(signed_in),
+        })
+        .collect()
+}
+
 pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
     let now_ms = now_epoch_ms();
     let local_id = "local-preview".to_owned();
@@ -428,6 +440,11 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(512_000_000_000),
             platform: Some("linux".to_owned()),
             color_index: 0,
+            agents: Some(preview_agents(&[
+                ("claude", "2.1.34", true),
+                ("codex", "0.162.1", true),
+                ("opencode", "2.2.5", false),
+            ])),
         },
         MachineSummary {
             id: studio_id.clone(),
@@ -439,6 +456,10 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(1_000_000_000_000),
             platform: Some("macos".to_owned()),
             color_index: 1,
+            agents: Some(preview_agents(&[
+                ("claude", "2.1.34", true),
+                ("codex", "0.158.0", true),
+            ])),
         },
         MachineSummary {
             id: air_id.clone(),
@@ -450,6 +471,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(512_000_000_000),
             platform: Some("macos".to_owned()),
             color_index: 2,
+            agents: Some(Vec::new()),
         },
         MachineSummary {
             id: gpu_id.clone(),
@@ -461,6 +483,10 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: Some(2_000_000_000_000),
             platform: Some("linux".to_owned()),
             color_index: 3,
+            agents: Some(preview_agents(&[
+                ("claude", "2.1.30", false),
+                ("agy", "1.4.2", true),
+            ])),
         },
         MachineSummary {
             id: android_id,
@@ -472,6 +498,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: None,
             platform: Some("android".to_owned()),
             color_index: 4,
+            agents: None,
         },
         MachineSummary {
             id: iphone_id,
@@ -483,6 +510,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             total_disk_bytes: None,
             platform: Some("ios".to_owned()),
             color_index: 5,
+            agents: None,
         },
     ];
 

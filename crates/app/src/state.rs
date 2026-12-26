@@ -1,7 +1,7 @@
 //! UI-ready domain state snapshots exposed by `AppController`.
 
 pub use crate::approvals::{PendingQuestion, QuestionOption};
-use crate::status::RowStatus;
+use crate::{machines::InstalledAgent, status::RowStatus};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
@@ -47,6 +47,9 @@ pub struct MachineSummary {
     pub platform: Option<String>,
     #[serde(default)]
     pub color_index: u8,
+    /// The coding agents it reported; `None` until it reports.
+    #[serde(default)]
+    pub agents: Option<Vec<InstalledAgent>>,
 }
 
 /// Summary of a project shown in the sidebar and project switcher.

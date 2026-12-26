@@ -5502,6 +5502,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: None,
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "gpu-box".to_owned(),
@@ -5513,6 +5514,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: None,
                 color_index: 1,
+                agents: None,
             },
         ];
 

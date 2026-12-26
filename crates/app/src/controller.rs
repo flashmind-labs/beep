@@ -5816,6 +5816,10 @@ fn build_mesh_view(core: &LiveCore) -> MeshView {
                 total_disk_bytes: None,
                 platform,
                 color_index,
+                agents: core
+                    .machines
+                    .last_env(id)
+                    .map(|env| crate::machines::installed_agents(&env)),
             }
         })
         .collect();
@@ -6028,19 +6032,26 @@ async fn read_machine_status(inner: &Inner, core: &LiveCore, machine: EndpointId
             }
             StatusReport::Env(env) => {
                 let next_platform = normalize_platform(&env.os);
+                let agents = Some(crate::machines::installed_agents(&env));
                 core.machines.set_env(machine, env);
                 let changed = {
                     let mut snap = inner.write_snapshot();
                     snap.mutate_machines(|machines| {
-                        if let Some(summary) = machines.iter_mut().find(|m| m.id == machine_id_str)
-                            && summary.platform != next_platform
-                            && next_platform.is_some()
-                        {
+                        let Some(summary) = machines.iter_mut().find(|m| m.id == machine_id_str)
+                        else {
+                            return false;
+                        };
+                        let mut changed = false;
+                        if next_platform.is_some() && summary.platform != next_platform {
                             summary.platform = next_platform;
-                            true
-                        } else {
-                            false
+                            changed = true;
                         }
+                        if summary.agents != agents {
+                            summary.agents = agents;
+                            changed = true;
+                        }
+
+                        changed
                     })
                 };
                 if changed {

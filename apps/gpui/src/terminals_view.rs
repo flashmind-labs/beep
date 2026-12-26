@@ -1014,6 +1014,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("linux".to_owned()),
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "m-air".to_owned(),
@@ -1025,6 +1026,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("macos".to_owned()),
                 color_index: 2,
+                agents: None,
             },
         ];
 

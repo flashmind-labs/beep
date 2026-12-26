@@ -4870,6 +4870,7 @@ mod tests {
             total_disk_bytes: Some(500_000_000_000),
             platform: Some("linux".to_owned()),
             color_index: 0,
+            agents: None,
         };
         assert_eq!(
             format_machine_strip_stats(&online_busy),

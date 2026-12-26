@@ -2447,6 +2447,7 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
                 total_disk_bytes: Some(500_000_000_000),
                 platform: Some("linux".to_owned()),
                 color_index: 1,
+                agents: None,
             },
             MachineSummary {
                 id: "m-remote".to_owned(),
@@ -2458,6 +2459,7 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
                 total_disk_bytes: None,
                 platform: Some("macos".to_owned()),
                 color_index: 2,
+                agents: None,
             },
         ],
         projects: vec![ProjectSummary {

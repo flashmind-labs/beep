@@ -8245,6 +8245,7 @@ mod tests {
                 total_disk_bytes: Some(512_000_000_000),
                 platform: Some("linux".to_owned()),
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "m2".to_owned(),
@@ -8256,6 +8257,7 @@ mod tests {
                 total_disk_bytes: Some(2_000_000_000_000),
                 platform: Some("linux".to_owned()),
                 color_index: 1,
+                agents: None,
             },
         ];
         let matched_machines = filter_project_machines(&p1, &scoped, &machines);
@@ -8295,6 +8297,7 @@ mod tests {
                 total_disk_bytes: Some(512_000_000_000),
                 platform: Some("linux".to_owned()),
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "m2".to_owned(),
@@ -8306,6 +8309,7 @@ mod tests {
                 total_disk_bytes: Some(2_000_000_000_000),
                 platform: Some("linux".to_owned()),
                 color_index: 1,
+                agents: None,
             },
         ];
 

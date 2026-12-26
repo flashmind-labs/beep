@@ -13,6 +13,7 @@ mod dictation {
 pub mod events;
 mod git_diff;
 pub mod identity;
+pub mod machines;
 #[cfg(feature = "desktop")]
 pub mod mcp_command;
 mod notes;

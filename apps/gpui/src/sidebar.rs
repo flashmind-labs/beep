@@ -2084,6 +2084,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("linux".into()),
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "m2".into(),
@@ -2095,6 +2096,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("macos".into()),
                 color_index: 1,
+                agents: None,
             },
             MachineSummary {
                 id: "m3".into(),
@@ -2106,6 +2108,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("ios".into()),
                 color_index: 2,
+                agents: None,
             },
         ];
 
@@ -2210,6 +2213,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("linux".into()),
                 color_index: 0,
+                agents: None,
             },
             MachineSummary {
                 id: "m2".into(),
@@ -2221,6 +2225,7 @@ mod tests {
                 total_disk_bytes: None,
                 platform: Some("macos".into()),
                 color_index: 1,
+                agents: None,
             },
         ];
 

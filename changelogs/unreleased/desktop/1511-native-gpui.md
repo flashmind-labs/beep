@@ -1,5 +1,6 @@
 ### Added
 
+- Desktop: The Machines page shows the coding agents installed on each machine, with their versions and whether each is signed in.
 - Desktop: Search all of a project's sessions across machines from its Sessions tab, which now loads 20 past sessions at a time, and Review opens an earlier review from any machine.
 - Desktop: The bell keeps a list of finished turns, questions, builds, review requests, assignments and machines that went offline. Reading or dismissing one marks it read in Beep on your other computers. Answer a permission with Allow or Deny there, and turn off pull request notifications in Settings, General.
 - Desktop (macOS, Windows, and Linux): `.xlsx`, `.csv` and `.tsv` files open in a spreadsheet grid where you can edit, search and save them.

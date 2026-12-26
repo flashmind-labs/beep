@@ -4,9 +4,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use beep_app::machines::InstalledAgent;
 use beep_app::state::MeshBanner;
 use beep_app::{MachineSummary, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement as _,
@@ -594,6 +596,10 @@ impl RenderOnce for MachineCardRow {
             .gap(px(10.0))
             .child(top_row);
 
+        if let Some(installed) = machine.agents.as_ref().filter(|_| !mobile_only) {
+            card = card.child(render_installed_agents(&machine.id, installed, &palette));
+        }
+
         if !mobile_only && !agents.is_empty() {
             let mut harnesses_row = div()
                 .flex_1()
@@ -773,6 +779,60 @@ impl RenderOnce for MachineCardRow {
 
         card
     }
+}
+
+/// The coding agents installed on a machine, each with its version and sign-in dot.
+fn render_installed_agents(
+    machine: &str,
+    agents: &[InstalledAgent],
+    palette: &BeepPalette,
+) -> AnyElement {
+    if agents.is_empty() {
+        return div()
+            .font_family(sans_font())
+            .text_size(px(12.0))
+            .text_color(palette.dim)
+            .child("No coding agents")
+            .into_any_element();
+    }
+
+    let mut row = div().w_full().flex().flex_wrap().gap(px(6.0));
+    for agent in agents {
+        let title = SharedString::from(agent.title());
+        let mut chip = div()
+            .id(SharedString::from(format!(
+                "agent-{machine}-{}",
+                agent.name
+            )))
+            .h(px(22.0))
+            .pl(px(5.0))
+            .pr(px(7.0))
+            .rounded(px(RADIUS_XS))
+            .bg(palette.dark_tint(0.045, palette.bg_elevated))
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+            .child(icons::render_harness_icon_sized(&agent.name, 13.0, palette))
+            .child(
+                div()
+                    .font_family(chrome_font())
+                    .text_size(px(11.0))
+                    .text_color(palette.fg)
+                    .child(SharedString::from(agent.version.clone())),
+            );
+        if let Some(signed_in) = agent.signed_in {
+            let dot = if signed_in {
+                palette.accent
+            } else {
+                palette.err
+            };
+            chip = chip.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot));
+        }
+        row = row.child(chip);
+    }
+
+    row.into_any_element()
 }
 
 fn render_badge_pill(label: &str, palette: &BeepPalette) -> AnyElement {
@@ -1101,6 +1161,7 @@ mod tests {
             total_disk_bytes: None,
             platform: Some("ios".to_owned()),
             color_index: 1,
+            agents: None,
         };
         assert_eq!(machine_role_label(&phone), "Phone · Controller");
     }
