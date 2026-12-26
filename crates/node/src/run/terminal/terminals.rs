@@ -370,6 +370,11 @@ impl Actor {
         });
         self.publish();
 
+        // After the publish: a reader takes the list when this rings.
+        if let Ok(term) = &term {
+            term.started_or_ended();
+        }
+
         // After the publish, so `kill_all` either sees the terminal listed
         // or this sees its flag.
         if let Ok(term) = &term

@@ -257,3 +257,38 @@ async fn running_terminals_are_not_capped_at_sixteen() {
         terminals.answer(Request::Stop { id }).await;
     }
 }
+
+// A reader takes the list when the topic rings, and nothing rings again for a
+// start: the ring of a new terminal has to follow the publish that lists it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_terminal_rings_once_the_list_holds_it() {
+    let terminals = Terminals::default();
+    // The actor driven by hand, to stop between the open and the publish.
+    let mut actor = Actor {
+        last: 0,
+        slots: Vec::new(),
+        opening: JoinSet::new(),
+        list: terminals.list.clone(),
+        opener: terminals.opener.clone(),
+    };
+    let (reply, _answer) = oneshot::channel();
+    actor.command(Command::Start {
+        command: Some("sleep 30".to_owned()),
+        cwd: None,
+        size: Size::DEFAULT,
+        reply,
+    });
+    let opened = actor.opening.join_next().await.expect("a terminal opening");
+    assert!(terminals.list().is_empty());
+
+    // Rings from here on: the open is done, so none of them is its own.
+    let mut changes = crate::events::system().subscribe();
+    actor.opened(opened);
+
+    let rang = std::iter::from_fn(|| changes.try_recv().ok())
+        .any(|change| change.topic.name() == "terminals");
+    assert!(rang, "no ring after the list was published");
+    assert_eq!(terminals.list().len(), 1);
+    actor.slots[0].term.signal(Signal::Shutdown);
+}
