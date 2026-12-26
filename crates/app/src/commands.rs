@@ -232,6 +232,7 @@ commands! {
     projects::groups::project_group_delete(fleet, id) async,
     projects::history::project_git_history(fleet, project, machine_id, revision, offset, search, fresh) async,
     projects::history::project_git_files(fleet, project, machine_id, commit) async,
+    projects::history::project_git_diff(fleet, project, machine_id, commit, only, lockfiles, context) async,
     projects::import::found_projects(session, app) async,
     projects::import::found_machines(fleet),
     projects::import::rescan_found(fleet, session, app, machine_id) async,

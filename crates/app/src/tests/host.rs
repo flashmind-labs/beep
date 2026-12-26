@@ -190,6 +190,7 @@ fn the_moved_commands_are_known_and_no_others() {
         "view_memory_set",
         "view_memory_import",
         "view_memory_forget",
+        "project_git_diff",
     ] {
         assert!(known(name), "{name}");
     }
