@@ -35,9 +35,11 @@ pub fn reveal_file(app: AppHandle, window: tauri::WebviewWindow, path: PathBuf) 
     }
 
     #[cfg(target_os = "ios")]
-    window.with_webview(move |webview| {
-        crate::platform::ios_share::share(webview.view_controller(), &path)
-    })?;
+    window
+        .with_webview(move |webview| {
+            crate::platform::ios_share::share(webview.view_controller(), &path)
+        })
+        .map_err(crate::host::failed)?;
     #[cfg(not(target_os = "ios"))]
     {
         let _ = window;

@@ -3,7 +3,6 @@
 
 use crate::store::on_screen::flush_held;
 use crate::{beep::state::Prefs, error::Result, store::on_screen::OnScreen};
-#[cfg(desktop)]
 use beep_app::App;
 #[cfg(desktop)]
 use std::sync::{

@@ -230,7 +230,7 @@ fn build<R: Runtime>(
     }
     #[cfg(mobile)]
     if focus {
-        window.set_focus()?;
+        window.set_focus().map_err(crate::host::failed)?;
     }
     Ok(())
 }
