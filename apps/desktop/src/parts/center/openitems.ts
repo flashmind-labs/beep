@@ -6,7 +6,7 @@ import { keepLastImport, lastImport } from "../../stores/addproject/importprojec
 import { openScreen } from "./nav.ts";
 import { foundFor, type ProjectRow } from "../../stores/project/projects-state.ts";
 import { projectStart, projectsWithOpen, replyStart, type GitItemRow, type GitItemsView, type Hosts, type StartProject } from "../../stores/center/openitems-state.ts";
-import { agentButtons, earlierReview, startPrWork, startReview, workOnIssue } from "../project/composer.tsx";
+import { agentButtons, earlierReview, reviewPr, startPrWork, startReview, workOnIssue } from "../project/composer.tsx";
 import type { MenuItem } from "../../ui/menu.tsx";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { agentLabel } from "../../stores/project/projects-state.ts";
@@ -21,20 +21,22 @@ import { prSession } from "../../stores/project/pr-session.ts";
 const redrawHome = () => homeDataChanged.notify();
 const homeButtons = agentButtons(redrawHome);
 
+const reviewed = (item: GitItemRow) => ({ number: item.number, title: item.title, url: item.url, mine: item.authored });
+
 /// Review with agent on a PR of `project`: starts the reviewer at once in
-/// the project's checkout, on an online machine with it. Review again goes
-/// to the session that reviewed it before, which the button opens while it
-/// works.
+/// the project's checkout, on an online machine with it. Once an agent
+/// reviews it or has, the button opens that session.
 export function reviewButton(item: GitItemRow, project: StartProject, machines: Hosts): AgentButtonItem {
   const machine = projectStart(project, machines).machine;
   const earlier = earlierReview(project.name, item.number);
-  const pr = { number: item.number, title: item.title, url: item.url, mine: item.authored };
+  const open = () => { if (earlier) go("pane", { agent: earlier }); };
   return homeButtons(`review ${item.url}`, {
     project: project.name, machine, choose: true,
-    label: earlier ? "Review again" : "Review",
-    hint: earlier ? "Reviews what changed in the chat that reviewed this PR before" : "Pick a model: an agent reviews this PR and posts its comments on it",
-    session: earlier && AGENT_ACTIVE.has(earlier.status) ? { kind: "running", label: "Reviewing", agent: agentLabel(earlier.agent), hint: "Open the review", open: () => go("pane", { agent: earlier }) } : null,
-    start: (pick, at) => startReview(project.name, pr, pick, at),
+    label: "Review", hint: "Pick a model: an agent reviews this PR and posts its comments on it",
+    session: !earlier ? null
+      : AGENT_ACTIVE.has(earlier.status) ? { kind: "running", label: "Reviewing", agent: agentLabel(earlier.agent), hint: "Open the review", open }
+      : { kind: "done", label: "Open review", hint: "Opens the agent's review of this PR", open },
+    start: (pick, at) => startReview(project.name, reviewed(item), pick, at),
   });
 }
 
@@ -56,12 +58,16 @@ export function startIssue(project: StartProject, item: GitItemRow) {
 }
 
 /// The row menu of an item of `project`: Fix with agent fills the project's
-/// bar to work on an issue, Reply with agent opens the start form, and Open
+/// bar to work on an issue, and Review again to ask a PR's reviewer for what
+/// changed since. Reply with agent opens the start form, and Open
 /// project shows the project's issues or pull requests.
 export function itemMenu(item: GitItemRow, project: StartProject, machines: Hosts): MenuItem[] {
   const reply = { label: "Reply with agent", on: () => go("pane", { agentnew: replyStart(item, project, machines) }) };
   const open = { label: "Open project", on: () => go("projects", { project: project.name, tile: item.kind === "issue" ? "issues" : "prs" }) };
-  if (item.kind === "pull_request") return [reply, open];
+  if (item.kind === "pull_request") {
+    const again = { label: "Review again", on: () => { go("projects", { project: project.name }); void reviewPr(project.name, reviewed(item)); } };
+    return earlierReview(project.name, item.number) ? [again, reply, open] : [reply, open];
+  }
 
   const fix = { label: "Fix with agent", on: () => startIssue(project, item) };
   return [fix, reply, { kind: "separator" }, open];

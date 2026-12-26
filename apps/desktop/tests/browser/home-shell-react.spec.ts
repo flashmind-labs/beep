@@ -94,6 +94,35 @@ test("Home lists pull requests and issues in separate tabs as a group per reposi
   await expect(long.locator(".it")).toHaveCount(0);
 });
 
+test("A pull request an agent reviewed opens that review from its row, and is reviewed again from its menu", async ({ page }) => {
+  const pr = (number: number) => ({ host: "example.test", repo: "example/widget", number, title: `Change ${number}`, kind: "pull_request", url: `https://example.test/example/widget/pull/${number}`, updated_at: 100 - number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
+  const review = (number: number, status: string) => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id: `review-${number}`, agent: "codex", title: `Review #${number}`, cwd: "/srv/project", status, doing: null, started_at: 1, last_activity: 100, external: false, question: null });
+  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [pr(1), pr(2), pr(3)] }, agent_hosts: [], agent_sessions: [review(1, "ended"), review(2, "working")] });
+  await page.getByRole("tab", { name: /^PRs/ }).click();
+
+  const row = (number: number) => page.locator("#sec-prs .it", { hasText: `Change ${number}` });
+  const open = (number: number) => row(number).getByRole("button", { name: "Open review" });
+  const opened = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_view" && call.args.session === "review-1").length);
+
+  await row(3).hover();
+  await expect(row(3).getByRole("button", { name: "Review", exact: true })).toBeVisible();
+  await expect(open(3)).toHaveCount(0);
+  await row(2).hover();
+  await expect(row(2).getByRole("button", { name: /^Reviewing/ })).toBeVisible();
+  await expect(open(2)).toHaveCount(0);
+
+  await row(1).hover();
+  await open(1).click();
+  await expect.poll(opened).toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await row(1).hover();
+  await row(1).getByRole("button", { name: "More for #1" }).click();
+  await page.getByRole("menuitem", { name: "Review again" }).click();
+  const bar = page.locator("textarea:focus");
+  await expect(bar).toHaveValue(/example\.test\/example\/widget\/pull\/1|#1/);
+});
+
 test("Home PRs defers desktop PR session lookups until hover and handles many authored PRs on phone without freezing", async ({ page }) => {
   const prs = Array.from({ length: 24 }, (_, index) => ({
     host: "example.test", repo: "example/widget", number: index + 1, title: `Authored PR ${index + 1}`,

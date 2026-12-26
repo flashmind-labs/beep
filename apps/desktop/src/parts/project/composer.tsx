@@ -574,7 +574,7 @@ type ReviewedPr = Pick<PullRequestRow, "number" | "title" | "url" | "mine">;
 
 /// Review again from the menu: fills the bar with a review prompt, which
 /// goes to the session that reviewed the PR before when there is one.
-export async function reviewPr(name: string, pr: PullRequestRow) {
+export async function reviewPr(name: string, pr: ReviewedPr) {
   const task = await reviewTask(name, pr);
   fillBar(name, task.prompt, task.target);
 }
