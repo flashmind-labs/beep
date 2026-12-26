@@ -1,4 +1,6 @@
 use super::*;
+use beep_app::targets::AgentTarget;
+use beep_proto::Notice;
 
 fn agent_notice(question: Option<u32>) -> (Notice, AgentNoticeKey) {
     let key = AgentNoticeKey {
@@ -18,9 +20,10 @@ fn agent_notice(question: Option<u32>) -> (Notice, AgentNoticeKey) {
 }
 
 fn route(notice: &Notice) -> Route {
+    let shown = beep_app::notices::Notice::agent(notice, true, false);
     Route {
-        target: Some(click_target(notice)),
-        buttons: ask(notice).map(|key| Buttons::Answer(key.to_string())),
+        target: shown.target,
+        buttons: shown.buttons,
     }
 }
 
@@ -31,9 +34,10 @@ fn notification_targets_survive_serialization_without_waiters() {
         let (notice, key) = agent_notice(Some(question));
         let stored = serde_json::to_string(&route(&notice)).unwrap();
         let recovered = || serde_json::from_str(&stored).unwrap();
+        let session = CenterTarget::Agent(AgentTarget::notified(&key).in_folder("/srv/widget"));
         assert_eq!(
             response(recovered(), Interaction::Open),
-            Response::Open(click_target(&notice))
+            Response::Open(session)
         );
         assert_eq!(
             response(recovered(), Interaction::Action),

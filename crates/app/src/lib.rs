@@ -12,6 +12,8 @@ pub mod host;
 pub mod machines;
 pub mod markdown;
 pub mod notes;
+pub mod notices;
+pub mod palette;
 pub mod palette_store;
 pub mod platform;
 pub mod projects;
@@ -21,6 +23,9 @@ pub mod targets;
 #[cfg(all(test, desktop))]
 #[path = "tests/mac.rs"]
 mod test_mac;
+pub mod usage;
+pub mod views;
+pub mod voice_usage;
 
 pub use commands::{Ran, known, run};
 pub use host::{

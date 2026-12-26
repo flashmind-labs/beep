@@ -2,6 +2,7 @@
 
 use crate::store::lock;
 use crate::{
+    App,
     agents::files_live::{self, FilesLive, Reserve},
     error::Result,
     fleet::{
@@ -12,7 +13,6 @@ use crate::{
     },
     machines::terminals,
 };
-use beep_app::App;
 use beep_proto::node::events::{MOVE_PROGRESS_TOPIC, Topic};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::EndpointId;
@@ -24,8 +24,8 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
 use tokio::{
+    runtime::Handle,
     sync::{mpsc, watch},
     task::JoinSet,
 };
@@ -38,12 +38,14 @@ const SYNC_GAP: Duration = Duration::from_secs(1);
 /// times a second while agents work; each draw lists every machine's sessions.
 const HOME_GAP: Duration = Duration::from_secs(1);
 
-pub(crate) struct Views {
+pub struct Views {
     /// What the windows want, as `Events` last published it.
     wants: watch::Receiver<Arc<Wants>>,
     pending: Mutex<Pending>,
     /// The draws under way, which end with the app.
     tasks: Mutex<JoinSet<()>>,
+    /// Where they run: an event callback can draw from outside a runtime.
+    runtime: Handle,
     sync: Mutex<DrawPace>,
     home: Mutex<DrawPace>,
     /// The projects whose sync detail the last sync draw pushed for Home.
@@ -68,11 +70,12 @@ enum Pace {
 }
 
 impl Views {
-    pub(crate) fn new(wants: watch::Receiver<Arc<Wants>>) -> Self {
+    pub fn new(wants: watch::Receiver<Arc<Wants>>, runtime: Handle) -> Self {
         Self {
             wants,
             pending: Mutex::default(),
             tasks: Mutex::default(),
+            runtime,
             sync: Mutex::default(),
             home: Mutex::default(),
             unsettled: Mutex::default(),
@@ -165,24 +168,23 @@ impl Pending {
     }
 }
 
-pub(crate) fn listen(app: &AppHandle) {
+pub fn listen(app: &App) {
     for event in ["agent-title-changed", "reconnected"] {
         let handle = app.clone();
-        app.state::<App>()
-            .listen(event, move |_| changed(handle.clone(), Topic::new("home")));
+        app.listen(event, move |_| changed(handle.clone(), Topic::new("home")));
     }
 }
 
 /// Draws Home again whenever the mirror's rows change. A busy agent changes them many
 /// times a second, so the draws keep `HOME_GAP`.
-pub(crate) async fn follow_rows(app: AppHandle, mut rows: watch::Receiver<Arc<Rows>>) {
+pub async fn follow_rows(app: App, mut rows: watch::Receiver<Arc<Rows>>) {
     while rows.changed().await.is_ok() {
         paced(app.clone(), "home", true);
     }
 }
 
 /// Applies each change the features ring, in the order rung.
-pub(crate) async fn follow_changes(app: AppHandle, mut changes: mpsc::UnboundedReceiver<Change>) {
+pub async fn follow_changes(app: App, mut changes: mpsc::UnboundedReceiver<Change>) {
     while let Some(change) = changes.recv().await {
         match change {
             Change::Topic(topic) => changed(app.clone(), topic),
@@ -193,13 +195,13 @@ pub(crate) async fn follow_changes(app: AppHandle, mut changes: mpsc::UnboundedR
             Change::Failed { topic, reason } => failed(&app, &topic, &reason),
             Change::Project(row) => project_changed(app.clone(), row),
             Change::TerminalsChanged { machine, topic } => {
-                terminals::list_changed(&app.state::<App>(), machine, &topic)
+                terminals::list_changed(&app, machine, &topic)
             }
             Change::OutputPushed {
                 machine,
                 topic,
                 value,
-            } => terminals::output_pushed(&app.state::<App>(), machine, &topic, &value),
+            } => terminals::output_pushed(&app, machine, &topic, &value),
             Change::FilesHeard { machine, update } => files_heard(&app, machine, update),
         }
     }
@@ -209,41 +211,32 @@ pub(crate) async fn follow_changes(app: AppHandle, mut changes: mpsc::UnboundedR
 /// to the windows that follow it as views. The update goes on as it is when nothing is followed
 /// there, and an initial one always does: its readers take the views, so they read nothing
 /// again.
-fn files_heard(app: &AppHandle, machine: EndpointId, update: Update) {
+fn files_heard(app: &App, machine: EndpointId, update: Update) {
     let views = app.state::<Views>();
     let wanted = views.wants().node_wanted(machine, &update.topic);
     let initial = update.initial;
 
-    match app
-        .state::<App>()
-        .state::<FilesLive>()
-        .reserve(wanted, machine, &update)
-    {
+    match app.state::<FilesLive>().reserve(wanted, machine, &update) {
         Reserve::Unfollowed => {
-            return app
-                .state::<App>()
-                .state::<WindowOutbox>()
-                .dispatch_node(update);
+            return app.state::<WindowOutbox>().dispatch_node(update);
         }
         Reserve::Busy => {}
         Reserve::Start => views.spawn(files_read(app.clone(), machine, update.clone())),
     }
 
     if initial {
-        app.state::<App>()
-            .state::<WindowOutbox>()
-            .dispatch_node(update);
+        app.state::<WindowOutbox>().dispatch_node(update);
     }
 }
 
 /// Reads what is followed in a folder and sends it as views, again for the update that came
 /// meanwhile.
-async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
+async fn files_read(app: App, machine: EndpointId, mut update: Update) {
     loop {
         let changed = changed_paths(&update);
         let ignored = ignored_paths(&update);
-        let views = files_live::read(&app.state::<App>(), machine, &update.topic, &changed).await;
-        let events = app.state::<App>().state::<WindowOutbox>();
+        let views = files_live::read(&app, machine, &update.topic, &changed).await;
+        let events = app.state::<WindowOutbox>();
 
         if !views.is_empty() {
             events.push_node_views(
@@ -257,11 +250,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
             events.dispatch_node(update.clone());
         }
 
-        match app
-            .state::<App>()
-            .state::<FilesLive>()
-            .next(machine, &update.topic)
-        {
+        match app.state::<FilesLive>().next(machine, &update.topic) {
             Some(next) => update = next,
             None => return,
         }
@@ -269,7 +258,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
 }
 
 /// Source reads may wait for node projections, so they run outside the stream reader.
-fn changed(app: AppHandle, topic: Topic) {
+fn changed(app: App, topic: Topic) {
     let views = app.state::<Views>();
     let wants = views.wants();
     let affected = affected(topic.name());
@@ -289,7 +278,7 @@ fn changed(app: AppHandle, topic: Topic) {
 }
 
 /// A window showed again: draw the views that changed while it was hidden.
-fn resumed(app: AppHandle) {
+fn resumed(app: App) {
     let views = app.state::<Views>();
     let wants = views.wants();
     let deferred = std::mem::take(&mut *lock(&views.deferred));
@@ -311,13 +300,13 @@ fn defer(views: &Views, name: &'static str) {
 }
 
 /// A sync change; `moving` when it only reports files in transit, which waits for `SYNC_GAP`.
-fn sync_changed(app: AppHandle, moving: bool) {
+fn sync_changed(app: App, moving: bool) {
     paced(app, "sync", moving);
 }
 
 /// A machine's sessions, one session or the moves changed. Home lists every machine's
 /// sessions for it, so it draws at most once a `HOME_GAP`.
-fn sessions_changed(app: AppHandle, topic: Topic) {
+fn sessions_changed(app: App, topic: Topic) {
     if topic.name() == MOVE_PROGRESS_TOPIC {
         changed(app, Topic::new("moves"));
     } else if matches!(topic.name(), "agents" | "agent" | "moves") {
@@ -333,12 +322,12 @@ fn sessions_changed(app: AppHandle, topic: Topic) {
 
 /// The user changed a session on this desktop: Home draws at once, not after the gap that
 /// keeps what machines push from drawing it many times a second.
-fn session_edited(app: AppHandle) {
+fn session_edited(app: App) {
     paced(app, "home", false);
 }
 
 /// Draws `name` now, or once its gap after the last draw when the change is `frequent`.
-fn paced(app: AppHandle, name: &'static str, frequent: bool) {
+fn paced(app: App, name: &'static str, frequent: bool) {
     let views = app.state::<Views>();
     let Some((pace, gap)) = views.pace(name) else {
         return changed(app.clone(), Topic::new(name));
@@ -369,7 +358,7 @@ impl Views {
         let mut tasks = lock(&self.tasks);
         while tasks.try_join_next().is_some() {}
 
-        tasks.spawn_on(task, tauri::async_runtime::handle().inner());
+        tasks.spawn_on(task, &self.runtime);
     }
 
     /// The pace of a view that frequent changes draw, and its gap.
@@ -383,9 +372,9 @@ impl Views {
 }
 
 /// Errors wake consumers without starting a read loop inside the source worker.
-fn failed(app: &AppHandle, topic: &Topic, reason: &str) {
+fn failed(app: &App, topic: &Topic, reason: &str) {
     let machine = app.state::<Arc<Fleet>>().id();
-    let events = app.state::<App>().state::<WindowOutbox>();
+    let events = app.state::<WindowOutbox>();
 
     for &name in affected(topic.name()) {
         let views: Vec<_> = commands(name)
@@ -420,7 +409,7 @@ fn commands(name: &str) -> &'static [&'static str] {
     }
 }
 
-fn project_changed(app: AppHandle, mut row: LiveRow) {
+fn project_changed(app: App, mut row: LiveRow) {
     let views = app.state::<Views>();
     let mut pending = lock(&views.pending);
     if let Some(previous) = pending.projects.get(&row.project_id) {
@@ -440,7 +429,7 @@ fn project_changed(app: AppHandle, mut row: LiveRow) {
     start(&app, &views, pending);
 }
 
-fn start(app: &AppHandle, views: &Views, mut pending: std::sync::MutexGuard<'_, Pending>) {
+fn start(app: &App, views: &Views, mut pending: std::sync::MutexGuard<'_, Pending>) {
     let due = pending.due();
     drop(pending);
 
@@ -510,7 +499,7 @@ fn views_topic(name: &str) -> Topic {
 }
 
 /// Draws `name` and publishes it, again while it changes as it draws.
-async fn draw(app: AppHandle, name: &'static str) {
+async fn draw(app: App, name: &'static str) {
     loop {
         let topic = followed(name);
         let wants = app.state::<Views>().wants();
@@ -524,7 +513,7 @@ async fn draw(app: AppHandle, name: &'static str) {
 
             if !data.is_empty() {
                 let machine = app.state::<Arc<Fleet>>().id();
-                app.state::<App>().state::<WindowOutbox>().publish_views(
+                app.state::<WindowOutbox>().publish_views(
                     machine,
                     views_topic(name),
                     json!({ "views": data }),
@@ -544,7 +533,7 @@ async fn draw(app: AppHandle, name: &'static str) {
 }
 
 /// Publishes the followed projects that changed, together.
-async fn draw_projects(app: AppHandle) {
+async fn draw_projects(app: App) {
     loop {
         let projects = {
             let views = app.state::<Views>();
@@ -560,7 +549,7 @@ async fn draw_projects(app: AppHandle) {
 
         let draws = projects
             .into_values()
-            .map(|row| crate::projects::live::emit_snapshot(app.state::<App>().inner(), row))
+            .map(|row| crate::projects::live::emit_snapshot(&app, row))
             .collect::<FuturesUnordered<_>>();
 
         draws.collect::<()>().await;
@@ -574,7 +563,7 @@ fn append<T: Serialize>(views: &mut Vec<View>, command: &'static str, result: Re
     }
 }
 
-async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
+async fn snapshot(app: &App, name: &'static str) -> Vec<View> {
     let mut views = Vec::new();
     metrics::counter!("beep_view_render_total", "name" => name).increment(1);
 
@@ -593,9 +582,9 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "list_machines",
-                crate::machines::list::list_machines(app.state::<App>().state()).await,
+                crate::machines::list::list_machines(app.state()).await,
             );
-            let backend = app.state::<App>().inner().clone();
+            let backend = app.clone();
             views.extend(View::new(
                 "mac_control",
                 json!({}),
@@ -614,12 +603,12 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "agent_hosts",
-                crate::fleet::agents::agent_hosts(app.state::<App>().state()).await,
+                crate::fleet::agents::agent_hosts(app.state()).await,
             );
             views.extend(View::new(
                 "device_hosts",
                 json!({}),
-                crate::machines::list::device_hosts(app.state::<App>().state()),
+                crate::machines::list::device_hosts(app.state()),
             ));
             // The clocks follow the same status change as the list.
             views.extend(View::new(
@@ -630,18 +619,11 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
         }
         "machine-details" => {
             views.extend(
-                crate::projects::page::page_views(
-                    &app.state::<App>(),
-                    crate::projects::page::Page::Machines,
-                )
-                .await,
+                crate::projects::page::page_views(app, crate::projects::page::Page::Machines).await,
             );
             views.extend(crate::fleet::agents::harness_views(&app.state::<Arc<Fleet>>()).await);
-            views.extend(
-                crate::fleet::agents::model_views(&app.state::<App>(), &app.state::<Arc<Fleet>>())
-                    .await,
-            );
-            views.extend(crate::machines::add::ticket_views(&app.state::<App>()).await);
+            views.extend(crate::fleet::agents::model_views(app, &app.state::<Arc<Fleet>>()).await);
+            views.extend(crate::machines::add::ticket_views(app).await);
         }
         "tools" => {
             let found = crate::fleet::tool_updates::all(&app.state::<Arc<Fleet>>()).await;
@@ -651,67 +633,41 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "projects_on_top",
-                crate::projects::list::projects_on_top(
-                    app.state::<App>().state(),
-                    app.state::<App>().state(),
-                )
-                .await,
+                crate::projects::list::projects_on_top(app.state(), app.state()).await,
             );
             append(
                 &mut views,
                 "project_groups",
-                crate::projects::groups::project_groups(
-                    app.state::<App>().state(),
-                    app.state::<App>().state(),
-                )
-                .await,
+                crate::projects::groups::project_groups(app.state(), app.state()).await,
             );
             views.extend(
-                crate::projects::page::page_views(
-                    &app.state::<App>(),
-                    crate::projects::page::Page::Machines,
-                )
-                .await,
+                crate::projects::page::page_views(app, crate::projects::page::Page::Machines).await,
             );
         }
         "sync" => {
-            let rows = crate::projects::file_sync::project_sync(
-                app.state::<App>().state(),
-                app.state::<App>().state(),
-            )
-            .await;
+            let rows = crate::projects::file_sync::project_sync(app.state(), app.state()).await;
             let moving = rows
                 .as_deref()
                 .map(crate::projects::file_sync::unsettled)
                 .unwrap_or_default();
             append(&mut views, "project_sync", rows);
             views.extend(
-                crate::projects::page::page_views(
-                    &app.state::<App>(),
-                    crate::projects::page::Page::Sync,
-                )
-                .await,
+                crate::projects::page::page_views(app, crate::projects::page::Page::Sync).await,
             );
             // Home shows a copying project's detail without a page following it.
             let shown = app.state::<Views>().shown_unsettled(moving);
-            views
-                .extend(crate::projects::page::sync_detail_views(&app.state::<App>(), shown).await);
+            views.extend(crate::projects::page::sync_detail_views(app, shown).await);
         }
         "usage" => append(
             &mut views,
             "usage_get",
-            crate::center::usage::usage_get(app.state(), app.state(), false).await,
+            crate::usage::usage_get(app.state(), app.state(), false).await,
         ),
         "moves" => {
-            if let Ok(moves) = crate::agents::sessions::moves(app.state::<App>().state()).await {
+            if let Ok(moves) = crate::agents::sessions::moves(app.state()).await {
                 let pushed = crate::notices::pushed_moves(app);
                 views.extend(
-                    crate::agents::moving::progress_views(
-                        &app.state::<App>().state(),
-                        &moves,
-                        &pushed,
-                    )
-                    .await,
+                    crate::agents::moving::progress_views(&app.state(), &moves, &pushed).await,
                 );
             }
         }
@@ -719,27 +675,22 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             &mut views,
             "terminals_all",
             crate::machines::terminals::all_now(
-                &app.state::<App>(),
+                app,
                 &app.state::<Arc<Fleet>>(),
-                &app.state::<App>()
-                    .state::<crate::machines::list::MachineLists>(),
+                &app.state::<crate::machines::list::MachineLists>(),
             )
             .await,
         ),
         "forge" => append(
             &mut views,
             "git_items",
-            crate::projects::git_items::git_items(
-                app.state::<App>().state(),
-                app.state::<App>().state(),
-            )
-            .await,
+            crate::projects::git_items::git_items(app.state(), app.state()).await,
         ),
         "accounts" => {
             append(
                 &mut views,
                 "agent_accounts",
-                crate::agents::accounts::agent_accounts(app.state::<App>().state()).await,
+                crate::agents::accounts::agent_accounts(app.state()).await,
             );
         }
         _ => {}

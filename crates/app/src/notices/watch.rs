@@ -6,11 +6,11 @@
 use crate::notes::{self, Note, NoteKind, now_ms};
 use crate::store::lock;
 use crate::{
+    App,
     beep::epoch_ms,
     fleet::Fleet,
     targets::{AgentTarget, CenterTarget},
 };
-use beep_app::App;
 use beep_fleet::{
     Desk, MoveState, Session,
     temporary::{Leftovers, sweep},
@@ -35,7 +35,6 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-use tauri::{AppHandle, Manager};
 use tokio::{
     select,
     sync::broadcast::error::RecvError,
@@ -63,7 +62,8 @@ type Said = Vec<(String, BTreeSet<String>)>;
 /// What the machines pushed that the bell takes news from: each machine's latest sync, whose
 /// conflicts it tells without asking anyone, how the moves to each machine stand, and whether
 /// a move of a machine that does not push them changed.
-pub(crate) struct Looks {
+#[derive(Default)]
+pub struct Looks {
     said: Mutex<HashMap<EndpointId, Said>>,
     /// A machine's latest `move-progress`; a node from before it has none.
     moves: Mutex<HashMap<EndpointId, Vec<MoveEntry>>>,
@@ -72,15 +72,6 @@ pub(crate) struct Looks {
 }
 
 impl Looks {
-    pub(crate) fn new() -> Self {
-        Self {
-            said: Mutex::default(),
-            moves: Mutex::default(),
-            moves_pushed: AtomicBool::new(false),
-            moved: AtomicBool::new(false),
-        }
-    }
-
     fn hear(&self, machine: EndpointId, topic: &str, value: &Value) {
         match (topic, value) {
             ("sync", Value::Sync(reply)) => {
@@ -128,14 +119,14 @@ impl Looks {
 }
 
 /// The moves each machine last pushed, by machine; a machine from before `move-progress` has none.
-pub(crate) fn pushed_moves(app: &AppHandle) -> HashMap<EndpointId, Vec<MoveEntry>> {
+pub fn pushed_moves(app: &App) -> HashMap<EndpointId, Vec<MoveEntry>> {
     app.state::<Looks>().pushed_moves()
 }
 
 /// Looks at the mesh while the app runs: again on each change to it, to
 /// this Mac's sync or to what the machines push of theirs, and when a machine away or a
 /// temporary machine is due. A desktop keeps the machines pushing their sync and moves.
-pub(crate) async fn follow(app: AppHandle, fleet: Arc<Fleet>, session: Arc<Session>) {
+pub async fn follow(app: App, fleet: Arc<Fleet>, session: Arc<Session>) {
     let mut away = Away::default();
     let mut leftovers = Leftovers::default();
     let mut conflicts = Conflicts::default();
@@ -266,11 +257,11 @@ impl Slow {
 /// Keeps every machine pushing its sync and its moves while the app runs, so a conflict or a
 /// failed move on one is told as it comes.
 #[cfg(desktop)]
-fn hold_pushes(app: &AppHandle, fleet: &Arc<Fleet>) -> Option<()> {
+fn hold_pushes(app: &App, fleet: &Arc<Fleet>) -> Option<()> {
     use crate::fleet::{events::Events, outbox::WindowOutbox, view_signal::Interest};
     use beep_proto::node::events::Topic;
 
-    let events = app.state::<App>().state::<Events>();
+    let events = app.state::<Events>();
     let interests = ["sync", "moves", MOVE_PROGRESS_TOPIC]
         .map(|name| Interest {
             machine: None,
@@ -278,13 +269,9 @@ fn hold_pushes(app: &AppHandle, fleet: &Arc<Fleet>) -> Option<()> {
         })
         .to_vec();
 
-    match app
-        .state::<App>()
-        .state::<WindowOutbox>()
-        .hold_set("notices", interests)
-    {
+    match app.state::<WindowOutbox>().hold_set("notices", interests) {
         Ok(()) => {
-            events.start(app.state::<App>().inner().clone(), fleet.clone());
+            events.start(app.clone(), fleet.clone());
             Some(())
         }
         Err(error) => {
@@ -294,7 +281,7 @@ fn hold_pushes(app: &AppHandle, fleet: &Arc<Fleet>) -> Option<()> {
     }
 }
 
-fn machines(app: &AppHandle, fleet: &Fleet, away: &mut Away<EndpointId>) {
+fn machines(app: &App, fleet: &Fleet, away: &mut Away<EndpointId>) {
     let me = fleet.id();
     // A temporary machine going offline is no news: it stopped, or it is removed in time.
     let mesh = fleet.mesh();
@@ -330,11 +317,11 @@ fn machines(app: &AppHandle, fleet: &Fleet, away: &mut Away<EndpointId>) {
                         name,
                     )
                 };
-                notes::record(&app.state::<beep_app::App>(), note);
+                notes::record(app, note);
             }
             Change::Back(id) => {
                 let note = machine_note(id);
-                notes::finish(&app.state::<beep_app::App>(), |n| n.id == note);
+                notes::finish(app, |n| n.id == note);
             }
         }
     }
@@ -342,7 +329,7 @@ fn machines(app: &AppHandle, fleet: &Fleet, away: &mut Away<EndpointId>) {
 
 /// Removes the temporary machines offline for a day, with a note for each this Mac
 /// removed. Another desktop may have removed one first: then it says nothing.
-async fn temporaries(app: &AppHandle, fleet: &Fleet, leftovers: &mut Leftovers<EndpointId>) {
+async fn temporaries(app: &App, fleet: &Fleet, leftovers: &mut Leftovers<EndpointId>) {
     let Some(mesh) = fleet.mesh() else {
         return;
     };
@@ -361,7 +348,7 @@ async fn temporaries(app: &AppHandle, fleet: &Fleet, leftovers: &mut Leftovers<E
             format!("{} was removed after a day offline", device.name),
             device.name,
         );
-        notes::record(&app.state::<beep_app::App>(), note);
+        notes::record(app, note);
     }
 }
 
@@ -370,8 +357,8 @@ fn machine_note(id: EndpointId) -> String {
 }
 
 /// The conflicts the open note `id` holds, one per line.
-fn kept_lines(app: &AppHandle, id: &str) -> BTreeSet<String> {
-    notes::get(&app.state::<beep_app::App>(), id)
+fn kept_lines(app: &App, id: &str) -> BTreeSet<String> {
+    notes::get(app, id)
         .filter(|note| !note.done)
         .map(|note| note.text.lines().map(str::to_owned).collect())
         .unwrap_or_default()
@@ -379,18 +366,12 @@ fn kept_lines(app: &AppHandle, id: &str) -> BTreeSet<String> {
 
 /// Tells the conflicts `machine` pushed of its projects. A machine that says nothing of a
 /// project, as an offline one does, leaves its note as it is.
-fn sync(
-    app: &AppHandle,
-    fleet: &Fleet,
-    machine: EndpointId,
-    said: Said,
-    conflicts: &mut Conflicts,
-) {
+fn sync(app: &App, fleet: &Fleet, machine: EndpointId, said: Said, conflicts: &mut Conflicts) {
     for (project, paths) in said {
         let id = format!("conflict:{project}:{machine}");
         match conflicts.step(&id, &paths, || kept_lines(app, &id)) {
             Settle::Same => {}
-            Settle::Settled => notes::finish(&app.state::<beep_app::App>(), |note| note.id == id),
+            Settle::Settled => notes::finish(app, |note| note.id == id),
             Settle::Raise => {
                 let title = match paths.len() {
                     1 => format!("Sync conflict in {project}"),
@@ -401,7 +382,7 @@ fn sync(
                     text,
                     ..Note::new(NoteKind::Conflict, id, title, fleet.name_of(machine))
                 };
-                notes::record(&app.state::<beep_app::App>(), note);
+                notes::record(app, note);
             }
         }
     }
@@ -409,7 +390,7 @@ fn sync(
 
 /// The skills this Mac's node found differing across the mesh: one note per
 /// name, told again only when the copies change.
-async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflicts) {
+async fn skill_conflicts(app: &App, fleet: &Fleet, conflicts: &mut Conflicts) {
     let asked = match fleet.client(fleet.id()).await {
         Ok(client) => {
             client
@@ -432,7 +413,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
     let mut ids: HashSet<String> = now.iter().map(|c| skill_note(&c.name)).collect();
     // A note still open for a name that no longer differs is settled.
     ids.extend(
-        notes::open_of(&app.state::<beep_app::App>(), NoteKind::SkillConflict)
+        notes::open_of(app, NoteKind::SkillConflict)
             .into_iter()
             .map(|note| note.id),
     );
@@ -444,7 +425,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
             .unwrap_or_default();
         match conflicts.step(&id, &copies, || kept_lines(app, &id)) {
             Settle::Same => {}
-            Settle::Settled => notes::finish(&app.state::<beep_app::App>(), |note| note.id == id),
+            Settle::Settled => notes::finish(app, |note| note.id == id),
             Settle::Raise => {
                 if let Some(conflict) = conflict {
                     let note = Note {
@@ -458,7 +439,7 @@ async fn skill_conflicts(app: &AppHandle, fleet: &Fleet, conflicts: &mut Conflic
                             "Skills".to_owned(),
                         )
                     };
-                    notes::record(&app.state::<beep_app::App>(), note);
+                    notes::record(app, note);
                 }
             }
         }
@@ -506,7 +487,7 @@ fn heard_of(record: &SessionMove, pushed: &HashMap<EndpointId, Vec<MoveEntry>>, 
 /// Tells the moves that failed, from what the target machines pushed. A target from before
 /// that is asked, when `ask` allows it.
 async fn failed_moves(
-    app: &AppHandle,
+    app: &App,
     fleet: &Fleet,
     desk: &Desk,
     told: &mut HashSet<String>,
@@ -522,9 +503,7 @@ async fn failed_moves(
             let id = format!("move:{}:{}", record.id, record.at);
             (record, id)
         })
-        .filter(|(_, id)| {
-            !told.contains(id) && notes::get(&app.state::<beep_app::App>(), id).is_none()
-        })
+        .filter(|(_, id)| !told.contains(id) && notes::get(app, id).is_none())
         .collect();
     let mut silent = Vec::new();
 
@@ -590,9 +569,9 @@ async fn failed_moves(
     }
 }
 
-fn tell_failed(app: &AppHandle, fleet: &Fleet, record: &SessionMove, id: String, reason: String) {
+fn tell_failed(app: &App, fleet: &Fleet, record: &SessionMove, id: String, reason: String) {
     notes::record(
-        &app.state::<beep_app::App>(),
+        app,
         Note {
             text: reason,
             ..moved(fleet, record, id)

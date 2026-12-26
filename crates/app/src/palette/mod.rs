@@ -5,9 +5,9 @@
 
 #[cfg(desktop)]
 mod copies;
-pub(crate) mod index;
-pub(crate) mod lists;
+pub mod index;
+pub mod lists;
 mod projects;
-pub(crate) mod search;
+pub mod search;
 
-pub(crate) use lists::PaletteCache;
+pub use lists::PaletteCache;

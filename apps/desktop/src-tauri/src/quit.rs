@@ -331,26 +331,23 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
     store::window_session::checkpoint(app);
 
     hide_windows(app);
-    app.state::<beep_app::App>().state::<Prefs>().save();
+    let backend = app.state::<App>();
+    backend.state::<Prefs>().save();
     fleet::session_mirror::save(
-        app.state::<Arc<store::view_cache::ViewCache>>().inner(),
-        &app.state::<Arc<fleet::session_mirror::SessionMirror>>()
+        &backend.state::<Arc<store::view_cache::ViewCache>>(),
+        &backend
+            .state::<Arc<fleet::session_mirror::SessionMirror>>()
             .current()
             .sessions(),
     );
-    let claude = app
-        .state::<beep_app::App>()
+    let claude = backend
         .state::<agents::accounts::ClaudeSignIn>()
         .stop_and_wait();
-    let gh = app
-        .state::<beep_app::App>()
+    let gh = backend
         .state::<settings::gh_sign_in::GhSignIn>()
         .stop_on_quit();
-    let fleet = app.state::<Arc<fleet::Fleet>>().inner().clone();
-    let noting = app
-        .state::<beep_app::App>()
-        .state::<machines::this_mac::Machine>()
-        .quit();
+    let fleet = backend.state::<Arc<fleet::Fleet>>().inner().clone();
+    let noting = backend.state::<machines::this_mac::Machine>().quit();
     tauri::async_runtime::spawn(async move {
         let mut guard = StopGuard::new(stopped);
         tokio::join!(noting, fleet.stop(), claude, gh);
@@ -372,7 +369,7 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
     }
 
     let backend = app.state::<App>();
-    app.state::<Arc<store::view_cache::ViewCache>>().flush();
+    backend.state::<Arc<store::view_cache::ViewCache>>().flush();
     backend.state::<Arc<UiStorage>>().flush();
     backend.state::<Arc<ViewMemory>>().flush();
     backend.state::<Arc<agents::outbox::Outbox>>().sync();

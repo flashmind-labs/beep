@@ -3,7 +3,6 @@
 //! cloud realtime stream (`ElevenLabs` or `Mistral`) with the API keys saved in
 //! the mesh. Secrets never leave this process.
 
-use super::voice_usage::{ELEVENLABS_BASE, VoiceUsage};
 use crate::store::lock;
 use crate::{
     chat::local_dictation::{
@@ -11,9 +10,13 @@ use crate::{
         installed_model_path, next_audio, run_local,
     },
     error::{DesktopError, Result},
-    fleet::projects::{FleetState, desk},
+    fleet::projects::desk,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use beep_app::{
+    App,
+    voice_usage::{ELEVENLABS_BASE, VoiceUsage},
+};
 use beep_proto::ApiKey;
 use bytes::Bytes;
 use flashmind_llm::{ElevenLabsProvider, MistralProvider, elevenlabs, mistral};
@@ -147,13 +150,13 @@ fn stop_window(sessions: &mut HashMap<Uuid, Running>, window: &str) {
 #[tauri::command]
 pub async fn dictation_start(
     window: Window,
-    fleet: FleetState<'_>,
+    backend: State<'_, App>,
     dictations: State<'_, Dictations>,
     local: State<'_, Arc<LocalDictation>>,
     model: Option<String>,
     on_event: Channel<DictationEvent>,
 ) -> Result<Uuid> {
-    let desk = desk(&fleet).await?;
+    let desk = desk(&backend.state()).await?;
     let settings = desk.dictation();
     let chosen = model
         .map(|text| text.trim().to_owned())
@@ -244,9 +247,10 @@ impl Drop for Billing {
 
         if bytes > 0 {
             let ms = bytes.saturating_mul(1000) / PCM_BYTES_PER_SECOND;
-            self.app
+            let backend = self.app.state::<App>();
+            backend
                 .state::<Arc<VoiceUsage>>()
-                .dictated(&self.app, Duration::from_millis(ms));
+                .dictated(&backend, Duration::from_millis(ms));
         }
     }
 }

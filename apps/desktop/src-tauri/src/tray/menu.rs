@@ -9,6 +9,7 @@ use crate::{
     platform::update,
     targets::CenterTarget,
 };
+use beep_app::notices::ITEM;
 use tauri::{
     App, AppHandle, Manager, Wry,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -126,7 +127,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
     // session, or Home once it no longer waits. This handler hears every
     // menu's events, so the Help menu's Report a Problem opens here too.
     let id = event.id().as_ref();
-    let opening = if id.starts_with(waiting::ITEM) {
+    let opening = if id.starts_with(ITEM) {
         let target = app
             .state::<WaitingList>()
             .target(id)

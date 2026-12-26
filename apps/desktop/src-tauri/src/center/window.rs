@@ -670,7 +670,8 @@ pub(crate) fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEven
     #[cfg(mobile)]
     if let Some(fleet) = window
         .app_handle()
-        .try_state::<std::sync::Arc<crate::fleet::Fleet>>()
+        .try_state::<App>()
+        .and_then(|backend| backend.try_state::<std::sync::Arc<beep_app::fleet::Fleet>>())
     {
         match event {
             WindowEvent::Suspended => fleet.went_away(),

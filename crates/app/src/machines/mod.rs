@@ -8,6 +8,8 @@ pub mod list;
 #[cfg(desktop)]
 pub mod mcp_command;
 pub mod mcp_servers;
+#[cfg(desktop)]
+pub mod node_updates;
 pub mod sign_in;
 pub mod terminals;
 #[cfg(desktop)]

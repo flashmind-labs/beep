@@ -5,10 +5,7 @@ use crate::{
     agents::{kept_transcripts::SessionKey, outbox, overlay::overlaid_rows, steering::Steer},
     error::Result,
     fleet::{
-        Fleet, Machines, agents as direct,
-        asked::READ_LIMIT,
-        projects::{FleetState, desk},
-        session_lists::SessionRow,
+        Fleet, agents as direct, asked::READ_LIMIT, projects::desk, session_lists::SessionRow,
         session_mirror::SessionMirror,
     },
 };
@@ -35,15 +32,11 @@ const MAX_SNIPPET_CHARS: usize = 160;
 
 /// Runs one direct Beep voice tool and returns compact plain text for the voice model.
 #[tauri::command]
-pub async fn voice_tool_run(
-    window: Window,
-    fleet: Machines<'_>,
-    projects: FleetState<'_>,
-    name: String,
-    arguments: Value,
-) -> Result<String> {
+pub async fn voice_tool_run(window: Window, name: String, arguments: Value) -> Result<String> {
     let app = window.state::<App>();
     let app = app.inner();
+    let fleet = app.state::<Arc<Fleet>>();
+    let projects = app.state::<Arc<beep_fleet::Session>>();
     let out = match name.as_str() {
         "list_machines" => list_machines(app, fleet.inner()).await?,
         "list_projects" => list_projects(projects.inner(), &arguments).await?,

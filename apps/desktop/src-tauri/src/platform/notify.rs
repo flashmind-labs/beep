@@ -4,11 +4,11 @@
 // Off macOS a notice is plain text, so the click and answer paths go unused.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use crate::{
-    markdown::plain_text,
-    targets::{AgentTarget, CenterTarget},
+use beep_app::{
+    notices::{Action, Buttons, Notice},
+    targets::CenterTarget,
 };
-use beep_proto::{AgentNoticeKey, Notice};
+use beep_proto::AgentNoticeKey;
 use tauri::{AppHandle, Manager};
 #[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
@@ -27,41 +27,27 @@ pub(crate) fn set_foreground(on: bool) {
 
 /// A notification with nothing to answer or open.
 pub fn text(app: &AppHandle, title: &str, body: &str) {
-    send(
-        app,
-        title,
-        body,
-        Route {
-            target: None,
-            buttons: None,
-        },
-    );
-}
-
-/// A notification that a beep-node release is out: Update updates the
-/// machines behind, and a click opens Machines.
-pub(crate) fn update_nodes(app: &AppHandle, title: &str, body: &str) {
-    send(
-        app,
-        title,
-        body,
-        Route {
-            target: Some(CenterTarget::Machines),
-            buttons: Some(Buttons::UpdateNodes),
-        },
-    );
+    send(app, Notice::text(title, body));
 }
 
 /// Shows a notification; off macOS it is plain text, without its click
 /// target and buttons.
-fn send(app: &AppHandle, title: &str, body: &str, route: Route) {
+pub(crate) fn send(app: &AppHandle, notice: Notice) {
+    let Notice {
+        title,
+        body,
+        target,
+        buttons,
+    } = notice;
+    let route = Route { target, buttons };
+
     #[cfg(mobile)]
     if FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
 
     #[cfg(target_os = "macos")]
-    mac::send(app, title, body, route);
+    mac::send(app, &title, &body, route);
     #[cfg(not(target_os = "macos"))]
     {
         let _ = route;
@@ -88,63 +74,7 @@ fn notification_icon(app: &AppHandle) -> Option<String> {
     }
 }
 
-/// Shows `notice`, which opens its session when clicked and, when it asks a
-/// question `allow_deny` says Allow or Deny answers, answers it from them.
-/// A reviewer's opens beside the diff it reviewed.
-pub fn notice(app: &AppHandle, notice: &Notice, allow_deny: bool, reviewer: bool) {
-    let target = match click_target(notice) {
-        CenterTarget::Agent(target) if reviewer => CenterTarget::Agent(target.reviewing()),
-        target => target,
-    };
-    let buttons = ask(notice)
-        .filter(|_| allow_deny)
-        .map(|key| Buttons::Answer(key.to_string()));
-    send(
-        app,
-        &notice.title,
-        &plain_text(&notice.body),
-        Route {
-            target: Some(target),
-            buttons,
-        },
-    );
-}
-
-/// A notification with nothing to answer that opens `target` when clicked.
-pub(crate) fn opening(app: &AppHandle, title: &str, body: &str, target: CenterTarget) {
-    send(
-        app,
-        title,
-        body,
-        Route {
-            target: Some(target),
-            buttons: None,
-        },
-    );
-}
-
-/// What a click on `notice` opens.
-fn click_target(notice: &Notice) -> CenterTarget {
-    match notice.session_id.parse::<AgentNoticeKey>() {
-        Ok(key) => CenterTarget::Agent(AgentTarget::notified(&key).in_folder(&notice.cwd)),
-        Err(_) => CenterTarget::Home,
-    }
-}
-
-/// The coding-agent question `notice` asks, if it asks one.
-fn ask(notice: &Notice) -> Option<AgentNoticeKey> {
-    let key = notice.session_id.parse::<AgentNoticeKey>().ok()?;
-    key.question.is_some().then_some(key)
-}
-
-/// What a click or a button on a notification asks for, which `route::follow_actions` carries out.
-pub(crate) enum Action {
-    Open(CenterTarget),
-    Answer(AgentNoticeKey, bool),
-    UpdateNodes,
-}
-
-/// Takes the actions to `route::follow_actions`.
+/// Takes the actions to `notices::follow_actions`.
 pub(crate) struct Actions(mpsc::UnboundedSender<Action>);
 
 impl Actions {
@@ -160,35 +90,11 @@ fn ring(app: &AppHandle, action: Action) {
     let _ = app.state::<Actions>().0.send(action);
 }
 
-/// The reply that picks the agent's allow-once or reject-once option.
-pub(crate) fn agent_reply(allow: bool) -> &'static str {
-    if allow { "allow" } else { "deny" }
-}
-
 /// Stored with the notification, so clicks need no waiting thread or in-memory slot.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Route {
     target: Option<CenterTarget>,
     buttons: Option<Buttons>,
-}
-
-/// What a notification's two buttons do.
-#[derive(serde::Serialize, serde::Deserialize)]
-enum Buttons {
-    /// Allow and Deny answer the agent question this key names.
-    Answer(String),
-    /// Update updates the machines behind on beep-node; Later does nothing.
-    UpdateNodes,
-}
-
-impl Buttons {
-    /// The action button's title and the other one's.
-    fn titles(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::Answer(_) => ("Allow", "Deny"),
-            Self::UpdateNodes => ("Update", "Later"),
-        }
-    }
 }
 
 /// What the user did to a notification: clicked it, its action button

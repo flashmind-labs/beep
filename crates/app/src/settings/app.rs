@@ -22,6 +22,9 @@ pub struct HostFacts {
     pub autostart: fn(&App) -> bool,
     /// What macOS grants the app, read at each call.
     pub permissions: fn() -> Permissions,
+    /// The labels of the windows the user looks at, which hold no notice back for what they
+    /// show.
+    pub looking_at: fn(&App) -> Vec<String>,
 }
 
 #[derive(Serialize)]

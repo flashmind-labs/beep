@@ -69,7 +69,11 @@ fn each_topic_draws_on_its_own_and_once_at_a_time() {
 #[test]
 fn view_tasks_can_start_outside_a_tokio_runtime() {
     assert!(tokio::runtime::Handle::try_current().is_err());
-    let views = Views::new(tokio::sync::watch::channel(Default::default()).1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let views = Views::new(
+        tokio::sync::watch::channel(Default::default()).1,
+        runtime.handle().clone(),
+    );
     let (sent, received) = tokio::sync::oneshot::channel();
 
     views.spawn(async move {
@@ -78,7 +82,7 @@ fn view_tasks_can_start_outside_a_tokio_runtime() {
         sent.send(()).unwrap();
     });
 
-    tauri::async_runtime::block_on(async {
+    runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), received)
             .await
             .unwrap()
@@ -88,7 +92,11 @@ fn view_tasks_can_start_outside_a_tokio_runtime() {
 
 #[test]
 fn a_project_that_stops_copying_is_pushed_once_more_so_home_shows_how_it_ended() {
-    let views = Views::new(tokio::sync::watch::channel(Default::default()).1);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let views = Views::new(
+        tokio::sync::watch::channel(Default::default()).1,
+        runtime.handle().clone(),
+    );
     let set = |names: &[&str]| {
         names
             .iter()

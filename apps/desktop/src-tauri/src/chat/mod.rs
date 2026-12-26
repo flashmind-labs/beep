@@ -11,6 +11,5 @@ pub(crate) mod local_dictation;
 pub(crate) mod mic_media;
 #[cfg(desktop)]
 pub(crate) mod voice;
-pub(crate) mod voice_usage;
 #[cfg(desktop)]
 pub(crate) mod voice_window;

@@ -1,12 +1,12 @@
 //! What the ElevenLabs account has left, and how long this device dictated
 //! through it, for the usage pill.
 
+use crate::App;
 use crate::beep::epoch_ms;
 use crate::error::{DesktopError, Result};
 use crate::fleet::projects::desk;
 use crate::fleet::view_signal::{Change, ring};
 use crate::store::lock;
-use beep_app::App;
 use beep_fleet::MeshState;
 use beep_mesh::Key;
 use beep_proto::{ApiKey, node::events::Topic, watched};
@@ -19,21 +19,23 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
-use tauri::{AppHandle, Manager as _};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::{runtime::Handle, sync::broadcast::error::RecvError};
 use url::Url;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const ELEVENLABS_BASE: &str = "https://api.elevenlabs.io/";
+pub const ELEVENLABS_BASE: &str = "https://api.elevenlabs.io/";
 
 /// Owns the last balance read, the key it was read with and the dictation
 /// counters. Every change rings the `usage` topic.
-pub(crate) struct VoiceUsage {
+pub struct VoiceUsage {
     state: Mutex<State>,
     #[cfg_attr(mobile, allow(dead_code))]
     file: PathBuf,
     base: Url,
+    /// Where a read starts when a dictation ends outside a runtime.
+    #[cfg_attr(mobile, allow(dead_code))]
+    runtime: Handle,
 }
 
 struct State {
@@ -81,7 +83,7 @@ struct Subscription {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct VoiceRow {
+pub struct VoiceRow {
     provider: &'static str,
     tier: Option<String>,
     characters: Option<CharactersRow>,
@@ -90,7 +92,7 @@ pub(crate) struct VoiceRow {
 }
 
 #[derive(Debug, Serialize)]
-pub(crate) struct CharactersRow {
+pub struct CharactersRow {
     used: u64,
     limit: u64,
     resets_at: Option<u64>,
@@ -132,7 +134,7 @@ impl Dictated {
 }
 
 impl VoiceUsage {
-    pub(crate) fn load(file: PathBuf) -> Self {
+    pub fn load(file: PathBuf, runtime: Handle) -> Self {
         let dictated = fs::read(&file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -142,10 +144,11 @@ impl VoiceUsage {
             file,
             dictated,
             Url::parse(ELEVENLABS_BASE).expect("static URL is valid"),
+            runtime,
         )
     }
 
-    fn with(file: PathBuf, dictated: Dictated, base: Url) -> Self {
+    fn with(file: PathBuf, dictated: Dictated, base: Url, runtime: Handle) -> Self {
         Self {
             state: Mutex::new(State {
                 balance: Balance::Unknown,
@@ -155,12 +158,13 @@ impl VoiceUsage {
             }),
             file,
             base,
+            runtime,
         }
     }
 
     /// Adds `audio` sent to ElevenLabs, saves it and reads the balance again.
     #[cfg(desktop)]
-    pub(crate) fn dictated(self: &Arc<Self>, app: &AppHandle, audio: Duration) {
+    pub fn dictated(self: &Arc<Self>, app: &App, audio: Duration) {
         let ms = u64::try_from(audio.as_millis()).unwrap_or(u64::MAX);
         let key = {
             let mut state = lock(&self.state);
@@ -170,11 +174,12 @@ impl VoiceUsage {
             state.wanted.clone()
         };
 
-        ring(&app.state::<App>(), usage());
+        ring(app, usage());
 
         if let Some(key) = key {
             let (this, app) = (self.clone(), app.clone());
-            tauri::async_runtime::spawn(async move { this.read(&app, key).await });
+            self.runtime
+                .spawn(async move { this.read(&app, key).await });
         }
     }
 
@@ -193,7 +198,7 @@ impl VoiceUsage {
     }
 
     /// The card, `None` while there is nothing to show.
-    pub(crate) fn row(&self) -> Option<VoiceRow> {
+    pub fn row(&self) -> Option<VoiceRow> {
         let state = lock(&self.state);
         let dictated = state.dictated.rolled(Local::now().date_naive());
         let characters = match &state.balance {
@@ -222,7 +227,7 @@ impl VoiceUsage {
     /// Reads the balance with `key` and keeps it with the key, unless the saved key
     /// changed meanwhile or the read failed. A failed read leaves the key unread, so
     /// the next sync tries again.
-    async fn read(&self, app: &AppHandle, key: SecretString) {
+    async fn read(&self, app: &App, key: SecretString) {
         let Some(balance) = fetch(&self.base, &key).await else {
             return;
         };
@@ -238,12 +243,12 @@ impl VoiceUsage {
             state.key = Some(key);
         }
 
-        ring(&app.state::<App>(), usage());
+        ring(app, usage());
     }
 
     /// Follows the saved key: starts a read for a new or unread key, clears the
     /// balance of a removed one.
-    async fn sync_key(self: &Arc<Self>, app: &AppHandle) {
+    async fn sync_key(self: &Arc<Self>, app: &App) {
         let session = app.state::<Arc<beep_fleet::Session>>().inner().clone();
         let Ok(desk) = desk(&session).await else {
             return;
@@ -262,7 +267,7 @@ impl VoiceUsage {
                     state.balance = Balance::Unknown;
 
                     if cleared {
-                        ring(&app.state::<App>(), usage());
+                        ring(app, usage());
                     }
 
                     None
@@ -272,7 +277,7 @@ impl VoiceUsage {
 
         if let Some(key) = read {
             let (this, app) = (self.clone(), app.clone());
-            tauri::async_runtime::spawn(async move { this.read(&app, key).await });
+            tokio::spawn(async move { this.read(&app, key).await });
         }
     }
 }
@@ -283,7 +288,7 @@ fn holds(held: &Option<SecretString>, key: &SecretString) -> bool {
 }
 
 /// Reads the balance when the app starts and whenever the saved key changes.
-pub(crate) async fn follow(app: AppHandle) {
+pub async fn follow(app: App) {
     let fleet = app.state::<Arc<crate::fleet::Fleet>>().inner().clone();
     let usage = app.state::<Arc<VoiceUsage>>().inner().clone();
     let mut opened = fleet.reach().opened();
@@ -367,7 +372,7 @@ async fn fetch(base: &Url, key: &SecretString) -> Option<Balance> {
     read.await
 }
 
-pub(crate) fn http_client() -> Result<reqwest::Client> {
+pub fn http_client() -> Result<reqwest::Client> {
     beep_proto::https::client()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
@@ -380,5 +385,5 @@ fn usage() -> Change {
 }
 
 #[cfg(test)]
-#[path = "../tests/chat_voice_usage.rs"]
+#[path = "tests/voice_usage.rs"]
 mod tests;

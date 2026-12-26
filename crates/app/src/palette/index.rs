@@ -11,7 +11,7 @@ use strum::IntoEnumIterator;
 /// A view or window command the palette can run without a search.
 #[derive(Clone, Copy, strum::EnumIter, strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
-pub(crate) enum PaletteAction {
+pub enum PaletteAction {
     NewSession,
     Home,
     Projects,
@@ -108,7 +108,7 @@ fn settings() -> impl Iterator<Item = (String, SettingsSection)> {
 /// Everything the palette finds, a list per group, each in the order its
 /// ties list.
 #[derive(Debug, Serialize)]
-pub(crate) struct Index {
+pub struct Index {
     actions: Vec<Entry>,
     settings: Vec<Entry>,
     code: Vec<Entry>,
@@ -136,7 +136,7 @@ fn setting_entry(title: String, section: SettingsSection) -> Entry {
 }
 
 /// The index of `lists` and the `sessions` of the machines.
-pub(crate) fn build_index(lists: &PaletteLists, sessions: &[MachineSession]) -> Index {
+pub fn build_index(lists: &PaletteLists, sessions: &[MachineSession]) -> Index {
     let imported = lists.projects.as_deref().unwrap_or_default();
     let branches = lists.branches.iter().flatten().map(|b| {
         Entry::new(

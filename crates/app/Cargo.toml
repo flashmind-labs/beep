@@ -15,7 +15,10 @@ beep-fleet.workspace = true
 beep-mesh.workspace = true
 beep-node.workspace = true
 beep-projects.workspace = true
-beep-proto.workspace = true
+beep-proto = { workspace = true, features = ["https"] }
+rust_decimal.workspace = true
+regex.workspace = true
+chrono.workspace = true
 bytes.workspace = true
 dpi.workspace = true
 futures.workspace = true

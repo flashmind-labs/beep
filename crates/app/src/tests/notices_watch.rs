@@ -90,7 +90,7 @@ fn a_machine_s_pushed_sync_gives_its_conflicts_without_asking_anyone() {
         sync::{ProjectStatus, Reply},
     };
 
-    let looks = Looks::new();
+    let looks = Looks::default();
     let machine = iroh::SecretKey::from_bytes(&[3; 32]).public();
     let pushed = |paths: &[&str]| {
         Value::Sync(Box::new(Reply::Status {
@@ -129,7 +129,7 @@ fn a_machine_s_pushed_moves_say_which_failed_and_a_machine_that_pushes_none_is_a
         },
     };
 
-    let looks = Looks::new();
+    let looks = Looks::default();
     let (to, other) = (
         iroh::SecretKey::from_bytes(&[4; 32]).public(),
         iroh::SecretKey::from_bytes(&[5; 32]).public(),

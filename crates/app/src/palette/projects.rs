@@ -9,7 +9,7 @@ use std::{cmp::Reverse, collections::HashSet};
 /// The groups of hits, in the order the palette lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum HitKind {
+pub enum HitKind {
     Project,
     /// A folder coding agents worked in, not imported. The id is its name.
     Folder,
@@ -25,7 +25,7 @@ pub(crate) enum HitKind {
 
 /// One thing the palette can find.
 #[derive(Debug, Serialize)]
-pub(crate) struct Entry {
+pub struct Entry {
     pub(super) kind: HitKind,
     pub(super) id: String,
     pub(super) title: String,

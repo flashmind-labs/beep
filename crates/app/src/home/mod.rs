@@ -8,6 +8,12 @@ use beep_fleet::Session;
 use beep_proto::{ApiError, ImportedProject};
 use std::sync::Arc;
 
+mod view;
+
+pub use view::{
+    HomeView, NeedsYou, center_answer_agent, center_home, moves, needs_you, notes_answer, sessions,
+};
+
 /// The projects the mesh holds, one row per machine of it that has one; none while the mesh is
 /// not open, so Home never waits for it.
 pub async fn mesh_imports(fleet: &Fleet, session: &Arc<Session>) -> Vec<ImportedProject> {

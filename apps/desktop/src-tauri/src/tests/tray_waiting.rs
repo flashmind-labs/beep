@@ -1,26 +1,14 @@
 use super::*;
-use beep_proto::AgentQuestion;
-
-fn asking(question: u32) -> NeedsYou {
-    NeedsYou::Agent {
-        machine_id: "m1".into(),
-        machine_name: "build-box".into(),
-        agent: "claude".into(),
-        session: "s1".into(),
-        title: Some("Fix tests".into()),
-        question: AgentQuestion {
-            id: question,
-            text: "Run cargo test".into(),
-            detail: None,
-            options: Vec::new(),
-        },
-    }
-}
+use beep_app::targets::CenterTarget;
 
 #[test]
 fn the_list_says_when_it_changed() {
     let list = WaitingList::default();
-    let one = entries(vec![asking(1)]);
+    let one = vec![WaitingRow {
+        id: "wait:agent:m1:s1:1".into(),
+        label: "Run cargo test".into(),
+        target: CenterTarget::Home,
+    }];
     assert!(list.set(one.clone()));
     assert!(!list.set(one));
     assert!(list.target("wait:agent:m1:s1:1").is_some());

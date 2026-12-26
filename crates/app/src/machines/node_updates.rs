@@ -3,11 +3,12 @@
 //! button updates them all and a click opens Machines. Entry point: `follow`.
 
 use crate::store::lock;
+use crate::{App, HostEvent};
 use crate::{
     beep::state::Prefs,
     error::DesktopError,
     fleet::{Fleet, files},
-    platform::notify,
+    notices::Notice,
 };
 use beep_mesh::Device;
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -18,7 +19,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager};
 use tokio::time::MissedTickBehavior;
 
 /// Long enough after launch for the machines to say their versions.
@@ -28,7 +28,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Updates machines that are behind as they are seen online, and as each new release
 /// comes out. With auto-update off, announces each new beep-node release once instead.
-pub(crate) async fn follow(app: AppHandle) {
+pub async fn follow(app: App) {
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
     let mut changes = fleet.changes();
     let mut checks =
@@ -49,22 +49,17 @@ pub(crate) async fn follow(app: AppHandle) {
             }
         };
 
-        if app
-            .state::<beep_app::App>()
-            .state::<Prefs>()
-            .node_auto_update()
-        {
+        if app.state::<Prefs>().node_auto_update() {
             update_each(&app, &fleet, &asked).await;
         } else if release_check
             && let Some((latest, behind)) = behind(&app).await
             && announced.as_ref() != Some(&latest)
         {
             let names: Vec<&str> = behind.iter().map(|device| device.name.as_str()).collect();
-            notify::update_nodes(
-                &app,
+            app.tell(HostEvent::Notify(Notice::update_nodes(
                 &format!("beep-node {latest} is ready"),
                 &format!("Older on {}.", names.join(", ")),
-            );
+            )));
             announced = Some(latest);
         }
     }
@@ -113,7 +108,7 @@ impl Asked {
 
 /// Asks each machine that is behind and not already asked to update. The node waits for its
 /// agents to finish their turns, at most 30 minutes, before it restarts.
-async fn update_each(app: &AppHandle, fleet: &Arc<Fleet>, asked: &Arc<Mutex<Asked>>) {
+async fn update_each(app: &App, fleet: &Arc<Fleet>, asked: &Arc<Mutex<Asked>>) {
     let found = behind(app).await;
     let online: HashSet<EndpointId> = found
         .as_ref()
@@ -124,10 +119,7 @@ async fn update_each(app: &AppHandle, fleet: &Arc<Fleet>, asked: &Arc<Mutex<Aske
     let Some((latest, behind)) = found else {
         return;
     };
-    let channel = app
-        .state::<beep_app::App>()
-        .state::<Prefs>()
-        .node_release_channel();
+    let channel = app.state::<Prefs>().node_release_channel();
 
     for device in behind {
         let claimed = lock(asked).claim(device.id, &latest);
@@ -137,7 +129,7 @@ async fn update_each(app: &AppHandle, fleet: &Arc<Fleet>, asked: &Arc<Mutex<Aske
         }
 
         let (fleet, asked, latest) = (fleet.clone(), asked.clone(), latest.clone());
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let updated = files::update_machine(&fleet, device.id, false, channel).await;
 
             if let Err(e) = &updated {
@@ -166,15 +158,12 @@ const ALREADY_RUNNING: &str = "already running";
 /// asks. Each restarts once its agent sessions are idle.
 // Only macOS notifications have the button.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) async fn update_behind(app: AppHandle) {
+pub async fn update_behind(app: App) {
     let Some((latest, behind)) = behind(&app).await else {
         return;
     };
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
-    let channel = app
-        .state::<beep_app::App>()
-        .state::<Prefs>()
-        .node_release_channel();
+    let channel = app.state::<Prefs>().node_release_channel();
 
     let failed: Vec<String> = behind
         .iter()
@@ -192,31 +181,25 @@ pub(crate) async fn update_behind(app: AppHandle) {
         .await;
 
     if failed.is_empty() {
-        notify::text(
-            &app,
+        app.tell(HostEvent::Notify(Notice::text(
             &format!("Installed beep-node {latest}"),
             "Each machine restarts once its agent sessions are idle.",
-        );
+        )));
     } else {
-        notify::text(
-            &app,
+        app.tell(HostEvent::Notify(Notice::text(
             &format!("Could not install beep-node {latest}"),
             &failed.join("\n"),
-        );
+        )));
     }
 }
 
 /// The newest beep-node release and the machines that run an older one,
 /// when there are any.
-async fn behind(app: &AppHandle) -> Option<(Version, Vec<Device>)> {
+async fn behind(app: &App) -> Option<(Version, Vec<Device>)> {
     let fleet = app.state::<Arc<Fleet>>();
     let latest = fleet
         .releases()
-        .latest_node(
-            app.state::<beep_app::App>()
-                .state::<Prefs>()
-                .node_release_channel(),
-        )
+        .latest_node(app.state::<Prefs>().node_release_channel())
         .await?;
     let latest = Version::parse(&latest)
         .inspect_err(|e| log::info!("reading beep-node release {latest}: {e}"))

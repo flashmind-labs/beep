@@ -3,9 +3,9 @@
 use crate::{
     agents,
     error::DesktopError,
-    fleet,
+    fleet, home,
     host::{Call, FromCall, Reply},
-    machines, notes, projects, settings, store,
+    machines, notes, palette, projects, settings, store, usage,
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -393,6 +393,13 @@ commands! {
     agents::stash::prompt_stash_remove(app, project, id) async,
     agents::diff::work_diff(fleet, machine_id, root, only, lockfiles, uncommitted, context) async,
     agents::steer::agent_steer(app, window, fleet, machine_id, agent, session, steer, seen, attach, resume) async,
+    home::center_home(app) async,
+    home::center_answer_agent(app, window, fleet, machine_id, agent, session, question, reply) async,
+    home::notes_answer(app, id, allow) async,
+    palette::search::center_find_prompts(app, query, project) async,
+    palette::lists::center_palette_index(app, cache),
+    palette::lists::center_palette_refresh(app) async,
+    usage::usage_get(fleet, voice, refresh) async,
 }
 
 #[cfg(test)]

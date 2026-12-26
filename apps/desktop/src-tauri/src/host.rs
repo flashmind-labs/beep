@@ -1,13 +1,15 @@
 //! The Tauri app as the backend's host: its folders, its windows and the commands
 //! the pages send.
 
-use crate::{error::DesktopError, platform};
+use crate::{bar, center, error::DesktopError, platform, tray, tray::waiting::WaitingList};
 use anyhow::Context;
 use beep_app::{
     App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, OpenTarget, Ran, Reply, Sink, View,
     agents::artifacts::{Pages, PreviewOrigin},
+    notices::WaitingRow,
     settings::app::HostFacts,
     store::ui_storage::UiStorage,
+    targets::CenterTarget,
 };
 use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
@@ -64,6 +66,7 @@ pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
         permissions: crate::machines::desktop::permissions,
         #[cfg(mobile)]
         permissions: Default::default,
+        looking_at,
     });
 
     Ok(app)
@@ -74,6 +77,9 @@ fn carry_out(handle: &AppHandle, event: HostEvent) {
     let (done, answer) = match event {
         HostEvent::Open { target, answer, .. } => (open(handle, target), answer),
         HostEvent::Reveal { path, answer, .. } => (platform::reveal(&path), answer),
+        HostEvent::Notify(notice) => return platform::notify::send(handle, notice),
+        HostEvent::OpenCenter(target) => return open_center(handle, target),
+        HostEvent::Waiting(rows) => return show_waiting(handle, rows),
         // `HostEvent` may gain variants: the compiler cannot list them here.
         _ => return,
     };
@@ -89,6 +95,54 @@ fn carry_out(handle: &AppHandle, event: HostEvent) {
             }
         }
     }
+}
+
+/// Opens `target` in the command center, from the main thread as the tray does.
+fn open_center(handle: &AppHandle, target: CenterTarget) {
+    let opening = handle.clone();
+    let opened = handle.run_on_main_thread(move || {
+        let pending = opening.state::<center::Pending>();
+
+        if let Err(e) = center::open_on(&opening, &pending, target) {
+            log::warn!("opening what a notification is about: {e}");
+        }
+    });
+
+    if let Err(e) = opened {
+        log::warn!("opening what a notification is about: {e}");
+    }
+}
+
+/// Keeps what waits for the tray and draws it. The draw goes to the main thread without
+/// waiting: a command there may be waiting on this thread.
+fn show_waiting(handle: &AppHandle, rows: Vec<WaitingRow>) {
+    if !handle.state::<WaitingList>().set(rows) {
+        return;
+    }
+
+    let drawing = handle.clone();
+
+    if let Err(e) = handle.run_on_main_thread(move || tray::refresh(&drawing)) {
+        log::warn!("drawing what waits: {e}");
+    }
+}
+
+/// The focused command center window, and the bar while it is open.
+fn looking_at(app: &App) -> Vec<String> {
+    let handle = app.state::<AppHandle>();
+    let mut labels: Vec<String> = handle
+        .webview_windows()
+        .into_iter()
+        .find(|(label, w)| center::is_center(label) && w.is_focused().unwrap_or(false))
+        .map(|(label, _)| label)
+        .into_iter()
+        .collect();
+
+    if bar::is_open(&handle) {
+        labels.push(bar::LABEL.to_owned());
+    }
+
+    labels
 }
 
 /// An address goes through the opener plugin, which also opens it on a phone, where the

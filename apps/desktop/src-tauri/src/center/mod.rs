@@ -4,7 +4,6 @@
 pub(crate) mod app_menu;
 pub(crate) mod home_frame;
 pub(crate) mod targets;
-pub(crate) mod usage;
 pub(crate) mod window;
 
 pub(crate) use targets::{Pending, open_on};

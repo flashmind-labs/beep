@@ -45,11 +45,8 @@ pub(crate) struct Sent {
 /// Every machine's share of the report for `period`, redacted, with no text
 /// yet: the text is added at send time.
 #[tauri::command]
-pub async fn report_collect(
-    fleet: State<'_, Arc<Fleet>>,
-    backend: State<'_, beep_app::App>,
-    period: Period,
-) -> Result<Draft> {
+pub async fn report_collect(backend: State<'_, beep_app::App>, period: Period) -> Result<Draft> {
+    let fleet = backend.state::<Arc<Fleet>>();
     let machine = backend.state::<Machine>();
     let since = period.since_now();
     let me = fleet.id();
@@ -198,7 +195,12 @@ async fn reach(fleet: &Fleet, id: EndpointId, name: &str) -> Result<PeerClient, 
 /// Sends `draft` with `text`, signed by this Mac's key, straight to the
 /// report endpoint.
 #[tauri::command]
-pub async fn report_send(fleet: State<'_, Arc<Fleet>>, draft: Draft, text: String) -> Result<Sent> {
+pub async fn report_send(
+    backend: State<'_, beep_app::App>,
+    draft: Draft,
+    text: String,
+) -> Result<Sent> {
+    let fleet = backend.state::<Arc<Fleet>>();
     // Redacting every file again and deflating them is CPU work: off the async workers.
     let body = spawn_blocking(move || -> Result<Vec<u8>, BundleError> {
         let mut draft = draft;

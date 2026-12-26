@@ -6,19 +6,15 @@ mod beep;
 mod center;
 mod chat;
 mod fleet;
-mod home;
 mod host;
 mod machines;
 mod navigation;
-mod notices;
-mod palette;
 mod platform;
 mod plugins;
 mod quit;
 mod report;
 mod store;
 mod tray;
-mod views;
 
 #[cfg(all(test, desktop))]
 #[path = "tests/mac.rs"]
@@ -27,7 +23,12 @@ mod test_mac;
 use agents::artifacts;
 use beep::state::{Prefs, StateFile};
 use beep_app::store::{ui_storage::UiStorage, view_memory::ViewMemory};
-pub(crate) use beep_app::{error, markdown, notes, palette_store, projects, settings, targets};
+pub(crate) use beep_app::{error, notes, palette_store, projects, settings, targets};
+use beep_app::{
+    notices, palette,
+    views::{self, Views},
+    voice_usage::{self, VoiceUsage},
+};
 #[cfg(desktop)]
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
@@ -280,14 +281,10 @@ pub fn run() {
             bar::window::resize_bar,
             bar::zoom::set_zoom_level,
             bar::zoom::zoom_level,
-            home::notes_answer,
-            home::center_answer_agent,
-            home::center_home,
             center::home_frame::keep_home_frame,
             center::targets::center_open,
             center::targets::center_open_other,
             center::targets::center_pending,
-            center::usage::usage_get,
             center::window::center_close_window,
             center::targets::center_open_window,
             center::window::center_open_windows,
@@ -297,9 +294,6 @@ pub fn run() {
             chat::files::reveal_file,
             chat::files::save_picture,
             bar::app::open_log,
-            palette::search::center_find_prompts,
-            palette::lists::center_palette_index,
-            palette::lists::center_palette_refresh,
             platform::editors::editors,
             platform::editors::open_in_editor,
             platform::logfile::log_webview,
@@ -463,7 +457,7 @@ fn setup(
         app.manage(std::sync::Mutex::new(guard));
     }
     let (actions, asked) = platform::notify::Actions::new();
-    tauri::async_runtime::spawn(notices::follow_actions(app.handle().clone(), asked));
+    tauri::async_runtime::spawn(notices::follow_actions(backend.clone(), asked));
     app.manage(actions);
     #[cfg(target_os = "macos")]
     platform::notify::init(app.handle());
@@ -526,17 +520,13 @@ fn setup(
     backend.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
 
     let palette_store = palette_store::PaletteStore::load(&views);
-    app.manage(palette::PaletteCache::load(&palette_store)?);
+    backend.manage(palette::PaletteCache::load(&palette_store)?);
     backend.manage(palette_store);
     #[cfg(desktop)]
     {
-        let copies = Arc::new(palette_store::copies::Copies::load(&dir));
-        backend.manage(copies.clone());
-        app.manage(copies);
+        backend.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
     }
-    // Held by both until the commands that read it through Tauri have moved.
     backend.manage(views.clone());
-    app.manage(views);
     backend.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
         dir.join("transcripts"),
     )));
@@ -642,9 +632,7 @@ fn setup(
         let mesh = dir.join("workspace").join(endpoint.id().to_string());
         Arc::new(Fleet::observer(endpoint, &mesh).with_uploads(upload_server))
     };
-    // Held by both until the commands that read it through Tauri have moved.
     backend.manage(fleet.clone());
-    app.manage(fleet.clone());
     backend.manage(tauri::async_runtime::block_on(async {
         fleet::session_lists::SessionLists::start(backend.clone(), fleet.clone())
     }));
@@ -675,9 +663,9 @@ fn setup(
         }
     });
     backend.manage(session.clone());
-    app.manage(session);
-    app.manage(Arc::new(chat::voice_usage::VoiceUsage::load(
+    backend.manage(Arc::new(VoiceUsage::load(
         dir.join("voice-usage.json"),
+        tauri::async_runtime::handle().inner().clone(),
     )));
     let opening = fleet.clone();
     tauri::async_runtime::spawn(async move { opening.run().await });
@@ -686,26 +674,22 @@ fn setup(
     backend.manage(machines::add::Tickets::default());
     backend.manage(machines::forwards::Forwards::default());
     backend.manage(agents::files_live::FilesLive::default());
-    let cache = handle
-        .state::<Arc<store::view_cache::ViewCache>>()
-        .inner()
-        .clone();
     let mirror = tauri::async_runtime::block_on(async {
         fleet::session_mirror::SessionMirror::start(
             fleet::session_mirror::Desk {
                 app: backend.clone(),
                 fleet: fleet.clone(),
             },
-            fleet::session_mirror::kept(&cache),
+            fleet::session_mirror::kept(&views),
         )
     });
-    let kept = cache.clone();
+    let kept = views.clone();
     tauri::async_runtime::spawn(fleet::session_mirror::keep(mirror.watch(), move |rows| {
         fleet::session_mirror::save(&kept, rows)
     }));
     let (views_signal, changes) = fleet::view_signal::ViewSignal::new();
     backend.manage(views_signal);
-    tauri::async_runtime::spawn(views::follow_rows(handle.clone(), mirror.watch()));
+    tauri::async_runtime::spawn(views::follow_rows(backend.clone(), mirror.watch()));
     tauri::async_runtime::block_on(async {
         backend
             .state::<fleet::session_lists::SessionLists>()
@@ -713,10 +697,9 @@ fn setup(
     });
     let mirror = Arc::new(mirror);
     backend.manage(mirror.clone());
-    app.manage(mirror);
     backend.manage(projects::live::Followed::default());
     backend.manage(projects::team_live::TeamLive::default());
-    app.manage(notices::Looks::new());
+    backend.manage(notices::Looks::default());
     backend.manage(settings::gh_sign_in::GhSignIn::default());
     backend.manage(agents::accounts::ClaudeSignIn::default());
     #[cfg(not(mobile))]
@@ -725,13 +708,14 @@ fn setup(
     backend.manage(agents::follow::Follows::default());
     backend.manage(fleet::events::Events::default());
     backend.manage(fleet::outbox::WindowOutbox::new(fleet.me));
-    app.manage(views::Views::new(
+    backend.manage(Views::new(
         backend.state::<fleet::outbox::WindowOutbox>().wants(),
+        tauri::async_runtime::handle().inner().clone(),
     ));
     // What it applies is managed above: a change handled before that would panic it.
-    tauri::async_runtime::spawn(views::follow_changes(handle.clone(), changes));
+    tauri::async_runtime::spawn(views::follow_changes(backend.clone(), changes));
     tauri::async_runtime::spawn(agents::files_live::follow(backend.clone()));
-    views::listen(&handle);
+    views::listen(&backend);
     app.manage(center::Pending::default());
     app.manage(tray::waiting::WaitingList::default());
     backend.manage(Arc::new(notes::Notes::load(
@@ -740,13 +724,13 @@ fn setup(
     )));
     // Reads at once, and notes what it finds: the notes are managed above.
     let (forge_reads, forge_read) = tokio::sync::mpsc::unbounded_channel();
-    tauri::async_runtime::spawn(notices::follow_reads(handle.clone(), forge_read));
+    tauri::async_runtime::spawn(notices::follow_reads(backend.clone(), forge_read));
     tauri::async_runtime::spawn(projects::git_items::forge_source(
         backend.clone(),
         backend.state::<fleet::outbox::WindowOutbox>().forge(),
         forge_reads,
     ));
-    let usage_session = app.state::<Arc<beep_fleet::Session>>().inner().clone();
+    let usage_session = backend.state::<Arc<beep_fleet::Session>>().inner().clone();
     tauri::async_runtime::spawn(
         usage_session.follow_usage(backend.state::<fleet::outbox::WindowOutbox>().usage()),
     );
@@ -764,12 +748,12 @@ fn setup(
 
     let (following, direct) = fleet::alerts::start(fleet.clone());
     tauri::async_runtime::spawn(following);
-    tauri::async_runtime::spawn(notices::serve(handle.clone(), direct));
-    tauri::async_runtime::spawn(palette::lists::follow(handle.clone()));
-    tauri::async_runtime::spawn(chat::voice_usage::follow(handle.clone()));
+    tauri::async_runtime::spawn(notices::serve(backend.clone(), direct));
+    tauri::async_runtime::spawn(palette::lists::follow(backend.clone()));
+    tauri::async_runtime::spawn(voice_usage::follow(backend.clone()));
     tauri::async_runtime::spawn(platform::update::follow(handle.clone()));
     #[cfg(desktop)]
-    tauri::async_runtime::spawn(machines::node_updates::follow(handle.clone()));
+    tauri::async_runtime::spawn(machines::node_updates::follow(backend.clone()));
     // The tray follows the `agents` rows, which no window pauses: the nodes keep pushing them
     // while every window is hidden.
     #[cfg(desktop)]
@@ -779,15 +763,15 @@ fn setup(
     if app.try_state::<beep_plugins::Host>().is_some() {
         tauri::async_runtime::spawn(plugins::follow_topics(handle.clone()));
     }
-    tauri::async_runtime::spawn(tray::follow_waiting(handle.clone()));
+    tauri::async_runtime::spawn(notices::follow_waiting(backend.clone()));
     #[cfg(desktop)]
     tauri::async_runtime::spawn(tray::follow_update(handle.clone()));
-    let desks = app.state::<Arc<beep_fleet::Session>>().inner().clone();
+    let desks = backend.state::<Arc<beep_fleet::Session>>().inner().clone();
     tauri::async_runtime::spawn(settings::skill_libraries::follow(
-        app.state::<Arc<Fleet>>().inner().clone(),
+        fleet.clone(),
         desks.clone(),
     ));
-    tauri::async_runtime::spawn(notices::follow(handle.clone(), fleet.clone(), desks));
+    tauri::async_runtime::spawn(notices::follow(backend.clone(), fleet.clone(), desks));
     tauri::async_runtime::spawn(projects::team_live::follow(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(notes::follow_reads(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(agents::sessions::follow_titles(

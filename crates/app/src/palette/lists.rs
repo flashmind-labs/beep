@@ -6,7 +6,9 @@
 //! the user opened that the mirror does not hold.
 
 use super::index::build_index;
+use crate::home::{mesh_imports, section};
 use crate::{
+    App,
     agents::overlay::overlaid,
     fleet::{Fleet, session_mirror::SessionMirror},
     palette_store::{
@@ -16,16 +18,15 @@ use crate::{
     projects::branches::read_branches as read_project_branches,
     store::lock,
 };
-use beep_app::App;
-use beep_app::home::{mesh_imports, section};
+use crate::{error::Result, host::State};
 use beep_fleet::Session as FleetSession;
 use beep_proto::MachineSession;
+use serde_json::value::RawValue;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager, State, ipc::Response};
 use tokio::{join, sync::Notify, task::JoinSet, time::sleep};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -39,7 +40,7 @@ const LOCAL_GAP: Duration = Duration::from_secs(2);
 const BRANCH_PROJECTS: usize = 8;
 
 /// The index, as the windows read it.
-pub(crate) struct PaletteCache {
+pub struct PaletteCache {
     index: Mutex<String>,
     read_lists: Notify,
     /// Waits for the rows the opening of the palette asked for, which end with the palette's next
@@ -53,7 +54,7 @@ fn index_json(lists: &PaletteLists, sessions: &[MachineSession]) -> anyhow::Resu
 
 impl PaletteCache {
     /// Starts from the lists `store` holds.
-    pub(crate) fn load(store: &PaletteStore) -> anyhow::Result<Self> {
+    pub fn load(store: &PaletteStore) -> anyhow::Result<Self> {
         // The sessions join the index once the mirror holds them.
         let index = store.read(|lists| index_json(lists, &[]))?;
 
@@ -66,51 +67,46 @@ impl PaletteCache {
 
     /// The mirror's sessions as the windows list them, with the opened ones it lacks, less
     /// those of removed places.
-    pub(super) fn sessions(&self, app: &AppHandle) -> Vec<MachineSession> {
+    pub(super) fn sessions(&self, app: &App) -> Vec<MachineSession> {
         let fleet = app.state::<Arc<Fleet>>();
         let rows = app.state::<Arc<SessionMirror>>().current();
-        let mut sessions = overlaid(&app.state::<beep_app::App>(), &fleet, &rows);
-        app.state::<beep_app::App>()
-            .state::<PaletteStore>()
-            .read(|lists| {
-                let lacking: Vec<_> = lists
-                    .opened
-                    .iter()
-                    .filter(|opened| {
-                        !sessions
-                            .iter()
-                            .any(|s| s.machine_id == opened.machine_id && s.id == opened.id)
-                    })
-                    .cloned()
-                    .collect();
-                sessions.extend(lacking);
-                lists.without_retired(&mut sessions);
-            });
+        let mut sessions = overlaid(app, &fleet, &rows);
+        app.state::<PaletteStore>().read(|lists| {
+            let lacking: Vec<_> = lists
+                .opened
+                .iter()
+                .filter(|opened| {
+                    !sessions
+                        .iter()
+                        .any(|s| s.machine_id == opened.machine_id && s.id == opened.id)
+                })
+                .cloned()
+                .collect();
+            sessions.extend(lacking);
+            lists.without_retired(&mut sessions);
+        });
 
         sessions
     }
 
-    pub(super) fn machine_names(&self, app: &AppHandle) -> HashMap<String, String> {
-        app.state::<beep_app::App>()
-            .state::<PaletteStore>()
-            .read(|lists| {
-                lists
-                    .machines
-                    .iter()
-                    .flatten()
-                    .map(|machine| (machine.id.clone(), machine.name.clone()))
-                    .collect()
-            })
+    pub(super) fn machine_names(&self, app: &App) -> HashMap<String, String> {
+        app.state::<PaletteStore>().read(|lists| {
+            lists
+                .machines
+                .iter()
+                .flatten()
+                .map(|machine| (machine.id.clone(), machine.name.clone()))
+                .collect()
+        })
     }
 
     /// Builds the index again. The windows hear of it only when it came out different.
-    fn rebuild(&self, app: &AppHandle) {
+    fn rebuild(&self, app: &App) {
         // The sessions follow the lists as changed: opened ones and removed places count.
         let sessions = self.sessions(app);
         let changed = {
             let mut held = lock(&self.index);
             let built = app
-                .state::<beep_app::App>()
                 .state::<PaletteStore>()
                 .read(|lists| index_json(lists, &sessions));
 
@@ -128,8 +124,7 @@ impl PaletteCache {
         };
 
         if let Some(index) = changed
-            && let Err(e) =
-                crate::store::on_screen::emit_latest(&app.state::<App>(), PALETTE_CHANGED, index)
+            && let Err(e) = crate::store::on_screen::emit_latest(app, PALETTE_CHANGED, index)
         {
             log::warn!("telling the windows the palette changed: {e}");
         }
@@ -137,17 +132,16 @@ impl PaletteCache {
 }
 
 /// The index as JSON, with the sessions the mirror holds now.
-#[tauri::command]
-pub fn center_palette_index(app: AppHandle, cache: State<'_, PaletteCache>) -> Response {
+pub fn center_palette_index(app: App, cache: State<PaletteCache>) -> Result<Box<RawValue>> {
     cache.rebuild(&app);
+    let index = lock(&cache.index).clone();
 
-    Response::new(lock(&cache.index).clone())
+    Ok(RawValue::from_string(index).map_err(anyhow::Error::from)?)
 }
 
 /// The palette opened: read the lists again, without anyone waiting for it. The windows get
 /// the index with the sessions now held, and again once the rows this asks for arrive.
-#[tauri::command]
-pub async fn center_palette_refresh(app: AppHandle) {
+pub async fn center_palette_refresh(app: App) {
     let cache = app.state::<PaletteCache>();
     let mirror = app.state::<Arc<SessionMirror>>();
     let mut rows = mirror.watch();
@@ -166,7 +160,7 @@ pub async fn center_palette_refresh(app: AppHandle) {
 }
 
 /// Keeps the index current for the app's life.
-pub(crate) async fn follow(app: AppHandle) {
+pub async fn follow(app: App) {
     // A phone searches the machines' indexes; a desktop keeps copies.
     #[cfg(desktop)]
     let copies = super::copies::follow(app.clone());
@@ -182,8 +176,8 @@ pub(crate) async fn follow(app: AppHandle) {
 }
 
 /// Builds the index again on each change of the lists.
-async fn follow_store(app: &AppHandle) {
-    let mut changes = app.state::<beep_app::App>().state::<PaletteStore>().watch();
+async fn follow_store(app: &App) {
+    let mut changes = app.state::<PaletteStore>().watch();
 
     loop {
         app.state::<PaletteCache>().rebuild(app);
@@ -194,7 +188,7 @@ async fn follow_store(app: &AppHandle) {
     }
 }
 
-async fn follow_branches(app: &AppHandle) {
+async fn follow_branches(app: &App) {
     let cache = app.state::<PaletteCache>();
 
     loop {
@@ -204,7 +198,7 @@ async fn follow_branches(app: &AppHandle) {
     }
 }
 
-async fn follow_local(app: &AppHandle) {
+async fn follow_local(app: &App) {
     let mut changes = app.state::<Arc<Fleet>>().changes();
 
     loop {
@@ -219,7 +213,7 @@ async fn follow_local(app: &AppHandle) {
 }
 
 /// Projects come from replicated mesh state, without scanning a machine.
-async fn read_local_lists(app: &AppHandle) {
+async fn read_local_lists(app: &App) {
     let session = app.state::<Arc<FleetSession>>();
     let fleet = app.state::<Arc<Fleet>>();
     // The mesh opens in the background. An opening mesh is not an empty
@@ -228,24 +222,22 @@ async fn read_local_lists(app: &AppHandle) {
         return;
     }
 
-    let store = app.state::<beep_app::App>().state::<PaletteStore>();
+    let store = app.state::<PaletteStore>();
     let read = store.ticket();
     let projects = mesh_imports(&fleet, &session).await;
-    store.project_list(&app.state::<beep_app::App>(), read, projects);
+    store.project_list(app, read, projects);
     let mut machines = fleet.status().machines();
     for machine in &mut machines {
         machine.seen_at = std::time::UNIX_EPOCH;
     }
     if store.read(|lists| lists.machines.as_ref() != Some(&machines)) {
-        store.update(&app.state::<beep_app::App>(), |lists| {
-            lists.machines = Some(machines)
-        });
+        store.update(app, |lists| lists.machines = Some(machines));
     }
 }
 
 /// Each project's are read on a machine.
-async fn read_branches(app: &AppHandle) {
-    let store = app.state::<beep_app::App>().state::<PaletteStore>();
+async fn read_branches(app: &App) {
+    let store = app.state::<PaletteStore>();
     let projects: Vec<String> = store.read(|lists| {
         let mut seen = HashSet::new();
         lists
@@ -295,9 +287,7 @@ async fn read_branches(app: &AppHandle) {
     }
 
     rows.sort_by(|a, b| (&a.project, &a.name).cmp(&(&b.project, &b.name)));
-    store.update(&app.state::<beep_app::App>(), |lists| {
-        lists.branches = Some(rows)
-    });
+    store.update(app, |lists| lists.branches = Some(rows));
 }
 
 #[cfg(test)]

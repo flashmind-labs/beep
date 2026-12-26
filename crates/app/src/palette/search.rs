@@ -9,6 +9,7 @@ use super::{
     projects::{Entry, Found, session_entry},
 };
 use crate::{
+    App,
     error::Result,
     fleet::{Fleet, agents as direct},
     palette_store::{PaletteStore, indexed_session},
@@ -27,7 +28,6 @@ use std::{
     sync::{Arc, LazyLock},
     time::{Duration, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
 
 /// The most sessions one search shows.
 const MOST_HITS: usize = 64;
@@ -37,9 +37,8 @@ const MOST_TITLE_HITS: usize = 32;
 /// Keyed by `(machine_id, agent, session_id)` for fast title override lookup.
 type TitleMap = HashMap<(String, String, SessionId), String>;
 
-#[tauri::command]
 pub async fn center_find_prompts(
-    app: AppHandle,
+    app: App,
     query: String,
     project: Option<String>,
 ) -> Result<Vec<Entry>> {
@@ -55,10 +54,7 @@ pub async fn center_find_prompts(
             .collect(),
         None => cache.machine_names(&app),
     };
-    let projects = app
-        .state::<beep_app::App>()
-        .state::<PaletteStore>()
-        .projects();
+    let projects = app.state::<PaletteStore>().projects();
     let folders = project
         .as_deref()
         .map(|name| project_folders(mesh.as_ref(), &projects, name))
@@ -227,7 +223,7 @@ fn title_matches(title: &str, query: &str) -> bool {
 /// by the node/copy index search, so custom renames and task titles like
 /// `Review #N` are always searchable across machines.
 async fn resolve_title_hits(
-    app: &AppHandle,
+    app: &App,
     fleet: &Arc<Fleet>,
     query: &str,
     saved_titles: &[SavedTitle],
@@ -293,7 +289,7 @@ async fn resolve_title_hits(
                 #[cfg(desktop)]
                 if let Some((peer, found_id, activity_ms, meta)) =
                     crate::palette_store::copies::find_session(
-                        &app.state::<beep_app::App>(),
+                        &app,
                         &saved.session,
                         Some(ep),
                         Some(ep),

@@ -4,12 +4,12 @@
 
 use super::projects::Found;
 use crate::{
+    App,
     fleet::Fleet,
     palette_store::copies::Copies,
     store::{lock, on_screen::emit_only_shown},
 };
 use anyhow::{Context, bail};
-use beep_app::App;
 use beep_fleet::alerts::each_machine;
 use beep_mesh::RETRY;
 use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest};
@@ -19,11 +19,10 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use tauri::{AppHandle, Manager};
 use tokio::{task::spawn_blocking, time::sleep};
 
 /// Follows every online machine's index while a mesh is open.
-pub(super) async fn follow(app: AppHandle) {
+pub(super) async fn follow(app: App) {
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
     let copies = app.state::<Arc<Copies>>().inner().clone();
 
@@ -55,7 +54,7 @@ pub(super) async fn follow(app: AppHandle) {
 }
 
 /// Keeps `machine`'s copy current while the machine is online.
-async fn follow_machine(app: AppHandle, copies: Arc<Copies>, machine: EndpointId) {
+async fn follow_machine(app: App, copies: Arc<Copies>, machine: EndpointId) {
     loop {
         if let Err(e) = copy_from(&app, &copies, machine).await {
             log::debug!("following the search index of {machine}: {e:#}");
@@ -66,11 +65,7 @@ async fn follow_machine(app: AppHandle, copies: Arc<Copies>, machine: EndpointId
 }
 
 /// Applies the rows `machine` sends until its stream ends.
-async fn copy_from(
-    app: &AppHandle,
-    copies: &Arc<Copies>,
-    machine: EndpointId,
-) -> anyhow::Result<()> {
+async fn copy_from(app: &App, copies: &Arc<Copies>, machine: EndpointId) -> anyhow::Result<()> {
     let opening = copies.clone();
     // Opening a new copy writes its schema: off the async workers.
     let copy = spawn_blocking(move || opening.copy(machine)).await??;
@@ -102,7 +97,7 @@ async fn copy_from(
                 copied = epoch;
 
                 if changed {
-                    let _ = emit_only_shown(&app.state::<App>(), "palette-text-changed", ());
+                    let _ = emit_only_shown(app, "palette-text-changed", ());
                 }
             }
             SessionsReply::Error { message } => bail!(message),
@@ -116,7 +111,7 @@ async fn copy_from(
 /// The hits of kept copies not already answered remotely in `skip`, scoped
 /// to `folders` per machine when non-empty.
 pub(super) async fn find_in(
-    app: &AppHandle,
+    app: &App,
     query: &str,
     folders: HashMap<EndpointId, Vec<String>>,
     skip: HashSet<EndpointId>,

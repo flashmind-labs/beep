@@ -1,4 +1,8 @@
-use crate::error::Result;
+use crate::{
+    error::Result,
+    notices::{Notice, WaitingRow},
+    targets::CenterTarget,
+};
 use std::{path::PathBuf, sync::mpsc};
 use url::Url;
 
@@ -22,6 +26,12 @@ pub enum HostEvent {
         path: PathBuf,
         answer: Answer,
     },
+    /// Shows a notification.
+    Notify(Notice),
+    /// Brings up what a clicked notification is about.
+    OpenCenter(CenterTarget),
+    /// What waits on the user, whenever it changes, for a tray or a badge.
+    Waiting(Vec<WaitingRow>),
 }
 
 /// What `HostEvent::Open` opens.

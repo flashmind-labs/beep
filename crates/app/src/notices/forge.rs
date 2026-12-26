@@ -2,6 +2,7 @@
 //! `projects::git_items::forge_source` say began to ask for the user.
 
 use crate::{
+    App,
     beep::state::Prefs,
     notes::{self, Note, NoteKind},
     notices::show_new,
@@ -9,11 +10,10 @@ use crate::{
     targets::CenterTarget,
 };
 use std::time::Instant;
-use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 /// Follows each read of the git hosts for as long as the app runs.
-pub(crate) async fn follow_reads(app: AppHandle, mut reads: mpsc::UnboundedReceiver<Found>) {
+pub async fn follow_reads(app: App, mut reads: mpsc::UnboundedReceiver<Found>) {
     let mut seen = Seen::default();
 
     while let Some(found) = reads.recv().await {
@@ -44,36 +44,30 @@ fn note(flag: Flag, item: &Marked) -> Note {
 
 /// A pull request or issue began to ask for the user: the note it makes, `None` when one was
 /// made already (another app told it too). The note is read when another app read it.
-fn raised(app: &AppHandle, flag: Flag, item: &Marked) -> Option<Note> {
-    notes::recorded(&app.state::<beep_app::App>(), note(flag, item))
+fn raised(app: &App, flag: Flag, item: &Marked) -> Option<Note> {
+    notes::recorded(app, note(flag, item))
 }
 
 /// What asked for the user on the item at `url` ended, or the item is gone.
-fn cleared(app: &AppHandle, flag: Flag, url: &str) {
+fn cleared(app: &App, flag: Flag, url: &str) {
     let prefix = match flag {
         Flag::Review => format!("review:{url}:"),
         Flag::Assigned => format!("assigned:{url}:"),
     };
-    notes::finish(&app.state::<beep_app::App>(), |note| {
-        note.id.starts_with(&prefix)
-    });
+    notes::finish(app, |note| note.id.starts_with(&prefix));
 }
 
 /// Reads `items` against the last read: a new request or assignment is a note and a
 /// notification when they are on, one that ended is done. Off, it
 /// makes none but still keeps its baseline and finishes what ended.
-fn follow(app: &AppHandle, seen: &mut Seen, found: &Found) {
+fn follow(app: &App, seen: &mut Seen, found: &Found) {
     let changes = seen.update(&found.items, &found.answered);
 
     for (flag, url) in changes.cleared {
         cleared(app, flag, &url);
     }
 
-    if !app
-        .state::<beep_app::App>()
-        .state::<Prefs>()
-        .forge_notices()
-    {
+    if !app.state::<Prefs>().forge_notices() {
         return;
     }
 

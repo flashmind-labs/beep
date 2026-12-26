@@ -60,6 +60,16 @@ fn open_project_label<'a>(
         .then_some(wanted)
 }
 
+fn mirror_of<R: Runtime>(app: &AppHandle<R>) -> Option<beep_app::State<Arc<SessionMirror>>> {
+    app.try_state::<beep_app::App>()?.try_state()
+}
+
+fn mesh_of<R: Runtime>(app: &AppHandle<R>) -> Option<beep_mesh::Mesh> {
+    app.try_state::<beep_app::App>()?
+        .try_state::<Arc<Fleet>>()?
+        .mesh()
+}
+
 /// Fills an agent target's `cwd` and `place` from the mirror or the opened
 /// sessions list, or from `project`'s checkout on its machine when the session
 /// is no longer listed, so a project window recognizes it as its own.
@@ -68,7 +78,7 @@ fn enrich_target<R: Runtime>(app: &AppHandle<R>, target: &mut CenterTarget, proj
         return;
     };
 
-    let from_mirror = app.try_state::<Arc<SessionMirror>>().and_then(|mirror| {
+    let from_mirror = mirror_of(app).and_then(|mirror| {
         let rows = mirror.current();
         rows.session(&agent.machine_id, &agent.id)
             .map(|row| (row.cwd.clone(), row.place.clone()))
@@ -110,7 +120,7 @@ fn project_folder_on<R: Runtime>(
     machine_id: &str,
 ) -> Option<String> {
     if let Ok(machine) = machine_id.parse::<EndpointId>()
-        && let Some(mesh) = app.try_state::<Arc<Fleet>>().and_then(|fleet| fleet.mesh())
+        && let Some(mesh) = mesh_of(app)
         && let Some((_, folder)) = beep_fleet::places(&mesh, project)
             .into_iter()
             .find(|(id, _)| *id == machine)
@@ -145,7 +155,7 @@ fn agent_project<R: Runtime>(app: &AppHandle<R>, agent: &AgentTarget) -> Option<
     let main = agent.place.as_ref().map(|place| place.main.as_str());
 
     if let Ok(machine) = agent.machine_id.parse::<EndpointId>()
-        && let Some(mesh) = app.try_state::<Arc<Fleet>>().and_then(|fleet| fleet.mesh())
+        && let Some(mesh) = mesh_of(app)
     {
         return beep_fleet::project_at(&mesh, machine, &agent.cwd)
             .or_else(|| main.and_then(|path| beep_fleet::project_at(&mesh, machine, path)));

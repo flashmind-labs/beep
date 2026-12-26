@@ -2,8 +2,10 @@
 //! from the mesh in one go. Entry point: `center_home`; `section` and
 //! `is_unsupported` read any list.
 
+use super::{is_unsupported, mesh_imports, section};
+use crate::host::{App, State, View};
 use crate::markdown::inline_html;
-use crate::store::view_cache::{View, ViewCache, cache_view};
+use crate::store::view_cache::{self, ViewCache, cache_view};
 use crate::{
     agents::{
         overlay::overlaid,
@@ -11,11 +13,8 @@ use crate::{
     },
     beep::epoch_ms,
     error::{DesktopError, Result},
-    fleet::{
-        Fleet, projects::FleetState, session_lists::SessionRow, session_mirror::SessionMirror,
-    },
+    fleet::{Fleet, session_lists::SessionRow, session_mirror::SessionMirror},
 };
-use beep_app::home::{is_unsupported, mesh_imports, section};
 use beep_proto::node::agent::LineChanges;
 use beep_proto::{
     AgentNoticeKey, AgentQuestion, AgentStatus, ApiError, ImportedProject, Machine, MachineApp,
@@ -25,7 +24,6 @@ use beep_proto::{SessionId, watched};
 use iroh::EndpointId;
 use serde::Serialize;
 use std::{cmp::Reverse, collections::HashMap, sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::{join, time::timeout};
 
 /// How long Home waits for the first machine's rows when it has none.
@@ -33,11 +31,11 @@ const WAIT: Duration = Duration::from_millis(1500);
 
 /// Answers a question an agent session asks. Its notice is answered too, as
 /// is one the session no longer asks, and the tray looks again.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn center_answer_agent(
-    window: WebviewWindow,
-    fleet: State<'_, Arc<Fleet>>,
+    app: App,
+    window: View,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -52,26 +50,18 @@ pub async fn center_answer_agent(
         machine_name: String::new(),
     };
 
-    crate::agents::outbox::answer(
-        &window.state::<beep_app::App>(),
-        &fleet,
-        window.label(),
-        &key,
-        reply,
-    )
-    .await
+    crate::agents::outbox::answer(&app, &fleet, window.label(), &key, reply).await
 }
 
 /// Answers the question ask note `id` is about, as Allow and Deny on its
 /// macOS notification do. One answered elsewhere counts as answered.
-#[tauri::command]
-pub async fn notes_answer(app: AppHandle, id: String, allow: bool) -> Result<()> {
+pub async fn notes_answer(app: App, id: String, allow: bool) -> Result<()> {
     let key: AgentNoticeKey = id
         .parse()
         .map_err(|_| DesktopError::BadRequest("not a question".into()))?;
     match crate::notices::answer_agent(&app, key.clone(), allow).await {
         Ok(()) | Err(DesktopError::Api(ApiError::Conflict { .. } | ApiError::NotFound {})) => {
-            crate::notes::answered(&app.state::<beep_app::App>(), &key);
+            crate::notes::answered(&app, &key);
             Ok(())
         }
         Err(e) => Err(e),
@@ -163,7 +153,7 @@ enum RunningRow {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum NeedsYou {
+pub enum NeedsYou {
     Agent {
         machine_id: String,
         machine_name: String,
@@ -184,11 +174,10 @@ struct HomeParts {
 }
 
 /// Home, from the mesh. The agent sessions wait only as long as `WAIT`, and not at all with rows kept.
-#[tauri::command]
-pub async fn center_home(app: AppHandle) -> Result<HomeView> {
+pub async fn center_home(app: App) -> Result<HomeView> {
     let fleet = app.state::<Arc<Fleet>>();
     let cache = app.state::<Arc<ViewCache>>();
-    let session: FleetState<'_> = app.state();
+    let session = app.state::<Arc<beep_fleet::Session>>();
 
     if fleet.mesh().is_none()
         && let Err(e) = fleet.ready().await
@@ -204,7 +193,7 @@ pub async fn center_home(app: AppHandle) -> Result<HomeView> {
         mesh_imports(&fleet, &session),
     );
     let rows = watched::read(&rows, Arc::clone);
-    let sessions = Ok(overlaid(&app.state::<beep_app::App>(), &fleet, &rows));
+    let sessions = Ok(overlaid(&app, &fleet, &rows));
     let status = fleet.status();
     let mut view = home_view(HomeParts {
         machines: Ok(status.machines()),
@@ -224,17 +213,16 @@ pub async fn center_home(app: AppHandle) -> Result<HomeView> {
             id.is_some_and(|id| fleet.mesh().is_some_and(|mesh| mesh.is_companion(id)));
     }
 
-    cache_view(&cache, View::Home, &view);
+    cache_view(&cache, view_cache::View::Home, &view);
     Ok(view)
 }
 
-pub(crate) async fn sessions(app: &AppHandle) -> Result<Vec<SessionRow>> {
-    let backend = app.state::<beep_app::App>();
-    agent_sessions(backend.inner().clone(), backend.state()).await
+pub async fn sessions(app: &App) -> Result<Vec<SessionRow>> {
+    agent_sessions(app.clone(), app.state()).await
 }
 
-pub(crate) async fn moves(app: &AppHandle) -> Result<Vec<MoveView>> {
-    list_moves(app.state::<beep_app::App>().state()).await
+pub async fn moves(app: &App) -> Result<Vec<MoveView>> {
+    list_moves(app.state()).await
 }
 
 /// Home from the mesh's answers. A failed machine list that is not a plain
@@ -342,7 +330,7 @@ impl From<&MachineSession> for RunningRow {
 
 /// Every question an agent session waits on, oldest first, counted from
 /// its session's last activity.
-pub(crate) fn needs_you<'a>(sessions: impl Iterator<Item = &'a MachineSession>) -> Vec<NeedsYou> {
+pub fn needs_you<'a>(sessions: impl Iterator<Item = &'a MachineSession>) -> Vec<NeedsYou> {
     let mut waiting: Vec<(u64, NeedsYou)> = sessions
         .filter_map(|session| {
             let question = session.question.as_ref()?;
@@ -364,5 +352,5 @@ pub(crate) fn needs_you<'a>(sessions: impl Iterator<Item = &'a MachineSession>) 
 }
 
 #[cfg(test)]
-#[path = "tests/home.rs"]
+#[path = "../tests/home.rs"]
 mod tests;

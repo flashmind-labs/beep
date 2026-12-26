@@ -8,10 +8,15 @@ use std::process::Command;
 
 use crate::{
     error::{DesktopError, Result},
-    fleet::{Machines, work_copy},
+    fleet::{Fleet, work_copy},
 };
+use beep_app::App;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tauri::State;
 use tokio::task::spawn_blocking;
 
 /// An app macOS says can open a file.
@@ -56,12 +61,7 @@ fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
 }
 
 /// The file `path` under `root` on `machine_id`, here on this Mac.
-async fn resolve(
-    fleet: &Machines<'_>,
-    machine_id: &str,
-    root: &str,
-    path: &str,
-) -> Option<PathBuf> {
+async fn resolve(fleet: &Arc<Fleet>, machine_id: &str, root: &str, path: &str) -> Option<PathBuf> {
     let folder = work_copy::exact_folder_here(fleet, machine_id, root).await?;
     let path = path.to_owned();
     spawn_blocking(move || inside(&folder, &path))
@@ -74,12 +74,12 @@ async fn resolve(
 /// apps that can open it; `None` when it is not here.
 #[tauri::command]
 pub async fn local_file(
-    fleet: Machines<'_>,
+    backend: State<'_, App>,
     machine_id: String,
     root: String,
     path: String,
 ) -> Result<Option<LocalFile>> {
-    let Some(file) = resolve(&fleet, &machine_id, &root, &path).await else {
+    let Some(file) = resolve(&backend.state(), &machine_id, &root, &path).await else {
         return Ok(None);
     };
     let apps = spawn_blocking(move || apps_for(&file))
@@ -91,13 +91,13 @@ pub async fn local_file(
 /// Opens or reveals the file `local_file` found for the same arguments.
 #[tauri::command]
 pub async fn open_local_file(
-    fleet: Machines<'_>,
+    backend: State<'_, App>,
     machine_id: String,
     root: String,
     path: String,
     action: Action,
 ) -> Result<()> {
-    let file = resolve(&fleet, &machine_id, &root, &path)
+    let file = resolve(&backend.state(), &machine_id, &root, &path)
         .await
         .ok_or_else(|| DesktopError::BadRequest("that file is not on this computer".into()))?;
     spawn_blocking(move || {

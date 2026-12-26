@@ -4,14 +4,12 @@
 
 use crate::store::lock;
 use crate::{
-    chat::{
-        dictation::{HANDSHAKE_TIMEOUT, decode_chunk},
-        voice_usage::ELEVENLABS_BASE,
-    },
+    chat::dictation::{HANDSHAKE_TIMEOUT, decode_chunk},
     error::{DesktopError, Result},
-    fleet::projects::{FleetState, desk},
+    fleet::projects::desk,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use beep_app::{App, voice_usage::ELEVENLABS_BASE};
 use beep_proto::{
     ApiKey,
     node::mesh_state::{VoiceProvider, VoiceSettings},
@@ -210,13 +208,13 @@ fn end_all(ended: Vec<Running>) {
 }
 
 #[tauri::command]
-pub async fn voice_settings_get(fleet: FleetState<'_>) -> Result<VoiceSettings> {
-    Ok(desk(&fleet).await?.voice())
+pub async fn voice_settings_get(backend: State<'_, App>) -> Result<VoiceSettings> {
+    Ok(desk(&backend.state()).await?.voice())
 }
 
 #[tauri::command]
-pub async fn voice_settings_save(fleet: FleetState<'_>, settings: VoiceSettings) -> Result<()> {
-    Ok(desk(&fleet).await?.save_voice(&settings).await?)
+pub async fn voice_settings_save(backend: State<'_, App>, settings: VoiceSettings) -> Result<()> {
+    Ok(desk(&backend.state()).await?.save_voice(&settings).await?)
 }
 
 /// A Gemini model that speaks live.
@@ -249,8 +247,8 @@ fn upstream(error: anyhow::Error, secret: &SecretString) -> DesktopError {
 }
 
 #[tauri::command]
-pub async fn voice_gemini_models(fleet: FleetState<'_>) -> Result<Vec<VoiceModel>> {
-    let desk = desk(&fleet).await?;
+pub async fn voice_gemini_models(backend: State<'_, App>) -> Result<Vec<VoiceModel>> {
+    let desk = desk(&backend.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::Gemini)?;
     let models = list_live_models(&secret)
         .await
@@ -266,8 +264,8 @@ pub async fn voice_gemini_models(fleet: FleetState<'_>) -> Result<Vec<VoiceModel
 }
 
 #[tauri::command]
-pub async fn voice_elevenlabs_voices(fleet: FleetState<'_>) -> Result<Vec<VoiceChoice>> {
-    let desk = desk(&fleet).await?;
+pub async fn voice_elevenlabs_voices(backend: State<'_, App>) -> Result<Vec<VoiceChoice>> {
+    let desk = desk(&backend.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::ElevenLabs)?;
     let voices = list_voices(&secret)
         .await
@@ -285,8 +283,8 @@ pub async fn voice_elevenlabs_voices(fleet: FleetState<'_>) -> Result<Vec<VoiceC
 
 /// Creates the "Beep voice" agent in the user's ElevenLabs account and saves its id.
 #[tauri::command]
-pub async fn voice_create_agent(fleet: FleetState<'_>) -> Result<String> {
-    let desk = desk(&fleet).await?;
+pub async fn voice_create_agent(backend: State<'_, App>) -> Result<String> {
+    let desk = desk(&backend.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::ElevenLabs)?;
     let settings = desk.voice();
     if let Some(saved) = set(&settings.elevenlabs_agent) {
@@ -317,13 +315,13 @@ pub async fn voice_create_agent(fleet: FleetState<'_>) -> Result<String> {
 #[tauri::command]
 pub async fn voice_start(
     window: Window,
-    fleet: FleetState<'_>,
+    backend: State<'_, App>,
     voices: State<'_, Voices>,
     on_event: Channel<VoiceUpdate>,
 ) -> Result<VoiceStarted> {
     // The voice window this start belongs to: a close and reopen while it connects is another.
     let generation = WINDOWS.load(Ordering::SeqCst);
-    let desk = desk(&fleet).await?;
+    let desk = desk(&backend.state()).await?;
     let settings = desk.voice();
     let has_key = |provider: VoiceProvider| desk.api_key_secret(api_key(provider)).is_some();
     let provider = resolve_provider(&settings, has_key).unwrap_or(VoiceProvider::OpenAi);

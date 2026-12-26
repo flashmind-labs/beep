@@ -4,10 +4,11 @@
 
 use crate::{
     beep::epoch_ms,
-    chat::voice_usage::{VoiceRow, VoiceUsage},
     error::Result,
-    fleet::projects::FleetState,
+    host::State,
+    voice_usage::{VoiceRow, VoiceUsage},
 };
+use beep_fleet::Session;
 use beep_proto::{
     AccountName, AgentSlug, CreditUnit, HarnessBill, PlanLimits, PlanWindow, ProviderCredits,
     SpendCell, SpendPeriod, SpendReport, UsageTableRow,
@@ -15,7 +16,6 @@ use beep_proto::{
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::{str::FromStr, sync::Arc};
-use tauri::State;
 
 /// `SpendReport` as the window reads it, times in milliseconds since the
 /// Unix epoch.
@@ -222,10 +222,9 @@ impl From<SpendPeriod> for PeriodRow {
 /// The plans and spending, summed over every machine that is online. Each
 /// machine reads its plans again on every read. The last report comes at
 /// once, with a new one collected behind it; `refresh` waits for a new one.
-#[tauri::command]
 pub async fn usage_get(
-    fleet: FleetState<'_>,
-    voice: State<'_, Arc<VoiceUsage>>,
+    fleet: State<Arc<Session>>,
+    voice: State<Arc<VoiceUsage>>,
     refresh: bool,
 ) -> Result<Option<UsageRow>> {
     let r: SpendReport = fleet.spend(refresh).await?;
@@ -240,5 +239,5 @@ pub async fn usage_get(
 }
 
 #[cfg(test)]
-#[path = "../tests/center_usage.rs"]
+#[path = "tests/usage.rs"]
 mod tests;
