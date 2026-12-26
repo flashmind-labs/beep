@@ -2,7 +2,9 @@
 //! one per project, labelled by what it shows. Entry
 //! points: `open`, `open_detached`, `hide_on_close`, `is_center`.
 
-pub(crate) use crate::store::on_screen::{OnScreen, hidden};
+pub(crate) use crate::store::on_screen::OnScreen;
+#[cfg(test)]
+use crate::store::on_screen::hidden;
 use crate::store::{
     on_screen::{emit_latest, flush_held},
     window_label::{Alone, alone},

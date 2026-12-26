@@ -2,9 +2,10 @@
 //! child of the session whose changes it reviews when there is one, and the
 //! review it hands in. The window reads the review, never the reviewer.
 
+use crate::host::State;
 use crate::{
     error::{DesktopError, Result},
-    fleet::{Fleet, Machines},
+    fleet::Fleet,
 };
 use beep_mesh::machine::sessions::{self, NodeWork};
 use beep_proto::SessionId;
@@ -13,6 +14,7 @@ use beep_proto::{
     node::agent::{Effort, ReviewOrder, ReviewRun},
 };
 use iroh::EndpointId;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -41,9 +43,8 @@ fn done<T>(fleet: &Fleet, machine: EndpointId, work: NodeWork<T>) -> Result<T> {
 /// session's.
 // The arguments are the fields of the window's `invoke` call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_review_start(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     cwd: String,
@@ -94,9 +95,8 @@ pub async fn agent_review_start(
 }
 
 /// How the review `id` stands.
-#[tauri::command]
 pub async fn agent_review(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     id: SessionId,
 ) -> Result<ReviewRun> {
@@ -139,9 +139,8 @@ pub async fn agent_review(
 }
 
 /// The reviews of `session`'s work, its own `review` calls among them.
-#[tauri::command]
 pub async fn agent_reviews(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
 ) -> Result<Vec<ReviewRun>> {

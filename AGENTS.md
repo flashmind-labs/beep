@@ -49,7 +49,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | Path | Owns |
 | --- | --- |
 | `crates/mesh` | Signed membership, pairing tickets and replicated state |
-| `crates/app` | The app's backend for any host, without Tauri: `host` (state, views, calls), `commands`, stores, `fleet` (the mesh connection, session lists and mirrors, event streams), errors, Markdown and this computer's key |
+| `crates/app` | The app's backend for any host, without Tauri: `host` (state, views, calls), `commands`, `agents`, `projects`, `machines`, `settings`, stores, `fleet` (the mesh connection, session lists and mirrors, event streams), errors, Markdown and this computer's key |
 | `crates/fleet` | Controller-side projects, credentials, settings and mesh operations |
 | `crates/node` | Agents (`agents`: owners `Catalog`, `Sessions`, `Links`, `Listings`, `Transcripts`, `Reopen`, `Reviews`, `Delete`, `EventBridge`, `Moves`, `Opener`, `Family` and `Starter`, composed by `Agents`), MCP tools (`tools`), files, sync, machines and processes, plus `upkeep`, `occupancy` and `logs` |
 | `crates/projects` | Git and project operations shared by node and desktop |

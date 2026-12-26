@@ -2,12 +2,12 @@
 //! agent harnesses define in the project's folder on one machine, and the
 //! user's own there.
 
-use crate::{
-    error::Result,
-    fleet::{Machines, agents as direct},
-};
+use crate::fleet::Fleet;
+use crate::host::State;
+use crate::{error::Result, fleet::agents as direct};
 use beep_proto::CustomAgent;
 use serde::Serialize;
+use std::sync::Arc;
 
 /// One custom agent, for the page.
 #[derive(Debug, Serialize)]
@@ -45,9 +45,8 @@ impl From<CustomAgent> for CustomAgentRow {
     }
 }
 
-#[tauri::command]
 pub async fn custom_agents(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     folder: String,
 ) -> Result<Vec<CustomAgentRow>> {

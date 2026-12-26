@@ -81,6 +81,7 @@ gix-revision = { version = "0.52", default-features = false, features = ["merge_
 heck = "0.5"
 hex = "0.4"
 humantime = "2"
+http = "1"
 http-body-util = "0.1"
 hyper = "1"
 hyper-util = "0.1"

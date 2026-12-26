@@ -1,15 +1,13 @@
 //! What a steer is and how one is sent: the page's `Steer`, its conversion to the node's request,
 //! the images it carries, and the direct send that the outbox and `agent_steer` share.
 
+use crate::host::{App, State};
 use crate::{
     agents::kept_folder::PastedImage,
     error::{DesktopError, Result},
-    fleet::{
-        Fleet, Machines, agents as direct, asked::ORDER_LIMIT, events::Events, outbox::WindowOutbox,
-    },
+    fleet::{Fleet, agents as direct, asked::ORDER_LIMIT, events::Events, outbox::WindowOutbox},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use beep_app::App;
 use beep_proto::SessionId;
 use beep_proto::{
     AgentSteer, ModelId, SteerAgentSession, Upload, check_agent_images, image_key,
@@ -21,8 +19,8 @@ use beep_proto::{
 };
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
 
 const DROP_STEERS_LIMIT: Duration = Duration::from_secs(3);
 
@@ -192,9 +190,9 @@ pub(crate) fn uploads(images: Vec<PastedImage>) -> Result<Vec<Upload>> {
 
 // The arguments are those of `agent_steer`.
 pub(crate) async fn sent(
-    app: AppHandle,
+    app: App,
     window: &str,
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -224,7 +222,7 @@ pub(crate) async fn sent(
 /// stream (`Some(opened)`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn dispatch(
-    app: &AppHandle,
+    app: &App,
     window: &str,
     fleet: &Fleet,
     machine: EndpointId,
@@ -239,11 +237,11 @@ pub(crate) async fn dispatch(
         session: session.clone(),
         request: beep_mesh::machine::node_request(steer.clone())?,
     };
-    let events = app.state::<App>().state::<Events>();
+    let events = app.state::<Events>();
     let called = if window.is_empty() {
         events.call_machine(machine, operation, limit).await?
     } else {
-        let outbox = app.state::<App>().state::<WindowOutbox>();
+        let outbox = app.state::<WindowOutbox>();
         match events
             .call(&outbox, window, machine, operation.clone())
             .await?

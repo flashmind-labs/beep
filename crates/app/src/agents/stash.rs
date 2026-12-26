@@ -1,13 +1,11 @@
 //! Project prompt stashes, including attachment bytes, kept on this computer.
 
+use crate::host::App;
 use crate::{beep::identity::data_dir, error::Result};
 use anyhow::{Context, bail};
-use beep_app::App;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{fs::OpenOptions, path::Path, time::Duration};
-use tauri::AppHandle;
-use tauri::Manager;
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -125,19 +123,19 @@ fn take(
 }
 
 async fn run<T: Send + 'static>(
-    app: AppHandle,
+    app: App,
     project: String,
     changed: bool,
     work: impl FnOnce(&mut Connection, &str) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T> {
-    let path = data_dir(&app.state::<App>())?.join("prompt-stash.sqlite");
+    let path = data_dir(&app)?.join("prompt-stash.sqlite");
     let event_project = project.clone();
     let result = tokio::task::spawn_blocking(move || work(&mut open(&path)?, &project))
         .await
         .map_err(anyhow::Error::from)??;
     if changed {
         let _ = crate::store::on_screen::emit_keyed(
-            &app.state::<App>(),
+            &app,
             "prompt-stash-changed",
             event_project.clone(),
             event_project,
@@ -147,8 +145,7 @@ async fn run<T: Send + 'static>(
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn prompt_stash_list(app: AppHandle, project: String) -> Result<Vec<Entry>> {
+pub async fn prompt_stash_list(app: App, project: String) -> Result<Vec<Entry>> {
     run(app, project, false, |db, project| {
         let mut query =
             db.prepare("SELECT summary FROM stash WHERE project = ?1 ORDER BY rowid DESC")?;
@@ -160,25 +157,22 @@ pub async fn prompt_stash_list(app: AppHandle, project: String) -> Result<Vec<En
     .await
 }
 
-#[tauri::command]
-pub async fn prompt_stash_put(app: AppHandle, project: String, message: Message) -> Result<String> {
+pub async fn prompt_stash_put(app: App, project: String, message: Message) -> Result<String> {
     run(app, project, true, move |db, project| {
         put(db, project, &message)
     })
     .await
 }
 
-#[tauri::command]
-pub async fn prompt_stash_read(app: AppHandle, project: String, id: String) -> Result<Message> {
+pub async fn prompt_stash_read(app: App, project: String, id: String) -> Result<Message> {
     run(app, project, false, move |db, project| {
         read(db, project, &id)
     })
     .await
 }
 
-#[tauri::command]
 pub async fn prompt_stash_take(
-    app: AppHandle,
+    app: App,
     project: String,
     id: String,
     swap: Option<Message>,
@@ -189,8 +183,7 @@ pub async fn prompt_stash_take(
     .await
 }
 
-#[tauri::command]
-pub async fn prompt_stash_remove(app: AppHandle, project: String, id: String) -> Result<()> {
+pub async fn prompt_stash_remove(app: App, project: String, id: String) -> Result<()> {
     run(app, project, true, move |db, project| {
         db.execute(
             "DELETE FROM stash WHERE project = ?1 AND id = ?2",

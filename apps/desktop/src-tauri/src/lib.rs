@@ -154,7 +154,6 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .manage(Arc::new(quit::Quitting::default()))
-        .manage(artifacts::Pages::default())
         .manage(Arc::new(chat::clipboard::ImageClipboard::default()))
         .register_asynchronous_uri_scheme_protocol(navigation::SCHEME, |ctx, request, responder| {
             artifacts::serve_uri(ctx.app_handle(), request, responder);
@@ -200,9 +199,12 @@ pub fn run() {
                 let app = window.app_handle();
                 let label = window.label();
                 app.state::<beep_app::App>().close_view(label);
-                app.state::<agents::kept_transcripts::AgentsShown>()
+                app.state::<beep_app::App>()
+                    .state::<agents::kept_transcripts::AgentsShown>()
                     .clear(label);
-                app.state::<agents::follow::Follows>().clear(label);
+                app.state::<beep_app::App>()
+                    .state::<agents::follow::Follows>()
+                    .clear(label);
                 app.state::<beep_app::App>()
                     .state::<fleet::outbox::WindowOutbox>()
                     .clear(label);
@@ -244,116 +246,8 @@ pub fn run() {
             _ => center::window::on_window_event(window, event),
         })
         .invoke_handler(counted(tauri::generate_handler![
-            agents::accounts::agent_accounts,
-            agents::accounts::cancel_claude_sign_in,
-            agents::accounts::claude_sign_in,
-            agents::accounts::codex_login_cancel,
-            agents::accounts::codex_login_start,
-            agents::accounts::codex_login_state,
-            agents::accounts::revoke_agent_token,
-            agents::accounts::agent_account_names,
-            agents::stash::prompt_stash_list,
-            agents::stash::prompt_stash_put,
-            agents::stash::prompt_stash_read,
-            agents::stash::prompt_stash_take,
-            agents::stash::prompt_stash_remove,
-            agents::accounts::save_agent_token,
-            agents::artifacts::agent_artifact,
-            agents::artifacts::agent_artifacts_present,
-            agents::artifacts::agent_page_files,
-            agents::artifacts::agent_preview_export,
-            agents::custom::custom_agents,
-            agents::diff::work_diff,
-            agents::review::agent_review_start,
-            agents::review::agent_review,
-            agents::review::agent_reviews,
-            agents::diff::agent_places,
-            agents::diff::agent_worktrees,
-            agents::diff::agent_commands,
-            agents::processes::agent_stop_process,
-            agents::processes::agent_stop_container,
-            agents::processes::agent_close_external,
-            agents::processes::agent_cancel_routine,
-            agents::sessions::agent_adopt,
-            agents::moving::session_move,
-            agents::moving::session_move_cancel,
-            agents::moving::session_move_probe,
-            agents::moving::session_move_progress,
-            agents::moving::session_moves,
-            agents::files::agent_tree,
-            agents::files::agent_tree_edit,
-            agents::files::agent_tree_read_bytes,
-            agents::files::agent_tree_write_bytes,
-            agents::files::agent_csv_query,
-            agents::files::agent_lsp_definition,
-            agents::files::agent_tree_save_many,
-            agents::files::agent_tree_save,
-            agents::files::agent_tree_text,
-            agents::files::agent_file_hashes,
-            agents::files::agent_upload_stage,
-            agents::files::agent_upload_send,
-            agents::files::agent_upload_cancel,
-            agents::files::agent_discard_draft_attachment,
-            agents::flsh_settings::flsh_settings_get,
-            agents::flsh_settings::flsh_settings_save,
-            agents::flsh_settings::flsh_openrouter_model_providers,
-            agents::pi_settings::pi_settings_get,
-            agents::pi_settings::pi_settings_save,
-            agents::harnesses::agent_adapters_install,
-            agents::harnesses::agent_harness_update,
-            agents::harnesses::agent_harnesses,
-            agents::harnesses::harness_settings_all,
-            agents::harnesses::harness_settings_save,
-            agents::harnesses::harness_settings_save_all,
-            agents::harnesses::harness_compact,
-            agents::harnesses::harness_compact_save,
-            agents::harnesses::harness_default_model,
-            agents::harnesses::harness_driver,
-            agents::harnesses::harness_driver_save,
-            agents::harnesses::project_harnesses,
-            agents::harnesses::project_harnesses_save,
-            agents::harnesses::harness_default_model_save,
-            agents::harnesses::harness_model_compacts,
-            agents::harnesses::harness_model_compacts_save,
-            agents::instructions::instructions_get,
-            agents::instructions::instructions_save,
-            agents::instructions::instructions_versions,
-            agents::media::agent_file,
-            agents::media::agent_file_open,
-            agents::media::agent_file_save,
-            agents::media::agent_files_forget,
-            agents::media::agent_image,
-            agents::media::agent_thumb,
-            agents::sessions::agent_deletable,
-            agents::sessions::agent_delete,
-            agents::sessions::agent_relocate,
-            agents::sessions::agent_models,
-            agents::sessions::agent_resume,
-            agents::sessions::agent_sessions,
-            agents::sessions::agent_session_find,
-            agents::sessions::agent_title_save,
-            agents::sessions::agent_start,
-            agents::starts::agent_begin,
-            agents::starts::agent_begin_retry,
-            agents::sessions::agent_device,
-            agents::sessions::session_folder_here,
             agents::local_file::local_file,
             agents::local_file::open_local_file,
-            agents::sessions::agent_modes,
-            agents::sessions::agent_tasks,
-            agents::sessions::agent_view,
-            agents::sessions::agent_older,
-            agents::kept_transcripts::transcript_kept,
-            agents::kept_transcripts::transcript_forget,
-            agents::follow::agent_follow,
-            agents::follow::agent_unfollow,
-            agents::follow::agent_follow_show,
-            agents::steer::agent_steer,
-            agents::outbox::outbox_list,
-            agents::outbox::outbox_take,
-            agents::outbox::outbox_attach,
-            agents::outbox::outbox_cancel,
-            agents::outbox::outbox_drain,
             bar::app::allow_mac_permission,
             bar::app::build_capabilities,
             bar::app::quit,
@@ -643,17 +537,19 @@ fn setup(
     // Held by both until the commands that read it through Tauri have moved.
     backend.manage(views.clone());
     app.manage(views);
-    app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
+    backend.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
         dir.join("transcripts"),
     )));
     let cache = app.path().app_cache_dir()?;
-    app.manage(Arc::new(agents::outbox::Outbox::load(
+    backend.manage(Arc::new(agents::outbox::Outbox::load(
         dir.join("outbox"),
         cache.join("outbox"),
+        tauri::async_runtime::handle().inner().clone(),
     )));
-    app.manage(Arc::new(agents::starts::Starts::load(
+    backend.manage(Arc::new(agents::starts::Starts::load(
         dir.join("starts"),
         cache.join("starts"),
+        tauri::async_runtime::handle().inner().clone(),
     )));
     let endpoint = tauri::async_runtime::block_on(bind_endpoint(
         beep::identity::secret_key(&identity),
@@ -762,8 +658,8 @@ fn setup(
     }));
     let opened_files = handle.path().app_cache_dir()?.join("agent-files");
     let files = uploads.cache.clone();
-    app.manage(files.clone());
-    app.manage(uploads);
+    backend.manage(files.clone());
+    backend.manage(uploads);
     tauri::async_runtime::spawn(async move {
         loop {
             agents::media::sweep_open_files(&opened_files).await;
@@ -797,7 +693,7 @@ fn setup(
     backend.manage(machines::list::MachineLists::default());
     backend.manage(machines::add::Tickets::default());
     backend.manage(machines::forwards::Forwards::default());
-    app.manage(agents::files_live::FilesLive::default());
+    backend.manage(agents::files_live::FilesLive::default());
     let cache = handle
         .state::<Arc<store::view_cache::ViewCache>>()
         .inner()
@@ -830,11 +726,11 @@ fn setup(
     backend.manage(projects::team_live::TeamLive::default());
     app.manage(notices::Looks::new());
     backend.manage(settings::gh_sign_in::GhSignIn::default());
-    app.manage(agents::accounts::ClaudeSignIn::default());
+    backend.manage(agents::accounts::ClaudeSignIn::default());
     #[cfg(not(mobile))]
     app.manage(platform::update::Updates::default());
-    app.manage(agents::kept_transcripts::AgentsShown::default());
-    app.manage(agents::follow::Follows::default());
+    backend.manage(agents::kept_transcripts::AgentsShown::default());
+    backend.manage(agents::follow::Follows::default());
     backend.manage(fleet::events::Events::default());
     backend.manage(fleet::outbox::WindowOutbox::new(fleet.me));
     app.manage(views::Views::new(
@@ -842,7 +738,7 @@ fn setup(
     ));
     // What it applies is managed above: a change handled before that would panic it.
     tauri::async_runtime::spawn(views::follow_changes(handle.clone(), changes));
-    tauri::async_runtime::spawn(agents::files_live::follow(handle.clone()));
+    tauri::async_runtime::spawn(agents::files_live::follow(backend.clone()));
     views::listen(&handle);
     app.manage(center::Pending::default());
     app.manage(tray::waiting::WaitingList::default());
@@ -870,9 +766,9 @@ fn setup(
         .sync(&backend.state::<Prefs>());
 
     // Messages kept from the last run go once their machines answer.
-    agents::outbox::resume(&handle);
+    agents::outbox::resume(&backend);
     // Starts kept from the last run go once their machines are online.
-    agents::starts::resume(&handle);
+    agents::starts::resume(&backend);
 
     let (following, direct) = fleet::alerts::start(fleet.clone());
     tauri::async_runtime::spawn(following);
@@ -903,7 +799,7 @@ fn setup(
     tauri::async_runtime::spawn(projects::team_live::follow(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(notes::follow_reads(backend.clone(), fleet.clone()));
     tauri::async_runtime::spawn(agents::sessions::follow_titles(
-        handle.clone(),
+        backend.clone(),
         fleet.clone(),
     ));
     #[cfg(desktop)]

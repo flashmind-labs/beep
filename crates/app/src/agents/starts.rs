@@ -9,6 +9,7 @@
 //! the user to retry or close. The starts are a folder in the app data
 //! folder, written by its own thread as the outbox's is.
 
+use crate::host::{App, State};
 use crate::store::lock;
 use crate::{
     agents::{
@@ -18,13 +19,12 @@ use crate::{
     beep::epoch_ms,
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
+        Fleet,
         agents::{self as direct, StartFailed},
         session_lists::SessionRow,
         session_mirror::{NotAStart, SessionMirror, StartId, closed},
     },
 };
-use beep_app::App;
 use beep_mesh::RETRY;
 use beep_node::tags::title;
 use beep_proto::SessionId;
@@ -41,7 +41,7 @@ use std::{
     sync::{Arc, Mutex},
     time::SystemTime,
 };
-use tauri::{AppHandle, Manager, State};
+use tokio::runtime::Handle;
 use tokio::{task::spawn_blocking, time::sleep};
 
 /// The event the windows hear when a start's machine named its session.
@@ -358,11 +358,13 @@ pub struct Started {
 pub struct Starts {
     held: Mutex<Held>,
     folder: KeptFolder,
+    /// Where the runners run: setup starts them from outside a runtime.
+    runtime: Handle,
 }
 
 impl Starts {
     /// The starts kept in `dir`, or none.
-    pub fn load(dir: PathBuf, cache: PathBuf) -> Self {
+    pub fn load(dir: PathBuf, cache: PathBuf, runtime: Handle) -> Self {
         let folder = KeptFolder::open(dir, cache, STARTS, "starts");
         let mut starts: Vec<Start> = folder.read();
 
@@ -377,6 +379,7 @@ impl Starts {
         Self {
             held: Mutex::new(Held::from_starts(starts)),
             folder,
+            runtime,
         }
     }
 
@@ -507,7 +510,7 @@ struct AgentStarted {
 
 /// A start's machine, as its runner reaches it.
 struct MeshLink {
-    app: AppHandle,
+    app: App,
 }
 
 impl Link for MeshLink {
@@ -590,9 +593,7 @@ impl Link for MeshLink {
             session: started.session.into(),
         };
 
-        if let Err(e) =
-            crate::store::on_screen::emit_queued(&self.app.state::<App>(), STARTED, event)
-        {
+        if let Err(e) = crate::store::on_screen::emit_queued(&self.app, STARTED, event) {
             log::warn!("could not tell the windows a session started: {e}");
         }
 
@@ -613,28 +614,27 @@ impl Link for MeshLink {
         };
 
         match direct::steer(&fleet, machine, close).await {
-            Ok(_) => closed(&self.app.state::<App>(), &session.machine_id, &session.id),
+            Ok(_) => closed(&self.app, &session.machine_id, &session.id),
             Err(e) => log::warn!("closing the session of a cancelled start: {e}"),
         }
     }
 }
 
 /// Has the windows read their session lists again.
-fn sessions_changed(app: &AppHandle, id: StartId) {
+fn sessions_changed(app: &App, id: StartId) {
     let id = id.to_string();
-    if let Err(e) =
-        crate::store::on_screen::emit_keyed(&app.state::<App>(), SESSIONS_CHANGED, id.clone(), id)
-    {
+    if let Err(e) = crate::store::on_screen::emit_keyed(app, SESSIONS_CHANGED, id.clone(), id) {
         log::warn!("could not tell the windows a start changed: {e}");
     }
 
-    crate::fleet::view_signal::poke_home(&app.state::<App>());
+    crate::fleet::view_signal::poke_home(app);
 }
 
 /// Runs the runner of start `id`, which the caller marked as running.
-fn spawn(app: &AppHandle, id: StartId) {
+fn spawn(app: &App, id: StartId) {
+    let runtime = app.state::<Arc<Starts>>().runtime.clone();
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    runtime.spawn(async move {
         let starts = app.state::<Arc<Starts>>().inner().clone();
         let mut link = MeshLink { app: app.clone() };
         run(&starts, id, &mut link).await;
@@ -643,9 +643,10 @@ fn spawn(app: &AppHandle, id: StartId) {
 
 /// Runs the starts kept from the last run that wait for their machine, once
 /// the mesh is open.
-pub fn resume(app: &AppHandle) {
+pub fn resume(app: &App) {
+    let runtime = app.state::<Arc<Starts>>().runtime.clone();
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    runtime.spawn(async move {
         let fleet = app.state::<Arc<Fleet>>().inner().clone();
 
         // Without a mesh no machine is reached: the starts wait, shown.
@@ -665,7 +666,7 @@ pub fn resume(app: &AppHandle) {
 /// What `agent_steer` does to a start: closing, cancelling or stopping it
 /// takes it out; nothing else can be done to it yet.
 pub(crate) fn steer(
-    app: &AppHandle,
+    app: &App,
     id: StartId,
     steer: &Steer,
 ) -> std::result::Result<Vec<String>, SteerError> {
@@ -696,7 +697,7 @@ pub(crate) fn not_followed(session: &SessionId) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_request(
-    fleet: &Machines<'_>,
+    fleet: &State<Arc<Fleet>>,
     machine_id: Option<String>,
     agent: Option<String>,
     cwd: Option<String>,
@@ -740,11 +741,10 @@ pub(crate) fn start_request(
 /// with stands in until the machine names it (`agent-started`).
 // The arguments are the fields of the window's `invoke` call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_begin(
-    app: AppHandle,
-    fleet: Machines<'_>,
-    starts: State<'_, Arc<Starts>>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
+    starts: State<Arc<Starts>>,
     machine_id: Option<String>,
     agent: Option<String>,
     cwd: Option<String>,
@@ -827,12 +827,7 @@ pub async fn agent_begin(
 }
 
 /// A failed start waits for its machine again, and its runner runs.
-#[tauri::command]
-pub fn agent_begin_retry(
-    app: AppHandle,
-    starts: State<'_, Arc<Starts>>,
-    session: SessionId,
-) -> Result<()> {
+pub fn agent_begin_retry(app: App, starts: State<Arc<Starts>>, session: SessionId) -> Result<()> {
     let id: StartId = session
         .as_ref()
         .parse()

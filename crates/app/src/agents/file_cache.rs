@@ -6,7 +6,7 @@
 
 use crate::beep::epoch_ms;
 use crate::store::lock;
-use crate::{chat::files::GONE, error::DesktopError, fleet::Fleet};
+use crate::{error::DesktopError, files::GONE, fleet::Fleet};
 use anyhow::{Context, Result};
 use beep_mesh::machine::{NodeShare, sessions};
 use beep_proto::SessionId;
@@ -78,7 +78,7 @@ struct Opened {
     index: Mutex<Index>,
 }
 
-pub(crate) struct FileCache {
+pub struct FileCache {
     dir: PathBuf,
     /// The gate of the blobs the store serves.
     events: EventSender,
@@ -252,7 +252,7 @@ impl FileCache {
 
     /// Drops the files not opened for `KEEP`, then the oldest beyond
     /// `MAX_BYTES`.
-    pub(crate) async fn sweep(&self) {
+    pub async fn sweep(&self) {
         match self.open().await {
             Ok(opened) => self.trim(opened, None).await,
             Err(e) => log::warn!("the chat file store did not open: {e:#}"),

@@ -13,9 +13,9 @@ use crate::fleet::{
     outbox::WindowOutbox,
     view_signal::{Update, View, join_changed},
 };
+use crate::host::App;
 use crate::palette_store::places::within;
 use crate::store::lock;
-use beep_app::App;
 use beep_proto::{
     SessionId,
     node::{agent::Worktree, events::Topic},
@@ -26,7 +26,6 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, Mutex},
 };
-use tauri::{AppHandle, Manager};
 
 /// The most reads one folder keeps, the newest.
 const KEPT: usize = 64;
@@ -68,7 +67,7 @@ fn distinct<T: PartialEq + Clone>(items: &[(String, T)]) -> Vec<T> {
 }
 
 #[derive(Default)]
-pub(crate) struct FilesLive(Mutex<Held>);
+pub struct FilesLive(Mutex<Held>);
 
 #[derive(Default)]
 struct Held {
@@ -262,7 +261,7 @@ impl FilesLive {
 
     /// Starts reading for `update` unless a read is running, which takes it up when it is done.
     /// `wanted` is whether a window follows the topic.
-    pub(crate) fn reserve(&self, wanted: bool, machine: EndpointId, update: &Update) -> Reserve {
+    pub fn reserve(&self, wanted: bool, machine: EndpointId, update: &Update) -> Reserve {
         let topic = &update.topic;
         let Some(root) = topic.key().filter(|_| !topic.is_pattern()) else {
             return Reserve::Unfollowed;
@@ -321,7 +320,7 @@ impl FilesLive {
     }
 
     /// The update that came while reading, if one did; else the reading ends.
-    pub(crate) fn next(&self, machine: EndpointId, topic: &Topic) -> Option<Update> {
+    pub fn next(&self, machine: EndpointId, topic: &Topic) -> Option<Update> {
         let mut held = lock(&self.0);
         held.next(&(machine, topic.clone()))
     }
@@ -335,7 +334,7 @@ struct Followed {
 }
 
 /// What `reserve` found.
-pub(crate) enum Reserve {
+pub enum Reserve {
     /// Nothing is followed in the folder: the update goes on as it is.
     Unfollowed,
     /// A read is running and takes the update up when it is done.
@@ -366,8 +365,8 @@ fn created_by(list: &[Worktree], session: Option<&SessionId>) -> Vec<Worktree> {
 
 /// Ends what no window follows each time what the windows want changes, which is also when the
 /// nodes' streams are subscribed again.
-pub(crate) async fn follow(app: AppHandle) {
-    let mut wants = app.state::<App>().state::<WindowOutbox>().wants();
+pub async fn follow(app: App) {
+    let mut wants = app.state::<WindowOutbox>().wants();
 
     while wants.changed().await.is_ok() {
         let wants = beep_proto::watched::read_and_update(&mut wants, Arc::clone);
@@ -391,12 +390,7 @@ fn touches_git(changed: &[String]) -> bool {
 }
 
 /// The views of everything followed for `topic`, each as the command it answers.
-pub(crate) async fn read(
-    app: &AppHandle,
-    machine: EndpointId,
-    topic: &Topic,
-    changed: &[String],
-) -> Vec<View> {
+pub async fn read(app: &App, machine: EndpointId, topic: &Topic, changed: &[String]) -> Vec<View> {
     let fleet = app.state::<Arc<Fleet>>();
     let (root, folder, places) = app.state::<FilesLive>().followed(machine, topic, changed);
     let machine_id = machine.to_string();

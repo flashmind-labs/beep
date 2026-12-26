@@ -30,7 +30,7 @@ pub(crate) async fn follow_waiting(app: AppHandle) {
     let mut pokes = app.state::<App>().state::<ViewSignal>().follow_home();
 
     loop {
-        let sessions = overlaid(&app, &fleet, &mirror.current());
+        let sessions = overlaid(&app.state::<beep_app::App>(), &fleet, &mirror.current());
         let entries = entries(crate::home::needs_you(sessions.iter()));
         let gone: Vec<String> = list
             .entries()

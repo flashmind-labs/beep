@@ -27,6 +27,20 @@ fn preview_export_rejects_invalid_pdf() {
 
 const PAGE: &str = "/srv/project/reports/usage.html";
 
+/// The origin the app on macOS and Linux manages.
+const ORIGIN: &str = "beepview://localhost";
+
+/// The policy of a page served from `ORIGIN`, as it has always been sent.
+const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: \
+    beepview://localhost; style-src 'unsafe-inline' https: beepview://localhost; img-src data: \
+    blob: https: beepview://localhost; font-src data: https: beepview://localhost; media-src \
+    data: blob: https: beepview://localhost; connect-src https: beepview://localhost blob: data:; \
+    frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
+
+fn origin() -> PreviewOrigin {
+    PreviewOrigin(ORIGIN.into())
+}
+
 fn place() -> Place {
     Place::of("m1".into(), "/srv/project".into(), PAGE)
 }
@@ -75,11 +89,12 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
         at,
         "mockups/desktop/index.html".into(),
         None,
+        &origin(),
     );
     let page = done(&pages, &src);
     assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], PAGE_CSP);
     assert!(PAGE_CSP.contains("script-src"));
-    assert!(PAGE_CSP.contains(concat!("font-src data: https: ", preview_origin!())));
+    assert!(PAGE_CSP.contains("font-src data: https: beepview://localhost"));
     assert!(PAGE_CSP.ends_with("sandbox allow-scripts"));
     let url = url::Url::parse(&src).expect("preview URL");
     let asset = url.join("../mermaid.js").expect("relative URL");
@@ -116,6 +131,7 @@ fn preview_entry_paths_encode_spaces_and_percent_signs() {
         place(),
         "reports/100% done.html".into(),
         None,
+        &origin(),
     );
     assert!(src.ends_with("reports/100%25%20done.html"));
     assert_eq!(done(&pages, &src).body(), &with_pane_script(b"page"));
@@ -124,7 +140,13 @@ fn preview_entry_paths_encode_spaces_and_percent_signs() {
 #[test]
 fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
+    let src = pages.keep(
+        b"<p>hi</p>".to_vec(),
+        place(),
+        String::new(),
+        None,
+        &origin(),
+    );
     assert!(src.ends_with('/'), "relative links resolve under {src}");
     let page = done(&pages, &src);
     assert_eq!(page.status(), StatusCode::OK);
@@ -134,7 +156,7 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
         .expect("ASCII");
     assert!(csp.ends_with("sandbox allow-scripts"), "{csp}");
     assert!(
-        csp.contains(concat!("img-src data: blob: https: ", preview_origin!())),
+        csp.contains("img-src data: blob: https: beepview://localhost"),
         "{csp}"
     );
     // The URL without its slash still finds the page.
@@ -142,7 +164,7 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
         done(&pages, src.trim_end_matches('/')).status(),
         StatusCode::OK
     );
-    let missing = |path: &str| done(&pages, &format!("{}{path}", preview_origin!())).status();
+    let missing = |path: &str| done(&pages, &format!("{ORIGIN}{path}")).status();
     assert_eq!(missing("/not-a-token"), StatusCode::NOT_FOUND);
     assert_eq!(
         missing(&format!("/{}", Uuid::new_v4())),
@@ -162,6 +184,7 @@ async fn a_relative_image_is_read_from_beside_the_page() {
         place(),
         String::new(),
         None,
+        &origin(),
     );
     let image = fetch(&pages, &format!("{src}chart.png")).await;
     assert_eq!(image.status(), StatusCode::OK);
@@ -181,6 +204,7 @@ async fn a_page_lists_the_files_it_loaded_once_each() {
         place(),
         String::new(),
         None,
+        &origin(),
     );
     assert!(pages.loaded(&src).is_empty());
     fetch(&pages, &format!("{src}chart.png")).await;
@@ -193,17 +217,19 @@ async fn a_page_lists_the_files_it_loaded_once_each() {
             "/srv/project/reports/css/site.css"
         ]
     );
-    assert!(
-        pages
-            .loaded(concat!(preview_origin!(), "/not-a-token/"))
-            .is_empty()
-    );
+    assert!(pages.loaded(&format!("{ORIGIN}/not-a-token/")).is_empty());
 }
 
 #[test]
 fn a_path_out_of_the_folder_is_refused() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
+    let src = pages.keep(
+        b"<p>hi</p>".to_vec(),
+        place(),
+        String::new(),
+        None,
+        &origin(),
+    );
     for escape in [
         "%2e%2e/secret.txt",
         "..%2fsecret.txt",
@@ -237,7 +263,13 @@ fn files_resolve_under_the_page_folder() {
 #[tokio::test]
 async fn a_page_loads_a_bounded_number_of_files() {
     let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None);
+    let src = pages.keep(
+        b"<p>hi</p>".to_vec(),
+        place(),
+        String::new(),
+        None,
+        &origin(),
+    );
 
     const { assert!(MAX_PAGE_FILES > 100, "large mocks need more than 64 assets") };
     for _ in 0..MAX_PAGE_FILES {
@@ -271,16 +303,44 @@ fn pages_include_the_pane_script_after_their_doctype() {
 #[test]
 fn comparing_several_pages_keeps_the_primary_preview_available() {
     let pages = Pages::default();
-    let primary = pages.keep(b"primary".to_vec(), place(), String::new(), None);
+    let primary = pages.keep(b"primary".to_vec(), place(), String::new(), None, &origin());
     for _ in 0..=KEPT_PAGES {
         let comparison = pages.keep(
             b"comparison".to_vec(),
             place(),
             String::new(),
             Some(&primary),
+            &origin(),
         );
         assert_eq!(done(&pages, &comparison).status(), StatusCode::OK);
     }
     assert_eq!(done(&pages, &primary).status(), StatusCode::OK);
     assert_eq!(lock(&pages.kept).len(), KEPT_PAGES);
+}
+
+#[tokio::test]
+async fn the_page_policy_names_the_managed_origin() {
+    let origin = PreviewOrigin("https://beep.example.com/preview/".into());
+    let pages = Pages::default();
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, &origin);
+    assert!(
+        src.starts_with("https://beep.example.com/preview/"),
+        "{src}"
+    );
+    assert!(!src.contains("preview//"), "{src}");
+
+    // The web host strips its own path before it routes.
+    let served = src.replace("/preview/", "/");
+    let page = done(&pages, &served);
+    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("ASCII");
+    assert!(
+        csp.contains("img-src data: blob: https: https://beep.example.com/preview/;"),
+        "{csp}"
+    );
+    assert!(!csp.contains("beepview"), "{csp}");
+
+    fetch(&pages, &format!("{served}chart.png")).await;
+    assert_eq!(pages.loaded(&src), ["/srv/project/reports/chart.png"]);
 }

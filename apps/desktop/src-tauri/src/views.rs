@@ -214,7 +214,11 @@ fn files_heard(app: &AppHandle, machine: EndpointId, update: Update) {
     let wanted = views.wants().node_wanted(machine, &update.topic);
     let initial = update.initial;
 
-    match app.state::<FilesLive>().reserve(wanted, machine, &update) {
+    match app
+        .state::<App>()
+        .state::<FilesLive>()
+        .reserve(wanted, machine, &update)
+    {
         Reserve::Unfollowed => {
             return app
                 .state::<App>()
@@ -238,7 +242,7 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
     loop {
         let changed = changed_paths(&update);
         let ignored = ignored_paths(&update);
-        let views = files_live::read(&app, machine, &update.topic, &changed).await;
+        let views = files_live::read(&app.state::<App>(), machine, &update.topic, &changed).await;
         let events = app.state::<App>().state::<WindowOutbox>();
 
         if !views.is_empty() {
@@ -253,7 +257,11 @@ async fn files_read(app: AppHandle, machine: EndpointId, mut update: Update) {
             events.dispatch_node(update.clone());
         }
 
-        match app.state::<FilesLive>().next(machine, &update.topic) {
+        match app
+            .state::<App>()
+            .state::<FilesLive>()
+            .next(machine, &update.topic)
+        {
             Some(next) => update = next,
             None => return,
         }
@@ -695,10 +703,15 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             crate::center::usage::usage_get(app.state(), app.state(), false).await,
         ),
         "moves" => {
-            if let Ok(moves) = crate::agents::sessions::moves(app.state()).await {
+            if let Ok(moves) = crate::agents::sessions::moves(app.state::<App>().state()).await {
                 let pushed = crate::notices::pushed_moves(app);
                 views.extend(
-                    crate::agents::moving::progress_views(&app.state(), &moves, &pushed).await,
+                    crate::agents::moving::progress_views(
+                        &app.state::<App>().state(),
+                        &moves,
+                        &pushed,
+                    )
+                    .await,
                 );
             }
         }
@@ -726,7 +739,7 @@ async fn snapshot(app: &AppHandle, name: &'static str) -> Vec<View> {
             append(
                 &mut views,
                 "agent_accounts",
-                crate::agents::accounts::agent_accounts(app.state()).await,
+                crate::agents::accounts::agent_accounts(app.state::<App>().state()).await,
             );
         }
         _ => {}

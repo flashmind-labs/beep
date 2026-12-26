@@ -69,7 +69,7 @@ impl PaletteCache {
     pub(super) fn sessions(&self, app: &AppHandle) -> Vec<MachineSession> {
         let fleet = app.state::<Arc<Fleet>>();
         let rows = app.state::<Arc<SessionMirror>>().current();
-        let mut sessions = overlaid(app, &fleet, &rows);
+        let mut sessions = overlaid(&app.state::<beep_app::App>(), &fleet, &rows);
         app.state::<beep_app::App>()
             .state::<PaletteStore>()
             .read(|lists| {

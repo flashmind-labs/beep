@@ -1,13 +1,12 @@
 //! The user's instructions for every agent Beep runs, for the window's
 //! Instructions view: the editor and saved versions.
 
-use crate::{
-    beep::epoch_ms,
-    error::Result,
-    fleet::projects::{FleetState, desk},
-};
+use crate::host::State;
+use crate::{beep::epoch_ms, error::Result, fleet::projects::desk};
+use beep_fleet::Session;
 use beep_proto::InstructionsVersion;
 use serde::Serialize;
+use std::sync::Arc;
 
 /// One saved version as the view shows it.
 #[derive(Debug, Serialize)]
@@ -31,15 +30,13 @@ impl From<InstructionsVersion> for VersionRow {
 }
 
 /// The newest version, or `None` before the first save.
-#[tauri::command]
-pub async fn instructions_get(fleet: FleetState<'_>) -> Result<Option<VersionRow>> {
+pub async fn instructions_get(fleet: State<Arc<Session>>) -> Result<Option<VersionRow>> {
     Ok(desk(&fleet).await?.instructions().map(Into::into))
 }
 
 /// Saves `text` as the version after `base`.
-#[tauri::command]
 pub async fn instructions_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     text: String,
     base: Option<u32>,
     note: String,
@@ -52,8 +49,7 @@ pub async fn instructions_save(
 }
 
 /// Every version, newest first.
-#[tauri::command]
-pub async fn instructions_versions(fleet: FleetState<'_>) -> Result<Vec<VersionRow>> {
+pub async fn instructions_versions(fleet: State<Arc<Session>>) -> Result<Vec<VersionRow>> {
     let versions = desk(&fleet).await?.instructions_versions();
     Ok(versions.into_iter().map(Into::into).collect())
 }

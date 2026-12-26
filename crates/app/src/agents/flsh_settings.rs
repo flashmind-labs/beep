@@ -3,15 +3,18 @@
 //! every machine. The page sends plain text; it
 //! is parsed into the protocol's types here, and checked before it goes.
 
+use crate::host::State;
 use crate::{
     error::{DesktopError, Result},
-    fleet::projects::{FleetState, desk},
+    fleet::projects::desk,
 };
+use beep_fleet::Session;
 use beep_proto::{
     FlshAutoCompact, FlshModel, FlshModelRule, FlshQuantization, FlshSettings, FlshSort,
 };
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
 const ENDPOINTS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -179,14 +182,12 @@ fn parsed(names: &[String]) -> Result<Vec<FlshQuantization>> {
 }
 
 /// The user's flsh settings.
-#[tauri::command]
-pub async fn flsh_settings_get(fleet: FleetState<'_>) -> Result<Option<FlshView>> {
+pub async fn flsh_settings_get(fleet: State<Arc<Session>>) -> Result<Option<FlshView>> {
     Ok(Some(desk(&fleet).await?.flsh().into()))
 }
 
 /// Saves the user's flsh settings for every machine.
-#[tauri::command]
-pub async fn flsh_settings_save(fleet: FleetState<'_>, settings: FlshView) -> Result<()> {
+pub async fn flsh_settings_save(fleet: State<Arc<Session>>, settings: FlshView) -> Result<()> {
     let settings = FlshSettings::try_from(settings)?;
     Ok(desk(&fleet).await?.save_flsh(&settings).await?)
 }
@@ -197,7 +198,6 @@ pub async fn flsh_settings_save(fleet: FleetState<'_>, settings: FlshView) -> Re
 /// `/models/{vendor}/{model}/endpoints` API. For a vendor wildcard
 /// (`openrouter:vendor/*`), joins those of each of the vendor's models. For
 /// a blank model, returns OpenRouter's full `/providers` catalog.
-#[tauri::command]
 pub async fn flsh_openrouter_model_providers(model: String) -> Result<Vec<OpenRouterEndpointView>> {
     fetch_openrouter_endpoints(OPENROUTER_API_BASE, &model).await
 }

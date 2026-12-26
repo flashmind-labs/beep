@@ -1,11 +1,23 @@
 use super::*;
+
+/// The runtime a test's store spawns on, whether or not the test has one of its own.
+fn runtime() -> tokio::runtime::Handle {
+    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+        std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
+
+    RUNTIME.handle().clone()
+}
 use crate::agents::kept_folder::{IMAGES, image_file};
 use std::collections::VecDeque;
 
 fn starts() -> (tempfile::TempDir, PathBuf, Arc<Starts>) {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let kept = dir.path().join("starts");
-    let starts = Arc::new(Starts::load(kept.clone(), dir.path().join("cache")));
+    let starts = Arc::new(Starts::load(
+        kept.clone(),
+        dir.path().join("cache"),
+        runtime(),
+    ));
     (dir, kept, starts)
 }
 
@@ -279,7 +291,7 @@ fn a_start_sent_when_the_app_quit_comes_back_failed_and_a_waiting_one_runs() {
     starts.sync();
     drop(starts);
 
-    let again = Starts::load(kept, dir.path().join("cache"));
+    let again = Starts::load(kept, dir.path().join("cache"), runtime());
 
     assert_eq!(
         shown(&again, sent),

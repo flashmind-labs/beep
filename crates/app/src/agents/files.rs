@@ -3,23 +3,24 @@
 //! text or saved to Downloads, and files dropped on the session uploaded
 //! into the folder.
 
+use crate::host::{App, State, View};
 use crate::{
     agents::{
         file_reads::{Tree, tree_of},
         files_live::FilesLive,
         uploads::{Target, Uploads},
     },
-    chat::files::{file_name, free_name, gone},
     error::{DesktopError, Result},
-    fleet::{Fleet, Machines, files as direct, work_copy},
+    files::{file_name, free_name, gone},
+    fleet::{Fleet, files as direct, work_copy},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_mesh::machine::sessions::Reading;
 use beep_proto::SessionId;
 use beep_proto::{AGENT_FILE_CHUNK, AgentFileChunk, ListWorkTree, ReadWorkFile};
 use serde::Serialize;
+use std::sync::Arc;
 use std::{fs, path::PathBuf};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 /// The most of a file the text view shows.
@@ -62,11 +63,10 @@ pub(crate) async fn read_part(fleet: &Fleet, read: ReadWorkFile) -> Result<Agent
 
 // The arguments are the fields of the window's invoke call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_tree(
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    live: State<'_, FilesLive>,
+    window: View,
+    fleet: State<Arc<Fleet>>,
+    live: State<FilesLive>,
     machine_id: String,
     root: String,
     path: String,
@@ -94,9 +94,8 @@ pub async fn agent_tree(
 /// The BLAKE3 hash of each of `paths` in `root`, in base64, from the copy
 /// reads come from: `None` for a file not there, and `None` in all from a
 /// node from before the question, which the pane then checks by size.
-#[tauri::command]
 pub async fn agent_file_hashes(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     paths: Vec<String>,
@@ -117,9 +116,8 @@ pub async fn agent_file_hashes(
 }
 
 /// The first `TEXT_CAP` bytes of the file `path` in `root`, for the text view.
-#[tauri::command]
 pub async fn agent_tree_text(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
@@ -161,15 +159,14 @@ fn looks_binary(data: &[u8]) -> bool {
 
 /// Saves the file `path` in `root` to Downloads, under a name not taken
 /// there yet, and returns where it went.
-#[tauri::command]
 pub async fn agent_tree_save(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
 ) -> Result<PathBuf> {
-    let dir = crate::platform::saves_dir(&app.state::<beep_app::App>())?;
+    let dir = crate::platform::saves_dir(&app)?;
     let to = free_name(&dir, &file_name(&path));
     let chunk = u32::try_from(AGENT_FILE_CHUNK).map_err(anyhow::Error::from)?;
     let temporary = super::media::download_file(&dir, |offset| {
@@ -193,9 +190,8 @@ pub async fn agent_tree_save(
 
 /// Appends `data`, the part of upload `id` at `offset` of a file of `size`
 /// bytes, in base64, to the file the app stages for it.
-#[tauri::command]
 pub async fn agent_upload_stage(
-    uploads: State<'_, Uploads>,
+    uploads: State<Uploads>,
     id: Uuid,
     offset: u64,
     size: u64,
@@ -212,11 +208,10 @@ pub async fn agent_upload_stage(
 /// name. The path it went to. Progress comes as `agent-upload-progress`.
 // The arguments are the fields of the window's `invoke` call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_upload_send(
-    app: AppHandle,
-    fleet: Machines<'_>,
-    uploads: State<'_, Uploads>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
+    uploads: State<Uploads>,
     id: Uuid,
     machine_id: String,
     root: String,
@@ -236,16 +231,14 @@ pub async fn agent_upload_send(
 }
 
 /// Stops upload `id` and removes what it staged.
-#[tauri::command]
-pub async fn agent_upload_cancel(uploads: State<'_, Uploads>, id: Uuid) -> Result<()> {
+pub async fn agent_upload_cancel(uploads: State<Uploads>, id: Uuid) -> Result<()> {
     uploads.cancel(id).await;
     Ok(())
 }
 
 /// Removes a temporary upload from a new chat's draft.
-#[tauri::command]
 pub async fn agent_discard_draft_attachment(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     draft: SessionId,
     path: String,
@@ -254,9 +247,8 @@ pub async fn agent_discard_draft_attachment(
 }
 
 /// File browser edits require a direct mesh connection to the owning machine.
-#[tauri::command]
 pub async fn agent_tree_edit(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     action: beep_proto::node::agent::FileAction,
@@ -269,9 +261,8 @@ pub async fn agent_tree_edit(
 
 /// Reads up to `AGENT_FILE_CHUNK` bytes of `path` in `root` from `offset`,
 /// base64-encoded. Works on any node regardless of `media_mime`.
-#[tauri::command]
 pub async fn agent_tree_read_bytes(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
@@ -297,9 +288,8 @@ pub async fn agent_tree_read_bytes(
 }
 
 /// Replaces `path` in `root` with the decoded base64 `data`, preserving its permissions.
-#[tauri::command]
 pub async fn agent_tree_write_bytes(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
@@ -332,9 +322,8 @@ pub async fn agent_tree_write_bytes(
 
 /// Runs a streaming disk-backed CSV/TSV query (`Meta`, `Rows`, or `Search`)
 /// on the local copy when present, else over the mesh on the owning node.
-#[tauri::command]
 pub async fn agent_csv_query(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
@@ -350,9 +339,8 @@ pub async fn agent_csv_query(
 }
 
 /// Resolves code definitions on the owning machine via an installed language server.
-#[tauri::command]
 pub async fn agent_lsp_definition(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     path: String,
@@ -369,10 +357,9 @@ pub async fn agent_lsp_definition(
 }
 
 /// Saves a selection, including folders, under one new folder in Downloads.
-#[tauri::command]
 pub async fn agent_tree_save_many(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     paths: Vec<String>,
@@ -405,10 +392,7 @@ pub async fn agent_tree_save_many(
         return Err(DesktopError::BadRequest("Invalid selection path".into()));
     }
 
-    let to = free_name(
-        &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
-        "Files",
-    );
+    let to = free_name(&crate::platform::saves_dir(&app)?, "Files");
     fs::create_dir(&to).map_err(anyhow::Error::from)?;
     let selected: HashSet<_> = paths.iter().cloned().collect();
     let mut queue: VecDeque<String> = paths

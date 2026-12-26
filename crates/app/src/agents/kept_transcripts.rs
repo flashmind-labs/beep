@@ -5,6 +5,7 @@
 //! folder, beside the kept views; the newest `MAX_SESSIONS` stay, within
 //! `MAX_BYTES`. One thread does all the disk work, in the order asked.
 
+use crate::host::State;
 use crate::{
     error::{DesktopError, Result},
     store::{spawn_worker, write_part},
@@ -21,7 +22,6 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant, SystemTime},
 };
-use tauri::State;
 use tokio::sync::oneshot;
 
 /// The most sessions kept; writing another drops the oldest written.
@@ -47,10 +47,10 @@ pub struct KeptTranscript {
 
 /// One session, as the commands name it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SessionKey {
-    pub(crate) machine_id: String,
-    pub(crate) agent: String,
-    pub(crate) session: SessionId,
+pub struct SessionKey {
+    pub machine_id: String,
+    pub agent: String,
+    pub session: SessionId,
 }
 
 type Job = Box<dyn FnOnce(&mut Store) + Send>;
@@ -91,7 +91,7 @@ impl KeptTranscripts {
     }
 
     /// The page and cursor kept for `key`, or `None`.
-    pub(crate) async fn read(&self, key: SessionKey) -> Result<Option<KeptTranscript>> {
+    pub async fn read(&self, key: SessionKey) -> Result<Option<KeptTranscript>> {
         self.ask(move |store| store.read(&key)).await
     }
 
@@ -217,9 +217,8 @@ fn remove(file: &Path) {
 }
 
 /// The page and cursor kept for a session, or `None`.
-#[tauri::command]
 pub async fn transcript_kept(
-    kept: State<'_, Arc<KeptTranscripts>>,
+    kept: State<Arc<KeptTranscripts>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -233,9 +232,8 @@ pub async fn transcript_kept(
 }
 
 /// Drops what was kept of a session, when it is deleted.
-#[tauri::command]
 pub async fn transcript_forget(
-    kept: State<'_, Arc<KeptTranscripts>>,
+    kept: State<Arc<KeptTranscripts>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -253,10 +251,10 @@ const AGENT_SHOWN_FOR: Duration = Duration::from_secs(12);
 
 /// The coding-agent session each webview's session view last read, and when, by webview label.
 #[derive(Debug, Default)]
-pub(crate) struct AgentsShown(Mutex<HashMap<String, (String, String, SessionId, Instant)>>);
+pub struct AgentsShown(Mutex<HashMap<String, (String, String, SessionId, Instant)>>);
 
 impl AgentsShown {
-    pub(crate) fn read(
+    pub fn read(
         &self,
         label: &str,
         machine_id: &str,
@@ -270,11 +268,11 @@ impl AgentsShown {
         );
     }
 
-    pub(crate) fn clear(&self, label: &str) {
+    pub fn clear(&self, label: &str) {
         crate::store::lock(&self.0).remove(label);
     }
 
-    pub(crate) fn shows(&self, labels: &[&str], key: &AgentNoticeKey, now: Instant) -> bool {
+    pub fn shows(&self, labels: &[&str], key: &AgentNoticeKey, now: Instant) -> bool {
         let views = crate::store::lock(&self.0);
         labels.iter().any(|label| {
             views

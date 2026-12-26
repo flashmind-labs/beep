@@ -339,6 +339,7 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
             .sessions(),
     );
     let claude = app
+        .state::<beep_app::App>()
         .state::<agents::accounts::ClaudeSignIn>()
         .stop_and_wait();
     let gh = app
@@ -374,8 +375,8 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
     app.state::<Arc<store::view_cache::ViewCache>>().flush();
     backend.state::<Arc<UiStorage>>().flush();
     backend.state::<Arc<ViewMemory>>().flush();
-    app.state::<Arc<agents::outbox::Outbox>>().sync();
-    app.state::<Arc<agents::starts::Starts>>().sync();
+    backend.state::<Arc<agents::outbox::Outbox>>().sync();
+    backend.state::<Arc<agents::starts::Starts>>().sync();
     #[cfg(desktop)]
     beep_node::kill_tasks();
 }

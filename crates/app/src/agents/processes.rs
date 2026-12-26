@@ -1,25 +1,22 @@
 //! Commands left running by a session, stopped on its own machine,
 //! and the process of a session started outside Beep, ended to continue it here.
 
+use crate::fleet::Fleet;
+use crate::host::{App, State};
 use crate::{
     error::{DesktopError, Result},
-    fleet::{
-        Machines,
-        jobs::{FAST_JOB_WAIT, JobKind},
-    },
+    fleet::jobs::{FAST_JOB_WAIT, JobKind},
 };
-use beep_app::App;
 use beep_mesh::MeshError;
 use beep_proto::node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest};
 use beep_proto::{RoutineId, SessionId};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
 use tokio::time::{error::Elapsed, timeout};
 
-#[tauri::command]
 pub async fn agent_stop_process(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
     pid: u32,
@@ -31,7 +28,7 @@ pub async fn agent_stop_process(
     fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet_arc,
             machine,
             JobKind::StopProcess { session, pid },
@@ -42,9 +39,8 @@ pub async fn agent_stop_process(
 }
 
 /// Cancels routine `id` of `session` on its machine.
-#[tauri::command]
 pub async fn agent_cancel_routine(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
     id: RoutineId,
@@ -86,9 +82,8 @@ pub async fn agent_cancel_routine(
 
 /// Ends the process running `agent`'s session `session` outside Beep, which
 /// its machine finds itself, so the session continues here.
-#[tauri::command]
 pub async fn agent_close_external(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -130,9 +125,8 @@ pub async fn agent_close_external(
 
 /// Stops Docker container `id` that session `session` started, keeping it.
 /// Docker gives it ten seconds to end before it kills it.
-#[tauri::command]
 pub async fn agent_stop_container(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
     id: String,

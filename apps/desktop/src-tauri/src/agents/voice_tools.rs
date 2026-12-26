@@ -12,6 +12,7 @@ use crate::{
         session_mirror::SessionMirror,
     },
 };
+use beep_app::App;
 use beep_fleet::Session as ProjectSession;
 use beep_node::tags::own_words;
 use beep_proto::{
@@ -23,7 +24,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
-use tauri::{AppHandle, Manager, Window};
+use tauri::{Manager, Window};
 
 const MAX_LIST_ROWS: usize = 30;
 const DEFAULT_TRANSCRIPT_LAST: u32 = 10;
@@ -41,7 +42,8 @@ pub async fn voice_tool_run(
     name: String,
     arguments: Value,
 ) -> Result<String> {
-    let app = window.app_handle();
+    let app = window.state::<App>();
+    let app = app.inner();
     let out = match name.as_str() {
         "list_machines" => list_machines(app, fleet.inner()).await?,
         "list_projects" => list_projects(projects.inner(), &arguments).await?,
@@ -56,7 +58,7 @@ pub async fn voice_tool_run(
     Ok(cap_chars(&out, MAX_OUTPUT_CHARS))
 }
 
-async fn current_sessions(app: &AppHandle, fleet: &Arc<Fleet>) -> Vec<SessionRow> {
+async fn current_sessions(app: &App, fleet: &Arc<Fleet>) -> Vec<SessionRow> {
     let rows = app
         .state::<Arc<SessionMirror>>()
         .rows_of_launch(fleet)
@@ -64,7 +66,7 @@ async fn current_sessions(app: &AppHandle, fleet: &Arc<Fleet>) -> Vec<SessionRow
     overlaid_rows(app, fleet, &rows)
 }
 
-async fn list_machines(app: &AppHandle, fleet: &Arc<Fleet>) -> Result<String> {
+async fn list_machines(app: &App, fleet: &Arc<Fleet>) -> Result<String> {
     let mesh = fleet.mesh();
     let machines: Vec<_> = fleet
         .status()
@@ -218,7 +220,7 @@ async fn list_projects(projects: &Arc<ProjectSession>, args: &Value) -> Result<S
 }
 
 async fn list_sessions(
-    app: &AppHandle,
+    app: &App,
     fleet: &Arc<Fleet>,
     projects: &Arc<ProjectSession>,
     args: &Value,
@@ -328,7 +330,7 @@ async fn list_sessions(
     Ok(lines.join("\n"))
 }
 
-async fn read_session(app: &AppHandle, fleet: &Arc<Fleet>, args: &Value) -> Result<String> {
+async fn read_session(app: &App, fleet: &Arc<Fleet>, args: &Value) -> Result<String> {
     let Some(target) = str_arg(args, "session") else {
         return Ok("Give a session id or title to read.".to_owned());
     };
@@ -445,7 +447,7 @@ async fn list_project_threads(projects: &Arc<ProjectSession>, args: &Value) -> R
 }
 
 async fn send_to_session(
-    app: &AppHandle,
+    app: &App,
     window: &Window,
     fleet: &Arc<Fleet>,
     args: &Value,
@@ -513,7 +515,7 @@ async fn send_to_session(
 }
 
 async fn answer_session(
-    app: &AppHandle,
+    app: &App,
     window: &Window,
     fleet: &Arc<Fleet>,
     args: &Value,

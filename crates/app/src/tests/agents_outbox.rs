@@ -1,4 +1,12 @@
 use super::*;
+
+/// The runtime a test's store spawns on, whether or not the test has one of its own.
+fn runtime() -> tokio::runtime::Handle {
+    static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+        std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("a runtime"));
+
+    RUNTIME.handle().clone()
+}
 use crate::agents::kept_folder::{IMAGES, image_file};
 use std::collections::VecDeque;
 use std::fs;
@@ -14,7 +22,7 @@ fn key(session: &str) -> SessionKey {
 fn outbox() -> (tempfile::TempDir, PathBuf, Outbox) {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let kept = dir.path().join("outbox");
-    let outbox = Outbox::load(kept.clone(), dir.path().join("cache"));
+    let outbox = Outbox::load(kept.clone(), dir.path().join("cache"), runtime());
     (dir, kept, outbox)
 }
 
@@ -504,7 +512,7 @@ fn a_message_still_reading_when_beep_quit_fails_with_its_words_kept() {
     outbox.sync();
     drop(outbox);
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
 
     let rows = again.read(|held| held.rows(&key("s1")));
     assert_eq!(rows.len(), 1);
@@ -575,7 +583,7 @@ fn every_message_kept_from_before_a_restart_is_checked_before_it_goes_again() {
     outbox.sync();
     drop(outbox);
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
     assert_eq!(texts(&again, "s1"), ["first", "second"]);
     assert_eq!(again.read(Held::waiting), [key("s1")]);
     let first = again
@@ -608,7 +616,7 @@ fn images_are_cached_and_go_with_their_message() {
     assert_eq!(fs::read_to_string(&file).expect("the image"), "aGVsbG8=");
     assert!(!kept.join(IMAGES).exists());
 
-    let again = Outbox::load(kept, cache);
+    let again = Outbox::load(kept, cache, runtime());
     let (message, _) = again.with(|held| held.take(id)).expect("taken");
     assert_eq!(&*message.images[0].data, "aGVsbG8=");
     again.sync();
@@ -628,7 +636,7 @@ fn an_image_queued_before_the_cache_move_can_still_be_loaded() {
     let cache = dir.path().join("cache");
     let legacy = kept.join(IMAGES);
     fs::rename(cache.join(IMAGES), &legacy).unwrap();
-    let again = Outbox::load(kept, cache);
+    let again = Outbox::load(kept, cache, runtime());
     let (message, _) = again.with(|held| held.take(id)).expect("taken");
     assert_eq!(&*message.images[0].data, "aGVsbG8=");
     again.sync();
@@ -1239,7 +1247,7 @@ fn the_redirect_to_a_resumed_session_survives_a_restart_while_its_messages_are_k
     outbox.with(|held| held.resumed(0, "s2".into()));
     outbox.sync();
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
 
     assert_eq!(again.read(|held| held.resolve(&key("s1"))), key("s2"));
     assert_eq!(again.read(|held| held.listed(&key("s1"))).rows.len(), 1);
@@ -1326,7 +1334,7 @@ fn files_not_uploaded_yet_survive_a_restart_and_are_not_read_as_sent() {
     outbox.with(|held| held.begin(&key("s1")));
     outbox.sync();
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
     let (message, _) = again.with(|held| held.take(id)).expect("taken");
 
     assert_eq!(&*message.files[0].data, "aGVsbG8=");
@@ -1349,7 +1357,7 @@ fn a_file_lost_from_the_cache_fails_its_message_instead_of_sending_it_without() 
     )
     .unwrap();
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
     let rows = again.read(|held| held.rows(&key("s1")));
 
     assert_eq!(rows[0].state, "failed");
@@ -1522,7 +1530,7 @@ fn a_resume_cut_short_by_a_restart_fails_its_message_and_those_behind_instead_of
     outbox.with(|held| held.begin(&key("s1")));
     outbox.sync();
 
-    let again = Outbox::load(kept, dir.path().join("cache"));
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
     let rows = again.read(|held| held.rows(&key("s1")));
 
     assert_eq!(rows.len(), 2);

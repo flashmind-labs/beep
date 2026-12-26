@@ -5,7 +5,9 @@ use crate::{error::DesktopError, platform};
 use anyhow::Context;
 use beep_app::{
     App, Body, Call, Channel, ChannelMaker, Dirs, HostEvent, OpenTarget, Ran, Reply, Sink, View,
-    settings::app::HostFacts, store::ui_storage::UiStorage,
+    agents::artifacts::{Pages, PreviewOrigin},
+    settings::app::HostFacts,
+    store::ui_storage::UiStorage,
 };
 use serde_json::{Map, Value, value::RawValue};
 use std::{str::FromStr, sync::Arc};
@@ -51,6 +53,10 @@ pub(crate) fn start(handle: &AppHandle) -> anyhow::Result<App> {
 
     let app = App::new(dirs, events);
     app.manage(handle.clone());
+    app.manage(Pages::default());
+    app.manage(PreviewOrigin(
+        crate::navigation::preview_origin!().to_owned(),
+    ));
     app.manage(HostFacts {
         version: handle.package_info().version.to_string(),
         autostart,

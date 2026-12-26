@@ -1,5 +1,6 @@
 //! The backend of Beep's app, for any host. It does not know Tauri.
 
+pub mod agents;
 pub mod beep;
 mod commands;
 mod disk;

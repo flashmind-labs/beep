@@ -87,7 +87,14 @@ fn open(app: &AppHandle, target: CenterTarget) {
 /// answer to a question the session no longer asks, as a conflict.
 pub(crate) async fn answer_agent(app: &AppHandle, key: AgentNoticeKey, allow: bool) -> Result<()> {
     let fleet = app.state::<Arc<Fleet>>().inner().clone();
-    outbox::answer(app, &fleet, "", &key, notify::agent_reply(allow).to_owned()).await
+    outbox::answer(
+        &app.state::<App>(),
+        &fleet,
+        "",
+        &key,
+        notify::agent_reply(allow).to_owned(),
+    )
+    .await
 }
 
 /// Routes what the machines of the mesh send.
@@ -176,6 +183,7 @@ fn agent_notice(
     }
 
     let shown = app
+        .state::<beep_app::App>()
         .state::<crate::agents::kept_transcripts::AgentsShown>()
         .shows(&on_screen, key, Instant::now());
     let unread = notes::agent_notice(

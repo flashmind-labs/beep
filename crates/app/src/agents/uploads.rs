@@ -7,6 +7,7 @@
 mod gate;
 
 use super::file_cache::FileCache;
+use crate::host::App;
 use crate::{
     error::{DesktopError, Result},
     fleet::{
@@ -43,7 +44,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter};
 use tokio::{
     fs,
     io::{AsyncReadExt, AsyncWriteExt},
@@ -87,16 +87,16 @@ struct UploadProgress {
 
 /// What the app keeps of its uploads: the store they are served from, the
 /// grants that let a node fetch them and the ones running.
-pub(crate) struct Uploads {
+pub struct Uploads {
     dir: PathBuf,
-    pub(crate) cache: Arc<FileCache>,
+    pub cache: Arc<FileCache>,
     grants: Arc<Grants>,
     running: Mutex<HashMap<Uuid, CancellationToken>>,
 }
 
 /// Serves the app's blobs on `UPLOAD_ALPN`.
 #[derive(Clone)]
-pub(crate) struct UploadServer {
+pub struct UploadServer {
     cache: Arc<FileCache>,
 }
 
@@ -104,7 +104,7 @@ impl Uploads {
     /// The uploads of an app whose files are kept in `dir`. Runs inside a
     /// Tokio runtime: the gate is a task. Files staged by a run before this
     /// one belong to no upload and go.
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf) -> Self {
         if let Err(e) = std::fs::remove_dir_all(dir.join(STAGED))
             && e.kind() != std::io::ErrorKind::NotFound
         {
@@ -121,7 +121,7 @@ impl Uploads {
         }
     }
 
-    pub(crate) fn server(&self) -> UploadServer {
+    pub fn server(&self) -> UploadServer {
         UploadServer {
             cache: self.cache.clone(),
         }
@@ -181,7 +181,7 @@ impl Uploads {
     /// Uploads the staged file of `id` to `to`; the path it went to.
     pub(crate) async fn send(
         &self,
-        app: &AppHandle,
+        app: &App,
         fleet: &Fleet,
         id: Uuid,
         to: &Target,
@@ -202,7 +202,7 @@ impl Uploads {
 
     async fn run(
         &self,
-        app: &AppHandle,
+        app: &App,
         fleet: &Fleet,
         id: Uuid,
         staged: &Path,
@@ -242,7 +242,7 @@ impl Uploads {
     /// it fetched anything.
     async fn blob(
         &self,
-        app: &AppHandle,
+        app: &App,
         fleet: &Fleet,
         id: Uuid,
         staged: &Path,
@@ -370,7 +370,7 @@ async fn fetch(
 
 /// Tells the window how far upload `id` has come, as the grant counts the
 /// bytes the node fetched, at most every `PROGRESS_EVERY`.
-async fn progress(app: AppHandle, id: Uuid, size: u64, mut sent: watch::Receiver<u64>) {
+async fn progress(app: App, id: Uuid, size: u64, mut sent: watch::Receiver<u64>) {
     while sent.changed().await.is_ok() {
         let done = watched::read_and_update(&mut sent, |sent| *sent);
         tell(&app, id, done, size);
@@ -383,7 +383,7 @@ async fn progress(app: AppHandle, id: Uuid, size: u64, mut sent: watch::Receiver
     }
 }
 
-fn tell(app: &AppHandle, id: Uuid, done: u64, size: u64) {
+fn tell(app: &App, id: Uuid, done: u64, size: u64) {
     if let Err(e) = app.emit("agent-upload-progress", UploadProgress { id, done, size }) {
         log::debug!("could not tell an upload's progress: {e}");
     }
@@ -392,7 +392,7 @@ fn tell(app: &AppHandle, id: Uuid, done: u64, size: u64) {
 /// Writes the staged file to the machine a part at a time, as nodes from
 /// before blob uploads read it.
 async fn parts(
-    app: &AppHandle,
+    app: &App,
     fleet: &Fleet,
     id: Uuid,
     staged: &Path,

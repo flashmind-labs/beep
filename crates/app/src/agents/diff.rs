@@ -1,6 +1,8 @@
 //! The diff viewer: what changed in a coding agent session's checkout, read
 //! by the node where the checkout is.
 
+use crate::fleet::Fleet;
+use crate::host::{State, View};
 use crate::{
     agents::{
         file_reads::{Places, places_of},
@@ -8,7 +10,6 @@ use crate::{
     },
     error::Result,
     fleet::{
-        Machines,
         agents::{self as agent_nodes, PlaceAsk},
         files as direct,
     },
@@ -18,16 +19,15 @@ use beep_proto::{
     SessionId,
     node::agent::{AgentCommand, DiffAsk, Worktree},
 };
-use tauri::{State, WebviewWindow};
+use std::sync::Arc;
 
 /// What changed in the session folder `root` on `machine_id`, against its
 /// default branch, uncommitted and untracked changes in; with `uncommitted`,
 /// against HEAD (`@` to git, which no `origin/` copy shadows). `only` asks
 /// for those files in full, past the caps.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri exposes each argument to the web view.
 pub async fn work_diff(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     root: String,
     only: Vec<String>,
@@ -50,11 +50,10 @@ pub async fn work_diff(
 
 /// Where the sessions `asks` on `machine_id` work, each from its machine:
 /// the checkout, whether it is a linked worktree, the branch.
-#[tauri::command]
 pub async fn agent_places(
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    live: State<'_, FilesLive>,
+    window: View,
+    fleet: State<Arc<Fleet>>,
+    live: State<FilesLive>,
     machine_id: String,
     asks: Vec<PlaceAsk>,
 ) -> Result<Places> {
@@ -74,9 +73,8 @@ pub async fn agent_places(
 
 /// The slash commands and skills the running session `session` offers on
 /// `machine_id`. Empty for a machine outside the mesh.
-#[tauri::command]
 pub async fn agent_commands(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
 ) -> Result<Vec<AgentCommand>> {
@@ -89,11 +87,10 @@ pub async fn agent_commands(
 /// The worktrees of the repository holding the session folder `folder` on
 /// `machine_id`, each saying whether `session` made it. Empty for a machine
 /// outside the mesh.
-#[tauri::command]
 pub async fn agent_worktrees(
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    live: State<'_, FilesLive>,
+    window: View,
+    fleet: State<Arc<Fleet>>,
+    live: State<FilesLive>,
     machine_id: String,
     folder: String,
     session: Option<SessionId>,

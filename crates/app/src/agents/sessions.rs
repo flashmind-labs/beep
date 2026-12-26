@@ -2,6 +2,7 @@
 //! window's agent views: which machines can run one, starting one and
 //! reading one in full. `steer` steers it, `media` reads its files.
 
+use crate::host::{App, State, View};
 use crate::{
     agents::{
         kept_folder::PastedImage,
@@ -12,10 +13,10 @@ use crate::{
     },
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines, agents as direct,
+        Fleet, agents as direct,
         asked::{BEFORE_SET_DEVICE, ORDER_LIMIT, READ_LIMIT, SMALL_LIMIT, newer_than},
         jobs::{FAST_JOB_WAIT, JobKind},
-        projects::{FleetState, desk},
+        projects::desk,
         session_lists::{SessionLists, SessionRow},
         session_mirror::{SessionMirror, StartId},
         work_copy,
@@ -23,7 +24,7 @@ use crate::{
     markdown,
     projects::known,
 };
-use beep_app::App;
+use beep_fleet::Session;
 use beep_mesh::machine::sessions::{self, NodeWork};
 use beep_node::tags::own_words;
 use beep_proto::SessionId;
@@ -37,7 +38,6 @@ use beep_proto::{
 use iroh::EndpointId;
 use serde::Serialize;
 use std::{str::FromStr, sync::Arc, time::Instant};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::broadcast;
 
 #[derive(Debug, Serialize)]
@@ -227,8 +227,7 @@ impl From<AgentSessionView> for SessionPage {
     }
 }
 
-#[tauri::command]
-pub async fn agent_sessions(app: AppHandle, fleet: Machines<'_>) -> Result<Vec<SessionRow>> {
+pub async fn agent_sessions(app: App, fleet: State<Arc<Fleet>>) -> Result<Vec<SessionRow>> {
     let rows = app
         .state::<Arc<SessionMirror>>()
         .rows_of_launch(&fleet)
@@ -263,10 +262,9 @@ pub(crate) fn machine_matches(wanted: &str, id: &str, name: &str) -> bool {
 /// Finds a session by id (and optional machine name or id) so chat links can
 /// open sessions that are not in the active sidebar list. Checks the session
 /// mirror, the desktop search index copies, and then online machines.
-#[tauri::command]
 pub async fn agent_session_find(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     session: SessionId,
     machine: Option<String>,
     prefer_machine_id: Option<String>,
@@ -333,13 +331,8 @@ pub async fn agent_session_find(
 
     // 2. Check desktop search index copies (instant, includes archived & offline machines).
     #[cfg(desktop)]
-    if let Some((peer, found_id, activity_ms, meta)) = crate::palette_store::copies::find_session(
-        &app.state::<beep_app::App>(),
-        &session,
-        target_ep,
-        prefer_ep,
-    )
-    .await
+    if let Some((peer, found_id, activity_ms, meta)) =
+        crate::palette_store::copies::find_session(&app, &session, target_ep, prefer_ep).await
         && let Some(found) = crate::palette_store::indexed_session(
             peer.to_string(),
             fleet.host_of(peer).name,
@@ -389,9 +382,8 @@ pub async fn agent_session_find(
 }
 
 /// Saves the user's title independently of the agent's generated title.
-#[tauri::command]
 pub async fn agent_title_save(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -406,7 +398,7 @@ pub async fn agent_title_save(
 /// Tells the windows of each title saved here or on another app, with the
 /// session and the title it shows (the agent's own once the user's is cleared), so an open
 /// session retitles in place.
-pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
+pub async fn follow_titles(app: App, fleet: Arc<Fleet>) {
     loop {
         let mesh = match fleet.ready().await {
             Ok(mesh) => mesh,
@@ -446,12 +438,9 @@ pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
             }
 
             let slot = format!("{}:{}", retitled.machine_id, retitled.session);
-            if let Err(e) = crate::store::on_screen::emit_keyed(
-                &app.state::<App>(),
-                "agent-title-changed",
-                slot,
-                retitled,
-            ) {
+            if let Err(e) =
+                crate::store::on_screen::emit_keyed(&app, "agent-title-changed", slot, retitled)
+            {
                 log::warn!("could not tell the windows a session title changed: {e}");
             }
         }
@@ -464,9 +453,8 @@ pub(crate) async fn follow_titles(app: AppHandle, fleet: Arc<Fleet>) {
 /// prompt. `assistant` starts the home assistant.
 // The arguments are the fields of the window's `invoke` call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_start(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: Option<String>,
     agent: Option<String>,
     cwd: Option<String>,
@@ -503,9 +491,8 @@ pub async fn agent_start(
 
 /// The models `agent` can run on `machine_id`; failures retain their context
 /// for the picker and the local log.
-#[tauri::command]
 pub async fn agent_models(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
 ) -> Result<Option<AgentModels>> {
@@ -538,9 +525,8 @@ pub async fn agent_models(
 
 /// Resumes a session that ran outside Beep, as a project lists it; it then
 /// runs as one Beep started.
-#[tauri::command]
 pub async fn agent_resume(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -584,18 +570,16 @@ pub(crate) async fn resume_session(
 }
 
 /// Whether this Mac can ask the machine to delete sessions: it is in the mesh.
-#[tauri::command]
-pub fn agent_deletable(fleet: Machines<'_>, machine_id: String) -> bool {
+pub fn agent_deletable(fleet: State<Arc<Fleet>>, machine_id: String) -> bool {
     fleet.member(&machine_id).is_some()
 }
 
 /// Deletes an ended session's conversation from the machine for good. Only a
 /// machine in the mesh can: the node does it, and refuses one that still
 /// runs, so the page offers Close first.
-#[tauri::command]
 pub async fn agent_delete(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -607,7 +591,7 @@ pub async fn agent_delete(
     fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet_arc,
             machine,
             JobKind::DeleteSession {
@@ -621,9 +605,7 @@ pub async fn agent_delete(
     app.state::<Arc<SessionMirror>>()
         .deleted(&machine_id, &session);
     fleet.projections().forget_session(machine, &session);
-    app.state::<App>()
-        .state::<SessionLists>()
-        .forget(machine, session);
+    app.state::<SessionLists>().forget(machine, session);
 
     Ok(())
 }
@@ -660,12 +642,11 @@ impl From<DesktopError> for ViewError {
 /// the `last` entries before that entry, to load older ones.
 // The arguments are the fields of the window's `invoke` call.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 pub async fn agent_view(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    shown: State<'_, AgentsShown>,
+    app: App,
+    window: View,
+    fleet: State<Arc<Fleet>>,
+    shown: State<AgentsShown>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -688,7 +669,7 @@ pub async fn agent_view(
         &session,
         Instant::now(),
     );
-    crate::notes::agent_viewed(&app.state::<beep_app::App>(), &machine_id, &agent, &session);
+    crate::notes::agent_viewed(&app, &machine_id, &agent, &session);
     let request = GetAgentSession {
         machine_id,
         agent,
@@ -735,13 +716,8 @@ pub async fn agent_view(
     let mirrored = overlaid(&app, &fleet, &rows)
         .iter()
         .any(|s| s.machine_id == view.session.machine_id && s.id == view.session.id);
-    app.state::<beep_app::App>()
-        .state::<crate::palette_store::PaletteStore>()
-        .found_session(
-            &app.state::<beep_app::App>(),
-            view.session.clone(),
-            mirrored,
-        );
+    app.state::<crate::palette_store::PaletteStore>()
+        .found_session(&app, view.session.clone(), mirrored);
     Ok(view.into())
 }
 
@@ -755,9 +731,8 @@ pub struct OlderPage {
 
 /// The newest `last` entries of a session, or the entries before `before`.
 /// Reads only the transcript, without marking the session as viewed.
-#[tauri::command]
 pub async fn agent_older(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -792,9 +767,8 @@ pub async fn agent_older(
 
 /// The folder on this Mac for a session's folder, to open in an editor; `None`
 /// when this Mac does not have it.
-#[tauri::command]
 pub async fn session_folder_here(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     cwd: String,
 ) -> Result<Option<String>> {
@@ -813,9 +787,8 @@ pub enum KeptDevice {
     Unsupported,
 }
 
-#[tauri::command]
 pub async fn agent_device(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -860,9 +833,8 @@ impl From<AgentSessionModes> for ModesRow {
 
 /// The modes of a Beep session and the plan it waits on approval of; `None`
 /// from a machine too old to say.
-#[tauri::command]
 pub async fn agent_modes(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -889,9 +861,8 @@ pub async fn agent_modes(
 
 /// The commands a Beep session's agent has in the background, oldest
 /// first; none from a node too old to say.
-#[tauri::command]
 pub async fn agent_tasks(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -917,10 +888,9 @@ pub async fn agent_tasks(
 }
 
 /// Moves a closed conversation to a project folder on its current machine.
-#[tauri::command]
 pub async fn agent_relocate(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -933,7 +903,7 @@ pub async fn agent_relocate(
     fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet_arc,
             machine,
             JobKind::RelocateSession {
@@ -945,7 +915,7 @@ pub async fn agent_relocate(
         )
         .await?;
     // The settled job lists the machine again and has the lists ask it.
-    crate::fleet::view_signal::poke_home(&app.state::<App>());
+    crate::fleet::view_signal::poke_home(&app);
     Ok(())
 }
 
@@ -977,7 +947,7 @@ impl From<SessionMove> for MoveView {
 }
 
 /// The moves in the mesh: the latest record of each session.
-pub(crate) async fn moves(fleet: FleetState<'_>) -> Result<Vec<MoveView>> {
+pub async fn moves(fleet: State<Arc<Session>>) -> Result<Vec<MoveView>> {
     Ok(desk(&fleet)
         .await?
         .moves()
@@ -988,9 +958,8 @@ pub(crate) async fn moves(fleet: FleetState<'_>) -> Result<Vec<MoveView>> {
 
 /// Has the node of the running session `manager` on `manager_machine` make
 /// `session`, which runs on `machine`, its child.
-#[tauri::command]
 pub async fn agent_adopt(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     manager: SessionId,
     machine: String,

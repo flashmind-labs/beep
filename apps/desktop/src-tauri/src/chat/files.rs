@@ -4,7 +4,7 @@
 use super::clipboard::ImageClipboard;
 use crate::error::{DesktopError, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(crate) use beep_app::files::{GONE, file_name, free_name, gone, image_mime};
+pub(crate) use beep_app::files::{file_name, free_name, image_mime};
 use std::{fs, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 

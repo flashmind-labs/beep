@@ -1,6 +1,8 @@
 //! Steering a running coding-agent session: a prompt with pasted images, a
 //! message for the running turn, switching model, cancel and close.
 
+use crate::fleet::Fleet;
+use crate::host::{App, State, View};
 use crate::{
     agents::{
         kept_transcripts::SessionKey,
@@ -10,21 +12,18 @@ use crate::{
     },
     error::{DesktopError, Result},
     fleet::{
-        Machines,
         asked::{BEFORE_SET_DEVICE, newer_than},
         session_mirror::{StartId, closed},
     },
 };
-use beep_app::App;
 use beep_proto::{AgentSteer, SessionId, node::agent::SessionDevice};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use std::sync::Arc;
 
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_steer(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: Machines<'_>,
+    app: App,
+    window: View,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -72,7 +71,7 @@ pub async fn agent_steer(
         outbox::send_order(&app, window.label(), key, kind).await?;
 
         if close {
-            closed(&app.state::<App>(), &machine_id, &session);
+            closed(&app, &machine_id, &session);
         }
 
         return Ok(Vec::new());
@@ -98,7 +97,11 @@ pub async fn agent_steer(
     Ok(keys)
 }
 
-fn actor_order(fleet: &Machines<'_>, machine_id: &str, steer: &Steer) -> Result<Option<OrderKind>> {
+fn actor_order(
+    fleet: &State<Arc<Fleet>>,
+    machine_id: &str,
+    steer: &Steer,
+) -> Result<Option<OrderKind>> {
     if matches!(
         steer,
         Steer::DropSteers { .. } | Steer::Prompt { .. } | Steer::InTurn { .. }

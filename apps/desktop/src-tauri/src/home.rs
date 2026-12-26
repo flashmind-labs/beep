@@ -52,7 +52,14 @@ pub async fn center_answer_agent(
         machine_name: String::new(),
     };
 
-    crate::agents::outbox::answer(window.app_handle(), &fleet, window.label(), &key, reply).await
+    crate::agents::outbox::answer(
+        &window.state::<beep_app::App>(),
+        &fleet,
+        window.label(),
+        &key,
+        reply,
+    )
+    .await
 }
 
 /// Answers the question ask note `id` is about, as Allow and Deny on its
@@ -197,7 +204,7 @@ pub async fn center_home(app: AppHandle) -> Result<HomeView> {
         mesh_imports(&fleet, &session),
     );
     let rows = watched::read(&rows, Arc::clone);
-    let sessions = Ok(overlaid(&app, &fleet, &rows));
+    let sessions = Ok(overlaid(&app.state::<beep_app::App>(), &fleet, &rows));
     let status = fleet.status();
     let mut view = home_view(HomeParts {
         machines: Ok(status.machines()),
@@ -222,11 +229,12 @@ pub async fn center_home(app: AppHandle) -> Result<HomeView> {
 }
 
 pub(crate) async fn sessions(app: &AppHandle) -> Result<Vec<SessionRow>> {
-    agent_sessions(app.clone(), app.state()).await
+    let backend = app.state::<beep_app::App>();
+    agent_sessions(backend.inner().clone(), backend.state()).await
 }
 
 pub(crate) async fn moves(app: &AppHandle) -> Result<Vec<MoveView>> {
-    list_moves(app.state()).await
+    list_moves(app.state::<beep_app::App>().state()).await
 }
 
 /// Home from the mesh's answers. A failed machine list that is not a plain

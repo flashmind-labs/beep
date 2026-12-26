@@ -9,6 +9,7 @@
 //! folder: the messages in one file, each image in its own, written by the
 //! outbox's own thread.
 
+use crate::host::{App, State, View};
 use crate::store::lock;
 use crate::{
     agents::{
@@ -27,7 +28,6 @@ use crate::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use beep_app::App;
 use beep_mesh::RETRY;
 use beep_proto::SessionId;
 use beep_proto::{
@@ -44,7 +44,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tokio::runtime::Handle;
 use tokio::{
     sync::oneshot,
     time::{sleep, timeout},
@@ -108,14 +108,14 @@ pub struct Seen {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Attach {
     /// The session's folder.
-    pub(crate) root: String,
-    pub(crate) files: Vec<PastedImage>,
+    pub root: String,
+    pub files: Vec<PastedImage>,
     #[serde(default)]
-    pub(crate) mentions: Vec<String>,
+    pub mentions: Vec<String>,
     /// Set when the window is still reading the files: the message is kept with its words
     /// now, and `outbox_attach` with this token completes it.
     #[serde(default)]
-    pub(crate) reading: Option<String>,
+    pub reading: Option<String>,
 }
 
 /// Why a message fails whose files were still being read when Beep quit.
@@ -408,7 +408,7 @@ pub(crate) struct Changed {
 
 /// What `outbox_list` answers: the rows, and the revision they are as of.
 #[derive(Debug, Serialize)]
-pub(crate) struct Listed {
+pub struct Listed {
     pub(crate) revision: u64,
     /// The session the rows are of: the one asked for, or the one it was resumed as.
     pub(crate) session: SessionId,
@@ -1614,16 +1614,19 @@ impl Held {
 pub struct Outbox {
     held: Mutex<Held>,
     folder: KeptFolder,
+    /// Where the flushers run: setup starts them from outside a runtime.
+    runtime: Handle,
 }
 
 impl Outbox {
     /// The outbox kept in `dir`, or an empty one.
-    pub fn load(dir: PathBuf, cache: PathBuf) -> Self {
+    pub fn load(dir: PathBuf, cache: PathBuf, runtime: Handle) -> Self {
         let folder = KeptFolder::open(dir, cache, MESSAGES, "outbox");
         let messages = read_messages(&folder);
         Self {
             held: Mutex::new(Held::from_messages(messages)),
             folder,
+            runtime,
         }
     }
 
@@ -2008,7 +2011,7 @@ async fn try_once(link: &mut impl Link, message: &Message) -> Tried {
 
 /// A session's machine, as the flusher reaches it.
 struct MeshLink {
-    app: AppHandle,
+    app: App,
     /// The window that started the flusher, whose event stream may carry the call.
     window: String,
     machine: EndpointId,
@@ -2143,21 +2146,17 @@ impl Link for MeshLink {
             // the machine's session as it was.
             let session = order.key.session.as_ref();
             let _ = crate::store::on_screen::emit_keyed(
-                &self.app.state::<App>(),
+                &self.app,
                 "sessions-changed",
                 session,
                 session,
             );
-            crate::fleet::view_signal::poke_home(&self.app.state::<App>());
+            crate::fleet::view_signal::poke_home(&self.app);
             return;
         }
 
         if matches!(order.kind, OrderKind::Close) {
-            closed(
-                &self.app.state::<App>(),
-                &order.key.machine_id,
-                &order.key.session,
-            );
+            closed(&self.app, &order.key.machine_id, &order.key.session);
         }
     }
 }
@@ -2260,7 +2259,7 @@ async fn stage(uploads: &Uploads, id: Uuid, file: &KeptImage) -> Result<()> {
     Ok(())
 }
 
-async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) -> Result<()> {
+async fn send_node_order(app: &App, machine: EndpointId, order: &Order) -> Result<()> {
     let fleet = app.state::<Arc<Fleet>>();
 
     let steer = match &order.kind {
@@ -2275,7 +2274,6 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
             };
 
             if let Some(ack) = app
-                .state::<App>()
                 .state::<Events>()
                 .call_machine(machine, operation, ORDER_LIMIT)
                 .await?
@@ -2347,9 +2345,9 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
         let fleet = fleet.inner().clone();
         let app = app.clone();
         let (machine_id, session) = (order.key.machine_id.clone(), order.key.session.clone());
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             direct::until_ended(&fleet, machine, opened).await;
-            closed(&app.state::<App>(), &machine_id, &session);
+            closed(&app, &machine_id, &session);
         });
     }
 
@@ -2359,8 +2357,8 @@ async fn send_node_order(app: &AppHandle, machine: EndpointId, order: &Order) ->
 /// Clears a session's answered question locally at once so Home, notifications, and the tray
 /// do not stay stuck waiting on a slow node link. The one place an answer is applied: the
 /// order's later settling changes nothing more.
-fn answered_locally(app: &AppHandle, key: &AgentNoticeKey) {
-    crate::notes::answered(&app.state::<beep_app::App>(), key);
+fn answered_locally(app: &App, key: &AgentNoticeKey) {
+    crate::notes::answered(app, key);
 
     if let Some(mirror) = app.try_state::<Arc<SessionMirror>>() {
         mirror.answered(&key.machine_id, &key.session, key.question);
@@ -2529,12 +2527,12 @@ fn lists(entry: &AgentEntry, message: &Message) -> bool {
     }
 }
 
-fn emit(app: &AppHandle, changed: Changed) {
-    let _ = crate::store::on_screen::emit_queued(&app.state::<App>(), CHANGED, changed);
+fn emit(app: &App, changed: Changed) {
+    let _ = crate::store::on_screen::emit_queued(app, CHANGED, changed);
 }
 
 /// Whether `key` has sent rows or in-flight sends waiting for a session push to list them.
-pub(crate) fn has_pending_settle(app: &AppHandle, key: &SessionKey) -> bool {
+pub(crate) fn has_pending_settle(app: &App, key: &SessionKey) -> bool {
     app.state::<Arc<Outbox>>().read(|held| {
         held.delivered.iter().any(|message| message.key() == *key)
             || held
@@ -2547,7 +2545,7 @@ pub(crate) fn has_pending_settle(app: &AppHandle, key: &SessionKey) -> bool {
 /// A push of `key`'s session lists these messages in its queue and its log: the sent rows it
 /// holds go. Called for each update a follow receives, before it is handed to the window.
 pub(crate) fn settled(
-    app: &AppHandle,
+    app: &App,
     key: &SessionKey,
     queued: &[String],
     retained_start: u64,
@@ -2570,25 +2568,25 @@ pub(crate) fn settled(
 }
 
 /// The machine dropped the steers it held for `key`: the sent rows of the session go with them.
-pub(crate) fn dropped(app: &AppHandle, key: &SessionKey) {
+pub(crate) fn dropped(app: &App, key: &SessionKey) {
     if let Some(changed) = app.state::<Arc<Outbox>>().with(|held| held.dropped(key)) {
         emit(app, changed);
     }
 }
 
-fn start(app: &AppHandle, key: SessionKey, window: String) {
+fn start(app: &App, key: SessionKey, window: String) {
     spawn_lane(app, key, window, false);
 }
 
-pub(crate) fn resolved(app: &AppHandle, key: &SessionKey) -> SessionKey {
+pub fn resolved(app: &App, key: &SessionKey) -> SessionKey {
     app.state::<Arc<Outbox>>().read(|held| held.resolve(key))
 }
 
-fn spawn_urgent(app: &AppHandle, key: SessionKey, window: String) {
+fn spawn_urgent(app: &App, key: SessionKey, window: String) {
     spawn_lane(app, key, window, true);
 }
 
-fn spawn_lane(app: &AppHandle, key: SessionKey, window: String, urgent: bool) {
+fn spawn_lane(app: &App, key: SessionKey, window: String, urgent: bool) {
     let Some(machine) = app.state::<Arc<Fleet>>().member(&key.machine_id) else {
         app.state::<Arc<Outbox>>().with(|held| {
             if urgent {
@@ -2600,7 +2598,8 @@ fn spawn_lane(app: &AppHandle, key: SessionKey, window: String, urgent: bool) {
         return;
     };
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    let runtime = app.state::<Arc<Outbox>>().runtime.clone();
+    runtime.spawn(async move {
         let outbox = app.state::<Arc<Outbox>>().inner().clone();
         let mut link = MeshLink {
             app,
@@ -2616,7 +2615,7 @@ fn spawn_lane(app: &AppHandle, key: SessionKey, window: String, urgent: bool) {
 }
 
 /// Starts a flusher for each session with messages kept from the last run.
-pub fn resume(app: &AppHandle) {
+pub fn resume(app: &App) {
     let outbox = app.state::<Arc<Outbox>>();
     let keys = outbox.with(|held| held.waiting());
 
@@ -2625,8 +2624,9 @@ pub fn resume(app: &AppHandle) {
     }
 
     // Setup runs while the mesh opens, and `start` needs its members.
+    let runtime = outbox.runtime.clone();
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+    runtime.spawn(async move {
         let fleet = app.state::<Arc<Fleet>>().inner().clone();
         // A mesh that fails to open leaves no members: `start` drops the flushers.
         let _ = fleet.ready().await;
@@ -2645,8 +2645,8 @@ pub fn resume(app: &AppHandle) {
 /// tells the windows its row. Every message is the outbox's from the start: its row says what
 /// is done, and the window waits on nothing. Always `Waiting` for the caller, unless the
 /// steer is not a message.
-pub(crate) fn send(
-    app: &AppHandle,
+pub fn send(
+    app: &App,
     window: &str,
     key: SessionKey,
     steer: Steer,
@@ -2696,7 +2696,7 @@ pub(crate) fn send(
 /// acknowledges or refuses, or hands off to the background actor after `ANSWER_WAIT` when a
 /// node link is degraded.
 pub(crate) async fn send_order(
-    app: &AppHandle,
+    app: &App,
     window: &str,
     key: SessionKey,
     kind: OrderKind,
@@ -2737,8 +2737,8 @@ pub(crate) async fn send_order(
 
 /// Answers a coding-agent question through the session's actor, clearing local prompt state
 /// at once when accepted or queued behind a degraded link.
-pub(crate) async fn answer(
-    app: &AppHandle,
+pub async fn answer(
+    app: &App,
     fleet: &Arc<Fleet>,
     window: &str,
     key: &AgentNoticeKey,
@@ -2769,9 +2769,8 @@ pub(crate) async fn answer(
 }
 
 /// The messages waiting on this device for a session.
-#[tauri::command]
 pub fn outbox_list(
-    outbox: State<'_, Arc<Outbox>>,
+    outbox: State<Arc<Outbox>>,
     machine_id: String,
     agent: String,
     session: SessionId,
@@ -2794,8 +2793,7 @@ pub struct Taken {
 }
 
 /// Takes a waiting message out of the outbox, to remove or edit it.
-#[tauri::command]
-pub fn outbox_take(app: AppHandle, outbox: State<'_, Arc<Outbox>>, id: u64) -> Result<Taken> {
+pub fn outbox_take(app: App, outbox: State<Arc<Outbox>>, id: u64) -> Result<Taken> {
     let (message, changed) = outbox.with(|held| held.take(id))?;
     emit(&app, changed);
     Ok(message.taken())
@@ -2803,8 +2801,7 @@ pub fn outbox_take(app: AppHandle, outbox: State<'_, Arc<Outbox>>, id: u64) -> R
 
 /// Completes the message handed over with its files unread: the words and files the window has
 /// now. False when the message is gone, taken back meanwhile.
-#[tauri::command]
-pub fn outbox_attach(app: AppHandle, window: WebviewWindow, token: String, read: Read) -> bool {
+pub fn outbox_attach(app: App, window: View, token: String, read: Read) -> bool {
     let Some((changed, key, flusher)) = app
         .state::<Arc<Outbox>>()
         .with(|held| held.attach(&token, read))
@@ -2822,8 +2819,7 @@ pub fn outbox_attach(app: AppHandle, window: WebviewWindow, token: String, read:
 
 /// The window could not read the files of the message under `token`: it is taken out, and the
 /// window puts it back in the field. False when the row was already gone, taken back meanwhile.
-#[tauri::command]
-pub fn outbox_cancel(app: AppHandle, outbox: State<'_, Arc<Outbox>>, token: String) -> bool {
+pub fn outbox_cancel(app: App, outbox: State<Arc<Outbox>>, token: String) -> bool {
     let Some(changed) = outbox.with(|held| held.cancel(&token)) else {
         return false;
     };
@@ -2834,10 +2830,9 @@ pub fn outbox_cancel(app: AppHandle, outbox: State<'_, Arc<Outbox>>, token: Stri
 
 /// Takes every waiting message of a session out at once, oldest first, as
 /// Stop all puts them back in the field. One being sent is left to go.
-#[tauri::command]
 pub fn outbox_drain(
-    app: AppHandle,
-    outbox: State<'_, Arc<Outbox>>,
+    app: App,
+    outbox: State<Arc<Outbox>>,
     machine_id: String,
     agent: String,
     session: SessionId,

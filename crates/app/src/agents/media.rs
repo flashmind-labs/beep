@@ -2,10 +2,11 @@
 //! its machine: shown, opened or saved here.
 
 use crate::agents::file_cache::{Cached, FileCache, KEEP, MAX_BYTES};
+use crate::host::{App, State};
 use crate::{
-    chat::files::{file_name, free_name, gone, image_mime},
     error::{DesktopError, Result},
-    fleet::{AsyncMutex, Fleet, Machines, agents as direct, work_copy},
+    files::{file_name, free_name, gone, image_mime},
+    fleet::{AsyncMutex, Fleet, agents as direct, work_copy},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(desktop)]
@@ -23,22 +24,19 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
-use tauri::Emitter;
-use tauri::{AppHandle, Manager};
 use tempfile::{NamedTempFile, TempPath};
 use tokio::io::AsyncWriteExt;
 
 /// Run once at startup, then age out old media while the app runs.
-pub(crate) const SWEEP_EVERY: Duration = Duration::from_secs(30 * 60);
+pub const SWEEP_EVERY: Duration = Duration::from_secs(30 * 60);
 
 // A sweep must not remove a copy replaced after its metadata was read.
 static OPEN_COPIES: AsyncMutex<()> = AsyncMutex::const_new(());
 
 /// The picture of the `[image: image-<key>]` line of `session`, read from
 /// its machine, as a data URL the bar can draw.
-#[tauri::command]
 pub async fn agent_image(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
     key: String,
@@ -54,9 +52,8 @@ pub async fn agent_image(
 
 /// `agent_image`'s picture made small, for the log to draw. Never for opening
 /// or saving.
-#[tauri::command]
 pub async fn agent_thumb(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     session: SessionId,
     key: String,
@@ -131,11 +128,10 @@ pub struct AgentFilePart {
 /// from `offset`. The first part fetches a remote file into the chat store,
 /// kept for `session`; `agent-file-progress` tells how the download goes.
 /// Files from older machines are read a part at a time.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn agent_file(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     path: String,
     offset: u64,
@@ -175,10 +171,9 @@ pub async fn agent_file(
 
 /// Opens the media file `path` on `machine_id` in this computer's own app,
 /// after downloading a complete local copy.
-#[tauri::command]
 pub async fn agent_file_open(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     path: String,
     session: Option<SessionId>,
@@ -193,15 +188,11 @@ pub async fn agent_file_open(
     if let Some(cached) = cached(&app, &fleet, &cache, asked).await? {
         let to = cache.copy_path(cached, &file_name(&path));
         cache.export(cached, &to).await?;
-        crate::platform::open(&to)?;
+        crate::platform::open(&app, to)?;
         return Ok(());
     }
 
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(crate::host::failed)?
-        .join("agent-files");
+    let dir = app.dirs().cache.join("agent-files");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(anyhow::Error::from)?;
@@ -214,24 +205,20 @@ pub async fn agent_file_open(
     let _one = OPEN_COPIES.lock().await;
     temporary.persist(&to).map_err(anyhow::Error::from)?;
     trim_open_files(&dir, Some(&to)).await;
-    crate::platform::open(&to)?;
+    crate::platform::open(&app, to)?;
     Ok(())
 }
 
 /// Saves the media file `path` on `machine_id` to Downloads, under a name
 /// not taken there yet, and returns where it went.
-#[tauri::command]
 pub async fn agent_file_save(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     path: String,
     session: Option<SessionId>,
 ) -> Result<PathBuf> {
-    let to = free_name(
-        &crate::platform::saves_dir(&app.state::<beep_app::App>())?,
-        &file_name(&path),
-    );
+    let to = free_name(&crate::platform::saves_dir(&app)?, &file_name(&path));
     let cache = app.state::<Arc<FileCache>>();
     let asked = Asked {
         machine_id: &machine_id,
@@ -258,8 +245,7 @@ pub async fn agent_file_save(
 }
 
 /// Conversation `session` closed: drops the files only it opened.
-#[tauri::command]
-pub async fn agent_files_forget(app: AppHandle, session: SessionId) -> Result<()> {
+pub async fn agent_files_forget(app: App, session: SessionId) -> Result<()> {
     app.state::<Arc<FileCache>>().forget(&session).await?;
     Ok(())
 }
@@ -292,7 +278,7 @@ fn remote(fleet: &Fleet, machine_id: &str) -> Option<EndpointId> {
 /// already. `None` for a file read another way: on this machine, in a
 /// working copy here, or from a node that cannot share.
 async fn cached(
-    app: &AppHandle,
+    app: &App,
     fleet: &Fleet,
     cache: &FileCache,
     asked: Asked<'_>,
@@ -350,7 +336,7 @@ async fn file_chunk(
 
 /// Bounds the completed copies kept for native viewers, including copies
 /// left by a previous app run. In-progress temporary files stay untouched.
-pub(crate) async fn sweep_open_files(dir: &Path) {
+pub async fn sweep_open_files(dir: &Path) {
     let _one = OPEN_COPIES.lock().await;
     trim_open_files(dir, None).await;
 }

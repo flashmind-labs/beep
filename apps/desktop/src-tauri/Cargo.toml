@@ -27,13 +27,11 @@ beep-app.workspace = true
 beep-fleet.workspace = true
 beep-mesh.workspace = true
 beep-node.workspace = true
-beep-projects.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
 beep-report.workspace = true
 chrono.workspace = true
 futures.workspace = true
 iroh.workspace = true
-iroh-blobs.workspace = true
 iroh-metrics.workspace = true
 iroh-tickets.workspace = true
 log.workspace = true
@@ -41,11 +39,9 @@ metrics.workspace = true
 # Renders the metrics a phone keeps itself; a desktop's embedded node uses it too.
 metrics-exporter-prometheus = { workspace = true }
 open.workspace = true
-percent-encoding.workspace = true
 qrcode = { workspace = true, features = ["svg"] }
 regex.workspace = true
 reqwest = { workspace = true, features = ["json"] }
-rusqlite.workspace = true
 rust_decimal.workspace = true
 secrecy.workspace = true
 semver.workspace = true
@@ -59,7 +55,6 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
-tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "env-filter", "tracing-log", "smallvec"] }
 url.workspace = true

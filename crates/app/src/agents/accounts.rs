@@ -5,19 +5,19 @@
 //! Codex signs in on each machine with its device sign-in, which the
 //! machine runs, or uses an API key the mesh hands out.
 
+use crate::host::{App, State};
 pub use crate::settings::cli_login::CliSignIn as ClaudeSignIn;
 use crate::{
     beep::epoch_ms,
     error::{DesktopError, Result},
     fleet::{
-        Fleet, Machines,
-        projects::{FleetState, desk},
+        Fleet,
+        projects::desk,
         view_signal::{Change, ring},
     },
     settings::cli_login::{find_tool, refused},
 };
 use anyhow::Context;
-use beep_app::App;
 use beep_fleet::Session;
 use beep_mesh::machine::codex_login;
 use beep_proto::node::events::Topic;
@@ -27,7 +27,6 @@ use beep_proto::{
 };
 use serde::Serialize;
 use std::{path::Path, process::Stdio, str::FromStr, sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager, State};
 use tokio::{
     io::AsyncReadExt,
     process::{ChildStdout, Command},
@@ -149,8 +148,7 @@ fn agent(slug: &str) -> Result<AgentAccount> {
 }
 
 /// The agents' tokens and machines.
-#[tauri::command]
-pub async fn agent_accounts(fleet: FleetState<'_>) -> Result<Option<AccountsView>> {
+pub async fn agent_accounts(fleet: State<Arc<Session>>) -> Result<Option<AccountsView>> {
     let AgentAccounts {
         claude,
         codex_key,
@@ -166,18 +164,16 @@ pub async fn agent_accounts(fleet: FleetState<'_>) -> Result<Option<AccountsView
 }
 
 /// The named accounts alone, for the start form: no machine is asked.
-#[tauri::command]
-pub async fn agent_account_names(fleet: FleetState<'_>) -> Result<Vec<NamedView>> {
+pub async fn agent_account_names(fleet: State<Arc<Session>>) -> Result<Vec<NamedView>> {
     let named = desk(&fleet).await?.named_agent_tokens();
     Ok(named.into_iter().map(Into::into).collect())
 }
 
 /// Saves a pasted token for `agent` (`claude` or `codex`), as its account
 /// `name` or as its default account without one.
-#[tauri::command]
 pub async fn save_agent_token(
-    app: AppHandle,
-    fleet: FleetState<'_>,
+    app: App,
+    fleet: State<Arc<Session>>,
     agent_slug: String,
     name: Option<String>,
     secret: String,
@@ -196,7 +192,7 @@ pub async fn save_agent_token(
 /// Saves `secret` and tells the windows the accounts changed: the mesh pushes no accounts
 /// view for a token saved or revoked here.
 async fn save(
-    app: &AppHandle,
+    app: &App,
     fleet: &Arc<Session>,
     agent: AgentAccount,
     name: Option<&str>,
@@ -212,17 +208,16 @@ async fn save(
 
 /// The accounts of `agent` changed: the models its machines list are read again, since they
 /// depend on the account.
-fn accounts_changed(app: &AppHandle, agent: &str) {
+fn accounts_changed(app: &App, agent: &str) {
     app.state::<Arc<Fleet>>()
         .projections()
         .forget_models_of(agent);
-    ring(&app.state::<App>(), Change::Topic(Topic::new("accounts")));
+    ring(app, Change::Topic(Topic::new("accounts")));
 }
 
-#[tauri::command]
 pub async fn revoke_agent_token(
-    app: AppHandle,
-    fleet: FleetState<'_>,
+    app: App,
+    fleet: State<Arc<Session>>,
     agent_slug: String,
     name: Option<String>,
 ) -> Result<()> {
@@ -235,8 +230,10 @@ pub async fn revoke_agent_token(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn codex_login_start(fleet: Machines<'_>, machine_id: String) -> Result<CodexLoginView> {
+pub async fn codex_login_start(
+    fleet: State<Arc<Fleet>>,
+    machine_id: String,
+) -> Result<CodexLoginView> {
     let machine = fleet.machine(&machine_id)?;
     let client = fleet.client(machine).await?;
     let CodexLogin {
@@ -255,9 +252,8 @@ pub async fn codex_login_start(fleet: Machines<'_>, machine_id: String) -> Resul
     })
 }
 
-#[tauri::command]
 pub async fn codex_login_state(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     task: u32,
 ) -> Result<CodexStateView> {
@@ -265,8 +261,11 @@ pub async fn codex_login_state(
     Ok(codex_login::state(&client, task).await?.into())
 }
 
-#[tauri::command]
-pub async fn codex_login_cancel(fleet: Machines<'_>, machine_id: String, task: u32) -> Result<()> {
+pub async fn codex_login_cancel(
+    fleet: State<Arc<Fleet>>,
+    machine_id: String,
+    task: u32,
+) -> Result<()> {
     let client = fleet.client(fleet.machine(&machine_id)?).await?;
     Ok(codex_login::cancel(&client, task).await?)
 }
@@ -274,11 +273,10 @@ pub async fn codex_login_cancel(fleet: Machines<'_>, machine_id: String, task: u
 /// Runs `claude setup-token` on this Mac, which opens the browser, and
 /// saves the token it prints once the user approves. The token never
 /// reaches the page.
-#[tauri::command]
 pub async fn claude_sign_in(
-    app: AppHandle,
-    fleet: FleetState<'_>,
-    sign_in: State<'_, ClaudeSignIn>,
+    app: App,
+    fleet: State<Arc<Session>>,
+    sign_in: State<ClaudeSignIn>,
     name: Option<String>,
 ) -> Result<TokenView> {
     // A bad name is refused before the browser opens.
@@ -290,7 +288,7 @@ pub async fn claude_sign_in(
         refused("Claude Code is not installed on this computer. Install it in Coding agents, or paste a token.")
     })?;
     let cancelled = sign_in.start()?;
-    let token = tauri::async_runtime::spawn(async move {
+    let token = tokio::spawn(async move {
         // A command cancelled by its window must leave the child with an owner.
         let mut cancelled = cancelled;
         setup_token(&claude, &mut cancelled).await
@@ -301,8 +299,7 @@ pub async fn claude_sign_in(
     save(&app, &fleet, AgentAccount::Claude, name.as_deref(), token).await
 }
 
-#[tauri::command]
-pub async fn cancel_claude_sign_in(sign_in: State<'_, ClaudeSignIn>) -> Result<()> {
+pub async fn cancel_claude_sign_in(sign_in: State<ClaudeSignIn>) -> Result<()> {
     sign_in.stop_and_wait().await;
     Ok(())
 }

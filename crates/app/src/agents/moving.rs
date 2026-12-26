@@ -3,15 +3,14 @@
 //! how the move goes. `move-state.ts` shows the answers.
 
 use super::sessions::{MoveView, moves};
+use crate::fleet::Fleet;
+use crate::host::State;
 use crate::store::lock;
 use crate::{
     error::{DesktopError, Result},
-    fleet::{
-        Machines, agents as direct,
-        projects::{FleetState, desk},
-        view_signal::View,
-    },
+    fleet::{agents as direct, projects::desk, view_signal::View},
 };
+use beep_fleet::Session;
 use beep_fleet::{MoveAsk, MoveState};
 use beep_proto::SessionId;
 use beep_proto::{
@@ -95,11 +94,10 @@ fn machine(id: &str) -> Result<EndpointId> {
 /// Asks `to` to take over session `session` of `agent`, which runs on
 /// `machine_id` in `cwd`. `stop` ends the running turn instead of waiting
 /// for it. Refused in plain words when the session cannot move yet.
-#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn session_move(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     machine_id: String,
     to: String,
     agent: String,
@@ -130,15 +128,13 @@ pub async fn session_move(
 
 /// Whether the node of `machine_id` takes part in moves; one from before
 /// them would ignore a move and leave the session where it is.
-#[tauri::command]
-pub async fn session_move_probe(fleet: FleetState<'_>, machine_id: String) -> Result<bool> {
+pub async fn session_move_probe(fleet: State<Arc<Session>>, machine_id: String) -> Result<bool> {
     let machine = machine(&machine_id)?;
     Ok(desk(&fleet).await?.takes_moves(machine).await?)
 }
 
 /// Takes back the move of `session`, unless it already resumed on the target.
-#[tauri::command]
-pub async fn session_move_cancel(fleet: FleetState<'_>, session: SessionId) -> Result<()> {
+pub async fn session_move_cancel(fleet: State<Arc<Session>>, session: SessionId) -> Result<()> {
     Ok(desk(&fleet).await?.cancel_move(&session).await?)
 }
 
@@ -172,7 +168,7 @@ fn pushed_progress(
 /// How the target says each recent move of `moves` stands, for the view beside the moves: from
 /// what the targets pushed in `pushed`, and asked only of a target that pushed nothing. A
 /// target's push draws the view again.
-pub(crate) async fn progress_views(
+pub async fn progress_views(
     session: &Arc<beep_fleet::Session>,
     moves: &[MoveView],
     pushed: &HashMap<EndpointId, Vec<MoveEntry>>,
@@ -236,15 +232,13 @@ pub(crate) async fn progress_views(
 }
 
 /// The moves in the mesh: the latest record of each session.
-#[tauri::command]
-pub async fn session_moves(fleet: FleetState<'_>) -> Result<Vec<MoveView>> {
+pub async fn session_moves(fleet: State<Arc<Session>>) -> Result<Vec<MoveView>> {
     moves(fleet).await
 }
 
 /// How the move of `session` stands, as its target says.
-#[tauri::command]
 pub async fn session_move_progress(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     session: SessionId,
 ) -> Result<MoveProgressView> {
     Ok(desk(&fleet).await?.move_state(&session).await?.into())

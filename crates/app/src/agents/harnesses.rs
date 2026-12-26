@@ -1,26 +1,27 @@
 //! The Coding agents page: the harnesses on each of the user's machines,
 //! their settings, and installing or updating one there.
 
+use crate::fleet::Fleet;
+use crate::host::{App, State};
 use crate::{
     error::{Result, plain},
     fleet::{
-        Machines, agents as direct,
+        agents as direct,
         jobs::{FAST_JOB_WAIT, JobKind},
-        projects::{FleetState, desk},
+        projects::desk,
     },
 };
-use beep_app::App;
+use beep_fleet::Session;
 use beep_proto::{
     AgentHarnesses, AgentSlug, HarnessSettings, MachineHarnessSettings, ModelId,
     node::harness::{AutoCompact, HarnessDriver, ModelCompact},
 };
-use tauri::{AppHandle, Manager};
+use std::sync::Arc;
 
 /// The harnesses on `machine_id`. `refresh` looks the newest versions up
 /// again.
-#[tauri::command]
 pub async fn agent_harnesses(
-    fleet: Machines<'_>,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     refresh: bool,
 ) -> Result<Option<AgentHarnesses>> {
@@ -31,11 +32,10 @@ pub async fn agent_harnesses(
 }
 
 /// Saves the settings of `agent` on `machine_id`.
-#[tauri::command]
 pub async fn harness_settings_save(
-    app: AppHandle,
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
     settings: HarnessSettings,
@@ -46,17 +46,16 @@ pub async fn harness_settings_save(
         .await?;
     if let Some(machine) = machines.member(&machine_id) {
         machines.projections().harnesses.forget(&machine);
-        direct::models_changed(&app.state::<App>(), &machines, machine);
+        direct::models_changed(&app, &machines, machine);
     }
     Ok(())
 }
 
 /// Installs or updates `agent` on `machine_id`, and gives the harnesses
 /// after.
-#[tauri::command]
 pub async fn agent_harness_update(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
     agent: String,
 ) -> Result<AgentHarnesses> {
@@ -64,16 +63,15 @@ pub async fn agent_harness_update(
     let list = direct::update_harness(&fleet, machine, &agent)
         .await
         .map_err(plain)?;
-    direct::models_changed(&app.state::<App>(), &fleet, machine);
+    direct::models_changed(&app, &fleet, machine);
     Ok(list)
 }
 
 /// Try again: `machine_id` installs the ACP adapters its agents lack now;
 /// how it goes comes with the machine's next report.
-#[tauri::command]
 pub async fn agent_adapters_install(
-    app: AppHandle,
-    fleet: Machines<'_>,
+    app: App,
+    fleet: State<Arc<Fleet>>,
     machine_id: String,
 ) -> Result<()> {
     let machine = fleet.machine(&machine_id)?;
@@ -81,7 +79,7 @@ pub async fn agent_adapters_install(
     fleet
         .node_ops()
         .submit(
-            Some(app.state::<App>().inner().clone()),
+            Some(app.clone()),
             fleet_arc,
             machine,
             JobKind::InstallAdapters,
@@ -92,9 +90,8 @@ pub async fn agent_adapters_install(
 }
 
 /// The settings of `agent` on each of the user's machines.
-#[tauri::command]
 pub async fn harness_settings_all(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
 ) -> Result<Option<Vec<MachineHarnessSettings>>> {
     Ok(Some(desk(&fleet).await?.harness_settings(&agent)?))
@@ -103,10 +100,9 @@ pub async fn harness_settings_all(
 /// Saves the settings of `agent`, as edited on `from_machine`, on every
 /// machine of the user's; the binary path only with `include_program`.
 /// Gives how many machines were saved.
-#[tauri::command]
 pub async fn harness_settings_save_all(
-    fleet: FleetState<'_>,
-    machines: Machines<'_>,
+    fleet: State<Arc<Session>>,
+    machines: State<Arc<Fleet>>,
     from_machine: String,
     agent: String,
     settings: HarnessSettings,
@@ -121,15 +117,16 @@ pub async fn harness_settings_save_all(
 }
 
 /// When the nodes compact `agent`'s sessions; null is the default.
-#[tauri::command]
-pub async fn harness_compact(fleet: FleetState<'_>, agent: String) -> Result<Option<AutoCompact>> {
+pub async fn harness_compact(
+    fleet: State<Arc<Session>>,
+    agent: String,
+) -> Result<Option<AutoCompact>> {
     Ok(desk(&fleet).await?.harness_compact(&agent)?)
 }
 
 /// Saves when the nodes compact `agent`'s sessions, on every machine.
-#[tauri::command]
 pub async fn harness_compact_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
     compact: Option<AutoCompact>,
 ) -> Result<()> {
@@ -141,17 +138,15 @@ pub async fn harness_compact_save(
 }
 
 /// Model compaction overrides, shared by every machine.
-#[tauri::command]
 pub async fn harness_model_compacts(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
 ) -> Result<Vec<ModelCompact>> {
     Ok(desk(&fleet).await?.harness_model_compacts(&agent)?)
 }
 
-#[tauri::command]
 pub async fn harness_model_compacts_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
     rules: Vec<ModelCompact>,
 ) -> Result<()> {
@@ -163,14 +158,12 @@ pub async fn harness_model_compacts_save(
 }
 
 /// How the nodes drive `agent`, on every machine.
-#[tauri::command]
-pub async fn harness_driver(fleet: FleetState<'_>, agent: String) -> Result<HarnessDriver> {
+pub async fn harness_driver(fleet: State<Arc<Session>>, agent: String) -> Result<HarnessDriver> {
     Ok(desk(&fleet).await?.harness_driver(&agent)?)
 }
 
-#[tauri::command]
 pub async fn harness_driver_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
     driver: HarnessDriver,
 ) -> Result<()> {
@@ -181,17 +174,15 @@ pub async fn harness_driver_save(
 }
 
 /// The harnesses whose sessions may run in `project`, on every machine; `None` is any.
-#[tauri::command]
 pub async fn project_harnesses(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
 ) -> Result<Option<Vec<AgentSlug>>> {
     Ok(desk(&fleet).await?.project_harnesses(&project)?)
 }
 
-#[tauri::command]
 pub async fn project_harnesses_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     project: String,
     harnesses: Option<Vec<AgentSlug>>,
 ) -> Result<()> {
@@ -202,17 +193,15 @@ pub async fn project_harnesses_save(
 }
 
 /// Default model for new sessions on every machine.
-#[tauri::command]
 pub async fn harness_default_model(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
 ) -> Result<Option<ModelId>> {
     Ok(desk(&fleet).await?.harness_default_model(&agent)?)
 }
 
-#[tauri::command]
 pub async fn harness_default_model_save(
-    fleet: FleetState<'_>,
+    fleet: State<Arc<Session>>,
     agent: String,
     model: Option<ModelId>,
 ) -> Result<()> {

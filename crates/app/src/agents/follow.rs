@@ -5,16 +5,14 @@ use super::{
     kept_transcripts::{AgentsShown, KeptTranscripts, SessionKey},
     sessions::{ModesRow, SessionPage},
 };
+use crate::fleet::Fleet;
+use crate::host::{App, Channel, State, View};
 use crate::store::lock;
 use crate::{
-    center::window::{OnScreen, hidden},
     error::{DesktopError, Result},
-    fleet::{
-        Machines,
-        session_mirror::{Rows, SessionMirror},
-    },
+    fleet::session_mirror::{Rows, SessionMirror},
+    store::on_screen::{OnScreen, hidden},
 };
-use beep_app::App;
 use beep_mesh::machine;
 use beep_proto::watched;
 use beep_proto::{
@@ -36,7 +34,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow, ipc::Channel};
 use tokio::{
     sync::watch,
     time::{Instant as TokioInstant, Sleep, sleep, sleep_until},
@@ -209,14 +206,14 @@ impl Readers {
 }
 
 #[derive(Default)]
-pub(crate) struct Follows(Mutex<Readers>);
+pub struct Follows(Mutex<Readers>);
 
 impl Follows {
     fn readers(&self) -> MutexGuard<'_, Readers> {
         lock(&self.0)
     }
 
-    pub(crate) fn clear(&self, window: &str) {
+    pub fn clear(&self, window: &str) {
         let mut readers = self.readers();
         readers.active.remove(window);
         readers.shown.remove(window);
@@ -262,25 +259,14 @@ impl From<Pushed> for Update {
     }
 }
 
-#[tauri::command]
-pub async fn agent_unfollow(
-    window: WebviewWindow,
-    follows: State<'_, Follows>,
-    id: Uuid,
-) -> Result<()> {
+pub async fn agent_unfollow(window: View, follows: State<Follows>, id: Uuid) -> Result<()> {
     follows.readers().cancel(window.label(), id);
     Ok(())
 }
 
 /// The window shows reader `id`'s session, or none: only that one is marked
 /// read and keeps its notices quiet. Synchronous, so calls apply in order.
-#[tauri::command]
-pub fn agent_follow_show(
-    app: AppHandle,
-    window: WebviewWindow,
-    follows: State<'_, Follows>,
-    id: Option<Uuid>,
-) {
+pub fn agent_follow_show(app: App, window: View, follows: State<Follows>, id: Option<Uuid>) {
     let Some(followed) = follows.readers().show(window.label(), id) else {
         return;
     };
@@ -291,17 +277,16 @@ pub fn agent_follow_show(
     } = &followed;
     app.state::<AgentsShown>()
         .read(window.label(), machine_id, agent, session, Instant::now());
-    crate::notes::agent_viewed(&app.state::<beep_app::App>(), machine_id, agent, session);
+    crate::notes::agent_viewed(&app, machine_id, agent, session);
 }
 
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
 #[tracing::instrument(skip_all, fields(reader = %id, peer = %machine_id, %session))]
 pub async fn agent_follow(
-    app: AppHandle,
-    window: WebviewWindow,
-    fleet: Machines<'_>,
-    follows: State<'_, Follows>,
+    app: App,
+    window: View,
+    fleet: State<Arc<Fleet>>,
+    follows: State<Follows>,
     id: Uuid,
     machine_id: String,
     agent: String,
@@ -315,7 +300,7 @@ pub async fn agent_follow(
     let (shown, mut on_screen) = watch::channel(false);
     let asking = Arc::new(AtomicBool::new(false));
 
-    if app.get_webview_window(window.label()).is_none() {
+    if app.view(window.label()).is_none() {
         return Ok(());
     }
 
@@ -341,7 +326,7 @@ pub async fn agent_follow(
         id,
     };
 
-    if app.get_webview_window(window.label()).is_none() {
+    if app.view(window.label()).is_none() {
         return Ok(());
     }
 
@@ -352,7 +337,7 @@ pub async fn agent_follow(
             .ok_or_else(|| DesktopError::BadRequest("machine is not in the mesh".into()))?;
         let client = fleet.client(machine).await?;
         // A hidden window hears nothing until it shows again.
-        let mut window_shown = app.state::<App>().state::<OnScreen>().watch(window.label());
+        let mut window_shown = app.state::<OnScreen>().watch(window.label());
         let initial_shown = watched::read(&on_screen, |shown| *shown) && !hidden(&window_shown);
         let request = FollowSession {
             agent: Into::<AgentSlug>::into(agent),
@@ -406,7 +391,7 @@ pub async fn agent_follow(
             .await?
             {
                 Woke::Frame(update) => {
-                    if app.get_webview_window(window.label()).is_none() {
+                    if app.view(window.label()).is_none() {
                         return Ok(());
                     }
 
@@ -519,7 +504,7 @@ pub async fn agent_follow(
                     if last_child_subagents == Some(now_children) {
                         continue;
                     }
-                    if app.get_webview_window(window.label()).is_none() {
+                    if app.view(window.label()).is_none() {
                         return Ok(());
                     }
 
@@ -528,7 +513,7 @@ pub async fn agent_follow(
                 }
                 Woke::Pace => {
                     if let Some(pushed) = pace.flush(Instant::now()) {
-                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
+                        on_event.send(pushed.into())?;
                     }
 
                     continue;
@@ -552,7 +537,7 @@ pub async fn agent_follow(
 
                     // Shown again: what was held goes at once.
                     if shown_now && let Some(pushed) = pace.flush(Instant::now()) {
-                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
+                        on_event.send(pushed.into())?;
                     }
 
                     continue;
@@ -573,7 +558,7 @@ pub async fn agent_follow(
                     }
 
                     if let Some(pushed) = pace.window(hidden, Instant::now()) {
-                        on_event.send(pushed.into()).map_err(crate::host::failed)?;
+                        on_event.send(pushed.into())?;
                     }
 
                     continue;
@@ -684,16 +669,11 @@ pub async fn agent_follow(
             keeper.take(&pushed, Instant::now()).await;
 
             for pushed in pace.push(pushed, shown, Instant::now()) {
-                on_event.send(pushed.into()).map_err(crate::host::failed)?;
+                on_event.send(pushed.into())?;
             }
 
             if from_node && shown {
-                crate::notes::agent_viewed(
-                    &app.state::<beep_app::App>(),
-                    &machine_id,
-                    request.agent.as_ref(),
-                    &session,
-                );
+                crate::notes::agent_viewed(&app, &machine_id, request.agent.as_ref(), &session);
             }
         }
     };

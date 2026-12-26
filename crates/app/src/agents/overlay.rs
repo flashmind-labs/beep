@@ -7,14 +7,14 @@ use crate::fleet::{
     session_lists::{SessionRow, overlay},
     session_mirror::{Link, Rows, showing},
 };
+use crate::host::App;
 use beep_proto::MachineSession;
 use iroh::EndpointId;
 use std::{collections::HashSet, sync::Arc};
-use tauri::{AppHandle, Manager};
 
 /// `rows` with what this app knows on top: presence, deletes and moves under
 /// way, the user's titles and the starts it holds.
-pub(crate) fn overlaid(app: &AppHandle, fleet: &Fleet, rows: &Rows) -> Vec<MachineSession> {
+pub fn overlaid(app: &App, fleet: &Fleet, rows: &Rows) -> Vec<MachineSession> {
     let mut sessions: Vec<MachineSession> = rows.iter_of(shown(fleet).as_ref()).cloned().collect();
     sessions.retain_mut(|session| overlay(fleet, session));
 
@@ -24,7 +24,7 @@ pub(crate) fn overlaid(app: &AppHandle, fleet: &Fleet, rows: &Rows) -> Vec<Machi
 }
 
 /// Every top-level and child session in `rows` as `SessionRow`s.
-pub(crate) fn overlaid_rows(app: &AppHandle, fleet: &Fleet, rows: &Rows) -> Vec<SessionRow> {
+pub fn overlaid_rows(app: &App, fleet: &Fleet, rows: &Rows) -> Vec<SessionRow> {
     overlaid(app, fleet, rows)
         .into_iter()
         .map(SessionRow::from)
