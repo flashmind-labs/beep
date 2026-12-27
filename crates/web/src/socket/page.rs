@@ -35,8 +35,6 @@ const PROGRESS_WITHIN: Duration = Duration::from_secs(10);
 const PIECE: usize = 256 * 1024;
 /// A channel with more than this not received takes no more from a stream that asks first.
 const AHEAD: usize = 1024 * 1024;
-/// What a call gets once the server began to stop.
-const STOPPING: &str = "Beep is stopping. Try again when it runs.";
 
 struct Accepted {
     id: u64,
@@ -364,9 +362,8 @@ async fn run_calls(mut caller: Caller) {
         if !caller.alive.load(Ordering::Acquire) {
             return;
         }
+        // Not answered: the page keeps the call, and brings its words back once the server runs.
         if caller.hub.stopping.load(Ordering::Acquire) {
-            let reply = Err(Value::String(STOPPING.into()));
-            caller.hub.push(&caller.label, Out::Result { id, reply });
             continue;
         }
 

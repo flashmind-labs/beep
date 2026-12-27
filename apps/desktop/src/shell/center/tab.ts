@@ -195,7 +195,11 @@ export function followTab() {
   followHistory();
   window.addEventListener("pagehide", () => {
     const page = currentLocation();
-    if (page) keepPlace(windowAlone, mainTarget(page));
+    if (!page) return;
+
+    const target = mainTarget(page);
+    // A tab of one project has no Home: asked for it, it would open another tab.
+    keepPlace(windowAlone, windowAlone && target === "home" ? null : target);
   });
   headWanted.follow(title);
   homeDataChanged.follow(title);

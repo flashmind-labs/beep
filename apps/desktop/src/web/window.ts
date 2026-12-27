@@ -11,7 +11,7 @@ const OPEN = "#open=";
 const addressed = (args: unknown) => `${OPEN}${encodeURIComponent(JSON.stringify(args))}`;
 
 /// Keeps what shows, as the tab's page is left.
-export function keepPlace(alone: Alone | null, target: CenterTarget) {
+export function keepPlace(alone: Alone | null, target: CenterTarget | null) {
   holdPlace(addressed({ alone, target }));
 }
 
