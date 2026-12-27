@@ -35,7 +35,8 @@ pub(crate) const MAX_VALUE: usize = 1024 * 1024;
 const QUEUE: usize = 256;
 /// Where a mesh's files wait while another takes their place.
 const ASIDE: &str = "mesh2.old";
-/// A forgotten mesh's files while they are deleted. Nothing reads them.
+/// A forgotten mesh's files while they are deleted, numbered while an earlier one could not
+/// be. Nothing reads them.
 const GONE: &str = "mesh2.gone";
 
 fn read_list<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>, MeshError> {
@@ -50,6 +51,23 @@ fn remove_if_present(dir: &Path) -> Result<(), MeshError> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
+    }
+}
+
+/// Deletes what forgotten meshes left. What cannot be deleted now, such as a file a scanner
+/// holds on Windows, stops nothing and stays for the next open.
+fn sweep_gone(dir: &Path) {
+    // With no folder to read there is nothing to delete.
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(GONE)
+            && let Err(e) = remove_if_present(&entry.path())
+        {
+            warn!("could not delete {}: {e}", entry.path().display());
+        }
     }
 }
 
@@ -120,7 +138,7 @@ impl Core {
     pub(crate) fn recover(dir: &Path) -> Result<(), MeshError> {
         let (live, aside) = (dir.join(MESH_DIR), dir.join(ASIDE));
         // What a `forget` cut short left.
-        remove_if_present(&dir.join(GONE))?;
+        sweep_gone(dir);
 
         if !aside.exists() {
             return Ok(());
@@ -184,7 +202,7 @@ impl Core {
         remove_if_present(&dir.join(OLD_MESH_DIR))?;
         remove_if_present(&dir.join(ASIDE))?;
         Self::retire(dir)?;
-        remove_if_present(&dir.join(GONE))?;
+        sweep_gone(dir);
         sync_dir(dir)?;
         Ok(())
     }
@@ -192,8 +210,14 @@ impl Core {
     /// Takes the mesh out of use in one step: a folder half deleted would give its log to
     /// the next mesh made here.
     pub(crate) fn retire(dir: &Path) -> Result<(), MeshError> {
-        let gone = dir.join(GONE);
-        remove_if_present(&gone)?;
+        sweep_gone(dir);
+        let mut gone = dir.join(GONE);
+        for number in 1.. {
+            if !gone.exists() {
+                break;
+            }
+            gone = dir.join(format!("{GONE}.{number}"));
+        }
 
         match fs::rename(dir.join(MESH_DIR), gone) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),

@@ -334,18 +334,19 @@ impl Fleet {
     async fn open(&self) {
         match self.kept_mesh().await {
             Ok(mesh) => {
-                // Replay first, then clear any observer marker retained by
-                // older desktop builds that did not host a local node.
-                if let Err(e) = carry::replay(&self.dir, &mesh).await {
-                    log::warn!("{e}");
-                }
-                // A node cannot write it, and a mesh that holds this device as one
-                // still opens, for `join` to leave.
-                if is_desktop(&mesh, self.me)
-                    && let Err(error) = mesh.set_desktop_hosting(true).await
-                {
-                    self.reach.set_opened(MeshState::Failed(error.to_string()));
-                    return;
+                // A node cannot write either of these, and a mesh that holds this device
+                // as one still opens, for `join` to leave. What was carried waits for a
+                // mesh it can be set in.
+                if is_desktop(&mesh, self.me) {
+                    // Replay first, then clear any observer marker retained by
+                    // older desktop builds that did not host a local node.
+                    if let Err(e) = carry::replay(&self.dir, &mesh).await {
+                        log::warn!("{e}");
+                    }
+                    if let Err(error) = mesh.set_desktop_hosting(true).await {
+                        self.reach.set_opened(MeshState::Failed(error.to_string()));
+                        return;
+                    }
                 }
                 self.peers.install(mesh.clone());
 
@@ -360,22 +361,29 @@ impl Fleet {
     }
 
     /// The mesh on disk, or a new one. A join cut short before it left a node's mesh is
-    /// undone first: what it carried still waits, and only this device's own mesh takes it.
+    /// undone first. A device an earlier version left working as a node stays one until the
+    /// user joins it; one left with a companion's mesh, which that version could not open,
+    /// does not work at all and starts over too.
     #[cfg(desktop)]
     async fn kept_mesh(&self) -> std::result::Result<Mesh, beep_mesh::MeshError> {
         let open = || mesh::open_or_create(&self.dir, &self.endpoint, &self.name);
         let kept = open().await?;
 
-        // Before the carried settings are replayed, which may take the file away.
-        let node = kept.is_member(self.me) && !is_desktop(&kept, self.me);
-        if !node || !carry::waits(&self.dir) {
+        if !kept.is_member(self.me) || is_desktop(&kept, self.me) {
+            carry::end(&self.dir);
+            return Ok(kept);
+        }
+        let companion = kept.is_observer(self.me) && carry::waits(&self.dir);
+        if !carry::cut_short(&self.dir) && !companion {
             return Ok(kept);
         }
         if let Err(InUse(kept)) = close_within(kept, CLOSE_WAIT).await {
             return Ok(kept);
         }
-        if let Err(e) = Mesh::forget(&self.dir).await {
-            log::warn!("leaving a node's mesh: {e}");
+        match Mesh::forget(&self.dir).await {
+            // The join is undone. Otherwise the next start tries again.
+            Ok(()) => carry::end(&self.dir),
+            Err(e) => log::warn!("leaving a node's mesh: {e}"),
         }
 
         open().await
@@ -392,7 +400,6 @@ impl Fleet {
     /// that an earlier version left as a node leaves that mesh before it joins.
     #[cfg(desktop)]
     pub async fn join(&self, invite: impl Into<Invitation>, name: &str) -> Result<()> {
-        let peers = &self.peers;
         let _one = self.joining.lock().await;
         // A removed desktop still needs its saved mesh so the join can replace it.
         let mut old = self.ready().await.or_else(|error| {
@@ -414,6 +421,16 @@ impl Fleet {
         }
         // On disk first, so a crash after the swap still brings them along.
         carry::save(&self.dir, &old.scan(""))?;
+        carry::begin(&self.dir)?;
+        let joined = self.swap(old, invite.into(), name).await;
+        carry::end(&self.dir);
+        joined
+    }
+
+    /// Trades `old`, this device's own mesh, for the one `invite` names.
+    #[cfg(desktop)]
+    async fn swap(&self, old: Mesh, invite: Invitation, name: &str) -> Result<()> {
+        let peers = &self.peers;
         self.detach().await;
 
         if let Err(in_use) = self.close_or_keep(old).await {

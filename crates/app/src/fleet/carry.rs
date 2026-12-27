@@ -6,7 +6,7 @@
 use crate::error::{DesktopError, Result};
 use beep_mesh::{Key, Mesh};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     str::FromStr,
@@ -43,14 +43,50 @@ pub(super) fn waits(dir: &Path) -> bool {
     file(dir).exists()
 }
 
-/// Forgets the file.
-pub(super) fn discard(dir: &Path) {
-    match fs::remove_file(file(dir)) {
+fn mark(dir: &Path) -> PathBuf {
+    dir.join("carry.joining")
+}
+
+/// Marks that a join is under way. A start that finds the mark knows the join was cut short.
+pub(super) fn begin(dir: &Path) -> Result<()> {
+    File::create(mark(dir))
+        .and_then(|mark| mark.sync_all())
+        .and_then(|()| sync_dir(dir))
+        .map_err(|e| anyhow::Error::from(e).into())
+}
+
+/// Whether a join was cut short before it ended.
+pub(super) fn cut_short(dir: &Path) -> bool {
+    mark(dir).exists()
+}
+
+/// Takes the mark of a join that ended away.
+pub(super) fn end(dir: &Path) {
+    remove(&mark(dir), "the mark of a join");
+}
+
+/// So that a new file is found after a power cut.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+
+    Ok(())
+}
+
+fn remove(path: &Path, what: &str) {
+    match fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
-            log::warn!("could not remove the settings a join carried: {e}");
+            log::warn!("could not remove {what}: {e}");
         }
         _ => {}
     }
+}
+
+/// Forgets the file.
+pub(super) fn discard(dir: &Path) {
+    remove(&file(dir), "the settings a join carried");
 }
 
 /// Sets what the file holds in `mesh`, if there is a file, for the keys the mesh never held: a

@@ -714,6 +714,38 @@ async fn a_node_mesh_in_use_stays_open_for_another_try() {
     again.stop().await;
 }
 
+/// What a join cut short leaves on disk: what it carried, and its mark.
+fn cut_short(dir: &Path, key: &Key) {
+    carry::save(dir, &[(key.clone(), b"keep".to_vec())]).expect("carried");
+    carry::begin(dir).expect("marked");
+}
+
+/// The join's mark on disk, which `carry::begin` makes.
+fn marked(dir: &Path) -> bool {
+    dir.join("carry.joining").exists()
+}
+
+/// `laptop` as a node of `studio`'s mesh, with its fleet stopped, once it holds what
+/// `studio`'s mesh says of `key`, if anything.
+async fn swapped_to_a_node(studio: &Mac, laptop: &Mac, key: &Key) {
+    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    let endpoint = bind(laptop.endpoint.secret_key()).await;
+    let joined = Mesh::join_replacing_lone(laptop.dir.path(), endpoint, &wrong, "Laptop")
+        .await
+        .expect("joins");
+    if studio.fleet.mesh().expect("open").get(key).is_some() {
+        until(&joined, |mesh| mesh.get(key).is_some()).await;
+    }
+    joined.close().await.expect("closes");
+}
+
+fn assert_started_over(fleet: &Fleet, key: &Key) {
+    let mine = fleet.mesh().expect("open");
+    assert_eq!(mine.id(), fleet.id(), "a mesh of its own");
+    assert_eq!(own_kind(fleet), Some(DeviceKind::Desktop));
+    assert_eq!(mine.get(key), Some(b"keep".to_vec()));
+}
+
 /// A crash between the swap to the node's mesh and leaving it: what the join carried still
 /// waits.
 #[tokio::test]
@@ -722,21 +754,188 @@ async fn a_start_leaves_a_node_mesh_a_join_was_cut_short_in() {
     let laptop = start("Laptop").await;
     laptop.fleet.stop().await;
     let key = Key::Project("notes".to_owned());
+    cut_short(laptop.dir.path(), &key);
+    swapped_to_a_node(&studio, &laptop, &key).await;
+
+    let again = restarted(&laptop, "Laptop").await;
+
+    assert_started_over(&again, &key);
+    assert!(!marked(laptop.dir.path()));
+    again.stop().await;
+}
+
+/// An earlier version left the settings it carried beside a node's mesh, with no mark: the
+/// device works as a node, and stays one until the user joins it.
+#[tokio::test]
+async fn a_start_keeps_a_node_an_earlier_version_made() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    let key = Key::Project("notes".to_owned());
+    // The node's mesh holds the key, which a replay into it takes as set.
+    let host = studio.fleet.mesh().expect("open");
+    host.set(key.clone(), Some(b"theirs".to_vec()))
+        .await
+        .expect("set");
     carry::save(laptop.dir.path(), &[(key.clone(), b"keep".to_vec())]).expect("carried");
-    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    swapped_to_a_node(&studio, &laptop, &key).await;
+
+    let again = restarted(&laptop, "Laptop").await;
+
+    assert_eq!(own_kind(&again), Some(DeviceKind::Node));
+    assert_eq!(again.mesh().expect("open").id(), host.id());
+    assert!(
+        carry::waits(laptop.dir.path()),
+        "what it carried still waits"
+    );
+
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&again, &right).await.expect("joins");
+    assert_desktop_of(&studio.fleet, &again).await;
+    again.stop().await;
+}
+
+/// A companion ticket an earlier version kept left a mesh it could not open at all.
+#[tokio::test]
+async fn a_start_leaves_a_companions_mesh_beside_carried_settings() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    let key = Key::Project("notes".to_owned());
+    carry::save(laptop.dir.path(), &[(key.clone(), b"keep".to_vec())]).expect("carried");
+    let host = studio.fleet.mesh().expect("open");
+    let wrong = host
+        .invite_companion(Duration::from_secs(60))
+        .await
+        .expect("a ticket");
     let endpoint = bind(laptop.endpoint.secret_key()).await;
     let joined = Mesh::join_replacing_lone(laptop.dir.path(), endpoint, &wrong, "Laptop")
         .await
         .expect("joins");
+    let me = laptop.endpoint.id();
+    until(&joined, |mesh| mesh.is_observer(me)).await;
     joined.close().await.expect("closes");
 
     let again = restarted(&laptop, "Laptop").await;
 
-    let mine = again.mesh().expect("open");
-    assert_eq!(mine.id(), again.id(), "a mesh of its own");
-    assert_eq!(own_kind(&again), Some(DeviceKind::Desktop));
-    assert_eq!(mine.get(&key), Some(b"keep".to_vec()));
+    assert_started_over(&again, &key);
     again.stop().await;
+}
+
+/// The places a crash can stop a join other than in a node's mesh.
+#[tokio::test]
+async fn a_start_after_a_join_cut_short_keeps_what_was_carried() {
+    let key = Key::Project("notes".to_owned());
+
+    // Before the swap: the mesh there is its own.
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    cut_short(laptop.dir.path(), &key);
+    let again = restarted(&laptop, "Laptop").await;
+    assert_started_over(&again, &key);
+    assert!(!marked(laptop.dir.path()));
+    again.stop().await;
+
+    // After the node's mesh is gone, before a new one is made.
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    cut_short(laptop.dir.path(), &key);
+    Mesh::forget(laptop.dir.path()).await.expect("forgotten");
+    let again = restarted(&laptop, "Laptop").await;
+    assert_started_over(&again, &key);
+    assert!(!marked(laptop.dir.path()));
+    again.stop().await;
+
+    // After the swap to a desktop's mesh, before the settings are set in it.
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    cut_short(laptop.dir.path(), &key);
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    let endpoint = bind(laptop.endpoint.secret_key()).await;
+    let joined = Mesh::join_replacing_lone(laptop.dir.path(), endpoint, &right, "Laptop")
+        .await
+        .expect("joins");
+    joined.close().await.expect("closes");
+    let again = restarted(&laptop, "Laptop").await;
+    assert_desktop_of(&studio.fleet, &again).await;
+    assert_eq!(
+        again.mesh().expect("open").get(&key),
+        Some(b"keep".to_vec())
+    );
+    assert!(!marked(laptop.dir.path()));
+    again.stop().await;
+}
+
+/// The old mesh's folder is removed first, and a file in its place cannot be removed as one.
+#[tokio::test]
+async fn a_start_that_cannot_leave_a_node_mesh_keeps_what_was_carried() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    let key = Key::Project("notes".to_owned());
+    let host = studio.fleet.mesh().expect("open");
+    host.set(key.clone(), Some(b"theirs".to_vec()))
+        .await
+        .expect("set");
+    cut_short(laptop.dir.path(), &key);
+    swapped_to_a_node(&studio, &laptop, &key).await;
+    let obstacle = laptop.dir.path().join("mesh");
+    std::fs::write(&obstacle, b"not a folder").expect("written");
+
+    let again = restarted(&laptop, "Laptop").await;
+
+    assert_eq!(own_kind(&again), Some(DeviceKind::Node));
+    assert!(
+        carry::waits(laptop.dir.path()),
+        "what it carried still waits"
+    );
+    assert!(marked(laptop.dir.path()), "the next start tries again");
+
+    std::fs::remove_file(obstacle).expect("removed");
+    again.stop().await;
+    let endpoint = bind(laptop.endpoint.secret_key()).await;
+    let next = Fleet::new(
+        endpoint.clone(),
+        laptop.dir.path(),
+        "Laptop",
+        offers(&laptop.dir, &endpoint, "Laptop"),
+    )
+    .await;
+    next.run().await;
+    assert_started_over(&next, &key);
+    next.stop().await;
+}
+
+/// Every way a join ends takes its mark away.
+#[tokio::test]
+async fn a_join_that_ends_leaves_no_mark() {
+    let studio = start("Studio").await;
+    let host = studio.fleet.mesh().expect("open");
+    let laptop = start("Laptop").await;
+    let dir = laptop.dir.path();
+
+    let held = laptop.fleet.mesh().expect("open");
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&laptop.fleet, &right)
+        .await
+        .expect_err("in use");
+    drop(held);
+    assert!(!marked(dir), "in use");
+
+    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    join_in_time(&laptop.fleet, &wrong)
+        .await
+        .expect_err("refused");
+    assert!(!marked(dir), "a node's ticket");
+
+    join_in_time(&laptop.fleet, &wrong).await.expect_err("used");
+    assert!(!marked(dir), "a ticket that does not work");
+
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&laptop.fleet, &right).await.expect("joins");
+    assert_eq!(laptop.fleet.mesh().expect("open").id(), host.id());
+    assert!(!marked(dir), "joined");
 }
 
 #[tokio::test]
