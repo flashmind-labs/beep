@@ -124,6 +124,10 @@ export interface TickFound {
   lines: readonly string[];
   action: string | null;
   confirm: string | null;
+  /// Whether what was ticked may be done.
+  allows: boolean;
+  /// A last line, under the list.
+  after: string | null;
 }
 
 /// What the confirm sheet says and does.
@@ -143,12 +147,19 @@ export interface ConfirmOptions {
     note: string;
     /// Looks, on ticking, at what the tick would do; the button waits for it. It looks
     /// again after a failed `run`.
-    check?: { busy: string; run(): Promise<TickFound> };
+    check?: {
+      busy: string;
+      /// What the button says when it could not look.
+      failed: string;
+      run(): Promise<TickFound>;
+    };
   };
   /// Does it, told whether the box is ticked; a failure shows in the sheet,
   /// which stays open to try again. With the box ticked, text it gives back
   /// stays shown in the sheet until it is closed.
   run: (ticked: boolean, found: TickFound | null) => Promise<unknown>;
+  /// Told what came of a `run` whose sheet was closed before it ended.
+  closed?: (text: string, bad: boolean) => void;
 }
 
 /// Asks before `options.run`: Esc or Cancel closes the sheet, the action

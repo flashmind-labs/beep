@@ -17,8 +17,11 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 export function notice(text: string, { path, bad }: { path?: string; bad?: boolean } = {}) {
   clearTimeout(noticeTimer);
   overlays.remove(["notice"]);
-  overlays.set([{ slot: "notice", host: viewerShown() ? viewer.host : bar, content: <ViewerNotice text={text} path={path ?? null} bad={!!bad} /> }]);
-  noticeTimer = setTimeout(() => overlays.remove(["notice"]), 5000);
+  // A window that shows no bar draws it over the page.
+  const host = viewerShown() ? viewer.host : bar.getClientRects().length ? bar : document.body;
+  overlays.set([{ slot: "notice", host, content: <ViewerNotice text={text} path={path ?? null} bad={!!bad} /> }]);
+  // A long note takes longer to read.
+  noticeTimer = setTimeout(() => overlays.remove(["notice"]), Math.max(5000, text.length * 80));
 }
 
 function ViewerNotice({ text, path, bad }: { text: string; path: string | null; bad: boolean }) {

@@ -99,7 +99,51 @@ test("a folder that would stay says why", async ({ page }) => {
   await checkbox.check();
   await expect(sheet).toContainText(stays);
   await expect(sheet).not.toContainText("keep their copies");
+  await expect(sheet).not.toContainText("Not checked");
   await expect(sheet.getByRole("button", { name: "Delete anyway" })).toHaveCount(0);
+  // A look that did not allow the delete sends none, whatever a later one would say.
+  await sheet.getByRole("button", { name: "Remove, keep the folder" }).click();
+  await expect.poll(() => removals(page)).toEqual([{ project: projectName, machineId: "studio", deleteFolder: false }]);
+});
+
+const unchecked = "Not checked: Git hooks and settings, and commits no branch or tag names.";
+
+test("a sheet that lists or allows a delete says what was not checked", async ({ page }) => {
+  await openMachines(page);
+  const { sheet, checkbox } = await tickDelete(page);
+  await expect(sheet).not.toContainText(unchecked);
+  await checkbox.check();
+  await expect(sheet).toContainText(unchecked);
+  await checkbox.uncheck();
+  await expect(sheet).not.toContainText(unchecked);
+});
+
+test("a look and a delete that take long are waited for", async ({ page }) => {
+  await page.clock.install();
+  await openMachines(page);
+  await page.evaluate(() => { window.__navigation.hold("project_delete_check"); window.__navigation.hold("project_remove_from_machine"); });
+  const { sheet, checkbox } = await tickDelete(page);
+  await checkbox.check();
+  await page.clock.fastForward("03:00");
+  await expect(sheet).toContainText("Looking at what");
+  await page.evaluate(() => window.__navigation.release("project_delete_check"));
+  await sheet.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.clock.fastForward("10:00");
+  await expect(sheet).not.toContainText("no answer");
+  await expect(sheet.getByRole("button", { name: "Remove", exact: true })).toBeDisabled();
+});
+
+test("what became of the folder is told when the sheet was closed before it came", async ({ page }) => {
+  await openMachines(page);
+  const said = "Only part of /srv/project on studio was deleted: it did not finish in time.";
+  await page.evaluate(said => { window.__navigation.respond("project_remove_from_machine", said); window.__navigation.hold("project_remove_from_machine"); }, said);
+  const { sheet, checkbox } = await tickDelete(page);
+  await checkbox.check();
+  await sheet.getByRole("button", { name: "Remove", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(() => window.__navigation.release("project_remove_from_machine"));
+  await expect(page.getByRole("status").filter({ hasText: said })).toBeVisible();
 });
 
 test("what only the machine has is listed and needs its own click, with the look it confirms", async ({ page }) => {

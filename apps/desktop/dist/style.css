@@ -307,6 +307,7 @@ body:not(.mobile) .aglocation #agbranch:not(:empty)::before { content: " · " }
 .dsaved { position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%); z-index: 5; display: flex; gap: 12px; align-items: center; max-width: calc(100% - 32px); padding: 5px 6px 5px 14px; border-radius: var(--radius); background: var(--fg); color: var(--ink); font-size: 13px; white-space: nowrap; box-shadow: 0 6px 18px color-mix(in srgb, var(--shade) 45%, transparent) }
 .dviewer.full ~ .dsaved { position: fixed; z-index: 61 }
 .dsaved > span { overflow: hidden; text-overflow: ellipsis }
+body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: normal }
 .dsaved .dbtn { min-height: 24px; background: var(--ink); border-color: transparent; color: var(--fg) }
 
 /* Background work: a strip above the field while agents or jobs run; it opens to list them. */
