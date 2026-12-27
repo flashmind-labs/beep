@@ -278,8 +278,6 @@ impl Opener {
             let live = live.clone();
             move || wait_exit(&live, child, &drained_rx)
         })?;
-        // Seen once the caller, which holds the terminals, kept it.
-        live.started_or_ended();
         Ok(live)
     }
 }
