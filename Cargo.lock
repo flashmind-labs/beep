@@ -1059,7 +1059,6 @@ dependencies = [
  "beep-mesh",
  "beep-node",
  "beep-proto",
- "beep-web",
  "bytes",
  "ctor",
  "dtor",

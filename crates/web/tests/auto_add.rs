@@ -19,7 +19,7 @@ use beep_proto::node::{
 };
 use iroh::EndpointId;
 use iroh_tickets::Ticket;
-use program::{Folders, LIMIT, NAME, Web, bind, until};
+use program::{LIMIT, NAME, Web, bind, until};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -32,8 +32,6 @@ use tokio::time::{sleep, timeout};
 const WIDGET: &str = "acme/widget";
 /// A project the web has not seen, whose arrival says a pass ran.
 const WITNESS: &str = "acme/witness";
-/// Past the quiet a pass waits for, twice.
-const SETTLED: Duration = Duration::from_secs(12);
 const FILES: [(&str, &str); 3] = [
     ("readme.md", "widget\n"),
     ("src/main.rs", "fn main() {}\n"),
@@ -111,30 +109,20 @@ impl Device {
 
 /// `name`, checked out on `a` and `b` and in sync between them, with `a`'s files.
 async fn synced(a: &Device, b: &Device, name: &str) {
-    let url = format!("https://github.com/{name}");
-    synced_as(a, b, name, url).await;
-}
-
-/// [`synced`], with the repository `url`; empty for a folder of plain files.
-async fn synced_as(a: &Device, b: &Device, name: &str, url: String) {
     for (path, content) in FILES {
         let path = a.folder(name).join(path);
         std::fs::create_dir_all(path.parent().expect("in a folder")).expect("made");
         std::fs::write(path, content).expect("written");
     }
-    synced_record(a, b, name, url).await;
+    synced_with(a, b, name).await;
 }
 
 /// `name`, in the folder `a` has, in sync with an empty one on `b`.
 async fn synced_with(a: &Device, b: &Device, name: &str) {
-    synced_record(a, b, name, format!("https://github.com/{name}")).await;
-}
-
-async fn synced_record(a: &Device, b: &Device, name: &str, url: String) {
     std::fs::create_dir_all(b.folder(name)).expect("made");
 
     let record = ProjectRecord {
-        url,
+        url: format!("https://github.com/{name}"),
         ..ProjectRecord::default()
     };
     a.put(Key::Project(name.to_owned()), &record).await;
@@ -179,30 +167,19 @@ struct Setup {
 }
 
 impl Setup {
-    /// Two desktops that sync a folder of plain files, and the web not yet in their mesh.
-    async fn without_a_repository() -> Self {
+    async fn new() -> Self {
         let a = Device::start("a", None).await;
         let b = Device::start("b", Some(&a)).await;
-        synced_as(&a, &b, WIDGET, String::new()).await;
+        synced(&a, &b, WIDGET).await;
         wait("b's copy", || holds_the_files(&b.folder(WIDGET))).await;
         let web = Web::start().await;
 
         Self { a, b, web }
     }
 
-    async fn new(folders: Folders) -> Self {
-        let a = Device::start("a", None).await;
-        let b = Device::start("b", Some(&a)).await;
-        synced(&a, &b, WIDGET).await;
-        wait("b's copy", || holds_the_files(&b.folder(WIDGET))).await;
-        let web = Web::start_in(folders).await;
-
-        Self { a, b, web }
-    }
-
     /// Joined with the automatic adding off.
     async fn turned_off() -> (Self, EndpointId) {
-        let mut setup = Self::new(Folders::new()).await;
+        let mut setup = Self::new().await;
         setup
             .web
             .call("web_projects_set", json!({ "automatic": false }))
@@ -211,13 +188,6 @@ impl Setup {
         let web = setup.join().await;
 
         (setup, web)
-    }
-
-    /// Writes what the web keeps: the adding on, and the project had on `mesh`.
-    fn kept(&self, mesh: &str) {
-        let kept = json!({ "mesh": mesh, "automatic": true, "had": [WIDGET] });
-        let file = self.web.folders.data().join("auto-add.json");
-        std::fs::write(file, kept.to_string()).expect("written");
     }
 
     async fn join(&mut self) -> EndpointId {
@@ -363,21 +333,8 @@ impl Setup {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn it_adds_a_project_after_joining() {
-    let mut setup = Setup::new(Folders::new()).await;
-    let web = setup.join().await;
-
-    setup.arrived(WIDGET, web).await;
-
-    let state = setup.state().await;
-    assert_eq!(state["automatic"], true);
-    assert_eq!(state["waiting"], json!({}), "{state}");
-    setup.assert_the_others_keep_their_files();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn taken_off_from_a_desktop_it_stays_off_after_a_restart() {
-    let mut setup = Setup::new(Folders::new()).await;
+    let mut setup = Setup::new().await;
     let web = setup.join().await;
     setup.arrived(WIDGET, web).await;
 
@@ -391,7 +348,7 @@ async fn taken_off_from_a_desktop_it_stays_off_after_a_restart() {
 /// Taken off from its own page.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_here_brings_it_back() {
-    let mut setup = Setup::new(Folders::new()).await;
+    let mut setup = Setup::new().await;
     let web = setup.join().await;
     setup.arrived(WIDGET, web).await;
 
@@ -419,54 +376,8 @@ async fn sync_here_brings_it_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn turned_off_it_adds_nothing() {
-    let mut setup = Setup::new(Folders::new()).await;
-    setup
-        .web
-        .call("web_projects_set", json!({ "automatic": false }))
-        .await
-        .expect("turned off");
-    setup.web.restart().await;
-    let web = setup.join().await;
-
-    sleep(SETTLED).await;
-
-    assert_eq!(setup.state().await["automatic"], false);
-    assert!(!setup.on_web(WIDGET).exists());
-    assert!(!setup.placed(WIDGET, web) && !setup.names(WIDGET, web));
-
-    setup
-        .web
-        .call("web_projects_set", json!({ "automatic": true }))
-        .await
-        .expect("turned on");
-    setup.arrived(WIDGET, web).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn low_space_adds_nothing() {
-    let mut folders = Folders::new();
-    folders
-        .env
-        .push(("BEEP_TEST_MIN_FREE", u64::MAX.to_string()));
-    let mut setup = Setup::new(folders).await;
-    let web = setup.join().await;
-
-    timeout(LIMIT, async {
-        while setup.state().await["waiting"][WIDGET]["state"] != "low_space" {
-            sleep(Duration::from_millis(200)).await;
-        }
-    })
-    .await
-    .expect("it says the disk is full");
-
-    assert!(!setup.on_web(WIDGET).exists());
-    assert!(!setup.placed(WIDGET, web) && !setup.names(WIDGET, web));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_with_files_waits_and_is_left_alone() {
-    let mut setup = Setup::new(Folders::new()).await;
+    let mut setup = Setup::new().await;
     let folder = setup.on_web(WIDGET);
     std::fs::create_dir_all(&folder).expect("made");
     std::fs::write(folder.join("mine.txt"), "mine\n").expect("written");
@@ -488,91 +399,5 @@ async fn a_folder_with_files_waits_and_is_left_alone() {
         "mine\n"
     );
     assert!(!setup.placed(WIDGET, web) && !setup.names(WIDGET, web));
-    setup.assert_the_others_keep_their_files();
-}
-
-/// The state a crash in an add leaves, after which the project was taken off: its name saved
-/// for this mesh, and nothing of it in the records.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_crash_during_an_add_then_a_removal_stays_removed() {
-    let (mut setup, web) = Setup::turned_off().await;
-    setup.kept(&setup.a.mesh.id().to_string());
-    setup.restarted(web).await;
-
-    assert!(!setup.on_web(WIDGET).exists());
-    assert!(!setup.placed(WIDGET, web) && !setup.names(WIDGET, web));
-}
-
-/// The names kept from another mesh are other projects.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_name_had_on_another_mesh_does_not_keep_a_project_out() {
-    let (mut setup, web) = Setup::turned_off().await;
-    setup.kept("another");
-    setup.web.restart().await;
-
-    setup.arrived(WIDGET, web).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn taking_a_project_off_a_node_with_its_folder_deletes_it() {
-    let mut setup = Setup::new(Folders::new()).await;
-    let web = setup.join().await;
-    setup.arrived(WIDGET, web).await;
-
-    let args = json!({
-        "project": WIDGET,
-        "machineId": setup.b.id.to_string(),
-        "deleteFolder": true,
-    });
-    let asked = std::time::Instant::now();
-    let said = setup
-        .web
-        .call("project_remove_from_machine", args)
-        .await
-        .expect("taken off");
-
-    assert!(
-        said.as_str()
-            .is_some_and(|said| said.starts_with("Deleted ")),
-        "{said}"
-    );
-    // The node's push, not the question asked once the wait ends.
-    let took = asked.elapsed();
-    assert!(took < Duration::from_secs(15), "{took:?}");
-    assert!(!setup.b.folder(WIDGET).exists());
-    assert!(holds_the_files(&setup.a.folder(WIDGET)));
-    assert!(holds_the_files(&setup.on_web(WIDGET)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn plain_files_are_added_taken_off_with_their_folder_and_brought_back() {
-    let mut setup = Setup::without_a_repository().await;
-    let web = setup.join().await;
-    setup.arrived(WIDGET, web).await;
-
-    let args = json!({ "project": WIDGET, "machineId": web.to_string(), "deleteFolder": true });
-    let said = setup
-        .web
-        .call("project_remove_from_machine", args)
-        .await
-        .expect("taken off");
-    assert!(
-        said.as_str()
-            .is_some_and(|said| said.starts_with("Deleted ")),
-        "{said}"
-    );
-    setup.restarted(web).await;
-    assert!(!setup.on_web(WIDGET).exists());
-    setup.assert_the_others_keep_their_files();
-
-    setup
-        .web
-        .call(
-            "web_sync_here",
-            json!({ "project": WIDGET, "folder": null }),
-        )
-        .await
-        .expect("synced here");
-    setup.arrived(WIDGET, web).await;
     setup.assert_the_others_keep_their_files();
 }

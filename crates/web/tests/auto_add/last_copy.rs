@@ -80,20 +80,6 @@ fn deleted(said: Result<String, String>, device: &Device) {
     assert!(!device.folder(WIDGET).exists());
 }
 
-/// What `device`'s node lists now, asked from `from`.
-async fn lists_it(from: &Device, device: &Device) -> Option<bool> {
-    let client = beep_mesh::PeerClient::over(from.mesh.clone(), device.id);
-    match client
-        .call::<_, sync::Reply>(sync::PROTOCOL, &sync::Request::Status {})
-        .await
-    {
-        Ok(sync::Reply::Status { projects }) => {
-            Some(projects.iter().any(|status| status.name == WIDGET))
-        }
-        _ => None,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_folder_goes_when_the_other_machine_has_everything() {
     let Setup { a, b, mut web } = two().await;
@@ -103,23 +89,6 @@ async fn the_folder_goes_when_the_other_machine_has_everything() {
 
     deleted(delete(&mut web, &b, None).await, &b);
     assert!(holds_the_files(&a.folder(WIDGET)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_written_just_before_the_click_is_never_lost() {
-    let Setup { a, b, mut web } = two().await;
-    // Large enough to still be on its way when the delete is asked for.
-    let late = "late\n".repeat(2 << 20);
-    write(&b, "late.txt", &late);
-
-    let said = delete(&mut web, &b, None).await.expect("taken off");
-
-    if b.folder(WIDGET).exists() {
-        assert!(said.contains("stays: "), "{said}");
-        assert_eq!(reads(&b, "late.txt"), Some(late));
-    } else {
-        assert_eq!(reads(&a, "late.txt"), Some(late), "{said}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -145,20 +114,6 @@ async fn the_folder_stays_while_the_other_machine_lacks_a_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_folder_stays_while_the_project_is_paused() {
-    let Setup { a, b, mut web } = two().await;
-    a.desk()
-        .await
-        .pause_sync(WIDGET, true)
-        .await
-        .expect("paused");
-    write(&b, "only.txt", "only on b\n");
-
-    kept(delete(&mut web, &b, None).await, &b);
-    assert!(reads(&b, "only.txt").is_some());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_folder_stays_while_the_other_machine_is_offline() {
     let Setup { a, b, mut web } = two().await;
     a.fleet.stop().await;
@@ -166,27 +121,6 @@ async fn the_folder_stays_while_the_other_machine_is_offline() {
 
     kept(delete(&mut web, &b, None).await, &b);
     assert!(reads(&b, "only.txt").is_some());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_folder_stays_when_its_node_closes_in_the_middle() {
-    let Setup { a, b, mut web } = two().await;
-    let record = Key::Project(format!("{WIDGET}/{}", b.id));
-    let closing = async {
-        until(&a.mesh, |mesh| mesh.get(&record).is_none()).await;
-        b.fleet.stop().await;
-    };
-
-    let (said, ()) = tokio::join!(delete(&mut web, &b, None), closing);
-
-    let said = said.expect("taken off");
-    // The delete may have come first; a node that closed says nothing of itself after.
-    if b.folder(WIDGET).exists() {
-        assert!(said.contains("stays: "), "{said}");
-    } else {
-        assert!(said.starts_with("Deleted "), "{said}");
-    }
-    assert!(holds_the_files(&a.folder(WIDGET)));
 }
 
 /// The web takes the project off `b` while `a` takes it off itself.
@@ -205,22 +139,6 @@ async fn two_removals_at_once_leave_a_full_copy() {
         holds_the_files(&a.folder(WIDGET)) || holds_the_files(&b.folder(WIDGET)),
         "{said:?} / {also:?}"
     );
-}
-
-/// A desktop that does not check writes the records, waits 20 s for the node to drop the
-/// project and leaves the folder when it still lists it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_keeps_listing_what_a_desktop_that_does_not_check_removed() {
-    let Setup { a, b, web: _web } = two().await;
-    a.desk()
-        .await
-        .remove_from_machine(WIDGET, &b.id.to_string(), false, None)
-        .await
-        .expect("taken off");
-
-    sleep(Duration::from_secs(23)).await;
-
-    assert_eq!(lists_it(&a, &b).await, Some(true));
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

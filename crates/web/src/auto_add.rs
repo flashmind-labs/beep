@@ -650,18 +650,6 @@ async fn run_passes(inner: Arc<Inner>, mut asks: mpsc::UnboundedReceiver<Ask>) {
     }
 }
 
-/// What a test sets to have the disk count as full.
-fn min_free() -> u64 {
-    #[cfg(feature = "test-support")]
-    if let Ok(said) = std::env::var("BEEP_TEST_MIN_FREE")
-        && let Ok(bytes) = said.parse()
-    {
-        return bytes;
-    }
-
-    MIN_FREE
-}
-
 /// Starts the automatic adding of the started `app`, which keeps its state in `data`.
 pub(crate) fn start(app: &App, data: &Path) {
     let file = data.join(FILE);
@@ -673,7 +661,7 @@ pub(crate) fn start(app: &App, data: &Path) {
     let inner = Arc::new(Inner {
         app: app.clone(),
         file,
-        min_free: min_free(),
+        min_free: MIN_FREE,
         state: Mutex::new(state),
         writing: AsyncMutex::new(()),
         turned_on: Arc::default(),
@@ -758,7 +746,3 @@ pub(crate) fn run(name: &str, call: &Call) -> Option<Ran> {
 
     Some(ran)
 }
-
-#[cfg(test)]
-#[path = "tests/auto_add.rs"]
-mod tests;

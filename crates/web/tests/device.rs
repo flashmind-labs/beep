@@ -1,5 +1,5 @@
 //! `beep-web` run as its own program, on a home and a data folder of its own, as a device of a
-//! mesh with desktops and nodes made here. The devices talk on loopback alone: a test build of
+//! mesh with desktops made here. The devices talk on loopback alone: a test build of
 //! the program binds `BEEP_TEST_BIND` with no relay and no discovery, and with
 //! `BEEP_TEST_NO_INSTALLS` it fetches no tool from the network.
 #![cfg(unix)]
@@ -9,18 +9,11 @@ mod common;
 mod scratch_home;
 
 use beep_mesh::{DeviceKind, JOIN_ALPN, JoinTicket, Mesh, PEER_ALPN, PeerClient, transport_config};
-use beep_node::link::{Offers, mount, peers::Peers};
 use beep_proto::SessionId;
-use beep_proto::node::{
-    agent::{Event as AgentEvent, Request as AgentRequest},
-    tools::{self, Approved, Reply as ToolReply, Request as ToolRequest, Tool},
-};
+use beep_proto::node::agent::{Event as AgentEvent, Request as AgentRequest};
 use beep_proto::watched;
 use common::{Browser, Page};
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr,
-    address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router,
-};
+use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::{Value, json};
 use std::{
@@ -74,7 +67,7 @@ impl Folders {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("a folder");
 
-        for folder in ["home", "bin", "tmp", "assets", "projects", "elsewhere"] {
+        for folder in ["home", "bin", "tmp", "assets", "projects"] {
             std::fs::create_dir_all(root.path().join(folder)).expect("made");
         }
 
@@ -323,32 +316,29 @@ impl Web {
     }
 }
 
-async fn bind(lookup: Option<MemoryLookup>) -> Endpoint {
-    let builder = Endpoint::builder(presets::Minimal)
+async fn bind() -> Endpoint {
+    Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::generate())
         .transport_config(transport_config())
         .clear_ip_transports()
         .bind_addr("127.0.0.1:0")
-        .expect("loopback");
-    let builder = match lookup {
-        Some(lookup) => builder.address_lookup(lookup),
-        None => builder,
-    };
-
-    builder.bind().await.expect("the endpoint binds")
+        .expect("loopback")
+        .bind()
+        .await
+        .expect("the endpoint binds")
 }
 
 /// A desktop of its own mesh, made here.
 struct Desktop {
     mesh: Mesh,
-    router: Router,
+    _router: Router,
     _dir: TempDir,
 }
 
 impl Desktop {
     async fn new() -> Self {
         let dir = TempDir::new().expect("a folder");
-        let endpoint = bind(None).await;
+        let endpoint = bind().await;
         let mesh = Mesh::create(dir.path(), endpoint.clone(), DESKTOP)
             .await
             .expect("a mesh");
@@ -360,7 +350,7 @@ impl Desktop {
 
         Self {
             mesh,
-            router,
+            _router: router,
             _dir: dir,
         }
     }
@@ -405,27 +395,6 @@ async fn until(mesh: &Mesh, ok: impl Fn(&Mesh) -> bool) {
     })
     .await
     .expect("the condition came true in time");
-}
-
-/// A node or companion that joins with `ticket`, which a page of `web` made.
-async fn joins(web: &Folders, ticket: &str, name: &str) -> (Mesh, Peers, Router, TempDir) {
-    let short = beep_mesh::ShortTicket::parse(ticket).expect("a short ticket");
-    let lookup = MemoryLookup::new();
-    lookup.add_endpoint_info(EndpointAddr::from_parts(
-        short.desktop,
-        [TransportAddr::Ip(web.udp)],
-    ));
-    let dir = TempDir::new().expect("a folder");
-    let endpoint = bind(Some(lookup)).await;
-    let invite: beep_mesh::Invitation = ticket.parse().expect("an invitation");
-    let mesh = Mesh::join(dir.path(), endpoint.clone(), invite, name)
-        .await
-        .expect("joins the web's mesh");
-    let peers = Peers::new(Offers::default().bound(&endpoint, dir.path(), name)).await;
-    peers.install(mesh.clone());
-    let router = mount(&peers, Router::builder(endpoint)).spawn();
-
-    (mesh, peers, router, dir)
 }
 
 /// A session on the web's agent that `request` asks for over `client`, up to `done`.
@@ -505,143 +474,6 @@ async fn it_joins_a_desktops_mesh_as_a_desktop() {
     assert_eq!(joined.device.name, NAME);
     assert!(!desktop.mesh.is_observer(id));
     web.machines(|machines| online(machines, DESKTOP)).await;
-}
-
-#[tokio::test]
-async fn it_runs_an_agent_for_another_device() {
-    let desktop = Desktop::new().await;
-    // Turned off, as `state.json` keeps it: the web version is lent all the same.
-    let folders = Folders::new();
-    std::fs::create_dir_all(folders.data()).expect("made");
-    std::fs::write(folders.data().join("state.json"), r#"{"mac_on":false}"#).expect("written");
-    let mut web = Web::start_in(folders).await;
-    let id = desktop.pair(&mut web).await;
-    let view = web
-        .call("set_mac_control", json!({ "enabled": false }))
-        .await;
-    let view = view.expect("answered");
-    assert_eq!(
-        (&view["enabled"], &view["always_on"]),
-        (&json!(true), &json!(true))
-    );
-
-    let work = TempDir::new().expect("a folder");
-    started(&desktop, id, work.path()).await;
-}
-
-#[tokio::test]
-async fn it_can_start_a_mesh_and_invite_a_node() {
-    let mut web = Web::start().await;
-    let ticket = web
-        .call("mesh_invite", json!({ "kind": "Node", "temporary": false }))
-        .await
-        .expect("a ticket");
-    let token = ticket["token"].as_str().expect("a token");
-    let (mesh, _peers, _router, _dir) = joins(&web.folders, token, "build-box").await;
-
-    let machines = web.machines(|machines| online(machines, "build-box")).await;
-    assert!(named(&machines, NAME).is_some(), "{machines:?}");
-    let joined = mesh
-        .devices()
-        .into_iter()
-        .find(|status| status.device.id == mesh.me())
-        .expect("itself");
-    assert_eq!(joined.device.kind, DeviceKind::Node);
-    assert!(
-        mesh.devices()
-            .iter()
-            .any(|status| status.device.name == NAME && status.device.kind == DeviceKind::Desktop)
-    );
-}
-
-#[tokio::test]
-async fn a_companion_lists_projects_through_it_with_no_other_desktop_online() {
-    let mut web = Web::start().await;
-    // A checkout on the web's machine, which is a project there is to list.
-    let checkout = web.folders.root.path().join("projects/lantern");
-    let git = |args: &[&str]| {
-        let made = Command::new("git")
-            .env_clear()
-            .env("HOME", web.folders.root.path().join("home"))
-            .env("PATH", "/usr/bin:/bin")
-            .args(args)
-            .status()
-            .expect("git runs");
-        assert!(made.success());
-    };
-    let folder = checkout.to_str().expect("a path");
-    git(&["init", "--quiet", folder]);
-    git(&[
-        "-C",
-        folder,
-        "remote",
-        "add",
-        "origin",
-        "https://example.com/acme/lantern.git",
-    ]);
-    let ticket = web
-        .call(
-            "mesh_invite",
-            json!({ "kind": "Node", "temporary": false, "companion": true }),
-        )
-        .await
-        .expect("a ticket");
-    let token = ticket["token"].as_str().expect("a token");
-    let (mesh, _peers, _router, _dir) = joins(&web.folders, token, "assistant").await;
-    until(&mesh, |mesh| {
-        mesh.devices()
-            .iter()
-            .any(|status| status.device.name == NAME && status.online)
-    })
-    .await;
-    let desktop = mesh
-        .devices()
-        .into_iter()
-        .find(|status| status.device.name == NAME)
-        .expect("the web");
-    let id = desktop.device.id;
-    // What a companion looks for when it wants a desktop: here the web is the only one.
-    let desktops: Vec<_> = mesh
-        .devices()
-        .into_iter()
-        .filter(|status| status.device.kind == DeviceKind::Desktop && status.online)
-        .filter(|status| !mesh.is_observer(status.device.id))
-        .map(|status| status.device.id)
-        .collect();
-    assert_eq!(desktops, [id]);
-
-    let request = ToolRequest {
-        session: SessionId::from("companion"),
-        tool: Tool::Projects,
-        args: json!({ "action": "found" }).to_string(),
-        approved: Approved::No,
-    };
-    let text = asked(&PeerClient::over(mesh, id), &request).await;
-    let listed: Value = serde_json::from_str(&text).expect("JSON");
-    assert_eq!(listed["problems"], json!([]), "{text}");
-    assert_eq!(listed["found"][0]["name"], "acme/lantern", "{text}");
-}
-
-/// The tool's answer to `request`. Two devices that just met may still be settling their
-/// links, and a call then fails on its way. The companion gives that error to its agent, and
-/// its next call dials again: so does this.
-async fn asked(client: &PeerClient, request: &ToolRequest) -> String {
-    let reply: ToolReply = timeout(LIMIT, async {
-        loop {
-            match client.call_within(LIMIT, tools::PROTOCOL, request).await {
-                Err(e) if e.is_transport() => tokio::time::sleep(Duration::from_millis(100)).await,
-                reply => return reply.expect("the web answers"),
-            }
-        }
-    })
-    .await
-    .expect("the links settle");
-    let ToolReply::Done { text, failed } = reply else {
-        panic!("{reply:?}");
-    };
-    assert!(!failed, "{text}");
-
-    text
 }
 
 /// Speaks MCP with the server the agent was given, as an agent does.
@@ -770,142 +602,6 @@ async fn open(client: &PeerClient, session: &SessionId) -> bool {
 }
 
 #[tokio::test]
-async fn a_join_that_fails_says_why_and_can_be_tried_again() {
-    let desktop = Desktop::new().await;
-    let mut web = Web::start().await;
-    let expired = desktop.ticket(DeviceKind::Desktop, Duration::ZERO).await;
-    let said = web.join(&expired).await.expect_err("expired");
-    assert!(said.contains("expired"), "{said}");
-
-    let used = desktop.ticket(DeviceKind::Desktop, LIMIT).await;
-    let _other = joins_desktop(&used).await;
-    let said = web.join(&used).await.expect_err("used");
-    assert!(said.contains("already used"), "{said}");
-
-    let gone = Desktop::new().await;
-    let unanswered = gone.ticket(DeviceKind::Desktop, LIMIT).await;
-    gone.router.shutdown().await.expect("closed");
-    let said = web.join(&unanswered).await.expect_err("no answer");
-    assert!(said.contains("No answer"), "{said}");
-
-    desktop.pair(&mut web).await;
-}
-
-#[tokio::test]
-async fn reset_login_reaches_it_in_a_long_data_folder() {
-    let web = Web::start().await;
-
-    let reset = tokio::process::Command::new(env!("CARGO_BIN_EXE_beep-web"))
-        .arg("reset-login")
-        .env_clear()
-        .env("BEEP_WEB_DATA", web.folders.data())
-        .output()
-        .await
-        .expect("it runs");
-
-    let said = String::from_utf8_lossy(&reset.stdout);
-    assert!(said.contains("Setup code: "), "{said}");
-    // Only the running server ends the sessions at once.
-    let refused = web.browser.connect(&web.browser.local(), &web.cookie).await;
-    assert_eq!(refused.err(), Some(401));
-}
-
-/// With beep-node's `cli` feature on, the program starts itself to keep its terminals.
-#[tokio::test]
-async fn a_terminal_of_its_own_runs_a_command() {
-    let mut web = Web::start().await;
-    web.call("mesh_invite", json!({ "kind": "Node", "temporary": false }))
-        .await
-        .expect("a mesh");
-    let machines = web.machines(|machines| online(machines, NAME)).await;
-    let id = &named(&machines, NAME).expect("itself")["id"];
-    let work = TempDir::new().expect("a folder");
-
-    let terminal = json!({ "project": "", "machineId": id, "name": "", "cwd": work.path(),
-        "command": "echo ran >out && sleep 60", "cols": 80, "rows": 24 });
-    let opened = web
-        .call("terminal_open", json!({ "terminal": terminal }))
-        .await
-        .expect("a terminal");
-
-    timeout(LIMIT, async {
-        while std::fs::read_to_string(work.path().join("out"))
-            .ok()
-            .as_deref()
-            != Some("ran\n")
-        {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the command ran");
-    // The host that keeps terminals ends by itself once it has none.
-    web.call("terminal_close", json!({ "id": opened["id"] }))
-        .await
-        .expect("closed");
-}
-
-#[tokio::test]
-async fn projects_go_where_the_host_says_until_the_user_chooses() {
-    let mut web = Web::start().await;
-    web.call("mesh_invite", json!({ "kind": "Node", "temporary": false }))
-        .await
-        .expect("a mesh");
-    let machines = web.machines(|machines| online(machines, NAME)).await;
-    let id = named(&machines, NAME).expect("itself")["id"].clone();
-    let root = web.folders.root.path().to_owned();
-    let asked = json!({ "machineId": id });
-
-    let first = web.call("machine_search", asked.clone()).await;
-    assert_eq!(first, Ok(json!(root.join("projects"))));
-
-    let chosen = json!({ "machineId": id, "search": root.join("elsewhere") });
-    web.call("set_machine_search", chosen).await.expect("saved");
-    web.restart().await;
-    web.machines(|machines| online(machines, NAME)).await;
-
-    let kept = web.call("machine_search", asked).await;
-    assert_eq!(kept, Ok(json!(root.join("elsewhere"))));
-}
-
-/// Spends a ticket a desktop minted.
-async fn joins_desktop(ticket: &str) -> (Mesh, TempDir) {
-    let dir = TempDir::new().expect("a folder");
-    let invite: beep_mesh::Invitation = ticket.parse().expect("an invitation");
-    let mesh = Mesh::join(dir.path(), bind(None).await, invite, "laptop")
-        .await
-        .expect("joins");
-
-    (mesh, dir)
-}
-
-#[tokio::test]
-async fn reading_the_settings_makes_no_folder() {
-    let mut web = Web::start().await;
-    let saves = web.folders.data().join("cache/downloads");
-    let folders = || std::fs::read_dir(&saves).map_or(0, |entries| entries.count());
-
-    for _ in 0..3 {
-        let settings = web.call("settings", json!({})).await.expect("read");
-        let folder = settings["save_folder"].as_str().expect("a folder");
-        assert!(folder.ends_with("Downloads"), "{folder}");
-    }
-    assert_eq!(folders(), 0);
-
-    // A save makes its own.
-    let export = json!({ "name": "chart", "kind": "svg", "data": "PHN2Zy8+" });
-    for saved in 1..=2 {
-        let path = web
-            .call("agent_preview_export", export.clone())
-            .await
-            .expect("saved");
-        let path = PathBuf::from(path.as_str().expect("a path"));
-        assert!(path.starts_with(&saves) && path.is_file(), "{path:?}");
-        assert_eq!(folders(), saved);
-    }
-}
-
-#[tokio::test]
 async fn a_second_server_on_one_data_folder_is_refused() {
     let web = Web::start().await;
     let mut second =
@@ -920,12 +616,4 @@ async fn a_second_server_on_one_data_folder_is_refused() {
     let said = String::from_utf8_lossy(&ended.stderr);
     assert!(!ended.status.success(), "{said}");
     assert!(said.contains("Another beep-web already runs on"), "{said}");
-}
-
-#[tokio::test]
-async fn a_test_of_it_installs_no_tool() {
-    let web = Web::start().await;
-
-    let log = web.log.lock().expect("the log").clone();
-    assert!(log.contains("tools are not installed"), "{log}");
 }

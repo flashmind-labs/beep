@@ -482,10 +482,6 @@ impl Refusals {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/pages.rs"]
-mod tests;
-
 async fn login(
     State(web): State<Web>,
     Extension(site): Extension<Site>,

@@ -47,8 +47,6 @@ done
 pub struct Folders {
     pub root: TempDir,
     pub udp: SocketAddr,
-    /// What else the program is run with.
-    pub env: Vec<(&'static str, String)>,
 }
 
 impl Folders {
@@ -75,11 +73,7 @@ impl Folders {
             .and_then(|socket| socket.local_addr())
             .expect("a port");
 
-        Self {
-            root,
-            udp,
-            env: Vec::new(),
-        }
+        Self { root, udp }
     }
 
     /// On Linux longer than a Unix socket's address holds. Elsewhere such a folder is not
@@ -133,7 +127,6 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
         .env("BEEP_WEB_ASSETS", root.join("assets"))
         .env("BEEP_WEB_NAME", NAME)
         .env("BEEP_TEST_BIND", folders.udp.to_string())
-        .envs(folders.env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -175,10 +168,7 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
 
 impl Web {
     pub async fn start() -> Self {
-        Self::start_in(Folders::new()).await
-    }
-
-    pub async fn start_in(folders: Folders) -> Self {
+        let folders = Folders::new();
         let (child, address, code, log) = run(&folders).await;
         let browser = Browser::new(address);
         let answer = browser.set_up_with(&code.expect("a setup code")).await;

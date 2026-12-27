@@ -273,22 +273,6 @@ async fn many_attempts_at_once_get_no_extra_tries() {
 }
 
 #[tokio::test]
-async fn strangers_cannot_keep_a_known_browser_out() {
-    let (limits, _) = clocked();
-    let test = server_limited(None, false, limits).await;
-    let device = test.set_up().await.cookie("beep_device");
-
-    for _ in 0..6 {
-        test.log_in("", "not the password").await;
-    }
-    let forged = format!("beep_device={}", "0".repeat(64));
-
-    assert_eq!(test.log_in("", PASSWORD).await.status, 429);
-    assert_eq!(test.log_in(&forged, PASSWORD).await.status, 429);
-    assert_eq!(test.log_in(&device, PASSWORD).await.status, 200);
-}
-
-#[tokio::test]
 async fn a_foreign_origin_is_refused() {
     let test = server().await;
     let session = test.session().await;

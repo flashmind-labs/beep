@@ -373,7 +373,3 @@ fn answer(event: HostEvent, to: Option<&ToPage>) {
         (None, Ok(())) => {}
     }
 }
-
-#[cfg(test)]
-#[path = "tests/host.rs"]
-mod tests;

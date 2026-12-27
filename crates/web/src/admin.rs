@@ -23,7 +23,9 @@ const LONGEST: usize = 103;
 pub fn restored(data: &Path) -> Result<()> {
     let _stopped = crate::hold_stopped(data)?;
 
-    beep_node::files::sync::mark_restored(&data.join("node").join("blobs"))
+    let blobs = data.join("node").join("blobs");
+
+    beep_node::files::sync::mark_restored(&blobs, "BEEP_WEB_DATA")
 }
 
 pub(crate) fn database(data: &Path) -> PathBuf {

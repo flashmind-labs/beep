@@ -7,15 +7,14 @@ mod clock;
 pub use clock::clocked;
 
 use beep_app::{
-    App, Body, Call, Channel, Dirs, FromCall, HostEvent, HostFacts, Ran, Reply, State,
-    store::on_screen::{OnScreen, emit_latest},
+    App, Body, Call, Channel, Dirs, FromCall, HostFacts, Ran, Reply, State,
+    store::on_screen::OnScreen,
 };
 use beep_proto::watched;
 use beep_web::{
     Backend, Config, Server,
     config::{Limits, PublicUrl},
 };
-use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use reqwest::{Method, header};
 use secrecy::ExposeSecret;
@@ -24,10 +23,9 @@ use serde_json::{Value, value::to_raw_value};
 use std::{
     net::SocketAddr,
     ops::Deref,
-    path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -44,10 +42,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 #[derive(Default)]
 pub struct Noted {
     pub runs: AtomicUsize,
-    pub order: Mutex<Vec<u64>>,
     pub closed: Mutex<Vec<String>>,
-    /// A stream was refused because its page was gone.
-    pub stopped: AtomicBool,
     /// Pieces a `gated` stream sent.
     pub sent: AtomicUsize,
     /// The values of `queue` calls, in the order they got in.
@@ -68,14 +63,6 @@ fn run(name: &str, call: Call) -> Ran {
     match name {
         "echo" => Ran::Now(json(Value::Object(call.args))),
         "count_run" => Ran::Now(json(noted.runs.fetch_add(1, Ordering::SeqCst) + 1)),
-        "bytes" => Ran::Now(Ok(Reply::Raw(Bytes::from_static(&[0, 159, 146, 150])))),
-        "bytes_channel" => {
-            let channel: Channel<Body> = argument(&call, "on_event");
-            channel
-                .send(Body::Raw(Bytes::from_static(&[0, 255, 1])))
-                .expect("sent");
-            Ran::Now(json(()))
-        }
         "count_to" => {
             let channel: Channel<u64> = argument(&call, "on_event");
             let to: u64 = argument(&call, "to");
@@ -86,17 +73,6 @@ fn run(name: &str, call: Call) -> Ran {
                         tokio::time::sleep(Duration::from_millis(2)).await;
                     }
                 }
-            });
-            Ran::Now(json(()))
-        }
-        "stream" => {
-            let channel: Channel<u64> = argument(&call, "on_event");
-            let noted = noted.inner().clone();
-            tokio::spawn(async move {
-                while channel.send(1).is_ok() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                noted.stopped.store(true, Ordering::SeqCst);
             });
             Ran::Now(json(()))
         }
@@ -112,7 +88,6 @@ fn run(name: &str, call: Call) -> Ran {
                     }
                     noted.sent.fetch_add(1, Ordering::SeqCst);
                 }
-                noted.stopped.store(true, Ordering::SeqCst);
             });
             Ran::Now(json(()))
         }
@@ -125,45 +100,6 @@ fn run(name: &str, call: Call) -> Ran {
                 json(())
             }))
         }
-        "note" => {
-            let value: u64 = argument(&call, "value");
-            // The first ones are the slowest, so only their order keeps them in order.
-            std::thread::sleep(Duration::from_millis(30u64.saturating_sub(value * 10)));
-            noted.order.lock().expect("noted").push(value);
-            Ran::Now(json(value))
-        }
-        "latest" => {
-            let value: u64 = argument(&call, "value");
-            emit_latest(&call.app, "latest", value).expect("sent");
-            Ran::Now(json(()))
-        }
-        "flood" => {
-            let channel: Channel<Body> = argument(&call, "on_event");
-            let count: usize = argument(&call, "count");
-            for _ in 0..count {
-                channel
-                    .send(Body::Raw(vec![0; 1024 * 1024].into()))
-                    .expect("sent");
-            }
-            Ran::Now(json(()))
-        }
-        "big" => Ran::Now(Ok(Reply::Raw(vec![7; 20 * 1024 * 1024].into()))),
-        "open_it" => Ran::Later(Box::pin(async move {
-            let asked = call.app.clone();
-            tokio::task::spawn_blocking(move || {
-                asked.ask(|answer| HostEvent::Reveal {
-                    view: None,
-                    path: "/srv/project".into(),
-                    answer,
-                })
-            })
-            .await
-            .expect("asked")
-            .map_err(|e| Value::String(e.to_string()))?;
-            json(())
-        })),
-        "panics" => panic!("a command that panics"),
-        "panics_later" => Ran::Later(Box::pin(async { panic!("a command that panics later") })),
         _ => beep_web::run(name, call),
     }
 }
@@ -201,7 +137,6 @@ pub struct Test {
     pub setup_code: String,
     pub app: App,
     pub noted: Arc<Noted>,
-    pub looking: watch::Receiver<Vec<String>>,
 }
 
 impl Deref for Test {
@@ -288,31 +223,7 @@ pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits)
         setup_code,
         app,
         noted,
-        looking,
     }
-}
-
-/// Starts another server on the pages of `test` and the data folder `data`.
-pub async fn start_again(test: &Test, data: PathBuf, limits: Limits) -> anyhow::Result<Server> {
-    let config = Config {
-        listen: "127.0.0.1:0".parse().expect("an address"),
-        data,
-        url: None,
-        allow_http: false,
-        name: "build-box".into(),
-        assets: test.dir.path().join("assets"),
-        projects: None,
-        limits,
-    };
-    let (looking, _) = watch::channel(Vec::new());
-    let backend = Backend {
-        app: test.app.clone(),
-        run,
-        closed,
-        looking,
-    };
-
-    Server::with_backend(config, backend).await
 }
 
 /// What a browser sends: the address it asks, and that address's origin.
@@ -639,9 +550,4 @@ pub async fn until(done: impl Fn() -> bool) {
     })
     .await
     .expect("it happens");
-}
-
-/// The pages a person looks at.
-pub fn looked_at(looking: &watch::Receiver<Vec<String>>) -> Vec<String> {
-    watched::read(looking, Clone::clone)
 }

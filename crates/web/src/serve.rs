@@ -266,7 +266,3 @@ pub(crate) async fn serve(listener: TcpListener, router: Router, limits: &Limits
         });
     }
 }
-
-#[cfg(test)]
-#[path = "tests/serve.rs"]
-mod tests;

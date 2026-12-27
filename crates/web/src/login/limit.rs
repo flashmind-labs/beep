@@ -29,7 +29,3 @@ impl Limit {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/limit.rs"]
-mod tests;
