@@ -21,6 +21,8 @@ const LONGEST: usize = 103;
 
 /// `beep-web restored`: tells the next start that `data` was put back from a backup.
 pub fn restored(data: &Path) -> Result<()> {
+    let _stopped = crate::hold_stopped(data)?;
+
     beep_node::files::sync::mark_restored(&data.join("node").join("blobs"))
 }
 

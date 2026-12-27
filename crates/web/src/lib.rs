@@ -80,6 +80,20 @@ pub struct Server {
     held: Option<File>,
 }
 
+/// `hold`, for a command that needs the server stopped. It makes nothing in a folder no
+/// server has run on.
+fn hold_stopped(data: &Path) -> Result<Option<File>> {
+    let path = data.join("lock");
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    file.try_lock()
+        .with_context(|| format!("beep-web runs on {}. Stop beep-web first.", data.display()))?;
+
+    Ok(Some(file))
+}
+
 /// Makes the data folder, for its owner alone.
 fn private_folder(path: &Path) -> Result<()> {
     fs::create_dir_all(path).with_context(|| format!("making {}", path.display()))?;

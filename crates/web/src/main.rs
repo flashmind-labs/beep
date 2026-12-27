@@ -38,9 +38,7 @@ fn main() -> Result<()> {
             Ok(())
         }),
         [command] if command == "restored" => beep_web::restored(&config.data).map(|()| {
-            println!(
-                "Marked. The next start takes it as restored: restart beep-web now if it runs."
-            );
+            println!("Marked. The next start takes it as restored.");
         }),
         _ => bail!("use `beep-web`, `beep-web reset-login` or `beep-web restored`"),
     };
