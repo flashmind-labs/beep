@@ -504,6 +504,8 @@ function download(url: string, name: string) {
 }
 
 const OFFERS = "web-offers";
+/// The blocked links that keep a line each; older ones are only counted.
+const OFFERED = 3;
 
 /// A link the browser would not open by itself, for the user to click.
 export function offer(url: string) {
@@ -519,6 +521,12 @@ export function offer(url: string) {
     stack.id = OFFERS;
     stack.style.cssText = "position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483647;"
       + "display:flex;flex-direction:column;gap:6px;max-width:90vw";
+    const dropped = document.createElement("div");
+    dropped.hidden = true;
+    dropped.dataset.count = "0";
+    dropped.style.cssText = "text-align:center;font:12px/18px system-ui,sans-serif;color:var(--fg,#eee);"
+      + "background:var(--elev,#222);border-radius:6px";
+    stack.append(dropped);
     document.body.append(stack);
   }
 
@@ -528,7 +536,8 @@ export function offer(url: string) {
     + "font:12px/18px system-ui,sans-serif";
   const gone = () => {
     line.remove();
-    if (!stack.childElementCount) stack.remove();
+    // With no line left there is only the count.
+    if (stack.childElementCount === 1) stack.remove();
   };
   const link = document.createElement("a");
   link.href = url;
@@ -545,6 +554,14 @@ export function offer(url: string) {
   dismiss.addEventListener("click", gone);
   line.append(link, dismiss);
   stack.append(line);
+
+  const dropped = stack.querySelector<HTMLElement>("[data-count]");
+  if (!dropped || stack.childElementCount <= OFFERED + 1) return;
+  dropped.nextElementSibling?.remove();
+  const count = Number(dropped.dataset.count) + 1;
+  dropped.dataset.count = String(count);
+  dropped.textContent = count === 1 ? "1 more link was blocked." : `${count} more links were blocked.`;
+  dropped.hidden = false;
 }
 
 const PANEL = "position:fixed;left:50%;transform:translateX(-50%);z-index:2147483647;"

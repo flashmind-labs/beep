@@ -37,6 +37,7 @@ fn draft(text: &str) -> Draft {
         resume: None,
         seen: None,
         reading: None,
+        window: "tab-1".into(),
     }
 }
 
@@ -477,7 +478,7 @@ async fn a_message_whose_files_are_read_is_kept_at_once_and_holds_back_those_beh
     );
 
     let (changed, _, flusher) = outbox
-        .with(|held| held.attach("t1", read("with files", &["a.txt"])))
+        .with(|held| held.attach("tab-1", "t1", read("with files", &["a.txt"])))
         .expect("attached");
     assert!(flusher);
     assert_eq!(changed.rows[0].state, "waiting");
@@ -498,10 +499,10 @@ fn a_message_taken_while_its_files_are_read_cannot_be_completed_and_a_cancel_rem
 
     assert!(
         outbox
-            .with(|held| held.attach("t1", read("a", &[])))
+            .with(|held| held.attach("tab-1", "t1", read("a", &[])))
             .is_none()
     );
-    assert!(outbox.with(|held| held.cancel("t2")).is_some());
+    assert!(outbox.with(|held| held.cancel("tab-1", "t2")).is_some());
     assert!(texts(&outbox, "s1").is_empty());
 }
 
@@ -518,6 +519,57 @@ fn a_message_still_reading_when_beep_quit_fails_with_its_words_kept() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, "failed");
     assert_eq!(rows[0].text, "my words");
+}
+
+#[tokio::test]
+async fn a_window_that_closes_while_it_reads_files_fails_its_message_and_lets_the_next_go() {
+    let (_dir, _, outbox) = outbox();
+    let (id, _) = outbox.with(|held| held.push(&key("s1"), reading("with files", "t1")));
+    push(&outbox, "s1", "plain");
+    let other = Draft {
+        window: "tab-2".into(),
+        ..reading("theirs", "t1")
+    };
+    outbox.with(|held| held.push(&key("s2"), other));
+    let mut link = Fake::default();
+    flush(&outbox, &key("s1"), &mut link).await;
+
+    let failed = outbox.with(|held| held.closed("tab-1"));
+
+    let [(session, changed, flusher)] = failed.as_slice() else {
+        panic!("one session changed: {}", failed.len());
+    };
+    assert_eq!((session, *flusher), (&key("s1"), true));
+    assert_eq!(changed.rows[0].state, "failed");
+    assert_eq!(changed.rows[0].reason.as_deref(), Some(READING_CLOSED));
+    let theirs = outbox.read(|held| held.rows(&key("s2")));
+    assert_eq!(theirs[0].state, "reading");
+    flush(&outbox, &key("s1"), &mut link).await;
+    assert_eq!(link.events, ["msg:plain"]);
+    let (message, _) = outbox.with(|held| held.take(id)).expect("taken back");
+    assert_eq!(message.taken().text, "with files");
+}
+
+/// Each window counts its own tokens.
+#[test]
+fn a_window_completes_and_cancels_only_its_own_message() {
+    let (_dir, _, outbox) = outbox();
+    outbox.with(|held| held.push(&key("s1"), reading("mine", "t1")));
+    let other = Draft {
+        window: "tab-2".into(),
+        ..reading("theirs", "t1")
+    };
+    outbox.with(|held| held.push(&key("s1"), other));
+
+    let attached = outbox
+        .with(|held| held.attach("tab-2", "t1", read("theirs", &[])))
+        .expect("attached");
+
+    let states: Vec<_> = attached.0.rows.iter().map(|row| row.state).collect();
+    assert_eq!(states, ["reading", "waiting"]);
+    assert!(outbox.with(|held| held.cancel("tab-2", "t1")).is_none());
+    assert!(outbox.with(|held| held.cancel("tab-1", "t1")).is_some());
+    assert_eq!(texts(&outbox, "s1"), ["theirs"]);
 }
 
 #[tokio::test]
@@ -678,6 +730,7 @@ fn kept(text: &str, images: &[&str], seen: Option<Seen>) -> Message {
         unsure: true,
         seen,
         reading: None,
+        window: String::new(),
         prior_copies: None,
         settled: false,
     }

@@ -324,6 +324,7 @@ pub fn closed(app: &App, label: &str) {
     if let Some(follows) = app.try_state::<agents::follow::Follows>() {
         follows.clear(label);
     }
+    agents::outbox::window_closed(app, label);
     if let Some(outbox) = app.try_state::<fleet::outbox::WindowOutbox>() {
         outbox.clear(label);
     }
@@ -345,6 +346,12 @@ pub fn closed(app: &App, label: &str) {
     if let Some(on_screen) = app.try_state::<OnScreen>() {
         on_screen.clear(label);
     }
+}
+
+/// The page in window `label` started to load again, so what the page before it was still
+/// doing for the backend will not end. A desktop calls it at each load.
+pub fn reloaded(app: &App, label: &str) {
+    agents::outbox::window_closed(app, label);
 }
 
 impl Running {

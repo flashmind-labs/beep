@@ -121,6 +121,10 @@ pub struct Attach {
 /// Why a message fails whose files were still being read when Beep quit.
 const READING_LOST: &str = "Beep quit while its files were read. Edit it to get its words back.";
 
+/// Why a message fails whose window closed or reloaded while it read the files.
+const READING_CLOSED: &str =
+    "The page closed while its files were read. Edit it to get its words back.";
+
 /// Why a message fails that was resuming its session when Beep quit.
 const RESUME_DOUBT: &str =
     "The session may have resumed before Beep quit. Check the session list, then send again.";
@@ -177,6 +181,8 @@ pub(crate) struct Draft {
     pub(crate) resume: Option<Resume>,
     pub(crate) seen: Option<Seen>,
     pub(crate) reading: Option<String>,
+    /// The window that sends it, which is the one that reads its files.
+    pub(crate) window: String,
 }
 
 /// One message kept for a session.
@@ -214,6 +220,10 @@ pub(crate) struct Message {
     /// The token its window completes it with while its files are read.
     #[serde(default)]
     pub(crate) reading: Option<String>,
+    /// The window that reads them: tokens are its own. Not kept, as a message still being
+    /// read at the next start fails.
+    #[serde(skip)]
+    pub(crate) window: String,
     /// Copies of this message already present in the session (from `start` on) or queued
     /// ahead of it when it was finalized, so it still settles if entry indices shift downward.
     #[serde(skip)]
@@ -653,6 +663,7 @@ impl Held {
             unsure: false,
             seen,
             reading: draft.reading,
+            window: draft.window,
             prior_copies: None,
             settled: false,
         };
@@ -1210,14 +1221,12 @@ impl Held {
     /// its session needs a flusher started.
     pub(crate) fn attach(
         &mut self,
+        window: &str,
         token: &str,
         read: Read,
     ) -> Option<(Changed, SessionKey, bool)> {
-        let message = self
-            .messages
-            .iter_mut()
-            .find(|m| m.state == Stage::Reading && m.reading.as_deref() == Some(token))?;
-        let id = message.id;
+        let id = self.read_by(window, token)?;
+        let message = self.messages.iter_mut().find(|m| m.id == id)?;
         let images: Vec<KeptImage> = read.images.into_iter().map(Into::into).collect();
         let files: Vec<KeptImage> = read.files.into_iter().map(Into::into).collect();
 
@@ -1247,17 +1256,46 @@ impl Held {
     }
 
     /// The window gave up reading the files of the message under `token`: it goes.
-    pub(crate) fn cancel(&mut self, token: &str) -> Option<Changed> {
-        let id = self
-            .messages
-            .iter()
-            .find(|m| m.state == Stage::Reading && m.reading.as_deref() == Some(token))?
-            .id;
+    pub(crate) fn cancel(&mut self, window: &str, token: &str) -> Option<Changed> {
+        let id = self.read_by(window, token)?;
         let message = self.remove(id)?;
         let key = message.key();
         self.uncount_prior(&key, message.id, &message.text);
 
         Some(self.changed(&key))
+    }
+
+    /// The message whose files `window` reads under `token`.
+    fn read_by(&self, window: &str, token: &str) -> Option<u64> {
+        self.messages
+            .iter()
+            .find(|m| {
+                m.state == Stage::Reading
+                    && m.window == window
+                    && m.reading.as_deref() == Some(token)
+            })
+            .map(|m| m.id)
+    }
+
+    /// The page in `window` is gone, and with it the files it was reading: their messages
+    /// fail with their words kept, and those behind them go. What changed in each session,
+    /// and whether it needs a flusher started.
+    pub(crate) fn closed(&mut self, window: &str) -> Vec<(SessionKey, Changed, bool)> {
+        let lost: Vec<(u64, SessionKey)> = self
+            .messages
+            .iter()
+            .filter(|m| m.state == Stage::Reading && m.window == window)
+            .map(|m| (m.id, m.key()))
+            .collect();
+
+        lost.into_iter()
+            .filter_map(|(id, key)| {
+                let changed = self.refused(id, READING_CLOSED.into())?;
+                let flusher =
+                    self.next_to_send(&key).is_some() && self.flushing.insert(key.clone());
+                Some((key, changed, flusher))
+            })
+            .collect()
     }
 
     /// A push of `key`'s session holds `log`: the sent messages it lists leave their rows, the
@@ -2641,6 +2679,22 @@ pub fn resume(app: &App) {
     });
 }
 
+/// Fails the messages whose files the page in `window` was reading, which closed or
+/// reloaded, and sends what waited behind them.
+pub(crate) fn window_closed(app: &App, window: &str) {
+    let Some(outbox) = app.try_state::<Arc<Outbox>>() else {
+        return;
+    };
+
+    for (key, changed, flusher) in outbox.with(|held| held.closed(window)) {
+        emit(app, changed);
+
+        if flusher {
+            start(app, key, String::new());
+        }
+    }
+}
+
 /// Keeps a message for `key`'s session in the outbox, after the ones waiting there, and
 /// tells the windows its row. Every message is the outbox's from the start: its row says what
 /// is done, and the window waits on nothing. Always `Waiting` for the caller, unless the
@@ -2673,6 +2727,7 @@ pub fn send(
         resume,
         seen,
         reading: attach.reading,
+        window: window.to_string(),
     };
     let outbox = app.state::<Arc<Outbox>>();
     let (key, flusher, changed) = outbox.with(|held| {
@@ -2804,7 +2859,7 @@ pub fn outbox_take(app: App, outbox: State<Arc<Outbox>>, id: u64) -> Result<Take
 pub fn outbox_attach(app: App, window: View, token: String, read: Read) -> bool {
     let Some((changed, key, flusher)) = app
         .state::<Arc<Outbox>>()
-        .with(|held| held.attach(&token, read))
+        .with(|held| held.attach(window.label(), &token, read))
     else {
         return false;
     };
@@ -2819,8 +2874,8 @@ pub fn outbox_attach(app: App, window: View, token: String, read: Read) -> bool 
 
 /// The window could not read the files of the message under `token`: it is taken out, and the
 /// window puts it back in the field. False when the row was already gone, taken back meanwhile.
-pub fn outbox_cancel(app: App, outbox: State<Arc<Outbox>>, token: String) -> bool {
-    let Some(changed) = outbox.with(|held| held.cancel(&token)) else {
+pub fn outbox_cancel(app: App, window: View, outbox: State<Arc<Outbox>>, token: String) -> bool {
+    let Some(changed) = outbox.with(|held| held.cancel(window.label(), &token)) else {
         return false;
     };
     emit(&app, changed);

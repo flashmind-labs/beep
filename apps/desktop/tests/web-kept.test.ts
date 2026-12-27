@@ -149,6 +149,33 @@ test("words come back to their field after the writes, and the others are shown"
   assert.deepEqual(at.writes(), ["ui_storage_remove", "ui_storage_set"]);
 });
 
+test("a message given back replaces the draft it was typed as, and no other", async () => {
+  // Sending cleared the field, too long ago to run again: the server still holds the draft.
+  for (const draft of ["perhaps sent", "perhaps", "perhaps ", "perhaps sent\n"]) {
+    const at = server({ [FIELD]: draft });
+
+    await recover({
+      writes: [{ ...call("ui_storage_remove", { key: FIELD }, 11 * 60_000), before: draft }],
+      texts: [{ text: "perhaps sent", field: FIELD, pictures: false }],
+    }, at.invoke, said().say, NOW);
+
+    assert.equal(at.stored[FIELD], "perhaps sent", JSON.stringify(draft));
+  }
+
+  const at = server({ [FIELD]: "perhaps not" });
+  await recover({ writes: [], texts: [{ text: "perhaps", field: FIELD, pictures: false }] }, at.invoke, said().say, NOW);
+  assert.equal(at.stored[FIELD], "perhaps\nperhaps not");
+});
+
+test("a message given back keeps one given back before it that starts it", async () => {
+  const at = server();
+  const texts = ["go", "go on"].map(text => ({ text, field: FIELD, pictures: false }));
+
+  await recover({ writes: [], texts }, at.invoke, said().say, NOW);
+
+  assert.equal(at.stored[FIELD], "go on\ngo");
+});
+
 test("a server that cannot be read gets no write over its value", async () => {
   const out = said();
   const ran: string[] = [];

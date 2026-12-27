@@ -202,6 +202,33 @@ test("blocked links wait in lines of their own, and each can be dismissed", t =>
   assert.equal(body.children.length, 0);
 });
 
+test("only the last three blocked links stay, and the rest are counted", t => {
+  const dom = new JSDOM("<!doctype html><body>");
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.document = dom.window.document;
+  globals.window = { open: () => null };
+  t.after(() => { delete globals.document; delete globals.window; });
+  const { body } = dom.window.document;
+  const links = () => [...body.querySelectorAll("a")].map(link => link.href);
+  const dismiss = () => body.querySelector<HTMLButtonElement>("button[aria-label=Dismiss]")!.click();
+
+  for (const name of ["1", "2", "3"]) offer(`https://example.com/${name}`);
+  assert.doesNotMatch(body.textContent ?? "", /more/);
+
+  offer("https://example.com/4");
+  assert.deepEqual(links(), ["https://example.com/2", "https://example.com/3", "https://example.com/4"]);
+  assert.match(body.textContent ?? "", /1 more link was blocked\./);
+
+  offer("https://example.com/5");
+  assert.equal(links().length, 3);
+  assert.match(body.textContent ?? "", /2 more links were blocked\./);
+
+  for (let left = 3; left > 0; left--) dismiss();
+  assert.equal(body.children.length, 0, "the count goes with the lines");
+  offer("https://example.com/6");
+  assert.doesNotMatch(body.textContent ?? "", /more/, "and starts again");
+});
+
 /// Drops the connection and comes back to a server that dropped the page.
 function startOver(t: TestContext, sockets: Server[]) {
   sockets.at(-1)!.onclose?.({ code: 1006 });

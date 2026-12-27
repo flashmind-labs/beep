@@ -1,4 +1,8 @@
 use super::*;
+use crate::agents::{
+    kept_transcripts::SessionKey,
+    outbox::{Draft, Kind, Outbox},
+};
 use crate::store::ui_storage::UiStorage;
 use crate::{Body, Call, Channel, Dirs, Ran, Sink};
 use beep_mesh::Key;
@@ -190,4 +194,47 @@ fn a_prepared_app_answers_pages_and_closes_them() {
     assert!(app.try_state::<Capabilities>().is_some());
     assert!(app.try_state::<agents::artifacts::Pages>().is_some());
     closed(&app, "a");
+}
+
+/// A window's page reads a message's files; the page goes before it hands them over.
+#[tokio::test]
+async fn a_window_that_closes_or_reloads_fails_what_it_was_reading() {
+    for gone in [closed as fn(&App, &str), reloaded] {
+        let dir = tempfile::tempdir().expect("a folder");
+        let app = bare_app(dir.path().to_owned());
+        let outbox = Arc::new(Outbox::load(
+            dir.path().join("outbox"),
+            dir.path().join("cache"),
+            tokio::runtime::Handle::current(),
+        ));
+        app.manage(outbox.clone());
+        let session = SessionKey {
+            machine_id: "build-box".into(),
+            agent: "claude".into(),
+            session: "s1".into(),
+        };
+        outbox.with(|held| {
+            held.push(
+                &session,
+                Draft {
+                    how: Kind::Prompt,
+                    text: "look".into(),
+                    images: Vec::new(),
+                    files: Vec::new(),
+                    root: String::new(),
+                    mentions: Vec::new(),
+                    resume: None,
+                    seen: None,
+                    reading: Some("read-1".into()),
+                    window: "a".into(),
+                },
+            )
+        });
+        let state = || outbox.with(|held| held.listed(&session)).rows[0].state;
+
+        gone(&app, "b");
+        assert_eq!(state(), "reading");
+        gone(&app, "a");
+        assert_eq!(state(), "failed");
+    }
 }

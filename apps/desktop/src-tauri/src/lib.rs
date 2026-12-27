@@ -152,6 +152,11 @@ pub fn run() {
             Ok(started?)
         })
         .on_page_load(|webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Started)
+                && let Some(app) = webview.try_state::<beep_app::App>()
+            {
+                beep_app::reloaded(&app, webview.label());
+            }
             bar::zoom::on_load(webview);
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 center::window::on_load(webview);

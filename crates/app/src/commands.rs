@@ -418,7 +418,7 @@ commands! {
     agents::outbox::outbox_list(outbox, machine_id, agent, session),
     agents::outbox::outbox_take(app, outbox, id),
     agents::outbox::outbox_attach(app, window, token, read),
-    agents::outbox::outbox_cancel(app, outbox, token),
+    agents::outbox::outbox_cancel(app, window, outbox, token),
     agents::outbox::outbox_drain(app, outbox, machine_id, agent, session),
     agents::pi_settings::pi_settings_get(fleet) async,
     agents::pi_settings::pi_settings_save(fleet, settings, fields) async,
