@@ -370,3 +370,44 @@ async fn a_restored_node_takes_what_the_others_did_and_sends_what_it_does_after(
     a.stop().await;
     b.stop().await;
 }
+
+/// The same with a machine between the two, which passed what `a` did on to `b`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_machine_is_not_covered_by_one_behind_another() {
+    let (mut a, mut c, mut b) = (Node::new().await, Node::new().await, Node::new().await);
+    a.sync_with(&c).await;
+    c.configure(vec![a.addr(), b.addr()]).await;
+    b.sync_with(&c).await;
+    write(&a.path("first.txt"), "one");
+    covered(&a, &b, "the first file").await;
+    a.stop().await;
+    let backup = Backup::of(&a);
+    a.start().await;
+    a.sync_with(&c).await;
+    c.configure(vec![a.addr(), b.addr()]).await;
+    for n in 0..5 {
+        write(&a.path(&format!("since-{n}.txt")), "since");
+    }
+    covered(&a, &b, "the files since the copy").await;
+    a.stop().await;
+    c.stop().await;
+    backup.restore(&a);
+    a.start().await;
+    write(&a.path("new.txt"), "only on a");
+    scanned(&a).await;
+    c.start().await;
+    a.sync_with(&c).await;
+    c.configure(vec![a.addr(), b.addr()]).await;
+    b.sync_with(&c).await;
+    eventually("a to have the files it lacked", || {
+        read(&a.path("since-4.txt")).is_some()
+    })
+    .await;
+
+    never_covered(&a, &b).await;
+
+    assert_eq!(read(&b.path("new.txt")), None);
+    a.stop().await;
+    b.stop().await;
+    c.stop().await;
+}
