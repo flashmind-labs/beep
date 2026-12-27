@@ -5,7 +5,10 @@ use super::frame::{FromPage, Out};
 use crate::login::SessionId;
 use beep_app::{App, Call, Ran};
 use bytes::Bytes;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// What the pages reach.
@@ -67,11 +70,15 @@ pub(super) enum Msg {
 
 /// The task that owns the pages, cheap to clone. Sending never waits.
 #[derive(Clone)]
-pub struct Hub(pub(super) mpsc::UnboundedSender<Msg>);
+pub struct Hub {
+    pub(super) messages: mpsc::UnboundedSender<Msg>,
+    /// Set once the server began to stop: no call runs from then on.
+    pub(super) stopping: Arc<AtomicBool>,
+}
 
 impl Hub {
     pub(super) fn send(&self, message: Msg) -> bool {
-        self.0.send(message).is_ok()
+        self.messages.send(message).is_ok()
     }
 
     pub(super) fn push(&self, label: &Arc<str>, out: Out) -> bool {
@@ -84,6 +91,12 @@ impl Hub {
         let (answer, answered) = oneshot::channel();
         self.send(Msg::SessionOf { label, answer });
         answered.await.ok().flatten()
+    }
+
+    /// Refuses every call not yet run: what the backend saves from now on may be written
+    /// already.
+    pub(crate) fn stop_calls(&self) {
+        self.stopping.store(true, Ordering::Release);
     }
 
     /// Closes the connections of `sessions` at once and ends their pages.

@@ -205,6 +205,7 @@ impl Server {
         // Until what is kept is saved.
         let _held = self.held;
         let limits = self.web.config.limits.clone();
+        let hub = self.web.hub.clone();
         // Previews and downloads stand outside the pages' guard: their answers carry a
         // sandbox in place of the app's policy.
         let routes = pages::router(self.web.clone()).merge(previews::router(self.web));
@@ -212,6 +213,8 @@ impl Server {
             () = serve::serve(self.listener, routes, &limits) => {}
             () = stop => {}
         }
+        // The open sockets outlive the accept loop.
+        hub.stop_calls();
         if let Some(running) = self.running {
             running.stop(STOP_LIMIT).await;
         }

@@ -27,7 +27,10 @@ const NOTE_GAP: Duration = Duration::from_secs(60 * 60);
 /// Starts the task that owns the pages.
 pub(crate) fn start(backend: Backend, login: Login) -> Hub {
     let (sender, messages) = mpsc::unbounded_channel();
-    let hub = Hub(sender);
+    let hub = Hub {
+        messages: sender,
+        stopping: Arc::default(),
+    };
     let pages = Pages {
         backend,
         login,
