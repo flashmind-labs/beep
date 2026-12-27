@@ -84,9 +84,16 @@ impl Folders {
         Self { root, udp }
     }
 
-    /// Longer than a Unix socket's address holds.
+    /// On Linux longer than a Unix socket's address holds. Elsewhere such a folder is not
+    /// served.
     fn data(&self) -> PathBuf {
-        self.root.path().join("data-".repeat(24))
+        let name = if cfg!(target_os = "linux") {
+            "data-".repeat(24)
+        } else {
+            "data".to_owned()
+        };
+
+        self.root.path().join(name)
     }
 }
 
@@ -503,13 +510,15 @@ async fn a_companion_lists_projects_through_it_with_no_other_desktop_online() {
             .any(|status| status.device.name == NAME && status.online)
     })
     .await;
-    let id = mesh
+    let desktop = mesh
         .devices()
         .into_iter()
         .find(|status| status.device.name == NAME)
-        .expect("the web")
-        .device
-        .id;
+        .expect("the web");
+    let id = desktop.device.id;
+    // What a companion looks for when it wants a desktop.
+    assert_eq!(desktop.device.kind, DeviceKind::Desktop);
+    assert!(desktop.online && !mesh.is_observer(id));
 
     let request = ToolRequest {
         session: SessionId::from("companion"),
