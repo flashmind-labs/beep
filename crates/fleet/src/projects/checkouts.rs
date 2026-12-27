@@ -6,11 +6,11 @@ use crate::{
     error::{FleetError, Result},
     last_copy::{Safe, Why, run_id},
     records::{
-        HeldSync, Place, ProjectRecord, Stored, SyncChange, WRITES, change_sync, find_project,
-        now_ms, place_key, project_key, projects, read, sync_checkouts, write,
+        HeldSync, Place, ProjectRecord, Stored, SyncChange, WRITES, change_sync, drop_lone_record,
+        find_project, now_ms, place_key, project_key, projects, read, sync_checkouts, write,
     },
 };
-use beep_mesh::Key;
+use beep_mesh::{Key, Mesh};
 use beep_projects::{
     imports::{
         ImportError, flow,
@@ -28,6 +28,14 @@ use beep_proto::{
 use iroh::EndpointId;
 
 pub(super) const FALLBACK_DEFAULT: &str = "main";
+
+/// The one machine of the mesh that has a checkout of `stored`, when only one does.
+fn only_member(mesh: &Mesh, stored: &Stored) -> Option<EndpointId> {
+    let mut members = stored.places.keys().filter(|id| mesh.is_member(**id));
+    let only = members.next()?;
+
+    members.next().is_none().then_some(*only)
+}
 const LAST_MACHINE: &str = "A project stays on at least one machine.";
 
 /// What `folder` holds on the online machine `seen`, with its path as the node there spells it:
@@ -281,7 +289,7 @@ impl Desk {
         let id: EndpointId = machine.parse().map_err(|_| ImportError::NoSuchMachine)?;
 
         if !delete_folder {
-            self.leave(project, id).await?;
+            self.leave(project, id, false).await?;
             return Ok(None);
         }
 
@@ -307,13 +315,42 @@ impl Desk {
         run: &str,
     ) -> Result<Option<String>> {
         let checked = self.check_before_delete(project, id, confirm, run).await?;
-        let (name, left) = self.leave(project, id).await?;
+        // The one that stays when this one goes: its record stays too until the folder's
+        // fate is settled, so that its node goes on running and can be asked.
+        let lone = self.other_of_two(project, id);
+        let said = match self.leave(project, id, true).await {
+            Ok((name, left)) => Ok(match checked {
+                None => None,
+                Some(Err(why)) => Some(self.kept(id, &left, &why)),
+                Some(Ok(safe)) => Some(self.delete_left_folder(&name, id, &left, safe).await),
+            }),
+            Err(e) => Err(e),
+        };
 
-        Ok(match checked {
-            None => None,
-            Some(Err(why)) => Some(self.kept(id, &left, &why)),
-            Some(Ok(safe)) => Some(self.delete_left_folder(&name, id, &left, safe).await),
-        })
+        // On every way out.
+        if let Some(lone) = lone {
+            let _write = WRITES.lock().await;
+
+            if let Some(stored) = find_project(&self.mesh, project)
+                && let Err(e) = drop_lone_record(&self.mesh, &stored.name, lone).await
+            {
+                log::warn!("the sync record of {project} still names one machine: {e}");
+            }
+        }
+
+        said
+    }
+
+    /// The other machine `project`'s sync record names, when it names that one and `id`.
+    fn other_of_two(&self, project: &str, id: EndpointId) -> Option<EndpointId> {
+        let stored = find_project(&self.mesh, project)?;
+        let spec = read::<SyncSpec>(&self.mesh, &Key::Sync(stored.name))?;
+
+        if spec.folders.len() != 2 || !spec.folders.contains_key(&id) {
+            return None;
+        }
+
+        spec.folders.into_keys().find(|other| *other != id)
     }
 
     /// Whether the folder `project` has on `id` may be deleted, looked at before anything is
@@ -352,8 +389,15 @@ impl Desk {
         Ok(Some(checked))
     }
 
-    /// Takes `project` off `machine` in the records; gives its name and the folder it had there.
-    async fn leave(&self, project: &str, id: EndpointId) -> Result<(String, String)> {
+    /// Takes `project` off `machine` in the records; gives its name and the folder it had
+    /// there. A sync record left with one machine goes, unless `keep_one`: it never stays
+    /// with none, which would pin the project.
+    async fn leave(
+        &self,
+        project: &str,
+        id: EndpointId,
+        keep_one: bool,
+    ) -> Result<(String, String)> {
         let _write = WRITES.lock().await;
         let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
         let Some(place) = stored.places.get(&id) else {
@@ -383,6 +427,7 @@ impl Desk {
             HeldSync::Spec(mut spec) => Ok(match spec.folders.remove(&id) {
                 None => SyncChange::Keep,
                 Some(_) if spec.folders.len() >= 2 => SyncChange::Write(spec),
+                Some(_) if keep_one && !spec.folders.is_empty() => SyncChange::Write(spec),
                 Some(_) => SyncChange::Delete,
             }),
         })
@@ -398,6 +443,10 @@ impl Desk {
         let _write = WRITES.lock().await;
 
         for stored in projects(&self.mesh) {
+            // A record left with one machine by a delete that did not finish.
+            if let Some(only) = only_member(&self.mesh, &stored) {
+                drop_lone_record(&self.mesh, &stored.name, only).await?;
+            }
             sync_checkouts(&self.mesh, &stored).await?;
         }
 

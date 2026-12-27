@@ -234,6 +234,28 @@ pub(crate) async fn sync_checkouts(mesh: &Mesh, stored: &Stored) -> Result<()> {
     Ok(())
 }
 
+/// Removes `project`'s sync record when it names `machine` and no other: with one machine
+/// there is nothing to sync. The caller holds `WRITES`.
+pub(crate) async fn drop_lone_record(
+    mesh: &Mesh,
+    project: &str,
+    machine: EndpointId,
+) -> Result<()> {
+    change_sync(mesh, project, |held| {
+        Ok(match held {
+            HeldSync::Spec(spec)
+                if spec.folders.len() == 1 && spec.folders.contains_key(&machine) =>
+            {
+                SyncChange::Delete
+            }
+            _ => SyncChange::Keep,
+        })
+    })
+    .await?;
+
+    Ok(())
+}
+
 pub(crate) fn project_key(name: &str) -> Key {
     Key::Project(name.to_owned())
 }

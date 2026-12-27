@@ -189,6 +189,24 @@ async fn the_folder_stays_when_its_node_closes_in_the_middle() {
     assert!(holds_the_files(&a.folder(WIDGET)));
 }
 
+/// The web takes the project off `b` while `a` takes it off itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_removals_at_once_leave_a_full_copy() {
+    let Setup { a, b, mut web } = two().await;
+    let desk = a.desk().await;
+    let on_a = a.id.to_string();
+
+    let (said, also) = tokio::join!(
+        delete(&mut web, &b, None),
+        desk.remove_from_machine(WIDGET, &on_a, true, None),
+    );
+
+    assert!(
+        holds_the_files(&a.folder(WIDGET)) || holds_the_files(&b.folder(WIDGET)),
+        "{said:?} / {also:?}"
+    );
+}
+
 /// A desktop that does not check writes the records, waits 20 s for the node to drop the
 /// project and leaves the folder when it still lists it.
 #[tokio::test(flavor = "multi_thread")]

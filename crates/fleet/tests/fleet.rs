@@ -87,12 +87,16 @@ async fn create(name: &str) -> Dev {
 }
 
 async fn join(from: &Dev, kind: DeviceKind, name: &str) -> Dev {
+    join_as(from, kind, name, SecretKey::generate()).await
+}
+
+/// [`join`] with a key of its own choosing, so that one machine can be in two meshes.
+async fn join_as(from: &Dev, kind: DeviceKind, name: &str, key: SecretKey) -> Dev {
     let ticket = from
         .mesh
         .invite(kind, Duration::from_secs(3600))
         .await
         .expect("ticket is minted");
-    let key = SecretKey::generate();
     let dir = TempDir::new().expect("temp dir");
     let endpoint = bind(&key).await;
     let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, name)
@@ -164,6 +168,8 @@ struct FakeNode {
     let_go: AtomicBool,
     /// A node from before it could say how far it is: no versions, no `DeleteIsSafe`.
     released: bool,
+    /// Once told, it has let go and answers only when the other such node was told too.
+    told: Option<Arc<tokio::sync::Barrier>>,
 }
 
 impl FakeNode {
@@ -319,6 +325,10 @@ impl FakeNode {
                 }
                 Ok(Some(sync::Request::DeleteIsSafe { .. })) if !self.released => {
                     self.let_go.store(true, Ordering::SeqCst);
+
+                    if let Some(both) = &self.told {
+                        both.wait().await;
+                    }
                     tx.send(&sync::Reply::DeleteNoted {}).await.ok();
                 }
                 // Logged with the commands, so a test sees it came before the folder was made.
@@ -5438,7 +5448,8 @@ async fn a_folder_put_back_while_its_node_let_go_is_not_deleted() {
     let before = f.studio.mesh.get(&key).expect("synced");
     let removing = desk.remove_from_machine("acme/widget", &build, true, None);
     let undone = async {
-        until(&f.studio.mesh, |mesh| mesh.get(&key).is_none()).await;
+        let place = place_key("acme/widget", &f.build);
+        until(&f.studio.mesh, |mesh| mesh.get(&place).is_none()).await;
         // A write made before the removal arrives, and only then does the node let go.
         f.studio
             .mesh
@@ -5695,4 +5706,186 @@ async fn a_session_told_not_to_catch_up_writes_nothing_with_its_first_desk() {
     session.desk().await.expect("a desk");
 
     assert_eq!(f.spec(WIDGET), None);
+}
+
+/// Two desktops that never see each other's writes, each taking `acme/widget` with its folder
+/// off one of the two machines that have it: two meshes with the same two machines, which
+/// answer both. `both_let_go` holds each machine back until the other let go too, so neither
+/// desktop asks before.
+async fn taken_off_both(both_let_go: bool) -> [(Arc<FakeNode>, String); 2] {
+    let keys = [SecretKey::generate(), SecretKey::generate()];
+    let both = both_let_go.then(|| Arc::new(tokio::sync::Barrier::new(2)));
+    let node = || {
+        Arc::new(FakeNode {
+            prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+            synced: vec![listed("acme/widget")],
+            told: both.clone(),
+            ..FakeNode::default()
+        })
+    };
+    let nodes = [node(), node()];
+    let mut desks = Vec::new();
+
+    for name in ["Studio", "Laptop"] {
+        let desktop = create(name).await;
+        let mut machines = Vec::new();
+
+        for (key, machine) in keys.iter().zip(["build-box", "other-box"]) {
+            let dev = join_as(&desktop, DeviceKind::Node, machine, key.clone()).await;
+            until(&desktop.mesh, |m| online(m, dev.id)).await;
+            machines.push(dev);
+        }
+        let on = [(&machines[0], &nodes[0]), (&machines[1], &nodes[1])];
+        let desk = desk(&desktop, &on).await;
+
+        for dev in &machines {
+            desk.import(ImportJob {
+                repo: "acme/widget",
+                machine_id: Some(&dev.id.to_string()),
+                folder: None,
+                parent: None,
+                worktrees: &[],
+            })
+            .await
+            .expect("the import works");
+        }
+        desks.push((desk, desktop, machines));
+    }
+    let [build, second] = keys.map(|key| key.public().to_string());
+    let removals = (
+        desks[0]
+            .0
+            .remove_from_machine("acme/widget", &build, true, None),
+        desks[1]
+            .0
+            .remove_from_machine("acme/widget", &second, true, None),
+    );
+    let answers = if both_let_go {
+        tokio::join!(removals.0, removals.1)
+    } else {
+        (removals.0.await, removals.1.await)
+    };
+
+    let text = |said: Result<Option<String>, FleetError>| {
+        said.expect("taken off").expect("says what became of it")
+    };
+    let [a, b] = nodes;
+
+    [(a, text(answers.0)), (b, text(answers.1))]
+}
+
+#[tokio::test]
+async fn two_desktops_that_take_both_copies_at_once_delete_neither() {
+    let [(a, first), (b, second)] = taken_off_both(true).await;
+
+    assert_eq!((deletes(&a), deletes(&b)), (0, 0), "{first} / {second}");
+}
+
+#[tokio::test]
+async fn a_second_desktop_that_takes_the_other_copy_after_the_first_keeps_it() {
+    let [(a, first), (b, second)] = taken_off_both(false).await;
+
+    assert_eq!((deletes(&a), deletes(&b)), (1, 0), "{first} / {second}");
+}
+
+/// While it asks the other node, the record names that one alone, so it goes on running; the
+/// record goes on every way out.
+#[tokio::test]
+async fn the_record_of_one_machine_stays_only_until_the_folder_is_settled() {
+    for (released, outcome) in [(false, "Deleted "), (true, "The folder ")] {
+        let f = fleet().await;
+        let node = Arc::new(FakeNode {
+            prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+            synced: vec![listed("acme/widget")],
+            released,
+            ..FakeNode::default()
+        });
+        let mesh = f.studio.mesh.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let other = Arc::new(FakeNode {
+            synced: vec![listed("acme/widget")],
+            // Asked whether its folder is there, after the node that loses it let go.
+            on_shell: Some(Arc::new(move |command: &str| {
+                if command.contains("BEEP:there") {
+                    let record = mesh
+                        .get(&Key::Sync("acme/widget".to_owned()))
+                        .map(|bytes| SyncSpec::from_bytes(&bytes).expect("reads"));
+                    seen.lock()
+                        .expect("log")
+                        .push(record.map(|spec| spec.folders.len()));
+                }
+            })),
+            ..FakeNode::default()
+        });
+        let machines = peering(&f.studio, &[(&f.build, &node), (&f.laptop, &other)], &[]);
+        let desk = Desk::open(machines).await.expect("the desk opens");
+
+        for dev in [&f.build, &f.laptop] {
+            desk.import(ImportJob {
+                repo: "acme/widget",
+                machine_id: Some(&dev.id.to_string()),
+                folder: None,
+                parent: None,
+                worktrees: &[],
+            })
+            .await
+            .expect("the import works");
+        }
+
+        let said = desk
+            .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
+            .await
+            .expect("taken off")
+            .expect("says what became of it");
+
+        assert!(said.starts_with(outcome), "{said}");
+        let asked = asked.lock().expect("log").clone();
+        assert_eq!(asked, if released { vec![] } else { vec![Some(1)] });
+        let key = Key::Sync("acme/widget".to_owned());
+        assert!(f.studio.mesh.get(&key).is_none(), "{said}");
+    }
+}
+
+/// What a controller that died midway leaves behind: a record that names one machine.
+#[tokio::test]
+async fn a_record_left_with_one_machine_does_no_harm_and_goes_at_the_next_start() {
+    let f = adding().await;
+    let on = [(&f.a, "/srv/a")];
+    f.project(WIDGET, &on).await;
+    f.sync(WIDGET, &on).await;
+    let other = Arc::new(FakeNode::default());
+    let desk = desk(&f.web, &[(&f.web, &web_node()), (&f.b, &other)]).await;
+
+    // The web device does nothing with it.
+    assert_eq!(offered(&desk).await, []);
+    assert_eq!(added(&desk, WIDGET).await, Added::NotNow);
+    let before = f.written();
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.written(), before);
+
+    // Another machine extends it, and a later removal clears it.
+    let b = f.b.id.to_string();
+    desk.add_to_machine(WIDGET, &b, "/srv/b")
+        .await
+        .expect("added");
+    assert_eq!(f.named(WIDGET), ids([&f.a, &f.b]));
+    desk.remove_from_machine(WIDGET, &b, false, None)
+        .await
+        .expect("removed");
+    assert_eq!(f.spec(WIDGET), None);
+
+    // Left again, a desktop's start clears it; a pinned one and one of two stay.
+    f.sync(WIDGET, &on).await;
+    let two = [(&f.a, "/srv/g"), (&f.b, "/srv/g")];
+    f.project("acme/gadget", &two).await;
+    f.sync("acme/gadget", &two[..1]).await;
+    f.project("acme/pinned", &on).await;
+    f.sync("acme/pinned", &[]).await;
+    let session = Session::new(peering(&f.web, &[], &[]), Options::default()).expect("a session");
+    session.desk().await.expect("the desk opens");
+
+    assert_eq!(f.spec(WIDGET), None);
+    assert_eq!(f.named("acme/gadget"), ids([&f.a, &f.b]));
+    assert!(f.spec("acme/pinned").expect("kept").folders.is_empty());
 }

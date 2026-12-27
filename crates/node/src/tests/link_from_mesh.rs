@@ -462,6 +462,20 @@ async fn a_machine_syncs_only_with_a_checkout_and_only_with_machines_that_have_o
     assert_eq!(set_of(&mesh, me), [("/srv/gadget".to_owned(), vec![])]);
 }
 
+/// Two removals made at once can end in a record that names a machine whose checkout record
+/// is gone: it syncs nothing.
+#[tokio::test]
+async fn a_record_that_names_a_machine_without_a_checkout_syncs_nothing_there() {
+    let (mesh, _router, _dir) = desktop_mesh().await;
+    let (node, _node_router, _node_dir) = joined_node(&mesh).await;
+    let (me, other) = (mesh.me(), node.me());
+
+    sync_record(&mesh, "acme/widget", &[(me, "/srv/here")]).await;
+    place(&mesh, "acme/widget", other, "/srv/there").await;
+
+    assert_eq!(set_of(&mesh, me), []);
+}
+
 /// Accounts moved from the old server can spell a project's name in two ways.
 #[tokio::test]
 async fn a_checkout_recorded_under_another_spelling_of_the_name_is_one() {

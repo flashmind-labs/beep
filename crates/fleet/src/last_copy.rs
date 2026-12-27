@@ -208,8 +208,9 @@ impl Desk {
         })
     }
 
-    /// Looks again, once the node let go: the other machine must still be there with the
-    /// folder, and a repository must hold nothing that was not listed.
+    /// Looks again, once the node let go: the node of the other machine must still run the
+    /// project with its folder there, and a repository must hold nothing that was not
+    /// listed.
     pub(crate) async fn check_still(
         &self,
         project: &str,
@@ -228,17 +229,24 @@ impl Desk {
         }
 
         let other = self.asked(safe.other).await?;
+        // Its own node, asked only now that this one let go. A controller that takes the
+        // project off that machine asks this node only after that one let go, so of two that
+        // do both at once no two can pass.
         let said = statuses(&other).await?;
-        let failed = said
-            .iter()
-            .filter(|status| {
-                status.name == stored.name
-                    || ignored_folder(&status.name).is_some_and(|(of, _)| of == stored.name)
-            })
-            .any(|status| status.state == State::Failed || status.error.is_some());
+        let of_project = |status: &&ProjectStatus| {
+            status.name == stored.name
+                || ignored_folder(&status.name).is_some_and(|(of, _)| of == stored.name)
+        };
+        let runs = |status: &ProjectStatus| {
+            matches!(status.state, State::Idle | State::Syncing)
+                && !status.paused
+                && status.error.is_none()
+        };
 
-        if failed {
-            return Err(gone());
+        if !said.iter().any(|status| status.name == stored.name)
+            || !said.iter().filter(of_project).all(runs)
+        {
+            return Err(format!("{} does not run it at this moment.", other.name));
         }
 
         let script = format!(
