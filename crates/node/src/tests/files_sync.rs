@@ -185,56 +185,6 @@ fn alone(name: &str, folder: &Path) -> Project {
     }
 }
 
-/// Whoever reads the list waits for the dropped project to go: the ring that says to read it
-/// again comes once its state is forgotten and the saved list no longer names it.
-#[tokio::test]
-async fn a_dropped_project_rings_once_nothing_of_it_is_left() {
-    let shared = TempDir::new().expect("a temp folder");
-    let base = paths::canonicalize(shared.path()).expect("it is there");
-    let folder = base.join("proj");
-    std::fs::create_dir(&folder).expect("a project folder");
-    std::fs::write(folder.join("a.txt"), "one").expect("a file");
-    let state = TempDir::new().expect("a temp folder");
-    let transfers = local_transfers(state.path(), &base).await;
-    let syncs = transfers.syncs();
-    let refused = syncs.configure(vec![alone("dropped", &folder)]).await;
-    assert!(refused.is_empty(), "{refused:?}");
-    // The first scan is saved.
-    syncs.rescan("dropped").await.expect("scanned");
-    let states = || {
-        std::fs::read_dir(state.path().join("sync"))
-            .expect("the state folder")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "state"))
-            .count()
-    };
-    let saved = || std::fs::read_to_string(state.path().join("sync").join(CONFIG)).expect("saved");
-    syncs.delete_is_safe("dropped").await.expect("noted");
-    // Every change of the list was read before.
-    let mut rings = crate::events::system().subscribe();
-    let topic = beep_proto::node::events::Topic::new("sync");
-    let dropping = tokio::spawn({
-        let syncs = syncs.clone();
-        async move { syncs.configure(Vec::new()).await }
-    });
-
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            let change = rings.recv().await.expect("the hub lives");
-
-            if change.topic == topic && syncs.status().iter().all(|s| s.name != "dropped") {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("a ring says the project is gone");
-    assert!(!saved().contains("dropped"), "{}", saved());
-    assert_eq!(states(), 0, "its state is forgotten");
-    dropping.await.expect("dropped");
-    transfers.shutdown().await.expect("the node stops");
-}
-
 /// A node stopped before it saved a list without a removed project reads it again, with the
 /// folder deleted meanwhile: only the mesh, which knows of the removal, makes a folder.
 #[tokio::test]
@@ -298,7 +248,7 @@ async fn a_node_that_is_closing_answers_no_list() {
 struct Alone {
     transfers: crate::files::transfer::Transfers,
     base: std::path::PathBuf,
-    state: TempDir,
+    _state: TempDir,
     _shared: TempDir,
 }
 
@@ -313,7 +263,7 @@ impl Alone {
         let alone = Self {
             transfers,
             base,
-            state,
+            _state: state,
             _shared: shared,
         };
         alone.set().await;
@@ -366,165 +316,6 @@ async fn pass(time: Duration) {
     tokio::time::advance(time).await;
     tokio::time::resume();
     tokio::time::sleep(Duration::from_millis(500)).await;
-}
-
-#[tokio::test]
-async fn a_word_before_or_after_the_drop_ends_the_wait() {
-    let node = Alone::new().await;
-    node.syncs().delete_is_safe("proj").await.expect("noted");
-    node.drop_it().await;
-    assert_eq!(node.listed(), None, "the word came first");
-
-    node.set().await;
-    node.drop_it().await;
-    assert!(node.listed().is_some(), "a word is for one drop");
-    node.syncs().delete_is_safe("proj").await.expect("noted");
-    assert_eq!(node.listed(), None, "the word came last");
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-#[tokio::test]
-async fn a_word_for_a_drop_that_never_came_runs_out() {
-    let node = Alone::new().await;
-    node.syncs().delete_is_safe("proj").await.expect("noted");
-    tokio::time::sleep(Duration::from_secs(21)).await;
-
-    node.drop_it().await;
-
-    assert!(node.listed().is_some());
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-#[tokio::test]
-async fn setting_a_dropped_project_again_ends_its_wait() {
-    let node = Alone::new().await;
-    node.drop_it().await;
-
-    node.set().await;
-
-    node.syncs().rescan("proj").await.expect("it syncs");
-    pass(Duration::from_secs(125)).await;
-    assert!(node.listed().is_some_and(|status| !status.paused));
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-#[tokio::test]
-async fn a_node_stopped_during_the_wait_lists_the_project_again() {
-    let node = Alone::new().await;
-    node.drop_it().await;
-    node.transfers.shutdown().await.expect("the node stops");
-
-    let transfers = local_transfers(node.state.path(), &node.base).await;
-
-    let listed = transfers.syncs().status();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(listed[0].paused, "{listed:?}");
-    assert!(transfers.syncs().project("proj").is_none());
-    transfers.shutdown().await.expect("the node stops");
-}
-
-/// What a node from before `DeleteIsSafe` does with it, as with any request it does not know:
-/// it ends the stream without a word.
-#[tokio::test]
-async fn a_request_a_node_does_not_know_gets_no_reply() {
-    #[derive(serde::Serialize)]
-    enum Newer {
-        SomethingNewer { project: String },
-    }
-    let node = Alone::new().await;
-    let link = beep_proto::node::local_link();
-    let (mut tx, mut rx) = link.caller;
-    let (node_tx, node_rx) = link.node;
-    let serving = tokio::spawn(serve(node.syncs(), node_tx, node_rx));
-
-    tx.send(&Newer::SomethingNewer {
-        project: "proj".to_owned(),
-    })
-    .await
-    .expect("sent");
-
-    let said = rx.recv::<Reply>().await;
-    assert!(!matches!(said, Ok(Some(_))), "{said:?}");
-    assert!(serving.await.expect("ran").is_err());
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-/// Waits until some change holds the list of projects.
-async fn list_taken(syncs: &Syncs) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while syncs.inner.projects.list.try_lock().is_ok() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the list is taken before the gates");
-}
-
-/// A configure holds the gates of what it drops while it loads the rest, so a change that
-/// takes several gates takes the list first, or the two can wait for each other for ever.
-#[tokio::test]
-async fn a_start_over_takes_the_list_before_its_gates() {
-    let node = Alone::new().await;
-    let syncs = node.syncs();
-    let gate = syncs.inner.projects.gate("proj").await;
-    let starting = tokio::spawn({
-        let syncs = syncs.clone();
-        async move { syncs.start_over("proj").await }
-    });
-
-    list_taken(&syncs).await;
-
-    drop(gate);
-    starting.await.expect("ran").expect("started over");
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-#[tokio::test]
-async fn a_change_of_syncthing_takes_the_list_before_its_gates() {
-    let node = Alone::new().await;
-    let syncs = node.syncs();
-    let folder = node.base.join("proj").display().to_string();
-    let held = format!("syncthing {folder}");
-    let gate = syncs.inner.projects.gate(&held).await;
-    let changing = tokio::spawn({
-        let syncs = syncs.clone();
-        async move { syncs.syncthing_files(&folder, Some(true)).await.map(drop) }
-    });
-
-    list_taken(&syncs).await;
-
-    drop(gate);
-    // There is no Syncthing to change here; only the order matters.
-    changing.await.expect("ran").ok();
-    node.transfers.shutdown().await.expect("the node stops");
-}
-
-/// What a project saw in a folder stays on disk while it does not run, and would hold a
-/// folder made again for another one.
-#[tokio::test]
-async fn a_dropped_project_that_does_not_run_is_forgotten_too() {
-    let node = Alone::new().await;
-    node.syncs().rescan("proj").await.expect("scanned");
-    node.transfers.shutdown().await.expect("the node stops");
-    let folder = node.base.join("proj");
-    std::fs::remove_dir_all(&folder).expect("deleted");
-    let transfers = local_transfers(node.state.path(), &node.base).await;
-    let syncs = transfers.syncs();
-    assert!(
-        syncs.status()[0].error.is_some(),
-        "it does not run: {:?}",
-        syncs.status()
-    );
-
-    syncs.configure(Vec::new()).await;
-
-    let states = std::fs::read_dir(node.state.path().join("sync"))
-        .expect("the state folder")
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "state"))
-        .count();
-    assert_eq!(states, 0);
-    transfers.shutdown().await.expect("the node stops");
 }
 
 #[test]

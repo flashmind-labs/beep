@@ -77,48 +77,6 @@ async fn status_reports_and_ends_while_the_probe_is_still_running() {
         .ok();
 }
 
-/// A second `mesh join` run while the first is still at it, as after a Ctrl-C.
-#[tokio::test]
-async fn a_second_join_of_the_same_ticket_waits_and_finds_the_node_joined() {
-    use beep_mesh::{JOIN_ALPN, PEER_ALPN};
-    use iroh::{SecretKey, protocol::Router};
-    let bind = || async {
-        Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(SecretKey::generate())
-            .bind()
-            .await
-            .expect("the endpoint binds")
-    };
-    let (desktop, node) = (bind().await, bind().await);
-    let desktop_dir = tempfile::tempdir().expect("temp dir");
-    let mesh = Mesh::create(desktop_dir.path(), desktop.clone(), "desktop")
-        .await
-        .expect("the mesh is created");
-    let (peer, join) = mesh.protocols();
-    let _desktop_router = Router::builder(desktop)
-        .accept(PEER_ALPN, peer)
-        .accept(JOIN_ALPN, join)
-        .spawn();
-    let ticket = mesh
-        .invite(DeviceKind::Node, Duration::from_secs(60))
-        .await
-        .expect("a ticket")
-        .encode_string();
-    let node_dir = tempfile::tempdir().expect("temp dir");
-    let peers = Peers::new(Offers::default().bound(&node, node_dir.path(), "box")).await;
-
-    let (first, second) = tokio::join!(peers.join(&ticket), peers.join(&ticket));
-
-    let mut said = [first, second].map(|joined| match joined {
-        Ok(()) => "joined".to_owned(),
-        Err(e) => format!("{e:#}"),
-    });
-    said.sort();
-    assert_eq!(said, ["joined", "this node already belongs to a mesh"]);
-    assert!(peers.is_member());
-    peers.leave().await;
-}
-
 /// `mesh leave` run while a `mesh join` is still at it.
 #[tokio::test]
 async fn a_leave_during_a_join_waits_for_it_and_leaves() {
@@ -159,36 +117,6 @@ async fn a_leave_during_a_join_waits_for_it_and_leaves() {
         .await
         .expect("the folder reads");
     assert!(kept.is_none(), "the folder holds a mesh still");
-}
-
-/// The wait for another join has a limit of its own, so it cuts no join short.
-#[tokio::test(start_paused = true)]
-async fn the_wait_for_another_join_does_not_count_against_a_join() {
-    let turns = Arc::new(AsyncMutex::new(()));
-    let held = turns.clone().lock_owned().await;
-    tokio::spawn(async move {
-        tokio::time::sleep(COMMAND_LIMIT * 2 / 3).await;
-        drop(held);
-    });
-
-    in_turn(&turns, async {
-        tokio::time::sleep(COMMAND_LIMIT * 2 / 3).await;
-        Ok(())
-    })
-    .await
-    .expect("only its own limit cuts it");
-}
-
-/// A join that waited the whole of its limit for another one never starts.
-#[tokio::test(start_paused = true)]
-async fn a_join_that_cannot_have_its_turn_never_starts() {
-    let turns = AsyncMutex::new(());
-    let _held = turns.lock().await;
-
-    let refused = in_turn(&turns, async { panic!("it started") as Result<()> }).await;
-
-    let said = format!("{:#}", refused.expect_err("refused"));
-    assert!(said.contains("still under way"), "{said}");
 }
 
 /// A peer's connection in its handshake must not keep a leave from

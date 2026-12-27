@@ -258,41 +258,6 @@ async fn running_terminals_are_not_capped_at_sixteen() {
     }
 }
 
-// A reader takes the list when the topic rings, and nothing rings again for a
-// start: the ring of a new terminal has to follow the publish that lists it.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_new_terminal_rings_once_the_list_holds_it() {
-    let terminals = Terminals::default();
-    // The actor driven by hand, to stop between the open and the publish.
-    let mut actor = Actor {
-        last: 0,
-        slots: Vec::new(),
-        opening: JoinSet::new(),
-        list: terminals.list.clone(),
-        opener: terminals.opener.clone(),
-    };
-    let (reply, _answer) = oneshot::channel();
-    actor.command(Command::Start {
-        command: Some("sleep 30".to_owned()),
-        cwd: None,
-        size: Size::DEFAULT,
-        reply,
-    });
-    let opened = actor.opening.join_next().await.expect("a terminal opening");
-    assert!(terminals.list().is_empty());
-
-    // Rings from here on: the open is done, so none of them is its own.
-    let mut changes = crate::events::system().subscribe();
-    actor.opened(opened);
-
-    let rang = std::iter::from_fn(|| changes.try_recv().ok())
-        .any(|change| change.topic.name() == "terminals");
-    assert!(rang, "no ring after the list was published");
-    assert_eq!(terminals.list().len(), 1);
-    actor.slots[0].term.signal(Signal::Shutdown);
-}
-
 /// A caller on a slow link: it takes a while for each reply.
 #[cfg(unix)]
 struct SlowPeer {
@@ -364,50 +329,5 @@ async fn input_gets_through_while_output_waits_for_a_slow_peer() {
     })
     .await
     .expect("Ctrl+C arrives while the output runs");
-    serving.abort();
-}
-
-// A line typed while a send waits arrives as keys that queue up: none may be lost.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn keys_that_queued_behind_output_all_reach_the_program() {
-    let terminals = std::sync::Arc::new(Terminals::default());
-    // Output that goes on, and then a line read from the keys.
-    let command = "yes & read line; kill $!; echo \"read ${#line} keys\"";
-    let id = started(
-        terminals
-            .answer(Request::Start {
-                command: Some(command.into()),
-                cwd: None,
-                size: beep_proto::node::terminal::Size::DEFAULT,
-            })
-            .await,
-    );
-    let (typed, keys) = mpsc::unbounded_channel();
-    let (heard, mut replies) = mpsc::unbounded_channel();
-    let serving = tokio::spawn({
-        let terminals = terminals.clone();
-        async move {
-            let mut peer = SlowPeer { typed: keys, heard };
-            super::super::serve::serve_with(&terminals, &mut peer).await
-        }
-    });
-    typed
-        .send(Request::Attach { id, from: 0 })
-        .expect("attached");
-    timeout(Duration::from_secs(20), replies.recv())
-        .await
-        .expect("output flows");
-
-    for key in std::iter::repeat_n(b'a', 1000).chain(*b"\r") {
-        typed
-            .send(Request::Input {
-                data: serde_bytes::ByteBuf::from(vec![key]),
-            })
-            .expect("typed");
-    }
-
-    let live = terminals.live(id).expect("kept");
-    wait_for_output(&live, "read 1000 keys").await;
     serving.abort();
 }

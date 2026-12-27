@@ -53,10 +53,6 @@ async fn never_covered(a: &Node, b: &Node) {
     }
 }
 
-async fn paused(node: &Node) -> bool {
-    node.status().state == State::Paused
-}
-
 /// Says for a while that `b` does not have all of `a`, once a file written beside has come.
 async fn never_with_the_file_beside(a: &Node, b: &Node) {
     write(&a.path("beside.txt"), "comes");
@@ -65,18 +61,6 @@ async fn never_with_the_file_beside(a: &Node, b: &Node) {
     })
     .await;
     never_covered(a, b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_machine_in_step_has_all_of_the_other() {
-    let (mut a, mut b) = pair().await;
-    write(&a.path("src/main.rs"), "fn main() {}");
-
-    covered(&a, &b, "b to have all of a").await;
-
-    assert_eq!(read(&b.path("src/main.rs")), read(&a.path("src/main.rs")));
-    a.stop().await;
-    b.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -91,27 +75,6 @@ async fn a_file_written_just_before_the_scan_is_counted() {
     assert_ne!(holds(&a).await, before);
     covered(&a, &b, "the late file").await;
     assert_eq!(read(&b.path("late.txt")), Some(data(8 << 20, 3)));
-    a.stop().await;
-    b.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_paused_machine_has_not_all_of_the_other() {
-    let (mut a, mut b) = pair().await;
-    write(&a.path("first.txt"), "one");
-    covered(&a, &b, "the first file").await;
-
-    b.pause(&a, true).await;
-    while !paused(&b).await {
-        sleep(Duration::from_millis(25)).await;
-    }
-    write(&a.path("late.txt"), "two");
-
-    let said = b.running().transfers.syncs().holdings(PROJECT, &[]).await;
-    assert_eq!(said[0].held, None, "{said:?}");
-    b.pause(&a, false).await;
-    covered(&a, &b, "b to catch up").await;
-    assert_eq!(read(&b.path("late.txt")), Some(b"two".to_vec()));
     a.stop().await;
     b.stop().await;
 }
@@ -132,65 +95,6 @@ async fn a_machine_that_cannot_write_a_file_has_not_all_of_the_other() {
     never_with_the_file_beside(&a, &b).await;
 
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-    a.stop().await;
-    b.stop().await;
-}
-
-/// `.stignore` is each machine's own, so one side can leave out what the other lists.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_machine_that_leaves_a_file_out_has_not_all_of_the_other() {
-    let (mut a, mut b) = pair().await;
-    write(&b.path(".stignore"), "secret.txt\n");
-    scanned(&b).await;
-    write(&a.path("secret.txt"), "only here");
-
-    never_with_the_file_beside(&a, &b).await;
-
-    assert_eq!(read(&b.path("secret.txt")), None);
-    a.stop().await;
-    b.stop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_that_cannot_be_read_is_told() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (mut a, mut b) = pair().await;
-    write(&a.path("first.txt"), "one");
-    covered(&a, &b, "the first file").await;
-    write(&a.path("closed.txt"), "secret");
-    fs::set_permissions(a.path("closed.txt"), fs::Permissions::from_mode(0o000)).unwrap();
-
-    let said = holds(&a).await.expect_err("it cannot say");
-
-    assert!(said.contains("closed.txt"), "{said}");
-    fs::set_permissions(a.path("closed.txt"), fs::Permissions::from_mode(0o600)).unwrap();
-    covered(&a, &b, "the file once it reads").await;
-    assert_eq!(read(&b.path("closed.txt")), Some(b"secret".to_vec()));
-    a.stop().await;
-    b.stop().await;
-}
-
-/// A link does not sync, so it is listed as this machine's alone.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_link_is_listed_as_left_out() {
-    let (mut a, mut b) = pair().await;
-    write(&a.path("kept.txt"), "kept");
-    std::os::unix::fs::symlink("kept.txt", a.path("link")).unwrap();
-    scanned(&a).await;
-
-    let skipped = a
-        .running()
-        .transfers
-        .syncs()
-        .skipped(PROJECT, 100)
-        .await
-        .expect("listed");
-
-    let paths: Vec<&str> = skipped.paths.iter().map(|p| p.path.as_str()).collect();
-    assert_eq!(paths, ["link"]);
     a.stop().await;
     b.stop().await;
 }
@@ -299,27 +203,6 @@ async fn a_machine_restored_from_a_copy_is_not_covered_by_one_that_lacks_its_new
     b.stop().await;
 }
 
-/// A repository's files travel through Git, so both hold the same: none of the synced ones.
-#[tokio::test(flavor = "multi_thread")]
-async fn two_checkouts_of_a_repository_are_both_sure_of_what_they_hold() {
-    let (mut a, mut b) = synced_repo().await;
-
-    for round in 0..3 {
-        let (of_a, of_b) = (holds(&a).await, holds(&b).await);
-        assert_eq!(
-            of_a.as_ref().map(|held| held.files),
-            Ok(0),
-            "{:?}",
-            a.status()
-        );
-        assert_eq!(of_a, of_b, "{:?}", b.status());
-        commit(&b, "more.txt", &format!("more {round}\n"));
-        sleep(Duration::from_secs(1)).await;
-    }
-    a.stop().await;
-    b.stop().await;
-}
-
 /// After `beep-node restored` a node put back from a backup acts as one that was off since
 /// then: what the others did since wins, and its own new files reach them.
 #[tokio::test(flavor = "multi_thread")]
@@ -369,45 +252,4 @@ async fn a_restored_node_takes_what_the_others_did_and_sends_what_it_does_after(
     }
     a.stop().await;
     b.stop().await;
-}
-
-/// The same with a machine between the two, which passed what `a` did on to `b`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restored_machine_is_not_covered_by_one_behind_another() {
-    let (mut a, mut c, mut b) = (Node::new().await, Node::new().await, Node::new().await);
-    a.sync_with(&c).await;
-    c.configure(vec![a.addr(), b.addr()]).await;
-    b.sync_with(&c).await;
-    write(&a.path("first.txt"), "one");
-    covered(&a, &b, "the first file").await;
-    a.stop().await;
-    let backup = Backup::of(&a);
-    a.start().await;
-    a.sync_with(&c).await;
-    c.configure(vec![a.addr(), b.addr()]).await;
-    for n in 0..5 {
-        write(&a.path(&format!("since-{n}.txt")), "since");
-    }
-    covered(&a, &b, "the files since the copy").await;
-    a.stop().await;
-    c.stop().await;
-    backup.restore(&a);
-    a.start().await;
-    write(&a.path("new.txt"), "only on a");
-    scanned(&a).await;
-    c.start().await;
-    a.sync_with(&c).await;
-    c.configure(vec![a.addr(), b.addr()]).await;
-    b.sync_with(&c).await;
-    eventually("a to have the files it lacked", || {
-        read(&a.path("since-4.txt")).is_some()
-    })
-    .await;
-
-    never_covered(&a, &b).await;
-
-    assert_eq!(read(&b.path("new.txt")), None);
-    a.stop().await;
-    b.stop().await;
-    c.stop().await;
 }

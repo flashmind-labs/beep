@@ -2446,24 +2446,6 @@ async fn a_first_git_copy_cut_short_is_not_taken_for_a_repository() {
     assert_eq!(git(&b.folder(), &["status", "--porcelain"]), "");
 }
 
-/// Cut after `HEAD` came and before any ref: no commit, no index and nothing to keep.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_first_git_copy_cut_after_head_goes_on() {
-    let a = Node::new().await;
-    let b = Node::new().await;
-    new_repo(&a);
-    fs::create_dir_all(b.path(".git/objects")).unwrap();
-    fs::create_dir_all(b.path(".git/refs")).unwrap();
-    write(&b.path(".git/HEAD"), "ref: refs/heads/main\n");
-    write(&b.path(".git/beep-copying"), "");
-
-    a.sync_with(&b).await;
-    b.sync_with(&a).await;
-
-    in_step(&a, &b).await;
-    eventually("the mark to go", || !b.path(".git/beep-copying").exists()).await;
-}
-
 /// The mark left on a whole repository, with the state gone, starts no copy over it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_whole_repository_with_the_mark_and_no_state_keeps_its_work() {

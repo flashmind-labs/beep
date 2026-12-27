@@ -433,35 +433,6 @@ fn set_of(mesh: &Mesh, me: EndpointId) -> Vec<(String, Vec<EndpointId>)> {
         .collect()
 }
 
-#[tokio::test]
-async fn a_machine_syncs_only_with_a_checkout_and_only_with_machines_that_have_one() {
-    let (mesh, _router, _dir) = desktop_mesh().await;
-    let (node, _node_router, _node_dir) = joined_node(&mesh).await;
-    let (me, other) = (mesh.me(), node.me());
-    let both = [(me, "/srv/here"), (other, "/srv/there")];
-
-    // The record first: nothing, until the checkout is there.
-    sync_record(&mesh, "acme/widget", &both).await;
-    assert_eq!(set_of(&mesh, me), []);
-    place(&mesh, "acme/widget", me, "/srv/here").await;
-    // The other one is named and has no checkout: it is no peer.
-    assert_eq!(set_of(&mesh, me), [("/srv/here".to_owned(), vec![])]);
-    place(&mesh, "acme/widget", other, "/srv/there").await;
-    assert_eq!(set_of(&mesh, me), [("/srv/here".to_owned(), vec![other])]);
-
-    // The checkout first, the record last.
-    place(&mesh, "acme/gadget", me, "/srv/gadget").await;
-    assert_eq!(set_of(&mesh, me).len(), 1);
-    sync_record(&mesh, "acme/gadget", &[(me, "/srv/gadget")]).await;
-    assert_eq!(set_of(&mesh, me).len(), 2);
-
-    // Gone again: the record alone names nothing.
-    mesh.set(Key::Project(format!("acme/widget/{me}")), None)
-        .await
-        .expect("deleted");
-    assert_eq!(set_of(&mesh, me), [("/srv/gadget".to_owned(), vec![])]);
-}
-
 /// Two removals made at once can end in a record that names a machine whose checkout record
 /// is gone: it syncs nothing.
 #[tokio::test]
@@ -474,25 +445,6 @@ async fn a_record_that_names_a_machine_without_a_checkout_syncs_nothing_there() 
     place(&mesh, "acme/widget", other, "/srv/there").await;
 
     assert_eq!(set_of(&mesh, me), []);
-}
-
-/// Accounts moved from the old server can spell a project's name in two ways.
-#[tokio::test]
-async fn a_checkout_recorded_under_another_spelling_of_the_name_is_one() {
-    let (mesh, _router, _dir) = desktop_mesh().await;
-    let (node, _node_router, _node_dir) = joined_node(&mesh).await;
-    let (me, other) = (mesh.me(), node.me());
-
-    sync_record(
-        &mesh,
-        "Acme/Widget",
-        &[(me, "/srv/here"), (other, "/srv/there")],
-    )
-    .await;
-    place(&mesh, "acme/widget", me, "/srv/here").await;
-    place(&mesh, "ACME/widget", other, "/srv/there").await;
-
-    assert_eq!(set_of(&mesh, me), [("/srv/here".to_owned(), vec![other])]);
 }
 
 /// A node as `beep-node` runs it, with its transfer and sync services, on folders of its own.

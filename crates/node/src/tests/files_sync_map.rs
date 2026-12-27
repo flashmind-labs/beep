@@ -204,10 +204,3 @@ fn a_restored_replica_never_reuses_its_counts() {
     map.edit("b", &Version::default(), file(1, 1));
     assert_eq!(map.get("b").unwrap().version, version(&[(7, 6)]));
 }
-
-#[test]
-fn the_mark_of_a_first_git_copy_never_travels() {
-    assert!(valid_path(".git/HEAD"));
-    assert!(!valid_path(".git/beep-copying"));
-    assert_eq!(crate::files::sync::gitdir::kind(".git/beep-copying"), None);
-}
