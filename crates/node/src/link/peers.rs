@@ -745,9 +745,14 @@ pub async fn collect_report_within(
 #[cfg(feature = "cli")]
 async fn ask(dir: &Path, request: &str) -> Result<Vec<String>> {
     use crate::run::local_socket;
-    /// How long a command waits for the running node.
-    /// As long as the node itself gives a command.
-    const ASK_LIMIT: Duration = ANSWER_LIMIT;
+    /// How long a command waits for the running node: for a join or a leave, as long as the
+    /// node itself gives one.
+    const ASK_LIMIT: Duration = Duration::from_secs(60);
+    let limit = if request.starts_with(JOIN) || request == LEAVE {
+        ANSWER_LIMIT
+    } else {
+        ASK_LIMIT
+    };
     let stream = local_socket::connect(&dir.join(MESH_SOCKET))
         .await
         .context("no node is running from this folder; start it with `beep-node run`")?;
@@ -755,7 +760,7 @@ async fn ask(dir: &Path, request: &str) -> Result<Vec<String>> {
     write.write_all(format!("{request}\n").as_bytes()).await?;
     let mut lines = BufReader::new(read).lines();
     let mut answer = Vec::new();
-    timeout(ASK_LIMIT, async {
+    timeout(limit, async {
         while let Some(line) = lines.next_line().await? {
             let end = line == "end";
             answer.push(line);
