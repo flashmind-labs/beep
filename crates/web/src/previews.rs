@@ -182,6 +182,18 @@ async fn preview(State(web): State<Web>, headers: HeaderMap, uri: Uri) -> Respon
     let Some(site) = pages::site(&web, &headers) else {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
     };
+    // The app's `script-src` takes any script of its host, so a page of the app's own gets what
+    // is here in a frame alone. A previewed page has an opaque origin: its requests are foreign.
+    let own = headers
+        .get("sec-fetch-site")
+        .is_some_and(|from| from == "same-origin");
+    if own
+        && headers
+            .get("sec-fetch-dest")
+            .is_none_or(|to| to != "iframe")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let request = Request::builder()
         .uri(format!("{}{}", site.origin, uri.path()))
         .body(Vec::new());

@@ -299,6 +299,35 @@ async fn a_preview_ends_with_its_session() {
     assert_eq!(web.get(&src, "").await.status, 404);
 }
 
+/// The app's policy runs any script of its host, so no page of the app's own gets a preview's
+/// files as one. The sandboxed page's requests are foreign, and keep working.
+#[tokio::test]
+async fn the_apps_own_pages_get_a_preview_in_a_frame_alone() {
+    let mut web = Web::start().await;
+    let src = web.artifact().await;
+    let at = web.browser.local();
+
+    for (from, to, status) in [
+        (Some("same-origin"), "script", 403),
+        (Some("same-origin"), "iframe", 200),
+        (Some("cross-site"), "script", 200),
+        (None, "", 200),
+    ] {
+        let mut request = web
+            .browser
+            .client
+            .get(format!("http://{}{src}chart.svg", web.browser.address))
+            .header(header::HOST, &at.host);
+        if let Some(from) = from {
+            request = request
+                .header("sec-fetch-site", from)
+                .header("sec-fetch-dest", to);
+        }
+        let answer = request.send().await.expect("an answer");
+        assert_eq!(answer.status(), status, "{from:?} {to}");
+    }
+}
+
 #[tokio::test]
 async fn a_download_is_an_attachment() {
     let mut web = Web::start().await;
