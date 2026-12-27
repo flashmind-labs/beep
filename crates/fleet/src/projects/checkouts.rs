@@ -332,7 +332,7 @@ impl Desk {
             let _write = WRITES.lock().await;
 
             if let Some(stored) = find_project(&self.mesh, project)
-                && let Err(e) = drop_lone_record(&self.mesh, &stored.name, lone).await
+                && let Err(e) = drop_lone_record(&self.mesh, &stored.name, lone, false).await
             {
                 log::warn!("the sync record of {project} still names one machine: {e}");
             }
@@ -445,7 +445,7 @@ impl Desk {
         for stored in projects(&self.mesh) {
             // A record left with one machine by a delete that did not finish.
             if let Some(only) = only_member(&self.mesh, &stored) {
-                drop_lone_record(&self.mesh, &stored.name, only).await?;
+                drop_lone_record(&self.mesh, &stored.name, only, true).await?;
             }
             sync_checkouts(&self.mesh, &stored).await?;
         }

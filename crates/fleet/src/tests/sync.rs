@@ -109,6 +109,36 @@ async fn master_pause_preserves_preferences_and_resumes_new_projects() {
 }
 
 #[tokio::test]
+async fn a_one_machine_record_with_rules_survives_a_start() {
+    let dir = TempDir::new().unwrap();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .transport_config(transport_config())
+        .bind()
+        .await
+        .unwrap();
+    let mesh = Mesh::create(dir.path(), endpoint.clone(), "desktop")
+        .await
+        .unwrap();
+    checkouts(&mesh, [mesh.me()].iter()).await;
+    mesh.set(
+        Key::Project("acme/widget".into()),
+        Some(crate::records::ProjectRecord::default().to_bytes().unwrap()),
+    )
+    .await
+    .unwrap();
+    let desk = Desk::open(Machines::for_tests(mesh.clone())).await.unwrap();
+    desk.project_sync_rules("acme/widget", Some("*.bin".to_owned()))
+        .await
+        .unwrap();
+
+    desk.sync_all_checkouts().await.unwrap();
+
+    let held = read::<SyncSpec>(&mesh, &Key::Sync("acme/widget".into()));
+    assert_eq!(held.map(|spec| spec.rules).as_deref(), Some("*.bin"));
+    endpoint.close().await;
+}
+
+#[tokio::test]
 async fn reading_ignored_sync_does_not_wait_for_a_write() {
     use futures::FutureExt;
 

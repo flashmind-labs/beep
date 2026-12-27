@@ -235,16 +235,25 @@ pub(crate) async fn sync_checkouts(mesh: &Mesh, stored: &Stored) -> Result<()> {
 }
 
 /// Removes `project`'s sync record when it names `machine` and no other: with one machine
-/// there is nothing to sync. The caller holds `WRITES`.
+/// there is nothing to sync. With `keep_choices`, a record with rules, ignored folders or a
+/// pause stays, as the user can set these on one machine. The caller holds `WRITES`.
 pub(crate) async fn drop_lone_record(
     mesh: &Mesh,
     project: &str,
     machine: EndpointId,
+    keep_choices: bool,
 ) -> Result<()> {
     change_sync(mesh, project, |held| {
         Ok(match held {
             HeldSync::Spec(spec)
-                if spec.folders.len() == 1 && spec.folders.contains_key(&machine) =>
+                if spec.folders.len() == 1
+                    && spec.folders.contains_key(&machine)
+                    && !(keep_choices
+                        && spec
+                            != SyncSpec {
+                                folders: spec.folders.clone(),
+                                ..SyncSpec::default()
+                            }) =>
             {
                 SyncChange::Delete
             }
