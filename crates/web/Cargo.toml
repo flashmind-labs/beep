@@ -17,6 +17,7 @@ bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
 log.workspace = true
+percent-encoding.workspace = true
 qrcode = { workspace = true, features = ["svg"] }
 rand.workspace = true
 rmp.workspace = true
@@ -26,7 +27,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 subtle.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["io"] }
 totp-rs = { workspace = true, features = ["alloc", "otpauth"] }
 tower-http = { workspace = true, features = ["fs"] }
 url.workspace = true

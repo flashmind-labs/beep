@@ -8,7 +8,7 @@ use crate::{
         Attempt, DEVICE_LIFE, Granted, MIN_PASSWORD, Refusal, SESSION_LIFE, SessionId, SessionRow,
         SetupStep,
     },
-    socket,
+    previews, socket,
 };
 use axum::{
     Extension, Json, Router,
@@ -56,7 +56,9 @@ pub(crate) fn router(web: Web) -> Router {
         .merge(api)
         .fallback_service(ServeDir::new(&web.config.assets))
         .layer(middleware::from_fn_with_state(web.clone(), guard))
-        .with_state(web)
+        .with_state(web.clone())
+        // Outside the guard: these answers carry a sandbox in place of the app's policy.
+        .merge(previews::router(web))
 }
 
 /// The one value of header `name`.
@@ -67,19 +69,41 @@ fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     values.next().is_none().then_some(value)
 }
 
+/// How the request reached the server, `None` when its host is refused.
+pub(crate) fn site(web: &Web, headers: &HeaderMap) -> Option<Site> {
+    single(headers, header::HOST).and_then(|host| web.config.site(host))
+}
+
+/// Whether a browser says that something other than the server's own pages asks. A page an
+/// agent made is such a thing, on this host as it is, and WebKit sends it the cookie.
+pub(crate) fn foreign(headers: &HeaderMap, site: &Site) -> bool {
+    let other = headers
+        .get("sec-fetch-site")
+        .is_some_and(|from| from != "same-origin" && from != "none");
+
+    other
+        || headers
+            .get(header::ORIGIN)
+            .is_some_and(|origin| origin != site.origin.as_str())
+}
+
 /// Refuses a host the server does not answer for, and an origin other than its own where a
 /// request changes something or opens the socket.
 async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let framed = path.starts_with("/diagrams/");
+    let own = path.starts_with("/api/");
     let checked = !matches!(*request.method(), Method::GET | Method::HEAD) || path == "/socket";
-    let site = single(request.headers(), header::HOST).and_then(|host| web.config.site(host));
+    let site = site(&web, request.headers());
 
     let response = match site {
         None => (StatusCode::MISDIRECTED_REQUEST, Html(WRONG_HOST)).into_response(),
         Some(site)
             if checked && single(request.headers(), header::ORIGIN) != Some(&*site.origin) =>
         {
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Some(site) if own && foreign(request.headers(), &site) => {
             StatusCode::FORBIDDEN.into_response()
         }
         Some(site) => {
@@ -179,7 +203,7 @@ fn refusal(refusal: Refusal) -> Response {
 }
 
 /// The session the request's cookie names.
-async fn session(web: &Web, headers: &HeaderMap) -> Result<SessionId, Box<Response>> {
+pub(crate) async fn session(web: &Web, headers: &HeaderMap) -> Result<SessionId, Box<Response>> {
     let login_needed = || Box::new(refused(StatusCode::UNAUTHORIZED, "Log in first."));
     let token = cookie(headers, SESSION).ok_or_else(login_needed)?;
 

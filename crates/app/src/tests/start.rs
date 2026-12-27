@@ -190,9 +190,5 @@ fn a_prepared_app_answers_pages_and_closes_them() {
 
     assert!(app.try_state::<Capabilities>().is_some());
     assert!(app.try_state::<agents::artifacts::Pages>().is_some());
-    assert!(
-        app.try_state::<agents::artifacts::PreviewOrigin>()
-            .is_some()
-    );
     closed(&app, "a");
 }

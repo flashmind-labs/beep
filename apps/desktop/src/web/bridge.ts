@@ -32,6 +32,9 @@ export interface Browser {
   shown(): boolean;
   /// Opens a link in a new tab; it must run inside the click that asked.
   open(url: string): void;
+  /// Opens a link no click asked for, or shows it when the browser does not let that.
+  offer(url: string): void;
+  download(url: string, name: string): void;
   reload(): void;
   toLogin(): void;
   /// Whether the session still holds, or null when the server does not answer.
@@ -126,6 +129,20 @@ export function createBridge(browser: Browser) {
     settled(call);
   }
 
+  /// What the server asks of the browser itself, which the app does not hear.
+  function asked(event: string, sent: unknown): boolean {
+    if (event !== "web-download" && event !== "web-open") return false;
+    const { url, name } = value(sent) as { url?: unknown; name?: unknown };
+    if (event === "web-download") {
+      // Only this server's own downloads.
+      if (typeof url === "string" && /^\/download\/[0-9a-f]+$/.test(url)) browser.download(url, String(name));
+    } else {
+      const link = address(url);
+      if (link && LINKS.has(link.protocol)) browser.offer(link.href);
+    }
+    return true;
+  }
+
   function handle(frame: unknown[], size: number) {
     const [kind, ...rest] = frame;
     if (kind === 5) {
@@ -150,6 +167,7 @@ export function createBridge(browser: Browser) {
     } else if (kind === 3) {
       callbacks.get(parts[0] as number)?.({ end: true, index: parts[1] as number });
     } else if (kind === 4) {
+      if (asked(parts[0] as string, parts[1])) return;
       const heard = listeners.get(parts[0] as string);
       if (!heard) return;
       const payload = value(parts[1]);
@@ -216,6 +234,15 @@ export function createBridge(browser: Browser) {
       if (!url || !LINKS.has(url.protocol)) return Promise.reject("Only web and mail links open here.");
       browser.open(url.href);
       return Promise.resolve(null);
+    }
+
+    // A picture the page holds: the browser saves it, as the desktop does to Downloads.
+    if (name === "save_picture") {
+      const url = String(args?.url);
+      const file = String(args?.name).split(/[\\/]/).pop() || "picture";
+      if (!/^(data|blob):/.test(url)) return Promise.reject("This picture cannot be saved here.");
+      browser.download(url, file);
+      return Promise.resolve(`downloads/${file}`);
     }
 
     return new Promise((resolve, reject) => {
@@ -301,6 +328,36 @@ export function randomUUID(): `${string}-${string}-${string}-${string}-${string}
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function download(url: string, name: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+/// A link the browser would not open by itself, for the user to click.
+function offer(url: string) {
+  const tab = window.open(url, "_blank");
+  if (tab) {
+    tab.opener = null;
+    return;
+  }
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = `Open ${url}`;
+  link.style.cssText = "position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483647;"
+    + "max-width:90vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+    + "padding:6px 12px;border-radius:6px;background:var(--elev,#222);color:var(--fg,#eee);"
+    + "border:1px solid var(--border,#444);font:12px/18px system-ui,sans-serif";
+  link.addEventListener("click", () => link.remove());
+  document.body.append(link);
+}
+
 /// The line a page without a connection shows.
 function notice(): (offline: boolean) => void {
   const line = document.createElement("div");
@@ -320,6 +377,8 @@ async function boot() {
     socket: () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/socket`) as unknown as Socket,
     shown: () => !document.hidden,
     open: url => { window.open(url, "_blank", "noopener"); },
+    offer,
+    download,
     reload: () => location.reload(),
     toLogin: () => location.assign("/login"),
     loggedIn: () => fetch("/api/login")

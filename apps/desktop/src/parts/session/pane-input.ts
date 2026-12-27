@@ -113,7 +113,8 @@ function acceptPreviewExport(frame: HTMLIFrameElement, port: MessagePort, dock: 
     return;
   }
 
-  const source = { tab: paneModel.getState().on[dock], url: frame.src };
+  // As the pane set it: the web's addresses are relative, and are compared as written.
+  const source = { tab: paneModel.getState().on[dock], url: frame.getAttribute("src") ?? "" };
   pendingExports.add(frame);
   const fail = (reason: unknown) => showFailure(`Could not export file.\n\n${reason instanceof Error ? reason.message : String(reason)}`);
   const close = () => { clearTimeout(timeout); port.close(); };

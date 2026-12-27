@@ -357,7 +357,7 @@ commands! {
     agents::accounts::cancel_claude_sign_in(sign_in) async,
     agents::artifacts::agent_preview_export(app, name, kind, data) async,
     agents::artifacts::agent_page_files(pages, src),
-    agents::artifacts::agent_artifact(fleet, pages, origin, machine_id, root, path, preview, alongside) async,
+    agents::artifacts::agent_artifact(fleet, pages, view, machine_id, root, path, preview, alongside) async,
     agents::artifacts::agent_artifacts_present(fleet, machine_id, paths) async,
     agents::custom::custom_agents(fleet, machine_id, folder) async,
     agents::diff::agent_places(window, fleet, live, machine_id, asks) async,

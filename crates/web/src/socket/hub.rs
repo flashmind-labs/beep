@@ -110,6 +110,11 @@ impl Pages {
                     self.remove(&label, None);
                 }
             }
+            Msg::SessionOf { label, answer } => {
+                let page = self.pages.get(label.as_str());
+                // A caller that gave up hears nothing.
+                let _ = answer.send(page.map(|page| page.session));
+            }
             Msg::End(sessions) => {
                 for session in sessions {
                     self.ended.insert(session);

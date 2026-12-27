@@ -199,6 +199,24 @@ impl App {
         }
     }
 
+    /// Sends `event` to window `label` alone, shown or not; an error when there is no such
+    /// window or it did not take the event.
+    pub fn send_to(&self, label: &str, event: &'static str, payload: impl Serialize) -> Result<()> {
+        let payload = Arc::new(serde_json::to_value(payload).map_err(anyhow::Error::from)?);
+
+        if !self
+            .view(label)
+            .is_some_and(|view| view.send(event, &payload))
+        {
+            return Err(DesktopError::Other(anyhow::anyhow!(
+                "sending {event} to {label} failed"
+            )));
+        }
+
+        self.hear(event, &payload);
+        Ok(())
+    }
+
     /// Sends `event` to every view but `sender`'s, and tells the listeners once of it.
     pub(crate) fn emit_others(&self, sender: &str, event: &'static str, payload: impl Serialize) {
         let Ok(payload) = serde_json::to_value(payload) else {

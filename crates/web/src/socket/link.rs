@@ -56,6 +56,11 @@ pub(super) enum Msg {
         out: Out,
     },
     End(Vec<SessionId>),
+    /// Whose page `label` is, while it is kept.
+    SessionOf {
+        label: String,
+        answer: oneshot::Sender<Option<SessionId>>,
+    },
 }
 
 /// The task that owns the pages, cheap to clone. Sending never waits.
@@ -70,6 +75,13 @@ impl Hub {
     pub(super) fn push(&self, label: &Arc<str>, out: Out) -> bool {
         let label = label.clone();
         self.send(Msg::Push { label, out })
+    }
+
+    /// The session of the page `label`, `None` once it is gone.
+    pub(crate) async fn session_of(&self, label: String) -> Option<SessionId> {
+        let (answer, answered) = oneshot::channel();
+        self.send(Msg::SessionOf { label, answer });
+        answered.await.ok().flatten()
     }
 
     /// Closes the connections of `sessions` at once and ends their pages.

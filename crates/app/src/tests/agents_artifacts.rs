@@ -38,7 +38,11 @@ const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-e
     frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
 
 fn origin() -> PreviewOrigin {
-    PreviewOrigin(ORIGIN.into())
+    PreviewOrigin::new(ORIGIN).expect("an origin")
+}
+
+fn kept_pages() -> Pages {
+    Pages::new(origin())
 }
 
 fn place() -> Place {
@@ -81,7 +85,7 @@ async fn fetch(pages: &Pages, url: &str) -> Response<Vec<u8>> {
 
 #[tokio::test]
 async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project() {
-    let pages = Pages::default();
+    let pages = kept_pages();
     let mut at = place();
     at.folder.clear();
     let src = pages.keep(
@@ -89,7 +93,7 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
         at,
         "mockups/desktop/index.html".into(),
         None,
-        &origin(),
+        "main",
     );
     let page = done(&pages, &src);
     assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], PAGE_CSP);
@@ -125,13 +129,13 @@ async fn file_previews_load_scripts_fonts_and_parent_assets_inside_the_project()
 
 #[test]
 fn preview_entry_paths_encode_spaces_and_percent_signs() {
-    let pages = Pages::default();
+    let pages = kept_pages();
     let src = pages.keep(
         b"page".to_vec(),
         place(),
         "reports/100% done.html".into(),
         None,
-        &origin(),
+        "main",
     );
     assert!(src.ends_with("reports/100%25%20done.html"));
     assert_eq!(done(&pages, &src).body(), &with_pane_script(b"page"));
@@ -139,14 +143,8 @@ fn preview_entry_paths_encode_spaces_and_percent_signs() {
 
 #[test]
 fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
-    let pages = Pages::default();
-    let src = pages.keep(
-        b"<p>hi</p>".to_vec(),
-        place(),
-        String::new(),
-        None,
-        &origin(),
-    );
+    let pages = kept_pages();
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "main");
     assert!(src.ends_with('/'), "relative links resolve under {src}");
     let page = done(&pages, &src);
     assert_eq!(page.status(), StatusCode::OK);
@@ -178,13 +176,13 @@ fn a_kept_page_is_served_with_its_sandbox_and_others_are_not() {
 
 #[tokio::test]
 async fn a_relative_image_is_read_from_beside_the_page() {
-    let pages = Pages::default();
+    let pages = kept_pages();
     let src = pages.keep(
         b"<img src=\"chart.png\">".to_vec(),
         place(),
         String::new(),
         None,
-        &origin(),
+        "main",
     );
     let image = fetch(&pages, &format!("{src}chart.png")).await;
     assert_eq!(image.status(), StatusCode::OK);
@@ -198,13 +196,13 @@ async fn a_relative_image_is_read_from_beside_the_page() {
 
 #[tokio::test]
 async fn a_page_lists_the_files_it_loaded_once_each() {
-    let pages = Pages::default();
+    let pages = kept_pages();
     let src = pages.keep(
         b"<img src=\"chart.png\">".to_vec(),
         place(),
         String::new(),
         None,
-        &origin(),
+        "main",
     );
     assert!(pages.loaded(&src).is_empty());
     fetch(&pages, &format!("{src}chart.png")).await;
@@ -222,14 +220,8 @@ async fn a_page_lists_the_files_it_loaded_once_each() {
 
 #[test]
 fn a_path_out_of_the_folder_is_refused() {
-    let pages = Pages::default();
-    let src = pages.keep(
-        b"<p>hi</p>".to_vec(),
-        place(),
-        String::new(),
-        None,
-        &origin(),
-    );
+    let pages = kept_pages();
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "main");
     for escape in [
         "%2e%2e/secret.txt",
         "..%2fsecret.txt",
@@ -262,14 +254,8 @@ fn files_resolve_under_the_page_folder() {
 
 #[tokio::test]
 async fn a_page_loads_a_bounded_number_of_files() {
-    let pages = Pages::default();
-    let src = pages.keep(
-        b"<p>hi</p>".to_vec(),
-        place(),
-        String::new(),
-        None,
-        &origin(),
-    );
+    let pages = kept_pages();
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "main");
 
     const { assert!(MAX_PAGE_FILES > 100, "large mocks need more than 64 assets") };
     for _ in 0..MAX_PAGE_FILES {
@@ -302,15 +288,15 @@ fn pages_include_the_pane_script_after_their_doctype() {
 
 #[test]
 fn comparing_several_pages_keeps_the_primary_preview_available() {
-    let pages = Pages::default();
-    let primary = pages.keep(b"primary".to_vec(), place(), String::new(), None, &origin());
+    let pages = kept_pages();
+    let primary = pages.keep(b"primary".to_vec(), place(), String::new(), None, "main");
     for _ in 0..=KEPT_PAGES {
         let comparison = pages.keep(
             b"comparison".to_vec(),
             place(),
             String::new(),
             Some(&primary),
-            &origin(),
+            "main",
         );
         assert_eq!(done(&pages, &comparison).status(), StatusCode::OK);
     }
@@ -320,18 +306,16 @@ fn comparing_several_pages_keeps_the_primary_preview_available() {
 
 #[tokio::test]
 async fn the_page_policy_names_the_managed_origin() {
-    let origin = PreviewOrigin("https://beep.example.com/preview/".into());
-    let pages = Pages::default();
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, &origin);
+    let origin = PreviewOrigin::new("https://beep.example.com/preview").expect("an origin");
+    let pages = Pages::new(origin);
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "main");
     assert!(
         src.starts_with("https://beep.example.com/preview/"),
         "{src}"
     );
     assert!(!src.contains("preview//"), "{src}");
 
-    // The web host strips its own path before it routes.
-    let served = src.replace("/preview/", "/");
-    let page = done(&pages, &served);
+    let page = done(&pages, &src);
     let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .expect("ASCII");
@@ -341,6 +325,46 @@ async fn the_page_policy_names_the_managed_origin() {
     );
     assert!(!csp.contains("beepview"), "{csp}");
 
-    fetch(&pages, &format!("{served}chart.png")).await;
+    fetch(&pages, &format!("{src}chart.png")).await;
     assert_eq!(pages.loaded(&src), ["/srv/project/reports/chart.png"]);
+    // Only what is under the origin's path names a page.
+    assert_eq!(
+        done(&pages, &src.replace("/preview/", "/")).status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// A prefix that looks like a token is not taken for one.
+#[tokio::test]
+async fn a_relative_origin_serves_on_the_host_that_asks() {
+    let prefix = format!("/{}/preview/", Uuid::new_v4());
+    let pages = Pages::new(PreviewOrigin::new(&prefix).expect("an origin"));
+    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "web-1");
+    let token = src
+        .strip_prefix(&prefix)
+        .expect("a path")
+        .trim_end_matches('/');
+    let url = format!("https://beep.example.com{src}");
+
+    let page = done(&pages, &url);
+    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("ASCII");
+    assert!(
+        csp.contains(&format!(
+            "connect-src https: https://beep.example.com{prefix}{token}/ blob: data:;"
+        )),
+        "{csp}"
+    );
+    assert_eq!(pages.made_by(&request(&url)).as_deref(), Some("web-1"));
+
+    // The page lists what it loaded, asked with the address or with the whole one.
+    fetch(&pages, &format!("{url}chart.png")).await;
+    assert_eq!(pages.loaded(&src), pages.loaded(&url));
+    assert_eq!(pages.loaded(&src), ["/srv/project/reports/chart.png"]);
+
+    pages.closed("web-2");
+    assert_eq!(done(&pages, &url).status(), StatusCode::OK);
+    pages.closed("web-1");
+    assert_eq!(done(&pages, &url).status(), StatusCode::NOT_FOUND);
 }

@@ -7,6 +7,7 @@ pub mod config;
 mod host;
 pub mod login;
 mod pages;
+mod previews;
 mod socket;
 
 pub use admin::reset_login;
@@ -15,8 +16,9 @@ pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;
 
 use anyhow::{Context, Result};
-use beep_app::Running;
+use beep_app::{App, Running};
 use login::Login;
+use previews::Downloads;
 use secrecy::{ExposeSecret, SecretString};
 use socket::Hub;
 use std::{fs, future::IntoFuture, net::SocketAddr, path::Path, sync::Arc, time::Duration};
@@ -31,6 +33,8 @@ pub(crate) struct Web {
     config: Arc<Config>,
     login: Login,
     hub: Hub,
+    app: App,
+    downloads: Downloads,
 }
 
 /// A server that is ready to answer. It takes connections once `run`.
@@ -70,9 +74,17 @@ impl Server {
     pub async fn start(config: Config) -> Result<Self> {
         let listener = bind(&config).await?;
         private_folder(&config.data)?;
-        let (backend, running) = host::start(&config).await?;
+        let (backend, running, asked) = host::start(&config).await?;
+        let server = Self::open(config, listener, backend, Some(running))?;
+        let web = &server.web;
+        host::answer_events(
+            asked,
+            web.app.clone(),
+            web.hub.clone(),
+            web.downloads.clone(),
+        )?;
 
-        Self::open(config, listener, backend, Some(running))
+        Ok(server)
     }
 
     /// A server in front of `backend`, for tests.
@@ -90,6 +102,8 @@ impl Server {
         running: Option<Running>,
     ) -> Result<Self> {
         let login = Login::start(&admin::database(&config.data), config.is_public())?;
+        let app = backend.app.clone();
+        let downloads = Downloads::new(host::saves(&config.data));
         let hub = socket::start(backend, login.clone());
         #[cfg(unix)]
         admin::listen(&config.data, login.clone(), hub.clone())?;
@@ -101,6 +115,8 @@ impl Server {
                 config: Arc::new(config),
                 login,
                 hub,
+                app,
+                downloads,
             },
             running,
         })

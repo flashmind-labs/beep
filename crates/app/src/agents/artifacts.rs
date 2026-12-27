@@ -20,7 +20,7 @@
 //! Each HTML response starts with [`PANE_SCRIPT`] to forward pane shortcuts
 //! and external link clicks from the sandboxed frame to the app.
 
-use crate::host::{App, State};
+use crate::host::{App, State, View};
 use crate::store::lock;
 use crate::{
     agents::files::read_part,
@@ -31,7 +31,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::{AGENT_FILE_CHUNK, ReadWorkFile};
-use http::{Request, Response, StatusCode, header};
+use http::{Request, Response, StatusCode, Uri, header};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -44,6 +44,7 @@ use std::{
     },
 };
 use tokio::sync::Semaphore;
+use url::{Position, Url};
 use uuid::Uuid;
 
 /// The largest artifact read, a page or a file beside it.
@@ -65,16 +66,89 @@ const PARALLEL_READS: usize = 4;
 const MAX_REL_PATH: usize = 1024;
 const MAX_REL_DEPTH: usize = 16;
 
-/// The origin the pages are served from, which the host manages: `beepview://localhost` in
-/// the app. An origin that names a path ends in `/`, or its page's policy would allow only
-/// that exact address and block every file beside the page.
+/// Where the pages are served from, as the host names it: `beepview://localhost` in the
+/// app, or a path such as `/preview/` on the host of the page that shows them.
 #[derive(Debug, Clone)]
-pub struct PreviewOrigin(pub String);
+pub struct PreviewOrigin {
+    /// Its path ends in `/`, or a page's policy would allow only that exact address and
+    /// block every file beside the page.
+    base: Url,
+    /// The host is the one of whoever asks, so the addresses given out name a path only.
+    relative: bool,
+}
+
+/// Stands in for the host of a relative origin, which no address shows.
+const ANY_HOST: &str = "http://any.invalid";
+
+impl PreviewOrigin {
+    pub fn new(origin: &str) -> anyhow::Result<Self> {
+        let relative = origin.starts_with('/');
+        let mut base = if relative {
+            Url::parse(ANY_HOST)?.join(origin)?
+        } else {
+            Url::parse(origin)?
+        };
+        anyhow::ensure!(
+            !base.cannot_be_a_base() && base.query().is_none() && base.fragment().is_none(),
+            "{origin} cannot serve previews"
+        );
+        if !base.path().ends_with('/') {
+            let path = format!("{}/", base.path());
+            base.set_path(&path);
+        }
+
+        Ok(Self { base, relative })
+    }
+
+    /// The address of the page kept under `token`; `entry` is its file in the address.
+    fn url(&self, token: Uuid, entry: &str) -> String {
+        let mut url = self.base.clone();
+        // `new` refused an address with no path to add to.
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().push(&token.to_string());
+            if entry.is_empty() {
+                path.push("");
+            } else {
+                path.extend(entry.split('/'));
+            }
+        }
+
+        if self.relative {
+            url[Position::BeforePath..].to_owned()
+        } else {
+            url.into()
+        }
+    }
+
+    /// What is left of `path` under the origin's own path.
+    fn strip<'a>(&self, path: &'a str) -> Option<&'a str> {
+        path.strip_prefix(self.base.path())
+    }
+
+    /// What the page under `token` may load from here, asked for as `at`. A relative origin
+    /// takes its host from the request and names that page's files alone.
+    fn source(&self, at: &Uri, token: Uuid) -> String {
+        let path = self.base.path();
+
+        if !self.relative {
+            let origin = self.base.as_str();
+            // A bare origin is named without its slash.
+            let trim = if path == "/" { 1 } else { 0 };
+            return origin[..origin.len() - trim].to_owned();
+        }
+
+        match (at.scheme_str(), at.authority()) {
+            (Some(scheme), Some(host)) => format!("{scheme}://{host}{path}{token}/"),
+            // Not a source a browser takes, so nothing from here loads.
+            _ => format!("{path}{token}/"),
+        }
+    }
+}
 
 /// What an HTML artifact's own response allows: its scripts and styles,
 /// inline, from the web or from beside it, and nothing of Beep's.
 /// `sandbox` repeats the frame's.
-fn page_csp(PreviewOrigin(origin): &PreviewOrigin) -> String {
+fn page_csp(origin: &str) -> String {
     format!(
         "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: {origin}; \
          style-src 'unsafe-inline' https: {origin}; img-src data: blob: https: {origin}; \
@@ -178,18 +252,10 @@ fn export_name(name: &str, kind: PreviewExport) -> String {
 
 /// The HTML pages ready to serve, by the token in their URL.
 pub struct Pages {
+    origin: PreviewOrigin,
     kept: Mutex<VecDeque<Arc<Page>>>,
     /// Bounds the files beside pages read at once.
     reads: Arc<Semaphore>,
-}
-
-impl Default for Pages {
-    fn default() -> Self {
-        Self {
-            kept: Mutex::default(),
-            reads: Arc::new(Semaphore::new(PARALLEL_READS)),
-        }
-    }
 }
 
 struct Page {
@@ -197,8 +263,8 @@ struct Page {
     entry: String,
     html: Arc<Vec<u8>>,
     place: Place,
-    /// The origin it is served from.
-    origin: PreviewOrigin,
+    /// The window that asked for it, and takes it along when it closes.
+    owner: String,
     /// Files beside it asked for so far.
     files: AtomicU32,
     /// Bytes of those files read so far.
@@ -277,6 +343,14 @@ impl RelPath {
 }
 
 impl Pages {
+    pub fn new(origin: PreviewOrigin) -> Self {
+        Self {
+            origin,
+            kept: Mutex::default(),
+            reads: Arc::new(Semaphore::new(PARALLEL_READS)),
+        }
+    }
+
     /// Keeps `html`, read from `place`, to serve, returning its URL; a
     /// preview's `entry` is its file in the URL.
     fn keep(
@@ -285,9 +359,9 @@ impl Pages {
         place: Place,
         entry: String,
         alongside: Option<&str>,
-        origin: &PreviewOrigin,
+        owner: &str,
     ) -> String {
-        let primary = alongside.and_then(Self::token);
+        let primary = alongside.and_then(|src| self.token(src));
         let token = Uuid::new_v4();
         let mut kept = lock(&self.kept);
         kept.push_back(Arc::new(Page {
@@ -295,7 +369,7 @@ impl Pages {
             entry: entry.clone(),
             html: Arc::new(html),
             place,
-            origin: origin.clone(),
+            owner: owner.to_owned(),
             files: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
             loaded: Mutex::default(),
@@ -308,15 +382,7 @@ impl Pages {
         }
         drop(kept);
 
-        let mut url = url::Url::parse(&format!("{}/{token}/", origin.0.trim_end_matches('/')))
-            .expect("the host's preview origin is a URL");
-        if !entry.is_empty() {
-            url.path_segments_mut()
-                .expect("preview URLs have path segments")
-                .pop_if_empty()
-                .extend(entry.split('/'));
-        }
-        url.to_string()
+        self.origin.url(token, &entry)
     }
 
     fn get(&self, token: Uuid) -> Option<Arc<Page>> {
@@ -324,18 +390,34 @@ impl Pages {
         kept.iter().find(|page| page.token == token).cloned()
     }
 
-    fn token(src: &str) -> Option<Uuid> {
-        url::Url::parse(src)
-            .ok()?
-            .path_segments()?
-            // An origin with a path of its own has segments before the token.
-            .find_map(|segment| segment.parse().ok())
+    /// The token in `src`, an address `keep` gave, whole or from its path on.
+    fn token(&self, src: &str) -> Option<Uuid> {
+        let url = Url::parse(src).ok();
+        let path = url.as_ref().map_or(src, Url::path);
+        self.origin.strip(path)?.split('/').next()?.parse().ok()
+    }
+
+    /// The page `request` names, with what follows its token.
+    fn named<'a>(&self, request: &'a Request<Vec<u8>>) -> Option<(Arc<Page>, &'a str)> {
+        let path = self.origin.strip(request.uri().path())?;
+        let (token, rest) = path.split_once('/').unwrap_or((path, ""));
+        Some((self.get(token.parse().ok()?)?, rest))
+    }
+
+    /// The window that made the page `request` asks for, while it is kept.
+    pub fn made_by(&self, request: &Request<Vec<u8>>) -> Option<String> {
+        self.named(request).map(|(page, _)| page.owner.clone())
+    }
+
+    /// Stops serving the pages window `label` made.
+    pub fn closed(&self, label: &str) {
+        lock(&self.kept).retain(|page| page.owner != label);
     }
 
     /// The files the page served at `src` asked for, by their path in its
     /// root; none for a page no longer kept.
     fn loaded(&self, src: &str) -> Vec<String> {
-        Self::token(src)
+        self.token(src)
             .and_then(|token| self.get(token))
             .map(|page| lock(&page.loaded).clone())
             .unwrap_or_default()
@@ -398,7 +480,7 @@ pub enum ArtifactView {
 pub async fn agent_artifact(
     fleet: State<Arc<Fleet>>,
     pages: State<Pages>,
-    origin: State<PreviewOrigin>,
+    view: View,
     machine_id: String,
     root: String,
     path: String,
@@ -433,7 +515,7 @@ pub async fn agent_artifact(
     Ok(match kind {
         Kind::Html => ArtifactView::Html {
             size,
-            src: pages.keep(data, place, entry, alongside.as_deref(), &origin),
+            src: pages.keep(data, place, entry, alongside.as_deref(), view.label()),
         },
         Kind::Markdown => ArtifactView::Md {
             size,
@@ -532,24 +614,20 @@ pub enum Route {
 pub struct FileRead {
     page: Arc<Page>,
     file: Sibling,
+    policy: String,
     mime: &'static str,
     reads: Arc<Semaphore>,
 }
 
-/// Routes `beepview://localhost/<token>/<path>`: with no path, the page
-/// `agent_artifact` kept, with its CSP; with one, the file at that path
-/// under the page's folder, while the page has not loaded too many.
+/// Routes `beepview://localhost/<token>/<path>`, or the same under the path the host's
+/// origin names: with no path, the page `agent_artifact` kept, with its CSP; with one, the
+/// file at that path under the page's folder, while the page has not loaded too many.
 /// Anything else is not found.
 pub fn route(pages: &Pages, request: &Request<Vec<u8>>) -> Route {
-    let path = request.uri().path().trim_start_matches('/');
-    let (token, rest) = path.split_once('/').unwrap_or((path, ""));
-    let Some(page) = token
-        .parse::<Uuid>()
-        .ok()
-        .and_then(|token| pages.get(token))
-    else {
+    let Some((page, rest)) = pages.named(request) else {
         return Route::Done(status(StatusCode::NOT_FOUND));
     };
+    let policy = page_csp(&pages.origin.source(request.uri(), page.token));
 
     let rel = if rest.is_empty() {
         None
@@ -561,7 +639,7 @@ pub fn route(pages: &Pages, request: &Request<Vec<u8>>) -> Route {
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .header(header::CONTENT_SECURITY_POLICY, page_csp(&page.origin))
+                .header(header::CONTENT_SECURITY_POLICY, policy)
                 .header(header::REFERRER_POLICY, "no-referrer")
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .body(with_pane_script(&page.html)),
@@ -585,6 +663,7 @@ pub fn route(pages: &Pages, request: &Request<Vec<u8>>) -> Route {
 
     Route::Read(FileRead {
         file,
+        policy,
         mime: mime_of(&rel.0),
         page,
         reads: pages.reads.clone(),
@@ -627,7 +706,7 @@ impl FileRead {
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, self.mime)
-                .header(header::CONTENT_SECURITY_POLICY, page_csp(&self.page.origin))
+                .header(header::CONTENT_SECURITY_POLICY, self.policy)
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 // The sandboxed page's origin is opaque; its module
                 // scripts and fonts load with CORS.

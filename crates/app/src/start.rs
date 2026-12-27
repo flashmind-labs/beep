@@ -85,10 +85,8 @@ pub fn prepare(app: &App, parts: &Parts) -> anyhow::Result<()> {
     app.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
     app.manage(OnScreen::default());
     app.manage(parts.capabilities);
-    app.manage(agents::artifacts::Pages::default());
-    app.manage(agents::artifacts::PreviewOrigin(
-        parts.preview_origin.clone(),
-    ));
+    let origin = agents::artifacts::PreviewOrigin::new(&parts.preview_origin)?;
+    app.manage(agents::artifacts::Pages::new(origin));
 
     Ok(())
 }
@@ -305,7 +303,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     })
 }
 
-/// Ends all that a closed page or window held: its view, follows, outbox interests, terminals,
+/// Ends all that a closed page or window held: its view, previews, follows, outbox interests, terminals,
 /// devices and runs. Both hosts call it: when a window is destroyed on the desktop, and when a
 /// page is gone on the web. Before `start` has returned it ends what there is.
 pub fn closed(app: &App, label: &str) {
@@ -313,6 +311,9 @@ pub fn closed(app: &App, label: &str) {
 
     if let Some(shown) = app.try_state::<agents::kept_transcripts::AgentsShown>() {
         shown.clear(label);
+    }
+    if let Some(pages) = app.try_state::<agents::artifacts::Pages>() {
+        pages.closed(label);
     }
     if let Some(follows) = app.try_state::<agents::follow::Follows>() {
         follows.clear(label);

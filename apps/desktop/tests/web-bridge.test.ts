@@ -27,11 +27,13 @@ class Server implements Socket {
 function start(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sockets: Server[] = [];
-  const seen = { reloaded: 0, login: 0, opened: [] as string[], offline: [] as boolean[] };
+  const seen = { reloaded: 0, login: 0, opened: [] as string[], offline: [] as boolean[], downloads: [] as string[][], offered: [] as string[] };
   const browser: Browser = {
     socket: () => { const socket = new Server(); sockets.push(socket); return socket; },
     shown: () => true,
     open: url => { seen.opened.push(url); },
+    offer: url => { seen.offered.push(url); },
+    download: (url, name) => { seen.downloads.push([url, name]); },
     reload: () => { seen.reloaded++; },
     toLogin: () => { seen.login++; },
     loggedIn: async () => null,
@@ -148,6 +150,30 @@ test("only web and mail links open, inside the call", async t => {
     await assert.rejects(invoke("open_url", { url }));
   }
   assert.equal(seen.opened.length, 1);
+});
+
+test("a file the server offers downloads, and only from the server", t => {
+  const { sockets, seen } = start(t);
+  sockets[0]!.greet();
+
+  sockets[0]!.say(4, 1, "web-download", JSON.stringify({ url: "/download/ab01", name: "build.log" }));
+  sockets[0]!.say(4, 2, "web-download", JSON.stringify({ url: "https://example.com/x", name: "x" }));
+  sockets[0]!.say(4, 3, "web-download", JSON.stringify({ url: "//example.com/download/x", name: "x" }));
+  assert.deepEqual(seen.downloads, [["/download/ab01", "build.log"]]);
+
+  sockets[0]!.say(4, 4, "web-open", JSON.stringify({ url: "https://github.com/login/device" }));
+  sockets[0]!.say(4, 5, "web-open", JSON.stringify({ url: "javascript:alert(1)" }));
+  assert.deepEqual(seen.offered, ["https://github.com/login/device"]);
+});
+
+test("a picture saves as a download, with no call to the server", async t => {
+  const { sockets, seen, invoke } = start(t);
+  sockets[0]!.greet();
+
+  assert.equal(await invoke("save_picture", { name: "a/b/chart.png", url: "data:image/png;base64,AA==" }), "downloads/chart.png");
+  assert.deepEqual(seen.downloads, [["data:image/png;base64,AA==", "chart.png"]]);
+  await assert.rejects(invoke("save_picture", { name: "x", url: "https://example.com/x.png" }));
+  assert.deepEqual(sockets[0]!.calls(), []);
 });
 
 test("a page over plain HTTP still makes version 4 ids", () => {
