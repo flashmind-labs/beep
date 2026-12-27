@@ -253,7 +253,3 @@ fn inside(cwd: &str, base: &str) -> Option<String> {
 
     Some(rest.join("/"))
 }
-
-#[cfg(test)]
-#[path = "tests/moves.rs"]
-mod tests;

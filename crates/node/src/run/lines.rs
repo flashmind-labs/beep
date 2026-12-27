@@ -39,7 +39,3 @@ pub(crate) async fn read_piece<R: AsyncBufRead + Unpin>(
 
     Ok(read)
 }
-
-#[cfg(test)]
-#[path = "../tests/run_lines.rs"]
-mod tests;

@@ -505,14 +505,14 @@ fn swap(exe: &Path, fresh: &Path) -> Result<(), UpdateError> {
     swap_aside(exe, fresh, &aside(exe))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn aside(exe: &Path) -> PathBuf {
     let mut name = exe.as_os_str().to_owned();
     name.push(".old");
     PathBuf::from(name)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn swap_aside(exe: &Path, fresh: &Path, old: &Path) -> Result<(), UpdateError> {
     match fs::remove_file(old) {
         Ok(()) => {}

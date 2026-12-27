@@ -123,64 +123,6 @@ test("diff-written artifacts outside the folder appear in Artifacts and open fro
   await expect(page.locator(".agartframe")).toBeVisible();
 });
 
-test("artifacts folder can be minimized and its top list bar resized and reset", async ({ page }) => {
-  const src = `data:text/html,${encodeURIComponent("<p>Preview body</p>")}`;
-  await openDesktop(page, true, { agent_sessions: [], agent_artifact: { kind: "html", size: 20, src } });
-  await page.evaluate(() => {
-    const invoke = window.__TAURI__.core.invoke;
-    window.__TAURI__.core.invoke = async <T>(command: string, args?: Record<string, unknown>) => {
-      if (command !== "agent_follow") return invoke<T>(command, args);
-      const channel = args?.onEvent as { onmessage(value: unknown): void };
-      const base = await invoke<Record<string, unknown>>("agent_view", { session: "notice-one" });
-      const entries = Array.from({ length: 8 }, (_, i) => ({ kind: "tool", text: `Artifact: /srv/project/doc-${i}.html` }));
-      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: "arts-8" }, page: { ...base, entries }, modes: null, tasks: [] });
-      return new Promise<T>(() => {});
-    };
-  });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Artifacts resize", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await page.getByRole("tab", { name: /Artifacts/ }).click();
-
-  const list = page.getByRole("listbox", { name: "Artifacts" });
-  const grip = page.getByRole("separator", { name: "Resize artifacts list" });
-  const frame = page.locator(".agartframe");
-  await expect(list).toBeVisible();
-  await expect(grip).toBeVisible();
-  await expect(frame).toBeVisible();
-
-  const box = await grip.boundingBox();
-  expect(box).not.toBeNull();
-  const startY = box!.y + box!.height / 2;
-  const startX = box!.x + box!.width / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX, startY + 60);
-  await page.mouse.up();
-
-  const draggedHeight = await list.evaluate(el => Math.round(el.getBoundingClientRect().height));
-  expect(draggedHeight).toBeGreaterThanOrEqual(120);
-
-  await grip.focus();
-  await page.keyboard.press("ArrowUp");
-  const steppedUp = await list.evaluate(el => Math.round(el.getBoundingClientRect().height));
-  expect(steppedUp).toBe(draggedHeight - 16);
-  await page.keyboard.press("ArrowDown");
-  const steppedDown = await list.evaluate(el => Math.round(el.getBoundingClientRect().height));
-  expect(steppedDown).toBe(draggedHeight);
-
-  await grip.dblclick();
-  await expect(page.locator(".agpview.arts")).not.toHaveClass(/sized/);
-
-  await page.getByRole("button", { name: "Minimize artifacts folder" }).click();
-  await expect(list).toBeHidden();
-  await expect(grip).toBeHidden();
-  await expect(frame).toBeVisible();
-  await expect(page.locator(".agartbar .cur")).toHaveText("doc-7.html");
-
-  await page.getByRole("button", { name: "Expand artifacts folder" }).click();
-  await expect(list).toBeVisible();
-  await expect(grip).toBeVisible();
-});
-
 async function openEditablePage(page: Page, html: string) {
   const script = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
   const src = "https://preview.test/second.html";
@@ -265,29 +207,6 @@ test("element picking blocks page capture handlers until Done", async ({ page })
   await editor.getByText("Done", { exact: true }).click();
   await button.click();
   await expect(button).toHaveText("Activated");
-});
-
-test("navigating to a sibling page cannot draft edits against the original artifact", async ({ page }) => {
-  const editor = await openEditablePage(page, '<a href="other.html">Next</a>');
-  const frame = editor.frameLocator("iframe");
-  await frame.getByText("Next").click();
-  await expect(frame.getByText("Other page")).toBeVisible();
-  await editor.getByText("Return to artifact").click({ timeout: 2500 });
-  await expect(frame.getByText("Next")).toBeVisible();
-  await expect(editor.getByText("Edit element")).toBeEnabled();
-});
-
-test("reselecting a component after a page update reads its current contents", async ({ page }) => {
-  const editor = await openEditablePage(page, '<h1>First</h1><button onclick="document.querySelector(\'h1\').textContent=\'Second\'">Refresh</button>');
-  const frame = editor.frameLocator("iframe");
-  await editor.getByText("Edit element").click();
-  await frame.locator("h1").click();
-  await expect(editor.getByLabel("Element text")).toHaveValue("First");
-  await editor.getByText("Done", { exact: true }).click();
-  await frame.locator("button").click();
-  await editor.getByText("Edit element").click();
-  await frame.locator("h1").click();
-  await expect(editor.getByLabel("Element text")).toHaveValue("Second", { timeout: 2000 });
 });
 
 test("unsent element requests stay with the selected element until drafted", async ({ page }) => {

@@ -296,7 +296,3 @@ fn forget(dir: &Path, images: &Path, files: &[String]) {
 fn replace(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     write_part(&dir.join(name), bytes)
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_kept_folder.rs"]
-mod tests;

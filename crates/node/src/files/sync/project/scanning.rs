@@ -549,7 +549,7 @@ impl Task {
 
     /// Records the deletes the last scan held, once the folder is still
     /// the one synced before, marker and all. Called after the folder was
-    /// quiet for `DELETE_SETTLE` and scanned again; a folder that went
+    /// quiet for `Pace::delete_settle` and scanned again; a folder that went
     /// away or changed meanwhile sends none and stops syncing.
     pub(super) async fn send_deletes(&mut self) {
         let held = mem::take(&mut self.held);

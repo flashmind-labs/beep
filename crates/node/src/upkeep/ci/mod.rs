@@ -15,10 +15,6 @@ pub(crate) mod forge;
 pub(crate) mod projects;
 mod watcher;
 
-#[cfg(test)]
-#[path = "../../tests/upkeep_ci.rs"]
-mod tests;
-
 use crate::agents::ci::Ci;
 
 pub(crate) use watcher::watch;

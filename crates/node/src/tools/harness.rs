@@ -107,7 +107,3 @@ pub(crate) async fn answer(agents: &Agents, request: &Request) -> Reply {
 
     json_of(&HarnessInfo::new(args.harness, models))
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_harness.rs"]
-mod tests;

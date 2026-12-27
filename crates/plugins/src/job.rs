@@ -214,7 +214,3 @@ impl PluginJob {
             .is_ok()
     }
 }
-
-#[cfg(test)]
-#[path = "tests/job.rs"]
-mod tests;

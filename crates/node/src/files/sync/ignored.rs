@@ -156,7 +156,3 @@ impl IgnoredRoot {
         dirs
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_ignored.rs"]
-mod tests;

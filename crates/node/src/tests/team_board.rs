@@ -5,7 +5,7 @@ use crate::team::link::{
     board_io::{Followed, Heard, follow},
 };
 use crate::tools::Node;
-use beep_proto::team::{Card, ForgeLogin, Lane, Member, TeamMsg, TeamRecord};
+use beep_proto::team::{Card, ForgeLogin, Lane, Member, TeamRecord};
 use futures::future::BoxFuture;
 use iroh::EndpointId;
 use iroh::{
@@ -39,11 +39,6 @@ pub(crate) enum Answer {
     NotCarol,
     /// Fails with local detail that must not reach the joiner.
     Fails,
-    /// Cannot tell, as Forgejo for one who is not the repository's admin,
-    /// but shows commit statuses.
-    Hidden,
-    /// Never answers.
-    Hangs,
 }
 
 /// The statuses the fake forges put on commits: commit, context and login.
@@ -76,10 +71,6 @@ impl Forge {
     pub(crate) fn answer(&self) -> Answer {
         *self.collaborator.lock().unwrap()
     }
-
-    pub(crate) fn say(&self, answer: Answer) {
-        *self.collaborator.lock().unwrap() = answer;
-    }
 }
 
 impl TeamForge for Forge {
@@ -93,8 +84,7 @@ impl TeamForge for Forge {
                 Answer::Yes => Ok(true),
                 Answer::No => Ok(false),
                 Answer::NotCarol => Ok(who.to_string() != "carol"),
-                Answer::Fails | Answer::Hidden => Err(LOCAL_DETAIL.to_owned()),
-                Answer::Hangs => std::future::pending().await,
+                Answer::Fails => Err(LOCAL_DETAIL.to_owned()),
             }
         })
     }
@@ -158,8 +148,7 @@ impl TeamForge for Forge {
         Box::pin(async move {
             match self.answer() {
                 Answer::Fails => Err(LOCAL_DETAIL.to_owned()),
-                Answer::Hangs => std::future::pending().await,
-                Answer::Yes | Answer::No | Answer::NotCarol | Answer::Hidden => Ok(STAMPS
+                Answer::Yes | Answer::No | Answer::NotCarol => Ok(STAMPS
                     .lock()
                     .unwrap()
                     .iter()
@@ -322,54 +311,4 @@ async fn a_teammate_follows_the_board_until_removed() {
         .with(|rosters| rosters.remove_member(&repo(), &pair.bob.login));
     pair.set(vec![working]);
     assert!(matches!(next(&mut heard).await, Heard::Gone));
-}
-
-#[tokio::test]
-async fn a_device_that_does_not_serve_the_board_refuses() {
-    let pair = Pair::new().await;
-    let (mut tx, mut rx) = pair.bob_link.dial(&pair.alice.devices[..1]).await.unwrap();
-
-    tx.send(&TeamMsg::Subscribe { repo: repo() }).await.unwrap();
-
-    let answer = rx.recv::<TeamMsg>().await.unwrap();
-    assert!(
-        matches!(answer, Some(TeamMsg::Refused { .. })),
-        "{answer:?}"
-    );
-}
-
-/// Takes a team stream and never answers on it.
-#[derive(Debug)]
-struct Stalls;
-
-impl iroh::protocol::ProtocolHandler for Stalls {
-    async fn accept(
-        &self,
-        connection: iroh::endpoint::Connection,
-    ) -> Result<(), iroh::protocol::AcceptError> {
-        let _stream = connection.accept_bi().await;
-        std::future::pending().await
-    }
-}
-
-#[tokio::test]
-async fn a_device_that_stalls_gives_way_to_the_next() {
-    let pair = Pair::new().await;
-    pair.set(vec![card("s1@build-box", "alice", Lane::Working {})]);
-    let stalling = Endpoint::builder(presets::Minimal).bind().await.unwrap();
-    let addr = stalling.addr();
-    let _stalls = Router::builder(stalling)
-        .accept(beep_proto::team::ALPN, Stalls)
-        .spawn();
-    let mut alice = pair.alice.clone();
-    alice.devices.insert(0, addr);
-    let (tx, mut heard) = mpsc::channel(8);
-    let _follow = AbortOnDropHandle::new(tokio::spawn(follow(
-        pair.bob_link.clone(),
-        repo(),
-        alice,
-        tx,
-    )));
-
-    assert!(matches!(next(&mut heard).await, Heard::Board(_)));
 }

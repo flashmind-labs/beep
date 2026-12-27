@@ -106,7 +106,3 @@ pub struct ModelOption {
     #[serde(default)]
     pub fast: Option<bool>,
 }
-
-#[cfg(test)]
-#[path = "../../tests/node_agent_models.rs"]
-mod tests;

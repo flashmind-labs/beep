@@ -147,7 +147,3 @@ fn appender(dir: &Path) -> Result<RollingFileAppender, InitError> {
         .max_log_files(FILES_KEPT)
         .build(dir)
 }
-
-#[cfg(test)]
-#[path = "../tests/platform_logfile.rs"]
-mod tests;

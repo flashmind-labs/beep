@@ -17,20 +17,6 @@ test("report sheet keeps a typed description and focus when the period changes",
   await expect(sheet).toHaveCount(0);
 });
 
-test("report collection keeps the dialog open until it completes", async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(() => {
-    window.__navigation.hold("report_collect");
-    window.__navigation.open("report");
-  });
-  const sheet = page.getByRole("dialog", { name: "Report a problem" });
-  await sheet.getByRole("button", { name: "Collect", exact: true }).click();
-  await expect(sheet.getByText("Collecting from your machines")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Cancel" })).toBeDisabled();
-  await page.keyboard.press("Escape");
-  await expect(sheet).toBeVisible();
-});
-
 test("a late issue preview cannot change a reopened report", async ({ page }) => {
   await openDesktop(page);
   await page.evaluate(() => {

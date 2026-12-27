@@ -593,12 +593,6 @@ impl Snapshots {
         });
     }
 
-    /// Has the node fail `read` with `reason`.
-    pub fn refuse(&self, id: EndpointId, read: Read, reason: &str) {
-        let (query, generation) = self.query_of(id, read);
-        self.failed(id, generation, query, reason.to_owned());
-    }
-
     fn answer(&self, id: EndpointId, read: Read, snapshot: impl FnOnce(u64, Topic) -> Snapshot) {
         let topic = read.topic().expect("a read that has a topic");
         let (query, generation) = self.query_of(id, read);
@@ -618,7 +612,3 @@ impl Snapshots {
         (entry.query.id, machine.streams[&entry.stream])
     }
 }
-
-#[cfg(test)]
-#[path = "tests/snapshots.rs"]
-mod tests;

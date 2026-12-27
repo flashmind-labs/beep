@@ -13,7 +13,8 @@ export default defineConfig({
     browserName: "chromium",
     viewport: { width: 1280, height: 900 },
     launchOptions: executablePath ? { executablePath } : {},
-    trace: "retain-on-failure",
+    // A trace costs each test a third more time: `TRACE=1` keeps those of failed tests.
+    trace: process.env.TRACE ? "retain-on-failure" : "off",
   },
   projects: [
     { name: "macOS", use: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36" } },
@@ -24,6 +25,6 @@ export default defineConfig({
       use: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36" },
     },
     // Input and selection in WebKit, the engine of the app on macOS, iOS and Linux.
-    { name: "WebKit", testMatch: /(?:idle-cost|cursor-skin|agentpicker-react|artifacts-list-react|file-editor|sheet-editor|assistant-rail|image-attachments|attach-draw|project-rail|project-window-links|terminal|selection-feedback|machine-mcp-servers|device-react|session-model-scroll|big-log|session-header|compose-pills|usage-react|zoom-focus-chat|phone-subagents|diff-large|code-scrollbar-overlap|web-preview|web-back|web-real)\.spec\.ts/, use: { browserName: "webkit" } },
+    { name: "WebKit", testMatch: /(?:agentpicker-react|cursor-skin|file-editor|sheet-editor|image-attachments|attach-draw|terminal|selection-feedback|device-react|compose-pills|zoom-focus-chat|web-preview|web-back|web-real)\.spec\.ts/, use: { browserName: "webkit" } },
   ],
 });

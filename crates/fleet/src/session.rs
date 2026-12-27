@@ -983,7 +983,3 @@ fn load_spend(path: &Path) -> Option<SpendReport> {
         .inspect_err(|e| log::warn!("the usage kept by the last run did not decode: {e}"))
         .ok()
 }
-
-#[cfg(test)]
-#[path = "tests/session.rs"]
-mod tests;

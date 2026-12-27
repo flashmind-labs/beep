@@ -38,7 +38,3 @@ fn serve(name: &str, work: impl Future<Output = anyhow::Result<()>>) -> i32 {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_mcp_command.rs"]
-mod tests;

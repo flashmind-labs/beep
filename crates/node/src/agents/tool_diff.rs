@@ -62,7 +62,3 @@ pub(super) fn diff_text(cwd: &Path, path: &Path, old: Option<&str>, new: &str) -
 
     text
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_tool_diff.rs"]
-mod tests;

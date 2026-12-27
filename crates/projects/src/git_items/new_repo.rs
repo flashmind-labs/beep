@@ -165,7 +165,3 @@ pub async fn create(
         other => CreateError::Host(other),
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_new_repo.rs"]
-mod tests;

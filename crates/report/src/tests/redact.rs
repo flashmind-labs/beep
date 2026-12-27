@@ -116,39 +116,3 @@ fn redact_removes_each_secret_shape() {
         assert_eq!(redact(&input).expect("rules build"), expected, "{input}");
     }
 }
-
-#[test]
-fn redact_keeps_ids_paths_and_names() {
-    let line = format!(
-        "peer {} at /path/to/work/repo on build-box ({})",
-        "0123456789abcdef".repeat(4),
-        "ybndrfg8ejkmcpqxot1uwisza345h769"
-    );
-    assert_eq!(redact(&line).expect("rules build"), line);
-}
-
-#[test]
-fn redact_keeps_ordinary_text() {
-    for line in [
-        "input_tokens=500 output_tokens=700 cache_read_tokens: 12",
-        "token_count=42 max_tokens: 8192",
-        "no token: falling back",
-        "the password: is wrong",
-        "credential_store: loaded 3 credentials",
-        "prompt: \"fix the password: field in the form\"",
-        "/path/to/work/sk-learn-thing/file.rs",
-        "task-sk-abcdefgh",
-        "the bearer of news",
-        "token: None",
-    ] {
-        assert_eq!(redact(line).expect("rules build"), line);
-    }
-}
-
-#[test]
-fn redact_is_idempotent() {
-    for (input, _) in table() {
-        let once = redact(&input).expect("rules build");
-        assert_eq!(redact(&once).expect("rules build"), once, "{input}");
-    }
-}

@@ -59,7 +59,3 @@ pub(crate) fn name(meta: Option<&Map<String, Value>>) -> Option<String> {
         .filter(|name| !name.is_empty())
         .map(|name| cut(name, 240))
 }
-
-#[cfg(test)]
-#[path = "../tests/logs_tool_details.rs"]
-mod tests;

@@ -243,7 +243,3 @@ pub async fn session_move_progress(
 ) -> Result<MoveProgressView> {
     Ok(desk(&fleet).await?.move_state(&session).await?.into())
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_moving.rs"]
-mod tests;

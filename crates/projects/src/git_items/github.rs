@@ -195,7 +195,3 @@ fn repo_of(api_url: &str) -> Option<String> {
     let (org, repo) = rest.trim_end_matches('/').split_once('/')?;
     (!org.is_empty() && !repo.is_empty() && !repo.contains('/')).then(|| format!("{org}/{repo}"))
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_github.rs"]
-mod tests;

@@ -250,7 +250,3 @@ pub async fn forge_source(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_git_items.rs"]
-mod tests;

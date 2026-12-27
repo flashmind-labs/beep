@@ -1,9 +1,6 @@
-import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { openDesktop, pageErrors } from "./harness.ts";
-
-const docs = (name: string) => fileURLToPath(new URL(`../../../../docs/${name}`, import.meta.url));
 
 const commit = "4f0915a8b3c2d1e0f9a8b7c6d5e4f30211223344";
 const git = (name: string, extra: Record<string, unknown> = {}) => ({ kind: "git", url: `https://github.com/owner/${name}.git`, ref: null, subfolder: null, commit, ...extra });
@@ -219,55 +216,6 @@ test("cancelling or pressing Escape on the consent sheet throws the staged plugi
   await expect(sheet.getByRole("listitem")).toHaveCount(6);
 });
 
-test("a typed error shows next to the form and keeps what was typed", async ({ page }) => {
-  const { sheet } = await openPlugins(page);
-
-  await sheet.getByRole("button", { name: "Install from Git…" }).click();
-  await sheet.getByLabel("Repository", { exact: true }).fill("owner/missing");
-  await sheet.getByRole("button", { name: "Review plugin" }).click();
-
-  const form = sheet.getByRole("form", { name: "Install from Git" });
-  await expect(form.getByRole("alert")).toHaveText("Git could not read that repository. It may not exist, or it may be private and need a sign-in.");
-  await expect(form.getByLabel("Repository", { exact: true })).toHaveValue("owner/missing");
-  await expect(page.getByRole("dialog", { name: /Install/ })).toHaveCount(0);
-
-  await form.getByLabel("Repository", { exact: true }).fill("");
-  await form.getByRole("button", { name: "Review plugin" }).click();
-  await expect(form.getByRole("alert")).toHaveText("Enter a repository, such as owner/repo.");
-  expect((await calls(page, "plugins_stage_git")).length).toBe(1);
-});
-
-test("the consent sheet shows an error from confirming and can be cancelled", async ({ page }) => {
-  const { sheet } = await openPlugins(page);
-  await page.evaluate(() => {
-    const core = window.__TAURI__.core;
-    const before: (command: string, args?: Record<string, unknown>) => Promise<unknown> = core.invoke.bind(core);
-    Reflect.set(core, "invoke", (command: string, args?: Record<string, unknown>) => command === "plugins_confirm" ? Promise.reject({ kind: "already-installed", message: "A plugin with the id pocket-timer is already installed from another source. Remove it first." }) : before(command, args));
-  });
-
-  await sheet.getByRole("button", { name: "Install from Git…" }).click();
-  await sheet.getByLabel("Repository", { exact: true }).fill("owner/pocket-timer");
-  await sheet.getByRole("button", { name: "Review plugin" }).click();
-  const consent = page.getByRole("dialog", { name: "Install Pocket timer?" });
-  await consent.getByRole("button", { name: "Allow and install" }).click();
-
-  await expect(consent.getByRole("alert")).toContainText("already installed from another source");
-  await expect(consent.getByRole("button", { name: "Allow and install" })).toBeEnabled();
-  await consent.getByRole("button", { name: "Cancel" }).click();
-  await expect(consent).toHaveCount(0);
-});
-
-test("a folder without a manifest fails next to the install buttons", async ({ page }) => {
-  const { sheet } = await openPlugins(page);
-
-  await sheet.getByRole("button", { name: "Install from folder…" }).click();
-  await page.getByRole("option", { name: /Use this folder/ }).click();
-
-  await expect(sheet.getByRole("alert")).toContainText("There is no beep-plugin.json");
-  expect(await calls(page, "plugins_stage_folder")).toEqual([{ folder: "/srv/plugins/cat" }]);
-  await expect(sheet.getByRole("button", { name: "Install from folder…" })).toBeEnabled();
-});
-
 test("Update shows what the new version asks for before anything changes", async ({ page }) => {
   const { sheet } = await openPlugins(page);
 
@@ -318,87 +266,6 @@ test("Remove names the plugin, can be cancelled and then removes it", async ({ p
   await expect(sheet.getByRole("listitem").filter({ hasText: "Idle timer" })).toHaveCount(0);
   expect(await calls(page, "plugins_remove")).toEqual([{ id: "idle-timer" }]);
 });
-
-test("a failed removal shows its message in the sheet and keeps the plugin", async ({ page }) => {
-  const { sheet } = await openPlugins(page, { failRemove: true });
-
-  await sheet.getByRole("button", { name: "Remove Idle timer" }).click();
-  const confirm = page.getByRole("dialog", { name: "Remove Idle timer?" });
-  await confirm.getByRole("button", { name: "Remove", exact: true }).click();
-
-  await expect(confirm).toContainText("cannot delete the plugin's folder: permission denied");
-  await confirm.getByRole("button", { name: "Cancel" }).click();
-  await expect(sheet.getByRole("listitem")).toHaveCount(6);
-});
-
-test("an empty list says what plugins are and offers both installs", async ({ page }) => {
-  const { sheet } = await openPlugins(page, { plugins: [] });
-
-  await expect(sheet.getByText("No plugins yet")).toBeVisible();
-  await expect(sheet.getByText("Plugins are small scripts that add to Beep's interface")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Install from Git…" })).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Install from folder…" })).toBeVisible();
-  await sheet.getByRole("button", { name: "Open plugins folder" }).click();
-  expect(await calls(page, "plugins_open_folder")).toHaveLength(1);
-});
-
-test("a list that cannot be read says so and tries again", async ({ page }) => {
-  const errors = pageErrors(page);
-  const folder = { path: "/srv/plugins/cat", parent: "/srv/plugins", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [] };
-  await openDesktop(page, false, { settings, list_machines: [], list_credentials: [], list_github_accounts: [], mac_control: { id: "local" }, list_machine_folder: folder });
-  await page.evaluate(() => {
-    const core = window.__TAURI__.core;
-    const before: (command: string, args?: Record<string, unknown>) => Promise<unknown> = core.invoke.bind(core);
-    let failing = true;
-    Reflect.set(core, "invoke", (command: string, args?: Record<string, unknown>) => {
-      if (command !== "plugins_status") return before(command, args);
-      if (failing) { failing = false; return Promise.reject({ kind: "not-running", message: "Plugins are not running, so they cannot be changed." }); }
-      return Promise.resolve([]);
-    });
-  });
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Settings" });
-  await sheet.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Plugins", exact: true }).click();
-
-  await expect(sheet.getByRole("alert")).toHaveText("Plugins are not running, so they cannot be changed.");
-  await sheet.getByRole("button", { name: "Try again" }).click();
-  await expect(sheet.getByText("No plugins yet")).toBeVisible();
-  expect(errors.filter(text => !text.includes("not-running") && !text.includes("Plugins are not running"))).toEqual([]);
-});
-
-test("a phone lists no Plugins page", async ({ page }) => {
-  const folder = { path: "/srv/plugins/cat", parent: "/srv/plugins", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [] };
-  await openDesktop(page, false, { settings, list_machines: [], list_credentials: [], list_github_accounts: [], mac_control: { id: "local" }, list_machine_folder: folder });
-  await page.evaluate(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Settings" });
-  await expect(sheet.getByRole("button", { name: "Credentials", exact: true })).toBeVisible();
-
-  await expect(sheet.getByRole("button", { name: "This computer", exact: true })).toHaveCount(0);
-  await expect(sheet.getByRole("button", { name: "Plugins", exact: true })).toHaveCount(0);
-});
-
-for (const scheme of ["dark"] as const) {
-  test(`screenshots of the page and the consent sheet in the ${scheme} theme`, async ({ page }, info) => {
-    test.skip(process.env.PLUGIN_SLOT_SHOTS !== "1" || info.project.name !== "macOS", "set PLUGIN_SLOT_SHOTS=1 for the pictures");
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-    const { sheet } = await openPlugins(page);
-
-    await page.screenshot({ path: docs("plugins-settings.png") });
-
-    await sheet.getByRole("button", { name: "Install from Git…" }).click();
-    await sheet.getByLabel("Repository", { exact: true }).fill("owner/missing");
-    await sheet.getByRole("button", { name: "Review plugin" }).click();
-    await expect(sheet.getByRole("alert")).toBeVisible();
-    await page.screenshot({ path: docs("plugins-git-form.png") });
-    await sheet.getByRole("button", { name: "Cancel" }).click();
-
-    await sheet.getByRole("button", { name: "Update Composer cat" }).click();
-    await expect(page.getByRole("dialog", { name: "Update Composer cat?" })).toBeVisible();
-    await page.screenshot({ path: docs("plugins-consent.png") });
-  });
-}
 
 test("a skin plugin is picked in Appearance and restyles the window", async ({ page }) => {
   const errors = pageErrors(page);

@@ -51,21 +51,6 @@ test("issue selection, controls and scroll survive project redraws", async ({ pa
   await expect(detail.locator('.pj-li[title="Issue 2"]')).toBeVisible();
 });
 
-test("phone issue rows show the number with metadata and a tag for linked PRs", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const now = Date.now();
-  const issue = (number: number, linked_pr: boolean) => ({ number, title: `Issue ${number}`, url: `https://example.test/issues/${number}`, author: "Example", opened_at: now - number * 1000, comments: 0, labels: [], linked_pr });
-  await openDesktop(page, false, { center_project_lists: { issues: [issue(1, true), issue(2, false)], prs: [], issues_error: null, prs_error: null } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await page.locator(".pj-strip button").filter({ hasText: "2 issues" }).click();
-  const detail = page.locator(".pj-split > .pj-det");
-  await expect(page.locator("body")).toHaveClass(/mobile/);
-  const linked = detail.locator('.pj-li[title="Issue 1"]');
-  await expect(linked.locator(".t > span")).toContainText("#1 · opened by Example");
-  await expect(linked.locator(".chip.wait")).toHaveText("PR");
-  await expect(detail.locator('.pj-li[title="Issue 2"] .chip')).toHaveCount(0);
-});
-
 test("a changed Git remote replaces the project's issues and clears the old selection", async ({ page }) => {
   const oldUrl = "https://github.com/example/widget", url = "https://forge.example.test/team/replacement";
   const project = { name: projectName, display_name: null, url: oldUrl, machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };

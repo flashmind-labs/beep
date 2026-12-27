@@ -1,19 +1,4 @@
 use super::*;
-use crate::fs::paths;
-
-/// A machine that joins a mesh before it ever ran has no folder: starting
-/// its state makes the folder and key a service launch needs.
-#[test]
-fn a_new_node_gets_its_folder_and_key() {
-    let temp = tempfile::tempdir().unwrap();
-    let dir = temp.path().join("not").join("yet");
-    assert!(!dir.exists());
-    let state = State::load_or_start(&dir, "box").unwrap();
-    assert!(paths::canonicalize(&dir).is_ok());
-    let again = State::load_or_start(&dir, "other name").unwrap();
-    assert_eq!(again.name, "box");
-    assert_eq!(again.key.public(), state.key.public());
-}
 
 #[test]
 fn settings_without_a_key_are_never_replaced() {

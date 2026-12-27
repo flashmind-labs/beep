@@ -101,7 +101,3 @@ fn label(home: &Path, root: &Path) -> String {
         Err(_) => root.display().to_string(),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_skill_library_find.rs"]
-mod tests;

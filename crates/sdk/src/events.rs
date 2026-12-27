@@ -451,7 +451,3 @@ fn is_session_settled(prior: Option<&SessionSummary>, session: &SessionSummary) 
         _ => false,
     }
 }
-
-#[cfg(test)]
-#[path = "tests/events.rs"]
-mod tests;

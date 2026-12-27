@@ -48,6 +48,7 @@ mod map;
 #[path = "../../tests/files_sync_map_sim.rs"]
 mod map_sim;
 mod parts;
+pub use parts::Pace;
 mod peer;
 mod progress;
 mod project;
@@ -254,8 +255,12 @@ impl Syncs {
         fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
         renew_if_restored(&dir)?;
         let config = read_config(&dir)?;
-        // Reading the watch budget walks `/proc`.
-        let watcher = spawn_blocking(Watcher::new).await?;
+        // Reading the watch budget walks `/proc`, which many test nodes at once cannot afford.
+        let watcher = if crate::under_test() {
+            Watcher::with_budget(None, None)
+        } else {
+            spawn_blocking(Watcher::new).await?
+        };
         let syncs = Self {
             inner: Arc::new(Inner {
                 parts,
@@ -1095,7 +1100,7 @@ impl Syncs {
                 .find(|holding| holding.name == name)
                 .and_then(|holding| holding.held);
             let said = match entry.running() {
-                Some(shared) => shared.holding(expected, HOLD_WAIT).await,
+                Some(shared) => shared.holding(expected, crate::pause(HOLD_WAIT)).await,
                 None => Err(entry
                     .status()
                     .error

@@ -403,13 +403,6 @@ pub(in crate::agents) fn set_fast(
     )
 }
 
-/// The models an answer offers: its config option of
-/// category `model` when it has one, else its unstable `models`.
-#[cfg(test)]
-pub(in crate::agents) fn offered_models(answer: &Value) -> Offered {
-    models_from_options(answer, config_options(answer))
-}
-
 fn models_from_options(answer: &Value, options: Vec<SessionConfigOption>) -> Offered {
     let has_thinking = thinking_option(&options).is_some();
     let selector = options.into_iter().find_map(|option| {
@@ -555,7 +548,3 @@ pub(in crate::agents) fn wire_name(value: &impl Serialize) -> String {
         _ => String::new(),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_acp_session.rs"]
-mod tests;

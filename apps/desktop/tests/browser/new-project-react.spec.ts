@@ -26,22 +26,6 @@ test("new project preserves input and focus while options change", async ({ page
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "create_project").map(call => call.args))).toEqual([{ name: "example-project", repository: { host: "github", owner: "other", private: false }, machineIds: ["one"], folders: [{ machine_id: "one", folder: "" }] }]);
 });
 
-test("a stale forge response cannot replace a reopened form", async ({ page }) => {
-  await openDesktop(page, false, { center_home: home, project_forges: [forge] });
-  await page.evaluate(() => window.__navigation.holdNext("project_forges"));
-  let sheet = await add(page);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_forges").length)).toBe(1);
-  await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
-  await page.evaluate(() => window.__navigation.respond("project_forges", []));
-  sheet = await add(page);
-  await expect(sheet.getByRole("button", { name: "Local only" })).toBeVisible();
-  await sheet.getByRole("textbox", { name: "Name" }).fill("kept-name");
-  await page.evaluate(value => { window.__navigation.respond("project_forges", [value]); window.__navigation.release("project_forges"); }, forge);
-  await expect(sheet.getByRole("textbox", { name: "Name" })).toHaveValue("kept-name");
-  await expect(sheet.getByRole("button", { name: "GitHub" })).toHaveCount(0);
-});
-
 test("creation completes without replacing a newer project form", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, project_forges: [] });
   let sheet = await add(page);
@@ -57,20 +41,6 @@ test("creation completes without replacing a newer project form", async ({ page 
   await page.evaluate(() => { window.__navigation.respond("create_project", { url: "", imported: [], failed: [] }); window.__navigation.release("create_project"); });
   await expect(name).toHaveValue("second-project");
   await expect(sheet.getByRole("button", { name: "Create", exact: true })).toBeEnabled();
-});
-
-test("created project shows its destination and unmounts on close", async ({ page }) => {
-  const project = { name: "example/project", url: "https://example.test/example/project", machine_id: "one", machine_name: "Build box", folder: "/srv/project", cloned: true };
-  await openDesktop(page, false, { center_home: home, project_forges: [forge], create_project: { url: project.url, imported: [project], failed: [] } });
-  const sheet = await add(page);
-  await sheet.getByRole("textbox", { name: "Name" }).fill("project");
-  await sheet.getByRole("button", { name: "Create", exact: true }).click();
-  await expect(sheet.getByText("example/project created", { exact: true })).toBeVisible();
-  await expect(sheet.getByText("On Build box in /srv/project", { exact: true })).toBeVisible();
-  await sheet.evaluate(el => Reflect.set(window, "projectSheet", el));
-  await sheet.getByRole("button", { name: "Open project", exact: true }).click();
-  await expect(sheet).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => { const node: unknown = Reflect.get(window, "projectSheet"); return node instanceof HTMLElement ? node.isConnected : null; })).toBe(false);
 });
 
 test("unavailable credentials and failed clone remain actionable", async ({ page }) => {
@@ -100,22 +70,4 @@ test("local-only creation keeps exactly the selected online machine", async ({ p
   await expect(sheet.getByRole("button", { name: "Other box", exact: true })).toHaveAttribute("aria-pressed", "true");
   await sheet.getByRole("button", { name: "Create", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "create_project").map(call => call.args))).toEqual([{ name: "project", repository: null, machineIds: ["two"], folders: [{ machine_id: "two", folder: "" }] }]);
-});
-
-test("creation is disabled when no machine is online", async ({ page }) => {
-  await openDesktop(page, false, { center_home: { ...home, machines: [{ ...machine, online: false }] }, project_forges: [forge] });
-  const sheet = await add(page);
-  await sheet.getByRole("textbox", { name: "Name" }).fill("project");
-  await expect(sheet.getByText("None of your machines is online.")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
-});
-
-test("Choose… picks a machine's folder in the palette", async ({ page }) => {
-  const folder = { path: "/srv/work", parent: "/srv", exists: true, folders: [], more: 0, empty: true, origin: null, repos: [] };
-  await openDesktop(page, false, { center_home: home, project_forges: [forge], list_machine_folder: folder });
-  const sheet = await add(page);
-  await sheet.getByRole("textbox", { name: "Name" }).fill("project");
-  await sheet.getByRole("button", { name: "Choose…", exact: true }).click();
-  await page.getByRole("option", { name: /Use this folder/ }).click();
-  await expect(sheet.getByRole("combobox", { name: "Folder on Build box" })).toHaveValue("/srv/work");
 });

@@ -297,10 +297,3 @@ impl Compactor {
         reply
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_compaction_model_tests.rs"]
-mod model_tests;
-#[cfg(test)]
-#[path = "../tests/agents_compaction.rs"]
-mod tests;

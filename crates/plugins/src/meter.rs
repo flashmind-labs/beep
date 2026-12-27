@@ -58,7 +58,3 @@ impl Meter {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/meter.rs"]
-mod tests;

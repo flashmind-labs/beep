@@ -94,6 +94,12 @@ release *apps:
     if [[ $# == 0 ]]; then set -- all; fi
     uv run --script scripts/release.py patch "$@"
 
+# Run the tests whose name or file path contains a filter, or all of them:
+# `just test a_folder_syncs`, `just test crates/node/tests/sync.rs`, `just test palette`.
+[positional-arguments]
+test *filters:
+    @python3 scripts/test.py "$@"
+
 # Fail on an import cycle that the base revision does not have
 deps base="origin/main":
     #!/usr/bin/env bash
@@ -106,9 +112,7 @@ deps base="origin/main":
 # Format, lint and test the desktop app
 desktop-check:
     cd apps/desktop && npm ci --silent && npm run build && npm run check
-    cd apps/desktop/src-tauri && cargo fmt -p beep-app -p beep-desktop -p beep-web --check && cargo clippy -p beep-app -p beep-desktop -p beep-web --all-targets -- -D warnings && cargo test -p beep-app -p beep-desktop
-    # On its own: it turns on the `cli` feature of beep-node, with which two terminal tests of beep-app fail.
-    cd apps/desktop/src-tauri && cargo test -p beep-web
+    cd apps/desktop/src-tauri && cargo fmt -p beep-app -p beep-desktop -p beep-web --check && cargo clippy -p beep-app -p beep-desktop -p beep-web --all-targets -- -D warnings && cd ../../.. && python3 scripts/test.py crates/app/ crates/web/ apps/desktop/src-tauri/
     just desktop-smoke
 
 # Start the debug desktop app under a virtual display with scratch data and check setup finishes

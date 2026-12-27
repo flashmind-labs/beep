@@ -60,8 +60,6 @@ impl<T> AlertHub<T> {
                 kept: VecDeque::new(),
                 cursors: HashMap::new(),
                 clock: 0,
-                #[cfg(test)]
-                drained: 0,
             }),
             arrived: Notify::new(),
         }
@@ -76,9 +74,6 @@ struct Held<T> {
     cursors: HashMap<EndpointId, Cursor>,
     /// Counts reads, to tell which follower was seen least recently.
     clock: u64,
-    /// Where `drain` left off.
-    #[cfg(test)]
-    drained: u64,
 }
 
 #[derive(Debug)]
@@ -130,19 +125,6 @@ impl<T: Clone> AlertHub<T> {
             id,
             given: AtomicU64::new(0),
         }
-    }
-
-    /// Every alert recorded since the last call, oldest first.
-    #[cfg(test)]
-    pub(crate) fn drain(&self) -> Vec<T> {
-        let mut held = lock(&self.held);
-        let from = held.drained;
-        held.drained = held.next;
-        held.kept
-            .iter()
-            .filter(|kept| kept.number >= from)
-            .map(|kept| kept.alert.clone())
-            .collect()
     }
 }
 

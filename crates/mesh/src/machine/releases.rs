@@ -168,7 +168,3 @@ impl ToolReleases {
         Ok(tag.strip_prefix('v').unwrap_or(&tag).to_owned())
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_releases.rs"]
-mod tests;

@@ -305,7 +305,3 @@ fn take_steers(steers: &mut VecDeque<Prompt>) -> Option<Prompt> {
 
     Some(merged)
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_session_backlog.rs"]
-mod tests;

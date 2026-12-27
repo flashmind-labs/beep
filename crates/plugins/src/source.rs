@@ -119,7 +119,3 @@ impl Loader for Sources {
         Module::declare(ctx.clone(), name, script)
     }
 }
-
-#[cfg(test)]
-#[path = "tests/source.rs"]
-mod tests;

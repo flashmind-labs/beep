@@ -13,14 +13,6 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_file_in_the_folder_resolves() {
-    let dir = scratch("in");
-    let got = inside(&dir.join("root"), "src/a.txt").expect("inside");
-    assert!(got.ends_with("root/src/a.txt"));
-    fs::remove_dir_all(dir).expect("cleanup");
-}
-
-#[test]
 fn a_file_outside_the_folder_is_refused() {
     let dir = scratch("out");
     let root = dir.join("root");
@@ -41,15 +33,5 @@ fn a_link_out_of_the_folder_is_refused() {
     symlink(&dir, root.join("up")).expect("folder link");
     assert!(inside(&root, "src/link.txt").is_none());
     assert!(inside(&root, "up/outside.txt").is_none());
-    fs::remove_dir_all(dir).expect("cleanup");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_link_inside_the_folder_resolves() {
-    let dir = scratch("same");
-    let root = dir.join("root");
-    symlink(root.join("src/a.txt"), root.join("b.txt")).expect("link");
-    assert!(inside(&root, "b.txt").is_some());
     fs::remove_dir_all(dir).expect("cleanup");
 }

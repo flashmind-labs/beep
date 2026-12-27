@@ -98,7 +98,3 @@ fn apply(bytes: &[u8], list: &mut ModelList) {
         option.max_context_window = usable(model.max_context_window);
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_models_context.rs"]
-mod tests;

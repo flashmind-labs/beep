@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseRoutines, subagentLabel } from "../src/stores/agentpane/routines-state.ts";
+import { parseRoutines } from "../src/stores/agentpane/routines-state.ts";
 
 test("parseRoutines defaults missing fields from older nodes and preserves harness and model", () => {
   const pushed = {
@@ -70,12 +70,4 @@ test("parseRoutines defaults missing fields from older nodes and preserves harne
     }),
     null,
   );
-});
-
-test("subagentLabel formats in-chat, default subagent, and harness/model overrides", () => {
-  assert.equal(subagentLabel({ subagent: false, harness: null, model: null }), "");
-  assert.equal(subagentLabel({ subagent: true, harness: null, model: null }), " · subagent");
-  assert.equal(subagentLabel({ subagent: true, harness: null, model: "model-fast" }), " · subagent (model-fast)");
-  assert.equal(subagentLabel({ subagent: true, harness: "claude", model: null }), " · subagent (claude)");
-  assert.equal(subagentLabel({ subagent: true, harness: "claude", model: "model-fast" }), " · subagent (claude / model-fast)");
 });

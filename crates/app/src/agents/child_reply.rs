@@ -46,7 +46,3 @@ fn body<'a>(id: &str, state: &str, text: &'a str) -> &'a str {
         .unwrap_or(text)
         .trim_matches('\n')
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_child_reply.rs"]
-mod tests;

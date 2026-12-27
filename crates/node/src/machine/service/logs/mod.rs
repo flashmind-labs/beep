@@ -348,7 +348,3 @@ pub fn parse_since(text: &str) -> Result<Duration, String> {
         .map(Duration::from_secs)
         .ok_or_else(|| format!("{text} is too long ago"))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/machine_service_logs.rs"]
-mod tests;

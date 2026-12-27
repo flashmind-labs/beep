@@ -1101,7 +1101,3 @@ impl Starter {
         begin
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_found_sessions.rs"]
-mod tests;

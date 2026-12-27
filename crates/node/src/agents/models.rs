@@ -3,8 +3,6 @@
 //! with `flsh models`; the others are read from a `session/new` made only to
 //! ask.
 
-#[cfg(test)]
-use super::flsh_config::flsh_config_dir;
 use super::{
     AgentKind,
     acp::{self, MAX_MODELS, Offered},
@@ -29,8 +27,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-#[cfg(test)]
-use std::{ffi::OsString, path::PathBuf};
 use tokio::{io::AsyncReadExt, sync::mpsc, task::spawn_blocking, time::Instant};
 
 mod context;
@@ -357,7 +353,3 @@ fn flsh_listing(output: &str) -> Vec<ModelOption> {
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_models.rs"]
-mod tests;

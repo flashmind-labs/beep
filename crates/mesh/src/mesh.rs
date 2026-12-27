@@ -163,12 +163,6 @@ impl Mesh {
         })
     }
 
-    /// What peers tell a restart of this mesh from a second dial by.
-    #[cfg(test)]
-    pub(crate) fn session(&self) -> u64 {
-        self.inner.session
-    }
-
     /// The streams peers open after the sync stream, whose first bytes are the
     /// caller's own protocol. One reader takes them: a call replaces the
     /// reader before it. A stream is refused while nobody reads.

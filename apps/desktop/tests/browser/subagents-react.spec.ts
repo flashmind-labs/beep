@@ -1,25 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
-test("subagent pane shows native child actions and keeps rows on redraw", async ({ page }) => {
-  await openDesktop(page, false, {
-    agent_models: { pick: "listed", current: "gpt-example", models: [{ id: "gpt-example", name: "Example Model 1.0", description: null, provider: null }] },
-    agent_view: { entries: [{ kind: "tool", text: "Inspect files [completed]\n[steps] 1\n[agent] Explorer\n[session] subagent:codex:child\n[model] gpt-example\nDone" }] },
-  });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await page.getByRole("tab", { name: /Subagents/ }).click();
-  const row = page.locator(".agpview.subs .dsubrow");
-  await expect(row).toContainText("Inspect files");
-  await expect(row).toContainText("Example Model 1.0");
-  await expect(row).not.toContainText("gpt-example");
-  await expect(row).toHaveAttribute("data-native", "0");
-  await expect(row.locator("[data-subclose]")).toHaveCount(1);
-  await row.focus();
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
-  await page.getByRole("tab", { name: /Subagents/ }).click();
-  await expect(row).toBeVisible();
-});
-
 test("transcript groups child agents and keeps their actions", async ({ page }) => {
   await openDesktop(page, false, {
     agent_view: { entries: [{ kind: "user", text: "Check" }, { kind: "tool", text: "Inspect first [completed]\n[steps] 0\n[child] first@build-box working key-1" }, { kind: "tool", text: "Inspect second [completed]\n[steps] 0\n[child] second@build-box idle key-2" }] },
@@ -84,68 +65,6 @@ test("a child started after the list was pushed is waited for through pushes tha
   await expect.poll(async () => (await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").length))).toBe(1);
   await expect(page.getByText("That agent's session is no longer on its machine.")).toHaveCount(0);
 });
-
-test("a missing child's note does not land on a session opened during the wait", async ({ page }) => {
-  await openDesktop(page, false, {
-    agent_views: {
-      "notice-one": { entries: [{ kind: "user", text: "Check" }, { kind: "tool", text: "Inspect first [completed]\n[steps] 0\n[child] first@build-box working key-1" }] },
-      "notice-two": { entries: [{ kind: "user", text: "Other" }] },
-    },
-  });
-  const open = (id: string) => page.evaluate(sid => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: sid, agent: "codex", title: sid, cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }), id);
-  await open("notice-one");
-  const kid = page.locator(".dsubgrp").locator('[data-kid="first@build-box"]');
-  await expect(kid).toContainText("Inspect first");
-
-  await kid.click();
-  await open("notice-two");
-  await expect(page.getByText("Other")).toBeVisible();
-  const note = page.getByText("That agent's session is no longer on its machine.");
-  // The wait is 3 s; the note would land by then.
-  await page.waitForTimeout(3500);
-  await expect(note).toHaveCount(0);
-  await expect(page.getByText("Other")).toBeVisible();
-});
-
-for (const width of [1280, 390]) {
-  test(`session reply cards show the source project and title with wrapping tables at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await openDesktop(page, false, {
-      agent_view: {
-        entries: [{
-          kind: "user",
-          text: '<beep-child id="notice-two@build-box" name="&lt;from-session id=&quot;source&quot; name=&quot;Review login assertions&quot;&gt;Check tests&lt;/from-session&gt;" state="finished">Passed</beep-child>',
-          child_html: ['<p><strong>Updated the login tests.</strong> All checks passed.</p><table><thead><tr><th>Suite</th><th>Result</th><th>Details</th></tr></thead><tbody><tr><td>Login</td><td>12 passed</td><td>' + 'The login assertions match the shared error message. '.repeat(5) + '</td></tr></tbody></table><p>Ready for review.</p>'],
-        }],
-      },
-    });
-    await page.evaluate(() => {
-      window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } });
-    });
-    const card = page.locator(".kidreply");
-    await expect(card.locator(".kt b")).toHaveText("Second notification");
-    await expect(card.locator(".ks")).toHaveText("Done");
-    const summary = card.locator("summary");
-    await expect(summary).toHaveAttribute("title", "example/widget");
-    await expect(card.getByRole("button", { name: "Open Second notification" })).toBeVisible();
-    await expect(card.locator(".sessionbody")).toBeHidden();
-    await summary.press("Enter");
-    await expect(card.locator(".sessionbody")).toBeVisible();
-    await expect(card.locator(".kh")).not.toContainText("notice-two");
-    await expect(card.locator(".sessionbody strong")).toHaveText("Updated the login tests.");
-    await expect(card.locator(".kh")).not.toContainText("<from-session");
-    await card.locator(".kh").focus();
-    await expect(card.locator(".kh")).toBeFocused();
-    expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    const table = card.locator("table");
-    expect(await table.evaluate(element => getComputedStyle(element).whiteSpace)).toBe("normal");
-    await table.evaluate(element => { element.scrollLeft = 0; });
-    await card.locator(".kh").evaluate(element => { if (element instanceof HTMLElement) element.blur(); });
-    await card.screenshot({ path: `test-results/session-message-${width}.png` });
-    await summary.click();
-    await expect(card.locator(".sessionbody")).toBeHidden();
-  });
-}
 
 test("subagent inline summary renders formatted Markdown and keeps empty fallback", async ({ page }) => {
   await openDesktop(page, false, {

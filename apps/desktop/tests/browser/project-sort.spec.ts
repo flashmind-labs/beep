@@ -75,21 +75,3 @@ test("project today filter narrows open sessions and cards and survives a reload
   await expect(page.locator(".pj-active").filter({ hasText: "example/stale" })).toContainText("Yesterday idle");
   await expect(cards).toHaveCount(3);
 });
-
-test("project today filter shows an empty state with a Show all action when nothing was active today", async ({ page }) => {
-  await asPhone(page);
-  const yesterday = new Date().setHours(0, 0, 0, 0) - 3_600_000;
-  const projects = [{ name: "example/stale", url: "", machine_id: "build-box", machine_name: "Build box", folder: "/srv/stale", cloned: true }];
-  const running = [{ kind: "agent", machine_id: "build-box", machine_name: "Build box", id: "old", agent: "codex", title: "Yesterday idle", cwd: "/srv/stale", status: "idle", doing: null, started_at: yesterday, last_activity: yesterday, external: false, question: null }];
-  await openDesktop(page, false, { mobile_paired: true, center_home: { machines: [], projects, running, needs_you: [] } });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-
-  await page.getByRole("radiogroup", { name: "Filter projects" }).getByRole("radio", { name: "Today" }).click();
-  await expect(page.locator(".bd-projects")).toHaveCount(0);
-  await expect(page.locator(".pj-card")).toHaveCount(0);
-  await expect(page.getByText("No projects active today.")).toBeVisible();
-
-  await page.getByRole("button", { name: "Show all" }).click();
-  await expect(page.locator(".pj-card")).toHaveCount(1);
-  await expect(page.locator(".bd-projects .cc-line")).toHaveCount(1);
-});

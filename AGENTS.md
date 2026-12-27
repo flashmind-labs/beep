@@ -27,7 +27,8 @@ Check the implementation before changing behavior described here.
 | Run a separate macOS dev app | `just run apart` |
 | Run with the installed app's data and mesh | Quit Beep first, then `just run` |
 | Check the web frontend | `npm --prefix apps/desktop ci`, then `npm --prefix apps/desktop run check` |
-| Run browser tests | `npm --prefix apps/desktop run test:browser` |
+| Run the tests for a change | `just test <filter>...` (part of a test's name or of its file's path) |
+| Run every test, once before merging | `just test` |
 | Format, lint and test the desktop app | `just desktop-check` |
 | Build the macOS DMG | `just desktop-build` |
 | Run on a phone or simulator | `just ios-run`, `just ios-sim-run` or `just android-run` |
@@ -38,6 +39,31 @@ desktop Rust checks, and scope other Rust checks to the crates you touch.
 Keep shared dependency versions in the root `[workspace.dependencies]`.
 Generate the iOS and Android projects with `scripts/tauri-init.sh`. Never
 commit `apps/desktop/src-tauri/gen/`.
+
+### Tests
+
+- Test end to end first: a real `beep-node` process, real mesh streams, the
+  `crates/app` commands or the browser UI, with real files, Git repositories
+  and SQLite. Fake only paid or outside services, such as a coding agent (a
+  scripted adapter) or GitHub (a local listener).
+- Write no new unit tests except for permissions, secrets, sign-in, payments,
+  data loss and wire formats.
+- Keep tests few: one per user flow or rule, none for a variant of one that
+  exists. Extend or replace a test before adding one.
+- Run only the tests for the change while working, and all of them once before
+  merging: no workflow runs them. `just test` needs `cargo-nextest`.
+- A test takes under 5 seconds and never sleeps for a fixed time to wait for
+  something: wait on a log line, an event or a condition with a limit.
+- Beep has no database server. Each test makes its own SQLite files in a
+  temporary folder. Never start a container for a test.
+- Tests run with a scratch home, `~/.cache/beep-tests/<checkout>`, and `BEEP_NODE_TEST=1`: a
+  node then has no relay, downloads nothing, waits little and does not flush
+  the disk. A test that starts one gives it a `PATH` with only the system's
+  programs, or it runs the coding agents installed here.
+- `just test` builds the app crates apart from the others. In one build Cargo
+  turns on beep-node's `cli` feature for the app, which breaks its terminals.
+- `TRACE=1 just test <spec>` keeps a Playwright trace of each failed browser
+  test.
 
 For Beep failures, inspect `beep_status` and `beep_logs`. The user approves
 submission through `beep_report`. Keep logs private and put only the report
@@ -127,7 +153,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 
 - Group small modules by responsibility. Keep `mod.rs` to declarations,
   re-exports and a thin public API. Preserve public paths and wire formats.
-- Put unit tests in the crate's `src/tests/`, grouped by module and declared at
+- Put the few unit tests in the crate's `src/tests/`, grouped by module and declared at
   the end of the tested module with `#[cfg(test)]` and `#[path]`. Put public API
   tests under the crate's `tests/`.
 - Use domain types for IDs, names and paths. Use `String` for text. Derive

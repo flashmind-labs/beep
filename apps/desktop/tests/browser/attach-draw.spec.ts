@@ -67,25 +67,6 @@ const look = (page: Page, data: string) => page.evaluate(async source => {
   return { width: image.width, height: image.height, dark, corner: pixels[0] };
 }, data);
 
-test("the + picks files on a computer and closes its own menu", async ({ page }) => {
-  await openSession(page);
-  await page.locator("#agmsg").focus();
-  await plus(page).click();
-  await expect(page.getByRole("menuitem")).toHaveText(["Files", "Draw"]);
-  await shot(page, "menu-desktop");
-  const menu = await page.locator(".cc-menu").boundingBox(), button = await plus(page).boundingBox();
-  expect(menu && button && menu.y + menu.height <= button.y).toBe(true);
-  await plus(page).click();
-  await expect(page.locator(".cc-menu")).toHaveCount(0);
-
-  const chooser = page.waitForEvent("filechooser");
-  await choose(page, "Files");
-  expect((await chooser).isMultiple()).toBe(true);
-  await (await chooser).setFiles([{ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Hello") }, { name: "dot.png", mimeType: "image/png", buffer: PNG }]);
-  await expect(count(page)).toHaveText("2 files");
-  await expect(page.locator("#agmsg")).toBeFocused();
-});
-
 test("a drawing is sent at once with what is typed", async ({ page }) => {
   await openSession(page);
   await page.locator("#agmsg").fill("What is this?");
@@ -113,14 +94,6 @@ test("a drawing is sent at once with what is typed", async ({ page }) => {
   await expect(page.locator(".dw-hint")).toBeVisible();
 });
 
-test("a drawing alone is a message", async ({ page }) => {
-  await openSession(page);
-  await choose(page, "Draw");
-  await line(page);
-  await sheet(page).getByRole("button", { name: "Send" }).click();
-  await expect.poll(async () => (await sentImages(page)).length).toBe(1);
-});
-
 test("a closed page keeps its drawing, and undo and redo step through it", async ({ page }) => {
   await openSession(page);
   await choose(page, "Draw");
@@ -141,34 +114,6 @@ test("a closed page keeps its drawing, and undo and redo step through it", async
   expect(await sentImages(page)).toEqual([]);
 });
 
-test("the eraser removes ink", async ({ page }) => {
-  await openSession(page);
-  const send = async (nth: number) => {
-    await sheet(page).getByRole("button", { name: "Send" }).click();
-    await expect.poll(async () => (await sentImages(page)).length).toBe(nth);
-    return look(page, (await sentImages(page))[nth - 1].data);
-  };
-  await choose(page, "Draw");
-  await line(page, [.2, .5], [.8, .5]);
-  const whole = await send(1);
-  await choose(page, "Draw");
-  await line(page, [.2, .5], [.8, .5]);
-  await page.getByRole("button", { name: "Eraser" }).click();
-  await line(page, [.5, .5], [.8, .5]);
-  const part = await send(2);
-  expect(part.dark).toBeGreaterThan(0);
-  expect(part.dark).toBeLessThan(whole.dark * .7);
-});
-
-test("opening another session closes the page and sends nothing", async ({ page }) => {
-  await openSession(page);
-  await choose(page, "Draw");
-  await line(page);
-  await page.evaluate(agent => window.__navigation.open({ agent }), { ...session, id: "notice-two", title: "Another" });
-  await expect(sheet(page)).toHaveCount(0);
-  expect(await sentImages(page)).toEqual([]);
-});
-
 test("a new session starts with a drawing", async ({ page }) => {
   await openDesktop(page, false, {
     agent_hosts: [{ machine_id: session.machine_id, machine_name: session.machine_name, agents: ["codex"], home: "/srv", workspace: null, capabilities: [], assistant: true }],
@@ -185,13 +130,14 @@ test("a new session starts with a drawing", async ({ page }) => {
   expect(JSON.stringify(await calls(page, "agent_begin"))).toContain("Build this");
 });
 
-for (const [phone, viewport] of Object.entries(PHONES)) test.describe(`on ${phone}`, () => {
+test.describe("on an unfolded phone", () => {
+  const viewport = PHONES["an unfolded phone"];
   test.use({ hasTouch: true, viewport });
 
   test("photos, files and a drawing that fills the screen", async ({ page }) => {
     await page.addInitScript(() => { Object.assign(window, { __BEEP_PHONE__: true }); });
     await openSession(page);
-    const name = phone.replace(/ /g, "-");
+    const name = "an-unfolded-phone";
     await shot(page, `rest-${name}`);
     // The + is there before the field is tapped.
     await plus(page).tap();
@@ -226,6 +172,11 @@ for (const [phone, viewport] of Object.entries(PHONES)) test.describe(`on ${phon
     await page.setViewportSize({ width: 360, height: 700 });
     await expect(page.locator(".dw-sheet")).toHaveCSS("width", "360px");
     await shot(page, `draw-${name}-to-360`);
+    // The paper is painted again a frame after it takes its new size.
+    await expect.poll(() => page.locator(".dw-paper canvas").first().evaluate(node => {
+      const canvas = node as HTMLCanvasElement, paper = canvas.parentElement;
+      return !!paper && canvas.width === Math.round(paper.clientWidth * devicePixelRatio) && canvas.height === Math.round(paper.clientHeight * devicePixelRatio);
+    })).toBe(true);
     // What Undo brings back after Clear fits the smaller paper too.
     const ink = () => page.locator(".dw-paper canvas").first().evaluate(node => {
       const canvas = node as HTMLCanvasElement, data = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];

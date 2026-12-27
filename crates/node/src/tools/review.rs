@@ -324,7 +324,3 @@ fn submit_review(node: &Node, request: &Request) -> Result<Reply, String> {
 
     Ok(ok("Submitted. The review is done: end your turn."))
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_review.rs"]
-mod tests;

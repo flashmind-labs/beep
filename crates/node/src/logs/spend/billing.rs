@@ -277,7 +277,3 @@ impl Accounts {
         project
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_spend_billing.rs"]
-mod tests;

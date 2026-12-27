@@ -1320,13 +1320,6 @@ impl Held {
             .collect()
     }
 
-    /// A push of `key`'s session holds `log`: the sent messages it lists leave their rows, the
-    /// session's own queue and log show them from here.
-    #[cfg(test)]
-    pub(crate) fn settled(&mut self, key: &SessionKey, log: &Log) -> Option<Changed> {
-        self.settled_with(key, log.earlier, log, false)
-    }
-
     /// As [`Self::settled`], with the follow reader's retained window start and whether
     /// this reader observed the node's entry numbering shrink.
     pub(crate) fn settled_with(

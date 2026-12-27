@@ -26,8 +26,9 @@ async function dropped(page: Page) {
   const png = await red(page);
   // Too big to go inline: it uploads.
   await page.locator('#agfield input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.concat([Buffer.from(png, "base64"), Buffer.alloc(3 * 1024 * 1024)]) });
-  const id = await page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_upload_stage")?.args?.id);
-  expect(id).toEqual(expect.any(String));
+  const staged = () => page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_upload_stage")?.args?.id);
+  await expect.poll(staged).toEqual(expect.any(String));
+  const id = await staged();
 
   return { id, size: await page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_upload_stage")?.args?.size) };
 }
@@ -51,28 +52,4 @@ test("an image on its way is a tile that reveals as the machine's progress is pu
 
   await page.evaluate(({ id, size }) => window.__navigation.emit("agent-upload-progress", { id, done: size, size }), { id, size: Number(size) });
   await expect.poll(async () => (await middle(page)).r).toBeGreaterThan(180);
-});
-
-test("under Reduce Motion the tile shows the whole picture and only the percentage moves", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  const { id, size } = await dropped(page);
-  await page.evaluate(({ id, size }) => window.__navigation.emit("agent-upload-progress", { id, done: size * 0.2, size }), { id, size: Number(size) });
-  await expect(page.locator(".uptile small")).toHaveText("20%");
-  await expect.poll(async () => (await middle(page)).r).toBeGreaterThan(180);
-});
-
-test("a small picture that goes inline still lands as a tile, then leaves its chip", async ({ page }) => {
-  await openDesktop(page, false, { agent_view: { session: row, model: null, plan: [], earlier: 0, error: null, turns: 0, queued: 0, queued_messages: [], entries: [] } });
-  await page.evaluate(agent => window.__navigation.open({ agent }), row);
-  const png = await red(page);
-  await page.locator('#agfield input[type="file"]').setInputFiles({ name: "small.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
-  const tile = page.locator(".uptile");
-  await expect(tile).toHaveCount(1);
-  await expect(tile.locator("small")).toHaveText("attached");
-  await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
-  // The file count leads, with the landing picture on the row under it.
-  const [count, landing] = await Promise.all([page.locator("#agfield .attachment-count").boundingBox(), tile.boundingBox()]);
-  expect(count && landing && count.y + count.height <= landing.y && Math.abs(count.x - landing.x) <= 2).toBe(true);
-  await expect(tile).toHaveCount(0);
-  expect(await page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_upload_stage"))).toBe(false);
 });

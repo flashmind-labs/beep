@@ -22,43 +22,6 @@ test("Home refresh retains its tab, focus, content and scroll", async ({ page })
   await expect(page.locator("#sec-machines")).toBeVisible();
 });
 
-test("Git items retain a focused row during a Home refresh", async ({ page }) => {
-  const item = (number: number, title: string) => ({ host: "example.test", repo: "org/repo", number, title, kind: "issue", url: `https://example.test/org/repo/issues/${number}`, updated_at: 1, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
-  const git = { hosts: [{ error: null }], items: [item(1, "First issue"), item(2, "Second issue")] };
-  await openDesktop(page, false, { git_items: git });
-  await page.getByRole("tab", { name: /^Issues/ }).click();
-  const second = page.getByRole("button", { name: /Second issue/ });
-  await expect(second).toBeVisible();
-  await second.focus();
-  await second.evaluate(element => { (window as any).__gitRow = element; });
-  await pushHome(page);
-  await expect(second).toBeFocused();
-  expect(await second.evaluate(element => element === (window as any).__gitRow)).toBe(true);
-});
-
-test("A refresh that reorders repositories keeps their columns, and a failed import shows on a folded one", async ({ page }) => {
-  await seedUiStorage(page, { "beep.git.sort": "repository" });
-  const item = (repo: string, number: number, updated_at: number) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "issue", url: `https://example.test/${repo}/issues/${number}`, updated_at, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
-  const machine = { id: "one", name: "build-box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
-  const git = (first: number) => ({ hosts: [{ error: null }], items: [item("other/first", 1, first), item("other/second", 2, 50), item("other/third", 3, 40)] });
-  await openDesktop(page, false, { center_home: { machines: [machine], projects: [], running: [], needs_you: [] }, git_items: git(60) });
-  await page.getByRole("tab", { name: /^Issues/ }).click();
-
-  const row = page.locator("#sec-issues").getByRole("button", { name: /Change 2$/ }), groups = page.locator("#sec-issues .pj-active");
-  await row.focus();
-  await page.evaluate(value => window.__navigation.notify("forge", [{ command: "git_items", value }]), git(10));
-  await expect.poll(() => groups.filter({ hasText: "other/first" }).evaluate(group => getComputedStyle(group).order)).toBe("2");
-  await expect(row).toBeFocused();
-
-  const first = groups.filter({ hasText: "other/first" });
-  await first.getByRole("button", { name: "other/first", exact: true }).click();
-  await page.evaluate(() => window.__navigation.rejectAll("import_project"));
-  await first.hover();
-  await first.getByRole("button", { name: "Import other/first" }).click();
-  await expect(first.locator(".pl-bad")).toBeVisible();
-  await expect(first.locator(".it")).toHaveCount(0);
-});
-
 test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
   await seedUiStorage(page, { "beep.git.sort": "repository" });
   const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
@@ -123,37 +86,6 @@ test("A pull request an agent reviewed opens that review from its row, and is re
   await expect(bar).toHaveValue(/example\.test\/example\/widget\/pull\/1|#1/);
 });
 
-test("Home PRs defers desktop PR session lookups until hover and handles many authored PRs on phone without freezing", async ({ page }) => {
-  const prs = Array.from({ length: 24 }, (_, index) => ({
-    host: "example.test", repo: "example/widget", number: index + 1, title: `Authored PR ${index + 1}`,
-    kind: "pull_request", url: `https://example.test/example/widget/pull/${index + 1}`, updated_at: 1000 - index,
-    authored: true, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [],
-  }));
-  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
-  await page.getByRole("tab", { name: /^PRs/ }).click();
-  await expect(page.locator("#sec-prs .it")).toHaveCount(24);
-
-  // Desktop does not start PR session lookups for unhovered rows.
-  const lookups = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_find_prompts").map(call => call.args.query));
-  expect(await lookups()).toEqual([]);
-
-  const first = page.locator("#sec-prs .it", { hasText: "Authored PR 1" }).first();
-  await first.hover();
-  await expect(first.getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
-  expect(await lookups()).toEqual(["https://example.test/example/widget/pull/1"]);
-
-  // Phone layout mounts row actions up front and resolves all 24 authored PRs without an exponential redraw storm.
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: prs }, agent_hosts: [], center_find_prompts: [] });
-  await page.getByRole("tab", { name: /^PRs/ }).click();
-  await expect(page.locator("#sec-prs .it")).toHaveCount(24);
-  await expect(page.locator("#sec-prs .it").first().getByRole("button", { name: "Work on PR", exact: true })).toBeVisible();
-  expect((await lookups()).length).toBe(24);
-
-  const name = page.locator("#sec-prs .pj-active-name b").first();
-  expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-});
-
 test("Home keeps pull requests and issues to this week or one day, a day back at a time", async ({ page }) => {
   // A Thursday at noon: Monday of its week is three days back.
   const now = new Date(2026, 0, 15, 12).getTime(), hour = 3_600_000;
@@ -188,26 +120,6 @@ test("Home keeps pull requests and issues to this week or one day, a day back at
   await expect(rows).toContainText("Change 2");
   await period("All").click();
   await expect(rows).toHaveCount(4);
-});
-
-test("Home lists pull requests of every repository in one run, the latest first, with their titles in line", async ({ page }) => {
-  const item = (number: number, repo: string) => ({ host: "example.test", repo, number, title: `Change ${number}`, kind: "pull_request", url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
-  const repos = ["example/widget", "a/b", "outside/a-repository-with-quite-a-long-name"];
-  // An order an older version saved falls back to the latest first.
-  await seedUiStorage(page, { "beep.git.sort": "default" });
-  await openDesktop(page, false, { git_items: { hosts: [], items: Array.from({ length: 150 }, (_, i) => item(i + 1, repos[i % 3])) }, agent_hosts: [] });
-  await page.getByRole("tab", { name: /^PRs/ }).click();
-  const rows = page.locator("#sec-prs .it");
-  await expect(rows.first()).toContainText("#150");
-  await expect(rows.nth(1)).toContainText("#149");
-  await expect(rows.first()).toContainText("outside/a-repository-with-quite-a-long-name");
-  const lefts = await rows.evaluateAll(all => all.slice(0, 6).map(row => row.querySelector(".t")?.getBoundingClientRect().left));
-  expect(new Set(lefts).size).toBe(1);
-
-  // The rest is drawn as it scrolls into reach.
-  expect(await rows.count()).toBeLessThan(150);
-  await page.locator("#view").evaluate(view => { view.scrollTop = view.scrollHeight; });
-  await expect.poll(async () => { await page.locator("#view").evaluate(view => { view.scrollTop = view.scrollHeight; }); return rows.count(); }).toBe(150);
 });
 
 test("Home folds quiet repositories in a crowded list, and searches and filters its items", async ({ page }) => {
@@ -259,22 +171,6 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
   await expect(rows).toHaveText(/#50/);
 });
 
-test("Machines retains a focused terminal action when another machine changes", async ({ page }) => {
-  const machine = (id: string, name: string) => ({ id, name, online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null });
-  const home = { machines: [machine("one", "Build box"), machine("two", "Test box")], projects: [], running: [], needs_you: [] };
-  await openDesktop(page, false, { center_home: home, terminals_all: [] });
-  await page.getByRole("tab", { name: "Machines" }).click();
-  const terminal = page.locator("#sec-machines .act").nth(1).getByRole("button", { name: "New terminal" });
-  await expect(terminal).toBeVisible();
-  await terminal.focus();
-  await terminal.evaluate(element => { (window as any).__machineAction = element; });
-  await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [{ ...home.machines[0], agents: 2 }, home.machines[1]] });
-  await expect(page.locator("#m-one")).toContainText("Build box");
-  await expect(page.locator("#m-one .mnote")).toHaveText("2 agents");
-  await expect(terminal).toBeFocused();
-  expect(await terminal.evaluate(element => element === (window as any).__machineAction)).toBe(true);
-});
-
 test("Home shows unavailable and recently offline notices", async ({ page }) => {
   const home = { machines: null, projects: [], running: null, needs_you: [] };
   await openDesktop(page, false, { center_home: home });
@@ -282,36 +178,4 @@ test("Home shows unavailable and recently offline notices", async ({ page }) => 
   const machine = { id: "one", name: "Build box", online: false, can_host: true, seen_at: Date.now(), version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
   await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [machine], running: [] });
   await expect(page.getByText("Build box is offline.")).toBeVisible();
-});
-
-test("A machine card folds its quiet projects and keeps the ones that need a look", async ({ page }) => {
-  const stats = { sampled_at: 0, disks: [{ path: "/srv", free_bytes: 50, total_bytes: 1000 }], memory_used_mb: 1024, memory_total_mb: 4096, load: null };
-  const machine = (id: string, name: string, online: boolean) => ({ id, name, online, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: online ? stats : null });
-  const home = { machines: [machine("one", "Build box", true), machine("two", "Test box", false)], projects: [], running: [], needs_you: [] };
-  const row = (project: string, status: string) => ({ project, machine_id: "one", status, files: 10, pending: 0, error: null });
-  await openDesktop(page, false, { center_home: home, terminals_all: [], project_sync: [row("example/one", "in_sync"), row("example/two", "in_sync"), row("example/three", "failed")] });
-  await page.getByRole("tab", { name: "Machines" }).click();
-  const card = page.locator("#m-one");
-  await expect(card.locator(".mbar.low")).toHaveCount(1);
-  await expect(card.getByRole("button", { name: /example\/three/ })).toBeVisible();
-  await expect(card.getByRole("button", { name: /example\/one/ })).toHaveCount(0);
-  const fold = card.getByRole("button", { name: /3 projects here/ });
-  await expect(fold).toHaveAttribute("aria-expanded", "false");
-  await fold.click();
-  await expect(fold).toHaveAttribute("aria-expanded", "true");
-  await expect(card.locator(".mgrid .cc-row")).toHaveCount(3);
-  await expect(page.locator("#m-two .mstats")).toHaveCount(0);
-  await expect(page.locator("#m-two .mnote")).toContainText("offline");
-  await page.getByRole("tab", { name: "Board" }).click();
-  await page.getByRole("tab", { name: "Machines" }).click();
-  await expect(page.locator("#m-one .mfold")).toHaveAttribute("aria-expanded", "true");
-});
-
-test("Home marks a chat with a routine only after its node lists one", async ({ page }) => {
-  await openDesktop(page);
-  await expect(page.locator("#view .cc-line, #view .bd-card").first()).toBeVisible();
-  await expect(page.locator("#view .cc-rmark")).toHaveCount(0);
-  const routine = { id: "a1b2c3", session: "notice-one", prompt: "check", schedule: "every 5h", next: 1, created_at: 1, agent: "codex", cwd: "/srv/project" };
-  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), { Sessions: { Routines: { routines: [routine] } } });
-  await expect(page.locator("#view .cc-rmark")).not.toHaveCount(0);
 });

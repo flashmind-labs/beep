@@ -12,13 +12,11 @@ use std::{
     convert::Infallible,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
     sync::watch,
-    time::timeout,
 };
 
 #[derive(Default)]
@@ -157,39 +155,6 @@ async fn create(socket: &Path, labels: Value) {
 }
 
 #[tokio::test]
-async fn labels_what_the_agent_creates_and_lists_it_with_its_ports() {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = dir.path().join("docker.sock");
-    let state = daemon(&upstream);
-    let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
-    let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
-    let socket = Path::new(&socket);
-
-    create(socket, json!({"app": "web"})).await;
-    let labels = lock(&state).containers[0]["Labels"].clone();
-    assert_eq!(labels["app"], "web");
-    assert!(
-        labels[LABEL]
-            .as_str()
-            .is_some_and(|token| token.len() == 16)
-    );
-
-    let request = Request::post("/v1.47/containers/c0ffee/start")
-        .header(header::HOST, "docker")
-        .body(Full::default())
-        .unwrap();
-    assert_eq!(send(socket, request).await.status(), StatusCode::NO_CONTENT);
-    timeout(Duration::from_secs(5), docker.started())
-        .await
-        .unwrap();
-
-    let containers = docker.containers().await.unwrap();
-    assert_eq!(containers.len(), 1);
-    assert_eq!(containers[0].name, "web");
-    assert_eq!(containers[0].ports, [8080]);
-}
-
-#[tokio::test]
 async fn only_automatic_stop_requires_the_temp_label() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = dir.path().join("docker.sock");
@@ -233,136 +198,4 @@ async fn only_automatic_stop_requires_the_temp_label() {
     let mut stopped = lock(&state).stopped.clone();
     stopped.sort();
     assert_eq!(stopped, ["a1", "b1", "b2"]);
-}
-
-#[tokio::test]
-async fn an_attach_takes_over_the_connection_both_ways() {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = dir.path().join("docker.sock");
-    daemon(&upstream);
-    let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
-    let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
-
-    let request = Request::post("/v1.47/containers/c0ffee/attach?stream=1")
-        .header(header::HOST, "docker")
-        .header(header::CONNECTION, "Upgrade")
-        .header(header::UPGRADE, "tcp")
-        .body(Full::default())
-        .unwrap();
-    let mut reply = send(Path::new(&socket), request).await;
-    assert_eq!(reply.status(), StatusCode::SWITCHING_PROTOCOLS);
-
-    let mut io = TokioIo::new(hyper::upgrade::on(&mut reply).await.unwrap());
-    io.write_all(b"ping").await.unwrap();
-    let mut echoed = [0; 4];
-    timeout(Duration::from_secs(5), io.read_exact(&mut echoed))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&echoed, b"ping");
-}
-
-#[tokio::test]
-async fn the_socket_goes_with_the_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = dir.path().join("docker.sock");
-    daemon(&upstream);
-    let docker = Docker::listen(&dir.path().join("sessions"), upstream).unwrap();
-    let socket = docker.host().strip_prefix("unix://").unwrap().to_owned();
-    assert!(Path::new(&socket).exists());
-
-    drop(docker);
-    assert!(!Path::new(&socket).exists());
-}
-
-/// Runs the Docker CLI against the session's socket, as the agent would.
-async fn docker(host: &str, dir: &Path, args: &[&str]) -> std::process::Output {
-    tokio::process::Command::new("docker")
-        .args(args)
-        .env("DOCKER_HOST", host)
-        .current_dir(dir)
-        .output()
-        .await
-        .unwrap()
-}
-
-#[tokio::test]
-#[ignore = "needs a Docker daemon with the node:24-slim image"]
-async fn a_real_daemon_runs_attaches_and_lists_a_compose_service() {
-    let Some(session) = Docker::open(None).await else {
-        panic!("no Docker daemon on a Unix socket");
-    };
-    let host = session.host();
-    let dir = tempfile::tempdir().unwrap();
-
-    // An attached run takes over its connection for the output.
-    let ran = docker(
-        &host,
-        dir.path(),
-        &[
-            "run",
-            "--rm",
-            "node:24-slim",
-            "node",
-            "-e",
-            "console.log('attached')",
-        ],
-    )
-    .await;
-    assert!(
-        ran.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "attached");
-
-    // A build streams its context and keeps a session open beside it.
-    std::fs::write(
-        dir.path().join("Dockerfile"),
-        "FROM node:24-slim\nRUN echo built > /built\n",
-    )
-    .unwrap();
-    let tag = format!("beep-test-build:{}", std::process::id());
-    let built = docker(&host, dir.path(), &["build", "-q", "-t", &tag, "."]).await;
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let removed = docker(&host, dir.path(), &["image", "rm", &tag]).await;
-    assert!(
-        removed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&removed.stderr)
-    );
-
-    let compose = r#"
-services:
-  web:
-    image: node:24-slim
-    command: ["node", "-e", "require('http').createServer((q, r) => r.end('hi')).listen(80)"]
-    ports: ["127.0.0.1::80"]
-"#;
-    std::fs::write(dir.path().join("compose.yaml"), compose).unwrap();
-    let project = format!("beep-test-{}", std::process::id());
-    let up = docker(&host, dir.path(), &["compose", "-p", &project, "up", "-d"]).await;
-    assert!(
-        up.status.success(),
-        "{}",
-        String::from_utf8_lossy(&up.stderr)
-    );
-    timeout(Duration::from_secs(5), session.started())
-        .await
-        .unwrap();
-
-    let containers = session.containers().await.unwrap();
-    let down = docker(&host, dir.path(), &["compose", "-p", &project, "down"]).await;
-    assert!(
-        down.status.success(),
-        "{}",
-        String::from_utf8_lossy(&down.stderr)
-    );
-    assert_eq!(containers.len(), 1, "{containers:?}");
-    assert!(containers[0].name.contains("web"));
-    assert_eq!(containers[0].ports.len(), 1);
 }

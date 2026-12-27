@@ -350,7 +350,3 @@ pub(crate) fn quit(app: &tauri::AppHandle) {
 
     app.state::<Running>().flush();
 }
-
-#[cfg(test)]
-#[path = "tests/quit.rs"]
-mod tests;

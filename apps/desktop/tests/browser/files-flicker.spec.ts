@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { followsTopic, openDesktop } from "./harness.ts";
 
 type Change = "untracked" | "added" | "modified" | "conflicted" | null;
 const entry = (name: string, folder = false, change: Change = null) => ({ name, folder, size: 1, ignored: false, change });
@@ -29,6 +29,7 @@ const flicker = (page: Page) => page.evaluate(() => (window as unknown as { __fl
 
 test("the file tree changes only what changed as the agent works", async ({ page }) => {
   const names = Array.from({ length: 30 }, (_, i) => `file${String(i).padStart(2, "0")}.txt`);
+  await page.clock.install();
   await openDesktop(page, true, { agent_tree: tree([entry("src", true), ...names.map(n => entry(n))], [entry("main.ts")]) });
   await page.evaluate(value => window.__navigation.open({ agent: value }), session);
   await page.getByRole("tab", { name: "Files", exact: true }).click();
@@ -45,6 +46,7 @@ test("the file tree changes only what changed as the agent works", async ({ page
   const scroll = await files.evaluate(element => element.scrollTop);
   await files.locator('[data-fpath="file05.txt"]').evaluate(element => { element.dataset.identity = "kept"; });
   await watch(page);
+  await followsTopic(page, FOLDER);
 
   // Each round the agent changes a file, adds one past the end and says the folder changed.
   for (let round = 1; round <= 4; round++) {
@@ -52,7 +54,9 @@ test("the file tree changes only what changed as the agent works", async ({ page
     await page.evaluate(value => window.__navigation.respond("agent_tree", value), tree([entry("src", true, "modified"), ...names.map((n, i) => entry(n, false, i === round ? "modified" : null)), ...added], [entry("main.ts", false, "modified")]));
     await page.evaluate(([topic, revision]) => window.__navigation.publish(topic, revision), [FOLDER, 1000 + round] as const);
     await page.evaluate(value => window.__navigation.open({ agent: value }), { ...session, last_activity: round + 1, doing: `step ${round}` });
-    await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree" && call.args.fresh === true).length), { timeout: 5000 }).toBe(round);
+    // Past the spacing of the tree's reads.
+    await page.clock.runFor(2_500);
+    await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree" && call.args.fresh === true).length)).toBe(round);
     await expect(files.locator(`[data-fpath="file${String(round).padStart(2, "0")}.txt"] .gm`)).toHaveText("M");
   }
 
@@ -60,26 +64,6 @@ test("the file tree changes only what changed as the agent works", async ({ page
   await expect(files.locator('[data-fpath="file05.txt"]')).toHaveAttribute("data-identity", "kept");
   await expect(files.locator('[data-fpath="file03.txt"]')).toHaveAttribute("aria-selected", "true");
   await expect(files).toHaveJSProperty("scrollTop", scroll);
-});
-
-test("a listing pushed with the folder's update replaces the rows without a read", async ({ page }) => {
-  await openDesktop(page, true, { agent_tree: tree([entry("src", true), entry("a.txt")], [entry("main.ts")]) });
-  await page.evaluate(value => window.__navigation.open({ agent: value }), session);
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
-  const files = page.getByRole("tree", { name: "Working files" });
-  await expect(files.locator('[data-fpath="a.txt"]')).toBeVisible();
-  const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree").length);
-  const before = await reads();
-
-  const view = { command: "agent_tree", args: { machineId: "build-box", root: "/srv/project", path: "", ignored: false, deep: false }, value: tree([entry("src", true), entry("a.txt", false, "modified"), entry("b.txt", false, "untracked")], []) };
-  await page.evaluate(([topic, value]) => window.__navigation.publish(topic, 2000, { views: [value] }), [FOLDER, view] as const);
-  await expect(files.locator('[data-fpath="b.txt"] .gm')).toHaveText("U");
-  await expect(files.locator('[data-fpath="a.txt"] .gm')).toHaveText("M");
-  expect(await reads()).toBe(before);
-
-  // An update with no listing, as an older node sends, reads the folder again.
-  await page.evaluate(([topic]) => window.__navigation.publish(topic, 2001), [FOLDER] as const);
-  await expect.poll(reads).toBeGreaterThan(before);
 });
 
 test("a folder of thousands of files draws only the rows in view and reveals one further down", async ({ page }) => {

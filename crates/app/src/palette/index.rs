@@ -185,7 +185,3 @@ pub fn build_index(lists: &PaletteLists, sessions: &[MachineSession]) -> Index {
         machines: machines.collect(),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/palette_index.rs"]
-pub(super) mod tests;

@@ -146,7 +146,3 @@ impl AsRef<str> for StyleValue {
 
 /// The tokens a skin plugin sets, from its manifest.
 pub type Style = BTreeMap<StyleToken, StyleValue>;
-
-#[cfg(test)]
-#[path = "tests/style.rs"]
-mod tests;

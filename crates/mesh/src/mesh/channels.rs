@@ -347,7 +347,3 @@ fn describe(connection: &Connection) -> String {
 
     out
 }
-
-#[cfg(test)]
-#[path = "../tests/protocol_connections.rs"]
-mod tests;

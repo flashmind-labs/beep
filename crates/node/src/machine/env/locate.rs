@@ -147,10 +147,6 @@ fn newest_first(versions: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, path)| path).collect()
 }
 
-#[cfg(all(test, unix))]
-#[path = "../../tests/machine_env_locate.rs"]
-mod tests;
-
 /// The folder a session runs in: `cwd`, with `~` for the home folder, or
 /// the home folder itself.
 pub(crate) fn folder(cwd: Option<&str>) -> Result<PathBuf> {

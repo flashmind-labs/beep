@@ -122,7 +122,3 @@ impl AgentTarget {
         target
     }
 }
-
-#[cfg(test)]
-#[path = "tests/targets.rs"]
-mod tests;

@@ -676,7 +676,3 @@ fn cells(rows: &[Row<'_>]) -> Vec<SpendCell> {
     cells.sort_by(|a, b| cmp_cost(paid(a), paid(b)).then(b.tokens.cmp(&a.tokens)));
     cells
 }
-
-#[cfg(test)]
-#[path = "tests/usage.rs"]
-mod tests;

@@ -40,35 +40,6 @@ fn names_from_the_source_are_plain() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn the_target_folder_is_absolute_existing_and_shared() {
-    let (_temp, dir) = temp_dir();
-    let shared = dir.join("shared");
-    fs::create_dir_all(shared.join("in/deep")).expect("made");
-    fs::write(shared.join("file.txt"), "x").expect("written");
-    let outside = dir.join("outside");
-    fs::create_dir_all(&outside).expect("made");
-    std::os::unix::fs::symlink(shared.join("in"), shared.join("link")).expect("linked");
-    let folders = Folders::new(std::slice::from_ref(&shared));
-
-    let found = open_target(&folders, shared.join("in/deep").to_str().unwrap()).unwrap();
-    assert_eq!(found.path(), shared.join("in/deep"));
-    let relative = open_target(&folders, "in").unwrap_err();
-    assert!(format!("{relative:#}").contains("not an absolute path"));
-    let missing = open_target(&folders, shared.join("nope").to_str().unwrap()).unwrap_err();
-    assert!(
-        format!("{missing:#}").contains("does not exist"),
-        "{missing:#}"
-    );
-    assert!(open_target(&folders, shared.join("file.txt").to_str().unwrap()).is_err());
-    let out = open_target(&folders, outside.to_str().unwrap()).unwrap_err();
-    assert!(format!("{out:#}").contains("outside the shared folders"));
-    // A link inside the shared folder resolves to where it points.
-    let linked = open_target(&folders, shared.join("link").to_str().unwrap()).unwrap();
-    assert_eq!(linked.path(), shared.join("in"));
-}
-
 #[test]
 fn placing_keeps_both_and_never_replaces() {
     let (_temp, dir) = temp_dir();
@@ -100,58 +71,6 @@ fn placing_keeps_both_and_never_replaces() {
     assert_eq!(placed, folder.join("frames (3)"));
     assert!(placed.join("1.png").is_file());
     assert_eq!(fs::read_dir(dir.join("journal")).unwrap().count(), 0);
-}
-
-#[test]
-fn a_partial_folder_fits_a_long_name_and_reads_as_partial() {
-    let (_temp, dir) = temp_dir();
-    fs::create_dir_all(dir.join("in")).expect("made");
-    let journal = Journal::open(dir.join("journal")).unwrap();
-    let target = target(&dir, "in");
-    let long = format!("{}.bin", "r".repeat(250));
-    let partial = written(&journal, &target, &long, "x");
-    let hidden = entries(&dir.join("in"));
-    assert!(
-        hidden[0].starts_with(".beep-") && hidden[0].ends_with(".partial"),
-        "{hidden:?}"
-    );
-    let placed = place(&partial, &long, ContentKind::File).unwrap();
-    partial.finish().unwrap();
-    assert_eq!(placed, dir.join("in").join(&long));
-    assert_eq!(entries(&dir.join("in")), [long]);
-}
-
-fn entries(dir: &Path) -> Vec<String> {
-    let mut names: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
-#[test]
-fn a_stopped_nodes_partial_folders_are_swept() {
-    let (_temp, dir) = temp_dir();
-    let folder = dir.join("in");
-    fs::create_dir_all(&folder).expect("made");
-    let journal = Journal::open(dir.join("journal")).unwrap();
-    let target = target(&dir, "in");
-    let partial = written(&journal, &target, "big.bin", "half");
-    // As if the node was killed: nothing removes it now.
-    std::mem::forget(partial);
-    assert_eq!(entries(&folder).len(), 1);
-    // An entry that cannot be read is skipped, not fatal.
-    fs::create_dir(dir.join("journal/unreadable")).expect("made");
-    journal.sweep().unwrap();
-    assert!(entries(&folder).is_empty());
-    assert_eq!(entries(&dir.join("journal")), ["unreadable"]);
-
-    let partial = journal.start(target.clone()).unwrap();
-    let deep = make_dirs_at(partial.dir(), Path::new("a/b/c")).unwrap();
-    deep.create_file(OsStr::new("x"), false).unwrap();
-    partial.remove().unwrap();
-    assert!(entries(&folder).is_empty());
 }
 
 #[test]

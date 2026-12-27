@@ -355,7 +355,3 @@ fn clear_optimistic(held: &mut HeldOps, machine: EndpointId, kind: &JobKind) {
         _ => {}
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_jobs.rs"]
-mod tests;

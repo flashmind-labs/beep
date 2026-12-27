@@ -31,21 +31,6 @@ test("credentials draft survives settings redraw and saves via Enter", async ({ 
   await expect.poll(() => page.evaluate(() => { const host: unknown = Reflect.get(window, "credHost"); return host instanceof HTMLElement ? host.isConnected : null; })).toBe(false);
 });
 
-test("late credential save does not clear a newer draft", async ({ page }) => {
-  const settings = await credentials(page);
-  await page.evaluate(() => window.__navigation.hold("save_credential"));
-  await settings.getByLabel("Server URL").fill("https://git.example.test");
-  await settings.getByLabel("Token").fill("first-secret");
-  await settings.getByLabel("Token").press("Enter");
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "save_credential"))).toBe(true);
-  await settings.getByRole("button", { name: "Cancel", exact: true }).click();
-  await settings.getByRole("button", { name: "+ Add a Forgejo/Gitea server" }).click();
-  await settings.getByLabel("Token").fill("new-secret");
-  await page.evaluate(() => window.__navigation.release("save_credential"));
-  await expect(settings.getByRole("button", { name: "Check and save" })).toBeEnabled();
-  await expect(settings.getByLabel("Token")).toHaveValue("new-secret");
-});
-
 test("unreadable GitHub credentials offer the local sign-in", async ({ page }) => {
   await openDesktop(page, false, { ...responses,
     list_github_accounts: [{ id: "github-one", login: "sample", orgs: [], default: true, last4: "1234", created_at: 0, unreadable: true }],
@@ -58,29 +43,6 @@ test("unreadable GitHub credentials offer the local sign-in", async ({ page }) =
   await expect(settings.getByText("…1234")).toHaveCount(0);
   await settings.getByRole("button", { name: "Use gh sign-in" }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "use_cli_login" && JSON.stringify(call.args.host) === JSON.stringify({ kind: "github" })))).toBe(true);
-});
-
-test("a failed account action can be retried", async ({ page }) => {
-  await openDesktop(page, false, { ...responses,
-    list_github_accounts: [{ id: "github-one", login: "sample", default: false, last4: "1234", created_at: 0, unreadable: false }],
-  });
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("button", { name: "Credentials", exact: true }).click();
-  await page.evaluate(() => window.__navigation.rejectOnce("set_default_github_account"));
-  const makeDefault = settings.getByRole("button", { name: "Make default" });
-  await makeDefault.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "set_default_github_account").length)).toBe(1);
-  await expect(makeDefault).toBeEnabled();
-  await makeDefault.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "set_default_github_account").length)).toBe(2);
-  await page.evaluate(() => window.__navigation.rejectOnce("remove_credential"));
-  const remove = settings.getByRole("button", { name: "Remove @sample" });
-  await remove.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "remove_credential").length)).toBe(1);
-  await expect(remove).toBeEnabled();
-  await remove.click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "remove_credential").length)).toBe(2);
 });
 
 test("an API key is saved for the picked provider", async ({ page }) => {

@@ -676,8 +676,6 @@ dependencies = [
  "gdkx11",
  "gtk",
  "hex",
- "hyper",
- "hyper-util",
  "image",
  "iroh",
  "iroh-metrics",
@@ -696,7 +694,6 @@ dependencies = [
  "open",
  "reqwest",
  "secrecy",
- "semver",
  "serde",
  "serde_core",
  "serde_json",
@@ -728,7 +725,6 @@ dependencies = [
  "windows",
  "windows-core 0.62.2",
  "winreg 0.56.0",
- "yawc",
  "zbus 6.5.0",
 ]
 
@@ -800,7 +796,6 @@ version = "0.9.23"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
- "async-trait",
  "bao-tree",
  "base64 0.23.1",
  "beep-mesh",
@@ -853,7 +848,6 @@ dependencies = [
  "rusqlite",
  "rust-ini",
  "rustix",
- "rustls",
  "secrecy",
  "semver",
  "serde",
@@ -875,7 +869,6 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
- "tracing-subscriber",
  "url",
  "uuid",
  "which",

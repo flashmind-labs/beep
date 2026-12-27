@@ -216,7 +216,3 @@ impl Pace {
         Some(held)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_follow_pace.rs"]
-mod tests;

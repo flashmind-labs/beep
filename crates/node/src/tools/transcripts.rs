@@ -126,7 +126,3 @@ fn render(read: SessionsReply) -> Result<Reply> {
         )),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_transcripts.rs"]
-mod tests;

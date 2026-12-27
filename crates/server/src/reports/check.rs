@@ -100,7 +100,3 @@ fn signature(headers: &HeaderMap) -> Result<Signature, Refused> {
         .ok_or(Refused::Header(SIGNATURE_HEADER))?;
     Ok(Signature::from_bytes(&bytes))
 }
-
-#[cfg(test)]
-#[path = "../tests/reports_check.rs"]
-mod tests;

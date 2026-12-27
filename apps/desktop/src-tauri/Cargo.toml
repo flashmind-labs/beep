@@ -39,7 +39,6 @@ metrics-exporter-prometheus = { workspace = true }
 open.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 secrecy.workspace = true
-semver.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 strum.workspace = true
@@ -60,10 +59,6 @@ dtor.workspace = true
 beep-app = { workspace = true, features = ["test-support"] }
 # The mock runtime, for windows without a display.
 tauri = { workspace = true, features = ["test"] }
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
-yawc.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 
 # Desktop only: no login item or self-updater on a phone, and no embedded node.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

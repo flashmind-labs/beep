@@ -17,19 +17,10 @@ g.addEventListener = (name: string, receive: (event: Event) => void) => {
   listeners.add(receive);
 };
 g.dispatchEvent = (event: Event) => { for (const receive of windowListeners.get(event.type) ?? []) receive(event); return true; };
-const nativeListeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
-export const nativeEvent = (name: string, payload?: unknown) => {
-  for (const receive of nativeListeners.get(name) ?? []) receive({ payload });
-};
 g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.MutationObserver = class { observe() {} };
 g.HTMLTextAreaElement = class { get value() { return ""; } set value(_v: string) {} };
-async function listen(name: string, receive: (event: { payload: unknown }) => void) {
-  let listeners = nativeListeners.get(name);
-  if (!listeners) nativeListeners.set(name, listeners = new Set());
-  listeners.add(receive);
-  return () => listeners.delete(receive);
-}
+const listen = async () => () => {};
 /// The callbacks Rust's channel messages call, by id.
 export const callbacks = new Map<number, (call: unknown) => void>();
 let nextCallback = 1;

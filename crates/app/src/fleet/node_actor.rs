@@ -204,16 +204,6 @@ async fn execute_job(
     kind: &JobKind,
     attempts: u32,
 ) -> std::result::Result<(), JobFailure> {
-    // Test seam: a job of agent "panic" crashes, one of agent "ok" settles at once.
-    #[cfg(test)]
-    if let JobKind::DeleteSession { agent, .. } | JobKind::RelocateSession { agent, .. } = kind {
-        match agent.as_str() {
-            "panic" => panic!("job"),
-            "ok" => return Ok(()),
-            _ => {}
-        }
-    }
-
     match kind {
         JobKind::TerminalStop {
             id,

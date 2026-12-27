@@ -49,6 +49,6 @@ pub(super) async fn follow(mut tx: LinkTx, mut rx: LinkRx, agents: &Agents) -> R
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/agents_presence.rs"]
 mod tests;

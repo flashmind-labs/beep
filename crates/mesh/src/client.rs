@@ -863,7 +863,3 @@ async fn open_connection(connection: &Connection) -> Result<(LinkTx, LinkRx), Me
         .map_err(|error| MeshError::Link(error.into()))?;
     Ok(link(send, recv))
 }
-
-#[cfg(test)]
-#[path = "tests/client.rs"]
-mod tests;

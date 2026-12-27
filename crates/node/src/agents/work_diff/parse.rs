@@ -518,7 +518,3 @@ fn is_lockfile(path: &str) -> bool {
             | "gradle.lockfile"
     )
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_work_diff_parse.rs"]
-mod tests;

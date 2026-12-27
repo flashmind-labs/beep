@@ -3,11 +3,12 @@
 
 use super::{
     gitdir::{Checkout, Repo},
+    parts::Pace,
     project::{Cursor, Shared},
 };
 use crate::{AsyncMutex, lock, membership::Membership};
 use anyhow::{Context, Result, bail};
-use beep_mesh::{OPEN_TIMEOUT, RETRY};
+use beep_mesh::OPEN_TIMEOUT;
 use beep_proto::node::LinkRx;
 use beep_proto::watched;
 use iroh::{Endpoint, EndpointAddr, EndpointId, endpoint::Connection};
@@ -34,8 +35,6 @@ pub(crate) const ALPN: &[u8] = b"beep-sync/7";
 /// released peers' `MAX_STREAMS = 64` and Quinn's 100-bidi-stream limit so
 /// auxiliary fetch streams (`GetGit`/`GetObjects`/`Get`) always have headroom.
 const POOL_MAX_PULLS: usize = 48;
-/// Longest backoff between failed pulls while a peer is online or unmeshed.
-const MAX_PULL_RETRY: Duration = Duration::from_secs(60);
 /// A pull that lasted at least this long resets its retry backoff.
 const STABLE_PULL: Duration = Duration::from_secs(5);
 
@@ -260,9 +259,10 @@ pub(super) async fn pull(
     pool: SyncPool,
     mesh: Membership,
     peer: EndpointAddr,
+    pace: Pace,
 ) {
     let mut again = shared.watch_pull_again();
-    let mut backoff = RETRY;
+    let mut backoff = pace.pull_retry;
 
     loop {
         if !wait_for_mesh_peer(&shared, &mesh, peer.id).await {
@@ -287,7 +287,7 @@ pub(super) async fn pull(
         shared.heard(&peer.id);
 
         if reset {
-            backoff = RETRY;
+            backoff = pace.pull_retry;
         }
 
         // If the peer dropped offline in the mesh, go straight back to waiting
@@ -296,17 +296,17 @@ pub(super) async fn pull(
             .get()
             .is_some_and(|active| active.peer(peer.id).is_none())
         {
-            backoff = RETRY;
+            backoff = pace.pull_retry;
             continue;
         }
 
         let wait = backoff;
         tokio::select! {
             () = sleep(wait) => {
-                backoff = (backoff * 2).min(MAX_PULL_RETRY);
+                backoff = (backoff * 2).min(pace.max_pull_retry);
             }
             _ = again.changed() => {
-                backoff = RETRY;
+                backoff = pace.pull_retry;
             }
             () = shared.stopped() => return,
         }
@@ -478,7 +478,3 @@ fn caught_up(shared: &Shared, peer: &EndpointId) {
     shared.heard(peer);
     shared.caught_up(peer);
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_pool.rs"]
-mod tests;

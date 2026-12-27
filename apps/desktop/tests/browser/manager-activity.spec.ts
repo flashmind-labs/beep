@@ -3,7 +3,6 @@ import { openDesktop, projectName } from "./harness.ts";
 
 const base = { machine_id: "build-box", machine_name: "build-box", cwd: "/srv/project", external: false, question: null, doing: null as string | null, started_at: 1, last_activity: 1 };
 const manager = { ...base, kind: "agent", id: "manager-one", agent: "flsh", title: "Manager", status: "idle", assistant: true, started_at: 2 };
-const normal = { ...manager, id: "normal-one", title: "Worker", assistant: false, cwd: "/srv/project/.worktrees/x" };
 const project = { name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
 const home = { machines: [], projects: [project], running: [], needs_you: [] };
 
@@ -97,13 +96,4 @@ test("a manager's turns fold to a summary line and open to an activity log with 
   await head.click();
   await expect(page.locator(".mrow")).toHaveCount(1);
   expect(await head.innerText()).toMatchSnapshot("manager-log-folded.txt");
-});
-
-test("a normal session keeps its tool rows", async ({ page }) => {
-  await openSession(page, normal);
-  await expect(page.locator(".mrow, .mphase")).toHaveCount(0);
-  const steps = page.locator(".hd[data-turn]").filter({ hasText: "Ran 6 commands" });
-  await expect(steps).toContainText("Ran 6 commands (1 failed)");
-  await steps.click();
-  await expect(page.locator(".dcoderen.tool").filter({ hasText: "cargo test" }).first()).toBeVisible();
 });

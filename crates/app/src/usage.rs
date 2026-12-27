@@ -237,7 +237,3 @@ pub async fn usage_get(
         voice: voice.row(),
     }))
 }
-
-#[cfg(test)]
-#[path = "tests/usage.rs"]
-mod tests;

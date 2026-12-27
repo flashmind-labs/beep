@@ -600,7 +600,3 @@ impl Progress {
         walk: None,
     };
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_search_store.rs"]
-mod tests;

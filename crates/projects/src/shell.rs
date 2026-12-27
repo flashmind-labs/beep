@@ -137,7 +137,3 @@ pub fn posix_on_windows(script: &str) -> String {
 /// What sh runs on Windows: the script in `BEEP_SH`, read as one word. No double quotes, which
 /// Windows PowerShell would pass on mangled.
 const SH_LINE: &str = "exec 2>&1; set -f; IFS=; eval $BEEP_SH";
-
-#[cfg(test)]
-#[path = "tests/shell.rs"]
-mod tests;

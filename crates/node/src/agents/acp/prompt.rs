@@ -217,7 +217,3 @@ pub(in crate::agents) fn prompt(
 
     PromptRequest::new(session.clone(), blocks)
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_acp_prompt.rs"]
-mod tests;

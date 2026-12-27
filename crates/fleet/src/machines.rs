@@ -122,10 +122,6 @@ impl Machines {
         if let Some(stand_in) = self.node(machine) {
             let session = match stand_in {
                 StandIn::Node(session) => session,
-                StandIn::NodeWhen(session, mut open) => {
-                    let _ = watched::wait_for(&mut open, |open| *open).await;
-                    session
-                }
                 StandIn::Stalled => return std::future::pending().await,
             };
 
@@ -251,8 +247,6 @@ impl Machines {
 pub enum StandIn {
     /// A node in this process.
     Node(SessionFn),
-    /// A node whose client may be had once the flag says true.
-    NodeWhen(SessionFn, watch::Receiver<bool>),
     /// A machine that never answers a request for its client, to show that a call does not wait.
     Stalled,
 }

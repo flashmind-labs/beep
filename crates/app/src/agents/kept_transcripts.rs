@@ -288,7 +288,3 @@ impl AgentsShown {
 #[cfg(test)]
 #[path = "../tests/agents_kept_transcripts.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "../tests/agents_shown.rs"]
-mod shown_tests;

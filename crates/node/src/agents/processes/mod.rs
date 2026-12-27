@@ -330,7 +330,7 @@ struct Observed {
 }
 
 impl Processes {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn root(&self) -> u32 {
         self.root.load(Ordering::Relaxed)
     }
@@ -907,7 +907,3 @@ impl Drop for Cleanup {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_processes.rs"]
-mod tests;

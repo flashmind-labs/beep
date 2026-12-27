@@ -799,7 +799,3 @@ fn remote_refs_changed(folder: &Path) -> Option<SystemTime> {
 
     newest
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_ci_watcher.rs"]
-mod tests;

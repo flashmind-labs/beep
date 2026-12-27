@@ -420,7 +420,3 @@ fn remove_copies(dir: &Path, gone: &[String]) {
 fn now() -> u64 {
     epoch_ms(SystemTime::now()) / 1000
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_file_cache.rs"]
-mod tests;

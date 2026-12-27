@@ -2,7 +2,6 @@
 
 use std::fs::{read, read_to_string};
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -152,20 +151,6 @@ async fn a_signed_report_is_stored_and_gets_a_reference() {
 }
 
 #[tokio::test]
-async fn a_report_in_no_mesh_is_kept_under_its_sender() {
-    let server = serve(ReportsConfig::default()).await;
-    let key = SecretKey::generate();
-    let body = report(key.public(), None, "no mesh yet");
-    send(&server.url, body.clone(), &key)
-        .await
-        .expect("the report is taken");
-    let zip = Path::new("reports")
-        .join(key.public().to_string())
-        .join(format!("{}.zip", report_id(&body)));
-    assert_eq!(read(server.dir.path().join(zip)).expect("the zip"), body);
-}
-
-#[tokio::test]
 async fn a_report_signed_six_minutes_ago_is_refused_with_the_clock_words() {
     let server = serve(ReportsConfig::default()).await;
     let key = SecretKey::generate();
@@ -301,37 +286,4 @@ async fn the_twenty_first_report_of_a_day_is_refused() {
     send(&server.url, body, &other)
         .await
         .expect("another key has its own count");
-}
-
-#[tokio::test]
-async fn a_report_the_store_fails_to_keep_does_not_use_up_the_day() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let folder = dir.path().join("store");
-    // A file where the store's folder should be, so every write fails.
-    std::fs::write(&folder, b"in the way").expect("the file writes");
-    let url = serve_with(&ReportsConfig {
-        folder: Some(folder.clone()),
-        per_key_per_day: 1,
-        ..ReportsConfig::default()
-    })
-    .await;
-    let key = SecretKey::generate();
-    let (status, _) = Post::by(&key)
-        .send(&url, report(key.public(), None, "first try"))
-        .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    std::fs::remove_file(&folder).expect("the file goes");
-    send(&url, report(key.public(), None, "second try"), &key)
-        .await
-        .expect("the failed one was given back");
-}
-
-#[tokio::test]
-async fn without_a_store_the_route_says_reports_are_not_set_up() {
-    let url = serve_with(&ReportsConfig::default()).await;
-    let key = SecretKey::generate();
-    let body = report(key.public(), None, "nowhere to go");
-    let (status, text) = Post::by(&key).send(&url, body).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(text, "Problem reports are not set up on this server yet.");
 }

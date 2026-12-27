@@ -40,26 +40,25 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// How soon files that could not be fetched are tried again.
-pub(super) const RETRY: Duration = Duration::from_secs(30);
 const CHUNK: usize = 1 << 20;
 /// How many blobs a round fetches at once over a peer's connection, which
 /// takes 100 streams. Each one that is not small holds three files open.
 const MAX_FETCHES: usize = 16;
 
 /// The peers to ask for a file, in order. A peer that could not be dialled
-/// comes last, and not at all within `RETRY` of that: each dial of a machine
+/// comes last, and not at all within `retry` of that: each dial of a machine
 /// that is off takes `OPEN_TIMEOUT`, which every file would otherwise wait.
 pub(super) fn peers_to_ask(
     peers: &[EndpointAddr],
     down: &HashMap<EndpointId, Instant>,
     now: Instant,
+    retry: Duration,
 ) -> Vec<EndpointAddr> {
     let mut ask: Vec<EndpointAddr> = peers
         .iter()
         .filter(|peer| {
             down.get(&peer.id)
-                .is_none_or(|at| now.saturating_duration_since(*at) >= RETRY)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= retry)
         })
         .cloned()
         .collect();
@@ -155,7 +154,9 @@ impl Fetcher {
 
         let peers = {
             let (down, now) = (self.dials.failed(), Instant::now());
-            watched::read_sent(&self.shared.peers, |peers| peers_to_ask(peers, &down, now))
+            watched::read_sent(&self.shared.peers, |peers| {
+                peers_to_ask(peers, &down, now, self.parts.pace.retry)
+            })
         };
         let mut last = None;
 
@@ -245,7 +246,7 @@ impl Fetcher {
         let target = peer.clone();
 
         self.dials
-            .to(peer, move || async move {
+            .to(peer, self.parts.pace.retry, move || async move {
                 let id = target.id;
                 timeout(OPEN_TIMEOUT, endpoint.connect(target, iroh_blobs::ALPN))
                     .await
@@ -290,10 +291,11 @@ impl Dials {
     }
 
     /// The connection to `peer`: the open one, the dial `dial` makes, or the
-    /// dial another fetch started. Not at all within `RETRY` of a failed dial.
+    /// dial another fetch started. Not at all within `retry` of a failed dial.
     pub(super) async fn to<Dialing>(
         &self,
         peer: &EndpointAddr,
+        retry: Duration,
         dial: impl FnOnce() -> Dialing,
     ) -> Result<Connection>
     where
@@ -313,7 +315,7 @@ impl Dials {
                         _ => None,
                     };
 
-                    if failed.is_some_and(|at| Instant::now().saturating_duration_since(at) < RETRY)
+                    if failed.is_some_and(|at| Instant::now().saturating_duration_since(at) < retry)
                     {
                         bail!("{} did not answer a moment ago", peer.id);
                     }

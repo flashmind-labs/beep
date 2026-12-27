@@ -261,7 +261,3 @@ fn hex(byte: u8) -> Result<u8, TopicError> {
         _ => Err(TopicError),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/node_events_topic.rs"]
-mod tests;

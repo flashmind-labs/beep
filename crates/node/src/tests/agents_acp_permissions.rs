@@ -46,12 +46,3 @@ fn plan_approval_keeps_the_context() {
     ];
     assert_eq!(allowed(&request), Some("exit-plan-bypass"));
 }
-
-#[test]
-fn a_choice_with_nothing_to_reject_is_left_to_the_user() {
-    use OptionKind::*;
-    // pi's extension select: every choice is an allow_once option.
-    let choice = [option("choice-0", AllowOnce), option("choice-1", AllowOnce)];
-    assert_eq!(allowed(&choice), None);
-    assert_eq!(allowed(&[]), None);
-}

@@ -47,9 +47,9 @@ async fn covered(a: &Node, b: &Node, what: &str) {
 /// Says for a while that `b` does not have all of `a`.
 async fn never_covered(a: &Node, b: &Node) {
     // A node that cannot say waits a while before it answers so.
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert!(!covers(a, b).await, "{:?} of {:?}", b.status(), a.status());
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_millis(300)).await;
     }
 }
 

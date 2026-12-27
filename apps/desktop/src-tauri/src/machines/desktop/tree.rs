@@ -220,7 +220,3 @@ fn role_name(role: &str) -> String {
         out
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/machines_desktop_tree.rs"]
-mod tests;

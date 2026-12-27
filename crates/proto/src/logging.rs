@@ -413,7 +413,3 @@ fn date(day: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
 }
-
-#[cfg(test)]
-#[path = "tests/logging.rs"]
-mod tests;

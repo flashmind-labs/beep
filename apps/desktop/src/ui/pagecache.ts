@@ -33,11 +33,6 @@ export const REFRESH_MS = 3 * 60_000;
 /// the code host, and change as agents start, so they read sooner.
 const MACHINE_REFRESH_MS = 60_000;
 
-/// Opening a project reads what the mesh keeps of its code host (pull
-/// requests, issues, runs) again once it is this old, so an issue closed or a
-/// run started since shows.
-export const SWITCH_MS = 20_000;
-
 /// Data no topic reports changes for is read again on opening once it is
 /// this old; data a topic covers waits for its change.
 export const UNWATCHED_MS = 5 * 60_000;

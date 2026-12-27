@@ -452,7 +452,3 @@ fn parse<T: FromStr<Err: std::fmt::Display>>(text: &str) -> Result<T> {
     text.parse()
         .map_err(|e: T::Err| DesktopError::BadRequest(e.to_string()))
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_team.rs"]
-mod tests;

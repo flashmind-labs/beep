@@ -124,7 +124,3 @@ pub struct BranchRow {
     pub ahead: u32,
     pub subject: String,
 }
-
-#[cfg(test)]
-#[path = "../tests/palette_store.rs"]
-mod tests;

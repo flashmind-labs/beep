@@ -348,7 +348,3 @@ fn agy_plan(data: &Value, at: u64) -> Option<PlanUsage> {
         at,
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_plans.rs"]
-mod tests;

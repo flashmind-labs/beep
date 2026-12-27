@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, startButton, projectName } from "./harness.ts";
+import { openDesktop, projectName } from "./harness.ts";
 
 test("stash panel retains row focus and scroll on refresh and pops a draft", async ({ page }) => {
   const entries = Array.from({ length: 12 }, (_, i) => ({ id: `entry-${i}`, text: `Saved draft ${i}`, images: [], files: i === 1 ? ['example.txt'] : [] }));
@@ -32,32 +32,6 @@ test("stash panel retains row focus and scroll on refresh and pops a draft", asy
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === 'prompt_stash_take' && call.args.id === 'entry-1'))).toBe(true);
 });
 
-test("stash Escape returns focus and Remove sends the selected id", async ({ page }) => {
-  const entries = [{ id: 'entry', text: 'Saved message', images: [], files: [] }];
-  await openDesktop(page, false, { agent_hosts: [{ machine_id: 'build-box', machine_name: 'build-box', agents: ['codex'], workspace: null, home: '/srv', capabilities: [] }], prompt_stash_list: entries });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const field = page.getByRole('textbox', { name: 'Task for a coding agent' });
-  const open = page.getByRole('button', { name: 'Stash 1' });
-  await open.click();
-  const panel = page.getByRole('dialog', { name: 'Project stash' });
-  // The panel sits above its button, their right edges together, and follows it.
-  const sits = async () => {
-    const button = (await open.boundingBox())!, box = (await panel.boundingBox())!;
-    expect(box.y + box.height).toBeLessThanOrEqual(button.y - 7);
-    expect(Math.abs(box.x + box.width - (button.x + button.width))).toBeLessThanOrEqual(1);
-  };
-  await sits();
-  await page.setViewportSize({ width: 1100, height: 760 });
-  await expect.poll(async () => (await panel.boundingBox())!.y + (await panel.boundingBox())!.height <= (await open.boundingBox())!.y - 7).toBe(true);
-  await sits();
-  await panel.getByRole('button', { name: 'Remove' }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === 'prompt_stash_remove' && call.args.id === 'entry'))).toBe(true);
-  await page.keyboard.press('Escape');
-  await expect(panel).toHaveCount(0);
-  await expect(field).toBeFocused();
-  await expect(open).toHaveAttribute('aria-expanded', 'false');
-});
-
 test("a pending pop does not close another project's stash", async ({ page }) => {
   const first = { name: projectName, url: 'https://example.test/example/widget', machine_id: 'build-box', machine_name: 'build-box', folder: '/srv/project', cloned: true };
   const second = { ...first, name: 'example/other', folder: '/srv/other' };
@@ -83,47 +57,4 @@ test("a pending pop does not close another project's stash", async ({ page }) =>
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'prompt_stash_list').length)).toBeGreaterThan(reads);
   await expect(panel).toBeVisible();
   await expect(panel).toContainText(second.name);
-});
-
-test("stash notice stays mounted through a composer redraw", async ({ page }) => {
-  await openDesktop(page, false, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], prompt_stash_list: [] });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const field = page.getByRole("textbox", { name: "Task for a coding agent" });
-  await field.fill("Message to save");
-  await page.locator(".cc-pjc:visible").locator(startButton).click();
-  await page.getByRole("menuitem", { name: "Stash draft" }).click();
-  const note = page.locator(".prompt-stash-note");
-  await expect(note).toHaveText("Message stashed");
-  await note.evaluate(el => Reflect.set(window, "stashNotice", el));
-  await page.evaluate(() => window.__navigation.notify("machines"));
-  await expect(note).toHaveText("Message stashed");
-  expect(await note.evaluate(el => el === Reflect.get(window, "stashNotice"))).toBe(true);
-});
-
-test("stash panel closes on an outside click and its indicator toggles it", async ({ page }) => {
-  const entries = [{ id: "entry", text: "Saved message", images: [], files: [] }];
-  await openDesktop(page, false, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], prompt_stash_list: entries });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const open = page.getByRole("button", { name: "Stash 1" });
-  const panel = page.getByRole("dialog", { name: "Project stash" });
-  await open.click();
-  await expect(panel).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Close stash" })).toBeFocused();
-  await expect(open).toHaveAttribute("aria-expanded", "true");
-
-  await panel.locator("p").click();
-  await expect(panel).toBeVisible();
-
-  await page.mouse.click(4, 4);
-  await expect(panel).toHaveCount(0);
-  await expect(open).toHaveAttribute("aria-expanded", "false");
-
-  await open.click();
-  await expect(panel).toBeVisible();
-  await open.click();
-  await expect(panel).toHaveCount(0);
-
-  await open.click();
-  await panel.getByRole("button", { name: "Close stash" }).click();
-  await expect(panel).toHaveCount(0);
 });

@@ -246,7 +246,3 @@ fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
         _ => earlier,
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_transcripts.rs"]
-mod tests;

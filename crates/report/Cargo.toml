@@ -24,4 +24,4 @@ url.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net"] }

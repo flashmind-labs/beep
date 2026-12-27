@@ -149,14 +149,4 @@ impl Occupancy {
 
         seen
     }
-
-    /// The read of every store now running, for a test.
-    #[cfg(test)]
-    pub(crate) fn reading_now(&self) -> Option<Arc<super::sighted::ReadInFlight>> {
-        lock(&self.0.reading.running).upgrade()
-    }
 }
-
-#[cfg(test)]
-#[path = "../tests/occupancy_sighted.rs"]
-mod tests;

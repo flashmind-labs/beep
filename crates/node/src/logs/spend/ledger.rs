@@ -486,7 +486,3 @@ mod entries {
         Vec::<(K, V)>::deserialize(from).map(|entries| entries.into_iter().collect())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_spend_ledger.rs"]
-mod tests;

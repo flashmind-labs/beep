@@ -299,7 +299,3 @@ async fn read_branches(app: &App) {
     rows.sort_by(|a, b| (&a.project, &a.name).cmp(&(&b.project, &b.name)));
     store.update(app, |lists| lists.branches = Some(rows));
 }
-
-#[cfg(test)]
-#[path = "../tests/palette_lists.rs"]
-mod tests;

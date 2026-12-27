@@ -236,7 +236,3 @@ fn installs() -> bool {
 
     true
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_this_mac.rs"]
-mod tests;

@@ -120,9 +120,11 @@ impl Provision {
     pub fn start(self: &Arc<Self>) -> AbortOnDropHandle<()> {
         let provision = self.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
+            let downloads = !crate::under_test();
             let checks = provision.clone();
-            let checks = tokio::spawn(async move { checks.check_loop().await });
-            let _checks = AbortOnDropHandle::new(checks);
+            let _checks = downloads.then(|| {
+                AbortOnDropHandle::new(tokio::spawn(async move { checks.check_loop().await }))
+            });
             // Tokens wait for the mesh: a node that stopped while they
             // were revoked must not keep using them.
             provision.configure_teacli().await;
@@ -141,7 +143,7 @@ impl Provision {
                 Err(e) => log::warn!("installing agent skills failed: {e}"),
             }
 
-            if provision.install_tools().await {
+            if downloads && provision.install_tools().await {
                 provision.configure_teacli().await;
                 provision.notify_changed();
                 provision.recheck.notify_one();

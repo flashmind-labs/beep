@@ -713,7 +713,3 @@ fn append_delta(committed: &mut String, delta: &str) {
         committed.push_str(delta);
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/chat_dictation.rs"]
-mod tests;

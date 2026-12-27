@@ -218,4 +218,3 @@ test("a pasted image crosses once, with the message, and is not uploaded", async
   expect(all.filter(call => call.command === "agent_upload_send")).toEqual([]);
   await expect(page.locator(".dcoderen.user").first()).toContainText("Look");
 });
-

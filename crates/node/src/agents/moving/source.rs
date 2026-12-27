@@ -326,7 +326,7 @@ pub(super) async fn cancel(env: &Env, id: &SessionId, at: u64, to: EndpointId) -
 
 /// Whether the old target landed or rolled back. Silence keeps the source closed.
 async fn target_outcome(env: &Env, id: &SessionId, at: u64, to: EndpointId) -> Option<Target> {
-    timeout(ASK_WITHIN, async {
+    timeout(crate::pause(ASK_WITHIN), async {
         loop {
             match outcome(env, to, id, at).await {
                 Ok(ended) => return ended,

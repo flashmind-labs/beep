@@ -172,7 +172,3 @@ async fn agent_releases(packages: &BTreeSet<&'static str>) -> Releases {
 
     releases.clone()
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_tool_updates.rs"]
-mod tests;

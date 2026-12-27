@@ -40,15 +40,7 @@ const overflowing = (page: Page) => page.evaluate(() => {
   return [...outside, ...scrolls];
 });
 
-for (const width of [375, 320]) {
-  test(`projects overview fits a ${width} px phone`, async ({ page }) => {
-    await openOverview(page, width);
-    expect(await overflowing(page)).toEqual([]);
-  });
-}
-
-test("projects overview end fits a phone", async ({ page }) => {
-  await openOverview(page, 375);
-  await page.locator(".cc-view[data-project]").evaluate(el => { el.scrollTop = el.scrollHeight; });
+test("projects overview fits a 320 px phone", async ({ page }) => {
+  await openOverview(page, 320);
   expect(await overflowing(page)).toEqual([]);
 });

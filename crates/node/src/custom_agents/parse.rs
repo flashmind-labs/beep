@@ -347,7 +347,3 @@ fn strip_jsonc(text: &str) -> String {
 
     out
 }
-
-#[cfg(test)]
-#[path = "../tests/custom_agents_parse.rs"]
-mod tests;

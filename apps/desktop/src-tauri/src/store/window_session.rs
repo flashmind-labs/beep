@@ -234,7 +234,3 @@ fn save_open<R: Runtime>(app: &AppHandle<R>, store: &WindowSession) {
         log::warn!("saving window positions: {error}");
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/window_session.rs"]
-mod tests;

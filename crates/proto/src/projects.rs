@@ -458,7 +458,3 @@ pub struct CreateProject {
     pub machine_ids: Vec<String>,
     pub folders: Vec<ProjectFolder>,
 }
-
-#[cfg(test)]
-#[path = "tests/projects_imported.rs"]
-mod imported_tests;

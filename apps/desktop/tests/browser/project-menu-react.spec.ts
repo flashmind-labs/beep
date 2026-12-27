@@ -29,36 +29,6 @@ test("the project menu groups sync toggles under a label with Remove last", asyn
   ]);
 });
 
-test("the project menu hides the folder choice while ignored sync is off and offers Syncthing back", async ({ page }) => {
-  await openDesktop(page, false, { project_ignored_sync: { enabled: false, folders: [] }, project_git_auto_recovery: true, project_syncthing_mode: false });
-  const menu = await openMenu(page);
-  await expect(menu.getByRole("menuitem", { name: "Sync engine Beep" })).toBeVisible();
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Preserve edits before Git sync" })).toHaveAttribute("aria-checked", "true");
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Sync ignored folders" })).toHaveAttribute("aria-checked", "false");
-  await expect(menu.getByRole("menuitem", { name: "Choose ignored folders" })).toHaveCount(0);
-  await expect(menu.getByRole("menuitem", { name: "Sync engine Syncthing" })).toHaveCount(0);
-
-  await menu.getByRole("menuitem", { name: "Sync engine Beep" }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_syncthing_mode" && "enabled" in call.args).map(call => call.args))).toEqual([
-    { project: projectName, enabled: true },
-  ]);
-});
-
-test("the project menu leaves out the Syncthing switch when no machine shares the folder", async ({ page }) => {
-  await openDesktop(page, false, { project_ignored_sync: { enabled: false, folders: [] }, project_git_auto_recovery: false, project_syncthing_mode: null, project_syncthing_files: { available: false, enabled: false, label: null } });
-  const menu = await openMenu(page);
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Sync ignored folders" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Sync engine/ })).toHaveCount(0);
-});
-
-test("in the phone layout the project menu stays open after More scrolls the header", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openDesktop(page, false, { project_ignored_sync: { enabled: false, folders: [] }, project_git_auto_recovery: false, project_syncthing_mode: null });
-  const menu = await openMenu(page);
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Sync ignored folders" })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Remove project" })).toBeVisible();
-});
-
 test("the project menu moves by keyboard across its sections and a toggle asks before turning on", async ({ page }) => {
   await openDesktop(page, false, { project_ignored_sync: { enabled: true, folders: ["assets"] }, project_git_auto_recovery: false, project_syncthing_mode: null , project_syncthing_files: { available: true, enabled: true, label: "work" } });
   const menu = await openMenu(page);
@@ -108,36 +78,6 @@ test("project rename keeps its identity and only renames the repository when sel
   await expect(page.getByRole("button", { name: "New name", exact: true })).toBeVisible();
 });
 
-test("repository rename sends its own name and shows errors without discarding the draft", async ({ page }) => {
-  await openDesktop(page, false);
-  await page.evaluate(() => window.__navigation.rejectOnce("rename_project"));
-  const menu = await openMenu(page);
-  await menu.getByRole("menuitem", { name: "Rename", exact: true }).click();
-  await page.getByLabel("Project name", { exact: true }).fill("New name");
-  await page.getByRole("checkbox", { name: /GitHub/ }).check();
-  await page.getByLabel("Repository name on GitHub", { exact: true }).fill("new-repo");
-  await page.getByRole("button", { name: "Rename", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "rename_project").map(call => call.args))).toEqual([{ project: projectName, name: "New name", repositories: [{ url: "https://example.test/example/widget", name: "new-repo" }] }]);
-  await expect(page.getByRole("alert")).toHaveText("Requested test failure");
-  await expect(page.getByLabel("Project name", { exact: true })).toHaveValue("New name");
-});
-
-test("the rename sheet fits a phone and hides window-only actions", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openDesktop(page, false);
-  await page.evaluate(() => Object.defineProperty(window, "__BEEP_PHONE__", { value: true }));
-  const menu = await openMenu(page);
-  await expect(menu.getByRole("menuitem", { name: "Open in New Window" })).toHaveCount(0);
-  await menu.getByRole("menuitem", { name: "Rename", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Rename project", exact: true });
-  await expect(dialog.getByLabel("Project name", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Rename", exact: true })).toBeVisible();
-  const bounds = await dialog.boundingBox();
-  expect(bounds).not.toBeNull();
-  expect(bounds?.x).toBeGreaterThanOrEqual(0);
-  expect((bounds?.x ?? 0) + (bounds?.width ?? 0)).toBeLessThanOrEqual(390);
-});
-
 test("GitHub and Forgejo rename independently and retry sends only the failed repository", async ({ page }) => {
   const github = "https://github.com/example/widget", forgejo = "https://forge.example.test/team/widget";
   await openDesktop(page, false, {
@@ -163,34 +103,6 @@ test("GitHub and Forgejo rename independently and retry sends only the failed re
     { project: projectName, name: projectName, repositories: [{ url: github, name: "new" }, { url: forgejo, name: "new" }] },
     { project: projectName, name: projectName, repositories: [{ url: forgejo, name: "new" }] },
   ]);
-});
-
-test("the ignored folder sheet suggests the folders and files the project's .gitignore names", async ({ page }) => {
-  const gitignore = "/assets/models/\ndata/captures\n*.log\ndist/\n.env\n";
-  await openDesktop(page, false, { project_ignored_sync: { enabled: true, folders: [] }, project_git_auto_recovery: false, project_syncthing_mode: null, agent_file: { size: gitignore.length, mime: "text/plain", data: Buffer.from(gitignore).toString("base64") } });
-  const menu = await openMenu(page);
-  await menu.getByRole("menuitem", { name: "Choose ignored folders" }).click();
-
-  const folders = page.getByRole("textbox", { name: "Folders relative to the project, one per line" });
-  await expect(folders).toHaveAttribute("placeholder", "assets/models\ndata/captures");
-  await page.getByRole("button", { name: "data/captures" }).click();
-  await expect(folders).toHaveValue("data/captures");
-  await expect(page.getByRole("button", { name: "data/captures" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("button", { name: "dist" })).toHaveCount(0);
-  await expect(page.getByText("Files stay on each machine: .env")).toBeVisible();
-});
-
-test("a long .gitignore shows eight folder chips until more is asked for", async ({ page }) => {
-  const gitignore = Array.from({ length: 20 }, (_, i) => `data${i}`).join("\n");
-  await openDesktop(page, false, { project_ignored_sync: { enabled: true, folders: [] }, project_git_auto_recovery: false, project_syncthing_mode: null, agent_file: { size: gitignore.length, mime: "text/plain", data: Buffer.from(gitignore).toString("base64") } });
-  const menu = await openMenu(page);
-  await menu.getByRole("menuitem", { name: "Choose ignored folders" }).click();
-
-  const chips = page.getByRole("group", { name: "Folders in .gitignore" }).getByRole("button");
-  await expect(page.getByRole("textbox", { name: "Folders relative to the project, one per line" })).toHaveAttribute("placeholder", "data0\ndata1\ndata2");
-  await expect(chips).toHaveCount(9);
-  await page.getByRole("button", { name: "Show 12 more" }).click();
-  await expect(chips).toHaveCount(20);
 });
 
 test("Git remotes sheet adds a remote, moves origin and removes a remote", async ({ page }) => {

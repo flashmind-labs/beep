@@ -122,7 +122,3 @@ fn absorb(item: &mut GitItem, other: GitItem) {
         item.review = other.review;
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_board.rs"]
-mod tests;

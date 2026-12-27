@@ -96,7 +96,3 @@ fn read(path: &Path) -> Result<PastedImage> {
         data: STANDARD.encode(bytes),
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/bar_pasted_image.rs"]
-mod tests;

@@ -33,9 +33,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
 
-/// Set, the node binds with no relay and no discovery service. For tests
-/// that run nodes side by side; a real node must not set it.
-const NO_RELAY: &str = "BEEP_NODE_NO_RELAY";
 /// How long a stopping node waits for its agent sessions to close. The stop
 /// steps add up to under the 10 s the command line gives a stop before it
 /// exits anyway.
@@ -52,16 +49,18 @@ pub async fn serve(
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let traffic = Traffic::default();
-    let relays_off = std::env::var_os(NO_RELAY).is_some();
+    let under_test = crate::under_test();
     crate::agents::watch_ports();
 
-    if relays_off {
-        log::warn!("{NO_RELAY} is set: no relay, no discovery (for tests only)");
+    if under_test {
+        log::warn!(
+            "BEEP_NODE_TEST is set: no relay, discovery, downloads or disk flush (for tests only)"
+        );
     }
 
     let builder = || {
         // Tests run nodes side by side on one machine, without relays.
-        let preset = if relays_off {
+        let preset = if under_test {
             Endpoint::builder(presets::Minimal)
         } else {
             Endpoint::builder(presets::N0).dns_resolver(beep_proto::dns::resolver())

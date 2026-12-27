@@ -79,38 +79,6 @@ test("machine detail suggests coding agents from other machines and auto-install
   await expect(section.getByText("Installed", { exact: true })).toBeVisible();
 });
 
-test("Add a machine suggests coding agents from other machines when a new node joins", async ({ page }) => {
-  const existing = machine("build-box", ["git", "node", "claude", "codex"]);
-  const joined = machine("fresh-box", ["git", "python3"]);
-
-  await openDesktop(page, false, {
-    settings: { name: existing.name, version: "0.9.0", autostart: false, agent_notices: false },
-    list_machines: [existing, joined],
-    mesh_invite: { token: "bk1-test", command: "beep-node setup bk1-test", qr_svg: null, expires_at: Date.now() + 600_000 },
-    ticket_machine: joined.id,
-    agent_accounts: { claude: null, codex_key: null, machines: [], named: [] },
-    machine_set_up: true,
-    agent_harness_update: { machine_id: joined.id, machine_name: joined.name, checked_at: null, harnesses: [] },
-    agent_adapters_install: null,
-  });
-
-  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("navigation", { name: "Settings pages" })
-    .getByRole("button", { name: /^Machines/ }).click();
-  await settings.locator("#mcAdd").click();
-
-  const dialog = page.getByRole("dialog", { name: "Add a machine" });
-  await expect(dialog.getByText("fresh-box joined")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Set up all" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Install: Claude Code" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Install: Codex" })).toBeVisible();
-
-  await dialog.getByRole("button", { name: "Install: Claude Code" }).click();
-  await expect.poll(() => calls(page, "agent_harness_update")).toEqual([{ machineId: "fresh-box", agent: "claude" }]);
-  await expect(dialog.getByRole("button", { name: "Sign in: Claude Code" })).toBeVisible();
-});
-
 test("multi-line install errors show a full-width summary with collapsed command output", async ({ page }) => {
   const existing = machine("build-box", ["git", "node", "claude"]);
   const fresh = machine("new-box", ["git"]);

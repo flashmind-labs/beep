@@ -435,7 +435,3 @@ fn open_metrics(path: &Path) -> Result<Option<MetricsFile>> {
 
     Ok(Some(BufReader::new(file.take(size))))
 }
-
-#[cfg(test)]
-#[path = "../tests/link_metrics.rs"]
-mod tests;

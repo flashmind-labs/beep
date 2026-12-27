@@ -212,7 +212,3 @@ fn programs(path: Option<OsString>, home: Option<&Path>) -> String {
     text.push_str(&format!("PATH\n  {}\n", path.to_string_lossy()));
     text
 }
-
-#[cfg(all(test, unix))]
-#[path = "../tests/link_report.rs"]
-mod tests;

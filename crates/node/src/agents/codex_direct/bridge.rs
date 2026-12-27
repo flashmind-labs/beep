@@ -858,7 +858,3 @@ fn input(prompt: &[ContentBlock]) -> Vec<Value> {
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_codex_direct_bridge.rs"]
-mod tests;

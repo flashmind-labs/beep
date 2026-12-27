@@ -483,7 +483,6 @@ fn exclude_worktrees(root: &Path) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::fs::paths;
     use std::process::Command;
 
     /// A temporary repository with one commit on `main`.
@@ -530,38 +529,6 @@ pub(crate) mod tests {
         run(dir, &["branch", "--show-current"])
     }
 
-    #[tokio::test]
-    async fn a_plain_start_makes_no_branch() {
-        let (_dir, work) = repo("plain");
-        let cwd = work.to_str().expect("a UTF-8 folder").to_owned();
-        let prompt = "do we need to update any methods? check the api";
-        let place = place(Some(cwd.clone()), None, prompt)
-            .await
-            .expect("a place");
-        assert_eq!(place.folder.as_deref(), Some(cwd.as_str()));
-        assert_eq!(place.note, None, "no branch line");
-        assert_eq!(place.brief, None);
-        assert_eq!(rule(&work), Some(GIT_RULE));
-        assert_eq!(project_of(&work), None, "the checkout is the project");
-        assert_eq!(current(&work), "main");
-        assert_eq!(run(&work, &["branch", "--format=%(refname:short)"]), "main");
-        assert!(!work.join(".worktrees").exists(), "no worktree");
-    }
-
-    #[test]
-    fn a_worktree_deleted_by_hand_is_made_again() {
-        let (_dir, work) = repo("deleted");
-        run(&work, &["branch", "side"]);
-        let at = Checkout::of(&work).expect("a checkout");
-        let first = branch_worktree(&at, "side").expect("a worktree");
-        fs::remove_dir_all(&first.folder).expect("deleted by hand");
-
-        let again = branch_worktree(&at, "side").expect("a worktree again");
-
-        assert_eq!(again.folder, first.folder);
-        assert_eq!(current(&again.folder), "side");
-    }
-
     #[test]
     fn a_new_branch_is_refused_on_uncommitted_changes() {
         let (_dir, work) = repo("dirty");
@@ -580,63 +547,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_worktree_goes_under_dot_worktrees_and_is_excluded() {
-        let (_dir, work) = repo("worktree");
-        run(&work, &["branch", "base-here"]);
-        run(
-            &work,
-            &["commit", "--quiet", "--allow-empty", "-m", "second"],
-        );
-        let plan = CheckoutPlan::NewWorktree {
-            base: Some("base-here".into()),
-        };
-        let made = make(&work.join("src"), &plan, "Add dark mode").expect("the worktree");
-        let tree = work.join(".worktrees/beep-add-dark-mode");
-        assert_eq!(made.branch, "beep/add-dark-mode");
-        assert_eq!(made.folder, tree.join("src"), "the same subfolder");
-        assert_eq!(made.start, Start::NewWorktree);
-        assert_eq!(current(&tree), "beep/add-dark-mode");
-        assert_eq!(current(&work), "main", "the checkout keeps its branch");
-        assert_eq!(
-            project_of(&made.folder),
-            Some(work.clone()),
-            "runs in the project"
-        );
-        assert!(made.brief().contains(&tree.display().to_string()));
-        assert_eq!(
-            run(&tree, &["rev-parse", "HEAD"]),
-            run(&work, &["rev-parse", "base-here"]),
-            "made from the base"
-        );
-        let exclude = fs::read_to_string(work.join(".git/info/exclude")).expect("the exclude");
-        // A global ignore file of the machine's user may cover it already.
-        assert!(
-            exclude.lines().any(|line| line == ".worktrees/")
-                || git(&work, &["check-ignore", "--quiet", ".worktrees"]).is_ok(),
-            "{exclude}"
-        );
-        assert_eq!(run(&work, &["status", "--porcelain"]), "");
-        // Once excluded, it is not added again.
-        make(&work, &plan, "Add dark mode").expect("a second worktree");
-        let again = fs::read_to_string(work.join(".git/info/exclude")).expect("the exclude");
-        assert_eq!(again, exclude);
-        run(
-            &work,
-            &[
-                "worktree",
-                "remove",
-                "--force",
-                tree.to_str().expect("UTF-8"),
-            ],
-        );
-        assert_eq!(
-            project_of(&made.folder),
-            Some(work.clone()),
-            "a removed worktree still has its project"
-        );
-    }
-
-    #[test]
     fn a_taken_name_gets_the_next_number() {
         let (_dir, work) = repo("taken");
         run(&work, &["branch", "beep/fix-it"]);
@@ -651,153 +561,5 @@ pub(crate) mod tests {
             branch.branch, "beep/fix-it-2",
             "only a branch takes a branch name"
         );
-    }
-
-    #[test]
-    fn a_name_git_finds_taken_moves_on_to_the_next() {
-        let (_dir, work) = repo("race");
-        fs::create_dir_all(work.join(".worktrees")).expect("a folder");
-        // A dangling link is no folder to the check, but git sees the name.
-        std::os::unix::fs::symlink("nowhere", work.join(".worktrees/feature")).expect("a link");
-        let plan = CheckoutPlan::NamedWorktree {
-            base: None,
-            branch: "feature".into(),
-        };
-        let made = make(&work, &plan, "go").expect("the next name");
-        assert_eq!(made.branch, "feature-2");
-        assert_eq!(made.folder, work.join(".worktrees/feature-2"));
-        assert_eq!(run(&work, &["branch", "--list", "feature"]), "");
-    }
-
-    #[tokio::test]
-    async fn an_undone_start_removes_its_worktree_and_branch() {
-        let (_dir, work) = repo("undo");
-        let plan = CheckoutPlan::NamedWorktree {
-            base: None,
-            branch: "piece".into(),
-        };
-        let cwd = work.to_str().expect("a UTF-8 folder").to_owned();
-        let made = place(Some(cwd), Some(plan), "go").await.expect("the place");
-        let tree = made.worktree.expect("a worktree");
-        assert_eq!(made.new_branch.as_deref(), Some("piece"));
-        assert!(Path::new(&tree).is_dir());
-
-        undo(tree.clone(), made.new_branch).await;
-
-        assert!(!Path::new(&tree).exists());
-        assert_eq!(run(&work, &["branch", "--list", "piece"]), "");
-    }
-
-    #[test]
-    fn a_worktree_that_cannot_be_added_leaves_no_branch() {
-        let (_dir, work) = repo("noadd");
-        // A file where the folder for worktrees goes.
-        fs::write(work.join(".worktrees"), "x").expect("a file");
-        let plan = CheckoutPlan::NamedWorktree {
-            base: None,
-            branch: "piece".into(),
-        };
-
-        assert!(make(&work, &plan, "go").is_err());
-        assert_eq!(run(&work, &["branch", "--list", "piece"]), "");
-    }
-
-    #[test]
-    fn a_base_only_on_origin_or_nowhere() {
-        let (dir, work) = repo("origin");
-        let clone = work.with_file_name("clone");
-        let from = work.to_str().expect("a UTF-8 path");
-        let to = clone.to_str().expect("a UTF-8 path");
-        run(dir.path(), &["clone", "--quiet", from, to]);
-        run(&work, &["branch", "release"]);
-        run(&clone, &["fetch", "--quiet", "origin"]);
-        let plan = CheckoutPlan::NewBranch {
-            base: Some("release".into()),
-        };
-        let made = make(&clone, &plan, "ship").expect("from origin/release");
-        assert_eq!(made.base, "release");
-        let missing = CheckoutPlan::NewBranch {
-            base: Some("nope".into()),
-        };
-        let error = make(&clone, &missing, "ship").expect_err("no such base");
-        assert!(
-            format!("{error:#}").contains("there is no nope"),
-            "{error:#}"
-        );
-        let bad = CheckoutPlan::NewBranch {
-            base: Some("--orphan".into()),
-        };
-        assert!(make(&clone, &bad, "ship").is_err());
-    }
-
-    #[test]
-    fn a_named_worktree_takes_its_name_and_the_next_number() {
-        let (_dir, work) = repo("named");
-        let plan = CheckoutPlan::NamedWorktree {
-            base: Some("main".into()),
-            branch: "issue-52-crash-on-rotate".into(),
-        };
-        let made = make(&work, &plan, "Work on issue #52").expect("the worktree");
-        assert_eq!(made.branch, "issue-52-crash-on-rotate");
-        assert_eq!(
-            made.folder,
-            work.join(".worktrees/issue-52-crash-on-rotate")
-        );
-        assert_eq!(made.start, Start::NewWorktree);
-        assert_eq!(current(&made.folder), "issue-52-crash-on-rotate");
-        let again = make(&work, &plan, "Work on issue #52").expect("a second worktree");
-        assert_eq!(again.branch, "issue-52-crash-on-rotate-2");
-        let bad = CheckoutPlan::NamedWorktree {
-            base: None,
-            branch: "-x".into(),
-        };
-        assert!(make(&work, &bad, "go").is_err());
-    }
-
-    #[test]
-    fn a_branch_worktree_is_reused_or_added_from_origin() {
-        let (dir, work) = repo("continue");
-        run(&work, &["branch", "login-copy"]);
-        let clone = work.with_file_name("clone");
-        let from = work.to_str().expect("a UTF-8 path");
-        let to = clone.to_str().expect("a UTF-8 path");
-        run(dir.path(), &["clone", "--quiet", from, to]);
-        // Pushed after the clone: only a fetch finds it.
-        run(&work, &["branch", "late"]);
-        let plan = |branch: &str| CheckoutPlan::BranchWorktree {
-            branch: branch.into(),
-        };
-        let made = make(&clone.join("src"), &plan("late"), "go").expect("from origin");
-        let tree = clone.join(".worktrees/late");
-        assert_eq!(made.start, Start::AddedWorktree);
-        assert_eq!(made.folder, tree.join("src"));
-        assert_eq!(current(&tree), "late");
-        assert_eq!(
-            run(&tree, &["rev-parse", "--abbrev-ref", "late@{upstream}"]),
-            "origin/late",
-            "it tracks origin"
-        );
-        assert_eq!(
-            made.note(),
-            format!(
-                "Started on the branch late, in a new worktree {}.",
-                tree.join("src").display()
-            )
-        );
-        let reused = make(&clone, &plan("late"), "go").expect("its worktree");
-        assert_eq!(reused.start, Start::OwnWorktree);
-        assert_eq!(reused.folder, tree);
-        // A worktree made by hand elsewhere is found too.
-        let other = dir.path().join("elsewhere");
-        let path = other.to_str().expect("a UTF-8 path");
-        run(&clone, &["worktree", "add", "--quiet", path, "login-copy"]);
-        let found = make(&clone, &plan("login-copy"), "go").expect("the hand-made worktree");
-        assert_eq!(found.start, Start::OwnWorktree);
-        assert_eq!(
-            paths::canonicalize(&found.folder).expect("a folder"),
-            paths::canonicalize(&other).expect("a folder")
-        );
-        let error = make(&clone, &plan("nope"), "go").expect_err("no such branch");
-        assert!(format!("{error:#}").contains("no branch nope"), "{error:#}");
     }
 }

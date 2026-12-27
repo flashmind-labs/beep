@@ -398,7 +398,3 @@ pub(crate) fn claude_rate_limit(info: &Value) -> Vec<LimitWindow> {
         .into_iter()
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_usage.rs"]
-mod tests;

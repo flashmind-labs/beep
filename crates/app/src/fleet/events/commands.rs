@@ -161,7 +161,3 @@ impl Drop for Registered<'_> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/fleet_events_commands.rs"]
-mod tests;

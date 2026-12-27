@@ -438,7 +438,3 @@ fn no_connection(output: &str) -> bool {
     let output = output.to_lowercase();
     NO_CONNECTION.iter().any(|text| output.contains(text))
 }
-
-#[cfg(test)]
-#[path = "../tests/issues_gate.rs"]
-mod tests;

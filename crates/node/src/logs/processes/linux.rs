@@ -151,7 +151,3 @@ pub(crate) async fn ports(processes: &[Process]) -> HashMap<u32, Vec<u16>> {
 pub(crate) async fn snapshot() -> anyhow::Result<HashMap<u32, Process>> {
     Ok(tokio::task::spawn_blocking(snapshot_blocking).await??)
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_processes_linux.rs"]
-mod tests;

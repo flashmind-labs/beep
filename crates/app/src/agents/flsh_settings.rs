@@ -495,7 +495,3 @@ async fn vendor_endpoints(
         })
         .collect())
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_flsh_settings.rs"]
-mod tests;

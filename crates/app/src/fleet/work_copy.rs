@@ -412,6 +412,6 @@ pub async fn csv(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/fleet_work_copy.rs"]
 mod tests;

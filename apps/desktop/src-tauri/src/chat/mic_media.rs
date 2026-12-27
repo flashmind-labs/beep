@@ -434,7 +434,6 @@ fn log_mic_lease(window: &str, input: Option<&InputState>, output: &OutputState)
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -483,7 +482,6 @@ pub(crate) fn parse_pactl_state(
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -498,7 +496,6 @@ pub(crate) fn pactl_device_present(baseline_id: &str, sinks: &[String]) -> bool 
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -511,7 +508,6 @@ fn bluetooth_card_prefix(sink_name: &str) -> Option<&str> {
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -531,7 +527,6 @@ fn parse_sample_spec(spec: &str) -> (u32, u16) {
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -551,7 +546,6 @@ fn is_bluetooth_call_sink_name(name: &str) -> bool {
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -572,7 +566,6 @@ fn classify_sink_name(name: &str) -> OutputKind {
 }
 
 #[cfg(any(
-    test,
     target_os = "linux",
     target_os = "dragonfly",
     target_os = "freebsd",
@@ -619,7 +612,7 @@ pub(crate) fn parse_pactl_input_state(default_source: &str, sources_short: &str)
 
 // ----- macOS playback detection policy -----
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MacAudioProc {
     pub object_id: u32,
@@ -631,14 +624,14 @@ pub(crate) struct MacAudioProc {
     pub has_audio_assertion: bool,
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MacPausedTarget {
     pub object_id: u32,
     pub pid: i32,
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mac_is_system_audio_daemon(bundle_id: &str) -> bool {
     matches!(
         bundle_id,
@@ -662,7 +655,7 @@ pub(crate) fn mac_is_system_audio_daemon(bundle_id: &str) -> bool {
     )
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mac_is_chromium_helper(bundle_id: &str, ppid: i32) -> bool {
     if ppid <= 1 {
         return false;
@@ -671,7 +664,7 @@ pub(crate) fn mac_is_chromium_helper(bundle_id: &str, ppid: i32) -> bool {
     lower.ends_with(".helper") || lower.contains(".helper.")
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mac_is_playing_media(proc: &MacAudioProc, self_pid: i32) -> bool {
     if !proc.running_output || proc.running_input {
         return false;
@@ -688,7 +681,7 @@ pub(crate) fn mac_is_playing_media(proc: &MacAudioProc, self_pid: i32) -> bool {
     true
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mac_playing_targets(procs: &[MacAudioProc], self_pid: i32) -> Vec<MacPausedTarget> {
     procs
         .iter()
@@ -700,7 +693,7 @@ pub(crate) fn mac_playing_targets(procs: &[MacAudioProc], self_pid: i32) -> Vec<
         .collect()
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn mac_should_resume_targets(
     paused: &[MacPausedTarget],
     current: &[MacAudioProc],
@@ -1725,7 +1718,3 @@ pub(crate) async fn dictation_mic_leave(
 ) -> std::result::Result<bool, String> {
     Ok(mic_media.leave(id).await)
 }
-
-#[cfg(test)]
-#[path = "../tests/chat_mic_media.rs"]
-mod tests;

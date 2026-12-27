@@ -217,10 +217,6 @@ pub(crate) fn summary_note(text: &str) -> String {
     )
 }
 
-#[cfg(test)]
-#[path = "../tests/logs_window.rs"]
-mod tests;
-
 /// The end of a transcript, as `entries` reads it.
 #[derive(Debug)]
 pub(crate) struct Excerpt {

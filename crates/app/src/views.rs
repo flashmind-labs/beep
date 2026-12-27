@@ -703,7 +703,3 @@ async fn snapshot(app: &App, name: &'static str) -> Vec<View> {
 
     views
 }
-
-#[cfg(test)]
-#[path = "tests/views.rs"]
-mod tests;

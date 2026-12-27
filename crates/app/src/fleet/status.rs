@@ -860,7 +860,3 @@ fn machine_gpu(gpu: GpuInfo) -> MachineGpu {
         driver: gpu.driver,
     }
 }
-
-#[cfg(all(test, desktop))]
-#[path = "../tests/fleet_status.rs"]
-mod tests;

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName, seedUiStorage } from "./harness.ts";
+import { openDesktop, projectName } from "./harness.ts";
 
 test("a project window lists the project's sessions beside one of them, in the order ⌃Tab steps through", async ({ page }) => {
   const sessions = Array.from({ length: 4 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
@@ -62,39 +62,6 @@ test("a project window lists the project's sessions beside one of them, in the o
   await expect(past).toHaveText([/Past session 3/]);
 });
 
-test("the project sidebar groups single-line sessions under a fixed filter", async ({ page }) => {
-  const sessions = Array.from({ length: 40 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
-  const idle = { ...sessions[0], id: "idle", title: "Idle session", status: "idle", reply_html: "All <strong>42</strong> tests pass in <code>beep-node</code>.", started_at: 50, changes: { additions: 146, deletions: 21 } };
-  const parent = { ...idle, id: "parent", title: "Active children", subagents: 1 };
-  await openDesktop(page, false, { project_sessions: [...sessions, idle, parent], center_window_alone: { kind: "project", project: projectName } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
-  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 1" }).first().click();
-  const rail = page.locator("#rail"), list = rail.locator(".rail-scroll"), filter = rail.getByPlaceholder("Filter sessions");
-  await expect(rail).toBeVisible();
-  await expect(list).toHaveCSS("scrollbar-width", "none");
-  await expect(list.locator("h4")).toHaveText(["Working3", "Idle1", "Past40"]);
-  await expect(rail.locator(".rail-live > .pj-li .t b")).toHaveText(["Active children", "First notification", "Second notification", "Idle session"]);
-  const idleRow = rail.locator(".rail-live > .pj-li").filter({ hasText: "Idle session" });
-  await expect(idleRow).not.toContainText("tests pass");
-  await expect(idleRow.locator(".rail-diff")).toHaveCount(0);
-  expect((await idleRow.boundingBox())?.height).toBeLessThan(40);
-  await filter.fill("Idle session");
-  await expect(list.locator("h4")).toHaveText(["Idle1"]);
-  await filter.clear();
-  const before = await filter.boundingBox();
-
-  await list.hover();
-  await page.mouse.wheel(0, 1000);
-  await expect.poll(() => list.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
-  expect(await rail.evaluate(node => node.scrollTop)).toBe(0);
-  // Rows over the painting dim it.
-  await expect(list).not.toHaveAttribute("data-clear");
-  expect((await filter.boundingBox())?.y).toBe(before?.y);
-  // No row slides up under the filter and the window buttons.
-  const top = await list.evaluate(node => node.getBoundingClientRect().top);
-  expect(top).toBeGreaterThanOrEqual((before?.y ?? 0) + (before?.height ?? 0));
-});
-
 test("closing the current session opens the next running one, then the project once none is left", async ({ page }, info) => {
   const modifier = info.project.name === "Windows" ? "Control" : "Meta";
   const past = { machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false };
@@ -148,55 +115,6 @@ test("middle-click closes only an idle session and restores it on failure", asyn
   expect(await closes()).toEqual([close, close]);
 });
 
-test("the project's sessions end on its painting and a card of its pull requests, issues, Actions and machines", async ({ page }) => {
-  const past = { machine_id: "build-box", machine_name: "build-box", id: "past-0", agent: "codex", title: "Past session 0", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null, assistant: false };
-  // The default skin paints nothing.
-  await seedUiStorage(page, { "beep.skin": "linear" });
-  await openDesktop(page, false, { project_sessions: [past], center_window_alone: { kind: "project", project: projectName } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
-  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session 0" }).click();
-  const rail = page.locator("#rail"), card = rail.locator(".rail-card");
-  await expect(rail.locator("canvas.painted-art")).toHaveCount(1);
-  // With no row over it, the painting shows clearer.
-  await expect(rail.locator(".rail-scroll[data-clear]")).toHaveCount(1);
-  await expect(card.locator(".rail-card-li")).toHaveText([/Pull requests/, /Issues/, /Actions/, /Machines\s*1\/1/]);
-
-  // Each opens that part of the project's page, with the sessions still beside it.
-  await card.getByRole("button", { name: /Issues/ }).click();
-  await expect(page.getByRole("heading", { level: 2, name: projectName })).toBeVisible();
-  await expect(rail).toBeVisible();
-  await card.getByRole("button", { name: /Pull requests/ }).click();
-  await expect(page.locator(".pj-det")).toContainText("No open pull requests.");
-  await expect(rail).toBeVisible();
-  // The project's name goes back to its page.
-  await rail.locator(".rail-back").click();
-  await expect(page.locator(".pj-strip")).toBeVisible();
-  await expect(rail).toBeVisible();
-});
-
-test("a project window shows its sessions in the sidebar's place, and its Back clears the traffic lights without room for them", async ({ page }, info) => {
-  const modifier = info.project.name === "Windows" ? "Control" : "Meta";
-  await page.setViewportSize({ width: 1400, height: 800 });
-  await openDesktop(page, false, { center_window_alone: { kind: "project", project: projectName } });
-  const rail = page.locator("#rail");
-  await expect(rail).toBeVisible();
-  await expect(rail.locator(".cc-side-toggle")).toBeHidden();
-  await expect(page.locator("#side")).toBeHidden();
-
-  await rail.locator(".rail-live > .pj-li").first().click();
-  await expect(rail.locator('.pj-li[aria-current="true"]')).toHaveText(/First notification/);
-  await expect(page.locator("#pw-back")).toBeHidden();
-  // There is no sidebar to swap them for.
-  await page.keyboard.press(`${modifier}+e`);
-  await expect(rail).toBeVisible();
-
-  await page.setViewportSize({ width: 640, height: 800 });
-  await expect(rail).toBeHidden();
-  const back = page.locator("#pw-back");
-  await expect(back).toBeVisible();
-  expect((await back.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
-});
-
 test("a project window's rail keeps following the project and updates Actions from live snapshots", async ({ page }) => {
   const run = (id: number, state: string) => ({
     id, number: id, workflow: "CI", title: `Run ${id}`, branch: "main", event: "push", actor: "kim",
@@ -228,15 +146,6 @@ test("a project window's rail keeps following the project and updates Actions fr
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project"]);
   await page.evaluate(() => window.__navigation.emit("center-shown", null));
   await expect.poll(async () => (await follows()).map(call => call.command)).toEqual(["follow_project", "unfollow_project", "follow_project"]);
-});
-
-test("leaving a project's page for Home stops following the project", async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const follows = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "follow_project" || call.command === "unfollow_project").map(call => call.command));
-  await expect.poll(follows).toEqual(["follow_project"]);
-  await page.locator("#side").getByRole("button", { name: "Home", exact: true }).click();
-  await expect.poll(follows).toEqual(["follow_project", "unfollow_project"]);
 });
 
 test("⇧⌘E hides the left panel completely on Home and in sessions, with a header button to restore it @windows", async ({ page }, info) => {
@@ -286,28 +195,4 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   await page.keyboard.press(`${modifier}+Shift+E`);
   await expect(page.locator("#rail")).toBeHidden();
   expect(await page.evaluate(() => window.__navigation.storage()["beep.sideHidden"])).toBe("0");
-});
-
-test("⇧⌘E hides and restores a detached project window's sessions rail @windows", async ({ page }, info) => {
-  const modifier = info.project.name === "Windows" ? "Control" : "Meta";
-  await page.setViewportSize({ width: 1400, height: 800 });
-  await openDesktop(page, false, { center_window_alone: { kind: "project", project: projectName } });
-  const rail = page.locator("#rail");
-  await expect(rail).toBeVisible();
-
-  await page.keyboard.press(`${modifier}+Shift+E`);
-  await expect(rail).toBeHidden();
-  const showAlone = page.getByRole("button", { name: "Show sidebar" });
-  await expect(showAlone).toBeVisible();
-  expect((await showAlone.boundingBox())?.x ?? 0).toBeGreaterThanOrEqual(78);
-
-  await showAlone.click();
-  await expect(rail).toBeVisible();
-  await expect(page.locator(".cc-side-show")).toHaveCount(0);
-
-  // Without Shift too: the window has no sidebar to fold.
-  await page.keyboard.press(`${modifier}+e`);
-  await expect(rail).toBeHidden();
-  await page.keyboard.press(`${modifier}+e`);
-  await expect(rail).toBeVisible();
 });

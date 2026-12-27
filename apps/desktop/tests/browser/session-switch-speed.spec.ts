@@ -100,7 +100,6 @@ test("cycling across 8 running sessions stays warm, triggers no snapshot reads, 
     window.__navigation.respond("agent_sessions", rows);
     window.__navigation.notify("home", [{ command: "agent_sessions", args: {}, value: rows }]);
   }, running);
-  await page.waitForTimeout(100);
 
   // Drafts stay isolated per session even while the compose field stays mounted across switches.
   await page.locator("#agmsg").fill("Draft for session 0");
@@ -119,47 +118,50 @@ test("cycling across 8 running sessions stays warm, triggers no snapshot reads, 
     await expect(page.locator("#agbody")).toContainText(`Session ${idx} turn 11`);
   }
 
-  const followsBefore = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_follow").length);
   const viewsBefore = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_view").length);
 
-  // Record shell, composer, and dock element identity plus each kept log body across all 8 sessions.
+  // Record shell, composer, and dock element identity plus each log body. The last two logs drawn are kept,
+  // so going to a session and back returns to the same body.
   const identity = await page.evaluate(async count => {
     const shell = document.getElementById("agshell");
     const input = document.getElementById("agmsg");
     const title = document.getElementById("agtitle");
     const dock = document.getElementById("agpane-right");
-    const bodies = new Map<number, HTMLElement | null>();
-    bodies.set(0, document.getElementById("agbody"));
 
     let shellKept = true;
     let inputKept = true;
     let titleKept = true;
     let dockKept = true;
     let bodiesKept = true;
+    let followsBack = 0;
+    const follows = () => window.__navigation.calls().filter(c => c.command === "agent_follow").length;
+    const press = (shiftKey: boolean) => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, shiftKey, bubbles: true, cancelable: true }));
+    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const syncMs: number[] = [];
 
     for (let i = 1; i <= count * 2; i++) {
       const start = performance.now();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, bubbles: true, cancelable: true }));
+      press(false);
       syncMs.push(performance.now() - start);
-      const idx = i % count;
       if (document.getElementById("agshell") !== shell) shellKept = false;
       if (document.getElementById("agmsg") !== input) inputKept = false;
       if (document.getElementById("agtitle") !== title) titleKept = false;
       if (document.getElementById("agpane-right") !== dock) dockKept = false;
-      const body = document.getElementById("agbody");
-      if (bodies.has(idx)) {
-        if (bodies.get(idx) !== body) bodiesKept = false;
-      } else {
-        bodies.set(idx, body);
-      }
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await frame();
+      const drawn = document.getElementById("agbody");
+      const followed = follows();
+      press(true);
+      await frame();
+      const before = document.getElementById("agbody");
+      press(false);
+      await frame();
+      if (before === drawn || document.getElementById("agbody") !== drawn) bodiesKept = false;
+      followsBack += follows() - followed;
     }
     const avg = syncMs.reduce((a, b) => a + b, 0) / syncMs.length;
-    return { shellKept, inputKept, titleKept, dockKept, bodiesKept, uniqueBodies: new Set(bodies.values()).size, syncAvg: avg };
+    return { shellKept, inputKept, titleKept, dockKept, bodiesKept, followsBack, syncAvg: avg };
   }, COUNT);
 
-  const followsAfter = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_follow").length);
   const viewsAfter = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_view").length);
 
   await expect(page.locator("#agbody")).toContainText("Session 0 turn 11");
@@ -168,7 +170,7 @@ test("cycling across 8 running sessions stays warm, triggers no snapshot reads, 
   expect(identity.titleKept).toBe(true);
   expect(identity.dockKept).toBe(true);
   expect(identity.bodiesKept).toBe(true);
-  expect(identity.uniqueBodies).toBe(COUNT);
-  expect(followsAfter).toBe(followsBefore);
+  // Only the last few sessions are followed off screen, and the one just left is one of them.
+  expect(identity.followsBack).toBe(0);
   expect(viewsAfter).toBe(viewsBefore);
 });

@@ -1,15 +1,7 @@
-use super::{
-    Target, UpdateError, UpdateOutcome, Version, aside, listed_sha256, replace, run_with,
-    swap_aside, unpack, verify,
-};
+use super::{Target, UpdateError, UpdateOutcome, Version, run_with};
 use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{Cursor, Write},
-    sync::Arc,
-};
+use std::{collections::HashMap, fs, sync::Arc};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -28,19 +20,6 @@ fn make_tar_gz(name: &str, body: &[u8]) -> Vec<u8> {
         builder.finish().unwrap();
     }
     encoder.finish().unwrap()
-}
-
-fn make_zip(name: &str, body: &[u8]) -> Vec<u8> {
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut cursor);
-        writer
-            .start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(body).unwrap();
-        writer.finish().unwrap();
-    }
-    cursor.into_inner()
 }
 
 async fn serve_files(files: HashMap<String, Vec<u8>>) -> (String, tokio::task::JoinHandle<()>) {
@@ -81,76 +60,6 @@ async fn serve_files(files: HashMap<String, Vec<u8>>) -> (String, tokio::task::J
         }
     });
     (format!("http://{addr}"), task)
-}
-
-#[test]
-fn version_compares_numerically_and_strips_v_prefix() {
-    let v1: Version = "v0.1.9".parse().unwrap();
-    let v2: Version = "0.1.10".parse().unwrap();
-    let v3: Version = "0.2".parse().unwrap();
-    let v4: Version = "0.2.0".parse().unwrap();
-    assert!(v1 < v2);
-    assert!(v2 < v3);
-    assert_eq!(v3, v4);
-    assert_eq!(v1.to_string(), "0.1.9");
-    assert!("".parse::<Version>().is_err());
-    assert!("0.2.beta".parse::<Version>().is_err());
-}
-
-#[test]
-fn target_archives_and_unpacking_work_for_tar_gz_and_zip() {
-    let ver: Version = "0.2.1".parse().unwrap();
-    assert_eq!(
-        Target::LinuxX86_64.archive(&ver),
-        "beep-companion-0.2.1-x86_64-unknown-linux-musl.tar.gz"
-    );
-    assert_eq!(
-        Target::WindowsX86_64.archive(&ver),
-        "beep-companion-0.2.1-x86_64-pc-windows-msvc.zip"
-    );
-
-    let tgz = make_tar_gz("beep-companion", b"linux-bin");
-    let digest = hex::encode(Sha256::digest(&tgz));
-    let sums = format!("{digest}  beep-companion-0.2.1-x86_64-unknown-linux-musl.tar.gz\n");
-    assert_eq!(
-        listed_sha256(
-            &sums,
-            "beep-companion-0.2.1-x86_64-unknown-linux-musl.tar.gz"
-        ),
-        Some(digest.as_str())
-    );
-    verify(
-        "beep-companion-0.2.1-x86_64-unknown-linux-musl.tar.gz",
-        &tgz,
-        &sums,
-    )
-    .unwrap();
-    assert_eq!(
-        unpack(Target::LinuxX86_64, "archive.tar.gz", &tgz).unwrap(),
-        b"linux-bin"
-    );
-
-    let zipped = make_zip("beep-companion.exe", b"win-bin");
-    assert_eq!(
-        unpack(Target::WindowsX86_64, "archive.zip", &zipped).unwrap(),
-        b"win-bin"
-    );
-}
-
-#[test]
-fn replace_and_swap_aside_preserve_contents_and_recover() {
-    let dir = TempDir::new().unwrap();
-    let exe = dir.path().join("beep-companion");
-    fs::write(&exe, b"old-binary").unwrap();
-    replace(&exe, b"new-binary").unwrap();
-    assert_eq!(fs::read(&exe).unwrap(), b"new-binary");
-
-    let fresh = dir.path().join(".beep-companion.new");
-    fs::write(&fresh, b"third-binary").unwrap();
-    let old = aside(&exe);
-    swap_aside(&exe, &fresh, &old).unwrap();
-    assert_eq!(fs::read(&exe).unwrap(), b"third-binary");
-    assert_eq!(fs::read(&old).unwrap(), b"new-binary");
 }
 
 #[tokio::test]

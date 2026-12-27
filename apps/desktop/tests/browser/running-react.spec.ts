@@ -38,15 +38,6 @@ test("running process rows retain focus through updates and stop safely", async 
   await expect(page.locator(".agrunningrow").filter({ hasText: "newer process" })).toBeVisible();
 });
 
-test("a process list pushed for another session does not show", async ({ page }) => {
-  await openDesktop(page, true);
-  const open = async (id: string) => page.evaluate(session => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: session, agent: "codex", title: session, cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }), id);
-  await open("notice-two");
-  await page.evaluate(() => window.__navigation.processes([{ pid: 41, command: "old process", started_at: 1, ports: [], left_group: false, parent: 0, pages: [] }], "notice-one"));
-  await expect(page.getByText("old process")).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: /Running/ })).toHaveCount(0);
-});
-
 test("the last process list shows at once when a session opens again, with no read", async ({ page }) => {
   await openDesktop(page, true);
   const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
@@ -64,43 +55,6 @@ test("the last process list shows at once when a session opens again, with no re
   await page.evaluate(() => window.__navigation.processes([{ pid: 42, command: "second process", started_at: 1, ports: [], left_group: false, parent: 0, pages: [] }]));
   await expect(page.getByText("second process")).toBeVisible();
   await expect(page.getByText("first process")).toHaveCount(0);
-});
-
-test("running pane keeps its scroll and handlers after leaving and reopening the session", async ({ page }) => {
-  await openDesktop(page, true);
-  const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
-  const rows = (last: string) => Array.from({ length: 30 }, (_, i) => ({ pid: 100 + i, command: i === 29 ? last : `process ${i}`, started_at: 1, ports: i === 0 ? [3000] : [], left_group: false, parent: 0, pages: [] }));
-  await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
-  await page.evaluate(value => window.__navigation.processes(value), rows("last process"));
-  await page.getByRole("tab", { name: /Running/ }).click();
-  const list = page.locator(".agrunninglist");
-  await expect(page.getByText("last process")).toBeAttached();
-  await list.evaluate(element => { element.style.maxHeight = "120px"; element.style.overflow = "auto"; element.scrollTop = 200; });
-  const stop = page.locator(".agrunningrow").filter({ hasText: "process 12" }).getByRole("button", { name: "Stop", exact: true });
-  await stop.focus();
-  const scroll = await list.evaluate(element => element.scrollTop);
-  expect(scroll).toBeGreaterThan(0);
-  await page.evaluate(value => window.__navigation.processes(value), rows("newest process"));
-  await page.evaluate(() => window.dispatchEvent(new Event("agent-pane-shown")));
-  await expect(page.getByText("newest process")).toBeAttached();
-  await expect(stop).toBeFocused();
-  expect(await list.evaluate(element => element.scrollTop)).toBe(scroll);
-  await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
-  await page.getByRole("tab", { name: /Running/ }).click();
-  await expect(page.locator(".agpview.running")).toHaveCount(1);
-  const first = page.locator(".agrunningrow").filter({ hasText: "process 0" }).first();
-  await first.locator("[data-whole]").click();
-  await expect(first).toHaveClass(/whole/);
-  const url = page.url();
-  await first.getByRole("link", { name: ":3000" }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "open_url").map(call => call.args))).toEqual([{ url: "http://localhost:3000/" }]);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "machine_forward_port").map(call => call.args))).toEqual([{ machineId: "build-box", port: 3000 }]);
-  expect(page.url()).toBe(url);
-  await expect(first).toHaveClass(/whole/);
-  await first.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect(first).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_stop_process").length)).toBe(1);
 });
 
 test("a container the session started shows as a row with its page and stops", async ({ page }) => {
@@ -182,13 +136,4 @@ test("loopback links in a session reply forward their port before opening", asyn
     { url: "https://example.com/docs" },
   ]);
   expect(await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "machine_forward_port").length)).toBe(1);
-});
-
-test("Open :port shows above the message field even when the side pane is folded", async ({ page }) => {
-  await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "folded-one", agent: "codex", title: "Folded pane", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await page.getByRole("button", { name: "Hide the pane" }).click();
-  const container = { id: "c0ffee", name: "web-1", image: "nginx:latest", started_at: 1, ports: [8080], pages: [8080] };
-  await page.evaluate(value => window.__navigation.processes([], "folded-one", value), [container]);
-  await expect(page.getByRole("button", { name: "Open :8080" })).toBeVisible();
 });

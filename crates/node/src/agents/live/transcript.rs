@@ -261,12 +261,6 @@ impl Live {
         self.images.keep(&self.info.id, picture);
     }
 
-    /// The kept picture `key` of this session.
-    #[cfg(test)]
-    pub(crate) fn picture(&self, key: &str) -> Option<Arc<Picture>> {
-        self.images.get(&self.info.id, key)
-    }
-
     pub(crate) fn status(&self) -> Status {
         self.info.state.status
     }
@@ -316,7 +310,7 @@ impl Live {
     }
 
     /// The last `last` entries and how many came before them.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn transcript(&self, last: usize) -> (Vec<Entry>, u64) {
         self.transcript_before(last, None)
     }

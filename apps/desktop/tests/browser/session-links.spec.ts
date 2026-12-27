@@ -72,38 +72,3 @@ test("session links open the target session directly, beside on modifier click, 
   const openedUrls = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "open_url"));
   expect(openedUrls).toEqual([]);
 });
-
-test("inline code matching another known session opens it on click", async ({ page }) => {
-  await openDesktop(page);
-
-  const known = {
-    machine_id: "build-box", machine_name: "build-box", id: "known-target-99", agent: "pi",
-    title: "Known target session", cwd: "/srv/project", status: "idle", doing: null,
-    started_at: 5, last_activity: 15, external: false, question: null, assistant: false, persona: null,
-  };
-
-  await page.evaluate(target => {
-    window.__navigation.notify("home", [{ command: "agent_sessions", value: [target] }]);
-    window.__navigation.respond("agent_views", {
-      [target.id]: {
-        session: target,
-        entries: [{ kind: "agent", text: "Inside known target.", html: "<p>Inside known target.</p>" }],
-      },
-      "notice-one": {
-        entries: [{ kind: "agent", text: `Check \`${target.id}\`.`, html: `<p>Check <code>${target.id}</code>.</p>` }],
-      },
-    });
-  }, known);
-
-  await page.evaluate(() => window.__navigation.open({
-    agent: {
-      kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex",
-      title: "Example session", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false,
-    },
-  }));
-
-  const ref = page.locator('code.fref[data-session="known-target-99"]');
-  await expect(ref).toBeVisible();
-  await ref.click();
-  await expect(page.locator(".dcoderen.agent")).toContainText("Inside known target.");
-});

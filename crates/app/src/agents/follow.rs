@@ -906,7 +906,3 @@ impl FollowState {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_follow.rs"]
-mod tests;

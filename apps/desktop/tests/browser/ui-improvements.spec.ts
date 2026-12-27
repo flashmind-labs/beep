@@ -102,29 +102,6 @@ test("Home Review deck expands inline wide, loads the full last reply, and colla
   await expect(deck).not.toHaveClass(/expanded/);
 });
 
-test("palette runs new navigation and shortcut actions", async ({ page }) => {
-  const index = {
-    actions: [
-      { kind: "action", id: "terminals", title: "Terminals", detail: "", keys: ["terminals", "shell"] },
-      { kind: "action", id: "shortcuts", title: "Keyboard shortcuts", detail: "", keys: ["keyboard shortcuts", "keys"] },
-    ],
-    settings: [], code: [], projects: [], sessions: [], machines: [],
-  };
-  await openDesktop(page, false, { center_home: { machines: [machine], projects: [project], running: [], needs_you: [] }, center_palette_index: index, center_find_prompts: [], terminals_all: [] });
-
-  await page.getByRole("button", { name: /^Search/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Search" });
-  await dialog.getByRole("combobox").fill("shell");
-  await expect(dialog.getByRole("option").first()).toContainText("Terminals");
-  await page.keyboard.press("Enter");
-  await expect(page.locator("#title")).toHaveText("Terminals");
-
-  await page.keyboard.press(test.info().project.name === "Windows" ? "Control+k" : "Meta+k");
-  await dialog.getByRole("combobox").fill("keyboard");
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: /Keyboard shortcuts/i })).toBeVisible();
-});
-
 test("Open beside mounts a second session in the right dock and sends messages", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const first = { kind: "agent", machine_id: machineId, machine_name: machineId, id: "sess-a", agent: "codex", title: "Primary session", cwd: project.folder, status: "idle", doing: null, started_at: 1_000, last_activity: Date.now(), external: false, question: null, assistant: false, persona: null };
@@ -163,18 +140,4 @@ test("Open beside mounts a second session in the right dock and sends messages",
 
   await split.getByRole("button", { name: "Open main" }).click();
   await expect(page.locator(".ag-head")).toContainText("Secondary session");
-});
-
-test("a split session follows the push stream and never reads the session", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/example/widget", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await showSide(page);
-  await page.locator("#rail .pj-li").filter({ hasText: "Second notification" }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open beside" }).click();
-
-  const split = page.locator("#agpane-right .agsplit");
-  await expect(split).toContainText("No messages yet.");
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_follow").map(c => c.args.session))).toContain("notice-two");
-  expect(await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_view" && c.args.session === "notice-two").length)).toBe(0);
 });

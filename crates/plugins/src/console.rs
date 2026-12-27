@@ -83,7 +83,3 @@ impl Drop for Console {
         self.report_dropped();
     }
 }
-
-#[cfg(test)]
-#[path = "tests/console.rs"]
-pub(crate) mod tests;

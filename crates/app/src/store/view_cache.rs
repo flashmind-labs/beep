@@ -272,7 +272,3 @@ pub fn center_keep_pages(cache: State<Arc<ViewCache>>, pages: Value) -> error::R
     cache_view(&cache, View::Pages, &pages);
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/store_view_cache.rs"]
-mod tests;

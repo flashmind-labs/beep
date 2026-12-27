@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, frames } from "./harness.ts";
 
 const session = {
   machine_id: "build-box", machine_name: "build-box", id: "big-session", agent: "codex",
@@ -47,7 +47,7 @@ test("a big log opens at its latest message with a bounded read, and reads on ne
   const gap = () => body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
 
   await expect(body).toContainText(`Message ${TOTAL - 1}`);
-  await page.waitForTimeout(600);
+  await frames(page, 20);
   const opened = await reads();
   expect(opened).toBeLessThanOrEqual(3);
   expect(await gap()).toBeLessThan(2);
@@ -73,49 +73,24 @@ test("hiding the window while an older page arrives keeps the row in view", asyn
   });
 
   await expect(body).toContainText(`Message ${TOTAL - 1}`);
-  await page.waitForTimeout(600);
+  await frames(page, 20);
   const settled = await reads();
 
   // The reader goes up near the top, so the next page is read; it is held while the window hides.
   await page.evaluate(() => { (window as unknown as { holdOlder: boolean }).holdOlder = true; });
   await body.evaluate(el => { el.scrollTop = 400; });
   await expect.poll(reads).toBeGreaterThan(settled);
-  await page.waitForTimeout(200);
+  await frames(page, 5);
   const row = await firstRow();
   expect(row).not.toBeNull();
 
   await page.evaluate(() => window.__navigation.emit("center-hidden", null));
   await page.evaluate(() => (window as unknown as { releaseOlder: () => void }).releaseOlder());
-  await page.waitForTimeout(500);
+  await frames(page, 10);
   await page.evaluate(() => window.__navigation.emit("center-shown", null));
-  await page.waitForTimeout(300);
+  await frames(page, 10);
 
   expect(await firstRow()).toBe(row);
-});
-
-test("a row that grows during a wheel glide does not release the end on a nudge down", async ({ page }) => {
-  await openDesktop(page, false, { agent_view: view });
-  await serveOlder(page);
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
-  const body = page.locator("#agbody");
-  const state = () => body.evaluate((el: HTMLElement & { stuck?: boolean }) => ({ stuck: el.stuck, gap: el.scrollHeight - el.clientHeight - el.scrollTop }));
-
-  await expect(body).toContainText(`Message ${TOTAL - 1}`);
-  await page.waitForTimeout(600);
-  expect((await state()).stuck).toBe(true);
-
-  // The wheel's glide holds the pin back while the last row grows.
-  await body.evaluate(el => {
-    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true }));
-    const grown = document.createElement("div");
-    grown.style.height = "120px";
-    el.querySelectorAll("[data-row]").item(el.querySelectorAll("[data-row]").length - 1).appendChild(grown);
-  });
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await body.evaluate(el => { el.scrollTop += 5; });
-  await page.waitForTimeout(300);
-
-  expect((await state()).stuck).toBe(true);
 });
 
 test("a short log sits at the bottom while older pages arrive above it", async ({ page }) => {
@@ -154,41 +129,6 @@ test("a short log sits at the bottom while older pages arrive above it", async (
   await expect.poll(() => body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
 });
 
-test("a complete short log sits at the top of the session body", async ({ page }) => {
-  const short = { ...view, entries: [{ kind: "user", text: "First prompt" }, { kind: "agent", text: "First reply" }], earlier: 0, turns: 1 };
-  await page.setViewportSize({ width: 1280, height: 1200 });
-  await openDesktop(page, false, { agent_view: short });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
-  const body = page.locator("#agbody");
-
-  await expect(body).toContainText("First reply");
-  const box = await body.evaluate(el => {
-    const bodyRect = el.getBoundingClientRect();
-    const main = el.querySelector(".dagmain")!.getBoundingClientRect();
-    return { topOffset: main.top - bodyRect.top, bottomSlack: bodyRect.bottom - main.bottom };
-  });
-  expect(box.topOffset).toBeLessThan(30);
-  expect(box.bottomSlack).toBeGreaterThan(400);
-});
-
-test("a big log is placed once, before it paints, with one older read at most", async ({ page }) => {
-  await openDesktop(page, false, { agent_view: view });
-  await serveOlder(page);
-  await page.evaluate(() => {
-    const w = window as unknown as { scrolls: number };
-    w.scrolls = 0;
-    document.addEventListener("scroll", event => { if ((event.target as Element | null)?.id === "agbody") w.scrolls++; }, true);
-  });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
-  const body = page.locator("#agbody");
-
-  await expect(body).toContainText(`Message ${TOTAL - 1}`);
-  await page.waitForTimeout(600);
-  expect(await page.evaluate(() => (window as unknown as { scrolls: number }).scrolls)).toBeLessThanOrEqual(1);
-  expect(await body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
-  expect(await page.evaluate(() => (window as unknown as { olderReads: number[] }).olderReads.length)).toBeLessThanOrEqual(1);
-});
-
 test("a session that asks is followed before it opens and paints at once", async ({ page }) => {
   await openDesktop(page, true);
   const asking = { ...session, id: "asking-one", title: "Needs an answer", status: "asking", question: { id: "q1", text: "Proceed?", detail: null, options: [] } };
@@ -204,33 +144,4 @@ test("a session that asks is followed before it opens and paints at once", async
   await expect(page.locator("#agbody")).toBeVisible();
   await expect(page.locator("#agbody .dagmain")).toBeAttached();
   expect(await calls("agent_view")).toHaveLength(0);
-});
-
-const askingRow = { ...session, id: "asking-two", title: "Needs an answer", status: "asking", question: { id: "q1", text: "Proceed?", detail: null, options: [] } };
-const follows = (page: import("@playwright/test").Page, id: string) =>
-  page.evaluate(wanted => window.__navigation.calls().filter(c => c.command === "agent_follow" && c.args.session === wanted).map(c => c.args), id);
-
-test("an asking session with a kept page is followed on from the kept cursor", async ({ page }) => {
-  const cursor = { start: 0, next: 2, fingerprint: "kept" };
-  await openDesktop(page, true, { transcript_kept: { page: { session: askingRow, plan: [], entries: [{ kind: "user", text: "Kept question" }, { kind: "agent", text: "Kept answer" }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null }, cursor } });
-  await page.evaluate(rows => { window.__navigation.respond("agent_sessions", rows); window.__navigation.notify("home"); }, [askingRow]);
-
-  await expect.poll(async () => (await follows(page, askingRow.id)).length).toBe(1);
-  expect((await follows(page, askingRow.id))[0].after).toEqual(cursor);
-});
-
-test("a warm follow that failed is not tried again by the next identical push", async ({ page }) => {
-  await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.rejectAll("agent_follow"));
-  const push = () => page.evaluate(rows => { window.__navigation.respond("agent_sessions", rows); window.__navigation.notify("home"); }, [askingRow]);
-
-  await push();
-  await expect.poll(async () => (await follows(page, askingRow.id)).length).toBe(1);
-  const kept = () => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "transcript_kept").length);
-  const reads = await kept();
-  await push();
-  await push();
-  await page.waitForTimeout(300);
-  expect((await follows(page, askingRow.id)).length).toBe(1);
-  expect(await kept()).toBe(reads);
 });

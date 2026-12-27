@@ -180,7 +180,3 @@ async fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, P
 
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
-
-#[cfg(test)]
-#[path = "../tests/team_proof.rs"]
-mod tests;

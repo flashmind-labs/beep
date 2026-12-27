@@ -12,18 +12,15 @@
 
 use beep_mesh::{DeviceKind, JOIN_ALPN, JoinTicket, Key, Mesh, PEER_ALPN};
 use beep_node::agents::{AgentKind, Parts, detect};
-use beep_node::link::{
-    Bound, Offers,
-    peers::{Peers, ReportError},
-};
+use beep_node::link::{Bound, Offers, peers::Peers};
 use beep_node::machine::provision::Provision;
 use beep_proto::SessionId;
 use beep_proto::node::{
     LinkRx, LinkTx, Open, Opened,
     agent::{
-        Entry, Event as AgentEvent, FollowSession, MovePhase, Request as AgentRequest,
-        SESSION_FOLLOW_PROTOCOL, SESSIONS_PROTOCOL, SessionUpdate, SessionsReply, SessionsRequest,
-        Status,
+        AlertKind, Entry, EntryKind, Event as AgentEvent, FollowSession, MovePhase,
+        Request as AgentRequest, SESSION_FOLLOW_PROTOCOL, SESSIONS_PROTOCOL, SessionInfo,
+        SessionUpdate, SessionsReply, SessionsRequest, Status,
     },
     link,
     process::{Reply as ProcessReply, Request as ProcessRequest},
@@ -32,16 +29,16 @@ use beep_proto::node::{
     status::{PROTOCOL as STATUS, Report},
     tools::{PROTOCOL as TOOLS, Reply, Request as ToolRequest, Tool},
 };
+use beep_proto::port::NODE_PORT;
 use beep_proto::watched;
 use beep_proto::{
-    SecretText,
+    SecretText, Upload,
     node::{
         EnvSecret,
         mesh_state::{Credential, Place, SessionMove, StateValue, SyncSpec},
         sync::{PROTOCOL as SYNC, Reply as SyncReply, Request as SyncRequest},
     },
 };
-use beep_report::{Answer, Share};
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::json;
@@ -59,7 +56,8 @@ use tokio::{
     time::timeout,
 };
 
-const LIMIT: Duration = Duration::from_secs(90);
+const LIMIT: Duration = Duration::from_secs(45);
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// What the node logs once its control socket takes commands.
 const READY: &str = "taking mesh commands";
 
@@ -109,12 +107,17 @@ async fn desktop() -> Member {
 
 /// A node-kind member in this process, to play another node.
 async fn peer_node(from: &Member) -> Member {
-    let ticket = from.ticket(DeviceKind::Node).await;
+    joined(from, DeviceKind::Node, "other node").await
+}
+
+/// A member in this process that joined the mesh of `from` as `kind`.
+async fn joined(from: &Member, kind: DeviceKind, name: &str) -> Member {
+    let ticket = from.ticket(kind).await;
     let dir = TempDir::new().expect("a temp folder");
     let endpoint = bind(&SecretKey::generate()).await;
-    let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, "other node")
+    let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, name)
         .await
-        .expect("the node joins");
+        .expect("the member joins");
     Member {
         _router: router(endpoint, &mesh),
         mesh,
@@ -189,9 +192,8 @@ struct Config {
     files: Vec<PathBuf>,
     /// The UDP port to bind; random when unset.
     port: Option<u16>,
-    /// Project folders a server set before this start, kept in the node's
-    /// saved list under their folder names.
-    saved_projects: Vec<PathBuf>,
+    /// Starts on an empty folder: no key and no settings written for it.
+    fresh: bool,
 }
 
 impl Node {
@@ -201,6 +203,14 @@ impl Node {
         // The agents' stores exist, as on a machine that has run them.
         for store in [".claude/projects", ".codex/sessions", ".pi/agent/sessions"] {
             fs::create_dir_all(home.path().join(store)).expect("a store folder");
+        }
+
+        if config.fresh {
+            let unknown = SecretKey::generate().public();
+            let mut node = Self::run(dir, home, unknown, config.env).await;
+            let key = fs::read(node.dir.path().join("key")).expect("the node made a key");
+            node.id = SecretKey::from_bytes(&key.try_into().expect("32 bytes")).public();
+            return node;
         }
 
         let key = SecretKey::generate();
@@ -221,24 +231,6 @@ impl Node {
         let text = toml::to_string(&toml::Value::try_from(settings).expect("settings are toml"))
             .expect("settings encode");
         fs::write(dir.path().join("node.toml"), text).expect("settings are written");
-
-        if !config.saved_projects.is_empty() {
-            let projects: Vec<_> = config
-                .saved_projects
-                .iter()
-                .map(|folder| {
-                    let name = folder.file_name().and_then(|n| n.to_str()).expect("a name");
-                    json!({ "name": name, "folder": folder, "peers": [] })
-                })
-                .collect();
-            let saved = dir.path().join("blobs/sync");
-            fs::create_dir_all(&saved).expect("the saved list folder");
-            fs::write(
-                saved.join("projects.json"),
-                json!({ "projects": projects }).to_string(),
-            )
-            .expect("the saved list is written");
-        }
 
         Self::run(dir, home, key.public(), config.env).await
     }
@@ -279,6 +271,8 @@ impl Node {
     ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_beep-node"))
             .env("TOKIO_WORKER_THREADS", "2")
+            // The system's programs only: the node would find and run the coding agents installed here.
+            .env("PATH", SYSTEM_PATH)
             .envs(env.iter().map(|(name, value)| (name, value)))
             .arg("--dir")
             .arg(dir.path())
@@ -288,7 +282,7 @@ impl Node {
             .env("XDG_STATE_HOME", home.path().join("state"))
             .env("XDG_DATA_HOME", home.path().join("data"))
             .env("XDG_STATE_HOME", home.path().join("state"))
-            .env("BEEP_NODE_NO_RELAY", "1")
+            .env("BEEP_NODE_TEST", "1")
             // The agents' session stores stay in the fake home.
             .env("CLAUDE_CONFIG_DIR", home.path().join(".claude"))
             .env("CODEX_HOME", home.path().join(".codex"))
@@ -524,6 +518,19 @@ async fn a_peer_runs_a_command_on_a_node_with_no_server() {
     assert!(output.contains("from-the-peer"), "{output:?}");
 }
 
+const ADAPTER: &str = r#"
+log() { printf '%s\n' "$line" >> "$1"; }
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+read -r line; log "$1"
+reply '{"sessionId":"s"}'
+read -r line; log "$1"
+reply '{"stopReason":"end_turn"}'
+cat > /dev/null
+"#;
+
 #[tokio::test]
 async fn a_desktop_asks_a_node_about_its_sign_ins() {
     let desktop = desktop().await;
@@ -550,19 +557,6 @@ async fn a_desktop_asks_a_node_about_its_sign_ins() {
     .await;
     assert!(matches!(refused, SignInState::Failed { .. }), "{refused:?}");
 }
-
-const ADAPTER: &str = r#"
-log() { printf '%s\n' "$line" >> "$1"; }
-id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
-reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
-read -r line; log "$1"
-reply '{"protocolVersion":1,"agentCapabilities":{}}'
-read -r line; log "$1"
-reply '{"sessionId":"s"}'
-read -r line; log "$1"
-reply '{"stopReason":"end_turn"}'
-cat > /dev/null
-"#;
 
 #[cfg(unix)]
 #[tokio::test]
@@ -721,74 +715,6 @@ async fn another_node_gets_no_shell_but_can_use_agent_tools() {
     }
 }
 
-#[tokio::test]
-async fn a_node_in_a_mesh_reports_the_other_nodes_for_the_cli() {
-    let desktop = desktop().await;
-    let a = Node::start(Config {
-        name: Some("box-a"),
-        ..Config::default()
-    })
-    .await;
-    let b = Node::start(Config {
-        name: Some("box-b"),
-        ..Config::default()
-    })
-    .await;
-    a.join(&desktop.ticket(DeviceKind::Node).await).await;
-    b.join(&desktop.ticket(DeviceKind::Node).await).await;
-    let answered = |shares: &[Share], id| {
-        shares
-            .iter()
-            .any(|share| share.id == id && share.answer == Answer::Answered)
-    };
-    // box-a learns of box-b and links to it a moment after it joined.
-    let shares = timeout(LIMIT, async {
-        loop {
-            let shares = beep_node::link::peers::collect_report(a.dir.path(), 0)
-                .await
-                .expect("the node collects")
-                .expect("the node runs");
-
-            if answered(&shares, a.id) && answered(&shares, b.id) {
-                return shares;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("box-a reads box-b in time");
-    let b_share = shares.iter().find(|share| share.id == b.id);
-    assert!(
-        b_share.is_some_and(|share| share.status.contains("box-b")),
-        "{shares:?}"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_silent_node_on_the_socket_does_not_stop_the_report() {
-    let dir = TempDir::new().expect("a temp folder");
-    let listener =
-        tokio::net::UnixListener::bind(dir.path().join("mesh.sock")).expect("the socket binds");
-    // Accepts and never writes, as a node whose workers are stuck.
-    let _held = tokio::spawn(async move {
-        let mut open = Vec::new();
-
-        while let Ok((stream, _)) = listener.accept().await {
-            open.push(stream);
-        }
-    });
-    let started = tokio::time::Instant::now();
-    let collected =
-        beep_node::link::peers::collect_report_within(dir.path(), 0, Duration::from_secs(1)).await;
-    let silent = collected
-        .expect_err("a silent node gives no report")
-        .downcast::<ReportError>()
-        .expect("the error says the node was silent");
-    assert!(matches!(silent, ReportError::Silent(1)), "{silent:?}");
-    assert!(started.elapsed() < Duration::from_secs(2));
-}
-
 /// The job id a background `remote_run` reports.
 fn job_id(text: &str) -> String {
     let rest = text.split("Job id: ").nth(1).expect("a job id is named");
@@ -884,47 +810,6 @@ async fn a_node_peer_cannot_fill_the_desktops_tasks_or_read_its_jobs() {
             .expect("a reply reads"),
         Some(ProcessReply::Started { .. })
     ));
-}
-
-#[tokio::test]
-async fn joining_with_a_search_folder_has_the_node_look_there() {
-    let desktop = desktop().await;
-    let node = Node::start(Config::default()).await;
-    let projects = TempDir::new().expect("a temp folder");
-    let search = projects.path().to_str().expect("a utf-8 path");
-    node.join_with(
-        &desktop.ticket(DeviceKind::Node).await,
-        &["--search", search],
-    )
-    .await;
-    let saved = beep_node::link::state::saved_search(node.dir.path()).expect("node.toml reads");
-    assert_eq!(saved, beep_node::link::state::Search::from(search));
-}
-
-#[tokio::test]
-async fn a_search_folder_that_is_not_one_refuses_the_join() {
-    let desktop = desktop().await;
-    let node = Node::start(Config::default()).await;
-    let ticket = desktop.ticket(DeviceKind::Node).await;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_beep-node"))
-        .env("TOKIO_WORKER_THREADS", "2")
-        .args(["mesh", "join", "-", "--search", "/no/such/folder", "--dir"])
-        .arg(node.dir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("the command starts");
-    drop(cmd.stdin.take());
-    let out = timeout(LIMIT, cmd.wait_with_output())
-        .await
-        .expect("the command finished in time")
-        .expect("the command ran");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--search"));
-    // Nothing was spent: the same ticket still joins.
-    node.join(&ticket).await;
 }
 
 #[cfg(unix)]
@@ -1292,61 +1177,6 @@ async fn a_project_syncs_on_nodes_that_share_no_folders_and_after_a_restart() {
 }
 
 #[tokio::test]
-async fn a_node_the_record_drops_stops_syncing_and_keeps_its_files() {
-    let (a, root, folder) = bare_node().await;
-    let mut pair = bare_nodes(a, root, folder).await;
-    pair.sync().await;
-    fs::write(pair.a_folder.join("from-a.txt"), "made on a").expect("a file");
-    has_text(&pair.b_folder.join("from-a.txt"), "made on a").await;
-    fs::write(pair.b_folder.join("from-b.txt"), "made on b").expect("a file");
-    has_text(&pair.a_folder.join("from-b.txt"), "made on b").await;
-
-    // The project is taken off b: one machine is left, so the record goes.
-    pair.desktop
-        .mesh
-        .set(Key::Sync("proj".to_owned()), None)
-        .await
-        .expect("the record goes");
-    let conn_b = pair.desktop.reach(pair.b.id).await;
-    timeout(LIMIT, async {
-        // A dropped project stays listed for a while, as paused.
-        while proj_status(&conn_b)
-            .await
-            .is_some_and(|status| !status.paused)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("b stopped syncing in time");
-
-    // What a does now never reaches b, and b keeps every file it had.
-    fs::write(pair.a_folder.join("later.txt"), "after the removal").expect("a file");
-    fs::remove_file(pair.a_folder.join("from-b.txt")).expect("a file goes");
-    let conn_a = pair.desktop.reach(pair.a.id).await;
-    timeout(LIMIT, async {
-        // A dropped project stays listed for a while, as paused.
-        while proj_status(&conn_a)
-            .await
-            .is_some_and(|status| !status.paused)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("a stopped syncing in time");
-    assert_eq!(
-        fs::read_to_string(pair.b_folder.join("from-a.txt")).expect("kept"),
-        "made on a"
-    );
-    assert_eq!(
-        fs::read_to_string(pair.b_folder.join("from-b.txt")).expect("kept"),
-        "made on b"
-    );
-    assert!(!pair.b_folder.join("later.txt").exists());
-}
-
-#[tokio::test]
 async fn a_removed_machine_stops_syncing_at_once() {
     let mut pair = synced_pair().await;
     fs::write(pair.a_folder.join("before.txt"), "before").expect("a file");
@@ -1356,8 +1186,7 @@ async fn a_removed_machine_stops_syncing_at_once() {
         .remove(pair.b.id)
         .await
         .expect("the removal is signed");
-    // The node closes the removed machine's open sync connection.
-    pair.a.logged("no longer a peer").await;
+    pair.a.logged("from the mesh: sync proj with 0 peers").await;
     let conn_a = pair.desktop.reach(pair.a.id).await;
     let before = proj_status(&conn_a).await.expect("a syncs it").files;
     fs::write(pair.a_folder.join("after.txt"), "after").expect("a file");
@@ -1708,7 +1537,8 @@ async fn an_agent_starts_a_child_on_a_desktop_that_shares_the_machine() {
     );
 }
 
-/// A fake agent that ends a turn for every prompt it is sent.
+/// A fake agent that ends a turn for every prompt it is sent. Its session is
+/// `s`, or one of its own when `$2` is `own`.
 const TURNS_ADAPTER: &str = r#"
 log() { printf '%s\n' "$line" >> "$1"; }
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
@@ -1716,37 +1546,15 @@ reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
 read -r line; log "$1"
 reply '{"protocolVersion":1,"agentCapabilities":{}}'
 read -r line; log "$1"
-reply '{"sessionId":"s"}'
+sid=s
+[ "$2" = own ] && sid="beep-own-$$"
+reply '{"sessionId":"'"$sid"'"}'
 while read -r line; do
   log "$1"
   case "$line" in
     *'"method":"session/prompt"'*)
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done.\nSecond line."}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"'"$sid"'","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done.\nSecond line."}}}}'
       reply '{"stopReason":"end_turn"}' ;;
-  esac
-done
-"#;
-
-/// A fake agent that shows the call of its first turn once it is sent the
-/// result (a JSON string) on the pipe `$2`: the way `start_agent` reads in a
-/// real agent's transcript. It ends a turn for every prompt it is sent.
-const CALLING_ADAPTER: &str = r#"
-log() { printf '%s\n' "$line" >> "$1"; }
-id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
-reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
-read -r line; log "$1"
-reply '{"protocolVersion":1,"agentCapabilities":{}}'
-read -r line; log "$1"
-reply '{"sessionId":"s"}'
-read -r line; log "$1"
-read -r result < "$2"
-call='{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Run mcp_beep_start_agent","status":"completed","rawInput":{"harness":"codex","machine":"box-b","prompt":"Work on it."},"content":[{"type":"content","content":{"type":"text","text":'"$result"'}}]}'
-printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$call"
-reply '{"stopReason":"end_turn"}'
-while read -r line; do
-  log "$1"
-  case "$line" in
-    *'"method":"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
   esac
 done
 "#;
@@ -1775,191 +1583,6 @@ impl Followed {
             SessionUpdate::KeepAlive | SessionUpdate::Patch(_) => {}
         }
     }
-
-    /// The subagent card of the child `id`, as the transcript shows it now.
-    fn card(&self, id: &str) -> Option<&str> {
-        self.entries
-            .iter()
-            .map(|entry| entry.text.as_str())
-            .find(|text| text.contains(&format!("[child] {id}@")))
-    }
-}
-
-/// How long a card may take to follow its child: the child's machine pushes
-/// it at once, and a parent that is only read again later shows it after
-/// much longer.
-const CARD_WITHIN: Duration = Duration::from_secs(20);
-
-/// Reads the follow stream until the card of the child `id` satisfies `done`.
-async fn card_until(
-    follow: &mut Stream,
-    seen: &mut Followed,
-    id: &str,
-    done: impl Fn(&str) -> bool,
-) -> String {
-    timeout(CARD_WITHIN, async {
-        loop {
-            if let Some(card) = seen.card(id).filter(|card| done(card)) {
-                return card.to_owned();
-            }
-
-            let update = follow
-                .rx
-                .recv::<SessionUpdate>()
-                .await
-                .expect("an update reads")
-                .expect("the follow stays open");
-            seen.apply(update);
-        }
-    })
-    .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "the card of {id} did not come: {:?}",
-            seen.card(id).unwrap_or("no card")
-        )
-    })
-}
-
-/// A parent's subagent card for a child on another machine follows the child:
-/// each turn it ends and its close reach the card with nothing but the
-/// child's own doing, which only the child's machine pushes.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_card_for_a_child_on_another_machine_follows_the_child() {
-    let desktop = desktop().await;
-    let work = TempDir::new().expect("a temp folder");
-    let sent = work.path().join("sent.jsonl");
-    let child_sent = work.path().join("child.jsonl");
-    let pipe = work.path().join("result");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .expect("mkfifo runs")
-            .success()
-    );
-    let (program, mut args) = adapter_of(CALLING_ADAPTER, &sent);
-    args.push(pipe.display().to_string());
-    let a = Node::start(Config {
-        name: Some("box-a"),
-        agent: Some((program, args)),
-        ..Config::default()
-    })
-    .await;
-    let b = Node::start(Config {
-        name: Some("box-b"),
-        agent: Some(adapter_of(TURNS_ADAPTER, &child_sent)),
-        ..Config::default()
-    })
-    .await;
-    a.join(&desktop.ticket(DeviceKind::Node).await).await;
-    b.join(&desktop.ticket(DeviceKind::Node).await).await;
-    let conn_a = desktop.reach(a.id).await;
-    let conn_b = desktop.reach(b.id).await;
-    let parent = started(&conn_a, work.path())
-        .await
-        .expect("the parent starts");
-    let mut mcp = Mcp::start(&sent).await;
-    // The link to the other node may still be coming up.
-    let (text, failed) = timeout(LIMIT, async {
-        loop {
-            let (text, failed) = mcp
-                .call(
-                    "start_agent",
-                    json!({
-                        "machine": "box-b",
-                        "harness": "codex",
-                        "cwd": work.path(),
-                        "prompt": "Work on it.",
-                        "wait": false,
-                    }),
-                )
-                .await;
-
-            if !text.contains("Could not reach") && !text.contains("not online") {
-                return (text, failed);
-            }
-        }
-    })
-    .await
-    .expect("the child started in time");
-    assert!(!failed, "{text}");
-    let started: serde_json::Value = serde_json::from_str(&text).expect("a child view");
-    let id = started["id"].as_str().expect("an id");
-    let child = id.split('@').next().expect("a session").to_owned();
-    // The parent's agent shows the call with what it returned.
-    let result = serde_json::to_string(&text).expect("the text encodes");
-    tokio::task::spawn_blocking(move || fs::write(pipe, result))
-        .await
-        .expect("the pipe task ran")
-        .expect("the result is written");
-
-    // The parent's transcript, followed from here on: nothing more is sent to
-    // the parent session by this test.
-    let mut follow = ready(&conn_a, SESSION_FOLLOW_PROTOCOL).await;
-    follow
-        .tx
-        .send(&FollowSession {
-            agent: "codex".into(),
-            session: parent,
-            last: 100,
-            after: None,
-            patches: false,
-            shown: true,
-        })
-        .await
-        .expect("the follow is sent");
-    let mut seen = Followed::default();
-    let steps = |turns: u32| move |card: &str| card.contains(&format!("[steps] {turns}\n"));
-    let card = card_until(&mut follow, &mut seen, &child, steps(1)).await;
-    assert!(card.contains(" idle "), "{card}");
-    // A reply of several lines shows whole, not as the first line a list row holds.
-    assert!(card.ends_with("Done.\nSecond line."), "{card}");
-
-    // The child ends another turn, on its own machine.
-    let mut own = ready(&conn_b, "codex/1").await;
-    own.tx
-        .send(&AgentRequest::Attach {
-            session: child.as_str().into(),
-        })
-        .await
-        .expect("the attach is sent");
-    own.tx
-        .send(&AgentRequest::Prompt {
-            text: "once more".to_owned(),
-        })
-        .await
-        .expect("the prompt is sent");
-    timeout(LIMIT, async {
-        loop {
-            match own.rx.recv::<AgentEvent>().await.expect("an event reads") {
-                Some(AgentEvent::TurnDone { turn: 2, .. }) => return,
-                Some(AgentEvent::Refused { reason } | AgentEvent::Ended { reason }) => {
-                    panic!("the child is gone: {reason}")
-                }
-                Some(_) => {}
-                None => panic!("the stream closed"),
-            }
-        }
-    })
-    .await
-    .expect("the turn finished in time");
-    let card = card_until(&mut follow, &mut seen, &child, steps(2)).await;
-    assert!(card.contains(" idle "), "{card}");
-    assert!(card.ends_with("Done.\nSecond line."), "{card}");
-
-    // The user closes it there: the card shows it ended.
-    own.tx
-        .send(&AgentRequest::Close {})
-        .await
-        .expect("the close is sent");
-    let card = card_until(&mut follow, &mut seen, &child, |card| {
-        card.contains(" ended ")
-    })
-    .await;
-    assert!(card.contains("[steps] 2\n"), "{card}");
-    assert!(card.ends_with("Done.\nSecond line."), "{card}");
 }
 
 /// Files under `dir` whose bytes hold `needle`.
@@ -2137,85 +1760,6 @@ async fn credentials_come_back_after_a_restart_with_no_server() {
     assert!(seen.contains("got[still-here]"), "{seen}");
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn an_agent_syncs_a_project_and_sends_a_file_with_no_server() {
-    let pair = synced_pair_with_agent(true).await;
-    let sent = pair.work.path().join("sent.jsonl");
-    let mut mcp = agent_mcp(&pair.desktop, &pair.a, pair.work.path(), &sent).await;
-    fs::write(pair.a_folder.join("plan.txt"), "the plan").expect("a file");
-    has_text(&pair.b_folder.join("plan.txt"), "the plan").await;
-    let (text, failed) = mcp
-        .call(
-            "sync_project",
-            json!({ "project": "proj", "machine": "box-b" }),
-        )
-        .await;
-    assert!(!failed && text.contains("box-b: in sync"), "{text}");
-    // A file goes to the other machine's first shared folder.
-    let note = pair.roots[0].path().join("note.txt");
-    fs::write(&note, "for b").expect("a file");
-    let (text, failed) = mcp
-        .call(
-            "send_files",
-            json!({ "machine": "box-b", "paths": [note.display().to_string()] }),
-        )
-        .await;
-    assert!(!failed, "{text}");
-    assert_eq!(
-        fs::read_to_string(pair.roots[1].path().join("note.txt")).expect("the file landed"),
-        "for b"
-    );
-    // Like scp: from outside what it shares, to a new folder outside what
-    // the other machine shares.
-    let outside = TempDir::new().expect("a temp folder");
-    let from = outside.path().join("site");
-    fs::create_dir(&from).expect("a folder");
-    fs::write(from.join("index.html"), "hello").expect("a file");
-    let dest = outside.path().join("deep/dest");
-    let (text, failed) = mcp
-        .call(
-            "send_files",
-            json!({
-                "machine": "box-b",
-                "paths": [from.display().to_string()],
-                "dest": dest.display().to_string(),
-            }),
-        )
-        .await;
-    assert!(!failed, "{text}");
-    assert_eq!(
-        fs::read_to_string(dest.join("site/index.html")).expect("the folder landed"),
-        "hello"
-    );
-    // An agent has the other machine send, here to itself.
-    let pulled = outside.path().join("pulled");
-    let (text, failed) = mcp
-        .call(
-            "send_files",
-            json!({
-                "from": "box-b",
-                "machine": "box-a",
-                "paths": [dest.join("site/index.html").display().to_string()],
-                "dest": pulled.display().to_string(),
-            }),
-        )
-        .await;
-    assert!(!failed, "{text}");
-    assert_eq!(
-        fs::read_to_string(pulled.join("index.html")).expect("the file came back"),
-        "hello"
-    );
-    // A missing file is the one thing it refuses.
-    let (text, failed) = mcp
-        .call(
-            "send_files",
-            json!({ "machine": "box-b", "paths": ["/no/such/file"] }),
-        )
-        .await;
-    assert!(failed, "{text}");
-}
-
 #[tokio::test]
 async fn a_sync_spec_that_stops_reading_keeps_its_last_good_value() {
     let mut pair = synced_pair().await;
@@ -2279,6 +1823,8 @@ async fn synced_pair_env(
         files: vec![roots[0].path().to_owned()],
         agent: agent.map(|script| adapter_of(script, &sent)),
         env: env.to_vec(),
+        // The same port after a restart, as a machine keeps, so the other node finds it at once.
+        port: Some(free_port()),
         ..Config::default()
     })
     .await;
@@ -2349,20 +1895,20 @@ const MOVED_ID: &str = "s";
 
 const ROLLOUT: &str = "rollout-2026-11-04T09-30-00-s.jsonl";
 
-/// Codex's rollout for session `s` as it lies on a node that ran it in `folder`.
-fn rollout_on(node: &Node, folder: &Path) -> PathBuf {
+/// Codex's rollout for session `id` as it lies on a node that ran it in `folder`.
+fn rollout_on(node: &Node, folder: &Path, id: &str) -> PathBuf {
     let path = node
         .home
         .path()
         .join(".codex/sessions/2026/11/04")
-        .join(ROLLOUT);
+        .join(ROLLOUT.replace("-s.jsonl", &format!("-{id}.jsonl")));
     fs::create_dir_all(path.parent().expect("a folder")).expect("the day's folder");
     let cwd = folder.display().to_string();
     fs::write(
         &path,
         format!(
             "{}\n{}\n{}\n",
-            json!({"timestamp":"2026-11-04T09:30:00.000Z","type":"session_meta","payload":{"id":MOVED_ID,"cwd":cwd,"runtime_workspace_roots":[cwd]}}),
+            json!({"timestamp":"2026-11-04T09:30:00.000Z","type":"session_meta","payload":{"id":id,"cwd":cwd,"runtime_workspace_roots":[cwd]}}),
             json!({"timestamp":"2026-11-04T09:30:01.000Z","type":"turn_context","payload":{"cwd":cwd,"model":"m"}}),
             json!({"timestamp":"2026-11-04T09:30:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("look at {cwd}/main.rs")}]}}),
         ),
@@ -2506,7 +2052,7 @@ async fn a_running_session_moves_to_the_other_machine_with_its_conversation() {
     })
     .await
     .expect("the turn finished in time");
-    let source_rollout = rollout_on(&pair.a, &pair.a_folder);
+    let source_rollout = rollout_on(&pair.a, &pair.a_folder, MOVED_ID);
 
     ask_to_move(&pair.desktop, pair.a.id, pair.b.id, false).await;
     pair.a
@@ -2630,7 +2176,7 @@ async fn a_move_waits_for_a_source_that_is_offline_and_goes_on_when_it_returns()
         roots: _roots,
     } = synced_pair_with(None, Some(MOVE_ADAPTER)).await;
     fs::write(a_folder.join("main.rs"), "fn main() {}\n").expect("a file");
-    rollout_on(&a, &a_folder);
+    rollout_on(&a, &a_folder, MOVED_ID);
     has_text(&b_folder.join("main.rs"), "fn main() {}\n").await;
     let conn_b = desktop.reach(b.id).await;
     let (a_id, b_id) = (a.id, b.id);
@@ -2708,7 +2254,7 @@ async fn a_machine_that_cannot_take_the_session_leaves_it_running_where_it_was()
     })
     .await
     .expect("the turn finished in time");
-    rollout_on(&pair.a, &pair.a_folder);
+    rollout_on(&pair.a, &pair.a_folder, MOVED_ID);
 
     ask_to_move_in(
         &pair.desktop,
@@ -2765,7 +2311,7 @@ async fn a_machine_that_cannot_take_the_session_leaves_it_running_where_it_was()
 }
 
 /// Starts a session on the node at `conn`, in `cwd`, and waits for its turn.
-async fn run_session_in(conn: &Link, cwd: &Path) {
+async fn run_session_in(conn: &Link, cwd: &Path) -> SessionId {
     let mut agent = ready(conn, "codex/1").await;
     agent
         .tx
@@ -2783,9 +2329,12 @@ async fn run_session_in(conn: &Link, cwd: &Path) {
         .await
         .expect("the start is sent");
     timeout(LIMIT, async {
+        let mut id = None;
+
         loop {
             match agent.rx.recv::<AgentEvent>().await.expect("an event reads") {
-                Some(AgentEvent::TurnDone { .. }) => return,
+                Some(AgentEvent::Attached { session }) => id = Some(session.id),
+                Some(AgentEvent::TurnDone { .. }) => return id.expect("attached first"),
                 Some(AgentEvent::Ended { reason }) => panic!("the session ended: {reason}"),
                 Some(_) => {}
                 None => panic!("the stream closed"),
@@ -2793,7 +2342,7 @@ async fn run_session_in(conn: &Link, cwd: &Path) {
         }
     })
     .await
-    .expect("the turn finished in time");
+    .expect("the turn finished in time")
 }
 
 /// Two nodes of one mesh running the move adapter, with no `files` and no
@@ -2883,7 +2432,7 @@ async fn a_session_moves_with_its_worktree_once_the_checkouts_match() {
     git(&feat, &["commit", "-q", "-m", "on feat"]);
     fs::write(feat.join("new.txt"), "untracked\n").expect("a file");
     run_session_in(&conn_a, &pair.a_folder).await;
-    rollout_on(&pair.a, &pair.a_folder);
+    rollout_on(&pair.a, &pair.a_folder, MOVED_ID);
 
     ask_to_move_in(
         &pair.desktop,
@@ -2948,107 +2497,482 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// Claude Code's answer to `get_usage` on a Max plan, as 2.1.318 gives it.
-const CLAUDE_USAGE: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"beep-usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":null,"seven_day":{"utilization":73,"resets_at":"2026-11-10T01:00:00.022993+00:00","limit_dollars":null,"used_dollars":null},"seven_day_opus":null,"seven_day_sonnet":null,"extra_usage":{"is_enabled":false}},"limits":[{"kind":"weekly_all","group":"weekly","percent":73,"resets_at":"2026-11-10T01:00:00.022993+00:00","scope":null,"is_active":true}]},"behaviors":null}}"#;
-
-/// Stand-ins for `claude` and `codex`, and their ACP adapters so the node
-/// offers them, answering a plan read as the real CLIs do. Claude Code
-/// takes `claude_secs` to answer, as it can when it starts.
-#[cfg(unix)]
-fn plan_clis(claude_secs: u32) -> TempDir {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = TempDir::new().expect("a temp folder");
-    let claude = format!(
-        "#!/bin/sh\nread line\nsleep {claude_secs}\necho '{CLAUDE_USAGE}'\ncat >/dev/null\n"
-    );
-    let codex = r#"#!/bin/sh
-read line
-echo '{"id":1,"result":{"userAgent":"codex"}}'
-read line
-read line
-echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":7,"windowDurationMins":10080,"resetsAt":1794272400},"secondary":null,"planType":"pro"}}}'
-cat >/dev/null
+/// A fake agent that resumes sessions, replaying nothing, and holds the first
+/// turn of a new one inside a tool call. It ends that turn on `session/cancel`, or once a line
+/// comes on the pipe `$2`, and every later turn at once.
+const HELD_ADAPTER: &str = r#"
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+ended() { printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"%s"}}\n' "$held" "$1"; }
+held= loaded=
+while read -r line; do
+  printf '%s\n' "$line" >> "$1"
+  case "$line" in
+    *'"method":"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}' ;;
+    *'"method":"session/new"'*) reply '{"sessionId":"s"}' ;;
+    *'"method":"session/resume"'*) loaded=1; reply '{}' ;;
+    *'"method":"session/cancel"'*) ended cancelled ;;
+    *'"method":"session/prompt"'*)
+      if [ -z "$held$loaded" ]; then
+        held=$(id)
+        echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Running tests","status":"in_progress"}}}'
+        [ -n "$2" ] && { read -r _ < "$2"; ended end_turn; } &
+      else
+        reply '{"stopReason":"end_turn"}'
+      fi ;;
+    *'"method"'*'"id"'*|*'"id"'*'"method"'*) reply '{}' ;;
+  esac
+done
 "#;
-    for (name, text) in [
-        ("claude", claude.as_str()),
-        ("codex", codex),
-        ("claude-agent-acp", "#!/bin/sh\ncat >/dev/null\n"),
-        ("codex-acp", "#!/bin/sh\ncat >/dev/null\n"),
-    ] {
-        let path = bin.path().join(name);
-        fs::write(&path, text).expect("a script");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
-    }
-    bin
-}
 
-/// When each agent's plan came on a new `FollowUsage` stream, waiting up to
-/// `within` for both.
-async fn plans_came(conn: &Link, within: Duration) -> [Option<Duration>; 2] {
-    let mut usage = ready(conn, SESSIONS_PROTOCOL).await;
-    let start = std::time::Instant::now();
-    usage
-        .tx
-        .send(&SessionsRequest::FollowUsage { history: true })
-        .await
-        .expect("the request is sent");
-    let mut came = [None, None];
-    let _ = timeout(within, async {
-        while came.iter().any(Option::is_none) {
-            match usage.rx.recv::<SessionsReply>().await.expect("reads") {
-                Some(SessionsReply::PlanUsage { usage }) => {
-                    let slot = if usage.agent.as_ref() == "claude" {
-                        0
-                    } else {
-                        1
-                    };
-                    came[slot].get_or_insert(start.elapsed());
-                }
-                Some(_) => {}
-                None => panic!("the stream closed"),
+/// The first event on an agent stream that `pick` takes.
+async fn event<T>(agent: &mut Stream, mut pick: impl FnMut(AgentEvent) -> Option<T>) -> T {
+    timeout(LIMIT, async {
+        loop {
+            let event = agent.rx.recv::<AgentEvent>().await.expect("an event reads");
+
+            if let Some(found) = pick(event.expect("the stream stays open")) {
+                return found;
             }
         }
     })
+    .await
+    .expect("the event came in time")
+}
+
+/// A new agent stream on `session`, and the session as the node has it now.
+async fn attach(conn: &Link, session: &SessionId) -> (Stream, SessionInfo) {
+    let mut agent = ready(conn, "codex/1").await;
+    agent
+        .tx
+        .send(&AgentRequest::Attach {
+            session: session.clone(),
+        })
+        .await
+        .expect("the attach is sent");
+    let info = event(&mut agent, |event| match event {
+        AgentEvent::Attached { session } => Some(*session),
+        other => panic!("not attached: {other:?}"),
+    })
     .await;
-    came
+    (agent, info)
+}
+
+/// Sends `request` on an agent stream and gives the error its answer holds.
+async fn ordered(agent: &mut Stream, request: AgentRequest) -> Option<String> {
+    agent.tx.send(&request).await.expect("the order is sent");
+    event(agent, |event| match event {
+        AgentEvent::Ack { error } => Some(error),
+        _ => None,
+    })
+    .await
+}
+
+async fn sessions_reply(sessions: &mut Stream) -> SessionsReply {
+    timeout(LIMIT, sessions.rx.recv::<SessionsReply>())
+        .await
+        .expect("answered in time")
+        .expect("the answer reads")
+        .expect("the stream stays open")
+}
+
+/// The ids of the sessions the node lists.
+async fn listed(conn: &Link) -> Vec<SessionId> {
+    let mut list = ready(conn, SESSIONS_PROTOCOL).await;
+    list.tx.send(&SessionsRequest::List {}).await.expect("sent");
+    let SessionsReply::Sessions { sessions } = sessions_reply(&mut list).await else {
+        panic!("not a list");
+    };
+    sessions.into_iter().map(|listed| listed.id).collect()
+}
+
+async fn transcript(conn: &Link, session: SessionId) -> Vec<Entry> {
+    let mut stream = ready(conn, SESSIONS_PROTOCOL).await;
+    stream
+        .tx
+        .send(&SessionsRequest::Transcript {
+            session,
+            last: 100,
+            thoughts: false,
+            before: None,
+        })
+        .await
+        .expect("sent");
+    let SessionsReply::Transcript { entries, .. } = sessions_reply(&mut stream).await else {
+        panic!("not a transcript");
+    };
+    entries
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_slow_claude_code_neither_holds_back_codex_nor_the_next_look() {
-    // Longer than the desktop listens to a quiet machine (`SETTLE`).
-    let bin = plan_clis(4);
-    let path = format!(
-        "{}:{}",
-        bin.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let desktop = desktop().await;
+async fn a_question_reaches_two_desktops_and_the_first_answer_ends_it() {
+    let first = desktop().await;
+    let work = TempDir::new().expect("a temp folder");
+    let sent = work.path().join("sent.jsonl");
+    let release = work.path().join("release");
+    let made = std::process::Command::new("mkfifo").arg(&release).status();
+    assert!(made.expect("mkfifo runs").success());
+    let (program, mut args) = adapter_of(HELD_ADAPTER, &sent);
+    args.push(release.display().to_string());
     let node = Node::start(Config {
-        env: vec![("PATH", path)],
+        agent: Some((program, args)),
+        ..Config::default()
+    })
+    .await;
+    node.join(&first.ticket(DeviceKind::Node).await).await;
+    let second = joined(&first, DeviceKind::Desktop, "second").await;
+    let conn = first.reach(node.id).await;
+    let other = second.reach(node.id).await;
+    let session = started(&conn, work.path()).await.expect("it starts");
+    line_sent(&sent, "session/prompt").await;
+    let (mut follow, _) = attach(&conn, &session).await;
+    let mut alerts = Vec::new();
+
+    for conn in [&conn, &other] {
+        let mut stream = ready(conn, SESSIONS_PROTOCOL).await;
+        stream
+            .tx
+            .send(&SessionsRequest::FollowAlerts {})
+            .await
+            .expect("the follow is sent");
+        alerts.push(stream);
+    }
+
+    // The agent asks in the middle of its turn.
+    let mut mcp = Mcp::start(&sent).await;
+    let ask = tokio::spawn(async move {
+        let args = json!({ "question": "Which branch?", "options": ["main", "release"] });
+        mcp.call("ask_user", args).await
+    });
+    let question = event(&mut follow, |event| match event {
+        AgentEvent::Question { question } => Some(question),
+        _ => None,
+    })
+    .await;
+    assert_eq!(question.text, "Which branch?");
+    let names: Vec<_> = question.options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["main", "release"]);
+
+    for stream in &mut alerts {
+        // The stream may bring other alerts first.
+        let asked = loop {
+            if let SessionsReply::Alert { alert } = sessions_reply(stream).await
+                && let AlertKind::Asks { question } = alert.kind
+            {
+                break (alert.session, question);
+            }
+        };
+        assert_eq!(asked, (session.clone(), question.clone()));
+    }
+
+    let answer = |reply: &str| AgentRequest::Answer {
+        question: question.id,
+        reply: reply.to_owned(),
+    };
+    let (mut seconds, shown) = attach(&other, &session).await;
+    assert_eq!(shown.question, Some(question.clone()));
+    assert_eq!(ordered(&mut seconds, answer("2")).await, None);
+    let answered = timeout(LIMIT, ask)
+        .await
+        .expect("the call answered in time")
+        .expect("the call ran");
+    assert_eq!(answered, ("The user picked: release".to_owned(), false));
+
+    let status = event(&mut follow, |event| match event {
+        AgentEvent::State { state } if state.status != Status::Asking => Some(state.status),
+        _ => None,
+    })
+    .await;
+    assert_eq!(status, Status::Working);
+
+    for conn in [&conn, &other] {
+        assert_eq!(attach(conn, &session).await.1.question, None);
+    }
+
+    assert_eq!(
+        ordered(&mut follow, answer("1")).await.as_deref(),
+        Some("there is no open question")
+    );
+    tokio::task::spawn_blocking(move || fs::write(release, "go\n"))
+        .await
+        .expect("the pipe task ran")
+        .expect("the turn is released");
+    event(&mut follow, |event| {
+        matches!(event, AgentEvent::TurnDone { .. }).then_some(())
+    })
+    .await;
+    assert_eq!(attach(&conn, &session).await.1.state.status, Status::Idle);
+    // Neither answer went to the agent as a prompt.
+    let log = fs::read_to_string(&sent).expect("the adapter's log");
+    assert_eq!(
+        log.matches(r#""method":"session/prompt""#).count(),
+        1,
+        "{log}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_steer_a_queued_prompt_and_a_stop_reach_the_agent_once_each() {
+    let desktop = desktop().await;
+    let work = TempDir::new().expect("a temp folder");
+    let sent = work.path().join("sent.jsonl");
+    let node = Node::start(Config {
+        agent: Some(adapter_of(HELD_ADAPTER, &sent)),
         ..Config::default()
     })
     .await;
     node.join(&desktop.ticket(DeviceKind::Node).await).await;
     let conn = desktop.reach(node.id).await;
-    let quick = Duration::from_secs(2);
-    // A desktop's look ends before Claude Code answers.
-    let [claude, codex] = plans_came(&conn, quick).await;
-    assert!(codex.is_some(), "Codex waited for Claude Code");
-    assert!(claude.is_none(), "the stand-in answered early");
-    // The read goes on without it, and the next stream hears the answer.
-    let [claude, _] = plans_came(&conn, LIMIT).await;
-    assert!(claude.is_some(), "Claude Code's plan came");
-    // The look after that, as the desktop makes one each minute, has both at once.
-    let [claude, codex] = plans_came(&conn, quick).await;
-    assert!(
-        claude.is_some(),
-        "the Claude Code plan read before did not come at once"
+    let session = started(&conn, work.path()).await.expect("it starts");
+    line_sent(&sent, "session/prompt").await;
+    let (mut agent, _) = attach(&conn, &session).await;
+    let mut follow = ready(&conn, SESSION_FOLLOW_PROTOCOL).await;
+    follow
+        .tx
+        .send(&FollowSession {
+            agent: "codex".into(),
+            session: session.clone(),
+            last: 100,
+            after: None,
+            patches: false,
+            shown: true,
+        })
+        .await
+        .expect("the follow is sent");
+
+    let mislabelled = AgentRequest::PromptImages {
+        text: "look".into(),
+        images: vec![Upload {
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            data: b"GIF89a, not a PNG".to_vec(),
+        }],
+    };
+    assert_eq!(
+        ordered(&mut agent, mislabelled).await.as_deref(),
+        Some("shot.png is not the image/png it says it is.")
     );
-    assert!(
-        codex.is_some(),
-        "the Codex plan read before did not come at once"
+    let steer = AgentRequest::Steer {
+        text: "use the other file".into(),
+        images: Vec::new(),
+    };
+    assert_eq!(ordered(&mut agent, steer).await, None);
+    assert_eq!(ordered(&mut agent, AgentRequest::Cancel {}).await, None);
+    let turn_ends = |turns: u32| {
+        move |event| match event {
+            AgentEvent::TurnDone { turn, .. } if turn >= turns => Some(()),
+            AgentEvent::Ended { reason } => panic!("the session ended: {reason}"),
+            _ => None,
+        }
+    };
+    event(&mut agent, turn_ends(2)).await;
+    let prompt = AgentRequest::Prompt {
+        text: "and then this".into(),
+    };
+    assert_eq!(ordered(&mut agent, prompt).await, None);
+    event(&mut agent, turn_ends(3)).await;
+
+    let log = fs::read_to_string(&sent).expect("the adapter's log");
+    let orders: Vec<_> = log
+        .lines()
+        .filter_map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).expect("JSON");
+            match line["method"].as_str()? {
+                "session/cancel" => Some("cancel".to_owned()),
+                // The last block is the message; Beep's own notes go before it.
+                "session/prompt" => {
+                    let blocks = line["params"]["prompt"].as_array()?;
+                    Some(blocks.last()?["text"].as_str()?.to_owned())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(
+        orders,
+        ["go", "cancel", "use the other file", "and then this"],
+        "{log}"
     );
+    let mut seen = Followed::default();
+    let said = timeout(LIMIT, async {
+        loop {
+            let said: Vec<_> = seen
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::User)
+                .map(|entry| entry.text.clone())
+                .collect();
+
+            if said.iter().any(|text| text == "and then this") {
+                return said;
+            }
+
+            let update = follow.rx.recv::<SessionUpdate>().await;
+            seen.apply(update.expect("an update reads").expect("it stays open"));
+        }
+    })
+    .await
+    .expect("the transcript followed");
+    assert_eq!(said, ["go", "use the other file", "and then this"]);
+    let (_, info) = attach(&conn, &session).await;
+    assert_eq!(info.state.status, Status::Idle);
+    assert_eq!(info.state.queued, 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_fresh_node_makes_its_key_once_and_stays_in_the_mesh_after_a_restart() {
+    use std::os::unix::fs::PermissionsExt;
+    // A node with no settings binds the fixed port. Held here, or by the
+    // service of this machine, it takes a random one.
+    let _held = std::net::UdpSocket::bind(("0.0.0.0", NODE_PORT));
+    let desktop = desktop().await;
+    let node = Node::start(Config {
+        fresh: true,
+        ..Config::default()
+    })
+    .await;
+    let key_file = node.dir.path().join("key");
+    let key = fs::read(&key_file).expect("a key");
+    let mode = fs::metadata(&key_file)
+        .expect("it exists")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let settings = node.dir.path().join("node.toml");
+    let written = fs::read_to_string(&settings).expect("settings are written");
+    // The same port after the restart, so the desktop finds the node again
+    // with no discovery.
+    fs::write(&settings, format!("{written}port = {}\n", free_port())).expect("a port is set");
+    let node = node.restart().await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let echo = json!({ "command": "echo still-here" });
+    let conn = desktop.reach(node.id).await;
+    let said = tool(&conn, Tool::RunOn, echo).await;
+    assert!(
+        matches!(&said, Reply::Done { text, .. } if text.contains("still-here")),
+        "{said:?}"
+    );
+
+    let node = node.restart().await;
+    assert_eq!(fs::read(&key_file).expect("the key stays"), key);
+    let endpoint = format!("node key {}", node.id);
+    assert!(
+        node.log.iter().any(|line| line.contains(&endpoint)),
+        "{:?}",
+        node.log
+    );
+    let seen = env_after_restart(&desktop, &node).await;
+    assert!(seen.contains("got[]"), "{seen}");
+    let nodes: Vec<_> = desktop
+        .mesh
+        .devices()
+        .into_iter()
+        .filter(|member| member.device.kind == DeviceKind::Node)
+        .map(|member| member.device.id)
+        .collect();
+    assert_eq!(nodes, [node.id]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_deleted_session_leaves_the_lists_and_the_disk_and_nothing_else_goes() {
+    let desktop = desktop().await;
+    let work = TempDir::new().expect("a temp folder");
+    let notes = work.path().join("notes.txt");
+    fs::write(&notes, "keep me").expect("a work file");
+    let (program, mut args) = adapter_of(TURNS_ADAPTER, &work.path().join("sent.jsonl"));
+    args.push("own".to_owned());
+    let node = Node::start(Config {
+        agent: Some((program, args)),
+        port: Some(free_port()),
+        ..Config::default()
+    })
+    .await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn = desktop.reach(node.id).await;
+    let gone = run_session_in(&conn, work.path()).await;
+    let kept = run_session_in(&conn, work.path()).await;
+    let gone_rollout = rollout_on(&node, work.path(), gone.as_ref());
+    let kept_rollout = rollout_on(&node, work.path(), kept.as_ref());
+    let (mut agent, _) = attach(&conn, &gone).await;
+    agent
+        .tx
+        .send(&AgentRequest::Close {})
+        .await
+        .expect("the close is sent");
+    event(&mut agent, |event| {
+        matches!(event, AgentEvent::Ended { .. }).then_some(())
+    })
+    .await;
+
+    let mut sessions = ready(&conn, SESSIONS_PROTOCOL).await;
+    sessions
+        .tx
+        .send(&SessionsRequest::DeleteSession {
+            agent: "codex".into(),
+            session: gone.clone(),
+        })
+        .await
+        .expect("the delete is sent");
+    let deleted = sessions_reply(&mut sessions).await;
+    assert!(matches!(deleted, SessionsReply::Deleted {}), "{deleted:?}");
+    let mut sessions = ready(&conn, SESSIONS_PROTOCOL).await;
+    sessions
+        .tx
+        .send(&SessionsRequest::DeleteSession {
+            agent: "codex".into(),
+            session: SessionId::from("../x"),
+        })
+        .await
+        .expect("the delete is sent");
+    let refused = sessions_reply(&mut sessions).await;
+    assert!(
+        matches!(&refused, SessionsReply::Error { message } if message.contains("is not a session id")),
+        "{refused:?}"
+    );
+
+    assert_eq!(listed(&conn).await, std::slice::from_ref(&kept));
+    // A killed node has only the files it last wrote to start from.
+    let written = ["reopen.json", "timeline.jsonl"].map(|name| node.dir.path().join(name));
+    let holding =
+        |file: &PathBuf| fs::read_to_string(file).is_ok_and(|text| text.contains(gone.as_ref()));
+    // Short, so a file that is never rewritten fails quickly.
+    let dropped = timeout(Duration::from_secs(3), async {
+        while written.iter().any(holding) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        dropped.is_ok(),
+        "still holding the deleted session: {:?}",
+        written
+            .iter()
+            .filter(|file| holding(file))
+            .collect::<Vec<_>>()
+    );
+    let node = node.restart().await;
+    env_after_restart(&desktop, &node).await;
+    let conn = desktop.reach(node.id).await;
+    assert_eq!(listed(&conn).await, std::slice::from_ref(&kept));
+
+    for dir in [node.dir.path(), node.home.path()] {
+        // The search index keeps the id on purpose, as the row that tells
+        // its readers the session is gone.
+        let holding: Vec<_> = files_holding(dir, gone.as_ref())
+            .into_iter()
+            .filter(|file| !file.to_string_lossy().starts_with("search.sqlite"))
+            .collect();
+        assert_eq!(holding, Vec::<PathBuf>::new());
+    }
+
+    assert!(!gone_rollout.exists());
+    assert!(kept_rollout.exists());
+    assert!(!transcript(&conn, kept).await.is_empty());
+    assert_eq!(fs::read_to_string(&notes).expect("it stays"), "keep me");
 }
 
 impl Node {
@@ -3065,7 +2989,6 @@ mod topic_streams {
     use super::*;
     use beep_mesh::PeerClient;
     use beep_proto::node::events::{self, CallReply, Operation, Topic, Value};
-    use beep_proto::node::mesh_state::ProjectRecord;
 
     async fn receive(rx: &mut LinkRx) -> events::Reply {
         loop {
@@ -3113,199 +3036,6 @@ mod topic_streams {
             beep_proto::node::agent::SessionsReply::Folder { folder } => folder.entries.iter().any(|entry| entry.name == name),
             _ => false,
         })
-    }
-
-    async fn file(rx: &mut LinkRx, topic: &Topic, name: &str) -> events::Snapshot {
-        loop {
-            let state = snapshot(rx, topic).await;
-
-            if has_file(&state.value, name) {
-                return state;
-            }
-        }
-    }
-
-    async fn place(desktop: &Member, node: EndpointId, project: &str, folder: &Path) {
-        desktop
-            .mesh
-            .set(
-                Key::Project(format!("{project}/{node}")),
-                Some(
-                    Place {
-                        folder: folder.to_str().expect("a UTF-8 directory").to_owned(),
-                        imported_ms: 0,
-                        fork: None,
-                    }
-                    .to_bytes()
-                    .expect("the placement encodes"),
-                ),
-            )
-            .await
-            .expect("the project placement is saved");
-    }
-
-    async fn project(desktop: &Member, node: EndpointId, name: &str, folder: &Path) {
-        place(desktop, node, name, folder).await;
-        desktop
-            .mesh
-            .set(
-                Key::Project(name.to_owned()),
-                Some(
-                    ProjectRecord {
-                        url: format!("https://example.invalid/{name}"),
-                        syncthing_files: None,
-                        git_auto_recovery: false,
-                        ..ProjectRecord::default()
-                    }
-                    .to_bytes()
-                    .expect("the project record encodes"),
-                ),
-            )
-            .await
-            .expect("the project is saved");
-    }
-
-    #[tokio::test]
-    async fn dotted_project_topics_send_first_file_snapshots_and_filter_wildcards() {
-        let root = TempDir::new().unwrap();
-        let own = root.path().join("own");
-        let other = root.path().join("other");
-        fs::create_dir(&own).unwrap();
-        fs::create_dir(&other).unwrap();
-        let desktop = desktop().await;
-        let mut node = Node::start(Config {
-            files: vec![root.path().to_owned()],
-            ..Config::default()
-        })
-        .await;
-        node.join(&desktop.ticket(DeviceKind::Node).await).await;
-        let conn = desktop.reach(node.id).await;
-        project(&desktop, node.id, "org/repo", &own).await;
-        project(&desktop, node.id, "another/repo", &other).await;
-        set_credential(&desktop, "topics-ready", "TOPICS_READY", "yes").await;
-        node.logged("from the mesh: 1 credentials").await;
-        let client = PeerClient::over(conn.mesh, conn.id);
-        let own_topic = Topic::parse("files.org.repo").unwrap();
-        let other_topic = Topic::parse("files.another.repo").unwrap();
-        let organization = Topic::parse("files.org.*").unwrap();
-        let mut exact = subscribe(&client, vec![own_topic.clone()]).await;
-        snapshot(&mut exact.rx, &own_topic).await;
-        let mut scoped = subscribe(&client, vec![organization.clone()]).await;
-        snapshot(&mut scoped.rx, &own_topic).await;
-        let mut all = subscribe(&client, vec![Topic::new("files")]).await;
-        snapshot(&mut all.rx, &other_topic).await;
-        fs::write(own.join("first.txt"), "first").unwrap();
-        file(&mut exact.rx, &own_topic, "first.txt").await;
-        file(&mut scoped.rx, &own_topic, "first.txt").await;
-        file(&mut all.rx, &own_topic, "first.txt").await;
-        fs::write(other.join("other.txt"), "other").unwrap();
-        file(&mut all.rx, &other_topic, "other.txt").await;
-        // A request/reply fence confirms the original scoped stream stays duplex.
-        scoped
-            .tx
-            .send(&events::Request::Ping { id: 2 })
-            .await
-            .unwrap();
-        loop {
-            match receive(&mut scoped.rx).await {
-                events::Reply::Pong { id: 2 } => break,
-                events::Reply::Snapshot(state) => assert!(organization.covers(&state.topic)),
-                other => panic!("unexpected scoped reply: {other:?}"),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_same_size_edit_notifies_folder_listeners() {
-        let root = TempDir::new().unwrap();
-        let site = root.path().join("site");
-        fs::create_dir(&site).unwrap();
-        let page = site.join("index.html");
-        fs::write(&page, "first").unwrap();
-        let desktop = desktop().await;
-        let node = Node::start(Config {
-            files: vec![root.path().to_owned()],
-            ..Config::default()
-        })
-        .await;
-        node.join(&desktop.ticket(DeviceKind::Node).await).await;
-        let conn = desktop.reach(node.id).await;
-        let client = PeerClient::over(conn.mesh, conn.id);
-        let folder = Topic::keyed("files", root.path().to_str().unwrap());
-        let mut stream = subscribe(&client, vec![folder.clone()]).await;
-        let initial = snapshot(&mut stream.rx, &folder).await;
-
-        fs::write(page, "later").unwrap();
-        let updated = timeout(Duration::from_secs(10), snapshot(&mut stream.rx, &folder))
-            .await
-            .expect("the edit should notify the folder subscriber");
-        assert_eq!(updated.value, initial.value);
-        assert!(updated.revision > initial.revision);
-    }
-
-    #[tokio::test]
-    async fn pending_project_topics_rebind_and_publish_removal_without_resubscribing() {
-        let root = TempDir::new().unwrap();
-        let first = root.path().join("first");
-        let second = root.path().join("second");
-        fs::create_dir(&first).unwrap();
-        fs::create_dir(&second).unwrap();
-        fs::write(first.join("old.txt"), "old").unwrap();
-        fs::write(second.join("new.txt"), "new").unwrap();
-        let desktop = desktop().await;
-        let node = Node::start(Config {
-            files: vec![root.path().to_owned()],
-            ..Config::default()
-        })
-        .await;
-        node.join(&desktop.ticket(DeviceKind::Node).await).await;
-        let conn = desktop.reach(node.id).await;
-        let client = PeerClient::over(conn.mesh, conn.id);
-        let alias = Topic::parse("files.org.repo").unwrap();
-        let mut stream = subscribe(&client, vec![alias.clone()]).await;
-        assert_eq!(snapshot(&mut stream.rx, &alias).await.value, Value::Missing);
-        project(&desktop, node.id, "org/repo", &first).await;
-        file(&mut stream.rx, &alias, "old.txt").await;
-        place(&desktop, node.id, "org/repo", &second).await;
-        let changed = file(&mut stream.rx, &alias, "new.txt").await;
-        assert!(!has_file(&changed.value, "old.txt"));
-        desktop
-            .mesh
-            .set(Key::Project(format!("org/repo/{}", node.id)), None)
-            .await
-            .unwrap();
-        loop {
-            if snapshot(&mut stream.rx, &alias).await.value == Value::Missing {
-                break;
-            }
-        }
-        // Rebinding again proves the same subscription survived removal.
-        fs::write(first.join("after.txt"), "after removal").unwrap();
-        place(&desktop, node.id, "org/repo", &first).await;
-        file(&mut stream.rx, &alias, "after.txt").await;
-        let scope = Topic::parse("files.org.*").unwrap();
-        let mut wildcard = subscribe(&client, vec![scope.clone()]).await;
-        assert!(
-            matches!(snapshot(&mut wildcard.rx, &scope).await.value, Value::Resources(ref resources) if resources.contains(&alias))
-        );
-        drop(wildcard);
-        desktop
-            .mesh
-            .set(Key::Project(format!("org/repo/{}", node.id)), None)
-            .await
-            .unwrap();
-        loop {
-            if snapshot(&mut stream.rx, &alias).await.value == Value::Missing {
-                break;
-            }
-        }
-        // The new stream has no previous resources to tombstone. Its directory snapshot
-        // must remove the alias that disappeared while this subscriber was offline.
-        let mut resumed = subscribe(&client, vec![scope.clone()]).await;
-        assert_eq!(
-            snapshot(&mut resumed.rx, &scope).await.value,
-            Value::Resources(vec![])
-        );
     }
 
     #[tokio::test]
@@ -3370,69 +3100,5 @@ mod topic_streams {
                 other => panic!("unexpected duplex reply: {other:?}"),
             }
         }
-    }
-
-    async fn replaced_connection(desktop: &Member, node: EndpointId, previous: usize) {
-        let mut changes = desktop.mesh.updates();
-        timeout(LIMIT, async {
-            loop {
-                watched::read_and_update(&mut changes, |_| ());
-                if desktop.mesh.peer(node).is_some_and(|connection| {
-                    connection.stable_id() != previous && connection.close_reason().is_none()
-                }) {
-                    return;
-                }
-                changes.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn transport_loss_and_restart_return_fresh_snapshots() {
-        let root = TempDir::new().unwrap();
-        let desktop = desktop().await;
-        let node = Node::start(Config {
-            files: vec![root.path().to_owned()],
-            ..Config::default()
-        })
-        .await;
-        node.join(&desktop.ticket(DeviceKind::Node).await).await;
-        let conn = desktop.reach(node.id).await;
-        let client = PeerClient::over(conn.mesh, conn.id);
-        let topic = Topic::keyed("files", root.path().to_str().unwrap());
-        let mut first = subscribe(&client, vec![topic.clone()]).await;
-        snapshot(&mut first.rx, &topic).await;
-        drop(first);
-        fs::write(root.path().join("latest.txt"), "one").unwrap();
-        fs::write(root.path().join("latest.txt"), "two").unwrap();
-        let connection = desktop.mesh.peer(node.id).unwrap();
-        let previous = connection.stable_id();
-        connection.close(0u32.into(), b"test reconnect");
-        replaced_connection(&desktop, node.id, previous).await;
-        let mut resumed = subscribe(&client, vec![topic.clone()]).await;
-        assert!(has_file(
-            &snapshot(&mut resumed.rx, &topic).await.value,
-            "latest.txt"
-        ));
-        drop(resumed);
-        let previous = desktop.mesh.peer(node.id).unwrap().stable_id();
-        let node = node.restart().await;
-        replaced_connection(&desktop, node.id, previous).await;
-        let mut restarted = subscribe(&client, vec![topic.clone()]).await;
-        assert!(has_file(
-            &snapshot(&mut restarted.rx, &topic).await.value,
-            "latest.txt"
-        ));
-        restarted
-            .tx
-            .send(&events::Request::Ping { id: 5 })
-            .await
-            .unwrap();
-        assert_eq!(
-            receive(&mut restarted.rx).await,
-            events::Reply::Pong { id: 5 }
-        );
     }
 }

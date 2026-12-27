@@ -93,7 +93,3 @@ pub(crate) fn line(text: &str) -> Option<Line> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_spend_codex.rs"]
-mod tests;

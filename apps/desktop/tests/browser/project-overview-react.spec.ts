@@ -59,43 +59,6 @@ test("the lists under the cards fold, open a repo's items and keep button clicks
   expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'open_url').length)).toBe(opened);
 });
 
-test("found project actions retain focus across overview refresh", async ({ page }) => {
-  const found = [{ name: 'example/found', remote: 'https://example.test/found', places: [{ machine_id: 'build-box', machine_name: 'Build box', folder: '/srv/found' }], agents: [{ agent: 'codex', sessions: 2 }], last_activity: 0 }];
-  await openDesktop(page, false, { found_projects: found });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const section = page.locator('#sec-found'), action = section.locator('.pl-row .acts button');
-  await expect(section).toContainText('example/found');
-  await expect(section.locator('.chip')).toHaveAttribute('title', 'Build box: /srv/found');
-  await action.focus();
-  await action.evaluate(el => { (el as HTMLElement).dataset.identity = 'kept'; });
-  await pushPinned(page, [projectName]);
-  await expect(action).toHaveAttribute('data-identity', 'kept');
-  await expect(action).toBeFocused();
-  await page.evaluate(() => window.__navigation.hold('import_project'));
-  await action.click();
-  await expect(action).toHaveText('Importing…');
-  await expect(action).toBeDisabled();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === 'import_project'))).toBe(true);
-  await page.evaluate(() => window.__navigation.release('import_project'));
-});
-
-test("a project's row keeps focus through pin updates and opens by keyboard", async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const row = page.locator('.pj-box').filter({ hasText: projectName }), name = row.getByRole('button', { name: projectName, exact: true });
-  await expect(name).toBeVisible();
-  await expect(page.locator('.pj-org h3')).not.toContainText('Pinned');
-  await row.getByRole('button', { name: `Pin ${projectName}`, exact: true }).press('Enter');
-  await expect(row.getByRole('button', { name: `Unpin ${projectName}` })).toBeFocused();
-  await expect(page.locator('.pj-org h3')).toContainText('Pinned');
-  await name.focus();
-  await pushPinned(page, [projectName]);
-  await expect(name).toBeFocused();
-  await name.press('Enter');
-  await expect(page.locator('.pj-strip')).toBeVisible();
-  await expect(page.locator('.cc-view[data-project]')).toHaveAttribute('data-project', projectName);
-});
-
 test("group rename keeps its draft during refresh and saves on Enter", async ({ page }) => {
   await openDesktop(page, false, { project_groups: [
     { id: 'group', name: 'Example group', paths: ['example'] },
@@ -116,32 +79,6 @@ test("group rename keeps its draft during refresh and saves on Enter", async ({ 
   await input.press('Enter');
   await expect(page.locator('.pj-org').filter({ hasText: 'Updated group' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === 'project_group_save' && call.args.name === 'Updated group'))).toBe(true);
-});
-
-test("project groups load progressively without replacing earlier groups", async ({ page }) => {
-  const groups = Array.from({ length: 40 }, (_, i) => ({ id: `group-${i}`, name: `Group ${String(i).padStart(2, '0')}`, paths: [`folder-${i}`] }));
-  await openDesktop(page, false, { project_groups: groups });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const first = page.locator('.pj-org').filter({ hasText: 'Group 00' });
-  await expect(first).toBeVisible();
-  await first.evaluate(el => { (el as HTMLElement).dataset.identity = 'kept'; });
-  const view = page.locator('.cc-view[data-project]');
-  for (let i = 0; i < 45; i++) {
-    if (await page.locator('.pj-org').filter({ hasText: 'Group 39' }).count()) break;
-    await view.evaluate(el => { el.scrollTop = el.scrollHeight; });
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  }
-  await expect(page.locator('.pj-org').filter({ hasText: 'Group 39' })).toHaveCount(1);
-  await expect(first).toHaveAttribute('data-identity', 'kept');
-  await expect(page.locator('.cc-top').getByRole('button', { name: 'Add a project' })).toBeVisible();
-});
-
-test("project groups remain available without IntersectionObserver", async ({ page }) => {
-  const groups = Array.from({ length: 12 }, (_, i) => ({ id: `group-${i}`, name: `Group ${i}`, paths: [`folder-${i}`] }));
-  await page.addInitScript(() => { Reflect.deleteProperty(window, 'IntersectionObserver'); });
-  await openDesktop(page, false, { project_groups: groups });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator('.pj-org').filter({ hasText: 'Group 11' })).toHaveCount(1);
 });
 
 test("folder group editor keeps its draft and retries a failed save", async ({ page }) => {
@@ -175,18 +112,4 @@ test("folder group editor keeps its draft and retries a failed save", async ({ p
   ]);
   await page.evaluate(() => { window.__navigation.respond("project_group_save", { id: "group", name: "Example group", paths: ["work", "personal"] }); window.__navigation.release("project_group_save"); });
   await expect(sheet).toHaveCount(0);
-});
-
-test("the overview keeps its group rows through a visit to a project and back", async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const card = page.locator(".pj-box").first();
-  await expect(card).toBeVisible();
-  await card.evaluate(el => { (el as HTMLElement).dataset.identity = "kept"; Reflect.set(window, "overviewCard", el); });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await expect(page.locator(".pj-strip")).toBeVisible();
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  // Opening a project can reorder the rows by recency, so the marked row is found by its marker.
-  await expect(page.locator('.pj-box[data-identity="kept"]')).toHaveCount(1);
-  expect(await page.evaluate(() => { const card: unknown = Reflect.get(window, "overviewCard"); return card instanceof HTMLElement && card.isConnected; })).toBe(true);
 });

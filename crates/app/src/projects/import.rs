@@ -175,7 +175,3 @@ pub async fn list_machine_tree(
 ) -> Result<Vec<MachineFolder>> {
     direct::folder(&fleet, fleet.machine(&machine_id)?, path.as_deref(), 2).await
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_import.rs"]
-mod tests;

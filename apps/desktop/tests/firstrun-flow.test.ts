@@ -23,7 +23,7 @@ test("first run remembers Start and closes the screen when another machine is li
     const store = await import("../src/stores/machines/machine-store.ts");
     store.MACHINES.list = null;
     const linked = act(async () => { await firstRun(); });
-    await new Promise(done => setTimeout(done, 150));
+    for (let i = 0; i < 5; i++) await new Promise(done => setImmediate(done));
     assert.equal(dom.window.document.querySelector(".fr-scrim"), null);
     // The push that follows the mesh opening ends the wait.
     store.MACHINES.list = [{ id: "local" }, { id: "other" }] as never;

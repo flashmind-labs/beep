@@ -1247,7 +1247,3 @@ async fn image_reply(agents: &Agents, session: &SessionId, key: &str) -> Session
         },
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_requests.rs"]
-mod tests;

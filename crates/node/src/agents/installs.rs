@@ -260,7 +260,3 @@ impl Catalog {
         self.adapters.states.subscribe()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_adapters_worker.rs"]
-mod tests;

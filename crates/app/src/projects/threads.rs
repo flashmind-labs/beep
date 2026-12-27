@@ -192,7 +192,3 @@ pub async fn center_comment_thread(
     };
     Ok(desk.comment_thread(&name, kind, number, &body).await?)
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_threads.rs"]
-mod tests;

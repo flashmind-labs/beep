@@ -208,7 +208,3 @@ async fn behind(app: &App) -> Option<(Version, Vec<Device>)> {
 
     (!behind.is_empty()).then_some((latest, behind))
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_node_updates.rs"]
-mod tests;

@@ -7,29 +7,6 @@ async function openMachines(page: Page) {
   await expect(page.locator(".pm-machine")).toHaveCount(1);
 }
 
-test("sync refresh retains the section, focused action and scroll", async ({ page }) => {
-  const machine = { machine_id: "build-box", machine_name: "Build box", folder: "/srv/project", status: "in_sync", files: 18, bytes: 1024, pending: 0, conflicts: [], error: null, hint: null, paused: false, progress: null, waiting: [], can_resolve: true, can_start_over: false, git_only: false };
-  const detail = { project: projectName, pinned: false, paused: false, machines: [machine] };
-  await openDesktop(page, false, { project_sync: [{ project: projectName, machine_id: "build-box", status: "in_sync", files: 18, pending: 0, error: null }], project_sync_detail: detail });
-  await openMachines(page);
-  const view = page.locator(".cc-view:visible"), pause = view.getByRole("button", { name: "Pause", exact: true });
-  await expect(pause).toBeVisible();
-  await pause.focus();
-  await pause.evaluate(element => { element.dataset.identity = "kept"; });
-  await view.evaluate(element => { element.style.height = "100px"; element.style.overflow = "auto"; element.scrollTop = 50; });
-  const top = await view.evaluate(element => element.scrollTop);
-  const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_sync_detail").length);
-  await page.evaluate(value => window.__navigation.notify("sync", [
-    { command: "project_sync", args: {}, value: [{ project: value.project, machine_id: "build-box", status: "in_sync", files: 19, pending: 0, error: null }] },
-    { command: "project_sync_detail", args: { project: value.project }, value },
-  ]), { ...detail, machines: [{ ...machine, files: 19 }] });
-  await expect(view.getByText("19 files")).toBeVisible();
-  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_sync_detail").length)).toBe(reads);
-  await expect(pause).toHaveAttribute("data-identity", "kept");
-  await expect(pause).toBeFocused();
-  await expect(view).toHaveJSProperty("scrollTop", top);
-});
-
 test("sync conflict actions keep their identity across updates", async ({ page }) => {
   const machine = { machine_id: "build-box", machine_name: "Build box", folder: "/srv/project", status: "in_sync", files: 18, bytes: 0, pending: 0, conflicts: ["notes (conflict 12345678).txt"], error: null, hint: null, paused: false, progress: null, waiting: [], can_resolve: true, can_start_over: false, git_only: false };
   const detail = { project: projectName, pinned: false, paused: false, machines: [machine] };

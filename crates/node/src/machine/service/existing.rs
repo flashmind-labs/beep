@@ -106,7 +106,3 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     };
     plain(a) == plain(b)
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_service_existing.rs"]
-mod tests;

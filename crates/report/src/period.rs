@@ -35,7 +35,3 @@ impl Period {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/period.rs"]
-mod tests;

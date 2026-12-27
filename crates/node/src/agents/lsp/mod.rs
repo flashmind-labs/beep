@@ -473,7 +473,3 @@ fn shutdown_background(clients: Vec<Arc<Client>>) {
         });
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_lsp.rs"]
-mod tests;

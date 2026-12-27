@@ -125,24 +125,6 @@ struct Hear {
     said: Arc<Mutex<BTreeMap<EndpointId, Said>>>,
     /// Rises when what a machine said changes.
     changed: watch::Sender<()>,
-    #[cfg(test)]
-    script: Arc<Mutex<std::collections::VecDeque<Streamed>>>,
-    /// What a test makes the asks answer, one per ask.
-    #[cfg(test)]
-    asks: Arc<Mutex<std::collections::VecDeque<Said>>>,
-    /// Whether a scripted machine is online.
-    #[cfg(test)]
-    up: Option<Arc<std::sync::atomic::AtomicBool>>,
-}
-
-/// What a test makes the stream of a machine do, one per dial.
-#[cfg(test)]
-pub(crate) enum Streamed {
-    Refuse,
-    Fail,
-    Push(ForgeReach),
-    /// Pushes, then the stream drops.
-    PushThenDrop(ForgeReach),
 }
 
 #[derive(Clone, PartialEq)]
@@ -161,51 +143,9 @@ impl Reaches {
                 mesh,
                 said: Arc::default(),
                 changed: watch::Sender::new(()),
-                #[cfg(test)]
-                script: Arc::default(),
-                #[cfg(test)]
-                asks: Arc::default(),
-                #[cfg(test)]
-                up: None,
             },
             follows: Arc::default(),
         }
-    }
-
-    /// A `Reaches` whose streams do what `script` says, one per dial, and
-    /// whose asks answer `asks`, one per ask; its machines are online until
-    /// `set_up(false)`.
-    #[cfg(test)]
-    pub(crate) fn scripted(
-        mesh: Mesh,
-        script: impl IntoIterator<Item = Streamed>,
-        asks: impl IntoIterator<Item = Said>,
-    ) -> Self {
-        let reaches = Self::new(mesh);
-        crate::lock(&reaches.hear.script).extend(script);
-        crate::lock(&reaches.hear.asks).extend(asks);
-
-        Self {
-            hear: Hear {
-                up: Some(Arc::new(std::sync::atomic::AtomicBool::new(true))),
-                ..reaches.hear
-            },
-            follows: reaches.follows,
-        }
-    }
-
-    /// Whether the scripted machines are online.
-    #[cfg(test)]
-    pub(crate) fn set_up(&self, up: bool) {
-        if let Some(flag) = &self.hear.up {
-            flag.store(up, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    /// Sets what `peer` said.
-    #[cfg(test)]
-    pub(crate) fn put_for_test(&self, peer: EndpointId, said: Said) {
-        self.hear.put(peer, said);
     }
 
     /// Rises when what a machine said changes.
@@ -350,11 +290,6 @@ impl Hear {
     }
 
     fn is_up(&self, peer: EndpointId) -> bool {
-        #[cfg(test)]
-        if let Some(up) = &self.up {
-            return up.load(std::sync::atomic::Ordering::SeqCst);
-        }
-
         online(&self.mesh).contains(&peer)
     }
 
@@ -368,13 +303,6 @@ impl Hear {
 
     /// What `peer` says of its reach within `ASK_LIMIT`.
     async fn ask(&self, peer: EndpointId) -> Said {
-        #[cfg(test)]
-        let scripted = crate::lock(&self.asks).pop_front();
-        #[cfg(test)]
-        if let Some(said) = scripted {
-            return said;
-        }
-
         match timeout(ASK_LIMIT, ask_reach(&self.mesh, peer)).await {
             Ok(Ok(reach)) => Said::Reach(reach),
             Ok(Err(e)) => {
@@ -406,24 +334,6 @@ impl Hear {
 
     /// Takes what `peer` pushes until the stream ends.
     async fn listen(&self, peer: EndpointId) -> Result<()> {
-        #[cfg(test)]
-        let step = crate::lock(&self.script).pop_front();
-        #[cfg(test)]
-        if let Some(step) = step {
-            return match step {
-                Streamed::Refuse => Err(Refused("not before 0.8.28".to_owned()).into()),
-                Streamed::Fail => bail!("the stream did not open"),
-                Streamed::Push(reach) => {
-                    self.put(peer, Said::Reach(reach));
-                    std::future::pending().await
-                }
-                Streamed::PushThenDrop(reach) => {
-                    self.put(peer, Said::Reach(reach));
-                    bail!("the stream dropped")
-                }
-            };
-        }
-
         let mut watch = PeerWatch::open(&self.mesh, peer, Topic::new(FORGE_REACH_TOPIC)).await?;
 
         loop {
@@ -434,7 +344,3 @@ impl Hear {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_elect.rs"]
-mod tests;

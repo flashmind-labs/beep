@@ -2348,7 +2348,3 @@ fn is_executable(meta: &fs::Metadata) -> bool {
 fn is_executable(_meta: &fs::Metadata) -> bool {
     false
 }
-
-#[cfg(test)]
-#[path = "tests/client.rs"]
-mod tests;

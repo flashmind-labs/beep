@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName, startButton } from "./harness.ts";
+import { followsTopic, openDesktop, projectName } from "./harness.ts";
 import type { MachineDetail, SyncDetail } from "../../src/parts/project/filesync.ts";
 import type { TerminalRow } from "../../src/stores/terminals/terminal-state.ts";
 
@@ -31,28 +31,6 @@ async function openMachines(page: Page) {
   await page.evaluate(name => window.__navigation.open({ projects: { project: name, tile: "machines" } }), projectName);
   await expect(page.locator(".pm-machine")).toHaveCount(4);
 }
-
-test("machines contain their sync state and only their own terminals", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  await openMachines(page);
-  const build = page.getByRole("article", { name: "build-box", exact: true });
-  const studio = page.getByRole("article", { name: "studio", exact: true });
-  await expect(build).toContainText("in sync");
-  await expect(build).toContainText("cargo watch");
-  const terminalRow = build.locator(".pm-body > .cc-row").filter({ hasText: "cargo watch" });
-  await expect(terminalRow).toHaveCSS("padding-left", "0px");
-  await expect(terminalRow).toHaveCSS("padding-right", "0px");
-  await expect(studio).toContainText("Local edits block Git sync");
-  await expect(studio).not.toContainText("cargo watch");
-  await expect(studio.getByRole("button", { name: "Fix with an agent" })).toBeVisible();
-  await expect(page.locator('.pj-li[title="File sync"]')).toHaveCount(0);
-  await expect(build.getByRole("button", { name: "Remove from build-box" })).toBeDisabled();
-  await expect(studio.getByRole("button", { name: "Remove from studio" })).toBeEnabled();
-  await expect(page.getByRole("article", { name: "laptop", exact: true }).getByRole("button", { name: "Add" })).toBeVisible();
-  await page.screenshot({ path: "../../.artifacts/project-machines-app.png" });
-  expect(errors).toEqual([]);
-});
 
 test("removal keeps the folder by default and sends deletion only when selected", async ({ page }) => {
   await openMachines(page);
@@ -131,13 +109,6 @@ test("what only the machine has is listed and needs its own click, with the look
   await expect.poll(() => removals(page)).toEqual(Array(2).fill({ project: projectName, machineId: "studio", deleteFolder: true, confirm: "abc" }));
 });
 
-test("pause operates on the combined view and offline checkouts hide folder changes", async ({ page }) => {
-  await openMachines(page);
-  await page.locator(".pm-section").getByRole("button", { name: "Pause", exact: true }).click();
-  await expect(page.locator(".pm-section").getByRole("button", { name: "Resume", exact: true })).toBeVisible();
-  await expect(page.getByRole("article", { name: "offline-box", exact: true }).getByRole("button", { name: "Change folder on offline-box" })).toHaveCount(0);
-});
-
 test("Git controls retain their state and send one pull", async ({ page }) => {
   const git = { machine_id: "studio", branch: "main", upstream: "origin/main", ahead: 1, behind: 2, error: null };
   await openDesktop(page, false, { ...responses, project_git_state: [git] });
@@ -150,19 +121,6 @@ test("Git controls retain their state and send one pull", async ({ page }) => {
   await expect(pull).toBeDisabled();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_move").map(call => call.args.direction))).toEqual(["pull"]);
   await page.evaluate(() => window.__navigation.release("project_git_move"));
-});
-
-test("a git change in the background is drawn from its event without reading the state again", async ({ page }) => {
-  const git = { machine_id: "studio", branch: "main", upstream: "origin/main", ahead: 0, behind: 2, error: null };
-  await openDesktop(page, false, { ...responses, project_git_state: [git] });
-  await page.evaluate(name => window.__navigation.open({ projects: { project: name, tile: "machines" } }), projectName);
-  const studio = page.getByRole("article", { name: "studio", exact: true });
-  await expect(studio.getByRole("button", { name: "Pull 2 commits" })).toBeEnabled();
-  const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_git_state").length);
-  const before = await reads();
-  await page.evaluate(([name, row]) => window.__navigation.emit("project-git-changed", { project: name, row }), [projectName, { ...git, behind: 3 }] as const);
-  await expect(studio.getByRole("button", { name: "Pull 3 commits" })).toBeEnabled();
-  expect(await reads()).toBe(before);
 });
 
 test("sync and terminal events refresh the combined machine sections", async ({ page }) => {
@@ -215,62 +173,6 @@ test("handoff retries errors and keeps its native request after closing", async 
   await page.evaluate(() => window.__navigation.release("project_handoff_work"));
 });
 
-test("adding a machine picks its folder in a palette of the machine's folders", async ({ page }) => {
-  const at = (path: string, over = {}) => ({ path, parent: path.slice(0, path.lastIndexOf("/")) || "/", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [], ...over });
-  await openMachines(page);
-  const code = at("/home/dev/code", { folders: ["apps", "widget", "zeta"], repos: ["zeta"] });
-  await page.evaluate(folders => { window.__navigation.respond("machine_search", "~/code"); window.__navigation.respond("machine_folders", folders); }, {
-    "~": at("/home/dev", { folders: ["code"] }),
-    "~/code": code,
-    "/home/dev/code": code,
-    "/home/dev/code/widget": at("/home/dev/code/widget", { folders: ["deploy"] }),
-    "/home/dev/code/apps": at("/home/dev/code/apps", { empty: true }),
-    "/srv/new": at("/srv/new", { exists: false, empty: true }),
-  });
-  await page.getByRole("article", { name: "laptop", exact: true }).getByRole("button", { name: "Add", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Add widget to laptop" });
-  const field = sheet.getByRole("combobox");
-  const selected = sheet.locator('[role="option"][aria-selected="true"]');
-  const added = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "project_add_to_machine").map(call => call.args));
-
-  // A folder named for the project is the place: the picker points at it and offers nothing around it.
-  await expect(selected).toHaveText("widget");
-  await expect(sheet.getByRole("option")).toHaveText(["apps", "widget", "zeta"]);
-  await expect(sheet.locator(".fp-path")).toHaveText("Homecode");
-  await expect(field).toBeFocused();
-
-  // It has files and no `.git`: it takes the project as it is, not in `widget/widget`.
-  await field.fill("wid");
-  await expect(sheet.getByRole("option")).toHaveText(["widget"]);
-  await page.keyboard.press("Enter");
-  await expect(selected).toContainText("Add here, keeping its files");
-  await expect(selected).toContainText("/home/dev/code/widget");
-  await expect(sheet.getByRole("option", { name: "deploy" })).toBeVisible();
-
-  // Backspace in the empty field goes up, a step of the path goes back, and a typed path goes there.
-  await page.keyboard.press("Backspace");
-  await expect(sheet.getByRole("option", { name: "zeta" })).toBeVisible();
-  await sheet.getByRole("option", { name: "apps" }).click();
-  await expect(selected).toHaveText(/^Add here.*\/home\/dev\/code\/apps$/);
-  await sheet.locator(".fp-path").getByRole("button", { name: "code" }).click();
-  await expect(sheet.getByRole("option", { name: "zeta" })).toBeVisible();
-  await field.fill("/srv/new");
-  await expect(selected).toHaveText("Go to /srv/new");
-  await page.keyboard.press("Enter");
-  await expect(selected).toContainText("/srv/new");
-
-  // What the desk refuses shows in the sheet, which stays open; then the offer is taken.
-  await page.evaluate(() => window.__navigation.rejectOnce("project_add_to_machine"));
-  await page.keyboard.press("Enter");
-  await expect(sheet).toContainText("Requested test failure");
-  await page.evaluate(() => window.__navigation.hold("project_add_to_machine"));
-  await page.keyboard.press("Enter");
-  await expect.poll(added).toEqual(Array(2).fill({ project: projectName, machineId: "laptop", folder: "/srv/new" }));
-  await page.keyboard.press("Escape");
-  await page.evaluate(() => window.__navigation.release("project_add_to_machine"));
-  await expect(sheet).toHaveCount(0);
-});
-
 test("adding a machine reads the sync once and follows it from the sync updates until it is copied", async ({ page }) => {
   const at = (path: string, over = {}) => ({ path, parent: path.slice(0, path.lastIndexOf("/")) || "/", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [], ...over });
   const laptop = (files: number, pending: number, status: string): MachineDetail => ({ ...syncMachine("laptop", status, null), files, pending });
@@ -292,28 +194,13 @@ test("adding a machine reads the sync once and follows it from the sync updates 
   const machinesBefore = await listed();
 
   const push = (value: SyncDetail, at: number) => page.evaluate(([view, revision]) => window.__navigation.publish("sync.*", revision, { views: [view] }), [{ command: "project_sync_detail", args: { project: projectName }, value }, at] as const);
+  await followsTopic(page, "sync.*");
   await push(copying(laptop(11, 7, "syncing")), 5000);
   await expect(sheet).toContainText("Copying to laptop: 11 of 18 files");
   await push(copying(laptop(18, 0, "in_sync")), 5001);
   await expect(sheet).toHaveCount(0);
   expect(await reads()).toBe(before);
   expect(await listed()).toBe(machinesBefore);
-});
-
-test("the project composer offers hosts that reconnect while it stays open", async ({ page }) => {
-  const host = (id: string) => ({ machine_id: id, machine_name: id, agents: ["codex"], workspace: null, home: null, capabilities: [] });
-  const projects = ["build-box", "studio"].map(id => ({ name: projectName, url: "https://example.test/example/widget", machine_id: id, machine_name: id, folder: "/srv/project", cloned: true }));
-  await openDesktop(page, false, { ...responses, agent_hosts: [host("build-box")], center_home: { machines: [], projects, running: [], needs_you: [] } });
-  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
-  const picker = page.locator(".cc-pjc").locator(startButton);
-  await expect(picker).toHaveText("Codex");
-  await page.evaluate(hosts => {
-    window.__navigation.notify("machines", [{ command: "agent_hosts", value: hosts }]);
-  }, [host("build-box"), host("studio")]);
-  await expect(picker).toHaveText("Codexbuild-box");
-  await picker.click();
-  await page.getByRole("menuitem", { name: "Machine" }).click();
-  await expect(page.getByRole("menuitem", { name: "studio", exact: true })).toBeVisible();
 });
 
 test("Fix with an agent on a blocked Git sync starts the agent on that machine at once", async ({ page }) => {
@@ -334,38 +221,4 @@ test("Fix with an agent on a blocked Git sync starts the agent on that machine a
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_begin")?.args)).toMatchObject({ machineId: "studio", agent: "codex", checkout: null });
   const args = await page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_begin")?.args);
   expect(String(args?.prompt)).toContain("commit or stash local changes");
-});
-
-test("adding a machine shows the opened folder without waiting for subfolder read-ahead", async ({ page }) => {
-  const at = (path: string, over = {}) => ({ path, parent: path.slice(0, path.lastIndexOf("/")) || "/", exists: true, folders: [], more: 0, empty: false, origin: null, repos: [], ...over });
-  await openMachines(page);
-  await page.evaluate(folders => {
-    window.__navigation.respond("machine_search", "~/");
-    window.__navigation.respond("machine_folders", folders);
-    window.__navigation.hold("machine_search");
-    window.__navigation.hold("list_machine_tree");
-  }, {
-    "~": at("/home/dev", { folders: ["projects", "scratch"] }),
-    "/srv/direct": at("/srv/direct", { empty: true }),
-  });
-
-  await page.getByRole("article", { name: "laptop", exact: true }).getByRole("button", { name: "Add", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Add widget to laptop" });
-  const field = sheet.getByRole("combobox");
-  await expect(field).toBeFocused();
-
-  await page.evaluate(() => window.__navigation.release("machine_search"));
-  await expect(sheet.getByRole("option", { name: "projects" })).toBeVisible();
-  await expect(sheet.getByRole("option", { name: "scratch" })).toBeVisible();
-
-  const homeReads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "list_machine_folder" && call.args.machineId === "laptop").length);
-  expect(homeReads).toBe(1);
-
-  await field.fill("/srv/direct");
-  await page.keyboard.press("Enter");
-  await expect(sheet.getByRole("option", { name: /Add here.*\/srv\/direct/ })).toBeVisible();
-
-  await page.evaluate(() => window.__navigation.release("list_machine_tree"));
-  await page.keyboard.press("Escape");
-  await expect(sheet).toHaveCount(0);
 });

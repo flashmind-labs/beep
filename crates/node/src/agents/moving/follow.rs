@@ -21,8 +21,6 @@ use beep_proto::node::{
 };
 use iroh::{Endpoint, EndpointId};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
-#[cfg(test)]
-use std::{fs, path::Path};
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -46,40 +44,6 @@ impl Side {
             Self::Target(tracker) => tracker.request_cancel(),
         }
     }
-}
-
-/// Takes away the copies background copying left in `<state>/sessions/`,
-/// and its notes; a version that lost to another machine's is the user's
-/// and stays.
-#[cfg(test)]
-fn drop_copies(state_dir: &Path) {
-    let Ok(agents) = std::fs::read_dir(state_dir.join("sessions")) else {
-        return;
-    };
-
-    for agent in agents.flatten() {
-        for session in std::fs::read_dir(agent.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            for file in std::fs::read_dir(session.path())
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                if !file.file_name().to_string_lossy().starts_with("lost-") {
-                    let _ = std::fs::remove_file(file.path());
-                }
-            }
-
-            let _ = std::fs::remove_dir(session.path());
-        }
-
-        let _ = std::fs::remove_dir(agent.path());
-    }
-
-    let _ = std::fs::remove_dir(state_dir.join("sessions"));
 }
 
 /// Follows the mesh's move records until the node stops.
@@ -280,7 +244,3 @@ async fn cancelled(env: &Arc<Env>, id: &SessionId, one: &Running) {
 
     log::info!("the move of session {id} was cancelled");
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_moving_follow.rs"]
-mod tests;

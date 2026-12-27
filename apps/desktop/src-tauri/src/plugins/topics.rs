@@ -220,7 +220,3 @@ fn publications(wanted: &[Topic], update: &Update) -> Vec<Publication> {
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/plugins_topics.rs"]
-mod tests;

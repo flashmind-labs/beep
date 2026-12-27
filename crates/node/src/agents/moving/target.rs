@@ -244,7 +244,7 @@ async fn conversation(
             }
         }
 
-        sleep(wait).await;
+        sleep(crate::pause(wait)).await;
     }
 }
 
@@ -317,7 +317,7 @@ async fn checkouts(
                         record.id
                     );
                     show(tracker, |progress| progress.source_away = true);
-                    sleep(wait).await;
+                    sleep(crate::pause(wait)).await;
                     wait = (wait * 2).min(LAST_WAIT);
                     continue;
                 }
@@ -550,7 +550,7 @@ async fn from_source<T, F: Future<Output = Result<T>>>(
                     record.id
                 );
                 show(tracker, |progress| progress.source_away = true);
-                sleep(wait).await;
+                sleep(crate::pause(wait)).await;
                 wait = (wait * 2).min(LAST_WAIT);
             }
         }

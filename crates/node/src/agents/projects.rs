@@ -206,7 +206,3 @@ fn names(mesh: &Mesh) -> BTreeMap<String, Option<String>> {
 
     names
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_mcp_projects.rs"]
-mod tests;

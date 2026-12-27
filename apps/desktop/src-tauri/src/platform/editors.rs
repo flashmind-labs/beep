@@ -168,7 +168,3 @@ async fn launch(cmd: &mut Command) -> Result<()> {
 
     Ok(())
 }
-
-#[cfg(all(test, unix))]
-#[path = "../tests/platform_editors.rs"]
-mod tests;

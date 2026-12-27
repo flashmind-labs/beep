@@ -470,7 +470,3 @@ fn text(spawn: &Spawn, agent: &Found, run: &Run, session: Option<&str>) -> Strin
     }
     cut(&text, MAX_ENTRY)
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_claude_subagents.rs"]
-mod tests;

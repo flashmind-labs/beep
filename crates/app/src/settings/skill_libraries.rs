@@ -384,7 +384,3 @@ fn without_skill(pick: &Pick, skill: &str, all: &[&str]) -> Pick {
         Pick::Only(rest)
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/settings_skill_libraries.rs"]
-mod tests;

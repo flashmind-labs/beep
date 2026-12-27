@@ -983,15 +983,6 @@ struct Read<'a> {
     cached: bool,
 }
 
-#[cfg(test)]
-async fn snapshot(
-    agents: &Agents,
-    request: &FollowSession,
-    read: Read<'_>,
-) -> Result<SessionSnapshot> {
-    Ok(snapshot_with_mode(agents, request, read).await?.0)
-}
-
 async fn snapshot_with_mode(
     agents: &Agents,
     request: &FollowSession,

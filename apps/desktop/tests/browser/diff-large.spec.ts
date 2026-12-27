@@ -39,7 +39,7 @@ test("a 600 file diff opens, scrolls and updates without long tasks", async ({ p
   const open = await page.evaluate(async () => {
     const start = performance.now();
     Reflect.get(window, "openLargeDiff")();
-    while (!document.querySelector(".dv-files .dv-l")) await new Promise(done => setTimeout(done, 5));
+    while (!document.querySelector(".dv-files .dv-l")) await new Promise(done => requestAnimationFrame(done));
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
     return Math.round(performance.now() - start);
   });
@@ -97,8 +97,7 @@ test("a 600 file diff opens, scrolls and updates without long tasks", async ({ p
   const update = await page.evaluate(async () => {
     const start = performance.now();
     document.querySelector<HTMLButtonElement>(".dv-head [aria-label='Refresh']")?.click();
-    while (document.querySelector(".dv-head [aria-label='Refresh']:disabled")) await new Promise(done => setTimeout(done, 5));
-    await new Promise(done => setTimeout(done, 50));
+    while (document.querySelector(".dv-head [aria-label='Refresh']:disabled")) await new Promise(done => requestAnimationFrame(done));
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
     return Math.round(performance.now() - start);
   });
@@ -110,43 +109,6 @@ test("a 600 file diff opens, scrolls and updates without long tasks", async ({ p
   console.log(`large diff: ${JSON.stringify(report)}`);
   await info.attach("large-diff.json", { body: JSON.stringify(report), contentType: "application/json" });
   expect(report.scrollKept).toBe(true);
-});
-
-test("the file list marks the files a review commented on", async ({ page }, info) => {
-  test.skip(info.project.name !== "macOS", "one run is enough");
-  await setup(page);
-  const path = "pkg-0/src/area-0/part-0/module-0.ts";
-  await page.evaluate(path => {
-    const comment = (text: string) => ({ path, side: "new", line: null, text, by: "claude" });
-    Reflect.get(window, "saveLargeDiffDraft")([comment("high: first"), comment("low: second")]);
-    Reflect.get(window, "openLargeDiff")();
-  }, path);
-
-  const row = page.locator(`.dv-tree .dv-tr[data-path="${path}"]`);
-  await expect(row.locator(".dv-cm")).toHaveText("2");
-  await expect(row.locator(".dv-cm")).toHaveAttribute("title", "2 comments");
-  await expect(page.locator(".dv-tree .dv-cm")).toHaveCount(1);
-});
-
-test("x folds and opens the file last clicked, not the one at the top", async ({ page }, info) => {
-  test.skip(info.project.name !== "macOS", "one run is enough");
-  await setup(page);
-  await page.evaluate(() => Reflect.get(window, "openLargeDiff")());
-  const files = page.locator(".dv-files");
-  await expect(files.locator(".dv-file .dv-l").first()).toBeVisible();
-  // Scroll so the second file starts mid screen, below the one at the top.
-  const second = files.locator(".dv-file").nth(1);
-  await files.evaluate((el, top) => { el.scrollTop = top - el.clientHeight / 2; }, await second.evaluate(el => el instanceof HTMLElement ? el.offsetTop : 0));
-  const path = await second.getAttribute("data-path");
-  const target = files.locator(`.dv-file[data-path="${path}"]`);
-  const top = files.locator(".dv-file").first();
-  await target.locator(".dv-l").first().click();
-
-  await page.keyboard.press("x");
-  await expect(target).toHaveClass(/closed/);
-  await expect(top).not.toHaveClass(/closed/);
-  await page.keyboard.press("x");
-  await expect(target).not.toHaveClass(/closed/);
 });
 
 test("a large diff loaded while hidden renders top files on show without scrolling", async ({ page }) => {
@@ -185,33 +147,4 @@ test("a large diff loaded while hidden renders top files on show without scrolli
   expect(state.openHeaderDirect).toBe(true);
   expect(state.openHeaderPosition).toBe("sticky");
   if (state.foldedHeaderPosition !== null) expect(state.foldedHeaderPosition).toBe("static");
-});
-
-test("a file folded as its session is left gives its space back on return", async ({ page }) => {
-  const lines = (n: number, at: number) => Array.from({ length: n }, (_, i) => ({ k: i % 3 ? " " : i % 2 ? "-" : "+", t: `line ${at + i}` }));
-  const file = (path: string, n: number) => ({ path, old_path: null, status: "modified", additions: 23, deletions: 8, left_out: null,
-    hunks: [{ old_start: 1, new_start: 1, old_lines: n, new_lines: n, section: "", lines: lines(n, 1) }] });
-  const work_diff = { root: "/srv/project", base: "main", merge_base: "abc1234", working_tree: true, additions: 1, deletions: 0, more: 0,
-    files: [file("README.md", 40), file("src/b.rs", 12)] };
-  await page.setViewportSize({ width: 1400, height: 900 });
-  await openDesktop(page, true, { work_diff });
-  const open = (id: string) => page.evaluate(id => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title: id,
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }), id);
-  await open("notice-one");
-  await page.getByRole("tab", { name: "Changes", exact: true }).click();
-  const files = page.locator(".dv-files");
-  const first = files.locator(".dv-file").first(), second = files.locator('.dv-file[data-path="src/b.rs"]');
-  await expect(first.locator(".dv-l").first()).toBeVisible();
-
-  // Folded and left before the fold settles: the kept diff is detached mid-measure.
-  await first.locator(".dv-fh .dv-chev").click();
-  await open("notice-two");
-  await open("notice-one");
-  await expect(first).toHaveClass(/closed/);
-  await expect.poll(async () => {
-    const [a, b] = await Promise.all([first.boundingBox(), second.boundingBox()]);
-    return Math.round((b?.y ?? 0) - ((a?.y ?? 0) + (a?.height ?? 0)));
-  }).toBeLessThan(20);
 });

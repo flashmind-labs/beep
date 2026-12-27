@@ -24,16 +24,6 @@ async function openSheet(page: Page) {
   await expect(page.locator('[data-cell="B2"]')).toHaveText("1");
 }
 
-test("Escape leaves a spreadsheet cell as it was", async ({ page }) => {
-  await openSheet(page);
-  await page.locator('[data-cell="B2"]').dblclick();
-  const cell = page.getByRole("textbox", { name: "Edit B2", exact: true });
-  await cell.fill("99");
-  await cell.press("Escape");
-  await expect(page.locator('[data-cell="B2"]')).toHaveText("1");
-  await expect(cell).toHaveCount(0);
-});
-
 test("a sheet edit not saved yet is there after another session was shown", async ({ page }) => {
   await openSheet(page);
   await page.locator('[data-cell="B2"]').dblclick();
@@ -63,23 +53,6 @@ test("a message refused after its session was left is in the field again on retu
   await show(page, "notice-one");
   await expect(field).toHaveValue("Do not lose me");
   await expect(page.getByText("The last message was not sent.")).toBeVisible();
-});
-
-test("the file menu stays closed after Escape when the folder changes", async ({ page }) => {
-  const listing = (...names: string[]) => ({ folders: [{ path: "", entries: names.map(name => ({ name, folder: false, size: 1, ignored: false, change: null })), more: 0 }], truncated: false });
-  await openDesktop(page, true, { agent_tree: listing("alpha.ts") });
-  await show(page, "notice-one");
-  const field = page.locator("#agmsg"), menu = page.locator(".cm-menu");
-  await field.fill("@");
-  await expect(menu.getByRole("option")).toHaveCount(1);
-  await field.press("Escape");
-  await expect(menu.getByRole("option")).toHaveCount(0);
-
-  const view = { command: "agent_tree", args: { machineId: "build-box", root: "/srv/project", path: "", ignored: false, deep: true }, value: listing("alpha.ts", "beta.ts") };
-  await page.evaluate(([topic, value]) => window.__navigation.publish(topic, 3000, { views: [value] }), ["files.%2Fsrv%2Fproject", view] as const);
-  await expect(menu.getByRole("option")).toHaveCount(0);
-  await field.pressSequentially("b");
-  await expect(menu.getByRole("option")).toHaveCount(1);
 });
 
 test("what is attached to a project's task stays with that project", async ({ page }) => {

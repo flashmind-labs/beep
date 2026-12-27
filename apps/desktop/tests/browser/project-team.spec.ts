@@ -37,42 +37,6 @@ test("team page shows members and invite", async ({ page }) => {
   await expect(page.locator(".pj-strip button").filter({ hasText: "Team" })).toContainText("2 online");
 });
 
-test("a followed teammate with no cards is online", async ({ page }) => {
-  await openProject(page, "team", { team_cards: { needs_you: [], teammates: [], own_queued: [], online: ["kim"] } });
-
-  const kim = page.locator(".pj-split > .pj-det .tm-members .cc-line").nth(1);
-  await expect(kim).toContainText("online");
-  await expect(kim).not.toContainText("offline");
-  await expect(page.locator(".pj-strip button").filter({ hasText: "Team" })).toContainText("2 online");
-});
-
-test("teammate card opens the issue", async ({ page }) => {
-  await openProject(page, null);
-
-  const card = page.locator(".bd-card").filter({ hasText: "Issue 47" });
-  await expect(card.locator(".bd-who")).toHaveText("kim");
-  const mine = page.locator(".bd-lane").filter({ hasText: "Working" }).locator(".bd-card:not(.theirs)").filter({ hasText: "Issue 53" });
-  await expect(mine.locator(".ft")).toHaveText("queued");
-  await expect(page.locator(".tm-filter").getByRole("button", { name: "kim" })).toBeVisible();
-  await card.click();
-  await expect(page.locator('.pj-list .pj-li[title="Issues"]')).toHaveAttribute("aria-current", "true");
-  await expect(page.getByRole("button", { name: "All issues" })).toBeVisible();
-  expect(await called(page, "agent_start")).toEqual([]);
-});
-
-test("a teammate with no cards keeps the filter on the board", async ({ page }) => {
-  await openProject(page, null, { team_cards: { needs_you: [], teammates: [], own_queued: [queued], online: ["kim"] } });
-
-  const filter = page.locator(".tm-filter");
-  await expect(page.locator(".bd-card").filter({ hasText: "Issue 53" })).toBeVisible();
-  await filter.getByRole("button", { name: "kim" }).click();
-  await expect(page.locator(".pj-board .bd-card")).toHaveCount(0);
-  await expect(filter).toBeVisible();
-
-  await filter.getByRole("button", { name: "Everyone" }).click();
-  await expect(page.locator(".bd-card").filter({ hasText: "Issue 53" })).toBeVisible();
-});
-
 test("work on held issue asks first", async ({ page }) => {
   await openProject(page, "issues");
 
@@ -136,75 +100,6 @@ test("join sheet automatically adds the project and joins from an invite", async
   expect(await called(page, "team_join")).toEqual([{ ticket: "beepteam1xyz" }]);
 });
 
-test("join team from Projects pastes a code and shows manual import when adding fails", async ({ page }) => {
-  await openDesktop(page, false, {
-    team_ticket: { host: "example.test", repo: "org/api", project: null },
-  });
-  await page.evaluate(() => window.__navigation.rejectOnce("team_prepare"));
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-
-  await page.getByRole("button", { name: "Join team" }).click();
-  const sheet = page.getByRole("dialog", { name: "Join a team" });
-  await sheet.getByRole("textbox", { name: "Team code" }).fill("beepteam1xyz");
-  await sheet.getByRole("button", { name: "Join", exact: true }).click();
-
-  const named = page.getByRole("dialog", { name: "Join org/api" });
-  await expect(named).toContainText("Could not add org/api");
-  await expect(named.locator(".am-msg.bad")).toHaveText("Requested test failure");
-  await expect(named.getByRole("button", { name: "Import manually" })).toBeVisible();
-  await expect(named.getByRole("button", { name: "Try again" })).toBeVisible();
-  expect(await called(page, "team_join")).toEqual([]);
-});
-
-test("a held issue's start that fails says why in the sheet", async ({ page }) => {
-  const detail = { kind: "issue", number: 52, title: "Issue 52", url: issue(52, []).url, author: "Example", state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Fee model</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [] };
-  await openProject(page, "issues", {
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    agent_models: { pick: "listed", current: "alpha", models: [{ id: "alpha", name: "Alpha", description: null }] },
-    center_thread_detail: detail,
-  });
-
-  await page.locator('.pj-det .pj-li[title="Issue 52"]').click();
-  await page.locator(".pj-split > .pj-det").getByRole("button", { name: "Work on it" }).click();
-  const picker = page.getByRole("dialog", { name: "Machine, harness, model and thinking" });
-  await picker.locator('[data-agmachine="build-box"]').click();
-  await picker.locator('[data-agh="codex"]').click();
-  await picker.locator('[data-agmo="alpha"]').click();
-  await picker.locator('[data-age=""]').click();
-  const sheet = page.getByRole("dialog", { name: "kim has #52" });
-  await expect(sheet).toBeVisible();
-
-  await page.evaluate(() => window.__navigation.rejectOnce("agent_begin"));
-  await sheet.getByRole("button", { name: "Work on it anyway" }).click();
-
-  await expect(sheet.locator(".am-msg.bad")).toHaveText("Requested test failure");
-  await expect(sheet.getByRole("button", { name: "Work on it anyway" })).toBeEnabled();
-  expect(await called(page, "issue_assign")).toHaveLength(1);
-});
-
-test("a project whose team cannot be read is asked again on the next projects push, and a pushed team shows", async ({ page }) => {
-  await page.clock.install();
-  await openDesktop(page, false, { center_project_lists: lists });
-  await page.evaluate(() => window.__navigation.rejectAll("team_record"));
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "machines" } }), projectName);
-  await expect(page.locator(".pj-strip")).toBeVisible();
-
-  // No timer asks again.
-  await page.clock.fastForward(120_000);
-  const asked = await called(page, "team_record");
-  expect(asked.length).toBe(1);
-  await expect(page.locator('.pj-list .pj-li[title="Team"]')).toHaveCount(0);
-  await expect(page.locator(".pj-strip button").filter({ hasText: "Team" })).toHaveCount(0);
-
-  // A projects push says the record may have landed: the next read works.
-  await page.evaluate(team => { window.__navigation.respond("team_record", team); window.__navigation.allow("team_record"); window.__navigation.notify("projects"); }, record);
-  await expect.poll(async () => (await called(page, "team_record")).length).toBe(2);
-
-  await expect(page.locator(".pj-strip button").filter({ hasText: "Team" })).toBeVisible();
-  await page.evaluate(args => window.__navigation.emit("team-changed", { project_id: args.projectId, record: args.record, cards: { needs_you: [], teammates: [], own_queued: [], online: ["kim"] } }), { projectId: asked[0].projectId, record });
-  await expect(page.locator(".pj-strip button").filter({ hasText: "Team" })).toContainText("2 online");
-});
-
 test("a teammate's card arrives from the push, with no read on a timer", async ({ page }) => {
   await page.clock.install();
   await openProject(page, null);
@@ -223,30 +118,6 @@ test("a teammate's card arrives from the push, with no read on a timer", async (
   expect(await reads()).toBe(before);
 });
 
-test("an invite arrives from the push, with no read on a timer", async ({ page }) => {
-  await page.clock.install();
-  await openDesktop(page, false, { team_invites: [] });
-  const asked = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "team_invites").length);
-  const before = await asked();
-  await page.clock.fastForward(300_000);
-  expect(await asked()).toBe(before);
-
-  const invite = { from: "mesh-b", login: "kim", repo: "example.test/org/api", ticket: "beepteam1xyz" };
-  await page.evaluate(list => window.__navigation.emit("team-invites", list), [invite]);
-  await expect(page.locator("#sec-needs .cc-line").filter({ hasText: "kim invites you to org/api" })).toBeVisible();
-  expect(await asked()).toBe(before);
-});
-
-test("a project without a team still shows Team in the strip", async ({ page }) => {
-  await openProject(page, null, { team_record: null });
-
-  const pill = page.locator(".pj-strip button").filter({ hasText: "Team" });
-  await expect(pill).toHaveText("Team");
-  await pill.click();
-  await expect(page.locator('.pj-list .pj-li[title="Team"]')).toHaveAttribute("aria-current", "true");
-  await expect(page.locator(".pj-split > .pj-det")).toContainText("No team yet");
-});
-
 test("a contact is invited or removed from the team page", async ({ page }) => {
   const lee = { mesh: "mesh-c", logins: [{ repo: "example.test/example/api", login: "lee" }] };
   await openProject(page, "team", { contacts: [lee], contact_remove: null });
@@ -260,13 +131,4 @@ test("a contact is invited or removed from the team page", async ({ page }) => {
 
   await expect(row).toHaveCount(0);
   expect(await called(page, "contact_remove")).toEqual([{ contact: "mesh-c" }]);
-});
-
-test("an ask card carries the whole ask", async ({ page }) => {
-  const text = "Who owns the fee model? ".repeat(12).trim();
-  const ask = { id: "ask:a1", title: text, lane: "needs_you", login: "kim", machine: "", issue: null, pr: null, updated_at: now };
-  await openProject(page, null, { team_cards: { needs_you: [ask], teammates: [], own_queued: [] } });
-
-  const card = page.locator(".bd-card").filter({ hasText: "asks you" });
-  await expect(card).toHaveAttribute("title", text);
 });

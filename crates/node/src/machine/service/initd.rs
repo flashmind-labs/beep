@@ -273,6 +273,6 @@ fn quietly(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../tests/machine_service_initd.rs"]
 mod tests;

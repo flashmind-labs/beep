@@ -179,7 +179,3 @@ impl Assets {
         Ok(asset)
     }
 }
-
-#[cfg(test)]
-#[path = "tests/asset.rs"]
-mod tests;

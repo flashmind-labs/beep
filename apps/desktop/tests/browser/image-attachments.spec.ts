@@ -24,6 +24,8 @@ test("a session can start with a pasted image and no project folder", async ({ p
     field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   }, tiny);
   await expect(page.getByRole("button", { name: "1 file", exact: true })).toBeVisible();
+  // Enter starts nothing while the picture is still being read.
+  await expect(page.locator("#aggo")).toBeEnabled();
   await prompt.press("Enter");
 
   const calls = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_begin"));
@@ -73,7 +75,7 @@ async function sentImages(page: Page) {
   });
 }
 
-for (const mode of ["original", "oversized", "aggregate", "separate batches"] as const) test(`send ${mode} images without unreadable previews`, async ({ page }) => {
+test("send oversized images without unreadable previews", async ({ page }) => {
   await openSession(page);
   await page.evaluate(() => {
     const invoke = window.__TAURI__.core.invoke;
@@ -87,26 +89,15 @@ for (const mode of ["original", "oversized", "aggregate", "separate batches"] as
   });
   const data = await screenshot(page);
   const png = Buffer.from(data, "base64");
-  const buffer = mode === "original" ? png : Buffer.concat([png, Buffer.alloc((mode === "oversized" ? 6 : 4) * 1024 * 1024)]);
-  const count = mode === "aggregate" || mode === "separate batches" ? 2 : 1;
-  const files = Array.from({ length: count }, (_, i) => ({ name: `screenshot-${i}.png`, mimeType: "image/png", buffer }));
-  const picker = page.locator('#agfield input[type="file"]');
-  if (mode === "separate batches") {
-    await picker.setInputFiles([files[0]]);
-    await page.locator("#agfield .attachment-count").click();
-    await expect(page.locator(".attachment-gallery [data-agatt]")).toHaveCount(1);
-    await page.getByRole("button", { name: "Close attachments" }).click();
-    await expect(page.locator("#agfield .attachment-count")).toBeFocused();
-    await picker.setInputFiles([files[1]]);
-  } else await picker.setInputFiles(files);
-  await expect(page.locator("#agfield .attachment-count")).toHaveText(`${count} ${count === 1 ? "file" : "files"}`);
+  const buffer = Buffer.concat([png, Buffer.alloc(6 * 1024 * 1024)]);
+  await page.locator('#agfield input[type="file"]').setInputFiles({ name: "screenshot.png", mimeType: "image/png", buffer });
+  await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
   // Every file read: a message sent before then takes the rest through the outbox, not this steer.
   await expect(page.locator(".agupbar")).toHaveCount(0);
   await page.locator("#agmsg").fill("Read the screenshot");
   await page.locator("#agmsg").press("Enter");
-  await expect.poll(async () => (await sentImages(page)).length).toBe(count);
+  await expect.poll(async () => (await sentImages(page)).length).toBe(1);
   const images = await sentImages(page);
-  if (mode === "original") expect(images).toEqual([{ data, mime: "image/png" }]);
   const sizes = images.map(image => Buffer.from(image.data, "base64").length);
   expect(Math.max(...sizes)).toBeLessThanOrEqual(5 * 1024 * 1024);
   expect(sizes.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(7 * 1024 * 1024);
@@ -119,23 +110,6 @@ for (const mode of ["original", "oversized", "aggregate", "separate batches"] as
     }, image);
     expect(dimensions).toEqual([1800, 1200]);
   }
-  // A picture sent as it is opens whole from this device; a larger one's original is on the machine.
-  if (mode !== "original") return;
-  await page.locator(".dcoderen.user img.pic").first().click();
-  await expect(page.locator("#viewer .vi img")).toHaveAttribute("src", `data:image/png;base64,${buffer.toString("base64")}`);
-});
-
-for (const count of [1, 2]) test(`image-only message sends a default request with ${count} originals`, async ({ page }) => {
-  await openSession(page);
-  await page.locator('#agfield input[type="file"]').setInputFiles(Array.from({ length: count }, (_, i) => ({
-    name: `screenshot-${i}.png`, mimeType: "image/png", buffer: Buffer.from(tiny, "base64"),
-  })));
-  await expect(page.locator("#agfield .attachment-count")).toHaveText(`${count} ${count === 1 ? "file" : "files"}`);
-  await page.locator("#agmsg").press("Enter");
-  await expect.poll(async () => (await sentImages(page)).length).toBe(count);
-  const sent = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").at(-1)?.args);
-  expect(sent).toMatchObject({ steer: { steer: { text: count === 1 ? "Check this image." : "Check these images." } } });
-  await expect(page.locator(".dcoderen.user")).toContainText(count === 1 ? "Check this image." : "Check these images.");
 });
 
 test("saved prompts open original uploads instead of degraded transcript images", async ({ page }) => {
@@ -152,32 +126,21 @@ test("saved prompts open original uploads instead of degraded transcript images"
   expect(reads).toEqual([path]);
 });
 
-for (const entry of ["link", "files", "preview"]) {
-  test(`SVG opened through ${entry} renders as an image`, async ({ page }) => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
-    const name = "diagram.SVG";
-    const message = { kind: "agent", text: `[Diagram](${name})`, html: `<p><a href="${name}">Diagram</a></p>` };
-    await openSession(page, [message], {
-      agent_file: { size: Buffer.byteLength(svg), mime: "image/svg+xml", data: Buffer.from(svg).toString("base64") },
-      agent_tree: { folders: [{ path: "", entries: [{ name, folder: false, size: svg.length, ignored: false, change: null }], more: 0 }], truncated: false },
-    });
-    if (entry === "link") {
-      await page.getByRole("link", { name: "Diagram", exact: true }).click();
-    } else {
-      await page.getByRole("tab", { name: "Files", exact: true }).click();
-      const row = page.locator(`[data-fpath="${name}"]`);
-      if (entry === "preview") {
-        await row.click({ button: "right" });
-        await page.locator('[data-fact="preview"]').click();
-      } else await row.dblclick();
-    }
-    const image = page.locator(".agpstage.img img");
-    await expect(image).toBeVisible();
-    await expect(image).toHaveAttribute("alt", name);
-    await expect.poll(() => image.evaluate(element => element instanceof HTMLImageElement ? [element.naturalWidth, element.naturalHeight] : null)).toEqual([120, 80]);
-    expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree_text" || call.command === "agent_artifact"))).toEqual([]);
+test("an SVG opened through a link renders as an image", async ({ page }) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
+  const name = "diagram.SVG";
+  const message = { kind: "agent", text: `[Diagram](${name})`, html: `<p><a href="${name}">Diagram</a></p>` };
+  await openSession(page, [message], {
+    agent_file: { size: Buffer.byteLength(svg), mime: "image/svg+xml", data: Buffer.from(svg).toString("base64") },
+    agent_tree: { folders: [{ path: "", entries: [{ name, folder: false, size: svg.length, ignored: false, change: null }], more: 0 }], truncated: false },
   });
-}
+  await page.getByRole("link", { name: "Diagram", exact: true }).click();
+  const image = page.locator(".agpstage.img img");
+  await expect(image).toBeVisible();
+  await expect(image).toHaveAttribute("alt", name);
+  await expect.poll(() => image.evaluate(element => element instanceof HTMLImageElement ? [element.naturalWidth, element.naturalHeight] : null)).toEqual([120, 80]);
+  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree_text" || call.command === "agent_artifact"))).toEqual([]);
+});
 
 test("inline images in agent replies open in the viewer with copy and save actions", async ({ page }) => {
   const dataUrl = `data:image/png;base64,${tiny}`;

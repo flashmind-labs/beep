@@ -28,4 +28,4 @@ url = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "net", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }

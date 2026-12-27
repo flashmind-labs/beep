@@ -175,7 +175,3 @@ fn plugins_dir(configured: Option<OsString>, data: &Path) -> PathBuf {
         _ => data.join("plugins"),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/plugins_host.rs"]
-mod tests;

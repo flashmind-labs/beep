@@ -122,7 +122,7 @@ impl Terminals {
     }
 
     /// The list, woken whenever a terminal starts, ends or leaves.
-    #[cfg(all(unix, any(test, feature = "cli")))]
+    #[cfg(all(unix, feature = "cli"))]
     pub(super) fn subscribe(&self) -> watch::Receiver<Vec<Arc<Live>>> {
         self.list.subscribe()
     }
@@ -508,6 +508,3 @@ fn current_dir(pid: u32) -> Option<PathBuf> {
         None
     }
 }
-#[cfg(test)]
-#[path = "../../tests/run_terminal_terminals.rs"]
-mod tests;

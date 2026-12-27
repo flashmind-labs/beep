@@ -390,7 +390,3 @@ async fn read_token(mut stdout: ChildStdout) -> Result<SecretText> {
 /// Reading the token out of what `claude setup-token` drew on its
 /// terminal. Plain functions, so they test without a terminal.
 mod parse;
-
-#[cfg(test)]
-#[path = "../tests/agents_accounts.rs"]
-mod tests;

@@ -233,7 +233,3 @@ async fn devicectl(args: &[&str], limit: Duration) -> Result<String> {
 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_device_iphone.rs"]
-mod tests;

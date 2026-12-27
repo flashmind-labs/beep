@@ -425,7 +425,3 @@ impl Drop for Gate<'_> {
         self.projects.settle(&self.name);
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_actor.rs"]
-mod tests;

@@ -148,7 +148,3 @@ pub fn node_interests(
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_terminal_rows.rs"]
-mod tests;

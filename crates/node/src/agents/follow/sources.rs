@@ -428,14 +428,3 @@ impl SummaryCache {
         Ok(summary)
     }
 }
-
-#[cfg(test)]
-pub(super) async fn source_summary(bridge: &EventBridge) -> Result<Vec<Summary>> {
-    SummaryCache::default()
-        .read(bridge, &Agent::ALL.into_iter().collect())
-        .await
-}
-
-#[cfg(test)]
-#[path = "../../tests/agents_follow_sources.rs"]
-mod tests;

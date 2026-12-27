@@ -335,7 +335,3 @@ fn rows(projects: Vec<ProjectSync>) -> Vec<SyncRow> {
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_file_sync.rs"]
-mod tests;

@@ -271,10 +271,3 @@ impl Drop for GroupLeader {
         self.signal(Group::kill);
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "../tests/process.rs"]
-mod tests;
-#[cfg(all(test, windows))]
-#[path = "../tests/process_windows_tests.rs"]
-mod windows_tests;

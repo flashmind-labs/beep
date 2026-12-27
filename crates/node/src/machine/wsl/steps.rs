@@ -226,7 +226,3 @@ fn reason(said: &str) -> String {
 
     lines[lines.len().saturating_sub(REASON_LINES)..].join(" ")
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_wsl_steps.rs"]
-mod tests;

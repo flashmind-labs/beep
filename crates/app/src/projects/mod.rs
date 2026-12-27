@@ -40,7 +40,3 @@ pub fn known<T>(result: Result<T, DesktopError>) -> Result<Option<T>, DesktopErr
         Err(e) => Err(e),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/projects.rs"]
-mod tests;

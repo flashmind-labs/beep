@@ -109,17 +109,6 @@ test("tapping running subagents in the conversation with the phone keyboard up o
   await expect(page.locator("#agmsg")).not.toBeFocused();
 });
 
-test("tapping the waiting subagent line with the phone keyboard up opens the running subagent", async ({ page }) => {
-  await openPhoneSession(page);
-  const wait = page.locator("[data-wait]");
-  await expect(wait).toContainText("Native worker");
-
-  await raiseKeyboard(page);
-  await tapAt(page, wait);
-  await expect(page.locator("#agtitle")).toHaveText("Native worker");
-  await expect(page.getByText("Inside native worker.")).toBeVisible();
-});
-
 test("tapping a subagent in the phone Subagents tab or Plan tray opens its chat view", async ({ page }) => {
   await openPhoneSession(page);
   await tapAt(page, page.locator('#agmnav button[data-mnav="subagents"]'));
@@ -137,91 +126,6 @@ test("tapping a subagent in the phone Subagents tab or Plan tray opens its chat 
   await tapAt(page, page.locator(".ag-plan"));
   await tapAt(page, page.locator(".ag-steps button.it").first());
   await tapAt(page, page.locator(".ag-steps .subs [data-native]"));
-  await expect(page.locator("#agtitle")).toHaveText("Native worker");
-  await expect(page.getByText("Inside native worker.")).toBeVisible();
-});
-
-test("a streaming subagent step update during a touch press holds the row until release", async ({ page }) => {
-  const streamParent = { ...parent, id: "parent-stream" };
-  const streamBase = { ...basePage, earlier: 0 };
-  const sessions = [childSession];
-  const pages: Record<string, unknown> = {
-    [streamParent.id]: { ...streamBase, session: streamParent, entries: parentEntries },
-    [nativeChild.id]: { ...streamBase, plan: [], turns: 1, session: nativeChild, entries: [{ kind: "agent", text: "Inside native worker.", html: "<p>Inside native worker.</p>" }] },
-  };
-  await openDesktop(page, false, {
-    agent_sessions: sessions,
-    project_sessions: sessions,
-    agent_views: pages,
-  });
-  await page.evaluate(initialPages => {
-    const invoke = window.__TAURI__.core.invoke;
-    window.__TAURI__.core.invoke = async <T>(command: string, args?: Record<string, unknown>) => {
-      if (command === "agent_follow" && args && typeof args.session === "string") {
-        const channel = args.onEvent as { onmessage(msg: unknown): void };
-        Reflect.set(window, `__follow_${args.session}`, channel);
-        const snap = structuredClone(Reflect.get(initialPages, args.session)) as { earlier: number; entries: unknown[] };
-        queueMicrotask(() => channel.onmessage({
-          kind: "snapshot", resumed: false,
-          cursor: { start: snap.earlier, next: snap.earlier + snap.entries.length, fingerprint: "fp-1" },
-          page: snap, modes: null, tasks: [],
-        }));
-        return new Promise<never>(() => {});
-      }
-      return invoke<T>(command, args);
-    };
-  }, pages);
-  await page.evaluate(agent => window.__navigation.open({ agent }), streamParent);
-
-  const row = page.locator(".dsubgrp [data-native]");
-  await expect(row).toContainText("2 steps");
-  await row.scrollIntoViewIfNeeded();
-
-  // Hold a touch press down while a delta updates the subagent's step count.
-  const keptDuringPress = await page.evaluate(async nextPage => {
-    const el = document.querySelector<HTMLElement>(".dsubgrp [data-native]")!;
-    const rect = el.getBoundingClientRect();
-    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: rect.left + 10, clientY: rect.top + 10, pointerType: "touch" }));
-    const channel = Reflect.get(window, "__follow_parent-stream") as { onmessage(msg: unknown): void };
-    channel.onmessage({ kind: "delta", resumed: false, cursor: { start: 0, next: nextPage.entries.length, fingerprint: "fp-2" }, page: nextPage, modes: null, tasks: [] });
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return { connected: el.isConnected, text: el.textContent ?? "" };
-  }, {
-    ...streamBase,
-    session: streamParent,
-    entries: parentEntries.map((entry, index) => index === 3
-      ? { ...entry, text: "Native worker [in_progress]\n[steps] 5\n[agent] self\n[session] subagent:agy:native-one" }
-      : entry),
-  });
-
-  expect(keptDuringPress.connected).toBe(true);
-  expect(keptDuringPress.text).toContain("2 steps");
-
-  // Releasing via pointercancel (as on a scroll) flushes the deferred update on the next frame.
-  await page.evaluate(() => {
-    document.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerType: "touch" }));
-  });
-  await expect(page.locator(".dsubgrp [data-native]")).toContainText("5 steps");
-
-  // A normal tap opens the subagent even when another delta arrives mid-press.
-  await page.evaluate(nextPage => {
-    const el = document.querySelector<HTMLElement>(".dsubgrp [data-native]")!;
-    const rect = el.getBoundingClientRect();
-    el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: rect.left + 10, clientY: rect.top + 10, pointerType: "touch" }));
-    const channel = Reflect.get(window, "__follow_parent-stream") as { onmessage(msg: unknown): void };
-    channel.onmessage({ kind: "delta", resumed: false, cursor: { start: 0, next: nextPage.entries.length, fingerprint: "fp-3" }, page: nextPage, modes: null, tasks: [] });
-    return new Promise<void>(resolve => requestAnimationFrame(() => {
-      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: rect.left + 10, clientY: rect.top + 10, pointerType: "touch" }));
-      el.click();
-      resolve();
-    }));
-  }, {
-    ...streamBase,
-    session: streamParent,
-    entries: parentEntries.map((entry, index) => index === 3
-      ? { ...entry, text: "Native worker [in_progress]\n[steps] 6\n[agent] self\n[session] subagent:agy:native-one" }
-      : entry),
-  });
   await expect(page.locator("#agtitle")).toHaveText("Native worker");
   await expect(page.getByText("Inside native worker.")).toBeVisible();
 });

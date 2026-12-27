@@ -318,11 +318,6 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
     Ok(state)
 }
 
-#[cfg(test)]
-fn codex(path: &Path) -> io::Result<Vec<Entry>> {
-    Ok((*codex_since(path, None)?.entries).clone())
-}
-
 fn codex_line(
     value: &Value,
     native: bool,
@@ -941,7 +936,3 @@ fn flsh_scan(path: &Path) -> io::Result<(HashSet<usize>, String)> {
 
     Ok((undone, session))
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_transcript.rs"]
-mod tests;

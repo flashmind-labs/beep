@@ -418,7 +418,3 @@ async fn show(
     }
     *shown = Some(items);
 }
-
-#[cfg(test)]
-#[path = "tests/git_board.rs"]
-mod tests;

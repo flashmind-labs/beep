@@ -345,7 +345,3 @@ pub fn save_machine_log(app: App, name: String, text: String) -> Result<PathBuf>
     fs::write(&to, text).map_err(anyhow::Error::from)?;
     Ok(to)
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_list.rs"]
-mod tests;

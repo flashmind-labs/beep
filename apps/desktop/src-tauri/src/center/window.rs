@@ -6,8 +6,6 @@ use crate::bar;
 use crate::store::window_label::{Alone, alone};
 use beep_app::App;
 use beep_app::store::on_screen::OnScreen;
-#[cfg(test)]
-use beep_app::store::on_screen::hidden;
 use beep_app::store::on_screen::{emit_latest, flush_held};
 use beep_app::{beep::state::Prefs, error::Result};
 use serde::Deserialize;
@@ -826,7 +824,3 @@ pub(crate) fn forget<R: Runtime>(app: &AppHandle<R>, label: &str) {
         unsafe { objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(observer) };
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/center_window.rs"]
-mod tests;

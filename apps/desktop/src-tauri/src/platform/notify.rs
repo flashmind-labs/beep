@@ -137,7 +137,7 @@ pub(crate) use mac::init;
 /// `ISBundleIdentifierIcon` (which Notification Center uses for banner icons)
 /// caches bitmaps by bundle identifier in the user's `com.apple.iconservices/store.index`
 /// and does not invalidate them across in-place Sparkle updates or reboots.
-#[cfg(any(target_os = "macos", all(test, desktop)))]
+#[cfg(target_os = "macos")]
 mod icon_cache {
     use sha2::{Digest, Sha256};
     use std::{
@@ -156,7 +156,6 @@ mod icon_cache {
         Changed,
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn refresh_if_changed(data_dir: PathBuf, existing_install: bool) {
         if tauri::is_dev() {
             return;
@@ -260,7 +259,6 @@ mod icon_cache {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn refresh_macos_cache(bundle: &Path) -> bool {
         use std::process::{Command, Stdio};
 

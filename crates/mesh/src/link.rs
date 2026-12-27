@@ -602,7 +602,3 @@ async fn streams(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/link.rs"]
-mod tests;

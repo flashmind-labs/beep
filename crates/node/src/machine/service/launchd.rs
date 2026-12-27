@@ -279,7 +279,3 @@ fn bootout(service: &str) {
         .stderr(Stdio::null())
         .status();
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_service_launchd.rs"]
-mod tests;

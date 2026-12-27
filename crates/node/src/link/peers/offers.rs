@@ -124,9 +124,6 @@ pub struct Offers {
     /// get its status, but no shell, task or screen. Set only by
     /// `lend_to_peers`; open streams follow it.
     pub(crate) lending: Arc<tokio::sync::watch::Sender<bool>>,
-    /// Holds the next bind of a root, for a test.
-    #[cfg(test)]
-    pub(crate) bind_gates: Arc<std::sync::Mutex<Vec<crate::link::events::sources::Gate>>>,
     /// The user's coding agent skills, synced with the mesh when the host
     /// names their home folder.
     pub skills: Skills,
@@ -222,12 +219,6 @@ impl Offers {
         Self::of(parts, Some(provision))
     }
 
-    /// Offers with no provision over agents made of `parts`, for a test.
-    #[cfg(test)]
-    pub(crate) fn from_parts(parts: Parts) -> Self {
-        Self::of(parts, None)
-    }
-
     /// Offers whose agents, sync and mesh share `parts`' occupancy and mesh.
     fn of(parts: Parts, provision: Option<Arc<Provision>>) -> Self {
         let (occupancy, mesh) = (parts.occupancy.clone(), parts.mesh.clone());
@@ -244,8 +235,6 @@ impl Offers {
             transfers: Sharing::default(),
             event_sources: Arc::default(),
             lending: Arc::new(tokio::sync::watch::channel(true).0),
-            #[cfg(test)]
-            bind_gates: Arc::default(),
             skills: Skills::default(),
             team: None,
             project_tools: None,

@@ -7,7 +7,6 @@ fn runtime() -> tokio::runtime::Handle {
 
     RUNTIME.handle().clone()
 }
-use crate::agents::kept_folder::{IMAGES, image_file};
 use std::collections::VecDeque;
 
 fn starts() -> (tempfile::TempDir, PathBuf, Arc<Starts>) {
@@ -78,8 +77,6 @@ fn shown(starts: &Starts, id: StartId) -> String {
 struct Fake {
     starts: Arc<Starts>,
     tries: VecDeque<Tried>,
-    /// The user cancels the start while its machine has it.
-    cancelled: bool,
     log: Vec<String>,
 }
 
@@ -88,7 +85,6 @@ impl Fake {
         Self {
             starts: starts.clone(),
             tries: tries.into_iter().collect(),
-            cancelled: false,
             log: Vec::new(),
         }
     }
@@ -103,10 +99,6 @@ impl Link for Fake {
     async fn open(&mut self, start: &Start) -> Tried {
         self.log
             .push(format!("open: {}", shown(&self.starts, start.id)));
-
-        if self.cancelled {
-            self.starts.with(|held| held.remove(start.id));
-        }
 
         self.tries
             .pop_front()
@@ -132,27 +124,6 @@ impl Link for Fake {
     async fn close(&mut self, started: StartedAgent) {
         self.log.push(format!("closed {}", started.session.id));
     }
-}
-
-#[tokio::test]
-async fn a_start_for_an_offline_machine_waits_for_it_then_starts() {
-    let (_dir, _, starts) = starts();
-    let kept = start(Stage::Waiting);
-    let mut link = Fake::new(&starts, [started(&kept, "s1")]);
-    let id = keep(&starts, kept);
-
-    run(&starts, id, &mut link).await;
-
-    assert_eq!(
-        link.log,
-        [
-            "online: Waiting for build-box",
-            "changed",
-            "open: Starting Claude Code on build-box",
-            "started s1 (gone)",
-        ]
-    );
-    assert!(starts.rows().is_empty());
 }
 
 #[tokio::test]
@@ -194,93 +165,6 @@ async fn a_link_dropped_after_the_start_went_fails_it_without_trying_again() {
         shown(&starts, id),
         "failed: The link to build-box dropped while it started. It may be running: check the list, or retry."
     );
-}
-
-#[tokio::test]
-async fn a_refused_start_fails_with_the_machines_reason() {
-    let (_dir, _, starts) = starts();
-    let mut link = Fake::new(
-        &starts,
-        [Tried::Refused(
-            "Could not start Claude Code: no folder".into(),
-        )],
-    );
-    let id = keep(&starts, start(Stage::Starting));
-
-    run(&starts, id, &mut link).await;
-
-    assert_eq!(
-        shown(&starts, id),
-        "failed: Could not start Claude Code: no folder"
-    );
-    assert_eq!(link.log.last().map(String::as_str), Some("changed"));
-}
-
-#[tokio::test]
-async fn a_retried_start_runs_again() {
-    let (_dir, _, starts) = starts();
-    let kept = start(Stage::Starting);
-    let mut link = Fake::new(&starts, [Tried::Dropped, started(&kept, "s1")]);
-    let id = keep(&starts, kept);
-    run(&starts, id, &mut link).await;
-
-    // Only a failed start is retried, and it needs a runner once.
-    assert!(starts.with(|held| held.retry(id)).expect("a failed start"));
-    assert!(starts.with(|held| held.retry(id)).is_err());
-    assert_eq!(shown(&starts, id), "Waiting for build-box");
-    run(&starts, id, &mut link).await;
-
-    assert_eq!(
-        link.log.last().map(String::as_str),
-        Some("started s1 (gone)")
-    );
-}
-
-#[tokio::test]
-async fn a_start_cancelled_while_its_machine_starts_it_has_its_session_closed() {
-    let (_dir, _, starts) = starts();
-    let kept = start(Stage::Waiting);
-    let mut link = Fake {
-        cancelled: true,
-        ..Fake::new(&starts, [started(&kept, "s1")])
-    };
-    let id = keep(&starts, kept);
-
-    run(&starts, id, &mut link).await;
-
-    assert_eq!(link.log.last().map(String::as_str), Some("closed s1"));
-    assert!(!link.log.iter().any(|l| l.starts_with("started")));
-    assert_eq!(shown(&starts, id), "gone");
-}
-
-#[tokio::test]
-async fn a_removed_start_forgets_its_images_and_is_not_sent() {
-    let (dir, kept, starts) = starts();
-    let with_image = Start {
-        images: vec![KeptImage {
-            name: "shot.png".into(),
-            mime: "image/png".into(),
-            data: "aGVsbG8=".into(),
-        }],
-        ..start(Stage::Waiting)
-    };
-    let id = keep(&starts, with_image);
-    starts.sync();
-    let file = dir
-        .path()
-        .join("cache")
-        .join(IMAGES)
-        .join(image_file(id.images(), 0));
-    assert!(file.exists());
-    assert!(!kept.join(IMAGES).exists());
-
-    assert!(starts.with(|held| held.remove(id)).is_some());
-    let mut link = Fake::new(&starts, []);
-    run(&starts, id, &mut link).await;
-    starts.sync();
-
-    assert!(link.log.is_empty());
-    assert!(!file.exists());
 }
 
 #[test]

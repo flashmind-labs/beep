@@ -34,7 +34,3 @@ pub(crate) fn slug(folder: &Path) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/logs_claude_dir.rs"]
-mod tests;

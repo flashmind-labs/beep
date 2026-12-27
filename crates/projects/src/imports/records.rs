@@ -63,7 +63,3 @@ pub fn imported_project_of(
 fn is_separator(c: char) -> bool {
     c == '/' || c == '\\'
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_records.rs"]
-mod tests;

@@ -234,7 +234,3 @@ fn parse_info_plist_version(xml: &str) -> Option<String> {
     let value = after.split_once("<string>")?.1.split_once("</string>")?.0;
     first_line(value)
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_env_apps.rs"]
-mod tests;

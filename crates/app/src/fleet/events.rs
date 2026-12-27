@@ -33,8 +33,6 @@ use uuid::Uuid;
 
 mod commands;
 mod subscriptions;
-#[cfg(test)]
-use commands::Registered;
 use commands::{Call, Commands, command_stream};
 use subscriptions::{TOOL_UPDATES, subscription_stream};
 

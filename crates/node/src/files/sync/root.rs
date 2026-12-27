@@ -157,7 +157,3 @@ pub(super) fn exclude_from_git(root: &Path) {
         log::debug!("{MARKER} is not excluded from git: {e}");
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_root.rs"]
-mod tests;

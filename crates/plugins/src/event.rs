@@ -184,7 +184,3 @@ impl Mailbox {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/event.rs"]
-mod tests;

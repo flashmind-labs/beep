@@ -91,12 +91,6 @@ impl<M> Sender<M> {
         self.mailbox.is_closed()
     }
 
-    /// A sender that does not keep the mailbox open.
-    #[cfg(test)]
-    pub(crate) fn downgrade(&self) -> mpsc::WeakSender<Stamped<M>> {
-        self.mailbox.downgrade()
-    }
-
     /// How many senders there are, this one included.
     pub fn strong_count(&self) -> usize {
         self.mailbox.strong_count()

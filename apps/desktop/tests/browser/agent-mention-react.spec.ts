@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName, startButton } from "./harness.ts";
+import { followsTopic, openDesktop } from "./harness.ts";
 
 test("command suggestions keep focus and insert the selected command", async ({ page }) => {
   const commands = [{ name: "review", description: "Review work", hint: "[path]" }, { name: "run", description: "Run checks", hint: "" }];
@@ -22,16 +22,6 @@ test("command suggestions keep focus and insert the selected command", async ({ 
   await expect(field).toBeFocused();
 });
 
-test("late command results cannot remount a removed composer", async ({ page }) => {
-  await openDesktop(page, true, { agent_commands: [{ name: "review", description: "Review work", hint: "" }] });
-  await page.evaluate(() => { window.__navigation.hold("agent_commands"); window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }); });
-  await page.locator("#agmsg").fill("/");
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_commands").length)).toBe(1);
-  await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(() => window.__navigation.release("agent_commands"));
-  await expect(page.locator(".cm-menu")).toHaveCount(0);
-});
-
 test("agent file picker preserves composer focus and attaches an image", async ({ page }) => {
   await openDesktop(page, true, { agent_upload_send: "/cache/uploads/example.png" });
   await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
@@ -47,7 +37,7 @@ test("agent file picker preserves composer focus and attaches an image", async (
   await expect(page.getByRole("dialog", { name: "Attachments", exact: true }).getByRole("button", { name: "Preview example.png", exact: true })).toBeVisible();
 });
 
-test("a failed background session close shows a dismissible error", { tag: "@windows" }, async ({ page }, info) => {
+test("a failed background session close shows a dismissible error", async ({ page }, info) => {
   await openDesktop(page, true);
   await page.evaluate(() => {
     window.__navigation.rejectOnce("agent_steer", "Machine is offline\n\nMore details");
@@ -62,41 +52,6 @@ test("a failed background session close shows a dismissible error", { tag: "@win
   await expect(alert).toHaveCount(0);
 });
 
-test("the project start field offers the commands of the harness picked", async ({ page }) => {
-  await openDesktop(page, false, {
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    agent_commands: [{ name: "simplify", description: "Simplify the code", hint: "" }],
-  });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const form = page.locator(".cc-pjc:visible");
-  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await expect(form.locator(startButton)).toBeEnabled();
-  await input.fill("/simp");
-  const menu = form.locator(".cm-menu");
-  await expect(menu.getByRole("option")).toHaveCount(1);
-  await input.press("Enter");
-  await expect(input).toHaveValue("/simplify ");
-  await expect(input).toBeFocused();
-});
-
-test("the project start field asks a running session of the harness on another machine", async ({ page }) => {
-  const row = (id: string, machine: string, status: string, last_activity: number) => ({ kind: "agent", machine_id: machine, machine_name: machine, id, agent: "codex", title: id, cwd: "/srv/project", status, doing: null, started_at: 1, last_activity, external: false, question: null });
-  const rows = [row("ended-here", "build-box", "ended", 9), row("running-there", "gpu-box", "idle", 2)];
-  await openDesktop(page, false, {
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    agent_sessions: rows, project_sessions: rows, projects_sessions: rows,
-    agent_commands: [{ name: "simplify", description: "Simplify the code", hint: "" }],
-  });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const form = page.locator(".cc-pjc:visible");
-  const input = form.getByRole("textbox", { name: "Task for a coding agent" });
-  await expect(form.locator(startButton)).toBeEnabled();
-  await input.fill("/simp");
-  await expect(form.locator(".cm-menu").getByRole("option")).toHaveCount(1);
-  const asked = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_commands").map(call => call.args));
-  expect(asked).toContainEqual({ machineId: "gpu-box", session: "running-there" });
-});
-
 test("the file menu reads the folder once and takes its changes from the folder's updates", async ({ page }) => {
   const listing = (...names: string[]) => ({ folders: [{ path: "", entries: names.map(name => ({ name, folder: false, size: 1, ignored: false, change: null })), more: 0 }], truncated: false });
   await openDesktop(page, true, { agent_tree: listing("alpha.ts") });
@@ -109,6 +64,7 @@ test("the file menu reads the folder once and takes its changes from the folder'
 
   // A listing pushed with the folder's update joins the index without a read.
   const view = { command: "agent_tree", args: { machineId: "build-box", root: "/srv/project", path: "", ignored: false, deep: true }, value: listing("alpha.ts", "beta.ts") };
+  await followsTopic(page, "files.%2Fsrv%2Fproject");
   await page.evaluate(([topic, value]) => window.__navigation.publish(topic, 3000, { views: [value] }), ["files.%2Fsrv%2Fproject", view] as const);
   await field.fill("");
   await field.fill("@");

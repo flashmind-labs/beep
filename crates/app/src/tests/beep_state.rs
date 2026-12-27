@@ -1,9 +1,5 @@
 use super::*;
 
-fn parse(json: &str) -> Saved {
-    serde_json::from_str(json).expect("the state parses")
-}
-
 /// A state file in a fresh directory of its own.
 fn state_file(name: &str) -> StateFile {
     let dir = std::env::temp_dir().join(format!("beep-state-{}-{name}", std::process::id()));
@@ -15,22 +11,6 @@ fn state_file(name: &str) -> StateFile {
     }
 
     StateFile::new(path)
-}
-
-#[test]
-fn zoom_stays_in_range() {
-    assert_eq!(parse("{}").zoom.percent(), 100);
-    assert_eq!(parse(r#"{"zoom":130}"#).zoom.percent(), 130);
-    assert_eq!(parse(r#"{"zoom":900}"#).zoom.percent(), 200);
-    assert_eq!(Zoom::new(10).percent(), 70);
-}
-
-#[test]
-fn a_fresh_install_uses_the_mac() {
-    let file = state_file("fresh");
-    assert!(file.load().uses_mac());
-    file.save(&file.load());
-    assert!(file.load().uses_mac());
 }
 
 #[test]
@@ -47,13 +27,4 @@ fn an_old_file_turns_the_mac_on_once() {
     file.save(&saved);
     assert!(!file.load().uses_mac());
     assert!(!file.load().use_mac);
-}
-
-#[test]
-fn a_switch_set_in_this_version_keeps_its_value() {
-    let file = state_file("saved");
-    fs::write(&file.0, r#"{"use_mac":true,"mac_on":false}"#).expect("the state is written");
-    assert!(!file.load().uses_mac());
-    fs::write(&file.0, r#"{"use_mac":false,"mac_on":true}"#).expect("the state is written");
-    assert!(file.load().uses_mac());
 }

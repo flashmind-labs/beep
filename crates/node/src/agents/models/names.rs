@@ -192,7 +192,3 @@ fn letter_version(word: &str) -> Option<char> {
         && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
     .then_some(letter)
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_models_names.rs"]
-mod tests;

@@ -498,11 +498,6 @@ fn pushed(fleet: &Fleet, id: Uuid, value: &Value) -> Result<OutputView> {
     })
 }
 
-#[cfg(test)]
-pub async fn close(fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
-    close_with(None, fleet, id).await
-}
-
 async fn close_with(app: Option<App>, fleet: &Arc<Fleet>, id: Uuid) -> Result<()> {
     let Some(row) = find(fleet, id) else {
         return Ok(());
@@ -991,7 +986,3 @@ pub async fn terminal_resize(
 pub fn terminal_detach(attached: State<Attached>, id: Uuid, view: Uuid) {
     attached.detach(&Viewer { terminal: id, view });
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_terminals.rs"]
-mod tests;

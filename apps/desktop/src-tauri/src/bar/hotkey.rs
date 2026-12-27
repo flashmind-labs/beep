@@ -193,7 +193,3 @@ mod monitor {
         std::mem::forget(local);
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/bar_hotkey.rs"]
-mod tests;

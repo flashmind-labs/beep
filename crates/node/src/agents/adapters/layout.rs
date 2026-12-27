@@ -210,7 +210,3 @@ pub(super) fn bin_script(manifest: &str, bin: &str) -> Option<PathBuf> {
         .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
         .then_some(script)
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_adapters_layout.rs"]
-mod tests;

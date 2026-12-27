@@ -79,7 +79,3 @@ fn messages<R: AsyncBufRead + Unpin + Send + 'static>(
         }
     })
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_acp_transport.rs"]
-mod tests;

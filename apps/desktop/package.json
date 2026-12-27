@@ -9,7 +9,7 @@
     "plugins:watch": "node build-plugins.mjs --watch",
     "watch": "node build.mjs --watch",
     "tauri": "tauri",
-    "test": "node --import ./tests/ts.mjs --test tests/*.test.ts",
+    "test": "node --import ./tests/ts.mjs --test --test-force-exit tests/*.test.ts",
     "check": "tsc --noEmit && npm test",
     "test:browser": "npm run build && playwright test"
   },

@@ -16,8 +16,6 @@ use beep_proto::{
     MAX_WORK_ENTRIES, WorkEntry, WorkFolder, WorkTree, media_mime,
 };
 use ignore::WalkBuilder;
-#[cfg(test)]
-use std::io::{Read, Seek, SeekFrom};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},

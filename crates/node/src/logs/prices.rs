@@ -162,7 +162,3 @@ fn normalize(model: &str) -> String {
 
     name
 }
-
-#[cfg(test)]
-#[path = "../tests/logs_prices.rs"]
-mod tests;

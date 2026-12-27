@@ -246,22 +246,4 @@ impl Instances {
 
         Arc::new(list)
     }
-
-    #[cfg(test)]
-    pub(crate) fn list(&self) -> Arc<Vec<Instance>> {
-        let list = self
-            .live
-            .iter()
-            .map(|((_, key), context)| Instance {
-                key: key.clone(),
-                context: context.clone(),
-            })
-            .collect();
-
-        Arc::new(list)
-    }
 }
-
-#[cfg(test)]
-#[path = "tests/instance.rs"]
-mod tests;

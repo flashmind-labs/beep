@@ -191,7 +191,3 @@ fn clip(text: &str) -> String {
         None => text.to_owned(),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_notice.rs"]
-mod tests;

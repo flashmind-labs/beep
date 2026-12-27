@@ -125,14 +125,6 @@ impl Holders {
 
         answer.await.unwrap_or_else(|_| unknown(&files))
     }
-
-    /// How many asks wait for a pass.
-    #[cfg(test)]
-    pub(super) fn waiting(&self) -> usize {
-        self.asks
-            .get()
-            .map_or(0, |asks| asks.max_capacity() - asks.capacity())
-    }
 }
 
 /// A file as it was when last looked at.

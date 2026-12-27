@@ -95,7 +95,3 @@ pub struct Found {
     /// The hosts that answered.
     pub answered: Vec<String>,
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_forge_notices.rs"]
-mod tests;

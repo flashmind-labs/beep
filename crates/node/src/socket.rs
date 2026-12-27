@@ -41,14 +41,6 @@ pub(crate) fn path_for_named(dir: &Path, name: &str) -> PathBuf {
     }
 }
 
-/// The socket for `dir`: in it when that fits, else a short one named by a
-/// hash of `dir` (so two nodes never share it) in `beep-<uid>` under `tmp`,
-/// or under `/tmp` when `tmp` is long too.
-#[cfg(all(test, unix))]
-fn choose(dir: &Path, tmp: Option<&Path>, uid: u32) -> PathBuf {
-    choose_named(dir, tmp, uid, SOCKET)
-}
-
 #[cfg(unix)]
 fn choose_named(dir: &Path, tmp: Option<&Path>, uid: u32, name: &str) -> PathBuf {
     let inside = dir.join(name);

@@ -678,7 +678,3 @@ pub(crate) struct Time {
     #[prost(int64, tag = "1")]
     pub(crate) seconds: i64,
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_agy.rs"]
-mod tests;

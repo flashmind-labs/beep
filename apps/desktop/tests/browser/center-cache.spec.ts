@@ -25,29 +25,30 @@ async function round(page: Page) {
 }
 
 test("pages opened again draw what the window holds without reading", async ({ page }) => {
+  await page.clock.install();
   await openDesktop(page, false, responses);
   await expect(page.getByRole("tab", { name: "Board" })).toBeVisible();
   await round(page);
   // Let the first reads and the idle prefetch settle.
-  await page.waitForTimeout(5000);
+  await page.clock.runFor(5_000);
 
   const before = await mark(page);
   await round(page);
   await round(page);
-  await page.waitForTimeout(1500);
+  await page.clock.runFor(1_500);
   // The project's session list is let go when its page goes away and read again when it returns.
   expect(await reads(page, before)).toEqual(["project_sessions", "project_sessions_forget", "project_sessions", "project_sessions_forget"]);
 
   // A terminal change comes with its push, and nothing is read.
   const changed = await mark(page);
   await page.evaluate(() => window.__navigation.notify("terminals"));
-  await page.waitForTimeout(1500);
+  await page.clock.runFor(1_500);
   expect(await reads(page, changed)).toEqual([]);
 
   // Opening the project reads its sessions; its terminals came with the push.
   const opened = await mark(page);
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".cc-view:visible .pj-board .bd-lanes")).toBeVisible();
-  await page.waitForTimeout(1500);
+  await page.clock.runFor(1_500);
   expect((await reads(page, opened)).toSorted()).toEqual(["project_sessions"]);
 });

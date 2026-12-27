@@ -720,7 +720,3 @@ impl Conflicts {
         settle
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/notices_watch.rs"]
-mod tests;

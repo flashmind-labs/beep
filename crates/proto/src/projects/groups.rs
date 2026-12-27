@@ -114,7 +114,3 @@ fn home_relative(path: &str) -> Option<&str> {
 
     None
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_groups.rs"]
-mod tests;

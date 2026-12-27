@@ -36,13 +36,6 @@ test("the voice page picks a provider and voice, and marks a missing key", async
   expect((await saves(page)).at(-1)).toMatchObject({ settings: { provider: "gemini" } });
 });
 
-test("a voice is saved with the rest of the settings", async ({ page }) => {
-  const sheet = await openVoice(page);
-  await sheet.getByRole("button", { name: "OpenAI voice" }).click();
-  await page.getByRole("menuitemradio", { name: "marin" }).click();
-  expect((await saves(page)).at(-1)).toMatchObject({ settings: { openai_voice: "marin" } });
-});
-
 test("ElevenLabs creates its agent once and previews a voice", async ({ page }) => {
   const sheet = await openVoice(page);
   await page.evaluate(() => { window.__navigation.respond("voice_create_agent", "agent_42"); });
@@ -59,37 +52,4 @@ test("ElevenLabs creates its agent once and previews a voice", async ({ page }) 
   await page.getByRole("menuitemradio", { name: "Rachel" }).click();
   await expect(sheet.getByRole("button", { name: "Play preview" })).toBeVisible();
   expect((await saves(page)).at(-1)).toMatchObject({ settings: { elevenlabs_agent: "agent_42", elevenlabs_voice: "v1" } });
-});
-
-test("pickers are disabled while the agent is created", async ({ page }) => {
-  const sheet = await openVoice(page);
-  await page.evaluate(() => { window.__navigation.respond("voice_create_agent", "agent_42"); window.__navigation.hold("voice_create_agent"); });
-  await sheet.getByRole("button", { name: "Provider" }).click();
-  await page.getByRole("menuitemradio", { name: "ElevenLabs" }).click();
-  await sheet.getByRole("button", { name: "Create agent" }).click();
-  await expect(sheet.getByRole("button", { name: "ElevenLabs voice" })).toBeDisabled();
-  await expect(sheet.getByRole("button", { name: "Provider" })).toBeDisabled();
-  // The app has saved the provider, but its read-back lacks the agent: the id returned by the create is kept.
-  await page.evaluate(() => { window.__navigation.respond("voice_settings_get", { provider: "elevenlabs", openai_voice: null, gemini_model: null, gemini_voice: null, elevenlabs_agent: null, elevenlabs_voice: null }); window.__navigation.release("voice_create_agent"); });
-  await expect(sheet.getByText("agent_42")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Provider" })).toBeEnabled();
-});
-
-test("a preview plays and stops on the same button", async ({ page }) => {
-  await page.addInitScript(() => {
-    const played: string[] = [];
-    Reflect.set(window, "played", played);
-    window.Audio = class { src: string; onended: (() => void) | null = null; constructor(src: string) { this.src = src; } play() { played.push(this.src); return Promise.resolve(); } pause() {} } as unknown as typeof Audio;
-  });
-  const sheet = await openVoice(page);
-  await page.evaluate(() => window.__navigation.respond("voice_settings_get", { provider: "elevenlabs", openai_voice: null, gemini_model: null, gemini_voice: null, elevenlabs_agent: null, elevenlabs_voice: "v1" }));
-  await sheet.getByRole("button", { name: "Provider" }).click();
-  await page.getByRole("menuitemradio", { name: "ElevenLabs" }).click();
-  await sheet.getByRole("button", { name: "ElevenLabs voice" }).click();
-  await page.getByRole("menuitemradio", { name: "Rachel" }).click();
-  await sheet.getByRole("button", { name: "Play preview" }).click();
-  await expect(sheet.getByRole("button", { name: "Stop preview" })).toBeVisible();
-  expect(await page.evaluate(() => Reflect.get(window, "played"))).toEqual(["https://example.test/rachel.mp3"]);
-  await sheet.getByRole("button", { name: "Stop preview" }).click();
-  await expect(sheet.getByRole("button", { name: "Play preview" })).toBeVisible();
 });

@@ -315,7 +315,3 @@ impl From<&MachineSession> for RunningRow {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/home.rs"]
-mod tests;

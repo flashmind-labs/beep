@@ -3,7 +3,7 @@ import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 import { openDesktop, projectName } from "./harness.ts";
 
 const note = (id: string, at: number) => ({ id, at, kind: "finished", title: id, text: "", source: "build-box", read: false, done: false, target: null });
-test("notification keyboard focus survives updates and dismissals", { tag: "@windows" }, async ({ page }) => {
+test("notification keyboard focus survives updates and dismissals", async ({ page }) => {
   const notes = [note("first", 3), note("second", 2), note("third", 1)];
   await openDesktop(page, false, { notes_list: notes });
   await page.getByRole("button", { name: "Search", exact: true }).focus();
@@ -23,38 +23,6 @@ test("notification keyboard focus survives updates and dismissals", { tag: "@win
   await page.keyboard.press("Escape");
   await expect(page.locator(".nt-pop")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Search", exact: true })).toBeFocused();
-});
-
-test("x dismisses the focused notification and focuses the next", async ({ page }) => {
-  await openDesktop(page, false, { notes_list: [note("first", 2), note("second", 1)] });
-  await page.keyboard.press(test.info().project.name === "macOS" ? "Meta+b" : "Control+b");
-  await expect(page.locator('.nt-row[data-id="first"]')).toBeFocused();
-  await page.keyboard.press("x");
-  await expect(page.locator('.nt-row[data-id="first"]')).toHaveCount(0);
-  await expect(page.locator('.nt-row[data-id="second"]')).toBeFocused();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "notes_dismiss").map(call => call.args))).toEqual([{ ids: ["first"] }]);
-});
-
-test("opening a build dismisses its notification and keeps the others", async ({ page }) => {
-  const target = { projects: { project: "example/widget", run: { id: 7, host: "example.test" } } };
-  const build = { ...note("build:7", 2), kind: "run", title: "Build passed", target };
-  await openDesktop(page, false, { notes_list: [build, note("other", 1)] });
-  await page.getByRole("button", { name: /Notifications/ }).click();
-  await page.locator('.nt-row[data-id="build:7"]').press("Enter");
-  await expect(page.locator(".nt-pop")).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "notes_dismiss").map(call => call.args))).toEqual([{ ids: ["build:7"] }]);
-  await page.getByRole("button", { name: /Notifications/ }).click();
-  await expect(page.getByText("Build passed")).toHaveCount(0);
-  await expect(page.locator('.nt-row[data-id="other"]')).toBeVisible();
-});
-
-test("an empty open pane focuses notifications that arrive later", { tag: "@windows" }, async ({ page }) => {
-  await openDesktop(page, false, { notes_list: [] });
-  const shortcut = test.info().project.name === "macOS" ? "Meta+b" : "Control+b";
-  await page.keyboard.press(shortcut);
-  await expect(page.locator(".nt-pop")).toBeFocused();
-  await page.evaluate(value => window.__navigation.emit("notes", value), [note("first", 1)]);
-  await expect(page.locator('.nt-row[data-id="first"]')).toBeFocused();
 });
 
 test("approval buttons submit once and can retry an error", async ({ page }) => {

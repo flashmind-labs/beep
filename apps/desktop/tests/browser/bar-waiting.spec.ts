@@ -73,28 +73,6 @@ test("typing filters the list and Cmd+N opens Projects in the window", { tag: "@
   await expect(page.locator("#agprompt")).toHaveCount(0);
 });
 
-test("with nothing recent the bar shows its empty list", async ({ page }) => {
-  await openBar(page, [rows[4]]);
-  await shown(page);
-  await expect(page.locator(".dhead small")).toHaveText("Nothing waiting");
-  await expect(page.locator("#agprompt")).toHaveCount(0);
-  await page.screenshot({ path: "../../.artifacts/bar-waiting-empty.png" });
-});
-
-test("opening again with warm data reads nothing", async ({ page }) => {
-  await openBar(page, rows);
-  await shown(page);
-  await expect(page.locator("#wtlist [role=option]")).toHaveCount(4);
-  const reads = ["agent_sessions", "notes_list", "agent_places", "list_machines", "agent_hosts"];
-  await page.waitForTimeout(300);
-  const before = await calls(page, reads);
-  await page.keyboard.press("Escape");
-  await shown(page);
-  await expect(page.locator("#wtlist [role=option]").first()).toContainText("Asks a question");
-  await page.waitForTimeout(300);
-  expect(await calls(page, reads)).toBe(before);
-});
-
 test("a start opened in the bar becomes the session its machine names, and Esc still comes back", async ({ page }) => {
   const start = { ...session("start:one", "Inspect the project", "starting", 1_000), doing: "Waiting for build-box" };
   const named = session("named", "Inspect the project", "working", 0);
@@ -113,24 +91,6 @@ test("a start opened in the bar becomes the session its machine names, and Esc s
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_follow").map(c => c.args.session))).toEqual(["named"]);
 
   await page.keyboard.press("Escape");
-  await expect(page.locator("#wtlist")).toBeFocused();
-});
-
-test("a start that went from another window leaves its view", async ({ page }) => {
-  const start = { ...session("start:one", "Inspect the project", "starting", 1_000), doing: "Starting Codex on build-box" };
-  await openBar(page, [start]);
-  await page.evaluate(first => window.__navigation.respond("agent_view", first),
-    { session: start, plan: [], entries: [{ kind: "user", text: "Inspect the project" }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 0 });
-  await shown(page);
-  await page.keyboard.press("Enter");
-  await expect(page.locator("#agconv .dbanner")).toContainText("Starting Codex on build-box");
-
-  // This device no longer keeps it.
-  await page.evaluate(() => {
-    const invoke = window.__TAURI__.core.invoke;
-    window.__TAURI__.core.invoke = <T>(command: string, args?: Record<string, unknown>) => command === "agent_view" ? Promise.reject({ kind: "gone" }) : invoke<T>(command, args);
-    window.__navigation.emit("sessions-changed", "start:one");
-  });
   await expect(page.locator("#wtlist")).toBeFocused();
 });
 

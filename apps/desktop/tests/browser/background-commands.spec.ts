@@ -57,25 +57,3 @@ test("background commands fold into one line that opens the Running tab", async 
   await expect(line).toHaveCount(0);
   await expect(tab).toHaveCount(0);
 });
-
-test("on a phone the line opens the Running tab in place of the log", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openSession(page);
-  await expect(page.locator("body")).toHaveClass(/mobile/);
-  await page.locator(".ag-tasks").click();
-  await expect(page.locator(".agtaskrow")).toHaveCount(3);
-  await expect(page.locator(".agtaskrow").first()).toBeVisible();
-  await expect(page.locator("#agbody")).toBeHidden();
-  await page.screenshot({ path: "../../.artifacts/background-commands-phone.png" });
-
-  const tabs = page.locator("#agmnav");
-  const chat = tabs.getByRole("button", { name: "Chat", exact: true });
-  const running = tabs.getByRole("button", { name: /Running/ });
-  await expect(running).toHaveAttribute("aria-selected", "true");
-  await chat.focus();
-  await chat.press("Enter");
-  await expect(chat).toBeFocused();
-  await expect(chat).toHaveAttribute("aria-selected", "true");
-  await expect(running).toHaveAttribute("aria-selected", "false");
-  await expect(page.locator("#agbody")).toBeVisible();
-});

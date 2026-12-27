@@ -248,7 +248,3 @@ mod client {
 }
 #[cfg(feature = "cli")]
 pub(crate) use client::{Drained, UpdateConnection, drain};
-
-#[cfg(test)]
-#[path = "../tests/upkeep_restart.rs"]
-mod tests;

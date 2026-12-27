@@ -59,7 +59,3 @@ pub(crate) async fn invalidate() {
         reader.last.lock().await.take();
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_processes_snapshot.rs"]
-mod tests;

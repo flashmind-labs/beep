@@ -266,7 +266,3 @@ pub fn system() -> &'static Hub {
     static HUB: LazyLock<Hub> = LazyLock::new(Hub::default);
     &HUB
 }
-
-#[cfg(test)]
-#[path = "tests/events.rs"]
-mod tests;

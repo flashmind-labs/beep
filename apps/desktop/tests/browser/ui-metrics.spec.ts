@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { frames, openDesktop, projectName } from "./harness.ts";
 import type { PerfBatch } from "../../src/ui/perf-state.ts";
 
 const batches = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "desktop_ui_metrics").map(call => call.args.batch)) as Promise<PerfBatch[]>;
@@ -27,7 +27,8 @@ test("hiding the window sends its UI timings once, with fixed labels and no cont
   await page.evaluate(() => document.addEventListener("click", () => { const end = performance.now() + 600; while (performance.now() < end); }, { once: true }));
   await page.getByRole("tab", { name: "Board" }).click();
   await page.evaluate(() => { const end = performance.now() + 250; while (performance.now() < end); });
-  await page.waitForTimeout(300);
+  // Both are reported once a frame has been painted after them.
+  await frames(page, 3);
 
   await setHidden(page, true);
   await expect.poll(async () => (await batches(page)).length).toBeGreaterThan(0);
@@ -58,7 +59,7 @@ test("hiding the window sends its UI timings once, with fixed labels and no cont
   // Hidden, nothing new: no more flushes.
   const count = sent.length;
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
-  await page.waitForTimeout(500);
+  await frames(page);
   expect((await batches(page)).length).toBe(count);
 
   const overhead = sent.reduce((sum, batch) => sum + batch.overhead_ms, 0);

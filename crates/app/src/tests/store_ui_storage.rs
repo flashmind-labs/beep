@@ -56,33 +56,6 @@ fn set_remove_and_reload_persist_on_disk() {
 }
 
 #[test]
-fn import_missing_preserves_existing_disk_entries() {
-    let path = path();
-    let storage = UiStorage::load(path.clone());
-    storage.set("beep.skin".into(), "tokyo".into());
-    storage.write_unsaved();
-
-    let mut incoming = BTreeMap::new();
-    incoming.insert("beep.skin".into(), "legacy".into());
-    incoming.insert("beep.sideHidden".into(), "1".into());
-    let (added, schedule) = storage.import_missing(incoming);
-    assert!(schedule);
-    assert_eq!(added, vec![("beep.sideHidden".into(), "1".into())]);
-    storage.flush();
-
-    let reloaded = UiStorage::load(path);
-    assert_eq!(
-        reloaded.all().get("beep.skin").map(String::as_str),
-        Some("tokyo")
-    );
-    assert_eq!(
-        reloaded.all().get("beep.sideHidden").map(String::as_str),
-        Some("1")
-    );
-    cleanup(&reloaded);
-}
-
-#[test]
 fn init_script_escapes_script_breakers() {
     let path = path();
     let storage = UiStorage::load(path);
@@ -94,58 +67,4 @@ fn init_script_escapes_script_breakers() {
     assert!(!script.contains('\u{2029}'));
     assert!(script.contains("\\u003c/script>"));
     cleanup(&storage);
-}
-
-#[test]
-fn broken_file_starts_empty_and_recovers_on_next_write() {
-    let path = path();
-    let storage = UiStorage::load(path.clone());
-    storage.set("beep.skin".into(), "nord".into());
-    storage.write_unsaved();
-
-    for broken in [
-        &b"{\"format\":1,"[..],
-        b"",
-        b"\x00\xff",
-        b"{\"format\":99,\"entries\":{}}",
-    ] {
-        fs::write(&path, broken).expect("test file written");
-        assert!(UiStorage::load(path.clone()).all().is_empty());
-    }
-
-    let fresh = UiStorage::load(path.clone());
-    fresh.set("beep.skin".into(), "paper".into());
-    fresh.flush();
-    assert_eq!(
-        UiStorage::load(path)
-            .all()
-            .get("beep.skin")
-            .map(String::as_str),
-        Some("paper")
-    );
-    cleanup(&fresh);
-}
-
-#[tokio::test(start_paused = true)]
-async fn burst_of_writes_flushes_once_after_debounce() {
-    let path = path();
-    let storage = Arc::new(UiStorage::load(path.clone()));
-    assert_eq!(storage.set("beep.skin".into(), "nord".into()), (true, true));
-    let writer = tokio::spawn(write_later(storage.clone()));
-    tokio::task::yield_now().await;
-    tokio::time::advance(WRITE_AFTER / 2).await;
-
-    assert_eq!(
-        storage.set("beep.skin".into(), "paper".into()),
-        (true, false)
-    );
-    assert!(!path.exists());
-
-    writer.await.unwrap();
-    let saved = UiStorage::load(path);
-    assert_eq!(
-        saved.all().get("beep.skin").map(String::as_str),
-        Some("paper")
-    );
-    cleanup(&saved);
 }

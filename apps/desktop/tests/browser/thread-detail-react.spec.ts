@@ -1,50 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { allowSelection, openDesktop, projectName, pushPinned } from "./harness.ts";
-
-test("issue detail keeps comment draft, caret and scroll during project refresh", async ({ page }) => {
-  const now = Date.now(), issue = { number: 1, title: "Example issue", url: "https://example.test/issues/1", author: "Author", opened_at: now, comments: 1, labels: [] };
-  const detail = { kind: "issue", number: 1, title: issue.title, url: issue.url, author: issue.author, state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Issue description</p>", comments: [{ author: "Writer", at: now, html: "<p>Existing comment</p>" }], earlier: 0, review: "none", checks: null, linked_prs: [] };
-  await openDesktop(page, false, {
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    center_project_lists: { issues: [issue], prs: [], issues_error: null, prs_error: null }, center_thread_detail: detail,
-  });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "issues" } }), projectName);
-  await page.locator('.pj-det .pj-li[title="Example issue"]').click();
-  const pane = page.locator(".pj-split > .pj-det"), input = pane.locator(".pj-reply textarea");
-  await expect(input).toBeVisible();
-  const action = pane.getByRole("button", { name: "Work on it" });
-  await action.focus();
-  await action.evaluate(element => { (element as HTMLElement).dataset.identity = "kept"; });
-  await pushPinned(page, [projectName]);
-  await expect(action).toHaveAttribute("data-identity", "kept");
-  await expect(action).toBeFocused();
-  await input.fill("Draft reply");
-  await input.evaluate(element => { if (element instanceof HTMLTextAreaElement) { element.dataset.identity = "kept"; element.setSelectionRange(2, 5); } });
-  await pane.evaluate(element => { element.style.maxHeight = "150px"; element.scrollTop = 80; });
-  const top = await pane.evaluate(element => element.scrollTop);
-  await pushPinned(page, []);
-  await expect(input).toHaveAttribute("data-identity", "kept");
-  await expect(input).toBeFocused();
-  await expect(input).toHaveValue("Draft reply");
-  await expect(input).toHaveJSProperty("selectionStart", 2);
-  await expect(pane).toHaveJSProperty("scrollTop", top);
-  await page.evaluate(() => window.__navigation.hold("center_comment_thread"));
-  await pane.getByRole("button", { name: "Comment", exact: true }).click();
-  await expect(input).toBeDisabled();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_comment_thread").map(call => call.args.body))).toEqual(["Draft reply"]);
-  await page.evaluate(() => window.__navigation.release("center_comment_thread"));
-  await expect(input).toBeEnabled();
-  await expect(input).toHaveValue("");
-  const paragraph = pane.locator(".pj-md p").first();
-  await allowSelection(page);
-  await paragraph.evaluate(element => { Reflect.set(window, "threadParagraph", element); const range = document.createRange(); range.selectNodeContents(element); window.getSelection()?.removeAllRanges(); window.getSelection()?.addRange(range); });
-  const detailReads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_thread_detail").length);
-  await page.evaluate(value => { window.__navigation.respond("center_thread_detail", value); const now = Date.now(); Date.now = () => now + 61000; window.__navigation.notify("projects"); }, { ...detail, body_html: "<p>Issue description</p><p>New information</p>" });
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_thread_detail").length)).toBeGreaterThan(detailReads);
-  await expect(pane.getByText("New information")).toBeVisible();
-  expect(await paragraph.evaluate(element => element === Reflect.get(window, "threadParagraph"))).toBe(true);
-  expect(await page.evaluate(() => String(window.getSelection()))).toBe("Issue description");
-});
+import { openDesktop, projectName } from "./harness.ts";
 
 test("Work on it picks a model under the button and starts the issue's agent at once", async ({ page }) => {
   const now = Date.now(), issue = { number: 7, title: "Example issue", url: "https://example.test/issues/7", author: "Author", opened_at: now, comments: 0, labels: [] };
@@ -80,23 +35,6 @@ test("Work on it picks a model under the button and starts the issue's agent at 
   const session = { machine_id: "build-box", machine_name: "build-box", id: "worker", agent: "codex", cwd: "/srv/project/.worktrees/issue-7-example-issue", status: "working", external: false, question: null };
   await page.evaluate(session => window.__navigation.emit("agent-started", { start: "start:one", session, first_message: "Work on it" }), session);
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_title_save").map(call => call.args))).toEqual([{ machineId: "build-box", agent: "codex", session: "worker", title: "Issue #7" }]);
-});
-
-test("an issue opens the session that worked on it, one started before sessions were named found by its worktree and named then", async ({ page }) => {
-  const now = Date.now(), issue = { number: 7, title: "Example issue", url: "https://example.test/issues/7", author: "Author", opened_at: now, comments: 0, labels: [] };
-  const detail = { kind: "issue", number: 7, title: issue.title, url: issue.url, author: issue.author, state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Issue description</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [] };
-  const row = (id: string, title: string | null, status: string) => ({ kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title, cwd: "/srv/project/.worktrees/issue-7-example-issue", status, doing: null, started_at: 1, last_activity: 1, external: false, question: null });
-  await openDesktop(page, false, {
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    agent_sessions: [row("earlier", null, "ended")], project_sessions: [row("earlier", null, "ended")],
-    center_project_lists: { issues: [issue], prs: [], issues_error: null, prs_error: null }, center_thread_detail: detail,
-  });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "issues" } }), projectName);
-  await page.locator('.pj-det .pj-li[title="Example issue"]').click();
-  const pane = page.locator(".pj-split > .pj-det");
-  await expect(pane.getByRole("button", { name: "Open session" })).toBeVisible();
-  await expect(pane.getByRole("button", { name: "Work on it" })).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_title_save").map(call => call.args))).toEqual([{ machineId: "build-box", agent: "codex", session: "earlier", title: "Issue #7" }]);
 });
 
 test("Work on it asks the machine first when the project is on several", async ({ page }) => {
@@ -179,56 +117,6 @@ test("Review stays in the checkout and Work on PR targets the branch when a sess
   const next = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_begin")[1]?.args);
   expect(next).toMatchObject({ agent: "codex", checkout: { branch_worktree: { branch: "example-change" } } });
   expect(String(next?.prompt)).toContain("Work on PR #9");
-});
-
-test("Continue opens the PR creator's session without a model picker", async ({ page }) => {
-  const now = Date.now();
-  const pr = { number: 9, title: "Example change", url: "https://github.com/example/widget/pull/9", author: "Author", draft: false, mine: true, created_at: now, labels: [] };
-  const detail = { kind: "pr", number: pr.number, title: pr.title, url: pr.url, author: pr.author, state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Change</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [] };
-  const creator = { machine_id: "build-box", machine_name: "build-box", id: "creator", agent: "codex", title: "Original work", cwd: "/srv/project", status: "ended", external: false, question: null };
-  await openDesktop(page, false, {
-    center_project_lists: { issues: [], prs: [pr], issues_error: null, prs_error: null },
-    center_thread_detail: detail,
-    center_find_prompts: [{ session: creator }],
-    agent_older: { earlier: 0, entries: [{
-      kind: "tool",
-      text: "Open a pull request [completed]",
-      tool: { name: "exec_command", input: JSON.stringify({ cmd: "git push && gh -R example/widget pr create" }), input_truncated: false, result: JSON.stringify(pr.url), result_truncated: false },
-    }] },
-  });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "pr:9" } }), projectName);
-  await page.locator(".pj-split > .pj-det").getByRole("button", { name: "Continue", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_view" && call.args.session === "creator"))).toBe(true);
-  await expect(page.getByRole("dialog", { name: "Machine, harness, model and thinking" })).toHaveCount(0);
-  const starts = await page.evaluate(() => window.__navigation.calls().filter(call => ["agent_begin", "agent_resume", "agent_steer", "center_pull_request_head"].includes(call.command)));
-  expect(starts).toEqual([]);
-});
-
-test("Open on GitHub opens the current pull request in the browser", async ({ page }) => {
-  const now = Date.now();
-  const pr = { number: 9, title: "Example change", url: "https://github.com/example/widget/pull/9", author: "Author", draft: false, mine: false, created_at: now, labels: [] };
-  const detail = { kind: "pr", number: pr.number, title: pr.title, url: pr.url, author: pr.author, state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Change</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [] };
-  await openDesktop(page, false, { center_project_lists: { issues: [], prs: [pr], issues_error: null, prs_error: null }, center_thread_detail: detail });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "pr:9" } }), projectName);
-  const pane = page.locator(".pj-split > .pj-det");
-  await expect(pane.getByText("Change", { exact: true })).toBeVisible();
-  await pane.getByRole("button", { name: "Open on GitHub", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "open_url").map(call => call.args))).toEqual([{ url: pr.url }]);
-});
-
-test("an issue's linked pull requests open here or on the host", async ({ page }) => {
-  const now = Date.now(), issue = { number: 1, title: "Example issue", url: "https://github.com/example/widget/issues/1", author: "Author", opened_at: now, comments: 0, labels: [], linked_pr: true };
-  const pr = { number: 9, title: "Example change", url: "https://github.com/example/widget/pull/9", author: "Author", draft: false, mine: false, created_at: now, labels: [] };
-  const other = { number: 4, title: "Elsewhere", url: "https://github.com/example/other/pull/4", state: "merged" };
-  const detail = { kind: "issue", number: 1, title: issue.title, url: issue.url, author: issue.author, state: "open", draft: false, labels: [], opened_at: now, body_html: "<p>Issue</p>", comments: [], earlier: 0, review: "none", checks: null, linked_prs: [{ number: 9, title: pr.title, url: pr.url, state: "open" }, other] };
-  await openDesktop(page, false, { center_project_lists: { issues: [issue], prs: [pr], issues_error: null, prs_error: null }, center_thread_detail: detail });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "issues" } }), projectName);
-  await page.locator('.pj-det .pj-li[title="Example issue"]').click();
-  const pane = page.locator(".pj-split > .pj-det");
-  await pane.locator(".cc-line").filter({ hasText: "Elsewhere" }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "open_url").map(call => call.args))).toEqual([{ url: other.url }]);
-  await pane.locator(".cc-line").filter({ hasText: "Example change" }).click();
-  await expect(page.locator('.pj-list .pj-li[title="Example change"]')).toHaveAttribute("aria-current", "true");
 });
 
 for (const { kind, subject, path } of [

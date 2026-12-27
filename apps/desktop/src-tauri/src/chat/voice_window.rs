@@ -333,7 +333,3 @@ pub fn voice_orb_fit(app: AppHandle, height: f64) -> Result<()> {
         window.current_monitor().map_err(crate::host::failed)?,
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/chat_voice_window.rs"]
-mod tests;

@@ -34,8 +34,6 @@ pub(crate) struct Paths {
     id: u64,
     shared: Arc<Shared>,
     changed: Changed,
-    #[cfg(test)]
-    reconciled: tokio::sync::watch::Receiver<()>,
 }
 
 /// The node's one watcher. Its watches are brought in line on a thread of
@@ -43,8 +41,6 @@ pub(crate) struct Paths {
 struct Shared {
     inner: Mutex<Inner>,
     state: Arc<State>,
-    #[cfg(test)]
-    reconciled: tokio::sync::watch::Sender<()>,
 }
 
 /// What the watcher's callback shares with the rest. The callback never
@@ -144,8 +140,6 @@ impl Paths {
 
         Ok(Self {
             id,
-            #[cfg(test)]
-            reconciled: shared.reconciled.subscribe(),
             shared,
             changed,
         })
@@ -243,8 +237,6 @@ impl Shared {
                 folders: BTreeMap::new(),
             }),
             state,
-            #[cfg(test)]
-            reconciled: tokio::sync::watch::Sender::new(()),
         });
         let reconciling = shared.clone();
         std::thread::Builder::new()
@@ -287,8 +279,6 @@ impl Shared {
             for (_, changed, roots) in self.state.missed(&result) {
                 changed(roots, true, None);
             }
-            #[cfg(test)]
-            self.reconciled.send_replace(());
         }
     }
 }
@@ -878,7 +868,3 @@ fn existing_in(root: &Path, home: &[PathBuf]) -> Result<(PathBuf, RecursiveMode)
 
     bail!("the watched path has no existing parent")
 }
-
-#[cfg(test)]
-#[path = "../tests/events_paths.rs"]
-mod tests;

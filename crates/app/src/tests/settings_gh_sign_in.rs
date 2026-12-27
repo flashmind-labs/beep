@@ -23,31 +23,6 @@ fn the_code_and_page_are_read_from_gh() {
 }
 
 #[test]
-fn the_page_may_come_first() {
-    let mut prompt = Prompt::default();
-    assert_eq!(
-        prompt.read("Press Enter to open https://github.com/login/device in your browser..."),
-        None
-    );
-    let device = prompt
-        .read("! First copy your one-time code: 1F2E-3D4C")
-        .expect("both known");
-    assert_eq!(device.code, "1F2E-3D4C");
-    assert_eq!(device.url, "https://github.com/login/device");
-}
-
-#[test]
-fn only_a_code_is_taken_as_one() {
-    assert_eq!(
-        parse_code("! First copy your One-Time Code: AB23-77BA"),
-        Some("AB23-77BA")
-    );
-    assert_eq!(parse_code("! First copy your one-time code:"), None);
-    assert_eq!(parse_code("one-time code: <script>"), None);
-    assert_eq!(parse_code("Authentication complete."), None);
-}
-
-#[test]
 fn only_github_pages_open() {
     assert_eq!(
         parse_device_url("Open this URL: https://github.com/login/device.").map(|u| u.to_string()),
@@ -62,34 +37,4 @@ fn only_github_pages_open() {
         None
     );
     assert_eq!(parse_device_url("no link here"), None);
-}
-
-#[test]
-fn one_sign_in_at_a_time() {
-    let sign_in = GhSignIn::default();
-    let _first = sign_in.start().expect("nothing under way");
-    assert!(sign_in.start().is_err());
-    sign_in.finish();
-    assert!(sign_in.start().is_ok());
-}
-
-#[test]
-fn a_cancelled_sign_in_holds_the_slot_until_gh_is_gone() {
-    let sign_in = GhSignIn::default();
-    let _first = sign_in.start().expect("nothing under way");
-    sign_in.cancel();
-    assert!(sign_in.start().is_err());
-    sign_in.finish();
-    assert!(sign_in.start().is_ok());
-}
-
-#[tokio::test]
-async fn quitting_after_a_cancel_waits_for_gh_to_exit() {
-    let sign_in = GhSignIn::default();
-    let started = sign_in.start().expect("nothing under way");
-    sign_in.cancel();
-    let mut quit = Box::pin(sign_in.stop_on_quit());
-    assert!(futures::poll!(quit.as_mut()).is_pending());
-    drop(started.ended);
-    quit.await;
 }

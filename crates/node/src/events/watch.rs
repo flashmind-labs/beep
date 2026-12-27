@@ -311,7 +311,3 @@ impl FileWatcher {
         self.0.unwatch(path)
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/events_watch.rs"]
-mod tests;

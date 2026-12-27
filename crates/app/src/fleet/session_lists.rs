@@ -1267,7 +1267,3 @@ fn ask(key: &MachineFolders, answer: &mut Answer) -> Option<Asked> {
         generation: answer.generation,
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_session_lists.rs"]
-mod tests;

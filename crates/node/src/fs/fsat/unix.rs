@@ -74,6 +74,11 @@ impl Dir {
     /// many files. Where there is no such call this does nothing, and each
     /// file is flushed on its own instead.
     pub(crate) fn sync_disk(&self) -> io::Result<()> {
+        // It waits for all that any program wrote, and no test cuts the power.
+        if crate::under_test() {
+            return Ok(());
+        }
+
         #[cfg(target_os = "linux")]
         rustix::fs::syncfs(&self.fd)?;
         Ok(())

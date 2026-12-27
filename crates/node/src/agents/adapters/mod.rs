@@ -9,6 +9,4 @@ pub(in crate::agents) mod layout;
 mod node_dist;
 pub(in crate::agents) mod prune;
 
-#[cfg(test)]
-pub(crate) use super::catalog as installs;
 pub(crate) use layout::{Installed, installed};

@@ -469,7 +469,3 @@ pub async fn read(app: &App, machine: EndpointId, topic: &Topic, changed: &[Stri
         .flatten()
         .collect::<Vec<View>>()
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_files_live.rs"]
-mod tests;

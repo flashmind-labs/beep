@@ -932,7 +932,3 @@ fn break_with(waiting: &mut Vec<oneshot::Sender<Result<Frame, String>>>, reason:
         let _ = reply.send(Err(reason.to_owned()));
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_devices.rs"]
-mod tests;

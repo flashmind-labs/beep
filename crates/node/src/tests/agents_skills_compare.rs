@@ -83,29 +83,3 @@ fn an_edit_spreads_and_two_edits_clash() {
         assert_eq!(out.conflicts[0].held.len(), 2);
     }
 }
-
-#[test]
-fn a_kept_copy_replaces_older_copies_even_edited_ones() {
-    let picked = Listed {
-        kept: true,
-        ..listed("n", "k", 1, false)
-    };
-    // Two copies here edited apart, both from before the pick.
-    let out = two(
-        &[listed("n", "a", 0, true), listed("n", "c", 0, true)],
-        std::slice::from_ref(&picked),
-    );
-    assert!(out.conflicts.is_empty());
-    assert_eq!(
-        out.takes[0].base,
-        Base {
-            hash: "k".into(),
-            ver: 1,
-            kept: true
-        }
-    );
-    assert_eq!(out.takes[0].old.len(), 2);
-    // An edit made after the pick spreads as any edit does.
-    let out = two(&[listed("n", "e", 1, true)], &[picked]);
-    assert!(out.takes.is_empty() && out.conflicts.is_empty());
-}

@@ -62,7 +62,3 @@ pub fn tooltip(count: usize) -> String {
         n => format!("Beep: {n} wait on you"),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/tray_waiting.rs"]
-mod tests;

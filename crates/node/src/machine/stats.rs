@@ -219,7 +219,3 @@ fn load() -> Option<f64> {
 fn load() -> Option<f64> {
     None
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_stats.rs"]
-mod tests;

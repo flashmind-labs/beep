@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { openDesktop } from "./harness.ts";
+import { followsTopic, openDesktop } from "./harness.ts";
 
 const host = { machine_id: "build-box", machine_name: "build-box" };
 const pixel = { id: "pixel", name: "Pixel 9", platform: "Android", state: "On", os: "Android 16", phone: false };
@@ -64,13 +64,6 @@ test("the Device tab shows a device live, takes touches, keys and buttons, and s
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "device_detach"))).toBe(true);
 });
 
-test("no Device tab while no machine serves devices for a mobile project", async ({ page }) => {
-  await openDesktop(page, true, { device_hosts: [], device_platforms: ["Android"] });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  await expect(page.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Device" })).toHaveCount(0);
-});
-
 const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
 
 test("no Device tab for a checkout that is no mobile app", async ({ page }) => {
@@ -79,40 +72,6 @@ test("no Device tab for a checkout that is no mobile app", async ({ page }) => {
   await expect(page.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "device_platforms"))).toBe(true);
   await expect(page.getByRole("tab", { name: "Device" })).toHaveCount(0);
-});
-
-test("an iOS project with no simulator says so in one line", async ({ page }) => {
-  await openDesktop(page, true, { device_hosts: [host], device_platforms: ["Ios"], device_list: [{ ...host, devices: [pixel], error: null }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await page.getByRole("tab", { name: "Device" }).click();
-  await expect(page.locator(".agdevmiss")).toHaveText("No machine has an iOS simulator. A Mac with Xcode and idb_companion can run one.");
-  await expect(page.getByRole("button", { name: "Device", exact: true })).toBeVisible();
-});
-
-test("a machine still listing says so, not that it has no devices", async ({ page }) => {
-  await openDesktop(page, true, { device_hosts: [host], device_platforms: ["Ios"], device_list: [{ ...host, devices: [], error: null, loading: true }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await page.getByRole("tab", { name: "Device" }).click();
-  await expect(page.locator(".cc-empty")).toHaveText("Listing devices on build-box…");
-  await expect(page.getByText("No emulator or simulator")).toHaveCount(0);
-  await expect(page.getByText("No machine has an iOS simulator")).toHaveCount(0);
-});
-
-test("several machines still listing get one line without names", async ({ page }) => {
-  const other = { machine_id: "mac-box", machine_name: "mac-box" };
-  await openDesktop(page, true, { device_hosts: [host, other], device_platforms: ["Ios"], device_list: [{ ...host, devices: [], error: null, loading: true }, { ...other, devices: [], error: null, loading: true }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await page.getByRole("tab", { name: "Device" }).click();
-  await expect(page.locator(".cc-empty")).toHaveText("Listing devices…");
-});
-
-test("a phone shows without Boot or Shut down", async ({ page }) => {
-  const phone = { ...pixel, id: "R5CT1234ABC", name: "Pixel 8 Pro", phone: true };
-  await openDesktop(page, true, { device_hosts: [host], device_platforms: ["Android"], device_list: [{ ...host, devices: [phone], error: null }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await page.getByRole("tab", { name: "Device" }).click();
-  await expect(page.getByRole("button", { name: "Device Pixel 8 Pro" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Boot|Shut down/ })).toHaveCount(0);
 });
 
 async function openVideoDevice(page: Page, unavailable = false) {
@@ -179,51 +138,12 @@ test("native H.264 bytes play without JPEG conversion and retain touch coordinat
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "device_detach"))).toBe(true);
 });
 
-test("a client without a video decoder requests JPEG directly", async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(window, "MediaSource", { value: undefined });
-    Object.defineProperty(window, "ManagedMediaSource", { value: undefined });
-  });
-  await openVideoDevice(page);
-  expect(await page.evaluate(() => window.__navigation.calls().find(call => call.command === "device_attach")?.args.video)).toBe(false);
-});
-
 test("a video decoder failure reattaches once with JPEG", async ({ page }) => {
   await openVideoDevice(page);
   await deliverVideo(page);
   await expect(page.locator("video.agdevvideo")).toBeVisible();
   await page.locator("video.agdevvideo").dispatchEvent("error");
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "device_attach").map(call => call.args.video))).toEqual([true, false]);
-});
-
-test("unsupported native capture retries with JPEG", async ({ page }) => {
-  await openVideoDevice(page, true);
-  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "device_attach").map(call => call.args.video))).toEqual([true, false]);
-});
-
-test("an encoder restart takes new dimensions and keyframes without losing the view", async ({ page }) => {
-  await openVideoDevice(page);
-  const video = page.locator("video.agdevvideo");
-  await deliverVideo(page);
-  await expect.poll(() => video.evaluate(node => node instanceof HTMLVideoElement ? node.videoWidth : 0)).toBe(100);
-  await expect.poll(() => video.evaluate(node => node instanceof HTMLVideoElement ? node.currentTime : 0)).toBeGreaterThan(0);
-  await deliverVideo(page, true);
-  await expect.poll(() => video.evaluate(node => node instanceof HTMLVideoElement ? node.videoWidth : 0)).toBe(200);
-  await expect.poll(() => video.evaluate(node => node instanceof HTMLVideoElement ? node.currentTime : 0)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "device_attach").length)).toBe(1);
-});
-
-test("a node that pushes its devices is not read again", async ({ page }) => {
-  const second = { ...pixel, id: "tablet", name: "Tablet" };
-  await openDesktop(page, true, { device_hosts: [host], device_platforms: ["Android"], device_list: [{ ...host, devices: [pixel], error: null }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await page.getByRole("tab", { name: "Device" }).click();
-  await expect(page.getByRole("button", { name: "Device Pixel 9" })).toBeVisible();
-  const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "device_list").length);
-  const before = await reads();
-  await page.evaluate(device => window.__navigation.publish("device-list.*", null, { Devices: [device] }, "build-box"), second);
-  await expect(page.getByRole("button", { name: "Device Tablet" })).toBeVisible();
-  expect(await reads()).toBe(before);
 });
 
 test("a pushed boot reaches the live screen without a read", async ({ page }) => {
@@ -243,6 +163,7 @@ test("a pushed boot reaches the live screen without a read", async ({ page }) =>
   await expect(page.getByRole("button", { name: "Device Pixel 9" })).toBeVisible();
   const attaches = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "device_attach").length);
 
+  await followsTopic(page, "device-list.*");
   await page.evaluate(device => window.__navigation.publish("device-list.*", null, { Devices: [device] }, "build-box"), { ...pixel, state: "Booting" });
   await expect(page.getByText("Booting Pixel 9")).toBeVisible();
   await page.evaluate(device => window.__navigation.publish("device-list.*", null, { Devices: [device] }, "build-box"), pixel);

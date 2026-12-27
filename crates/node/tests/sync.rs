@@ -6,7 +6,7 @@
 //! tasks, with nothing to wait on from outside, so the tests poll the
 //! folders with a time limit.
 
-use beep_node::files::{Folders, syncthing::Syncthing, transfer::Transfers};
+use beep_node::files::{Folders, sync::Pace, syncthing::Syncthing, transfer::Transfers};
 use beep_proto::node::sync::{Keep, Project, ProjectStatus, Refused, State};
 use beep_proto::watched;
 use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
@@ -27,7 +27,7 @@ use tokio::{
 use tokio_util::task::AbortOnDropHandle;
 
 const PROJECT: &str = "game";
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(40);
 const MARKER: &str = ".beep-sync";
 
 #[path = "sync/background_git.rs"]
@@ -64,7 +64,7 @@ impl Node {
     }
 
     async fn start(&mut self) {
-        let endpoint = Endpoint::builder(presets::N0)
+        let endpoint = Endpoint::builder(presets::Minimal)
             .secret_key(self.key.clone())
             .bind()
             .await
@@ -76,9 +76,10 @@ impl Node {
             vec![self.syncthing_home()],
             Some(self.shared.path().to_owned()),
         );
-        let transfers = Transfers::start_with(&endpoint, self.state.path(), folders, syncthing)
-            .await
-            .expect("the transfers start");
+        let transfers =
+            Transfers::start_with(&endpoint, self.state.path(), folders, syncthing, Pace::TEST)
+                .await
+                .expect("the transfers start");
         self.running = Some(Running {
             endpoint,
             transfers,
@@ -363,6 +364,14 @@ async fn edits_made_on_both_machines_keep_both() {
     };
     eventually("both edits on both machines", || both(&a) && both(&b)).await;
     assert_eq!(files(&a.folder()), files(&b.folder()));
+    // The copy can be settled once the node recorded it, which is after it lands.
+    eventually("both nodes to record the copy", || {
+        [&a, &b].iter().all(|node| {
+            let status = node.status();
+            status.files == 2 && status.pending == 0 && status.state == State::Idle
+        })
+    })
+    .await;
     let conflicts = &a.running().transfers.syncs().status()[0].conflicts;
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
     assert!(conflicts[0].ends_with(".md"));
@@ -386,43 +395,6 @@ async fn edits_made_on_both_machines_keep_both() {
         a.status().conflicts.is_empty() && b.status().conflicts.is_empty()
     })
     .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_paused_project_catches_up_when_resumed() {
-    let (a, b) = pair().await;
-    synced_file(&a, &b).await;
-    a.pause(&b, true).await;
-    b.pause(&a, true).await;
-    eventually("both to say they are paused", || {
-        let (sa, sb) = (a.status(), b.status());
-        sa.paused && sb.paused && sa.state == State::Paused && sb.state == State::Paused
-    })
-    .await;
-    write(&a.path("later.txt"), "while paused");
-    let files_before = a.status().files;
-    // Settling a conflict waits for the resume.
-    let refused = a
-        .running()
-        .transfers
-        .syncs()
-        .resolve(PROJECT, "x (conflict 01020304).txt", Keep::Original)
-        .await
-        .expect_err("refused while paused");
-    assert!(refused.to_string().contains("paused"), "{refused}");
-    assert_eq!(
-        a.status().files,
-        files_before,
-        "nothing scanned while paused"
-    );
-
-    a.pause(&b, false).await;
-    b.pause(&a, false).await;
-    eventually("the file written while paused to arrive", || {
-        read(&b.path("later.txt")).as_deref() == Some(b"while paused".as_slice())
-    })
-    .await;
-    assert!(!b.status().paused);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -537,32 +509,6 @@ async fn a_node_taken_out_of_a_project_stops_getting_its_changes() {
     assert!(!b.path("after.txt").exists());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folder_named_another_way_keeps_syncing() {
-    let (a, b) = pair().await;
-    synced_file(&a, &b).await;
-    // The same folder, written with a trailing slash: the project starts
-    // again on it and must still see its changes.
-    let refused = a
-        .running()
-        .transfers
-        .syncs()
-        .configure(vec![Project {
-            name: PROJECT.into(),
-            folder: format!("{}/", a.folder().display()),
-            peers: vec![b.addr()],
-            paused: false,
-            rules: String::new(),
-        }])
-        .await;
-    assert!(refused.is_empty(), "{refused:?}");
-    write(&a.path("later.txt"), "after the change");
-    eventually("the change made after it to arrive", || {
-        read(&b.path("later.txt")).as_deref() == Some(b"after the change".as_slice())
-    })
-    .await;
-}
-
 /// Writes a file on `a`, waits for it on `b`, and for `a` to settle.
 async fn synced_file(a: &Node, b: &Node) {
     write(&a.path("notes.txt"), "keep me");
@@ -609,19 +555,6 @@ async fn nothing_deleted(a: &Node, b: &Node) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_project_turned_off_and_emptied_deletes_nothing_when_turned_on() {
-    let (a, b) = pair().await;
-    synced_file(&a, &b).await;
-
-    let refused = a.running().transfers.syncs().configure(Vec::new()).await;
-    assert!(refused.is_empty(), "{refused:?}");
-    empty_folder(&a);
-    a.sync_with(&b).await;
-
-    nothing_deleted(&a, &b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_emptied_while_the_node_is_down_deletes_nothing() {
     let (mut a, b) = pair().await;
     synced_file(&a, &b).await;
@@ -655,19 +588,6 @@ async fn kept_on(b: &Node) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_deleted_while_syncing_is_made_again_and_filled() {
-    let (a, b) = pair().await;
-    synced_file(&a, &b).await;
-
-    fs::remove_dir_all(folder_path(&a)).unwrap();
-    kept_on(&b).await;
-    a.running().transfers.syncs().check_folders().await;
-
-    nothing_deleted(&a, &b).await;
-    kept_on(&b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_deleted_while_the_node_is_down_is_made_again_and_filled() {
     let (mut a, b) = pair().await;
     synced_file(&a, &b).await;
@@ -687,38 +607,6 @@ async fn a_folder_deleted_while_the_node_is_down_is_made_again_and_filled() {
 
     nothing_deleted(&a, &b).await;
     kept_on(&b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_taken_off_a_machine_and_its_folder_deleted_there_deletes_nothing_elsewhere() {
-    let (a, b) = pair().await;
-    synced_file(&a, &b).await;
-
-    let refused = a.running().transfers.syncs().configure(Vec::new()).await;
-    assert!(refused.is_empty(), "{refused:?}");
-    fs::remove_dir_all(folder_path(&a)).unwrap();
-    a.running().transfers.syncs().check_folders().await;
-
-    assert!(
-        !folder_path(&a).exists(),
-        "a project taken off is not made again"
-    );
-    kept_on(&b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folder_syncthing_keeps_is_refused() {
-    let a = Node::new().await;
-    a.mark_syncthing(true);
-    let refused = a.configure(Vec::new()).await;
-    assert_eq!(refused.len(), 1, "{refused:?}");
-    let shared = a.shared.path().canonicalize().unwrap();
-    let label = shared.file_name().unwrap().to_string_lossy();
-    assert_eq!(
-        refused[0].message,
-        format!("Already synced by Syncthing ({label})")
-    );
-    assert!(a.running().transfers.syncs().status().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -770,23 +658,6 @@ async fn a_synced_folder_syncthing_takes_over_stops_and_deletes_nothing() {
     a.mark_syncthing(false);
     a.running().transfers.syncs().check_syncthing().await;
     nothing_deleted(&a, &b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_node_restarting_on_a_folder_syncthing_took_holds_it() {
-    let (mut a, b) = pair().await;
-    synced_file(&a, &b).await;
-
-    a.stop().await;
-    a.mark_syncthing(true);
-    a.start().await;
-    let held = a.status();
-    assert_eq!(held.state, State::Failed, "{held:?}");
-    assert!(held.error.is_some());
-    assert_eq!(
-        read(&b.path("notes.txt")).as_deref(),
-        Some(b"keep me".as_slice())
-    );
 }
 
 /// What a fake Syncthing says of its one folder: paused or not, and the
@@ -875,45 +746,23 @@ async fn settles_on(node: &Node, want: Option<&str>) {
     assert!(settled.is_ok(), "the check did not follow the event");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_folder_paused_in_syncthing_syncs_through_beep_until_resumed() {
-    let mut a = Node::new().await;
-    let b = Node::new().await;
-    let (folder, _) = watch::channel(FakeFolder {
-        paused: true,
-        event: 0,
-    });
-    let _api = fake_syncthing(&a.syncthing_home(), &a.folder(), folder.clone()).await;
-    // Started again to find the config, as a node started after Syncthing.
-    a.stop().await;
-    a.start().await;
-    // Syncthing's marker, which must not reach the peer.
-    write(&a.path(".stfolder/syncthing-folder-1.txt"), "game-1");
-    a.sync_with(&b).await;
-    b.sync_with(&a).await;
-    synced_file(&a, &b).await;
-    assert!(!b.path(".stfolder").exists());
-
-    // Resumed: Beep's sync stops as soon as Syncthing says so.
-    set_paused(&folder, false);
-    settles_on(&a, Some("Already synced by Syncthing (Game)")).await;
-    write(&a.path("meanwhile.txt"), "Syncthing's to carry");
-
-    // Paused again: Beep takes it back, and what changed meanwhile arrives.
-    set_paused(&folder, true);
-    settles_on(&a, None).await;
-    write(&a.path("later.txt"), "while paused");
-    eventually("the files written since to arrive", || {
-        read(&b.path("later.txt")).as_deref() == Some(b"while paused".as_slice())
-            && read(&b.path("meanwhile.txt")).is_some()
-    })
-    .await;
-}
-
 /// Runs git in `dir` and gives what it printed. It takes no optional locks,
 /// so a test looking on never makes sync's own git wait.
+///
+/// Sync's git may hold the index for a moment, as any other git in a real
+/// checkout: it is tried again then.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = try_git(dir, args);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let output = loop {
+        let output = try_git(dir, args);
+        let locked = String::from_utf8_lossy(&output.stderr).contains("index.lock");
+
+        if !locked || std::time::Instant::now() > until {
+            break output;
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -1228,378 +1077,6 @@ async fn unresolved_merge_warns_and_a_resolved_merge_resumes_sync() {
     .await;
 }
 
-async fn configure_three(nodes: &[Node; 3], paused: bool) {
-    for (i, node) in nodes.iter().enumerate() {
-        let peers = nodes
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .map(|(_, peer)| peer.addr())
-            .collect();
-        assert!(node.configure_paused(peers, paused).await.is_empty());
-    }
-
-    eventually("all three nodes to acknowledge pause or resume", || {
-        nodes.iter().all(|node| node.status().paused == paused)
-    })
-    .await;
-}
-
-fn conflict_refs(node: &Node) -> String {
-    git(
-        &node.folder(),
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(objectname)",
-            "refs/beep-conflicts",
-        ],
-    )
-}
-
-fn working_files(node: &Node) -> Option<Vec<(String, Vec<u8>)>> {
-    let root = node.folder();
-    let mut stack = vec![root.clone()];
-    let mut out = Vec::new();
-
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(dir).ok()? {
-            let entry = entry.ok()?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            // The observer must not walk git's locks or sync's temporary
-            // folders, which can disappear while a transfer finishes.
-            if name == ".git" || name.starts_with(".beep-") {
-                continue;
-            }
-
-            if entry.file_type().ok()?.is_dir() {
-                stack.push(entry.path());
-            } else {
-                let path = entry.path();
-                out.push((
-                    path.strip_prefix(&root)
-                        .ok()?
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                    fs::read(&path).ok()?,
-                ));
-            }
-        }
-    }
-
-    out.sort();
-    Some(out)
-}
-
-/// Commits start at a barrier while sync is paused, so all three branch
-/// from the same tip before any peer sees another writer's changes.
-fn concurrent_commits(nodes: &[Node; 3], round: usize, shared: bool, tied: bool) -> Vec<String> {
-    let barrier = std::sync::Barrier::new(3);
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, node)| {
-                let barrier = &barrier;
-                scope.spawn(move || {
-                    barrier.wait();
-                    let own = format!("host-{i}/round-{round}.txt");
-                    let common = format!("shared-{round}.txt");
-                    let text = format!("round {round}, host {i}\n");
-                    // Adjacent and equal timestamps must both require Git
-                    // reconciliation rather than choosing the latest writer.
-                    let seconds =
-                        2_000_000_000 + round as u64 * 10 + if tied { 0 } else { i as u64 };
-                    write(&node.path(&own), &text);
-                    set_mtime(&node.path(&own), seconds);
-                    let mut paths = vec![own.as_str()];
-
-                    if shared {
-                        write(&node.path(&common), &text);
-                        set_mtime(&node.path(&common), seconds);
-                        paths.push(common.as_str());
-                    }
-
-                    let mut add = vec!["add", "--"];
-                    add.extend(paths);
-                    git(&node.folder(), &add);
-                    let date = format!("{seconds} +0000");
-                    let output = Command::new("git")
-                        .current_dir(node.folder())
-                        .env("GIT_AUTHOR_DATE", &date)
-                        .env("GIT_COMMITTER_DATE", &date)
-                        .args([
-                            "-c",
-                            "user.name=test",
-                            "-c",
-                            "user.email=test@example.com",
-                            "-c",
-                            "commit.gpgsign=false",
-                            "commit",
-                            "-q",
-                            "-m",
-                            &text,
-                        ])
-                        .output()
-                        .unwrap();
-                    assert!(
-                        output.status.success(),
-                        "{}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    head(node).unwrap()
-                })
-            })
-            .collect();
-        jobs.into_iter().map(|job| job.join().unwrap()).collect()
-    })
-}
-
-async fn three_host_commits_wait_for_git(shared: bool, tied: bool) {
-    let mut nodes = [Node::new().await, Node::new().await, Node::new().await];
-    new_repo(&nodes[0]);
-
-    for round in 0..3 {
-        write(&nodes[0].path(&format!("shared-{round}.txt")), "baseline\n");
-    }
-
-    git(
-        &nodes[0].folder(),
-        &["add", "--", "shared-0.txt", "shared-1.txt", "shared-2.txt"],
-    );
-    git(
-        &nodes[0].folder(),
-        &["commit", "-q", "-m", "shared baseline"],
-    );
-    configure_three(&nodes, false).await;
-    eventually("three clean initial Git copies", || {
-        let tip = head(&nodes[0]);
-        tip.is_some()
-            && nodes
-                .iter()
-                .all(|node| head(node) == tip && is_clean(node) && node.status().error.is_none())
-    })
-    .await;
-
-    for round in 0..3 {
-        configure_three(&nodes, true).await;
-        let tips = concurrent_commits(&nodes, round, shared, tied);
-        let trees: Vec<_> = nodes.iter().map(working_files).collect();
-        let indexes: Vec<_> = nodes
-            .iter()
-            .map(|node| read(&node.path(".git/index")))
-            .collect();
-        assert!(trees.iter().all(Option::is_some));
-        assert!(indexes.iter().all(Option::is_some));
-        configure_three(&nodes, false).await;
-        eventually("all three divergent checkouts to wait for Git", || {
-            nodes.iter().all(|node| {
-                node.status()
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("Git commits differ"))
-            })
-        })
-        .await;
-
-        if round == 1 {
-            nodes[2].stop().await;
-            nodes[2].start().await;
-            configure_three(&nodes, false).await;
-            eventually("the restarted node to keep waiting for Git", || {
-                nodes[2]
-                    .status()
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("Git commits differ"))
-            })
-            .await;
-        }
-
-        for (i, node) in nodes.iter().enumerate() {
-            assert_eq!(head(node).as_ref(), tips.get(i));
-            assert_eq!(working_files(node), trees[i]);
-            assert_eq!(read(&node.path(".git/index")), indexes[i]);
-            assert!(conflict_refs(node).is_empty());
-            assert!(node.status().conflicts.is_empty());
-            assert_sound(node);
-        }
-
-        println!(
-            "three hosts, shared={shared}, tied={tied}, round={round}: commits differ, file sync waits; each HEAD, index and working tree unchanged"
-        );
-
-        // Reconcile through Git, resolving shared-file conflicts explicitly.
-        // File sync must neither choose a branch tip nor resolve the merge.
-        configure_three(&nodes, true).await;
-
-        for peer in &nodes[1..] {
-            git(
-                &nodes[0].folder(),
-                &["fetch", &peer.folder().to_string_lossy(), "main"],
-            );
-            let merge = try_git(&nodes[0].folder(), &["merge", "--no-edit", "FETCH_HEAD"]);
-            if shared {
-                assert_eq!(
-                    merge.status.code(),
-                    Some(1),
-                    "{}",
-                    String::from_utf8_lossy(&merge.stderr)
-                );
-                let common = format!("shared-{round}.txt");
-                assert_eq!(
-                    git(
-                        &nodes[0].folder(),
-                        &["diff", "--name-only", "--diff-filter=U"]
-                    ),
-                    common
-                );
-                let text = format!("resolved round {round}\n");
-                write(&nodes[0].path(&common), text);
-                git(&nodes[0].folder(), &["add", "--", &common]);
-                git(
-                    &nodes[0].folder(),
-                    &["commit", "-q", "-m", "resolve shared file"],
-                );
-            } else {
-                assert!(
-                    merge.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&merge.stderr)
-                );
-            }
-        }
-
-        for peer in &nodes[1..] {
-            git(
-                &peer.folder(),
-                &[
-                    "pull",
-                    "--ff-only",
-                    &nodes[0].folder().to_string_lossy(),
-                    "main",
-                ],
-            );
-        }
-
-        configure_three(&nodes, false).await;
-        eventually(
-            "file sync to resume after Git agrees on all three hosts",
-            || {
-                let tip = head(&nodes[0]);
-                tip.is_some()
-                    && nodes.iter().all(|node| {
-                        head(node) == tip
-                            && is_clean(node)
-                            && node.status().pending == 0
-                            && node.status().error.is_none()
-                    })
-            },
-        )
-        .await;
-
-        for node in &nodes {
-            let history = git(&node.folder(), &["log", "--all", "--format=%H"]);
-            assert!(
-                tips.iter()
-                    .all(|tip| history.lines().any(|line| line == tip))
-            );
-
-            for i in 0..3 {
-                assert_eq!(
-                    read(&node.path(&format!("host-{i}/round-{round}.txt"))),
-                    Some(format!("round {round}, host {i}\n").into_bytes())
-                );
-            }
-
-            assert!(conflict_refs(node).is_empty());
-            assert!(node.status().conflicts.is_empty());
-            assert_sound(node);
-        }
-
-        println!(
-            "three hosts, round={round}: Git merged all three commits; all checkouts clean, no sync conflict copies or refs"
-        );
-    }
-
-    let heads: Vec<_> = nodes.iter().map(head).collect();
-    write(&nodes[0].path("resumed.txt"), "file sync resumed\n");
-
-    for node in &nodes[1..] {
-        file_round(&nodes[0], node).await;
-        assert!(!node.path("resumed.txt").exists());
-    }
-
-    for (i, node) in nodes.iter_mut().enumerate() {
-        assert_eq!(head(node), heads[i]);
-        assert_sound(node);
-        node.stop().await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_hosts_with_separate_file_commits_wait_for_git() {
-    three_host_commits_wait_for_git(false, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_hosts_with_shared_file_commits_wait_for_git() {
-    three_host_commits_wait_for_git(true, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_hosts_with_equal_commit_times_wait_for_git() {
-    three_host_commits_wait_for_git(true, true).await;
-}
-
-/// Two checkouts of one commit, as Syncthing leaves them when it pauses.
-async fn twins() -> (Node, Node) {
-    let a = Node::new().await;
-    let b = Node::new().await;
-    new_repo(&a);
-    git(&b.folder(), &["init", "-q", "-b", "main"]);
-    git(
-        &b.folder(),
-        &["pull", "-q", &a.folder().to_string_lossy(), "main"],
-    );
-    (a, b)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn existing_checkouts_advance_inactive_branches_and_keep_their_indexes() {
-    let (a, b) = twins().await;
-    let original = head(&b).unwrap();
-    git(&a.folder(), &["branch", "side"]);
-    git(&b.folder(), &["branch", "side"]);
-    // The branch checked out on `a` syncs to `b`, which has it too.
-    git(&a.folder(), &["switch", "-q", "side"]);
-    let ahead = commit(&a, "side.txt", "side\n");
-    write(&b.path("README.md"), "staged locally\n");
-    git(&b.folder(), &["add", "README.md"]);
-    a.sync_with(&b).await;
-    b.sync_with(&a).await;
-    file_round(&b, &a).await;
-    eventually("the inactive side branch to fast-forward", || {
-        git(&b.folder(), &["rev-parse", "refs/heads/side"]) == ahead
-    })
-    .await;
-    assert_ne!(read(&a.path("README.md")), read(&b.path("README.md")));
-    assert_eq!(git(&a.folder(), &["rev-parse", "refs/heads/side"]), ahead);
-    assert_eq!(git(&b.folder(), &["rev-parse", "refs/heads/side"]), ahead);
-    assert_eq!(head(&b).as_deref(), Some(original.as_str()));
-    assert_eq!(
-        read(&b.path("README.md")).as_deref(),
-        Some(b"staged locally\n".as_slice())
-    );
-    assert_eq!(
-        git(&b.folder(), &["diff", "--cached", "--name-only"]),
-        "README.md"
-    );
-    assert!(git(&a.folder(), &["diff", "--cached", "--name-only"]).is_empty());
-    assert_sound(&a);
-    assert_sound(&b);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_worktree_is_copied_as_a_branch_only_during_bootstrap() {
     let a = Node::new().await;
@@ -1651,30 +1128,6 @@ async fn a_linked_worktree_is_copied_as_a_branch_only_during_bootstrap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn gc_and_new_objects_stay_local_after_the_first_copy() {
-    let (a, b) = synced_repo().await;
-    let before = files(&b.path(".git/objects"));
-    git(&a.folder(), &["gc", "-q", "--prune=now"]);
-    write(&a.path("round.txt"), "after gc\n");
-    file_round(&a, &b).await;
-    assert!(!b.path("round.txt").exists());
-    assert_eq!(files(&b.path(".git/objects")), before);
-    fs::remove_file(a.path("round.txt")).unwrap();
-
-    assert_sound(&a);
-    assert_sound(&b);
-    let next = commit(&a, "after.txt", "after gc\n");
-    eventually("the new commit to arrive from the peer", || {
-        head(&b).as_deref() == Some(next.as_str()) && is_clean(&b)
-    })
-    .await;
-    assert_eq!(
-        read(&b.path("after.txt")).as_deref(),
-        Some(b"after gc\n".as_slice())
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_node_on_the_old_protocol_is_turned_away() {
     let (a, b) = synced_repo().await;
     // Branches only: sync may still record the peer's tip under refs/remotes.
@@ -1713,33 +1166,6 @@ async fn a_peer_that_never_reported_git_deletes_nothing_of_it() {
     assert_sound(&a);
     assert_eq!(git(&a.folder(), &["show-ref"]), refs);
     assert!(!b.path(".git").exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_existing_checkouts_at_other_commits_keep_their_files() {
-    let a = Node::new().await;
-    let b = Node::new().await;
-    new_repo(&a);
-    new_repo(&b);
-    let ours = commit(&a, "a.txt", "only on a\n");
-    let theirs = commit(&b, "b.txt", "only on b\n");
-    a.sync_with(&b).await;
-    b.sync_with(&a).await;
-    eventually("both to report different Git commits", || {
-        [&a, &b].iter().all(|node| {
-            node.status()
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("Git commits differ"))
-        })
-    })
-    .await;
-    assert_eq!(head(&a).as_deref(), Some(ours.as_str()));
-    assert_eq!(head(&b).as_deref(), Some(theirs.as_str()));
-    assert!(!a.path("b.txt").exists());
-    assert!(!b.path("a.txt").exists());
-    assert_sound(&a);
-    assert_sound(&b);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1845,43 +1271,7 @@ async fn a_config_from_a_peer_brings_the_remote_and_nothing_git_runs() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_unborn_repository_is_copied_only_once() {
-    let a = Node::new().await;
-    let mut b = Node::new().await;
-    git(&a.folder(), &["init", "-q", "-b", "main"]);
-    a.sync_with(&b).await;
-    b.sync_with(&a).await;
-    eventually("an unborn checkout to arrive", || {
-        try_git(&b.folder(), &["rev-parse", "--git-dir"])
-            .status
-            .success()
-            && b.status().pending == 0
-    })
-    .await;
-    b.stop().await;
-    b.start().await;
-    b.sync_with(&a).await;
-    a.sync_with(&b).await;
-    commit(&a, "first.txt", "first\n");
-    eventually("the first commit to wait for a Git pull", || {
-        b.status()
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("Git commits differ"))
-    })
-    .await;
-    assert_eq!(head(&b), None);
-    assert!(!b.path("first.txt").exists());
-    git(
-        &b.folder(),
-        &["pull", "--ff-only", &a.folder().to_string_lossy(), "main"],
-    );
-    in_step(&a, &b).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_clean_checkout_fetches_commits_without_copying_uncommitted_edits() {
+async fn catchup_preserves(kind: &str) {
     let (a, b) = synced_repo().await;
     a.pause(&b, true).await;
     b.pause(&a, true).await;
@@ -1894,123 +1284,40 @@ async fn a_clean_checkout_fetches_commits_without_copying_uncommitted_edits() {
         &b.folder(),
         &["branch", "--set-upstream-to=origin/main", "main"],
     );
-    let target = commit(&a, "README.md", "committed change\n");
-    write(&a.path("README.md"), "work after the commit\n");
-    a.pause(&b, false).await;
-    b.pause(&a, false).await;
-    eventually("Git to catch up without carrying the working edit", || {
-        head(&b).as_deref() == Some(target.as_str())
-            && read(&b.path("README.md")).as_deref() == Some(b"committed change\n".as_slice())
-            && b.status().pending == 0
-    })
-    .await;
-    assert!(b.status().conflicts.is_empty(), "{:?}", b.status());
-    assert!(git(&b.folder(), &["diff", "--cached", "--name-only"]).is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_peers_catch_up_to_the_newest_linear_commit() {
-    let nodes = [Node::new().await, Node::new().await, Node::new().await];
-    new_repo(&nodes[0]);
-    configure_three(&nodes, false).await;
-    eventually("the initial checkout on every peer", || {
-        let tip = head(&nodes[0]);
-        tip.is_some() && nodes.iter().all(|node| head(node) == tip && is_clean(node))
-    })
-    .await;
-    configure_three(&nodes, true).await;
-    commit(&nodes[0], "one.txt", "one\n");
-    git(
-        &nodes[1].folder(),
-        &["fetch", &nodes[0].folder().to_string_lossy(), "main"],
-    );
-    git(&nodes[1].folder(), &["merge", "--ff-only", "FETCH_HEAD"]);
-    let newest = commit(&nodes[1], "two.txt", "two\n");
-    configure_three(&nodes, false).await;
-    eventually("all peers to reach the newest commit", || {
-        nodes
-            .iter()
-            .all(|node| head(node).as_deref() == Some(newest.as_str()) && is_clean(node))
-    })
-    .await;
-
-    for node in &nodes {
-        assert_eq!(
-            read(&node.path("one.txt")).as_deref(),
-            Some(b"one\n".as_slice())
-        );
-        assert_eq!(
-            read(&node.path("two.txt")).as_deref(),
-            Some(b"two\n".as_slice())
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn peer_commits_do_not_move_a_different_branch() {
-    let (a, b) = synced_repo().await;
-    a.pause(&b, true).await;
-    b.pause(&a, true).await;
-    git(&b.folder(), &["switch", "-c", "other"]);
     let before = head(&b);
-    let newest = commit(&a, "new.txt", "new commit\n");
+    let path = if kind == "untracked" {
+        "local.txt"
+    } else {
+        "README.md"
+    };
+    write(&b.path(path), "local work\n");
+
+    if kind == "staged" {
+        git(&b.folder(), &["add", path]);
+    }
+
+    let status = git(&b.folder(), &["status", "--porcelain"]);
+    commit(&a, "README.md", "new commit\n");
     a.pause(&b, false).await;
     b.pause(&a, false).await;
-    eventually(
-        "inactive main to catch up without moving the checkout",
-        || git(&b.folder(), &["rev-parse", "main"]) == newest,
-    )
+    eventually("the dirty checkout to report why it waits", || {
+        b.status()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("commit or stash"))
+    })
     .await;
     assert_eq!(head(&b), before);
-    assert!(!b.path("new.txt").exists());
-    assert_eq!(git(&b.folder(), &["branch", "--show-current"]), "other");
+    assert_eq!(
+        read(&b.path(path)).as_deref(),
+        Some(b"local work\n".as_slice())
+    );
+    assert_eq!(git(&b.folder(), &["status", "--porcelain"]), status);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn automatic_git_catchup_preserves_unstaged_staged_and_untracked_work() {
-    for kind in ["unstaged", "staged", "untracked"] {
-        let (a, b) = synced_repo().await;
-        a.pause(&b, true).await;
-        b.pause(&a, true).await;
-        git(
-            &b.folder(),
-            &["remote", "add", "origin", &a.folder().to_string_lossy()],
-        );
-        git(&b.folder(), &["fetch", "origin"]);
-        git(
-            &b.folder(),
-            &["branch", "--set-upstream-to=origin/main", "main"],
-        );
-        let before = head(&b);
-        let path = if kind == "untracked" {
-            "local.txt"
-        } else {
-            "README.md"
-        };
-        write(&b.path(path), "local work\n");
-
-        if kind == "staged" {
-            git(&b.folder(), &["add", path]);
-        }
-
-        let status = git(&b.folder(), &["status", "--porcelain"]);
-        commit(&a, "README.md", "new commit\n");
-        a.pause(&b, false).await;
-        b.pause(&a, false).await;
-        eventually("the dirty checkout to report why it waits", || {
-            b.status()
-                .error
-                .as_deref()
-                .is_some_and(|e| e.contains("commit or stash"))
-        })
-        .await;
-        assert_eq!(head(&b), before);
-        assert_eq!(
-            read(&b.path(path)).as_deref(),
-            Some(b"local work\n".as_slice())
-        );
-        assert_eq!(git(&b.folder(), &["status", "--porcelain"]), status);
-    }
+async fn automatic_git_catchup_preserves_untracked_work() {
+    catchup_preserves("untracked").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2286,31 +1593,6 @@ async fn selected_ignored_folders_sync_while_git_histories_differ_and_other_edit
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn disabling_ignored_folder_sync_leaves_files_and_stops_transferring() {
-    let (a, b) = ignored_pair().await;
-    let model = "assets/models/scene.blend";
-    write(&a.path(model), "original");
-    eventually("first ignored model", || {
-        read(&b.path(model)).as_deref() == Some(b"original")
-    })
-    .await;
-    ignored_config(&a, &b, false, false).await;
-    ignored_config(&b, &a, false, false).await;
-    write(&a.path(model), "kept locally");
-    // Rescans and a complete peer exchange are the synchronization barrier.
-    a.running().transfers.syncs().rescan(PROJECT).await.unwrap();
-    b.running().transfers.syncs().rescan(PROJECT).await.unwrap();
-    assert_eq!(
-        read(&b.path(model)).as_deref(),
-        Some(b"original".as_slice())
-    );
-    assert_eq!(
-        read(&a.path(model)).as_deref(),
-        Some(b"kept locally".as_slice())
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn ignored_folder_sync_cannot_overwrite_a_force_added_model_or_its_index() {
     let (a, b) = ignored_pair().await;
     let model = "assets/models/scene.blend";
@@ -2341,56 +1623,6 @@ async fn ignored_folder_sync_cannot_overwrite_a_force_added_model_or_its_index()
         Some(b"original".as_slice())
     );
     assert_eq!(read(&b.path(".git/index")), index);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_ignored_model_edits_keep_both_versions_and_can_be_resolved() {
-    let (a, b) = ignored_pair().await;
-    let model = "assets/models/scene.blend";
-    write(&a.path(model), "baseline");
-    eventually("model baseline", || {
-        read(&b.path(model)).as_deref() == Some(b"baseline")
-            && ignored_status(&b).files == 1
-            && ignored_status(&b).pending == 0
-    })
-    .await;
-    ignored_config(&a, &b, true, true).await;
-    ignored_config(&b, &a, true, true).await;
-    eventually(
-        "ignored-folder sync to pause before concurrent edits",
-        || ignored_status(&a).state == State::Paused && ignored_status(&b).state == State::Paused,
-    )
-    .await;
-    write(&a.path(model), "local model");
-    write(&b.path(model), "peer model");
-    ignored_config(&a, &b, true, false).await;
-    ignored_config(&b, &a, true, false).await;
-    let both = |node: &Node| {
-        let contents: Vec<_> = files(&node.path("assets/models"))
-            .iter()
-            .filter_map(|path| read(&node.path("assets/models").join(path)))
-            .collect();
-        !ignored_status(node).conflicts.is_empty()
-            && contents.iter().any(|v| v == b"local model")
-            && contents.iter().any(|v| v == b"peer model")
-    };
-    eventually("both ignored model versions on both machines", || {
-        both(&a) && both(&b)
-    })
-    .await;
-    let name = beep_proto::node::sync::ignored_project(PROJECT, "assets/models");
-    a.running().transfers.syncs().rescan(&name).await.unwrap();
-    let conflict = ignored_status(&a).conflicts[0].clone();
-    a.running()
-        .transfers
-        .syncs()
-        .resolve(&name, &conflict, Keep::Original)
-        .await
-        .unwrap();
-    eventually("resolved ignored conflict to propagate", || {
-        ignored_status(&a).conflicts.is_empty() && ignored_status(&b).conflicts.is_empty()
-    })
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

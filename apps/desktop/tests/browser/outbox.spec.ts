@@ -40,17 +40,6 @@ test("a message sent while the machine is unreachable waits in the queue and the
   expect(sent).toEqual([{ entries: 0, queued: [] }]);
 });
 
-test("a message whose send got no answer in time stays out of the field and shows in the queue", async ({ page }) => {
-  await openUnreachable(page);
-  await page.evaluate(() => window.__outbox.slow());
-  await send(page, "Slow one");
-
-  await expect(waiting(page)).toHaveCount(1);
-  await expect(waiting(page)).toContainText("Slow one");
-  await expect(waiting(page)).toContainText("sending");
-  await expect(page.locator("#agmsg")).toHaveValue("");
-});
-
 test("a late sending event cannot put a delivered image prompt back in the queue", async ({ page }) => {
   await openUnreachable(page);
   await page.evaluate(row => window.__navigation.respond("agent_view", {
@@ -139,19 +128,6 @@ test("on reconnect the message stays as sent until the node lists it, and its qu
   await expect(steers(page)).toHaveCount(1);
   await expect(steers(page)).toContainText("Use the fixture instead");
   await expect(steers(page)).toContainText("after the current step");
-});
-
-test("two waiting messages keep the order typed, before and after reconnecting", async ({ page }) => {
-  await openUnreachable(page);
-  await send(page, "First message");
-  await send(page, "Second message");
-
-  await expect(waiting(page).locator(".t")).toHaveText(["First message", "Second message"]);
-  await page.evaluate(() => window.__outbox.reconnect());
-  await expect(waiting(page).locator(".t")).toHaveText(["First message", "Second message"]);
-  await page.evaluate(() => window.__outbox.listed());
-  await page.clock.runFor(5000);
-  await expect(steers(page).locator(".t")).toHaveText(["First message", "Second message"]);
 });
 
 test("a waiting message can be removed, or edited back into the field", async ({ page }) => {

@@ -486,7 +486,6 @@ fn add_flsh(
 pub(crate) mod tests {
     use super::*;
     use rusqlite::Connection;
-    use std::fs;
 
     /// An OpenCode database with two sessions' messages.
     pub(crate) fn opencode_database(path: &Path) {
@@ -503,118 +502,5 @@ pub(crate) mod tests {
                ('m4', 'ses_b', 1000, 0, '{\"role\":\"assistant\",\"modelID\":\"example-model\",\"cost\":9,\"tokens\":{\"input\":10}}');",
         )
         .expect("the schema");
-    }
-
-    #[test]
-    fn a_flsh_session_file_counts_its_totals_beyond_what_was_counted_elsewhere() {
-        let dir = tempfile::tempdir().expect("a temp folder");
-        let path = dir.path().join("a.jsonl");
-        let usage = |input: u64, cached: u64, cost: &str| {
-            format!(
-                "{{\"type\":\"system\",\"subtype\":\"session_metadata\",\"version\":2,\"sessionId\":\"c1\",\"metadata\":{{\"model\":\"openrouter:example/model\",\"working_dir\":\"/srv/project\",\"total_usage\":{{\"input_tokens\":{input},\"cached_input_tokens\":{cached},\"output_tokens\":50,\"total_cost\":\"{cost}\",\"tokens_unknown\":false,\"cost_unknown\":false}}}}}}\n{{\"type\":\"user\",\"timestamp\":\"2026-10-31T08:02:00Z\"}}\n"
-            )
-        };
-        fs::write(&path, usage(1000, 400, "0.42")).expect("a session file");
-        let accounts = &mut Accounts::default();
-        let parts = flsh_file(&path, None, accounts).expect("the session");
-        let bucket = parts["c1"].historical.as_ref().expect("historical total");
-        assert_eq!(bucket.tokens, 1050);
-        assert!((bucket.cost_usd - 0.42).abs() < 1e-9);
-        assert_eq!(parts["c1"].cwd, "/srv/project");
-
-        // It moved here at these totals, then spent more.
-        let counted = flsh_counted(&path).expect("read").expect("totals");
-        fs::write(&path, usage(1500, 500, "0.52")).expect("more");
-        let parts = flsh_file(&path, Some(&counted), accounts).expect("the session");
-        let bucket = parts["c1"].historical.as_ref().expect("historical total");
-        assert_eq!(bucket.tokens, 500);
-        assert!((bucket.cost_usd - 0.10).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_flsh_session_file_counts_each_logged_turn_in_its_hour() {
-        let dir = tempfile::tempdir().expect("a temp folder");
-        let path = dir.path().join("a.jsonl");
-        let turn = |at: u64, input: u64, cost: &str| {
-            format!(
-                "{{\"at\":{at},\"model\":\"openrouter:example/model\",\"input_tokens\":{input},\"cached_input_tokens\":0,\"output_tokens\":10,\"cost\":\"{cost}\"}}"
-            )
-        };
-        // 0.10 spent before turns were logged, from its start two days ago, then
-        // a turn a day ago and one now.
-        let log = [
-            turn(1_793_520_000, 300, "0.20"),
-            turn(1_793_606_400, 500, "0.30"),
-        ]
-        .join(",");
-        fs::write(
-            &path,
-            format!(
-                "{{\"type\":\"system\",\"subtype\":\"session_metadata\",\"version\":2,\"sessionId\":\"c1\",\"metadata\":{{\"model\":\"openrouter:example/model\",\"working_dir\":\"/srv/project\",\"total_usage\":{{\"input_tokens\":1000,\"cached_input_tokens\":0,\"output_tokens\":30,\"total_cost\":\"0.60\",\"tokens_unknown\":false,\"cost_unknown\":false}},\"usage_log\":[{log}]}}}}\n{{\"type\":\"user\",\"timestamp\":\"2026-10-31T08:02:00Z\"}}\n"
-            ),
-        )
-        .expect("a session file");
-        let accounts = &mut Accounts::default();
-        let costs = |counted: Option<&Counted>| -> Vec<(u64, f64)> {
-            let parts = flsh_file(&path, counted, &mut Accounts::default()).expect("the session");
-            parts["c1"]
-                .buckets
-                .iter()
-                .map(|(key, bucket)| (key.hour, (bucket.cost_usd * 100.0).round() / 100.0))
-                .collect()
-        };
-        assert_eq!(
-            costs(None),
-            [(1_793_520_000, 0.20), (1_793_606_400, 0.30)],
-            "only dated turns count toward daily spend"
-        );
-
-        // It moved here after the first turn: only the second counts.
-        let moved = Counted {
-            input: 500,
-            cached: 0,
-            output: 20,
-            cost: 0.30,
-        };
-        assert_eq!(costs(Some(&moved)), [(1_793_606_400, 0.30)]);
-        let parts = flsh_file(&path, Some(&moved), accounts).expect("the session");
-        let bucket = parts["c1"].buckets.values().next().expect("a bucket");
-        assert_eq!((bucket.tokens.input, bucket.tokens.output), (500, 10));
-    }
-
-    #[test]
-    fn flsh_database_totals_keep_their_session_range() {
-        let dir = tempfile::tempdir().expect("a temp folder");
-        let path = dir.path().join("sessions.db");
-        let conn = Connection::open(&path).expect("a database");
-        conn.execute_batch(
-            "CREATE TABLE sessions (id INTEGER PRIMARY KEY, chat_key TEXT NOT NULL,
-                 entry_kind TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
-                 turn_index INTEGER NOT NULL, created_at INTEGER NOT NULL);
-             CREATE TABLE session_meta (chat_key TEXT PRIMARY KEY, title TEXT, model TEXT,
-                 working_dir TEXT, created_at INTEGER NOT NULL, total_cost TEXT,
-                 last_usage TEXT, total_usage TEXT);
-             INSERT INTO session_meta VALUES ('c1', 'Fix', 'openrouter:example/model', '/srv/project',
-                 1793600000, '0.42', NULL,
-                 '{\"input_tokens\":1000,\"cached_input_tokens\":400,\"output_tokens\":50,\"total_cost\":\"0.42\",\"tokens_unknown\":false,\"cost_unknown\":false}');
-             INSERT INTO sessions (chat_key, entry_kind, turn_index, created_at)
-                 VALUES ('c1', '{\"type\":\"user\"}', 0, 1793600000), ('c1', 'x', 1, 1793614500);",
-        )
-        .expect("the schema");
-        let accounts = &mut Accounts::default();
-        let parts = flsh(&path, 1_793_000_000, accounts).expect("the sessions");
-        let usage = parts["c1"].historical.as_ref().unwrap();
-        assert_eq!(
-            (usage.first, usage.last),
-            (Some(1793600000), Some(1793614500))
-        );
-        assert_eq!(usage.billing, Billing::Metered);
-        assert_eq!(usage.tokens, 1050);
-        assert!((usage.cost_usd - 0.42).abs() < 1e-9);
-        assert!(
-            flsh(&path, 1_793_700_000, accounts)
-                .expect("none")
-                .is_empty()
-        );
     }
 }

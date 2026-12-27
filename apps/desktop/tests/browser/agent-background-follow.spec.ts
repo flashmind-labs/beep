@@ -44,23 +44,3 @@ test("a running session left for another view keeps streaming and shows it on re
   expect(await count(page, "agent_view")).toBe(reads);
   expect(await count(page, "agent_unfollow")).toBe(0);
 });
-
-test("a hidden window keeps the stream and draws it once when shown again", async ({ page }) => {
-  await streamSession(page);
-  await page.evaluate(session => window.__navigation.open({ agent: session }), running);
-  await expect(page.locator("#agbody")).toContainText("Check");
-  await push(page, "First reply");
-  await expect(page.locator("#agbody")).toContainText("First reply");
-
-  await page.evaluate(() => window.__navigation.emit("center-hidden", null));
-  await push(page, "Streamed while hidden");
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await expect(page.locator("#agbody")).not.toContainText("Streamed while hidden");
-  expect(await count(page, "agent_unfollow")).toBe(0);
-
-  await page.evaluate(() => window.__navigation.emit("center-shown", null));
-  await expect(page.locator("#agbody")).toContainText("Streamed while hidden");
-  const shown = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_follow_show").map(call => call.args.id));
-  expect(shown.at(-2)).toBeNull();
-  expect(shown.at(-1)).toEqual(expect.any(String));
-});

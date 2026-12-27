@@ -547,11 +547,6 @@ impl InputReader {
         }
     }
 
-    #[cfg(test)]
-    fn from_channel(rx: mpsc::Receiver<Input>) -> Self {
-        Self::new(rx, Arc::new(Mutex::new(None)), Arc::new(Notify::new()))
-    }
-
     async fn recv_ordered(&mut self) -> Option<Input> {
         loop {
             match self.rx.try_recv() {
@@ -892,7 +887,3 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
 
     out
 }
-
-#[cfg(test)]
-#[path = "../tests/machines_devices.rs"]
-mod tests;

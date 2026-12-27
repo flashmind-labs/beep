@@ -992,7 +992,3 @@ fn write_launcher(path: &Path) -> std::io::Result<()> {
         "@echo off\r\nsetlocal DisableDelayedExpansion\r\nif defined BEEP_NODE (\r\n  \"%BEEP_NODE%\" \"%~dp0pi-acp\\rpc-bridge.mjs\" %*\r\n) else (\r\n  node \"%~dp0pi-acp\\rpc-bridge.mjs\" %*\r\n)\r\n",
     )
 }
-
-#[cfg(all(test, unix))]
-#[path = "../../tests/agents_session_pi.rs"]
-mod tests;

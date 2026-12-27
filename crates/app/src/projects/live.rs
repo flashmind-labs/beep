@@ -441,7 +441,3 @@ pub async fn emit_snapshot(app: &App, mut row: LiveRow) {
         log::debug!("the project page missed an update: {e}");
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_live.rs"]
-mod tests;

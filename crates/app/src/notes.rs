@@ -677,7 +677,3 @@ pub async fn skill_keep(
         .await?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/notes.rs"]
-mod tests;

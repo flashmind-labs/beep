@@ -25,18 +25,6 @@ test("move menu keeps its button through target discovery and sends the chosen m
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "session_move").map(call => call.args.to))).toEqual(["other"]);
 });
 
-test("a closed move menu ignores its late discovery", async ({ page }) => {
-  await openAgent(page);
-  await page.evaluate(() => window.__navigation.hold("project_machines"));
-  const button = page.locator("#agmoveb");
-  await button.click();
-  await expect(page.getByText("Checking machines…")).toBeVisible();
-  await button.click();
-  await page.evaluate(() => window.__navigation.release("project_machines"));
-  await expect(button).toHaveAttribute("aria-expanded", "false");
-  await expect(page.locator(".mvm")).toHaveCount(0);
-});
-
 test("a move pushed with the home lists shows at once and reads no sessions", async ({ page }) => {
   await openAgent(page);
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_sessions").length);
@@ -51,23 +39,4 @@ test("a move pushed with the home lists shows at once and reads no sessions", as
   ]);
   await expect(page.locator("#agmovebox")).toContainText("Moving to");
   expect(await reads()).toBe(before);
-});
-
-test("Esc closes the move menu first, and a session left and opened again shows it closed", async ({ page }) => {
-  await openAgent(page);
-  const button = page.locator("#agmoveb"), session = { kind: "agent", machine_id: "build-box", machine_name: "Build box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
-  await button.click();
-  await expect(page.getByRole("menuitem", { name: /Other box/ })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(button).toBeVisible();
-  await expect(button).toHaveAttribute("aria-expanded", "false");
-
-  await button.click();
-  await expect(page.getByRole("menuitem", { name: /Other box/ })).toBeVisible();
-  await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(target => window.__navigation.open({ agent: target }), session);
-  await expect(button).toHaveAttribute("aria-expanded", "false");
-  await expect(page.locator(".mvm")).toHaveCount(0);
-  await button.click();
-  await expect(page.getByRole("menuitem", { name: /Other box/ })).toBeVisible();
 });

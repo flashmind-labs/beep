@@ -441,7 +441,3 @@ fn excerpt(text: &str, terms: &[String]) -> Option<String> {
         if end < chars.len() { "…" } else { "" }
     ))
 }
-
-#[cfg(test)]
-#[path = "../tests/palette_search.rs"]
-mod tests;

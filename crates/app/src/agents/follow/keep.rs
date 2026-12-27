@@ -126,19 +126,6 @@ impl Drop for Keeper {
     }
 }
 
-/// `page`, ending at `cursor`, joined after `held` when it `append`s, as the
-/// webview's transcript cache joins it, then cut to start at `cursor.start`;
-/// `None` when it does not continue `held` or does not fit its cursor.
-#[cfg(test)]
-pub(super) fn join(
-    held: Option<Held>,
-    append: bool,
-    page: Value,
-    cursor: &SessionCursor,
-) -> Option<Held> {
-    join_with_window(held, append, page, cursor, 0)
-}
-
 pub(super) fn join_with_window(
     held: Option<Held>,
     append: bool,
@@ -196,7 +183,3 @@ pub(super) fn join_with_window(
         cursor: cursor.clone(),
     })
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_follow_keep.rs"]
-mod tests;

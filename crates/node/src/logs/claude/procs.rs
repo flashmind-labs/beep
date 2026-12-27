@@ -295,7 +295,3 @@ fn lsof_folders(text: &str) -> Vec<(u32, PathBuf)> {
 
     found
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_claude_procs.rs"]
-mod tests;

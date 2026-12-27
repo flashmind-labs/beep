@@ -137,7 +137,3 @@ impl<'de> Deserialize<'de> for ForgejoUrl {
             .map_err(serde::de::Error::custom)
     }
 }
-
-#[cfg(test)]
-#[path = "tests/credentials.rs"]
-mod tests;

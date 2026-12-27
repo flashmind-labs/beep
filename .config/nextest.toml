@@ -1,0 +1,32 @@
+experimental = ["setup-scripts"]
+
+# A hung test ends instead of holding the run.
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "5s", terminate-after = 12 }
+
+# The tests run with a scratch home, never the user's.
+[scripts.setup.home]
+command = { command-line = "scripts/test-home.sh", relative-to = "workspace-root" }
+
+[[profile.default.scripts]]
+platform = "cfg(unix)"
+setup = "home"
+
+# An in-process node probes each agent CLI on PATH before it reports its machine. The
+# companion tests wait for that report, so they see only the system's tools.
+[scripts.setup.system-path]
+command = "sh -c 'echo PATH=/usr/bin:/bin >> \"$NEXTEST_ENV\"'"
+
+[[profile.default.scripts]]
+platform = "cfg(unix)"
+filter = "binary(companion)"
+setup = "system-path"
+
+# These start several nodes each, so few run side by side.
+[test-groups]
+nodes = { max-threads = 8 }
+
+[[profile.default.overrides]]
+filter = "binary(sync) | binary(mesh) | binary(fleet) | binary(companion) | binary(auto_add)"
+test-group = "nodes"

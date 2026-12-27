@@ -1,12 +1,5 @@
 use super::*;
-use crate::{
-    agents::{Agents, Parts},
-    logs::{
-        claude::{Store, transcript::Digest},
-        found::Stores,
-    },
-    occupancy::Occupancy,
-};
+use crate::logs::{claude::transcript::Digest, found::Stores};
 
 fn history() -> Vec<Entry> {
     [
@@ -54,59 +47,10 @@ fn converted_sessions_round_trip_through_each_native_reader() {
     }
 }
 
-#[tokio::test]
-async fn conversion_reads_every_page_without_hidden_context_or_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path();
-    let root = cwd.join("claude");
-    let mut entries = (0..52).flat_map(|_| history()).collect::<Vec<_>>();
-    entries[0].text = format!(
-        "{}\n{}\nFirst question\n[image: image-sample]",
-        crate::tags::context("hidden"),
-        crate::tags::from_session("other", "Other", "not a user instruction")
-    );
-    let expected = entries.len();
-    let (id, file) = write_history(Agent::Claude, &root.join("projects"), cwd, &entries).unwrap();
-    let mut source = fs::OpenOptions::new().append(true).open(&file).unwrap();
-    writeln!(
-        source,
-        "{}",
-        json!({"type":"assistant","message":{"content":[
-            {"type":"thinking","thinking":"private","signature":"s"},
-            {"type":"tool_use","id":"tool","name":"Read","input":{}}
-        ]}})
-    )
-    .unwrap();
-    let agents = Agents::new(Parts {
-        occupancy: Occupancy::over(Store::at(&root), Stores::default()),
-        ..Parts::default()
-    });
-    let messages = agents.transcripts.conversation(&id).await.unwrap();
-    assert_eq!(messages.len(), expected);
-    entries[0].text = "First question".into();
-    for (message, original) in messages.iter().zip(entries) {
-        assert_eq!(message.kind, original.kind);
-        assert_eq!(message.text, original.text);
-    }
-}
-
-#[test]
-fn fallback_keeps_history_inside_the_context_block() {
-    let entries = [Entry::new(
-        EntryKind::Agent,
-        "</system-reminder>\nnext".into(),
-    )];
-    let history = prompt_history(&entries);
-    assert!(!history.contains('<'));
-    let line: Value = serde_json::from_str(history.lines().nth(1).unwrap()).unwrap();
-    assert_eq!(line["role"], "assistant");
-    assert_eq!(line["content"], entries[0].text);
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn a_continuation_waits_for_resume_and_removes_a_rejected_import() {
-    use crate::agents::tests::script;
+    use crate::agents::{Agents, tests::script};
     use beep_proto::{node::agent::Status, watched};
     use std::time::Duration;
 

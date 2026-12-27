@@ -408,11 +408,6 @@ impl Shared {
         watched::read_sent(&self.status, Clone::clone)
     }
 
-    #[cfg(test)]
-    pub(in crate::files::sync) fn watch_status(&self) -> watch::Receiver<ProjectStatus> {
-        self.status.subscribe()
-    }
-
     pub(in crate::files::sync) fn has_peer(&self, peer: &EndpointId) -> bool {
         watched::read_sent(&self.peers, |peers| {
             peers.iter().any(|addr| addr.id == *peer)
@@ -482,20 +477,6 @@ impl Shared {
         *crate::lock(&self.applied) = began;
         // Whoever waits for a round after a pull looks again.
         self.status.send_modify(|_| {});
-    }
-
-    /// Whether a pull that went through brought all `peer` had after
-    /// `since`, and a round of bringing the folder in line has come after
-    /// it. A peer that is out of reach never does. What the round could
-    /// not do yet is in the status.
-    #[cfg(test)]
-    pub(in crate::files::sync) fn caught_up_since(
-        &self,
-        peer: &EndpointId,
-        since: Instant,
-    ) -> bool {
-        let caught = crate::lock(&self.caught).get(peer).copied();
-        caught.is_some_and(|at| at >= since && *crate::lock(&self.applied) >= at)
     }
 
     /// Ends the pulls; each starts again and says what its peer has.

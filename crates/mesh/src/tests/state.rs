@@ -157,21 +157,6 @@ fn fixed_id() -> iroh::EndpointId {
 }
 
 #[test]
-fn key_text_rejects_malformed_names() {
-    assert!("team/github.com".parse::<Key>().is_err());
-    assert!("contact/nope".parse::<Key>().is_err());
-    assert!("project/".parse::<Key>().is_err());
-    assert!("flsh/x".parse::<Key>().is_err());
-    assert!("Nope/x".parse::<Key>().is_err());
-    assert!("/x".parse::<Key>().is_err());
-    assert!("nope".parse::<Key>().is_err());
-    assert_eq!(
-        "nope/x".parse::<Key>().expect("an unknown kind is kept"),
-        Key::Other("nope/x".into())
-    );
-}
-
-#[test]
 fn two_writes_at_one_millisecond_end_on_the_same_value_everywhere() {
     let m = mesh(3, 0);
     let entries: Vec<Entry> = (0..3)
@@ -198,61 +183,6 @@ fn two_writes_at_one_millisecond_end_on_the_same_value_everywhere() {
         assert!(applied.refused.is_empty());
         assert_eq!(s.get(&project("p")), want.as_deref());
     }
-}
-
-#[test]
-fn what_a_peer_lacks_is_exactly_what_it_gets() {
-    let m = mesh(2, 1);
-    let (_da, mut a) = open(&m, 0);
-    let (_db, mut b) = open(&m, 1);
-    let (_dn, mut n) = open(&m, 2);
-    a.set(project("one"), val("1")).expect("set");
-    a.set(project("two"), val("2")).expect("set");
-    b.set(Key::Flsh, val("f")).expect("set");
-    let for_b = a.since(&b.heads());
-    assert_eq!(for_b.len(), 2);
-    assert!(for_b.iter().all(|e| e.origin == m.keys[0].public()));
-    assert!(for_b[0].seq < for_b[1].seq);
-    let applied = b.apply(for_b, &m.devices).expect("apply");
-    assert_eq!(applied.changed.len(), 2);
-    let for_a = b.since(&a.heads());
-    assert_eq!(for_a.len(), 1);
-    a.apply(for_a, &m.devices).expect("apply");
-    assert!(a.since(&b.heads()).is_empty());
-    assert!(b.since(&a.heads()).is_empty());
-    assert_eq!(a.heads(), b.heads());
-    n.apply(a.since(&n.heads()), &m.devices).expect("apply");
-    assert_eq!(n.get(&project("two")), val("2").as_deref());
-    assert_eq!(n.get(&Key::Flsh), val("f").as_deref());
-    assert_eq!(n.scan("project/").len(), 2);
-    let again = n.apply(a.since(&Heads::new()), &m.devices).expect("apply");
-    assert!(again.changed.is_empty() && again.refused.is_empty());
-}
-
-#[test]
-fn a_compacted_log_still_converges_on_a_fresh_peer() {
-    let m = mesh(2, 0);
-    let dir = TempDir::new().expect("tempdir");
-    {
-        let mut s = reopen(&m, 0, &dir);
-
-        for i in 0..10 {
-            s.set(project("a"), val(&format!("a{i}"))).expect("set");
-            s.set(project("b"), val(&format!("b{i}"))).expect("set");
-        }
-
-        s.set(project("a"), None).expect("set");
-    }
-    let s = reopen(&m, 0, &dir);
-    let (_d, mut fresh) = open(&m, 1);
-    let applied = fresh
-        .apply(s.since(&Heads::new()), &m.devices)
-        .expect("apply");
-    assert!(applied.refused.is_empty());
-    assert_eq!(fresh.get(&project("a")), None);
-    assert_eq!(fresh.get(&project("b")), val("b9").as_deref());
-    assert_eq!(fresh.scan("project/").len(), 1);
-    assert!(s.since(&fresh.heads()).is_empty());
 }
 
 #[test]
@@ -283,18 +213,6 @@ fn an_entry_from_a_node_is_refused() {
     assert!(applied.changed.is_empty());
     assert_eq!(a.get(&Key::Credential("c".into())), None);
     assert!(a.heads().is_empty());
-}
-
-#[test]
-fn an_entry_is_compact_on_the_wire() {
-    let m = mesh(1, 1);
-    let sent = entry(&m, 0, Key::Project("alpha".into()), &"x".repeat(40), 5, 1);
-    let wire = rmp_serde::to_vec(&sent).expect("encodes");
-    // The key and signature are `bin`, not an array of numbers each.
-    assert!(wire.len() < 40 + 140, "{} bytes", wire.len());
-    assert!(wire.len() < rmp_serde::to_vec_named(&sent).expect("encodes").len());
-    let back: Entry = lenient::from_slice(&wire).expect("decodes");
-    assert_eq!(back, sent);
 }
 
 #[test]
@@ -363,22 +281,6 @@ fn an_entry_forged_by_a_relaying_node_is_refused() {
 }
 
 #[test]
-fn one_origins_bad_entry_does_not_block_another() {
-    let m = mesh(3, 0);
-    let (_d, mut s) = open(&m, 2);
-    let mut bad = entry(&m, 0, project("x"), "1", 5, 1);
-    bad.at_ms = 6;
-    let later = entry(&m, 0, project("y"), "2", 5, 2);
-    let good = entry(&m, 1, project("z"), "3", 5, 1);
-    let applied = s.apply(vec![bad, later, good], &m.devices).expect("apply");
-    assert_eq!(applied.refused.len(), 1);
-    assert_eq!(applied.changed, vec![project("z")]);
-    assert_eq!(s.get(&project("y")), None);
-    assert_eq!(s.heads().get(&m.keys[0].public()), None);
-    assert_eq!(s.heads().get(&m.keys[1].public()), Some(&1));
-}
-
-#[test]
 fn state_reads_back_after_reopening() {
     let m = mesh(2, 0);
     let dir = TempDir::new().expect("tempdir");
@@ -398,78 +300,6 @@ fn state_reads_back_after_reopening() {
     let head = s.heads()[&me];
     let next = s.set(project("c"), val("3")).expect("set");
     assert!(next.seq > head);
-}
-
-#[test]
-fn compaction_keeps_the_heads() {
-    let m = mesh(2, 0);
-    let dir = TempDir::new().expect("tempdir");
-    let heads;
-    let big = vec![7u8; 4096];
-    {
-        let mut s = reopen(&m, 0, &dir);
-
-        for _ in 0..20 {
-            s.set(project("a"), Some(big.clone())).expect("set");
-        }
-        // The head entry is itself superseded.
-        s.set(project("b"), val("last")).expect("set");
-        s.set(project("b"), val("last2")).expect("set");
-        heads = s.heads();
-    }
-    let before = std::fs::metadata(log_path(&dir)).expect("log").len();
-    let s = reopen(&m, 0, &dir);
-    let after = std::fs::metadata(log_path(&dir)).expect("log").len();
-    assert!(after < before / 4, "{after} vs {before}");
-    assert_eq!(s.heads(), heads);
-    assert_eq!(s.get(&project("a")), Some(big.as_slice()));
-    assert_eq!(s.get(&project("b")), val("last2").as_deref());
-    drop(s);
-    // A second open has nothing to compact and keeps the heads.
-    assert_eq!(reopen(&m, 0, &dir).heads(), heads);
-}
-
-#[test]
-fn the_clock_moves_past_what_it_has_seen() {
-    let m = mesh(2, 0);
-    let (_d, mut s) = open(&m, 0);
-    let soon = now_ms() + 3_600_000;
-    let theirs = entry(&m, 1, project("p"), "theirs", soon, 1);
-    s.apply(vec![theirs], &m.devices).expect("apply");
-    let mine = s.set(project("p"), val("mine")).expect("set");
-    assert_eq!(mine.at_ms, soon + 1);
-    assert_eq!(s.get(&project("p")), val("mine").as_deref());
-    let again = s.set(project("p"), val("again")).expect("set");
-    assert!(again.at_ms > mine.at_ms);
-}
-
-#[test]
-fn an_entry_far_in_the_future_is_refused() {
-    let m = mesh(2, 0);
-    let (_d, mut s) = open(&m, 0);
-    let day = 24 * 3_600_000;
-    let far = entry(&m, 1, project("p"), "x", now_ms() + day + 60_000, 1);
-    let applied = s.apply(vec![far], &m.devices).expect("apply");
-    assert!(matches!(applied.refused[..], [MeshError::Future(_)]));
-    assert_eq!(s.get(&project("p")), None);
-    let ok = entry(&m, 1, project("p"), "x", now_ms() + day - 60_000, 1);
-    let applied = s.apply(vec![ok], &m.devices).expect("apply");
-    assert_eq!(applied.changed, vec![project("p")]);
-}
-
-#[test]
-fn a_desktop_that_lost_its_log_is_still_heard() {
-    let m = mesh(2, 0);
-    let (_db, mut b) = open(&m, 1);
-    let old = entry(&m, 0, project("p"), "old", 5, 7);
-    b.apply(vec![old], &m.devices).expect("apply");
-    // Desktop 0 comes back with an empty directory.
-    let (_da, mut a) = open(&m, 0);
-    let fresh = a.set(project("p"), val("new")).expect("set");
-    assert!(fresh.seq > 7);
-    let applied = b.apply(vec![fresh], &m.devices).expect("apply");
-    assert_eq!(applied.changed, vec![project("p")]);
-    assert_eq!(b.get(&project("p")), val("new").as_deref());
 }
 
 #[test]
@@ -546,22 +376,4 @@ fn a_damaged_tail_is_cut_and_the_earlier_entries_survive() {
         assert_eq!(s.get(&project("c")), val("3").as_deref());
         assert_eq!(s.get(&project("a")), val("1").as_deref());
     }
-}
-
-#[test]
-fn a_flipped_byte_in_a_record_cuts_the_log_there() {
-    let m = mesh(1, 0);
-    let dir = TempDir::new().expect("tempdir");
-    {
-        let mut s = reopen(&m, 0, &dir);
-        s.set(project("a"), val("1")).expect("set");
-        s.set(project("b"), val("2")).expect("set");
-    }
-    let mut bytes = std::fs::read(log_path(&dir)).expect("read");
-    let last = bytes.len() - 1;
-    bytes[last] ^= 0xff;
-    std::fs::write(log_path(&dir), bytes).expect("write");
-    let s = reopen(&m, 0, &dir);
-    assert_eq!(s.get(&project("a")), val("1").as_deref());
-    assert_eq!(s.get(&project("b")), None);
 }

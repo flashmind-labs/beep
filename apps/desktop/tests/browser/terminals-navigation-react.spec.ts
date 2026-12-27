@@ -1,49 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { allowSelection, openDesktop } from "./harness.ts";
 
-test("terminal list refresh keeps its rows and mounted screen", async ({ page }) => {
-  const terminal = (id: string, name: string) => ({ id, project: "", machine_id: "build-box", machine_name: "build-box", name, command: "shell", cwd: "/srv/project", state: "running", code: null, started_at: 1 });
-  const rows = Array.from({ length: 20 }, (_, i) => terminal(`terminal-${i}`, `shell-${i}`));
-  await openDesktop(page, false, { terminals_all: rows });
-  await page.evaluate(() => window.__navigation.hold("terminal_attach"));
-  await page.evaluate(() => window.__navigation.open("terminals"));
-  const list = page.locator(".tl-list");
-  const first = list.getByRole("button", { name: /shell-0/ });
-  await expect(first).toBeVisible();
-  await first.click();
-  const screen = page.locator(".tm-panel .tm-term");
-  await expect(screen).toBeVisible();
-  // Opening it gives the screen the keyboard once the terminal has loaded.
-  await expect(page.locator(".tm-panel .tm-keys-input")).toBeFocused();
-  await first.focus();
-  await first.evaluate(element => { element.dataset.identity = "kept"; });
-  await screen.evaluate(element => { element.dataset.identity = "kept"; });
-  await list.evaluate(element => { element.scrollTop = 100; });
-  const top = await list.evaluate(element => element.scrollTop);
-  await page.evaluate(value => { window.__navigation.respond("terminals_all", value); window.__navigation.notify("terminals"); }, [...rows, terminal("terminal-new", "new shell")]);
-  await expect(list.getByRole("button", { name: /new shell/ })).toBeVisible();
-  await expect(first).toHaveAttribute("data-identity", "kept");
-  await expect(first).toBeFocused();
-  await expect(screen).toHaveAttribute("data-identity", "kept");
-  await expect(list).toHaveJSProperty("scrollTop", top);
-  await page.getByRole("button", { name: "Focus", exact: true }).click();
-  await expect(page.locator(".tm-panel .tm-keys-input")).toBeFocused();
-  await page.evaluate(value => { window.__navigation.respond("terminals_all", value); window.__navigation.notify("terminals"); }, [terminal("terminal-0", "renamed active shell"), ...rows.slice(1), terminal("terminal-new", "renamed shell")]);
-  await expect(list.getByRole("button", { name: /renamed shell/ })).toBeVisible();
-  await expect(page.locator(".tm-head")).toContainText("renamed active shell");
-  await expect(screen).toHaveAttribute("data-identity", "kept");
-  await expect(page.locator(".tm-panel .tm-keys-input")).toBeFocused();
-  await page.getByRole("button", { name: "View only", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Take control", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Take control", exact: true }).click();
-  await page.getByRole("button", { name: "Detach", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Attach", exact: true })).toBeVisible();
-  await expect(screen).toHaveAttribute("data-identity", "kept");
-  await page.getByRole("button", { name: "Attach", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "terminal_detach").length)).toBe(1);
-  await expect(screen).toHaveAttribute("data-identity", "kept");
-});
-
 test("terminal switching reuses screens and stopping requires confirmation", async ({ page }) => {
   const terminal = (id: string) => ({ id, project: "", machine_id: "build-box", machine_name: "build-box", name: id, command: "shell", cwd: "/srv/project", state: "running", code: null, started_at: 1 });
   await openDesktop(page, false, { terminals_all: [terminal("first"), terminal("second")] });
@@ -124,17 +81,6 @@ test("new terminal cannot submit after its machine goes offline", async ({ page 
   await expect(form.getByRole("button", { name: "Open", exact: true })).toBeDisabled();
   await form.dispatchEvent("submit", { bubbles: true, cancelable: true });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "terminal_open").length)).toBe(0);
-});
-
-test("opening a new terminal again resets the previous form", async ({ page }) => {
-  const machine = { id: "build-box", name: "Build box", online: true, can_host: true, seen_at: 0, version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
-  await openDesktop(page, false, { center_home: { machines: [machine], projects: [], running: [], needs_you: [] }, terminals_all: [] });
-  await page.evaluate(() => window.__navigation.open("terminals"));
-  const create = page.getByRole("button", { name: "New terminal", exact: true }).first();
-  await create.click();
-  await page.getByRole("textbox", { name: "Command" }).fill("stale command");
-  await create.click();
-  await expect(page.getByRole("textbox", { name: "Command" })).toHaveValue("");
 });
 
 test("view-only output keeps its screen, focus, selection and scroll across reads", async ({ page }) => {

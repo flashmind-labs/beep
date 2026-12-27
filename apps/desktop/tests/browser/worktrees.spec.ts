@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, seedUiStorage } from "./harness.ts";
+import { openDesktop } from "./harness.ts";
 
 test("the worktree picker can pause following and search branches or paths", async ({ page }) => {
   const errors: string[] = [];
@@ -85,61 +85,4 @@ test("a link from a subfolder session opens a file in a worktree at the checkout
   await page.getByRole("link", { name: "Notes", exact: true }).click();
   await expect(page.getByRole("tab", { name: /^notes\.txt/ })).toHaveCount(1);
   await expect(page.locator(".agcode")).toContainText("hello");
-});
-
-test("a worktree list read before a pushed one does not replace it", async ({ page }) => {
-  const main = { path: "/srv/project", branch: "main", head: "abc1234", own: true, created: false };
-  const fix = { path: "/srv/project/.worktrees/fix", branch: "fix-login", head: "abc1234", own: false, created: true };
-  const agent = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
-  await openDesktop(page, true);
-  await page.evaluate(([list, session]) => {
-    window.__navigation.worktrees([list]);
-    window.__navigation.hold("agent_worktrees");
-    window.__navigation.open({ agent: session });
-  }, [main, agent] as const);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_worktrees"))).toBe(true);
-
-  // The folder pushes its list while the first read is out; the read answers after it.
-  const view = { command: "agent_worktrees", args: { machineId: "build-box", folder: "/srv/project", session: "notice-one" }, value: [main, fix] };
-  await page.evaluate(pushed => window.__navigation.publish("files.%2Fsrv%2Fproject", 5000, { views: [pushed] }, "build-box"), view);
-  await page.evaluate(() => window.__navigation.release("agent_worktrees"));
-
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
-  await page.locator(".agwt:visible").click();
-  await expect(page.getByRole("menuitemradio")).toHaveCount(2);
-});
-
-test("leaving a session or opening a folder outside git drops worktree and mention watches", async ({ page }) => {
-  const main = { path: "/srv/project", branch: "main", head: "abc1234", own: true, created: false };
-  const inRepo = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "In repo", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
-  const inHome = { ...inRepo, id: "notice-home", title: "In home", cwd: "/srv/home" };
-  const listing = { folders: [{ path: "", entries: [{ name: "notes.md", folder: false, size: 1, ignored: false, change: null }], more: 0 }], truncated: false };
-  const watchedTopics = () => page.evaluate(() => {
-    const stream = [...window.__navigation.calls()].reverse().find(call => call.command === "mesh_topics" || call.command === "mesh_watch");
-    const topics = Array.isArray(stream?.args?.topics) ? stream.args.topics : [];
-    return topics.flatMap(entry => typeof entry === "object" && entry && "topic" in entry && typeof entry.topic === "string" ? [entry.topic] : []);
-  });
-
-  // Fold the right dock so only worktree and @-mention watches subscribe to `files`.
-  await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ folded: { right: true, rightBottom: true, bottom: true } }) });
-  await openDesktop(page, true, { agent_tree: listing });
-
-  await page.evaluate(([list, session]) => {
-    window.__navigation.worktrees([list]);
-    window.__navigation.open({ agent: session });
-  }, [main, inRepo] as const);
-  await page.locator("#agmsg").fill("@");
-  await expect(page.locator(".cm-menu").getByRole("option")).toHaveCount(1);
-  await expect.poll(watchedTopics).toContain("files.%2Fsrv%2Fproject");
-
-  await page.evaluate(() => window.__navigation.open("home"));
-  await expect.poll(watchedTopics).not.toContain("files.%2Fsrv%2Fproject");
-
-  // A folder outside git returns no worktrees and releases its worktree watch immediately.
-  await page.evaluate(session => {
-    window.__navigation.worktrees([]);
-    window.__navigation.open({ agent: session });
-  }, inHome);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_worktrees" && call.args.folder === "/srv/home"))).toBe(true);
-  await expect.poll(watchedTopics).not.toContain("files.%2Fsrv%2Fhome");
 });

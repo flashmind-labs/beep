@@ -2746,7 +2746,3 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
         "inputSchema": input_schema,
     })
 }
-
-#[cfg(test)]
-#[path = "tests/mcp.rs"]
-mod tests;

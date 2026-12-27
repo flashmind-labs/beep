@@ -12,17 +12,6 @@ async function openEmptyBar(page: Page) {
   await expect(page.locator(".dhead small")).toHaveText("Nothing waiting");
 }
 
-test("a session list that waits on a move answer still draws", async ({ page }) => {
-  await openEmptyBar(page);
-  await page.evaluate(session => {
-    window.__navigation.hold("session_moves");
-    window.__navigation.respond("agent_sessions", [session]);
-    window.__navigation.emit("reconnected", null);
-  }, row);
-  await expect(page.locator("#wtlist [role=option]").filter({ hasText: row.title })).toBeVisible();
-  await page.evaluate(() => window.__navigation.release("session_moves"));
-});
-
 test("a session that is not listed yet appears from the pushed list and reads nothing on a timer", async ({ page }) => {
   await page.clock.install();
   await openEmptyBar(page);

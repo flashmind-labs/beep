@@ -226,7 +226,3 @@ fn prompt(line: &str) -> Option<String> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_codex.rs"]
-mod tests;

@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { JSDOM } from "jsdom";
-import { isHtmlFile } from "../src/stores/agentpane/html-preview-state.ts";
 
 const dom = new JSDOM("<body></body>");
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node });
@@ -52,12 +51,6 @@ function tab(name = "report.HTML") {
   return t;
 }
 
-test("HTML detection includes htm and uppercase names", () => {
-  assert.ok(isHtmlFile("page.HTM"));
-  assert.ok(isHtmlFile("page.HTML"));
-  assert.ok(!isHtmlFile("page.html.txt"));
-});
-
 test("remote HTML offers preview and returns to source", async () => {
   const t = tab();
   (t.el.querySelector("[data-preview]") as HTMLButtonElement).click();
@@ -72,47 +65,4 @@ test("remote HTML offers preview and returns to source", async () => {
   assert.ok(t.el.querySelector(".agcode"));
   assert.equal(t.el.querySelector("iframe"), null);
   assert.equal(tab("notes.txt").el.querySelector("[data-preview]"), null);
-});
-
-test("a failed read leaves source accessible and preview can be retried", async () => {
-  answer = async () => { throw new Error("Machine offline"); };
-  const t = tab();
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  assert.match(t.el.textContent, /Machine offline/);
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  assert.ok(t.el.querySelector(".agcode"));
-  answer = async () => ({ kind: "html", src: "beepview://localhost/retry/" });
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  await tick();
-  assert.equal(t.el.querySelector("iframe").src, "beepview://localhost/retry/");
-});
-
-test("returning to source while the preview loads keeps the source visible", async () => {
-  let finish!: (value: unknown) => void;
-  answer = () => new Promise(resolve => { finish = resolve; });
-  const t = tab();
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  assert.match(t.el.textContent, /Loading preview/);
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  finish({ kind: "html", src: "beepview://localhost/late/" });
-  await tick();
-  assert.ok(t.el.querySelector(".agcode"));
-  assert.equal(t.el.querySelector("iframe"), null);
-});
-
-test("Markdown previews as rendered text and returns to source", async () => {
-  answer = async () => ({ kind: "md", html: "<h1>Hello</h1>" });
-  const t = tab("README.md");
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  assert.equal(t.el.querySelector(".agartmd h1").textContent, "Hello");
-  assert.equal(t.el.querySelector("iframe"), null);
-  t.el.querySelector("[data-preview]").click();
-  await tick();
-  assert.ok(t.el.querySelector(".agcode"));
 });

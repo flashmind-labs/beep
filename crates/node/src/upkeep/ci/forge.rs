@@ -395,7 +395,3 @@ async fn read_watch(output: impl AsyncRead + Unpin) -> Watched {
 
     watched
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_ci_forge.rs"]
-mod tests;

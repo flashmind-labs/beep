@@ -154,7 +154,3 @@ fn sent(reply: Reply) -> Sent {
         _ => Sent::Failed,
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/upkeep_pi_settings.rs"]
-mod tests;

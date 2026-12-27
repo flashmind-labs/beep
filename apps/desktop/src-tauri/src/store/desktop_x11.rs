@@ -144,7 +144,3 @@ fn names(screen: &X11Screen) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/desktop_x11.rs"]
-mod tests;

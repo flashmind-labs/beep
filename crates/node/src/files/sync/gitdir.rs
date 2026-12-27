@@ -972,25 +972,5 @@ impl Repo {
 }
 
 #[cfg(test)]
-fn is_metadata(path: &Path) -> bool {
-    let mut parts = path.components().map(|part| part.as_os_str());
-    parts.next() == Some(GIT.as_ref())
-        && parts.next().is_some_and(|name| {
-            [
-                "HEAD",
-                "index",
-                "refs",
-                "packed-refs",
-                "config",
-                "worktrees",
-                "info",
-                "commondir",
-            ]
-            .iter()
-            .any(|known| name == *known)
-        })
-}
-
-#[cfg(test)]
 #[path = "../../tests/files_sync_gitdir.rs"]
 pub(super) mod tests;

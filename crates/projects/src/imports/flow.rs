@@ -338,7 +338,3 @@ async fn create_local(
         failed: Vec::new(),
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_flow.rs"]
-mod tests;

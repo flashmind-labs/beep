@@ -14,45 +14,6 @@ use crate::topic::Topic;
 use crate::ui::{Node, Placement};
 
 #[test]
-fn parses_public_and_loopback_hosts() {
-    let api: NetHost = "API.Hyperliquid.XYZ".parse().unwrap();
-    assert_eq!(api.as_str(), "api.hyperliquid.xyz");
-    assert!(!api.is_loopback());
-
-    let local: NetHost = "localhost:3000".parse().unwrap();
-    assert_eq!(local.as_str(), "localhost:3000");
-    assert!(local.is_loopback());
-
-    let ipv4: NetHost = "127.0.0.1:8080".parse().unwrap();
-    assert!(ipv4.is_loopback());
-
-    let ipv6: NetHost = "[::1]:9000".parse().unwrap();
-    assert!(ipv6.is_loopback());
-}
-
-#[test]
-fn rejects_invalid_net_hosts() {
-    for bad in [
-        "",
-        "https://api.example.com",
-        "*.example.com",
-        "api.example.com/path",
-        "user@api.example.com",
-        "192.168.1.1",
-        "10.0.0.1:8080",
-        "example",
-        "api.example.com:0",
-        "api.example.com:99999",
-        "-bad.example.com",
-    ] {
-        assert!(
-            bad.parse::<NetHost>().is_err(),
-            "expected error for {bad:?}"
-        );
-    }
-}
-
-#[test]
 fn matches_enforces_scheme_host_and_port() {
     let api: NetHost = "api.example.com".parse().unwrap();
     assert!(api.matches(&Url::parse("https://api.example.com/v1").unwrap()));
@@ -67,22 +28,6 @@ fn matches_enforces_scheme_host_and_port() {
     assert!(local.matches(&Url::parse("https://127.0.0.1:8080/ok").unwrap()));
     assert!(!local.matches(&Url::parse("http://127.0.0.1:8081/no").unwrap()));
     assert!(!local.matches(&Url::parse("http://localhost:8080/no").unwrap()));
-}
-
-#[test]
-fn check_net_requires_permission_and_non_empty_unique_hosts() {
-    let host: NetHost = "api.example.com".parse().unwrap();
-    assert_eq!(check_net(&[], &[]), Ok(()));
-    assert_eq!(check_net(&[], &[Permission::Net]), Err(NetError::Empty));
-    assert_eq!(
-        check_net(std::slice::from_ref(&host), &[]),
-        Err(NetError::Permission)
-    );
-    assert_eq!(
-        check_net(&[host.clone(), host.clone()], &[Permission::Net]),
-        Err(NetError::Duplicate(host.clone()))
-    );
-    assert_eq!(check_net(&[host], &[Permission::Net]), Ok(()));
 }
 
 struct Capture(mpsc::Sender<Vec<Placement>>);

@@ -14,8 +14,6 @@ struct Reactor {
     listeners: Arc<Mutex<Listeners>>,
     stopping: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
-    #[cfg(test)]
-    stopped: watch::Receiver<bool>,
 }
 
 #[derive(Default)]
@@ -96,15 +94,11 @@ impl Reactor {
         let listeners = Arc::new(Mutex::new(Listeners::default()));
         let stopping = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicBool::new(false));
-        #[cfg(test)]
-        let (stopped_tx, stopped) = watch::channel(false);
         let held = Arc::new(Self {
             queue: queue.clone(),
             listeners: listeners.clone(),
             stopping: stopping.clone(),
             failed: failed.clone(),
-            #[cfg(test)]
-            stopped,
         });
         // Tokio's macOS reactor cannot register another kqueue as an AsyncFd.
         // One thread waits for every leased PID and exits when the last lease drops.
@@ -168,8 +162,6 @@ impl Reactor {
                 let mut held = crate::lock(&listeners);
                 held.waiters.clear();
                 held.processes.clear();
-                #[cfg(test)]
-                stopped_tx.send_replace(true);
             })
             .context("starting process exit reactor")?;
         Ok(held)

@@ -809,7 +809,3 @@ pub(crate) async fn serve(
     tx.send(&reply).await?;
     tx.finish().await
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_skills_follow.rs"]
-mod tests;

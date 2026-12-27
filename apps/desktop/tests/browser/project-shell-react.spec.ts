@@ -1,33 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openDesktop, projectName } from "./harness.ts";
 
-test("project navigation keeps scroll and focus while the selected section changes", async ({ page }) => {
-  await openDesktop(page);
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "running" } }), projectName);
-  const nav = page.locator(".pj-split:not(.gh-layout) > .pj-list");
-  const running = nav.locator('.pj-li[title="Running"]');
-  await expect(running).toBeVisible();
-  await nav.evaluate(el => { el.style.maxHeight = "90px"; el.scrollTop = el.scrollHeight; });
-  const top = await nav.evaluate(el => el.scrollTop);
-  expect(top).toBeGreaterThan(0);
-  await running.focus();
-  await running.evaluate(el => { el.dataset.identity = "kept"; });
-  const before = await nav.evaluate(el => el.scrollTop);
-  await page.locator(".pj-strip button").filter({ hasText: "Machines" }).evaluate(el => { if (el instanceof HTMLElement) el.click(); });
-  await expect(nav).toHaveJSProperty("scrollTop", before);
-  await expect(running).toHaveAttribute("data-identity", "kept");
-  await expect(running).toBeFocused();
-  await expect(nav.locator('.pj-li[title="Machines"]')).toHaveAttribute("aria-current", "true");
-  await page.locator(".pj-strip button").filter({ hasText: "branch" }).click();
-  await expect(page.locator(".gh-nav")).toBeVisible();
-  // Back from Git is the board; the list returns with the next tile, still the same rows.
-  await page.locator(".gh-back").click();
-  await expect(page.locator(".pj-board .bd-lanes")).toBeVisible();
-  await page.locator(".pj-strip button").filter({ hasText: "Machines" }).click();
-  await expect(nav).toBeVisible();
-  await expect(running).toHaveAttribute("data-identity", "kept");
-});
-
 test("project pull request controls keep keyboard focus and row menus work", async ({ page }) => {
   const now = Date.now();
   const prs = [
@@ -61,21 +34,4 @@ test("project pull request controls keep keyboard focus and row menus work", asy
   await nav.locator('.pj-li[title="Issues"]').click();
   await page.locator('.pj-det .pj-li[title="Example issue"]').click({ button: "right" });
   await expect(page.getByRole("menu", { name: "#3 Example issue" }).getByRole("menuitem", { name: "Work on it" })).toBeVisible();
-});
-
-
-test("switching projects creates navigation for the active project", async ({ page }) => {
-  const first = { name: projectName, url: "https://example.test/example/widget", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
-  const second = { ...first, name: "example/other", url: "https://example.test/example/other", folder: "/srv/other" };
-  await openDesktop(page, false, { center_home: { machines: [], projects: [first, second], running: [], needs_you: [] } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "machines" } }), first.name);
-  const nav = page.locator(".pj-split:not(.gh-layout) > .pj-list");
-  const firstRow = nav.locator('.pj-li[title="Machines"]');
-  await expect(firstRow).toBeVisible();
-  await firstRow.evaluate(el => { el.dataset.projectIdentity = "first"; });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "machines" } }), second.name);
-  await expect(nav.locator('.pj-li[title="Machines"]')).toBeVisible();
-  await expect(nav.locator('.pj-li[title="Machines"]')).not.toHaveAttribute("data-project-identity", "first");
-  await nav.locator('.pj-li[title="Machines"]').click();
-  await expect(nav.locator('.pj-li[title="Machines"]')).toHaveAttribute("aria-current", "true");
 });

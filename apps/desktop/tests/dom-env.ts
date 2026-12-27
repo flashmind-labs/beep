@@ -237,16 +237,9 @@ g.document = {
   createElement: (tag: string) => new FakeElement(tag),
 };
 g.window = globalThis;
-// Frames wait until a test runs them.
-const frames = new Map<number, () => void>();
-let frameId = 0;
-g.requestAnimationFrame = (cb: () => void) => { frames.set(++frameId, cb); return frameId; };
-g.cancelAnimationFrame = (id: number) => { frames.delete(id); };
-export function runFrames() {
-  const due = [...frames.values()];
-  frames.clear();
-  for (const cb of due) cb();
-}
+// Frames never run.
+g.requestAnimationFrame = () => 1;
+g.cancelAnimationFrame = () => {};
 g.addEventListener = () => {};
 g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };

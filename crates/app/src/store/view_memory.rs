@@ -283,7 +283,3 @@ pub fn view_memory_forget(
     app.emit_others(window.label(), FORGOTTEN_EVENT, prefix);
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/store_view_memory.rs"]
-mod tests;

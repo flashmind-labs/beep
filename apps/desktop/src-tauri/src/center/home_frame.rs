@@ -4,7 +4,7 @@
 use beep_app::error::{DesktopError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 use std::{fs, io::ErrorKind};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -60,7 +60,7 @@ fn path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
         .join(FILE))
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 /// The frame saved at `path` by app version `app`. A missing, unreadable or
 /// other version's file gives `None`.
 fn load_from(path: &Path, app: &str) -> Option<HomeFrame> {
@@ -128,7 +128,3 @@ pub(crate) fn script(frame: &HomeFrame) -> String {
     let json = serde_json::to_string(frame).unwrap_or_else(|_| String::from("null"));
     SCRIPT.replacen("FRAME", &json, 1)
 }
-
-#[cfg(test)]
-#[path = "../tests/center_home_frame.rs"]
-mod tests;

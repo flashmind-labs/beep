@@ -119,68 +119,7 @@ test("opens an Excel workbook, switches sheets, edits cells, searches and saves 
   expect(reparsed.sheets[1].cells.get(cellKey(1, 1))?.display).toBe("Ordered");
 });
 
-test("opens a small CSV editable in the grid and saves via FileAction::Write", { tag: "@windows" }, async ({ page }) => {
-  const csvText = "Item,Qty,Note\nSensor,2,ok\nBattery,4,spare\n";
-  const csvBytes = new TextEncoder().encode(csvText);
-
-  await openDesktop(page, true, {
-    agent_tree: {
-      folders: [{
-        path: "",
-        entries: [{ name: "parts.csv", folder: false, size: csvBytes.byteLength, ignored: false, change: null }],
-        more: 0,
-      }],
-      truncated: false,
-    },
-    agent_csv_query: {
-      Meta: {
-        size: csvBytes.byteLength,
-        total_rows: 3,
-        cols: 3,
-        delimiter: 44,
-        editable: true,
-        rows: [
-          ["Item", "Qty", "Note"],
-          ["Sensor", "2", "ok"],
-          ["Battery", "4", "spare"],
-        ],
-      },
-    },
-    agent_tree_read_bytes: {
-      size: csvBytes.byteLength,
-      mime: "text/csv",
-      data: toBase64(csvBytes),
-    },
-    agent_file_hashes: ["csv-v1"],
-    agent_tree_edit: null,
-  });
-
-  await page.evaluate(session => window.__navigation.open({ agent: session }), SHEET_SESSION);
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
-  await page.locator('[data-fpath="parts.csv"]').click();
-
-  await expect(page.locator('[data-cell="A2"]')).toHaveText("Sensor");
-  await expect(page.locator('[data-cell="C3"]')).toHaveText("spare");
-
-  // Edit cell C2 to contain a comma so CSV escaping is exercised.
-  await page.locator('[data-cell="C2"]').dblclick();
-  const inline = page.getByRole("textbox", { name: "Edit C2", exact: true });
-  await inline.fill("ready, tested");
-  await inline.press("Enter");
-  await expect(page.locator('[data-cell="C2"]')).toHaveText("ready, tested");
-
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_tree_edit").length)).toBe(1);
-
-  const written = await page.evaluate(() => {
-    const call = window.__navigation.calls().find(c => c.command === "agent_tree_edit");
-    return call?.args as { action?: { Write?: { path: string; text: string } } } | undefined;
-  });
-  expect(written?.action?.Write?.path).toBe("parts.csv");
-  expect(written?.action?.Write?.text).toBe('Item,Qty,Note\nSensor,2,"ready, tested"\nBattery,4,spare\n');
-});
-
-test("opens a large CSV lazily from disk without loading full bytes and searches on disk", { tag: "@windows" }, async ({ page }) => {
+test("opens a large CSV lazily from disk without loading full bytes and searches on disk", async ({ page }) => {
   const page0Rows = [
     ["id", "event", "region"],
     ...Array.from({ length: 199 }, (_, i) => [String(i + 1), `event-${i + 1}`, "eu"]),

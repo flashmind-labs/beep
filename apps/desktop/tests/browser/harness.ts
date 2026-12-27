@@ -16,6 +16,27 @@ import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
 /// The start composer's one button, which holds everything a start can change but its project and task.
 export const startButton = 'button[title="Agent, machine and checkout"]';
 
+/// A two page PDF, as base64: the first page is red, the second blue.
+export function pdfFixture() {
+  const page = (content: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents ${content} 0 R >>`;
+  const fill = (color: string) => {
+    const stream = `${color} rg\n0 0 100 100 re f\n`;
+    return `<< /Length ${stream.length} >>\nstream\n${stream}endstream`;
+  };
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+    page(5), page(6), fill("1 0 0"), fill("0 0 1"),
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return String(offset).padStart(10, "0") + " 00000 n \n";
+  });
+  return Buffer.from(pdf + `xref\n0 7\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`).toString("base64");
+}
+
 /// Opens the page as the phone app does.
 export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
 
@@ -25,8 +46,30 @@ export async function openStartPicker(page: Page) {
   await page.getByRole("menuitem", { name: "Agent and model" }).click();
 }
 
-/// Bundles isolated component fixtures with the app's asset loaders.
-export async function bundleFixture(entry: string, production = false): Promise<string> {
+/// Waits for `count` painted frames: what a page does about an input without a timer is done by then.
+/// Under `page.clock` frames are the clock's, so run it forward instead.
+export async function frames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(async count => { for (let i = 0; i < count; i++) await new Promise(drawn => requestAnimationFrame(drawn)); }, count);
+}
+
+/// Waits until the page follows `topic`: `publish` reaches only what is followed by
+/// then, and a subscription reaches native code a moment after what wants it is drawn.
+export async function followsTopic(page: Page, topic: string): Promise<void> {
+  await expect.poll(() => page.evaluate(topic => window.__navigation.calls().some(call => (call.command === "mesh_watch" || call.command === "mesh_topics")
+    && Array.isArray(call.args.topics) && call.args.topics.some((each: { topic?: unknown }) => each.topic === topic)), topic)).toBe(true);
+}
+
+const bundles = new Map<string, Promise<string>>();
+
+/// Bundles isolated component fixtures with the app's asset loaders, once per worker.
+export function bundleFixture(entry: string, production = false): Promise<string> {
+  const key = `${entry}:${production}`;
+  const bundle = bundles.get(key) ?? buildFixture(entry, production);
+  bundles.set(key, bundle);
+  return bundle;
+}
+
+async function buildFixture(entry: string, production: boolean): Promise<string> {
   const bundle = await build({
     entryPoints: [entry], bundle: true, write: false, platform: "browser", format: "iife",
     loader: { ".svg": "text" },
@@ -191,6 +234,9 @@ export async function sessionSettled(page: Page): Promise<void> {
   await page.evaluate(() => Promise.allSettled((document.getElementById("main")?.getAnimations() ?? []).map(slide => slide.finished)).then(() => undefined));
 }
 
+/// Files of `dist/` as this worker read them: every page asks for about a hundred.
+const distFiles = new Map<string, Promise<Buffer>>();
+
 async function serveDist(page: Page): Promise<void> {
   const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
   const contentTypes = new Map([[".html", "text/html"], [".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".woff2", "font/woff2"]]);
@@ -199,7 +245,9 @@ async function serveDist(page: Page): Promise<void> {
     const within = relative(dist, path);
     if (within.startsWith("..") || isAbsolute(within)) return route.fulfill({ status: 403 });
 
-    try { await route.fulfill({ body: await readFile(path), contentType: contentTypes.get(extname(path)) ?? "application/octet-stream" }); }
+    const file = distFiles.get(path) ?? readFile(path);
+    distFiles.set(path, file);
+    try { await route.fulfill({ body: await file, contentType: contentTypes.get(extname(path)) ?? "application/octet-stream" }); }
     catch { await route.fulfill({ status: 404 }); }
   });
 }

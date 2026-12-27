@@ -122,7 +122,3 @@ pub(crate) struct Begin {
     /// The team issue its first prompt names (`SessionInfo::issue`).
     pub(crate) issue: Option<u64>,
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_session_begin.rs"]
-mod tests;

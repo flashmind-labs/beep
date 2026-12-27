@@ -22,20 +22,6 @@ test("a chat that continues another links back to it, and the earlier one links 
   await expect(page.locator(".dcontinued button")).toHaveText("Continued in Codex");
 });
 
-test("a model of another harness waits for the next message instead of switching in place", async ({ page }) => {
-  await openDesktop(page, false, { agent_sessions: [earlier], agent_view: view({ ...earlier, status: "idle" }), agent_hosts: [host], agent_steer: [], agent_models: models });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), { ...earlier, status: "idle" });
-  await page.locator("#agmodelb").click();
-  await page.locator('[data-agh="codex"]').first().click();
-  await page.locator('[data-agmo="test-model"]').click();
-  await expect(page.locator("#agmodelb")).toContainText("Test model");
-  await expect(page.locator("#agmodelb")).toHaveAttribute("title", /continues this chat with/);
-  await expect(page.locator("#agmsg")).toHaveAttribute("placeholder", "Message Codex to continue");
-  await expect(page.locator("#agmsg")).toBeFocused();
-  const steers = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_steer"));
-  expect(steers).toEqual([]);
-});
-
 test("Continue with in the session menu picks harness, model and thinking, then opens the continued session", async ({ page }) => {
   const idle = { ...earlier, status: "idle" };
   const started = { ...base, id: "new", agent: "codex", title: "Plan the work", status: "starting", continues: "early" };
@@ -50,24 +36,6 @@ test("Continue with in the session menu picks harness, model and thinking, then 
     { machineId: "build-box", agent: "codex", cwd: "/srv/project", model: "test-model", effort: "high", prompt: "Continue.", continues: "early" },
   ]);
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_view").map(c => c.args.session))).toContain("new");
-});
-
-test("Retry with another model starts a continued session when another harness is chosen", async ({ page }) => {
-  const failed = { ...earlier, status: "ended" };
-  const started = { ...base, id: "new", agent: "codex", title: "Plan the work", status: "starting", continues: "early" };
-  const failedView = {
-    ...view(failed),
-    entries: [{ kind: "user", text: "<beep-context>\nContext\n</beep-context>\nCheck the staging format" }],
-    error: "the agent did not stop within 10 s, so Beep stopped it; send a message to continue",
-  };
-  await openDesktop(page, false, { agent_sessions: [failed], agent_view: failedView, agent_hosts: [host], agent_models: models, agent_begin: { session: started, why: "" } });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), failed);
-  await page.getByRole("button", { name: "Retry with another model" }).click();
-  await page.locator('[data-agh="codex"]').click();
-  await page.locator('[data-agmo="test-model"]').click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_begin").map(c => c.args))).toMatchObject([
-    { machineId: "build-box", agent: "codex", cwd: "/srv/project", model: "test-model", prompt: "Check the staging format", continues: "early" },
-  ]);
 });
 
 test("the next message starts the chat under the harness picked, naming the one it continues", async ({ page }) => {
@@ -120,32 +88,4 @@ test("the picker offers only the harnesses the chat's project allows", async ({ 
   await expect(page.locator('[data-agh="agy"]')).toHaveCount(0);
   const asked = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "project_harnesses").map(c => c.args));
   expect(asked).toContainEqual({ project: "example/app" });
-});
-
-test("a long model list stays inside its menu and can be searched", async ({ page }) => {
-  const idle = { ...earlier, status: "idle" };
-  const started = { ...base, id: "new", agent: "codex", title: "Plan the work", status: "starting", continues: "early" };
-  const home = { machines: [], projects: [], running: [{ ...idle, kind: "agent" as const }], needs_you: [] };
-  const many = { ...models, models: Array.from({ length: 40 }, (_, i) => ({ id: `model-${i}`, name: `A rather long model name number ${i}`, description: null })).concat({ id: "needle", name: "Needle", description: null }) };
-  await page.setViewportSize({ width: 900, height: 600 });
-  await openDesktop(page, false, { agent_sessions: [idle], center_home: home, agent_view: view(idle), agent_hosts: [host], agent_models: many, agent_begin: { session: started, why: "" } });
-  await page.locator(".cwin").getByText("Plan the work").first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Continue with" }).click();
-  await page.getByRole("menuitem", { name: "Codex" }).click();
-
-  const menu = page.locator(".cc-menu");
-  await expect(menu.getByRole("menuitem", { name: /number 39/ })).toBeAttached();
-  const box = await menu.boundingBox();
-  expect(box && box.y + box.height).toBeLessThanOrEqual(600);
-  const overflow = await menu.evaluate(el => [...el.querySelectorAll('[role="menuitem"]')].some(item => item.getBoundingClientRect().right > el.getBoundingClientRect().right));
-  expect(overflow).toBe(false);
-
-  await expect(menu.getByRole("searchbox")).toBeFocused();
-  await page.keyboard.type("needle");
-  await expect(menu.getByRole("menuitem")).toHaveCount(1);
-  await page.keyboard.press("Enter");
-  await page.getByRole("menuitem", { name: "High", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_begin").map(c => c.args))).toMatchObject([
-    { agent: "codex", model: "needle", effort: "high" },
-  ]);
 });

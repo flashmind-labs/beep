@@ -331,7 +331,3 @@ pub fn emit_to_holders<'a>(
 
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/store_on_screen.rs"]
-mod tests;

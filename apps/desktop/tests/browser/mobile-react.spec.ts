@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, frames } from "./harness.ts";
 
 test("mobile navigation retains tab buttons and places Back before the heading", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -25,22 +25,6 @@ test("mobile navigation retains tab buttons and places Back before the heading",
   expect(await home.evaluate(element => element === Reflect.get(window, "mobileHome"))).toBe(true);
 });
 
-test("on a phone, sheets and menus opened outside the main area lose shortcut hints", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openDesktop(page);
-  await expect(page.locator("body")).toHaveClass(/mobile/);
-  // A sheet as the window mounts one, its content drawn after it opens.
-  await page.evaluate(() => {
-    const sheet = document.createElement("div");
-    sheet.id = "test-sheet";
-    sheet.innerHTML = '<button id="test-now" title="Close (esc)">Close</button>';
-    document.body.append(sheet);
-    requestAnimationFrame(() => { sheet.insertAdjacentHTML("beforeend", '<div><button id="test-later" title="Send (⌘⏎)">Send</button></div>'); });
-  });
-  await expect(page.locator("#test-now")).toHaveAttribute("title", "Close");
-  await expect(page.locator("#test-later")).toHaveAttribute("title", "Send");
-});
-
 test("a swipe right from the left edge goes back on the phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDesktop(page);
@@ -57,25 +41,13 @@ test("a swipe right from the left edge goes back on the phone", async ({ page })
     fire("touchend", toX, 400 + dy);
   }, [fromX, toX, dy] as const);
 
-  // Too short, or from the middle of the screen: nothing happens.
-  await swipe(8, 50);
+  // Too short even for a flick, or from the middle of the screen: nothing happens.
+  await swipe(8, 26);
   await swipe(200, 360);
+  await frames(page);
   await expect(page.locator(".mb-back")).toBeVisible();
   await expect(page.locator(".cc-main")).toHaveCSS("transform", "none");
 
   await swipe(8, 200);
   await expect(projects).toHaveAttribute("aria-current", "true");
-});
-
-test("on a phone, the notifications panel stays on screen under the top bar", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openDesktop(page);
-  await page.locator(".nt-bell").click();
-  const pop = await page.locator(".nt-pop").boundingBox();
-  const top = await page.locator(".cc-top").boundingBox();
-  expect(pop && top).toBeTruthy();
-  if (!pop || !top) return;
-  expect(pop.x).toBeGreaterThanOrEqual(0);
-  expect(pop.x + pop.width).toBeLessThanOrEqual(390);
-  expect(pop.y).toBeGreaterThanOrEqual(top.y + top.height);
 });

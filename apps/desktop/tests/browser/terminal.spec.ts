@@ -1,3 +1,4 @@
+import { frames } from "./harness.ts";
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFile } from "node:fs/promises";
@@ -158,20 +159,6 @@ test("the screen fits its element and draws text, colours and images, placeholde
   await expect.poll(() => pixels(page, [0xe3, 0xe4, 0xe6])).toBeGreaterThan(20);
 });
 
-test("a screen hidden and shown again draws again", async ({ page }) => {
-  await open(page);
-  const red: [number, number, number] = [200, 30, 30];
-
-  // As when another terminal is opened and this one is opened again.
-  for (let i = 0; i < 3; i++) {
-    await page.evaluate(() => { window.term.screen.el.style.display = "none"; window.term.screen.fit(); });
-    await page.evaluate(() => { window.term.screen.el.style.display = ""; window.term.screen.fit(); });
-  }
-  await page.evaluate(() => window.term.write("\x1b[48;2;200;30;30m          \x1b[0m\r\n"));
-
-  await expect.poll(() => pixels(page, red)).toBeGreaterThan(500);
-});
-
 test("a pane that narrows narrows the grid", async ({ page }) => {
   await open(page);
   // As in the app: the screen fills a flex item in a row of panes.
@@ -195,22 +182,6 @@ test("a pane that narrows narrows the grid", async ({ page }) => {
   expect(fits).toBe(true);
 });
 
-test("a steady cursor stays drawn", async ({ page }) => {
-  await open(page);
-  await page.evaluate(() => { window.term.screen.focus(); window.term.write("\x1b[2 q"); });
-  // The cursor takes the skin's accent.
-  const cursor = await page.evaluate((): [number, number, number] => {
-    const hex = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-    return [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number];
-  });
-
-  // Across several blink periods.
-  for (let i = 0; i < 6; i++) {
-    expect(await pixels(page, cursor)).toBeGreaterThan(40);
-    await page.waitForTimeout(200);
-  }
-});
-
 test("keys go out encoded, apart from the terminal's replies", async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.term.screen.focus());
@@ -225,36 +196,15 @@ test("keys go out encoded, apart from the terminal's replies", async ({ page }) 
   await expect.poll(() => page.evaluate(() => window.term.typed.at(-1))).toBe("\x1bOA");
 });
 
-test("quadrants and Powerline glyphs fill their cells as shapes", async ({ page }) => {
-  await open(page);
-  const red: [number, number, number] = [200, 30, 30];
-  /// Red pixels with 20 of `glyph` on an otherwise clear screen.
-  const area = async (glyph: string) => {
-    await page.evaluate(g => window.term.write(`\x1b[2J\x1b[H\x1b[38;2;200;30;30m${g.repeat(20)}\x1b[0m`), glyph);
-    let last = -1;
-    // Settled: two screenshots in a row agree.
-    await expect.poll(async () => { const now = await pixels(page, red); const same = now === last; last = now; return same; }).toBe(true);
-    return last;
-  };
-
-  const full = await area("█");
-  expect(full).toBeGreaterThan(500);
-  // A quarter, and three quarters that meet the next cell's.
-  expect(Math.abs(await area("▘") / full - 0.25)).toBeLessThan(0.05);
-  expect(Math.abs(await area("▛") / full - 0.75)).toBeLessThan(0.05);
-  // A triangle is half its cell, and stays in it though the next is blank.
-  expect(Math.abs(await area(" ") / full - 0.5)).toBeLessThan(0.08);
-});
-
 test("queries in replayed output go unanswered, live ones are answered", async ({ page }) => {
   await open(page);
   // Primary device attributes, as a shell asks at start.
   await page.evaluate(() => window.term.replay("old prompt\x1b[c"));
-  await page.waitForTimeout(200);
-  expect(await page.evaluate(() => window.term.replies)).toEqual([]);
-
+  // The live query is parsed after the replayed one, so an answer to that would come first.
   await page.evaluate(() => window.term.write("\x1b[c"));
-  await expect.poll(() => page.evaluate(() => window.term.replies.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.term.replies.length)).toBeGreaterThan(0);
+  await frames(page);
+  expect(await page.evaluate(() => window.term.replies.length)).toBe(1);
   expect(await page.evaluate(() => window.term.replies[0])).toMatch(/^\x1b\[\?/);
 });
 

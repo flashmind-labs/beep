@@ -1604,7 +1604,3 @@ fn harness_view(fleet: &Fleet, info: HarnessInfo) -> AgentHarness {
         settings,
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_agents.rs"]
-mod tests;

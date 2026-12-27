@@ -835,7 +835,3 @@ fn button_key(button: Button) -> Option<&'static str> {
         Button::Rotate => None,
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_device_android.rs"]
-mod tests;

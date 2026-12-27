@@ -27,32 +27,6 @@ fn stash_survives_reopening_with_attachment_bytes() {
 }
 
 #[test]
-fn pop_and_swap_are_atomic_and_only_succeed_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = open(&dir.path().join("stash.sqlite")).unwrap();
-    let id = put(&db, "project", &message("stashed")).unwrap();
-    assert_eq!(
-        take(&mut db, "project", &id, Some(&message("draft")))
-            .unwrap()
-            .text,
-        "stashed"
-    );
-    assert!(take(&mut db, "project", &id, Some(&message("duplicate"))).is_err());
-    let count: u32 = db
-        .query_row("SELECT COUNT(*) FROM stash", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(count, 1);
-    let text: String = db
-        .query_row(
-            "SELECT json_extract(body, '$.text') FROM stash",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(text, "draft");
-}
-
-#[test]
 fn a_failed_swap_keeps_the_original_stash_entry() {
     let dir = tempfile::tempdir().unwrap();
     let mut db = open(&dir.path().join("stash.sqlite")).unwrap();

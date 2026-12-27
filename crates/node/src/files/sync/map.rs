@@ -447,7 +447,3 @@ pub(super) struct Changes {
     pub(super) entries: Vec<Entry>,
     pub(super) upto: u64,
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_map.rs"]
-mod tests;

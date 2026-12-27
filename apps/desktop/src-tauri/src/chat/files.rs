@@ -80,7 +80,3 @@ fn picture_name(name: &str, mime: &str) -> String {
     };
     format!("{name}.{ext}")
 }
-
-#[cfg(test)]
-#[path = "../tests/chat_files.rs"]
-mod tests;

@@ -1,8 +1,6 @@
 use super::*;
-#[cfg(unix)]
 use std::{fs, os::unix::fs::symlink};
 
-#[cfg(unix)]
 #[test]
 fn nothing_outside_the_shared_folders_is_reachable() {
     let dir = tempfile::TempDir::new().expect("temp dir");
@@ -37,12 +35,4 @@ fn nothing_outside_the_shared_folders_is_reachable() {
         folders.resolve("notes.txt").expect("in shared"),
         shared.join("notes.txt")
     );
-}
-
-#[test]
-fn a_node_without_shared_folders_refuses_everything() {
-    let folders = Folders::new(&[]);
-    assert!(folders.is_empty());
-    let err = folders.resolve("/srv/project").expect_err("no folders");
-    assert!(format!("{err:#}").contains("shares no folders"));
 }

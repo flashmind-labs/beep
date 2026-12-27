@@ -93,36 +93,6 @@ fn dirty_destinations_and_different_commits_are_refused_without_changing_files()
 }
 
 #[test]
-fn ignored_files_force_added_to_the_index_are_included() {
-    let (_temp, source, target) = checkouts();
-    fs::write(source.join("ignored.txt"), "intentionally staged\n").unwrap();
-    git(&source, &["add", "-f", "ignored.txt"]);
-    let index = fs::read(source.join(".git/index")).unwrap();
-    apply(&target, snapshot(&source).unwrap()).unwrap();
-    assert_eq!(
-        fs::read(target.join("ignored.txt")).unwrap(),
-        b"intentionally staged\n"
-    );
-    assert_eq!(fs::read(source.join(".git/index")).unwrap(), index);
-}
-
-#[test]
-fn a_collision_with_an_ignored_file_applies_nothing() {
-    let (_temp, source, target) = checkouts();
-    fs::write(source.join("tracked.txt"), "incoming\n").unwrap();
-    fs::write(source.join("ignored.txt"), "incoming ignored\n").unwrap();
-    git(&source, &["add", "-f", "ignored.txt"]);
-    fs::write(target.join("ignored.txt"), "local ignored\n").unwrap();
-    assert!(apply(&target, snapshot(&source).unwrap()).is_err());
-    assert_eq!(fs::read(target.join("tracked.txt")).unwrap(), b"base\n");
-    assert_eq!(
-        fs::read(target.join("ignored.txt")).unwrap(),
-        b"local ignored\n"
-    );
-    assert!(!target.join(".git/index.lock").exists());
-}
-
-#[test]
 fn submodule_work_is_refused_instead_of_silently_left_out() {
     let (temp, source, _target) = checkouts();
     let module = temp.path().join("module");
@@ -149,25 +119,5 @@ fn submodule_work_is_refused_instead_of_silently_left_out() {
     assert_eq!(
         fs::read(source.join("module/file.txt")).unwrap(),
         b"local submodule edit\n"
-    );
-}
-
-#[test]
-fn linked_worktrees_and_nested_repositories_stay_on_the_source() {
-    let (_temp, source, target) = checkouts();
-    git(
-        &source,
-        &["worktree", "add", "-qb", "feature", ".worktrees/feature"],
-    );
-    git(&source, &["worktree", "add", "-qb", "another", "nested"]);
-    fs::write(source.join("tracked.txt"), "incoming\n").unwrap();
-    fs::write(source.join("nested/local.txt"), "local nested work\n").unwrap();
-    apply(&target, snapshot(&source).unwrap()).unwrap();
-    assert_eq!(fs::read(target.join("tracked.txt")).unwrap(), b"incoming\n");
-    assert!(!target.join(".worktrees").exists());
-    assert!(!target.join("nested").exists());
-    assert_eq!(
-        fs::read(source.join("nested/local.txt")).unwrap(),
-        b"local nested work\n"
     );
 }

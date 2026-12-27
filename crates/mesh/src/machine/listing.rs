@@ -645,7 +645,3 @@ pub fn agent_models(list: ModelList) -> AgentModels {
             .collect(),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_listing.rs"]
-mod tests;

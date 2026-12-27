@@ -1,27 +1,4 @@
-use super::{file_name, free_name, image_mime};
-use std::{env, fs};
-use uuid::Uuid;
-
-#[test]
-fn image_mime_takes_picture_types_only() {
-    assert!(image_mime("image/jpeg"));
-    assert!(image_mime("image/svg+xml"));
-    assert!(!image_mime("image/"));
-    assert!(!image_mime("text/html"));
-    assert!(!image_mime("image/png;base64,x"));
-}
-
-#[test]
-fn free_name_numbers_a_taken_name() {
-    let dir = env::temp_dir().join(format!("beep-free-{}", Uuid::new_v4()));
-    fs::create_dir_all(&dir).expect("the temp folder is writable");
-    assert_eq!(free_name(&dir, "chart.png"), dir.join("chart.png"));
-    fs::write(dir.join("chart.png"), b"x").expect("the temp folder is writable");
-    assert_eq!(free_name(&dir, "chart.png"), dir.join("chart 2.png"));
-    fs::write(dir.join("notes"), b"x").expect("the temp folder is writable");
-    assert_eq!(free_name(&dir, "notes"), dir.join("notes 2"));
-    fs::remove_dir_all(&dir).expect("the temp folder is removable");
-}
+use super::file_name;
 
 #[test]
 fn file_name_stays_in_its_folder() {

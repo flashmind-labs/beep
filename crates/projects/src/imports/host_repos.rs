@@ -436,7 +436,3 @@ fn parse_teacli(out: &str) -> Result<Vec<Listed>> {
         })
         .collect())
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_host_repos.rs"]
-mod tests;

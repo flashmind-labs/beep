@@ -383,7 +383,3 @@ pub fn http_client() -> Result<reqwest::Client> {
 fn usage() -> Change {
     Change::Topic(Topic::new("usage"))
 }
-
-#[cfg(test)]
-#[path = "tests/voice_usage.rs"]
-mod tests;

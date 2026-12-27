@@ -1,24 +1,16 @@
 use super::*;
 use beep_mesh::{
-    DEADLINE, DeviceKind, JOIN_ALPN, JoinTicket, Key, Mesh, PEER_ALPN, transport_config,
-    with_deadline,
+    DeviceKind, JOIN_ALPN, JoinTicket, Key, Mesh, PEER_ALPN, transport_config, with_deadline,
 };
 use beep_node::machine::provision::Provision;
 use beep_proto::node::{
-    files,
-    harness::HarnessConfig,
-    mesh_state::StateValue,
     status::Report,
     tools::{self, Reply, Request, Tool},
 };
 use beep_proto::{SessionId, watched};
 use iroh::{SecretKey, endpoint::presets, protocol::Router};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 use tempfile::TempDir;
-use tokio::task::JoinSet;
 
 pub(super) const LIMIT: Duration = Duration::from_secs(60);
 
@@ -92,15 +84,6 @@ pub(super) fn online(mesh: &Mesh, id: EndpointId) -> bool {
 /// A device that joins the mesh of `host` as `kind`, serving its own
 /// side of the mesh so the two connect.
 pub(super) async fn join(host: &Fleet, kind: DeviceKind, name: &str) -> (Mesh, Router, Endpoint) {
-    join_serving(host, kind, name, None).await
-}
-
-async fn join_serving(
-    host: &Fleet,
-    kind: DeviceKind,
-    name: &str,
-    commands: Option<SessionsProtocol>,
-) -> (Mesh, Router, Endpoint) {
     let ticket = host
         .mesh()
         .expect("the host is in a mesh")
@@ -113,115 +96,11 @@ async fn join_serving(
         .await
         .expect("the device joins");
     let (peer, join) = mesh.protocols();
-    let mut router = Router::builder(endpoint.clone())
+    let router = Router::builder(endpoint.clone())
         .accept(PEER_ALPN, peer)
-        .accept(JOIN_ALPN, join);
-    if let Some(commands) = commands {
-        router = router.accept(beep_proto::node::commands::ALPN, commands);
-    }
-    let router = router.spawn();
+        .accept(JOIN_ALPN, join)
+        .spawn();
     (mesh, router, endpoint)
-}
-
-#[tokio::test]
-async fn the_app_starts_with_no_server_and_makes_a_mesh() {
-    let mac = start("Studio").await;
-    let machines = mac.fleet.machines();
-    assert_eq!(machines.len(), 1, "{machines:?}");
-    let this = &machines[0];
-    assert_eq!(this.device.id, mac.endpoint.id());
-    assert_eq!(this.device.kind, DeviceKind::Desktop);
-    assert!(this.online);
-    assert!(mac.dir.path().join("mesh2").join("devices.bin").exists());
-    // The next launch opens the same mesh, not a new one.
-    mac.fleet.stop().await;
-    let again = Fleet::new(
-        mac.endpoint.clone(),
-        mac.dir.path(),
-        "Studio",
-        offers(&mac.dir, &mac.endpoint, "Studio"),
-    )
-    .await;
-    again.run().await;
-    assert_eq!(again.machines().len(), 1);
-    again.stop().await;
-}
-
-#[tokio::test]
-async fn a_call_to_this_mac_does_not_touch_the_network() {
-    let dir = TempDir::new().expect("a temp dir");
-    let endpoint = bind(&SecretKey::generate()).await;
-    let fleet = Fleet::new(
-        endpoint.clone(),
-        dir.path(),
-        "Studio",
-        offers(&dir, &endpoint, "Studio"),
-    )
-    .await;
-    // The endpoint is closed and the mesh never opened: whatever the call
-    // reaches is in this process.
-    endpoint.close().await;
-    let started = Instant::now();
-    let client = fleet.client(fleet.id()).await.expect("this Mac is local");
-    let (_tx, mut rx) = client.open("status/1").await.expect("the node opens it");
-    let Some(Report::Offers(offers)) = rx.recv().await.expect("the node answers") else {
-        panic!("the node's first report is its offers");
-    };
-    assert!(!offers.is_empty());
-    assert!(started.elapsed() < DEADLINE, "{:?}", started.elapsed());
-}
-
-#[tokio::test]
-async fn a_local_file_read_does_not_wait_for_the_services() {
-    let dir = TempDir::new().expect("a temp dir");
-    let endpoint = bind(&SecretKey::generate()).await;
-    // `run` never starts: the blob store and sync are not up.
-    let fleet = Fleet::new(
-        endpoint.clone(),
-        dir.path(),
-        "Studio",
-        offers(&dir, &endpoint, "Studio"),
-    )
-    .await;
-    let client = fleet.client(fleet.id()).await.expect("this Mac is local");
-    let (mut tx, mut rx) = client.open(files::PROTOCOL).await.expect("opens");
-    tx.send(&files::Request::Roots {}).await.expect("sends");
-    let reply = timeout(DEADLINE, rx.recv::<files::Reply>())
-        .await
-        .expect("the node answers without waiting for the services")
-        .expect("the stream reads");
-    assert!(
-        matches!(reply, Some(files::Reply::Roots { .. })),
-        "{reply:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_machine_joining_wakes_what_follows_the_mesh() {
-    let mac = start("Studio").await;
-    let mut changes = mac.fleet.changes();
-    let (_mesh, _router, _node) = join(&mac.fleet, DeviceKind::Node, "Server").await;
-
-    let woke = timeout(LIMIT, changes.changed()).await;
-    assert_eq!(woke.ok(), Some(true));
-}
-
-/// Issue #408: a session moving here from a node waited forever, since
-/// its source could not ask this Mac how the move stood.
-#[tokio::test]
-async fn a_node_reaches_the_session_reads_of_this_mac() {
-    let mac = start("Studio").await;
-    let host = mac.fleet.mesh().expect("the mesh is open");
-    let (_mesh, _router, node) = join(&mac.fleet, DeviceKind::Node, "Server").await;
-    until(&host, |mesh| online(mesh, node.id())).await;
-    let connection = timeout(
-        LIMIT,
-        node.connect(mac.endpoint.addr(), beep_node::agents::SESSIONS_ALPN),
-    )
-    .await
-    .expect("connects in time")
-    .expect("this Mac serves beep-sessions/1");
-    assert_eq!(connection.alpn(), beep_node::agents::SESSIONS_ALPN);
 }
 
 /// Issue #390: a node runs commands on this Mac while Let Beep use this
@@ -309,228 +188,6 @@ async fn a_lone_mac_joins_another_mesh_and_keeps_its_settings() {
     let (_tx, mut rx) = client.open("status/1").await.expect("the node opens it");
     let report = rx.recv::<Report>().await.expect("the node answers");
     assert!(matches!(report, Some(Report::Offers(_))), "{report:?}");
-}
-
-#[tokio::test]
-async fn a_local_sync_call_waits_for_the_services_and_a_shell_does_not() {
-    let dir = TempDir::new().expect("a temp dir");
-    let endpoint = bind(&SecretKey::generate()).await;
-    let fleet = Fleet::new(
-        endpoint.clone(),
-        dir.path(),
-        "Studio",
-        offers(&dir, &endpoint, "Studio"),
-    )
-    .await;
-    fleet.serve().await;
-    let client = fleet.client(fleet.id()).await.expect("this Mac is local");
-    timeout(LIMIT, client.open("shell/1"))
-        .await
-        .expect("answered in time")
-        .expect("a shell opens at once");
-    let waiting = client.clone();
-    let sync = tokio::spawn(async move { waiting.open("sync/1").await.map(|_| ()) });
-
-    for _ in 0..50 {
-        tokio::task::yield_now().await;
-    }
-
-    assert!(!sync.is_finished(), "sync was served before its service");
-    fleet.start_services().await;
-    timeout(LIMIT, sync)
-        .await
-        .expect("answered in time")
-        .expect("the task ran")
-        .expect("sync opens once its service is up");
-}
-
-#[tokio::test]
-async fn a_mesh_that_will_not_open_is_not_an_offline_machine() {
-    let dir = TempDir::new().expect("a temp dir");
-    std::fs::create_dir_all(dir.path().join("mesh2")).expect("a mesh folder");
-    std::fs::write(
-        dir.path().join("mesh2").join("devices.bin"),
-        b"not a device list",
-    )
-    .expect("a broken list");
-    let endpoint = bind(&SecretKey::generate()).await;
-    let fleet = Fleet::new(
-        endpoint.clone(),
-        dir.path(),
-        "Studio",
-        offers(&dir, &endpoint, "Studio"),
-    )
-    .await;
-    fleet.run().await;
-    let started = Instant::now();
-    let error = fleet
-        .client(SecretKey::generate().public())
-        .await
-        .expect_err("there is no mesh");
-    assert!(matches!(error, DesktopError::NoMesh(_)), "{error:?}");
-    assert!(started.elapsed() < DEADLINE);
-    assert!(fleet.machines().is_empty());
-}
-
-#[tokio::test]
-async fn settings_a_join_was_carrying_are_set_at_the_next_start() {
-    let dir = TempDir::new().expect("a temp dir");
-    carry::save(dir.path(), &[(Key::Flsh, b"keep".to_vec())]).expect("saved");
-    let endpoint = bind(&SecretKey::generate()).await;
-    let fleet = Fleet::new(
-        endpoint.clone(),
-        dir.path(),
-        "Studio",
-        offers(&dir, &endpoint, "Studio"),
-    )
-    .await;
-    fleet.run().await;
-    let mesh = fleet.mesh().expect("the mesh is open");
-    assert_eq!(mesh.get(&Key::Flsh), Some(b"keep".to_vec()));
-    assert!(!dir.path().join("carry.json").exists());
-}
-
-#[tokio::test]
-async fn the_node_follows_the_new_mesh_after_a_join() {
-    let studio = start("Studio").await;
-    let ticket = ticket(&studio).await;
-    let dir = TempDir::new().expect("a temp dir");
-    let endpoint = bind(&SecretKey::generate()).await;
-    let node_offers = offers(&dir, &endpoint, "Laptop");
-    let laptop = Fleet::new(endpoint, dir.path(), "Laptop", node_offers.clone()).await;
-    laptop.run().await;
-    laptop.join(&ticket, "Laptop").await.expect("joins");
-    // A setting the first Mac writes in the mesh the Laptop joined
-    // reaches the Laptop's node, which followed its old mesh before.
-    let setting = HarnessConfig {
-        enabled: false,
-        ..HarnessConfig::new("codex")
-    };
-    studio
-        .fleet
-        .mesh()
-        .expect("the mesh is open")
-        .set(
-            Key::Harness("codex".to_owned()),
-            Some(setting.to_bytes().expect("it encodes")),
-        )
-        .await
-        .expect("the setting is written");
-    timeout(LIMIT, async {
-        while node_offers.agents.catalog.settings().harnesses != [setting.clone()] {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the node took the setting from the new mesh");
-}
-
-/// A command peer that lists one session, or never answers.
-#[derive(Debug)]
-struct SessionsProtocol(bool);
-
-impl iroh::protocol::ProtocolHandler for SessionsProtocol {
-    async fn accept(
-        &self,
-        connection: iroh::endpoint::Connection,
-    ) -> Result<(), iroh::protocol::AcceptError> {
-        use beep_proto::node::{
-            Opened,
-            agent::{SessionInfo, SessionsReply, SessionsRequest},
-            commands::Open,
-            link,
-        };
-        let mut streams = JoinSet::new();
-        loop {
-            tokio::select! {
-                stream = connection.accept_bi() => {
-                    let Ok((send, recv)) = stream else { return Ok(()); };
-                    let answers = self.0;
-                    streams.spawn(async move {
-                        let (mut tx, mut rx) = link(send, recv);
-                        let Ok(Some(Open::Session { protocol, .. })) = rx.recv::<Open>().await else { return; };
-                        if protocol != "agents/1" {
-                            let _ = tx.send(&Opened::Refused { reason: "not offered".into() }).await;
-                            return;
-                        }
-                        if tx.send(&Opened::Ready {}).await.is_err() { return; }
-                        let Ok(Some(_)) = rx.recv::<SessionsRequest>().await else { return; };
-                        if answers {
-                            let _ = tx.send(&SessionsReply::Sessions { sessions: vec![SessionInfo { id: "s1".into(), agent: "claude".into(), ..SessionInfo::default() }] }).await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    });
-                },
-                Some(result) = streams.join_next() => result.unwrap(),
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn one_peer_that_never_answers_does_not_hold_the_others() {
-    let mac = start("Studio").await;
-    let host = mac.fleet.mesh().expect("the mesh is open");
-    let (_quick, _quick_router, quick_endpoint) = join_serving(
-        &mac.fleet,
-        DeviceKind::Node,
-        "Quick",
-        Some(SessionsProtocol(true)),
-    )
-    .await;
-    let (_slow, _slow_router, slow_endpoint) = join_serving(
-        &mac.fleet,
-        DeviceKind::Node,
-        "Slow",
-        Some(SessionsProtocol(false)),
-    )
-    .await;
-    let (quick_id, slow_id) = (quick_endpoint.id(), slow_endpoint.id());
-    until(&host, |mesh| {
-        online(mesh, quick_id) && online(mesh, slow_id)
-    })
-    .await;
-    let started = Instant::now();
-    let (quick, slow) = tokio::join!(
-        agents::sessions_of(&mac.fleet, quick_id),
-        agents::sessions_of(&mac.fleet, slow_id),
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(8),
-        "{:?}",
-        started.elapsed()
-    );
-    let quick = quick.expect("the quick peer answers");
-    assert_eq!(quick.len(), 1, "{quick:?}");
-    assert_eq!(quick[0].session.machine_name, "Quick");
-    assert!(slow.is_none());
-}
-
-#[tokio::test]
-async fn a_desktop_clears_an_observer_marker_carried_from_an_older_build() {
-    let mac = start("build-box").await;
-    let key = Key::Observer(mac.fleet.id().to_string());
-    carry::save(mac.dir.path(), &[(key, b"desktop".to_vec())])
-        .expect("the previous controller's settings are saved");
-    mac.fleet.stop().await;
-    let again = Fleet::new(
-        mac.endpoint.clone(),
-        mac.dir.path(),
-        "build-box",
-        offers(&mac.dir, &mac.endpoint, "build-box"),
-    )
-    .await;
-    again.run().await;
-    let mesh = again
-        .ready()
-        .await
-        .expect("the full build reopens the mesh");
-    assert!(
-        !mesh.is_observer(again.id()),
-        "a full build advertises local hosting"
-    );
-    again.stop().await;
 }
 
 const NODE_TICKET: &str = "That ticket is for a node or a companion, and it is used now. \

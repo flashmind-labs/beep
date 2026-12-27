@@ -562,7 +562,3 @@ impl Projections {
         self.syncthing.forget_where(|_| true);
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/fleet_projections.rs"]
-mod tests;

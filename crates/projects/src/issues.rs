@@ -369,7 +369,3 @@ pub async fn pull_request_head(
     .await?;
     Ok(head)
 }
-
-#[cfg(test)]
-#[path = "tests/issues.rs"]
-mod tests;

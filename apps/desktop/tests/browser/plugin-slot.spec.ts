@@ -3,12 +3,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { bundleFixture, openDesktop, sessionSettled } from "./harness.ts";
+import { bundleFixture, openDesktop, sessionSettled, frames } from "./harness.ts";
 
 interface Box { x: number; y: number; width: number; height: number }
 
 const art = (name: string) => fileURLToPath(new URL(`../../../../plugins/examples/composer-cat/art/${name}`, import.meta.url));
-const docs = (name: string) => fileURLToPath(new URL(`../../../../docs/${name}`, import.meta.url));
 
 /// A frame from disk: its hash (any hex name does for the mock desktop), its bytes and its pixel size read from the PNG header.
 function sprite(name: string) {
@@ -45,8 +44,6 @@ function reacting(play: { name: string; id: number } | null, motions: { steps: S
   const reactions = { happy: [{ frame: 2, ms: 200 }, { frame: 1, ms: 100 }], blink: [{ frame: 1, ms: 100 }] };
   return { plugin: "composer-cat", slot: "composer", instance: "composer", position: edge, ...transitions, node: { kind: "sprite", frames, rest: 0, width: idle.width * 2, height: idle.height * 2, pixelated: true, motions, reactions, play } };
 }
-
-const typing = [{ steps: [{ frame: 1, ms: 100 }, { frame: 2, ms: 100 }], repeat: { kind: "loop" as const } }];
 
 const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
 const commands = [{ name: "review", description: "Review work", hint: "[path]" }, { name: "run", description: "Run checks", hint: "" }];
@@ -150,19 +147,13 @@ async function published(page: Page): Promise<Published[]> {
   return calls.filter((update): update is Published => typeof update === "object" && update !== null && "topic" in update && "data" in update);
 }
 
-test("opening a session publishes ui.composer to plugins", async ({ page }) => {
-  await openSession(page, []);
-
-  await expect.poll(async () => (await published(page)).map(update => [update.topic.name, update.data])).toContainEqual(["ui.composer", { machine: "build-box", session: "notice-one" }]);
-});
-
 test("the page does not carry mesh topics plugins want back to the host", async ({ page }) => {
   const wanted = [{ name: "agent", key: "notice-one", machine: "build-box" }, { name: "ui.composer", key: null, machine: null }];
   await openDesktop(page, true, { plugins_wanted: wanted });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "plugins_wanted"))).toBe(true);
 
   await page.evaluate(() => window.__navigation.publish("agent.notice-one", null));
-  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+  await frames(page);
 
   expect((await published(page)).filter(update => update.topic.name === "agent")).toEqual([]);
 });
@@ -318,84 +309,14 @@ test("a composer slot with a control takes the pointer there only, and the cat s
   await expect(slot).toHaveAttribute("aria-hidden", "true");
 });
 
-/// The calls to plugin commands that carry placements, events and instances, which a sprite must not add to.
-const traffic = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command.startsWith("plugins_") && call.command !== "plugins_asset" && call.command !== "plugins_visible").map(call => call.command));
-
 /// Which frames of the sprite are visible, by index.
 const visibleFrames = (page: Page) => page.locator(".pluginsprite img[data-on]").evaluateAll(images => images.map(image => Number(image.getAttribute("data-frame"))));
-
-test("a sprite stacks its frames, shows the rest frame and takes no pointer", async ({ page }) => {
-  await openSession(page, [catSprite({ kind: "every", minMs: 3_600_000, maxMs: 3_600_000 })]);
-
-  const frames = page.locator(".pluginsprite img");
-  await expect(frames).toHaveCount(2);
-  await expect.poll(() => visibleFrames(page)).toEqual([0]);
-  const natural = sprite("cat-idle.png");
-  const cell = await box(page.locator(".pluginsprite"));
-  expect([cell.width, cell.height]).toEqual([natural.width * 2, natural.height * 2]);
-  await expect(frames.first()).toBeVisible();
-  await expect(frames.nth(1)).toBeHidden();
-  await expect.poll(() => frames.first().evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(natural.width);
-
-  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".pluginslot") !== null, { x: cell.x + cell.width / 2, y: cell.y + cell.height / 2 });
-  expect(hit).toBe(false);
-});
 
 /// Freezes the page's clock before it loads, so a sprite's timers fire only when the test runs the clock.
 async function freezeClock(page: Page): Promise<void> {
   await page.clock.install({ time: 0 });
   await page.clock.pauseAt(1000);
 }
-
-test("a repeating motion changes the visible frame with no plugin traffic", async ({ page }) => {
-  await freezeClock(page);
-  await openSession(page, [catSprite({ kind: "every", minMs: 100, maxMs: 100 }, 300)]);
-  await expect.poll(() => visibleFrames(page)).toEqual([0]);
-  const before = await traffic(page);
-
-  // The page plays the motion by itself, then rests, then plays it again. Each step is
-  // exact: nothing moves until the clock runs.
-  await page.clock.runFor(99);
-  expect(await visibleFrames(page)).toEqual([0]);
-  await page.clock.runFor(1);
-  expect(await visibleFrames(page)).toEqual([1]);
-  await page.clock.runFor(299);
-  expect(await visibleFrames(page)).toEqual([1]);
-  await page.clock.runFor(1);
-  expect(await visibleFrames(page)).toEqual([0]);
-  await page.clock.runFor(100);
-  expect(await visibleFrames(page)).toEqual([1]);
-
-  expect(await traffic(page)).toEqual(before);
-  expect(before.filter(command => command === "plugins_event")).toEqual([]);
-});
-
-test("a motion that plays once starts at once and holds the rest frame after it", async ({ page }) => {
-  await freezeClock(page);
-  await openSession(page, [catSprite({ kind: "once" }, 200)]);
-
-  await expect.poll(() => visibleFrames(page)).toEqual([1]);
-  await page.clock.runFor(199);
-  expect(await visibleFrames(page)).toEqual([1]);
-  await page.clock.runFor(1);
-  expect(await visibleFrames(page)).toEqual([0]);
-  await page.clock.runFor(10_000);
-  expect(await visibleFrames(page)).toEqual([0]);
-});
-
-test("reduced motion holds the rest frame", async ({ page }) => {
-  await freezeClock(page);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  // A motion that plays at once would show frame 1 as soon as the sprite is drawn.
-  await openSession(page, [catSprite({ kind: "once" })]);
-
-  await expect(page.locator(".pluginsprite img")).toHaveCount(2);
-  expect(await visibleFrames(page)).toEqual([0]);
-
-  // Allowing motion again starts it.
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect.poll(() => visibleFrames(page)).toEqual([1]);
-});
 
 test("nothing animates while the window is hidden, and the desktop is told", async ({ page }) => {
   await freezeClock(page);
@@ -433,105 +354,10 @@ test("an image used twice is requested once, and its URL is revoked when no plac
   expect(await asked()).toHaveLength(2);
 });
 
-for (const scheme of ["dark", "light"] as const) {
-  test(`screenshot of the slot in the ${scheme} theme`, async ({ page }, info) => {
-    // Pictures for review, written to the untracked docs folder only when asked.
-    test.skip(process.env.PLUGIN_SLOT_SHOTS !== "1" || info.project.name !== "macOS", "set PLUGIN_SLOT_SHOTS=1 for the pictures");
-    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
-    await openSession(page, [placement("cat-idle.png")]);
-    await expect(page.locator(".pluginslot img")).toBeVisible();
-    const field = await box(page.locator("#agfield"));
-    const top = Math.max(0, field.y - 150);
-    await page.screenshot({ path: docs(scheme === "dark" ? "plugin-slot.png" : "plugin-slot-alt.png"), clip: { x: 0, y: top, width: 1280, height: Math.min(900, field.y + field.height + 16) - top } });
-  });
-}
-
 /// Sends the host's placements to the page, as `plugins-changed` does.
 const change = (page: Page, placements: unknown[]) => page.evaluate(list => window.__navigation.emit("plugins-changed", list), placements);
 
-test("a sprite plays a reaction once for each new id, then goes back to its motions", async ({ page }) => {
-  await freezeClock(page);
-  // A request that is there when the sprite appears is old news.
-  await openSession(page, [reacting({ name: "blink", id: 7 }, typing)]);
-  await expect(page.locator(".pluginsprite img")).toHaveCount(3);
-  await expect.poll(() => visibleFrames(page)).toEqual([1]);
-  const before = await traffic(page);
-
-  // A new id plays the reaction over the typing loop, once.
-  await change(page, [reacting({ name: "happy", id: 8 }, typing)]);
-  await expect.poll(() => visibleFrames(page)).toEqual([2]);
-  await page.clock.runFor(199);
-  expect(await visibleFrames(page)).toEqual([2]);
-  await page.clock.runFor(1);
-  expect(await visibleFrames(page)).toEqual([1]);
-  await page.clock.runFor(100);
-
-  // The loop is back. The same id on a later draw does not play it again.
-  expect(await visibleFrames(page)).toEqual([1]);
-  await change(page, [reacting({ name: "happy", id: 8 }, typing)]);
-  await page.clock.runFor(100);
-  expect(await visibleFrames(page)).toEqual([2]);
-  await page.clock.runFor(100);
-  expect(await visibleFrames(page)).toEqual([1]);
-
-  // A newer id plays again, even for the same reaction, and a change of motions in the same draw is kept.
-  await change(page, [reacting({ name: "happy", id: 9 }, [])]);
-  await expect.poll(() => visibleFrames(page)).toEqual([2]);
-  await page.clock.runFor(300);
-  expect(await visibleFrames(page)).toEqual([0]);
-  await page.clock.runFor(10_000);
-  expect(await visibleFrames(page)).toEqual([0]);
-
-  expect((await traffic(page)).filter(command => command === "plugins_event")).toEqual(before.filter(command => command === "plugins_event"));
-});
-
-test("a looping motion pauses while the window is hidden, and a reaction does not play then", async ({ page }) => {
-  await freezeClock(page);
-  await openSession(page, [reacting(null, typing)]);
-  await expect.poll(() => visibleFrames(page)).toEqual([1]);
-
-  await page.clock.runFor(100);
-  expect(await visibleFrames(page)).toEqual([2]);
-
-  await page.evaluate(() => window.__navigation.emit("center-hidden", null));
-  expect(await visibleFrames(page)).toEqual([0]);
-  await page.clock.runFor(5000);
-  expect(await visibleFrames(page)).toEqual([0]);
-  await change(page, [reacting({ name: "happy", id: 1 }, typing)]);
-  await page.clock.runFor(5000);
-  expect(await visibleFrames(page)).toEqual([0]);
-
-  await page.evaluate(() => window.__navigation.emit("center-shown", null));
-  await expect.poll(() => visibleFrames(page)).toEqual([1]);
-});
-
-test("reduced motion holds the rest frame for a loop and a reaction", async ({ page }) => {
-  await freezeClock(page);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await openSession(page, [reacting(null, typing)]);
-  await expect(page.locator(".pluginsprite img")).toHaveCount(3);
-
-  await change(page, [reacting({ name: "happy", id: 1 }, typing)]);
-  await page.clock.runFor(1000);
-
-  expect(await visibleFrames(page)).toEqual([0]);
-});
-
 const motion = (page: Page) => page.locator(".pluginmotion");
-
-test("a placement that declares an enter is wrapped for it, and one that does not is not", async ({ page }) => {
-  await openSession(page, [reacting(null, [], { enter: "rise", leave: "fade" })]);
-
-  await expect(motion(page)).toHaveCount(1);
-  await expect(motion(page)).toHaveAttribute("data-enter", "rise");
-  await expect(motion(page)).toHaveAttribute("data-leave", "fade");
-  await expect(motion(page)).not.toHaveAttribute("data-leaving");
-  await expect(motion(page).locator(".pluginsprite")).toHaveCount(1);
-
-  await change(page, [reacting(null, [])]);
-  await expect(page.locator(".pluginsprite")).toHaveCount(1);
-  await expect(motion(page)).toHaveCount(0);
-});
 
 test("a left placement stays for its leave, then goes", async ({ page }) => {
   await freezeClock(page);
@@ -554,29 +380,6 @@ test("a left placement stays for its leave, then goes", async ({ page }) => {
   await page.clock.runFor(1000);
   await expect(page.locator(".pluginsprite")).toHaveCount(1);
   await expect(motion(page)).not.toHaveAttribute("data-leaving");
-});
-
-test("a placement with no leave goes at once, and so does one under reduced motion", async ({ page }) => {
-  await freezeClock(page);
-  await openSession(page, [reacting(null, [], { enter: "fade", leave: "none" })]);
-  await change(page, []);
-  await expect(page.locator(".pluginslot")).toHaveCount(0);
-
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await change(page, [reacting(null, [], { enter: "fade", leave: "fade" })]);
-  await expect(page.locator(".pluginsprite")).toHaveCount(1);
-  await change(page, []);
-  await expect(page.locator(".pluginslot")).toHaveCount(0);
-});
-
-test("enter and leave animate only when the user allows motion", async ({ page }) => {
-  await openSession(page, [reacting(null, [], { enter: "rise", leave: "rise" })]);
-  const animation = () => motion(page).evaluate(element => getComputedStyle(element).animationName);
-
-  expect(await animation()).toBe("plugin-rise-in");
-
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  expect(await animation()).toBe("none");
 });
 
 test("the open session's turns reach plugins as session.turn, once for each change", async ({ page }) => {

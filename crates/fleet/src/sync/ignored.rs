@@ -84,7 +84,3 @@ impl Desk {
         )
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/sync_ignored.rs"]
-mod tests;

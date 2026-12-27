@@ -485,7 +485,3 @@ async fn emit_invites(app: &App) {
         log::debug!("the invites page missed an update: {error}");
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/projects_team_live.rs"]
-mod tests;

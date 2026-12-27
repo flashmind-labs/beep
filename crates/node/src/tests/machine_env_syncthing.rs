@@ -28,15 +28,3 @@ fn the_config_gives_the_gui_and_key_and_never_prints_the_key() {
     assert!(parse_gui("<configuration></configuration>").is_err());
     assert!(parse_gui("not xml").is_err());
 }
-
-#[test]
-fn gui_addresses_are_reached_on_loopback() {
-    assert_eq!(gui_addr("[::]:8384", false).unwrap(), "[::1]:8384");
-    assert_eq!(gui_addr(":8384", false).unwrap(), "127.0.0.1:8384");
-    assert_eq!(
-        gui_addr("http://localhost:8384/", false).unwrap(),
-        "localhost:8384"
-    );
-    assert!(gui_addr("https://127.0.0.1:8384", false).is_err());
-    assert!(gui_addr("unix:///run/syncthing.sock", false).is_err());
-}

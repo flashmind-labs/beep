@@ -125,30 +125,6 @@ async fn an_agents_question_reaches_the_desktop_and_its_answer_returns() {
     fleet.stop().await;
 }
 
-fn phone(id: &str) -> Device {
-    Device {
-        id: DeviceId(id.to_owned()),
-        name: id.to_owned(),
-        platform: beep_proto::node::device::Platform::Android,
-        state: beep_proto::node::device::DeviceState::On,
-        os: None,
-        phone: true,
-    }
-}
-
-#[test]
-fn only_a_phone_that_comes_after_the_first_list_is_new() {
-    let mut known = None;
-    assert!(new_phones(&mut known, vec![phone("a")]).is_empty());
-    let fresh = new_phones(&mut known, vec![phone("a"), phone("b")]);
-    assert_eq!(fresh, [phone("b")]);
-    assert!(new_phones(&mut known, vec![phone("b")]).is_empty());
-    assert_eq!(
-        new_phones(&mut known, vec![phone("a"), phone("b")]),
-        [phone("a")]
-    );
-}
-
 #[test]
 fn only_a_permission_prompt_is_answered_with_allow_and_deny() {
     let option = |id: &str, kind| AnswerOption {

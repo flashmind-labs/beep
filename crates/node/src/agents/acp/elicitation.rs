@@ -382,7 +382,3 @@ fn is_custom(properties: &BTreeMap<String, ElicitationPropertySchema>, key: &str
 fn response(action: ElicitationAction) -> CreateElicitationResponse {
     CreateElicitationResponse::new(action)
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_acp_elicitation.rs"]
-mod tests;

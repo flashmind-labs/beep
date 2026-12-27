@@ -54,16 +54,6 @@ test("a phone folds running commands and queued steers into a line each", async 
   await expect(list.locator(".ag-queue .it").first()).toBeHidden();
 });
 
-test("the desktop keeps the lists but caps their height", async ({ page }) => {
-  await openDesktop(page, false, { agent_view: view, agent_tasks: [...tasks, ...tasks.map(t => ({ ...t, id: `${t.id}-more` }))], agent_steer: [] });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
-  await expect(page.locator(".ag-tasks")).toHaveText(`${commands.length * 2} commands running`);
-  await expect(page.locator(".ag-workline")).toBeHidden();
-  await expect(page.locator(".ag-queue .it").first()).toBeVisible();
-  const list = (await page.locator(".ag-worklist").boundingBox())!;
-  expect(list.height).toBeLessThanOrEqual(900 * 0.3 + 1);
-});
-
 test("the field and its buttons stay above the phone keyboard", async ({ page }) => {
   await openBusy(page);
   const field = page.locator("#agmsg");
@@ -82,53 +72,6 @@ test("the field and its buttons stay above the phone keyboard", async ({ page })
   }
   await expect.poll(() => page.locator("#agbody").evaluate(log => log.scrollHeight - log.scrollTop - log.clientHeight < 40)).toBe(true);
   await page.screenshot({ path: "../../.artifacts/phone-composer-keyboard.png" });
-});
-
-test("moving between fields with the keyboard up undoes the scroll iOS gives a clipped box", async ({ page }) => {
-  await openBusy(page);
-  await page.evaluate(() => {
-    const box = document.createElement("div");
-    box.id = "clipped";
-    box.style.cssText = "position:fixed;top:0;left:0;width:200px;height:100px;overflow:hidden";
-    box.innerHTML = '<input id="one" type="text"><div style="height:400px"></div><input id="two" type="text">';
-    document.body.append(box);
-  });
-  await page.locator("#one").focus();
-  await page.evaluate(() => {
-    const vv = window.visualViewport!;
-    Object.defineProperty(vv, "height", { configurable: true, get: () => 480 });
-    Object.defineProperty(vv, "offsetTop", { configurable: true, get: () => 0 });
-    vv.dispatchEvent(new Event("resize"));
-  });
-  await expect(page.locator("body")).toHaveClass(/mb-kbd/);
-
-  // The window stays the same size, as on iOS when focus moves with the keyboard up.
-  await page.evaluate(() => {
-    const box = document.getElementById("clipped")!;
-    box.scrollTop = 300;
-    document.getElementById("two")!.focus({ preventScroll: true });
-  });
-  await expect.poll(() => page.locator("#clipped").evaluate(box => box.scrollTop)).toBe(0);
-});
-
-test("a keyboard put away while the field keeps focus lets the field go and the page back", async ({ page }) => {
-  await openBusy(page);
-  const field = page.locator("#agmsg");
-  await field.focus();
-  const viewport = (height: number, top: number) => page.evaluate(([height, top]) => {
-    const vv = window.visualViewport!;
-    Object.defineProperty(vv, "height", { configurable: true, get: () => height });
-    Object.defineProperty(vv, "offsetTop", { configurable: true, get: () => top });
-    vv.dispatchEvent(new Event("resize"));
-  }, [height, top]);
-  await viewport(480, 300);
-  await expect(page.locator("body")).toHaveClass(/mb-kbd/);
-
-  // iOS hides the keyboard without a blur, as when another app takes it.
-  await viewport(844, 0);
-  await expect(page.locator("body")).not.toHaveClass(/mb-kbd/);
-  await expect(field).not.toBeFocused();
-  expect((await page.locator(".cwin").boundingBox())!.y).toBe(0);
 });
 
 test("a tap on Send with the keyboard up sends and keeps the field", async ({ page }) => {

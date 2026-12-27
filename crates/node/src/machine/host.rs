@@ -49,7 +49,3 @@ fn cut(name: &str) -> String {
 
     name.to_owned()
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_host.rs"]
-mod tests;

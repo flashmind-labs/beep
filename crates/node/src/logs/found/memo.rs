@@ -187,7 +187,3 @@ impl<V: Clone> Memo<V> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_memo.rs"]
-mod tests;

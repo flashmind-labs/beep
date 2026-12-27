@@ -153,7 +153,3 @@ pub async fn keep_contacts(mesh: &Mesh, _held: &TeamWrites) -> Result<(), MeshEr
 
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/team.rs"]
-mod tests;

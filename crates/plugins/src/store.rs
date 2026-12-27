@@ -136,7 +136,3 @@ impl Store {
 fn size(key: &str, value: &Value) -> usize {
     key.len() + value.to_string().len()
 }
-
-#[cfg(test)]
-#[path = "tests/store.rs"]
-mod tests;

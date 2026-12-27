@@ -84,7 +84,3 @@ impl KeyLimit {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/reports_limit.rs"]
-mod tests;

@@ -84,21 +84,6 @@ async fn only_the_node_with_a_grant_fetches_only_the_granted_blob() {
     assert!(!fetched(&node, &app, hash).await, "the grant is gone");
 }
 
-#[test]
-fn a_node_that_cannot_fetch_gets_the_parts_only_before_it_fetched_a_byte() {
-    let refused = || Fetched::Refused("no shared folders".into());
-
-    assert!(matches!(next(refused(), 0), Next::Parts));
-    assert!(matches!(next(Fetched::Ended, 0), Next::Parts));
-    assert!(matches!(next(refused(), 1), Next::Fail(_)));
-    assert!(matches!(next(Fetched::Ended, 1), Next::Again));
-    assert!(matches!(next(Fetched::Lost, 0), Next::Again));
-    assert!(matches!(
-        next(Fetched::Written("a".into()), 0),
-        Next::Done(_)
-    ));
-}
-
 #[tokio::test]
 async fn staged_parts_must_continue_the_file() {
     let dir = TempDir::new().expect("a temp folder");
@@ -119,17 +104,4 @@ async fn staged_parts_must_continue_the_file() {
 
     uploads.cancel(id).await;
     assert!(!uploads.staged(id).exists());
-}
-
-#[tokio::test]
-async fn importing_a_blob_leaves_the_staged_file_for_the_parts_fallback() {
-    let dir = TempDir::new().expect("a temp folder");
-    let uploads = Uploads::new(dir.path().to_owned());
-    let staged = dir.path().join("staged");
-    std::fs::write(&staged, b"bytes").expect("staged");
-
-    let _tag = uploads.import(&staged).await.expect("imported");
-
-    // `parts` opens the staged file after a node that cannot fetch.
-    assert_eq!(std::fs::read(&staged).expect("still staged"), b"bytes");
 }

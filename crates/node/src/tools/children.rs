@@ -915,6 +915,6 @@ fn folder_on(specs: &[SyncSpec], me: EndpointId, cwd: &Path, target: EndpointId)
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/tools_children.rs"]
 mod tests;

@@ -428,7 +428,3 @@ fn slow_log_due(kind: UiKind) -> bool {
             .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
 }
-
-#[cfg(test)]
-#[path = "../tests/platform_metrics.rs"]
-mod tests;

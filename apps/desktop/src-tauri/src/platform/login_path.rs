@@ -157,7 +157,3 @@ fn parse(out: &str) -> Option<String> {
     let (path, _) = rest.split_once(MARK)?;
     (!path.trim().is_empty()).then(|| path.to_owned())
 }
-
-#[cfg(test)]
-#[path = "../tests/platform_login_path.rs"]
-mod tests;

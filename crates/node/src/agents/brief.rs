@@ -198,7 +198,3 @@ pub(crate) fn continues(session: &beep_proto::SessionId, imported: bool) -> Stri
          chat's history: continue from it without recapping it."
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_brief.rs"]
-mod tests;

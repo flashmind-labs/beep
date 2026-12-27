@@ -7,8 +7,6 @@ use super::{
     billing::Accounts,
     ledger::{BucketKey, Part, UNKNOWN_MODEL},
 };
-#[cfg(test)]
-use crate::logs::found::agy::Trajectory;
 use crate::logs::found::{
     Agent,
     agy::{Time, read_trajectory},
@@ -183,7 +181,3 @@ struct Step {
     #[prost(message, optional, tag = "1")]
     created: Option<Time>,
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_spend_agy.rs"]
-mod tests;
