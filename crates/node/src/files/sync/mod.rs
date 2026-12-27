@@ -72,6 +72,11 @@ const RESCAN_LIMIT: Duration = Duration::from_secs(120);
 /// The projects the server last named (which, where, with which peers),
 /// kept so sync goes on while the server is down.
 const CONFIG: &str = "projects.json";
+/// There after `mark_restored`, until the next start saved every project as a new copy of
+/// its list.
+const RESTORED: &str = "restored";
+/// The folder of the projects' states, in the one the transfers keep.
+pub(crate) const STATES: &str = "sync";
 /// How long a project dropped without `Request::DeleteIsSafe` stays listed. A desktop that
 /// does not check for another copy before it deletes the folder waits 20 s for the project to
 /// go and leaves the folder when it does not. Its 20 s start when its own link is up, and this
@@ -133,6 +138,45 @@ impl SyncChanges {
 #[derive(Clone)]
 pub struct Syncs {
     inner: Arc<Inner>,
+}
+
+/// Says that the node whose transfers are kept in `dir` was put back from a backup. Its
+/// next start gives every project's list a new name and keeps the list: it has handed out
+/// change numbers since the backup that its peers remember, and would hand them out again
+/// for other changes, which they would never ask for.
+pub fn mark_restored(dir: &Path) -> Result<()> {
+    let dir = dir.join(STATES);
+    fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    crate::fs::note::write(&dir.join(RESTORED), b"")
+}
+
+/// Does what `mark_restored` asked of the states in `dir`, before any of them syncs. With the
+/// list kept the node acts as one that was off since the backup: the others' newer files
+/// win and their deletes apply.
+fn renew_if_restored(dir: &Path) -> Result<()> {
+    let flag = dir.join(RESTORED);
+
+    if !flag
+        .try_exists()
+        .with_context(|| format!("reading {}", flag.display()))?
+    {
+        return Ok(());
+    }
+
+    for entry in fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))? {
+        let file = entry?.path();
+
+        if file
+            .extension()
+            .is_some_and(|extension| extension == "state")
+        {
+            project::renew_replica(&file)
+                .with_context(|| format!("renewing {}", file.display()))?;
+        }
+    }
+
+    log::info!("restored from a backup: every synced project is a new copy of its list");
+    fs::remove_file(&flag).with_context(|| format!("removing {}", flag.display()))
 }
 
 /// Which state a project in `folder` keeps; another folder starts over.
@@ -197,6 +241,7 @@ impl Syncs {
         occupancy: Occupancy,
     ) -> Result<Self> {
         fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+        renew_if_restored(&dir)?;
         let config = read_config(&dir)?;
         // Reading the watch budget walks `/proc`.
         let watcher = spawn_blocking(Watcher::new).await?;

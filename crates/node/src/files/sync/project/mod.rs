@@ -11,7 +11,7 @@ mod state;
 mod task;
 
 pub(super) use shared::Shared;
-pub(super) use state::Cursor;
+pub(super) use state::{Cursor, renew_replica};
 pub(super) use task::{run, tag_name};
 
 #[cfg(test)]

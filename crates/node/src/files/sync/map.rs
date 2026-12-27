@@ -337,6 +337,12 @@ impl Map {
         self.replica
     }
 
+    /// Makes this another copy of the list: what it edits from now on is counted as no copy
+    /// before it counted, and its peers read it from the start again.
+    pub(super) fn renew_replica(&mut self) {
+        self.replica = Self::default().replica;
+    }
+
     pub(super) fn seq(&self) -> u64 {
         self.seq
     }

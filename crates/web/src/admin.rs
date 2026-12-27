@@ -19,6 +19,11 @@ const RESET: &str = "reset-login";
 #[cfg(unix)]
 const LONGEST: usize = 103;
 
+/// `beep-web restored`: tells the next start that `data` was put back from a backup.
+pub fn restored(data: &Path) -> Result<()> {
+    beep_node::files::sync::mark_restored(&data.join("node").join("blobs"))
+}
+
 pub(crate) fn database(data: &Path) -> PathBuf {
     data.join(DATABASE)
 }

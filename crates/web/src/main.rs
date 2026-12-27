@@ -4,7 +4,7 @@ use secrecy::ExposeSecret;
 use std::{env, time::Duration};
 
 /// `beep-web` serves Beep to a browser. `beep-web reset-login` clears the password and every
-/// session.
+/// session. `beep-web restored` says its data was put back from a backup.
 fn main() -> Result<()> {
     // An agent running this program as its Beep MCP server.
     if let Some(status) = beep_app::machines::mcp_command::run(env::args_os().skip(1)) {
@@ -37,7 +37,12 @@ fn main() -> Result<()> {
             }
             Ok(())
         }),
-        _ => bail!("use `beep-web` or `beep-web reset-login`"),
+        [command] if command == "restored" => beep_web::restored(&config.data).map(|()| {
+            println!(
+                "Marked. The next start takes it as restored: restart beep-web now if it runs."
+            );
+        }),
+        _ => bail!("use `beep-web`, `beep-web reset-login` or `beep-web restored`"),
     };
     // What the backend left running does not hold the exit.
     runtime.shutdown_timeout(Duration::from_secs(1));

@@ -311,3 +311,15 @@ pub(super) fn read_saved(file: &Path, counts: Option<Counts>) -> Result<(Saved, 
         }
     }
 }
+
+/// Gives the list saved in `file` a new replica, keeping what it lists; blocks. One that does
+/// not read is left for the project to set aside, which starts a new replica too.
+pub(in crate::files::sync) fn renew_replica(file: &Path) -> Result<()> {
+    let bytes = fs::read(file)?;
+    let Ok(mut saved) = beep_proto::lenient::from_slice::<Saved>(&bytes) else {
+        return Ok(());
+    };
+    saved.map.renew_replica();
+
+    crate::fs::note::write(file, &rmp_serde::to_vec(&saved)?)
+}

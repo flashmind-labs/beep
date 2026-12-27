@@ -407,7 +407,7 @@ impl Transfers {
         let syncs = Syncs::start(
             parts.clone(),
             folders.clone(),
-            dir.join("sync"),
+            dir.join(sync::STATES),
             syncthing,
             membership,
             occupancy,

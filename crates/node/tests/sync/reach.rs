@@ -319,3 +319,54 @@ async fn two_checkouts_of_a_repository_are_both_sure_of_what_they_hold() {
     a.stop().await;
     b.stop().await;
 }
+
+/// After `beep-node restored` a node put back from a backup acts as one that was off since
+/// then: what the others did since wins, and its own new files reach them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_node_takes_what_the_others_did_and_sends_what_it_does_after() {
+    let (mut a, mut b) = pair().await;
+    for name in ["edited.txt", "deleted.txt", "kept.txt"] {
+        write(&a.path(name), "before the backup");
+    }
+    covered(&a, &b, "the files before the backup").await;
+    a.stop().await;
+    let backup = Backup::of(&a);
+    // A restart, as a machine has over time: its numbers go far past the backup's.
+    a.start().await;
+    a.sync_with(&b).await;
+    write(&b.path("edited.txt"), "edited on b");
+    fs::remove_file(b.path("deleted.txt")).unwrap();
+    write(&b.path("added.txt"), "added on b");
+    write(&a.path("since.txt"), "since");
+    covered(&a, &b, "the changes since the backup").await;
+    a.stop().await;
+    b.stop().await;
+    backup.restore(&a);
+    beep_node::files::sync::mark_restored(a.state.path()).expect("marked");
+    a.start().await;
+    assert!(!a.state.path().join("sync/restored").exists(), "done once");
+    // Edited while the other cannot be reached, so under numbers it has passed.
+    write(&a.path("kept.txt"), "edited on a after the restore");
+    scanned(&a).await;
+    b.start().await;
+    a.sync_with(&b).await;
+    b.sync_with(&a).await;
+
+    covered(&a, &b, "both to hold the same").await;
+    for node in [&a, &b] {
+        assert_eq!(
+            files(&node.folder()),
+            ["added.txt", "edited.txt", "kept.txt", "since.txt"]
+        );
+        assert_eq!(
+            read(&node.path("edited.txt")),
+            Some(b"edited on b".to_vec())
+        );
+        assert_eq!(
+            read(&node.path("kept.txt")),
+            Some(b"edited on a after the restore".to_vec())
+        );
+    }
+    a.stop().await;
+    b.stop().await;
+}

@@ -12,7 +12,7 @@ mod previews;
 mod serve;
 mod socket;
 
-pub use admin::reset_login;
+pub use admin::{reset_login, restored};
 pub use auto_add::MIN_FREE;
 pub use config::Config;
 pub use host::{UNAVAILABLE, run};
