@@ -27,6 +27,7 @@ export const SKINS: readonly Skin[] = [
   { id: "quiet", name: "Quiet", swatch: "#161b18" },
   { id: "github", name: "GitHub dark", swatch: "#161b22" },
   { id: "zed", name: "Zed", swatch: "#2f343e" },
+  { id: "cursor", name: "Cursor", swatch: "#1e1e1e" },
   { id: "tokyo", name: "Tokyo Night", swatch: "#1f2335" },
   { id: "mocha", name: "Catppuccin Mocha", swatch: "#313244" },
   { id: "nord", name: "Nord", swatch: "#3b4252" },

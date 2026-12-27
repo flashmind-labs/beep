@@ -81,6 +81,25 @@ kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 1
 @keyframes dspark { 0%, 100% { opacity: 1 } 50% { opacity: .42 } }
 /* Hidden/unfocused windows and concealed panels keep nothing moving (ui/active.ts sets data-hidden / data-unfocused). */
 :is(:root[data-hidden], :root[data-unfocused], [inert], .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun, .dmx.md, .dict-dots i, .dict-status .dot) { animation-play-state: paused; will-change: auto }
+/* The Cursor skin's progress: a light band crosses the live line once a second, and a spinner is a
+   3x3 grid that steps through eight patterns. Only transforms move, so the compositor does it alone. */
+:root[data-skin="cursor"] :is(.dspin, .drun) { position: relative; animation: none }
+:root[data-skin="cursor"] :is(.dspin, .drun) > .dmx, :root[data-skin="cursor"] .dlive > .dmx { display: none }
+:root[data-skin="cursor"] :is(.dspin, .drun)::before { content: ""; position: absolute; top: 0; left: 0; width: 800%; height: 100%; background: var(--muted); -webkit-mask: var(--dots) 0 0 / 100% 100%; mask: var(--dots) 0 0 / 100% 100%; --dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 10'%3E%3Cpath d='M1 5h0M1 9h0M5 1h0M5 5h0M9 5h0M9 9h0M11 9h0M15 1h0M15 5h0M19 1h0M19 5h0M25 5h0M25 9h0M29 1h0M29 5h0M31 9h0M35 9h0M39 1h0M39 5h0M41 5h0M41 9h0M49 5h0M49 9h0M51 1h0M51 5h0M55 9h0M59 9h0M61 1h0M61 5h0M65 5h0M65 9h0M71 1h0M71 5h0M75 1h0M75 5h0M79 9h0' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") }
+:root[data-skin="cursor"] :is(.dthink.live, .dlive > button) .lb { position: relative; overflow: hidden; color: var(--muted) }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-skin="cursor"] :is(.dthink.live, .dlive > button) .lb { color: var(--fg) }
+  :root[data-skin="cursor"] :is(.dthink.live, .dlive > button) .lb::after { --veil: color-mix(in srgb, var(--ink) 66%, transparent); content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 300%; background: linear-gradient(90deg, var(--veil) 38%, transparent 50%, var(--veil) 62%); pointer-events: none; animation: live-sweep 1s linear infinite }
+  /* Outside the open conversation, background work steps through its patterns twice, then rests. */
+  :root[data-skin="cursor"] :is(.dspin, .drun)::before { animation: dot-steps 1.4s steps(8) infinite }
+  :root[data-skin="cursor"] .drun:not(#agbody *)::before { animation-iteration-count: 2 }
+}
+@keyframes live-sweep { from { transform: translateX(-62%) } to { transform: translateX(-14%) } }
+@keyframes dot-steps { to { transform: translateX(-100%) } }
+:root[data-skin="cursor"]:is([data-hidden], [data-unfocused]) :is(.dspin, .drun)::before,
+:root[data-skin="cursor"] :is([inert], .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun)::before,
+:root[data-skin="cursor"]:is([data-hidden], [data-unfocused]) :is(.dthink.live, .dlive > button) .lb::after,
+:root[data-skin="cursor"] [inert] :is(.dthink.live, .dlive > button) .lb::after { animation-play-state: paused }
 /* A Mermaid block not yet drawn announces itself to chat/diagrams.ts as it shows. */
 /* Found even with Reduce motion on, which removes every other animation. */
 pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !important }

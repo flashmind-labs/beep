@@ -36,6 +36,7 @@ pub const SKINS: &[&str] = &[
     "quiet",
     "github",
     "zed",
+    "cursor",
     "tokyo",
     "mocha",
     "nord",

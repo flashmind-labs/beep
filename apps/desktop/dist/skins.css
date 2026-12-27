@@ -105,6 +105,14 @@
   --body: "IBM Plex Sans", -apple-system, sans-serif;
   --radius: 5px; --label-case: uppercase; --label-track: .05em; --label-size: 10.5px;
 }
+:root[data-skin="cursor"] {
+  --ink: #131313; --surface: #171717; --elev: #1e1e1e; --border: #262626; --border-hi: #333;
+  --fg: #f0f0f0; --muted: #a1a1a1; --dim: #767676; --accent: #f4f4f4; --on-accent: #131313; --hot: #f95d64;
+  --ok: #3fb968; --err: #f95d64; --warn: #e5b567; --link: #6ba1f8; --deep: #101010;
+  --body: -apple-system, BlinkMacSystemFont, Inter, "Helvetica Neue", sans-serif;
+  --radius: 12px; --radius-sm: 8px; --ctl-h: 28px;
+  --label-case: none; --label-track: 0; --label-size: 12px;
+}
 :root[data-skin="tokyo"] {
   --ink: #1a1b26; --surface: #1f2335; --elev: #292e42; --border: #2a2f45;
   --fg: #c0caf5; --muted: #7f87ad; --accent: #7aa2f7; --on-accent: #16161e; --hot: #ff9e64;

@@ -246,6 +246,8 @@ body.cbody
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                   button.dskin [aria-pressed="false" data-skin-pick="zed"] "Zed"
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+                  button.dskin [aria-pressed="false" data-skin-pick="cursor"] "Cursor"
+                    i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                   button.dskin [aria-pressed="false" data-skin-pick="tokyo"] "Tokyo Night"
                     i style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                   button.dskin [aria-pressed="false" data-skin-pick="mocha"] "Catppuccin Mocha"
