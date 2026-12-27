@@ -1008,7 +1008,20 @@ impl SocketState {
             };
         }
 
-        match Self::bind(addr, configure) {
+        // A child process between its fork and its exec holds the old socket, and
+        // with it the port, for a moment.
+        let mut tries = 10;
+        let bound = loop {
+            match Self::bind(addr, configure.clone()) {
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse && tries > 0 => {
+                    tries -= 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                bound => break bound,
+            }
+        };
+
+        match bound {
             Ok(new_state) => {
                 *self = new_state;
                 Ok(())
