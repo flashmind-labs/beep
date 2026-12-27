@@ -6,4 +6,4 @@
 - A first Git copy that was interrupted now continues, and it never writes over a repository that is already complete.
 
 ### Changed
-- "Delete the folder" deletes only when another online machine surely has all of its files. An app that is too old to check this leaves the folder on disk.
+- "Delete the folder" deletes only when another online machine surely has all of its files. An older desktop app can no longer delete a folder on an updated machine: update the app.

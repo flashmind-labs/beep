@@ -7,4 +7,4 @@
 ### Changed
 - On desktop and in the browser, "delete the folder" deletes only when another online machine has all of the files, and for a Git project the commits that sync carries. If not, the project is taken off, the folder stays, and Beep says why.
 - Before the delete, Beep lists what only that machine has (changed, untracked and ignored files, stashes, worktrees, branches, files that sync leaves out). You must then choose "Delete anyway".
-- A machine that runs an older Beep cannot say what it has, so its folder stays. Update it first.
+- A machine that runs an older Beep cannot say what it has, so its folder stays. Update it first. An older desktop app can no longer delete a folder on an updated machine.

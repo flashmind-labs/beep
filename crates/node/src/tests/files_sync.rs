@@ -340,30 +340,32 @@ impl Alone {
     }
 }
 
-/// A desktop that does not check for another copy waits 20 s, asks once more and then leaves
-/// the folder, so a node keeps the project listed for longer than that.
+/// A desktop that does not check for another copy waits 20 s from when its own link is up,
+/// and then leaves the folder when the node still lists the project. The node's wait starts at
+/// the drop, so it is far longer.
 #[tokio::test]
 async fn a_dropped_project_stays_listed_until_its_wait_ends() {
     let node = Alone::new().await;
     node.drop_it().await;
-    let status = node.listed().expect("still listed");
-    assert!(status.paused, "{status:?}");
-    let gone = tokio::time::Instant::now();
+    assert!(node.listed().expect("still listed").paused);
 
     // A second list without it starts no new wait.
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    pass(Duration::from_secs(60)).await;
     node.drop_it().await;
-    tokio::time::sleep(Duration::from_secs(23)).await;
-    assert!(node.listed().is_some(), "gone after {:?}", gone.elapsed());
+    pass(Duration::from_secs(55)).await;
+    assert!(node.listed().is_some(), "gone too soon");
 
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while node.listed().is_some() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("gone at last");
+    pass(Duration::from_secs(10)).await;
+    assert_eq!(node.listed(), None);
     node.transfers.shutdown().await.expect("the node stops");
+}
+
+/// Moves the clock on by `time`, and lets what that woke run.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
 #[tokio::test]
@@ -401,7 +403,7 @@ async fn setting_a_dropped_project_again_ends_its_wait() {
     node.set().await;
 
     node.syncs().rescan("proj").await.expect("it syncs");
-    tokio::time::sleep(Duration::from_secs(37)).await;
+    pass(Duration::from_secs(125)).await;
     assert!(node.listed().is_some_and(|status| !status.paused));
     node.transfers.shutdown().await.expect("the node stops");
 }

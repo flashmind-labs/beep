@@ -74,8 +74,9 @@ const RESCAN_LIMIT: Duration = Duration::from_secs(120);
 const CONFIG: &str = "projects.json";
 /// How long a project dropped without `Request::DeleteIsSafe` stays listed. A desktop that
 /// does not check for another copy before it deletes the folder waits 20 s for the project to
-/// go and leaves the folder when it does not.
-const LEAVE_WAIT: Duration = Duration::from_secs(35);
+/// go and leaves the folder when it does not. Its 20 s start when its own link is up, and this
+/// wait at the drop, so it is far longer.
+const LEAVE_WAIT: Duration = Duration::from_secs(120);
 /// How long a `Request::DeleteIsSafe` waits for the drop it is for.
 const WORD_TTL: Duration = Duration::from_secs(20);
 
