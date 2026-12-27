@@ -7,6 +7,13 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.37] - 2026-12-27
+
+### Fixed
+
+- A new terminal on this computer now shows in the list at once, not only after the next terminal change.
+- Agent chat: tool calls that still run stay visible when you send a new message, and their timers count from when each call started.
+
 ## [0.11.36] - 2026-12-26
 
 ### Fixed
