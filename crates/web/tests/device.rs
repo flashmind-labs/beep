@@ -5,6 +5,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "../../app/src/tests/scratch_home.rs"]
+mod scratch_home;
 
 use beep_mesh::{DeviceKind, JOIN_ALPN, JoinTicket, Mesh, PEER_ALPN, PeerClient, transport_config};
 use beep_node::link::{Offers, mount, peers::Peers};

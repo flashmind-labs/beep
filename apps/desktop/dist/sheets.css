@@ -18,6 +18,7 @@
 .am-done { display: flex; gap: 10px; align-items: center; font-size: 14px }
 .am-sub { font-size: 12.5px; color: var(--muted); margin: 8px 0 14px }
 .am-tick { display: flex; gap: 8px; align-items: center; color: var(--fg); cursor: default }
+.am-only { max-height: 180px; overflow: auto; margin: -8px 0 14px; padding-left: 18px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere }
 /* An agent's sign-in: numbered steps, each with its action under its name. */
 .am-head b small { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--muted) }
 .dform.mcp-editor { padding: 0 }

@@ -198,6 +198,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         fleet.reach().clone(),
         beep_fleet::Options {
             usage_file: Some(dir.join("usage.msgpack")),
+            sync_checkouts_at_start: !parts.capabilities.auto_projects,
             ..beep_fleet::Options::default()
         },
     )?;

@@ -31,6 +31,7 @@ pub(crate) fn capabilities() -> Capabilities {
         voice: true,
         reports: true,
         login_sessions: false,
+        auto_projects: false,
     }
 }
 

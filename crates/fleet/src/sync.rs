@@ -7,7 +7,10 @@ use crate::{
     desk::Desk,
     direct_syncs::{SYNC_FIRST_WAIT, fetch_node_statuses},
     error::{FleetError, Result},
-    records::{WRITES, find_project, project_key, read, scan, write},
+    records::{
+        HeldSync, SyncChange, WRITES, change_sync, find_project, placed, project_key, read, scan,
+        write,
+    },
 };
 use beep_mesh::{Key, PeerClient};
 use beep_projects::model::plain_path;
@@ -23,7 +26,7 @@ use beep_proto::{
 use futures::{StreamExt, future::join_all, stream};
 use iroh::EndpointId;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
 use tokio::time::timeout;
@@ -42,6 +45,15 @@ const NOT_LISTED: &str =
 const NO_ANSWER: &str = "It did not say how its sync stands.";
 
 /// `request` to `client`, a refusal from the node as an error.
+/// What of a sync record is shown.
+struct Shown {
+    /// The record names no machine at all.
+    pinned: bool,
+    paused: bool,
+    folders: BTreeMap<EndpointId, String>,
+    ignored: beep_proto::node::sync::IgnoredSync,
+}
+
 async fn sync_call(client: &PeerClient, request: &Request) -> Result<Reply> {
     match client.call(PROTOCOL, request).await? {
         Reply::Error { message } => Err(FleetError::Refused(message)),
@@ -88,20 +100,28 @@ impl Desk {
             write(&self.mesh, Key::ProjectSync, Some(&settings)).await?;
         }
 
-        for (key, mut spec) in specs {
+        for (key, _) in specs {
             let Key::Sync(name) = &key else {
                 continue;
             };
-            let paused = !enabled
-                || if settings.enabled {
-                    spec.paused
-                } else {
-                    settings.paused_projects.contains(name)
+            change_sync(&self.mesh, name, |held| {
+                let HeldSync::Spec(mut spec) = held else {
+                    return Ok(SyncChange::Keep);
                 };
-            if spec.paused != paused {
+                let paused = !enabled
+                    || if settings.enabled {
+                        spec.paused
+                    } else {
+                        settings.paused_projects.contains(name)
+                    };
+                if spec.paused == paused {
+                    return Ok(SyncChange::Keep);
+                }
                 spec.paused = paused;
-                write(&self.mesh, key, Some(&spec)).await?;
-            }
+
+                Ok(SyncChange::Write(spec))
+            })
+            .await?;
         }
 
         if enabled {
@@ -384,10 +404,13 @@ impl Desk {
 
     /// Every synced project with each machine's standing. Each machine is asked once.
     pub async fn sync(&self) -> Vec<ProjectSync> {
-        let specs: Vec<(String, SyncSpec)> = scan::<SyncSpec>(&self.mesh, "sync/")
+        let specs: Vec<(String, Shown)> = scan::<SyncSpec>(&self.mesh, "sync/")
             .into_iter()
             .filter_map(|(key, spec)| match key {
-                Key::Sync(project) => Some((project, spec)),
+                Key::Sync(project) => {
+                    let spec = self.with_checkouts(&project, spec);
+                    Some((project, spec))
+                }
                 _ => None,
             })
             .collect();
@@ -407,16 +430,33 @@ impl Desk {
                             .0
                     })
                     .collect(),
-                pinned: spec.folders.is_empty(),
+                pinned: spec.pinned,
                 project,
             })
             .collect()
+    }
+
+    /// `spec` as shown: a machine it names without a checkout of `project` syncs nothing and
+    /// is left out.
+    fn with_checkouts(&self, project: &str, mut spec: SyncSpec) -> Shown {
+        let pinned = spec.folders.is_empty();
+        let placed = placed(&self.mesh, project);
+        spec.folders
+            .retain(|machine, _| placed.contains_key(machine));
+
+        Shown {
+            pinned,
+            paused: spec.paused,
+            folders: spec.folders,
+            ignored: spec.ignored,
+        }
     }
 
     /// `project`'s sync in detail.
     pub async fn sync_detail(&self, project: &str) -> Result<ProjectSyncDetail> {
         let spec = read::<SyncSpec>(&self.mesh, &Key::Sync(project.to_owned()))
             .ok_or(FleetError::NotFound)?;
+        let spec = self.with_checkouts(project, spec);
         let said = self.statuses(spec.folders.keys().copied().collect()).await;
         let machines: Vec<(MachineSync, Option<ProjectStatus>)> = spec
             .folders
@@ -427,7 +467,7 @@ impl Desk {
             .collect();
         Ok(ProjectSyncDetail {
             project: project.to_owned(),
-            pinned: spec.folders.is_empty(),
+            pinned: spec.pinned,
             paused: spec.paused,
             machines: machines
                 .into_iter()
@@ -458,7 +498,7 @@ impl Desk {
         {
             let _write = WRITES.lock().await;
             let key = Key::Sync(project.to_owned());
-            let mut spec = read::<SyncSpec>(&self.mesh, &key).ok_or(FleetError::NotFound)?;
+            read::<SyncSpec>(&self.mesh, &key).ok_or(FleetError::NotFound)?;
             let mut master =
                 read::<ProjectSyncSettings>(&self.mesh, &Key::ProjectSync).unwrap_or_default();
             let paused = if master.enabled {
@@ -473,10 +513,18 @@ impl Desk {
                 true
             };
 
-            if spec.paused != paused {
+            change_sync(&self.mesh, project, |held| {
+                let HeldSync::Spec(mut spec) = held else {
+                    return Err(FleetError::NotFound);
+                };
+                if spec.paused == paused {
+                    return Ok(SyncChange::Keep);
+                }
                 spec.paused = paused;
-                write(&self.mesh, key, Some(&spec)).await?;
-            }
+
+                Ok(SyncChange::Write(spec))
+            })
+            .await?;
         }
         self.sync_detail(project).await
     }

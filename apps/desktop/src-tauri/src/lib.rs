@@ -12,8 +12,12 @@ mod platform;
 mod plugins;
 mod quit;
 mod report;
+#[cfg(test)]
+#[path = "../../../../crates/app/src/tests/scratch_home.rs"]
+mod scratch_home;
 mod store;
 mod tray;
+mod web_only;
 
 use agents::artifacts;
 #[cfg(desktop)]
@@ -212,6 +216,9 @@ pub fn run() {
             _ => center::window::on_window_event(window, event),
         })
         .invoke_handler(counted(tauri::generate_handler![
+            web_only::web_projects,
+            web_only::web_projects_set,
+            web_only::web_sync_here,
             agents::local_file::local_file,
             agents::local_file::open_local_file,
             bar::app::allow_mac_permission,

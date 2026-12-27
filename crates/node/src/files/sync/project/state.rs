@@ -66,6 +66,9 @@ pub(super) struct Saved {
     /// Once Git owns a checkout, removing .git must not reenable file sync.
     #[serde(default)]
     pub(super) git_only: bool,
+    /// A peer's file was not taken into the list, though the cursor passed it.
+    #[serde(default)]
+    pub(super) left_out: bool,
 }
 
 pub(super) struct State {
@@ -136,6 +139,7 @@ pub(super) struct Summary {
     pub(super) seq: u64,
     pub(super) last_change: u64,
     pub(super) git_only: bool,
+    pub(super) left_out: bool,
     pub(super) git_copy: Option<GitCopy>,
     pub(super) checkout: Option<crate::files::sync::gitdir::Checkout>,
     pub(super) cursors: BTreeMap<String, Cursor>,
@@ -165,6 +169,7 @@ impl Summary {
             seq: state.saved.map.seq(),
             last_change: state.saved.map.last_change(),
             git_only,
+            left_out: state.saved.left_out,
             git_copy: state.saved.git_copy.clone(),
             checkout: state.saved.checkout,
             cursors: state.saved.cursors.clone(),

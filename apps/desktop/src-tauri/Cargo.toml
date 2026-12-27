@@ -55,6 +55,8 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 which.workspace = true
 
 [dev-dependencies]
+ctor.workspace = true
+dtor.workspace = true
 beep-app = { workspace = true, features = ["test-support"] }
 # The mock runtime, for windows without a display.
 tauri = { workspace = true, features = ["test"] }

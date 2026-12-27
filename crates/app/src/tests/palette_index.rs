@@ -20,6 +20,7 @@ pub(in crate::palette) const DESKTOP: crate::Capabilities = crate::Capabilities 
     voice: true,
     reports: true,
     login_sessions: false,
+    auto_projects: false,
 };
 
 fn imported(project: &str, machine: &str) -> ImportedProject {

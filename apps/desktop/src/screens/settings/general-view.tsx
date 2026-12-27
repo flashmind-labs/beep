@@ -6,6 +6,7 @@ import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { SettingRow } from "./overview-view.tsx";
 import { WebSessions } from "./web-sessions.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { followWebProjects, setAutomatic, webProjects } from "../../stores/project/web-projects-state.ts";
 
 interface Props {
   settings: MacSettings; phone: boolean; busy: ReadonlySet<string>;
@@ -25,6 +26,17 @@ function SyncPreference({ kind }: { kind: SyncSettingKind }) {
   const replaces = useBuildCapabilities(can => kind === "projects" && can.syncthing);
   const note = state.enabled === null ? loading : state.enabled ? replaces ? on.replace("your machines.", "your machines, in place of Syncthing.") : on : off;
   return <SettingRow id={id} title={title} note={note} extra={state.error && <span className="derr" role="alert">{state.error}{state.enabled === null && <> <Button look="quiet" onClick={() => void store.load()}>Retry</Button></>}</span>}><Switch label={title} on={state.enabled ?? false} disabled={state.busy || state.enabled === null} flip={() => void store.change()} /></SettingRow>;
+}
+
+function AutoProjects() {
+  const projects = useStore(webProjects, s => s.projects);
+  const error = useStore(webProjects, s => s.error);
+  const busy = useStore(webProjects, s => s.busy);
+  const title = "Add synced projects to this device";
+  useEffect(() => { void followWebProjects(); }, []);
+  return <SettingRow id="autoProjectsSetting" title={title} note="A project that two other devices sync comes here with its files. Adding stops below 5 GB of free disk." extra={error && <span className="derr" role="alert">{error}</span>}>
+    <Switch label={title} on={projects?.automatic ?? false} disabled={busy || !projects} flip={() => void setAutomatic(!projects?.automatic)} />
+  </SettingRow>;
 }
 
 export function GeneralView(p: Props) {
@@ -56,6 +68,7 @@ export function GeneralView(p: Props) {
     </Group>
     <Group title="Files">
       {desktop && <SyncPreference kind="projects" />}
+      {capabilities.auto_projects && <AutoProjects />}
       {desktop && capabilities.native_files && <SettingRow title="Save files to" note={s.save_folder ?? "No folder"}>
         <span>
           {s.save_folder_picked && <Button look="quiet" id="useDownloads" disabled={!idle} onClick={p.useDownloads}>Use Downloads</Button>}

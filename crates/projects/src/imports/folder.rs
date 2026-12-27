@@ -6,6 +6,10 @@ use beep_proto::MachineFolder;
 use std::time::Duration;
 
 /// What the listing script prints before each line it means.
+/// A script line that removes the mark sync leaves from `$d` when it is all the folder holds,
+/// which [`script`] calls empty and git and `ls` do not.
+pub(super) const DROP_LONE_MARK: &str = "[ -f \"$d/.beep-sync\" ] && [ ! -L \"$d/.beep-sync\" ] && \
+     [ \"$(ls -A \"$d\" 2>/dev/null)\" = .beep-sync ] && rm -f \"$d/.beep-sync\"\n";
 const MARK: &str = "BEEP_FOLDER:";
 /// The most folders one listing names.
 const MAX_FOLDERS: u32 = 500;
@@ -128,6 +132,7 @@ pub fn script(folder: &FolderPath, depth: u8) -> String {
          \x20   printf '{MARK} full\\n'\n\
          \x20 else\n\
          \x20   for f in \"$p\"/* \"$p\"/.[!.]* \"$p\"/..?*; do\n\
+         \x20     if [ \"$f\" = \"$p/.beep-sync\" ] && [ -f \"$f\" ] && [ ! -L \"$f\" ]; then continue; fi\n\
          \x20     if [ -e \"$f\" ] || [ -L \"$f\" ]; then printf '{MARK} full\\n'; break; fi\n\
          \x20   done\n\
          \x20 fi\n\

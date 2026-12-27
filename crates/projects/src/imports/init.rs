@@ -1,6 +1,6 @@
 //! Making a folder a new git repository on a machine.
 
-use super::ImportError;
+use super::{ImportError, folder::DROP_LONE_MARK};
 use crate::{Shell, quote};
 use std::time::Duration;
 
@@ -40,6 +40,7 @@ pub async fn init(shell: &dyn Shell, machine: &str, folder: &str) -> Result<(), 
 fn init_script(folder: &str) -> String {
     format!(
         "d={folder}\n\
+         {DROP_LONE_MARK}\
          if [ -n \"$(ls -A \"$d\" 2>/dev/null)\" ]; then\n\
          \x20 printf '\\n{MARK} occupied\\n'\n\
          elif ! command -v git >/dev/null 2>&1; then\n\
@@ -50,3 +51,7 @@ fn init_script(folder: &str) -> String {
         folder = quote(folder),
     )
 }
+
+#[cfg(test)]
+#[path = "../tests/imports_init.rs"]
+mod tests;

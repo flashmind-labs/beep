@@ -4,9 +4,10 @@ use super::store::row;
 use crate::{
     desk::{Desk, Seen},
     error::{FleetError, Result},
+    last_copy::{Safe, Why},
     records::{
-        Place, ProjectRecord, Stored, WRITES, find_project, now_ms, place_key, project_key,
-        projects, read, sync_checkouts, write,
+        HeldSync, Place, ProjectRecord, Stored, SyncChange, WRITES, change_sync, find_project,
+        now_ms, place_key, project_key, projects, read, sync_checkouts, write,
     },
 };
 use beep_mesh::Key;
@@ -31,7 +32,7 @@ const LAST_MACHINE: &str = "A project stays on at least one machine.";
 
 /// What `folder` holds on the online machine `seen`, with its path as the node there spells it:
 /// the sh of Git for Windows says `/c/Users/me`, and the node reads `C:\Users\me`.
-async fn look_at(seen: &Seen, folder: &str) -> Result<(FolderPath, MachineFolder)> {
+pub(super) async fn look_at(seen: &Seen, folder: &str) -> Result<(FolderPath, MachineFolder)> {
     let name = &seen.machine.name;
 
     if !seen.machine.online {
@@ -51,7 +52,7 @@ async fn look_at(seen: &Seen, folder: &str) -> Result<(FolderPath, MachineFolder
 /// Beep's sync would wait on Syncthing, so nothing would ever arrive. The node there reads the
 /// folder before its ignore rules gain it, so it is made first. A project set to use Syncthing
 /// is refused instead, before anything is made.
-async fn make_and_leave_syncthing(
+pub(super) async fn make_and_leave_syncthing(
     desk: &Desk,
     seen: &Seen,
     asked: &FolderPath,
@@ -99,7 +100,7 @@ async fn make_and_leave_syncthing(
 /// one with files and no `.git`: the history arrives and the files stay as they are, local
 /// changes where they differ. A folder without Git merges every file into every machine, so
 /// its folder starts empty. Says whether the others have to fill it.
-fn takes(desk: &Desk, stored: &Stored, there: &MachineFolder) -> Result<bool> {
+pub(super) fn takes(desk: &Desk, stored: &Stored, there: &MachineFolder) -> Result<bool> {
     let Some(origin) = there.origin.as_deref() else {
         if there.exists && !there.empty && stored.record.url.is_empty() {
             return Err(FleetError::refused(format!(
@@ -266,21 +267,64 @@ impl Desk {
     /// machine is refused: a project stays on at least one.
     ///
     /// With `delete_folder`, the folder there is deleted too, once its node has stopped syncing
-    /// it, so the delete never reaches the others. Says what became of it then.
+    /// it, so the delete never reaches the others, and only when another machine surely has its
+    /// files. Says what became of it then. A folder that holds what sync does not carry is
+    /// deleted only with the `confirm` [`Desk::delete_check`] gave for that list; without it
+    /// nothing is done, and the error lists it.
     pub async fn remove_from_machine(
         &self,
         project: &str,
         machine: &str,
         delete_folder: bool,
+        confirm: Option<&str>,
     ) -> Result<Option<String>> {
         let id: EndpointId = machine.parse().map_err(|_| ImportError::NoSuchMachine)?;
+        let checked = match delete_folder {
+            true => self.check_before_delete(project, id, confirm).await?,
+            false => None,
+        };
         let (name, left) = self.leave(project, id).await?;
 
-        if !delete_folder {
+        Ok(match checked {
+            None => None,
+            Some(Err(why)) => Some(self.kept(id, &left, &why)),
+            Some(Ok(safe)) => Some(self.delete_left_folder(&name, id, &left, safe).await),
+        })
+    }
+
+    /// Whether the folder `project` has on `id` may be deleted, looked at before anything is
+    /// written; `None` when it is not on it, which `leave` says.
+    async fn check_before_delete(
+        &self,
+        project: &str,
+        id: EndpointId,
+        confirm: Option<&str>,
+    ) -> Result<Option<std::result::Result<Safe, Why>>> {
+        let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+        let Some(place) = stored.places.get(&id) else {
             return Ok(None);
+        };
+
+        if let Some(why) = self.folder_refused(&stored.name, id, &place.folder).await {
+            return Ok(Some(Err(why)));
         }
 
-        Ok(Some(self.delete_left_folder(&name, id, &left).await))
+        let checked = self
+            .check_last_copy(&stored.name, id, &place.folder, true)
+            .await;
+
+        if let Ok(safe) = &checked
+            && safe.confirm().as_deref() != confirm
+            && safe.confirm().is_some()
+        {
+            return Err(FleetError::refused(format!(
+                "Nothing was removed. Only {} has these, and they would be deleted:\n{}",
+                self.mesh.name_of(id),
+                safe.lines().join("\n")
+            )));
+        }
+
+        Ok(Some(checked))
     }
 
     /// Takes `project` off `machine` in the records; gives its name and the folder it had there.
@@ -305,20 +349,19 @@ impl Desk {
             return Err(FleetError::refused(LAST_MACHINE));
         }
 
-        let key = Key::Sync(stored.name.clone());
-
-        if self.mesh.get(&key).is_some() {
-            let Some(mut spec) = read::<SyncSpec>(&self.mesh, &key) else {
-                return Err(FleetError::refused(
-                    "A newer Beep wrote this project's sync. Update Beep here first.",
-                ));
-            };
+        change_sync(&self.mesh, &stored.name, |held| match held {
+            HeldSync::Missing => Ok(SyncChange::Keep),
+            HeldSync::Unreadable => Err(FleetError::refused(
+                "A newer Beep wrote this project's sync. Update Beep here first.",
+            )),
             // A pinned project names no machine: it stays pinned.
-            if spec.folders.remove(&id).is_some() {
-                let left = (spec.folders.len() >= 2).then_some(&spec);
-                write(&self.mesh, key, left).await?;
-            }
-        }
+            HeldSync::Spec(mut spec) => Ok(match spec.folders.remove(&id) {
+                None => SyncChange::Keep,
+                Some(_) if spec.folders.len() >= 2 => SyncChange::Write(spec),
+                Some(_) => SyncChange::Delete,
+            }),
+        })
+        .await?;
 
         write::<Place>(&self.mesh, place_key(&stored.name, id), None).await?;
         Ok((stored.name, folder))
@@ -349,10 +392,17 @@ impl Desk {
         }
         write::<ProjectRecord>(&self.mesh, project_key(&stored.name), None).await?;
 
-        for key in [Key::Sync(stored.name.clone()), Key::Pin(stored.name)] {
-            if self.mesh.get(&key).is_some() {
-                self.mesh.set(key, None).await?;
-            }
+        change_sync(&self.mesh, &stored.name, |held| {
+            Ok(match held {
+                HeldSync::Missing => SyncChange::Keep,
+                HeldSync::Unreadable | HeldSync::Spec(_) => SyncChange::Delete,
+            })
+        })
+        .await?;
+        let pin = Key::Pin(stored.name);
+
+        if self.mesh.get(&pin).is_some() {
+            self.mesh.set(pin, None).await?;
         }
 
         Ok(())

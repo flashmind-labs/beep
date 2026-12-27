@@ -1222,6 +1222,7 @@ impl Bare {
             paused: false,
             rules: String::new(),
         };
+        checkouts(&self.desktop.mesh, &spec).await;
         self.desktop
             .mesh
             .set(
@@ -1232,6 +1233,24 @@ impl Bare {
             .expect("the spec is written");
         self.a.logged("from the mesh: sync proj").await;
         self.b.logged("from the mesh: sync proj").await;
+    }
+}
+
+/// Each machine `spec` names has its checkout of `proj`, as every writer of a sync record
+/// leaves it: a node acts on the record only where it has one.
+async fn checkouts(mesh: &Mesh, spec: &SyncSpec) {
+    for (machine, folder) in &spec.folders {
+        let place = Place {
+            folder: folder.clone(),
+            imported_ms: 1,
+            fork: None,
+        };
+        mesh.set(
+            Key::Project(format!("proj/{machine}")),
+            Some(place.to_bytes().expect("encodes")),
+        )
+        .await
+        .expect("the checkout is written");
     }
 }
 
@@ -2279,6 +2298,7 @@ async fn synced_pair_env(
         paused: false,
         rules: String::new(),
     };
+    checkouts(&desktop.mesh, &spec).await;
     desktop
         .mesh
         .set(

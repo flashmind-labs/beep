@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 /// What `beep-web` can do: it hosts work, and its page runs somewhere else.
-const server = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true };
+const server = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true, auto_projects: false };
 const PHONE_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 
 async function openAlone(page: Page) {

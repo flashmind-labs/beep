@@ -3,6 +3,7 @@
 //! of its owner.
 
 mod admin;
+mod auto_add;
 pub mod config;
 mod host;
 pub mod login;
@@ -12,6 +13,7 @@ mod serve;
 mod socket;
 
 pub use admin::reset_login;
+pub use auto_add::MIN_FREE;
 pub use config::Config;
 pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;

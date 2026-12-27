@@ -10,12 +10,12 @@ use crate::{
     occupancy::Occupancy,
     protocol::{Protocol, Session},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use beep_proto::node::{
     LinkRx, LinkTx,
     sync::{
         FOLDER_MISSING, Keep, PARENT_MISSING, PROTOCOL, Project, ProjectStatus, Refused, Reply,
-        Request,
+        Request, Skipped,
     },
 };
 use futures::future::join_all;
@@ -23,14 +23,18 @@ use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tokio::{sync::oneshot, task::spawn_blocking};
+use tokio::{
+    sync::oneshot,
+    task::spawn_blocking,
+    time::{Instant, sleep},
+};
 use tokio_util::task::AbortOnDropHandle;
 
 mod actor;
@@ -53,7 +57,7 @@ mod scan;
 mod syncthing;
 mod watch;
 
-use actor::{Entry, FAILED, Phase, Projects, Running, STOPPING, Source, halt};
+use actor::{Entry, FAILED, Gate, Phase, Projects, Running, STOPPING, Source, halt};
 pub(crate) use parts::{MAX_CONCURRENT_SCANS, Parts};
 use peer::SyncPool;
 pub(crate) use peer::{ALPN, serve::PeerHandler};
@@ -66,11 +70,20 @@ const RESCAN_LIMIT: Duration = Duration::from_secs(120);
 /// The projects the server last named (which, where, with which peers),
 /// kept so sync goes on while the server is down.
 const CONFIG: &str = "projects.json";
+/// How long a project dropped without `Request::DeleteIsSafe` stays listed. A desktop that
+/// does not check for another copy before it deletes the folder waits 20 s for the project to
+/// go and leaves the folder when it does not.
+const LEAVE_WAIT: Duration = Duration::from_secs(35);
+/// How long a `Request::DeleteIsSafe` waits for the drop it is for.
+const WORD_TTL: Duration = Duration::from_secs(20);
 
 /// The projects as the server last set them.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Config {
     projects: Vec<Project>,
+    /// Dropped and still listed: listed again by a start in the meantime.
+    #[serde(default)]
+    leaving: Vec<Project>,
 }
 
 struct Inner {
@@ -89,6 +102,10 @@ struct Inner {
     syncthing: Syncthing,
     /// Checks the folders against Syncthing's every so often.
     checking: Mutex<Option<AbortOnDropHandle<()>>>,
+    /// Ends the wait of each leaving project.
+    waits: Mutex<BTreeMap<String, AbortOnDropHandle<()>>>,
+    /// The projects whose next drop needs no wait, and since when.
+    words: Mutex<BTreeMap<String, Instant>>,
     /// The mesh this node is in, once it is in one: it names the projects,
     /// and its device list says who may sync them.
     mesh: Membership,
@@ -177,14 +194,7 @@ impl Syncs {
         occupancy: Occupancy,
     ) -> Result<Self> {
         fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-        let config = match fs::read(dir.join(CONFIG)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                log::warn!("starting with no synced projects: {CONFIG} is unreadable: {e}");
-                Config::default()
-            }),
-            Err(e) if e.kind() == ErrorKind::NotFound => Config::default(),
-            Err(e) => return Err(e).with_context(|| format!("reading {CONFIG}")),
-        };
+        let config = read_config(&dir)?;
         // Reading the watch budget walks `/proc`.
         let watcher = spawn_blocking(Watcher::new).await?;
         let syncs = Self {
@@ -198,13 +208,20 @@ impl Syncs {
                 projects: Projects::default(),
                 syncthing,
                 checking: Mutex::default(),
+                waits: Mutex::default(),
+                words: Mutex::default(),
                 mesh,
                 sync_pool: SyncPool::default(),
             }),
         };
 
+        // Listed before the saved list is applied, so its save keeps them.
+        for project in &config.leaving {
+            syncs.wait_out(project, Source::Saved);
+        }
+
         for refused in syncs
-            .configure_from(config.projects, Source::Direct, true)
+            .configure_from(config.projects, Source::Saved, true)
             .await
         {
             log::warn!("not syncing {}: {}", refused.project, refused.message);
@@ -305,19 +322,22 @@ impl Syncs {
         let state = &self.inner.projects;
         let _list = state.list.lock().await;
         let me = self.inner.parts.endpoint.id();
-        let dropped: Vec<String> = state
+        let named = |name: &str| projects.iter().any(|project| project.name == name);
+        let dropped: Vec<(Project, Source)> = state
             .seen()
-            .keys()
-            .filter(|name| !projects.iter().any(|project| project.name == **name))
-            .cloned()
+            .iter()
+            .filter(|(name, entry)| !named(name) && !matches!(entry.phase, Phase::Leaving(_)))
+            .map(|(_, entry)| (entry.project.clone(), entry.from))
             .collect();
-        // Each project halts and loads on its own, all together.
-        let dropping = join_all(dropped.iter().map(|name| self.drop_project(name)));
+        let mut leaving = state.leaving();
+        leaving.retain(|project| !named(&project.name));
+        // The projects halt and load all together.
+        let dropping = self.drop_projects(&dropped);
         let loading = join_all(projects.into_iter().map(|mut project| {
             project.peers.retain(|peer| peer.id != me);
             self.load_project(project, from, keep)
         }));
-        let (_, loaded) = futures::join!(dropping, loading);
+        let (gates, loaded) = futures::join!(dropping, loading);
         let mut refused = Vec::new();
         let mut kept = Vec::new();
 
@@ -326,33 +346,169 @@ impl Syncs {
             refused.extend(no);
         }
 
-        // A node that stops refused the loads: its list stays as it was.
+        // A node that stops refused the loads: its list stays as it was, the dropped
+        // projects with it.
         if state.closing() {
             return refused;
         }
 
-        let config = Config { projects: kept };
-        let saved = serde_json::to_vec_pretty(&config)
-            .context("encoding the projects")
-            .and_then(|bytes| crate::fs::note::write(&self.inner.dir.join(CONFIG), &bytes));
-        if let Err(e) = saved {
-            log::warn!("the synced projects are not saved: {e:#}");
+        // A dataset of ignored files goes with its project, which is what a desktop asks for.
+        let (waiting, gone): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|(project, _)| {
+            let said = self.take_word(&project.name);
+            !said && beep_proto::node::sync::ignored_folder(&project.name).is_none()
+        });
+        leaving.extend(waiting.iter().map(|(project, _)| project.clone()));
+        self.save_config(&Config {
+            projects: kept,
+            leaving,
+        });
+
+        // Unlisted last: whoever waits for one to go, to delete its folder, finds nothing
+        // of it left.
+        let gone: Vec<String> = gone.into_iter().map(|(project, _)| project.name).collect();
+        state.remove(&gone);
+        for (project, from) in waiting {
+            self.wait_out(&project, from);
         }
+        drop(gates);
 
         refused
     }
 
-    /// Stops a project the list no longer names, and forgets it.
-    async fn drop_project(&self, name: &str) {
-        let state = &self.inner.projects;
-        let _gate = state.gate(name).await;
+    fn save_config(&self, config: &Config) {
+        let saved = serde_json::to_vec_pretty(config)
+            .context("encoding the projects")
+            .and_then(|bytes| crate::fs::note::write(&self.inner.dir.join(CONFIG), &bytes));
 
-        match state.take_dropped(name) {
-            Some(running) => {
-                log::debug!("sync {name}: stopping");
-                self.stop(running).await;
+        if let Err(e) = saved {
+            log::warn!("the synced projects are not saved: {e:#}");
+        }
+    }
+
+    /// Lists the stopped `project` as leaving, for `LEAVE_WAIT` from now.
+    fn wait_out(&self, project: &Project, from: Source) {
+        let wait = self.inner.projects.leave(project, from);
+        let (inner, name) = (Arc::downgrade(&self.inner), project.name.clone());
+        let ends = tokio::spawn(async move {
+            sleep(LEAVE_WAIT).await;
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let syncs = Syncs { inner };
+            syncs
+                .change("end_wait", |syncs| async move {
+                    let _list = syncs.inner.projects.list.lock().await;
+                    syncs.unlist_leaving(&name, Some(wait));
+                })
+                .await
+                .ok();
+        });
+        lock(&self.inner.waits).insert(project.name.clone(), AbortOnDropHandle::new(ends));
+    }
+
+    /// Takes the leaving project `name` off the list, the saved one first: `wait` only when
+    /// it is still in that wait. The caller holds the list.
+    fn unlist_leaving(&self, name: &str, wait: Option<u64>) {
+        let state = &self.inner.projects;
+        let is_it = state.seen().get(name).is_some_and(
+            |entry| matches!(entry.phase, Phase::Leaving(at) if wait.is_none_or(|wait| wait == at)),
+        );
+
+        if !is_it {
+            return;
+        }
+
+        match read_config(&self.inner.dir) {
+            Ok(mut config) => {
+                config.leaving.retain(|project| project.name != name);
+                self.save_config(&config);
             }
-            None => state.remove(&[name.to_owned()]),
+            Err(e) => log::warn!("the synced projects are not saved: {e:#}"),
+        }
+
+        state.remove(&[name.to_owned()]);
+    }
+
+    /// Whether a `Request::DeleteIsSafe` waits for this drop of `name`; used up by asking.
+    fn take_word(&self, name: &str) -> bool {
+        lock(&self.inner.words)
+            .remove(name)
+            .is_some_and(|since| since.elapsed() < WORD_TTL)
+    }
+
+    /// `Request::DeleteIsSafe`: ends the wait of `project`, or keeps the word for its drop,
+    /// which may not have reached this node yet.
+    pub async fn delete_is_safe(&self, project: &str) -> Result<()> {
+        let project = project.to_owned();
+        self.change("delete_is_safe", |syncs| async move {
+            let state = &syncs.inner.projects;
+            let _list = state.list.lock().await;
+
+            match state.seen().get(&project).map(|entry| entry.phase.clone()) {
+                Some(Phase::Leaving(_)) => syncs.unlist_leaving(&project, None),
+                // A word for a project this node does not list would wait for another's drop.
+                Some(_) => {
+                    lock(&syncs.inner.words).insert(project, Instant::now());
+                }
+                None => {}
+            }
+        })
+        .await
+        .map_err(anyhow::Error::msg)
+    }
+
+    /// Stops the projects the list no longer names, and forgets what was seen in their
+    /// folders. They stay listed, under the gates given back, until the caller saved a list
+    /// without them.
+    async fn drop_projects(&self, dropped: &[(Project, Source)]) -> Vec<Gate<'_>> {
+        let state = &self.inner.projects;
+        let names: Vec<String> = dropped
+            .iter()
+            .map(|(project, _)| project.name.clone())
+            .collect();
+        let gates = state.gates(names).await;
+        let mut runs: Vec<Running> = Vec::new();
+        let mut idle = Vec::new();
+
+        for (project, _) in dropped {
+            log::debug!("sync {}: stopping", project.name);
+            match state.take(&project.name) {
+                Some(running) => runs.push(running),
+                None => idle.push(project),
+            }
+        }
+        join_all(runs.into_iter().map(|running| self.stop(running))).await;
+        // One that does not run can still have what it saw on disk, which would be taken for
+        // what a folder made again holds.
+        for project in idle {
+            self.forget_dropped(project).await;
+        }
+
+        gates
+    }
+
+    async fn forget_dropped(&self, project: &Project) {
+        let folder = PathBuf::from(&project.folder);
+        // The key is of the path with its links followed, which the folder itself need not be
+        // there for.
+        let root = spawn_blocking(move || {
+            crate::fs::paths::canonicalize(&folder)
+                .ok()
+                .or_else(|| {
+                    let above = crate::fs::paths::canonicalize(folder.parent()?).ok()?;
+                    Some(above.join(folder.file_name()?))
+                })
+                .unwrap_or(folder)
+        })
+        .await;
+
+        match root {
+            Ok(root) => {
+                let key = key_of(&project.name, &root);
+                self.forget_key(&project.name, key, &self.state_file(key))
+                    .await;
+            }
+            Err(e) => log::warn!("the state of {} stays: {e}", project.name),
         }
     }
 
@@ -366,6 +522,11 @@ impl Syncs {
     ) -> (Option<Project>, Option<Refused>) {
         let state = &self.inner.projects;
         let _gate = state.gate(&project.name).await;
+
+        // Set again after its drop: a word for that drop says nothing of the next one.
+        if state.is(&project, |phase| matches!(phase, Phase::Leaving(_))) {
+            lock(&self.inner.words).remove(&project.name);
+        }
 
         if let Some(shared) = state.keep(&project, from) {
             log::debug!("sync {}: keeps running, peers and pause set", project.name);
@@ -484,9 +645,15 @@ impl Syncs {
         let (root, made) = spawn_blocking(move || {
             let folders = match from {
                 Source::Mesh => folders.everywhere(),
-                Source::Direct => folders,
+                Source::Direct | Source::Saved => folders,
             };
             let made = match &ignored {
+                _ if from == Source::Saved => {
+                    let gone = !Path::new(&folder).try_exists().unwrap_or(true);
+                    ensure!(!gone, "{FOLDER_MISSING}: {folder}");
+
+                    false
+                }
                 Some(scope) => scope.prepare(&folders)?,
                 None => make_missing(&folders, &folder)?,
             };
@@ -772,6 +939,16 @@ impl Syncs {
             .collect()
     }
 
+    /// [`Self::status`] for who takes a missing project for one this node let go: an error
+    /// while the node stops, as its list is emptied then.
+    pub(crate) fn listed(&self) -> Result<Vec<ProjectStatus>> {
+        let projects = self.status();
+        // Read after the list: it is emptied only once this is set.
+        ensure!(!self.inner.projects.closing(), STOPPING);
+
+        Ok(projects)
+    }
+
     /// Wakes when a project is added, removed or changes phase. A status
     /// change inside a running project rings the `sync` topic instead.
     pub(crate) fn changes(&self) -> SyncChanges {
@@ -836,6 +1013,14 @@ impl Syncs {
             .with_context(|| format!("{project} stopped syncing"))
     }
 
+    /// What `project`'s rules leave out, at most `limit` paths.
+    pub async fn skipped(&self, project: &str, limit: u32) -> Result<Skipped> {
+        let Some(shared) = self.project(project) else {
+            bail!("{project} is not synced on this machine");
+        };
+        shared.skipped(limit).await
+    }
+
     /// Starts `project` over in the folder now at its path, with its
     /// ignored-folder datasets: each stops, forgets what it saw, as one
     /// turned off does, and starts again from a fresh scan that fetches what
@@ -845,6 +1030,9 @@ impl Syncs {
         let project = project.to_owned();
         self.change("start_over", move |syncs| async move {
             let state = &syncs.inner.projects;
+            // Before any gate, as every change that takes several: a configure holds some
+            // while it waits for others.
+            let _list = state.list.lock().await;
             // Listed in any phase: a change that waits may have stopped one.
             let names: Vec<String> = state
                 .seen()
@@ -949,6 +1137,18 @@ impl Syncs {
     }
 }
 
+/// The saved list in `dir`; an empty one when there is none, or it does not read.
+fn read_config(dir: &Path) -> Result<Config> {
+    Ok(match fs::read(dir.join(CONFIG)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            log::warn!("starting with no synced projects: {CONFIG} is unreadable: {e}");
+            Config::default()
+        }),
+        Err(e) if e.kind() == ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(e).with_context(|| format!("reading {CONFIG}")),
+    })
+}
+
 /// Checks the folders against Syncthing's whenever it changes one, and at
 /// least every minute, while the syncs live. A folder Syncthing resumes is
 /// taken away from Beep's sync at once; Syncthing does not wait for that.
@@ -1029,7 +1229,7 @@ async fn answer(syncs: &Syncs, request: Request) -> Result<Reply> {
             addr: syncs.addr(),
         },
         Request::Status {} => Reply::Status {
-            projects: syncs.status(),
+            projects: syncs.listed()?,
         },
         Request::Resolve {
             project,
@@ -1038,6 +1238,13 @@ async fn answer(syncs: &Syncs, request: Request) -> Result<Reply> {
         } => {
             syncs.resolve(&project, &path, keep).await?;
             Reply::Resolved {}
+        }
+        Request::Skipped { project, limit } => Reply::Skipped {
+            skipped: syncs.skipped(&project, limit).await?,
+        },
+        Request::DeleteIsSafe { project } => {
+            syncs.delete_is_safe(&project).await?;
+            Reply::DeleteNoted {}
         }
         Request::Rescan { project } => Reply::Rescanned {
             status: syncs.rescan(&project).await?,

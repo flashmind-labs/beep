@@ -39,6 +39,7 @@ import { ensureHome } from "../../parts/center/refresh.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, EmptyPanel } from "../../ui/kit.tsx";
 import { openTeamJoin } from "./teamjoin.tsx";
+import { WebSync } from "./web-sync.tsx";
 import { readHomeSessionsIfStale } from "../center/homesessions.ts";
 
 let focusComposer = false;
@@ -168,6 +169,7 @@ export const projectsView: CenterView<"projects"> = {
 
       // A phone's top bar has no room for them: they go in the menu.
       const forges = forgeLinks(p.url, runs.hosts(localProjectId(p.name)));
+      tools.push(<WebSync key="websync" project={p.name} places={p.imported ? p.machines.map(machine => machine.id).join(" ") : null} />);
 
       for (const f of isMobile() ? [] : forges) {
         tools.push(<Button key={`forge:${f.url}`} small title={f.url} onClick={() => openUrl(f.url)}>{f.label}</Button>);

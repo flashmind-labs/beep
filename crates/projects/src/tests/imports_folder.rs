@@ -251,3 +251,30 @@ fn a_linked_folder_is_read_as_the_real_one() {
     };
     assert_eq!(seen.path, home.join("real/app").to_string_lossy());
 }
+
+/// What Beep's sync leaves in a folder it was taken off does not fill it: the mark alone.
+#[test]
+fn a_folder_with_only_the_sync_mark_is_empty() {
+    let home = tempfile::tempdir().expect("a folder");
+    let dir = home.path().join("left");
+    std::fs::create_dir(&dir).expect("made");
+    let empty = |dir: &std::path::Path| {
+        let folder = FolderPath::parse(dir.to_str().expect("a path"))
+            .expect("a path")
+            .expect("a path");
+        match first(&run(&script(&folder, 0), home.path())) {
+            Some(Seen::Folder(folder)) => folder.empty,
+            other => panic!("{other:?}"),
+        }
+    };
+    std::fs::write(dir.join(".beep-sync"), "mark").expect("written");
+    assert!(empty(&dir));
+
+    std::fs::write(dir.join("kept.txt"), "kept").expect("written");
+    assert!(!empty(&dir));
+    // A folder by that name is someone's.
+    std::fs::remove_file(dir.join("kept.txt")).expect("removed");
+    std::fs::remove_file(dir.join(".beep-sync")).expect("removed");
+    std::fs::create_dir(dir.join(".beep-sync")).expect("made");
+    assert!(!empty(&dir));
+}

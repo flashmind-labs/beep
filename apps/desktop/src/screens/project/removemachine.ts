@@ -2,7 +2,7 @@
 // machine stops syncing the project and leaves its list; its folder stays,
 // unless the user ticks to delete it there too.
 import { invoke } from "../../ui/tauri.ts";
-import { confirmSheet, type MenuItem } from "../../ui/menu.tsx";
+import { confirmSheet, type MenuItem, type TickFound } from "../../ui/menu.tsx";
 import { state } from "../../stores/center/state.ts";
 import { removeBlock, workingIn } from "../../stores/project/removemachine-state.ts";
 import type { RunningAgent } from "../../stores/agents/running-state.ts";
@@ -15,6 +15,27 @@ export function blocked(project: string, rows: readonly WhereRow[], m: WhereRow)
   return removeBlock(project, rows, m, m.folder ? workingIn(running, m.id, m.folder) : 0);
 }
 
+/// What deleting a folder would do, as the desk answers `project_delete_check`.
+export interface FolderCheck {
+  /// Why the folder would stay, as one sentence.
+  stays: string | null;
+  /// What only that machine has, a line each.
+  onlyHere: string[];
+  /// What the delete is given to delete those too.
+  confirm: string | null;
+}
+
+/// What the ticked sheet says after looking.
+export function found(folder: string, name: string, check: FolderCheck): TickFound {
+  if (check.stays !== null) return { note: check.stays, lines: [], action: null, confirm: null };
+  const deleted = `${folder} is deleted on ${name} once it stops syncing there.`;
+
+  if (check.onlyHere.length === 0) {
+    return { note: `${deleted} The other machines keep their copies.`, lines: [], action: null, confirm: null };
+  }
+  return { note: `${deleted} Only ${name} has these, and they go with it:`, lines: check.onlyHere, action: "Delete anyway", confirm: check.confirm };
+}
+
 /// Asks, then takes `project` off `m`, and deletes its folder there when ticked.
 export function confirmRemove(project: string, m: WhereRow) {
   const folder = m.folder ? plainPath(m.folder) : "The folder";
@@ -24,11 +45,18 @@ export function confirmRemove(project: string, m: WhereRow) {
     note: `${folder} on ${m.name} stays on disk as it is.`,
     tick: {
       label: `Also delete the folder on ${m.name}`,
-      note: `${folder} is deleted on ${m.name} once it stops syncing there. The other machines keep their copies.`,
+      note: `${folder} is deleted on ${m.name} once it stops syncing there.`,
+      check: {
+        busy: `Looking at what ${folder} on ${m.name} holds, and at the other machines' copies…`,
+        run: async () => found(folder, m.name, await invoke<FolderCheck>("project_delete_check", { project, machineId: m.id })),
+      },
     },
     action: "Remove",
     dismissWhileBusy: true,
-    run: deleteFolder => invoke<string | null>("project_remove_from_machine", { project, machineId: m.id, deleteFolder }),
+    run: (deleteFolder, checked) => invoke<string | null>("project_remove_from_machine", {
+      project, machineId: m.id, deleteFolder,
+      ...(deleteFolder && checked?.confirm ? { confirm: checked.confirm } : {}),
+    }),
   });
 }
 

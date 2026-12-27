@@ -6,7 +6,7 @@ use crate::{
     desk::Desk,
     error::{FleetError, Result},
     left_folder::{normal, within},
-    records::{Place, WRITES, now_ms, place_key, read, scan},
+    records::{WRITES, now_ms, placed, read, scan},
     session_titles,
 };
 use beep_mesh::{
@@ -124,15 +124,15 @@ impl Desk {
         }
     }
 
-    /// The folder `project` has on `machine`: from its `sync/<name>` record
-    /// when that names the machine, else from the machine's place record. A
-    /// project imported on one machine at a time has only the place records.
+    /// The folder `project` has on `machine`, which has a checkout record of it: from its
+    /// `sync/<name>` record when that names the machine, else from the checkout record. A
+    /// project imported on one machine at a time has only the latter.
     fn project_folder(&self, project: &str, machine: EndpointId) -> Option<String> {
+        let place = placed(&self.mesh, project).remove(&machine)?;
+
         read::<SyncSpec>(&self.mesh, &Key::Sync(project.to_owned()))
             .and_then(|mut spec| spec.folders.remove(&machine))
-            .or_else(|| {
-                read::<Place>(&self.mesh, &place_key(project, machine)).map(|place| place.folder)
-            })
+            .or(Some(place.folder))
     }
 
     /// Deletes the records of moves that are over by now, so the mesh does

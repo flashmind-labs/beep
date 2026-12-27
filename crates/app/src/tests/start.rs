@@ -186,6 +186,7 @@ fn a_prepared_app_answers_pages_and_closes_them() {
             voice: false,
             reports: false,
             login_sessions: false,
+            auto_projects: false,
         },
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),

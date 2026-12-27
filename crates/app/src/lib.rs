@@ -17,6 +17,9 @@ pub(crate) mod palette;
 pub mod palette_store;
 pub mod platform;
 pub(crate) mod projects;
+#[cfg(test)]
+#[path = "tests/scratch_home.rs"]
+mod scratch_home;
 pub mod settings;
 mod start;
 pub mod store;

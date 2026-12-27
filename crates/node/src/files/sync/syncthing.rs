@@ -30,6 +30,9 @@ impl Syncs {
         self.change("syncthing_files", move |syncs| async move {
             let state = &syncs.inner.projects;
             let result = {
+                // Before any gate, as every change that takes several: a configure holds
+                // some while it waits for others.
+                let _list = state.list.lock().await;
                 // One change at a time on a folder, then on each project in it.
                 let _root = state.gate(&format!("syncthing {}", root.display())).await;
                 // Stop Beep before allowing Syncthing to write this checkout again.

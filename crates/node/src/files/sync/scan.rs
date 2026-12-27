@@ -208,6 +208,8 @@ fn walk_inner(
             let item = item.with_context(|| format!("listing {}", dir.display()))?;
             let Some(name) = item.file_name().to_str().map(str::to_owned) else {
                 log::debug!("skipped a name that is not UTF-8 in {}", dir.display());
+                let lossy = format!("{prefix}{}", item.file_name().to_string_lossy());
+                walked.skip(skipped, lossy, false, Rule::Other, None);
                 continue;
             };
             let path = format!("{prefix}{name}");

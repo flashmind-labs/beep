@@ -8,6 +8,7 @@ use crate::machine::env::syncthing::{
 };
 use anyhow::{Context, Result};
 use beep_proto::node::SyncthingFolder;
+use beep_proto::node::sync::HELD_BY_SYNCTHING;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
     fs,
@@ -40,7 +41,7 @@ pub struct Managed {
 impl Managed {
     /// Why Beep does not sync the folder.
     pub fn reason(&self) -> String {
-        format!("Already synced by Syncthing ({})", self.label)
+        format!("{HELD_BY_SYNCTHING} ({})", self.label)
     }
 }
 

@@ -1524,6 +1524,52 @@ async fn two_set_if_new_at_once_write_only_the_first() {
     assert_eq!(dev.mesh.get(&key), Some(b"first".to_vec()));
 }
 
+#[tokio::test]
+async fn a_swap_writes_only_over_what_was_read_deletes_included() {
+    let dev = create("desktop").await;
+    let key = project("acme/swapped");
+    let held = dev.mesh.held(&key).await.expect("read");
+    assert_eq!((held.value.as_deref(), held.stamp), (None, None));
+    assert!(
+        dev.mesh
+            .swap(key.clone(), &held, Some(b"first".to_vec()))
+            .await
+            .expect("written")
+    );
+    // What was read before that write is stale.
+    assert!(
+        !dev.mesh
+            .swap(key.clone(), &held, Some(b"second".to_vec()))
+            .await
+            .expect("answered")
+    );
+    let first = dev.mesh.held(&key).await.expect("read");
+    dev.mesh.set(key.clone(), None).await.expect("deleted");
+    assert!(
+        !dev.mesh
+            .swap(key.clone(), &first, None)
+            .await
+            .expect("answered")
+    );
+    // A create after a delete goes by the delete's stamp.
+    let deleted = dev.mesh.held(&key).await.expect("read");
+    assert!(deleted.value.is_none() && deleted.stamp.is_some());
+    assert!(
+        dev.mesh
+            .swap(key.clone(), &deleted, Some(b"again".to_vec()))
+            .await
+            .expect("written")
+    );
+    let again = dev.mesh.held(&key).await.expect("read");
+    assert!(
+        dev.mesh
+            .swap(key.clone(), &again, None)
+            .await
+            .expect("deleted")
+    );
+    assert_eq!(dev.mesh.get(&key), None);
+}
+
 type StreamHandler =
     Arc<dyn Fn(PeerStream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 

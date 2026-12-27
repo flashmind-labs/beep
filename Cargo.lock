@@ -610,7 +610,9 @@ dependencies = [
  "beep-proto",
  "bytes",
  "chrono",
+ "ctor",
  "dpi",
+ "dtor",
  "futures",
  "heck 0.5.0",
  "http",
@@ -666,7 +668,9 @@ dependencies = [
  "block2",
  "bytes",
  "cc",
+ "ctor",
  "dirs 7.0.0",
+ "dtor",
  "flashmind-llm",
  "futures",
  "gdkx11",
@@ -1051,10 +1055,14 @@ dependencies = [
  "argon2",
  "axum",
  "beep-app",
+ "beep-fleet",
  "beep-mesh",
  "beep-node",
  "beep-proto",
+ "beep-web",
  "bytes",
+ "ctor",
+ "dtor",
  "futures",
  "hex",
  "hyper",
@@ -1871,6 +1879,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea691ed9f36489d087419b8b2ba3ef27d89621380b4178c73e2445a379e4e0f4"
 dependencies = [
  "link-section",
+ "linktime-proc-macro",
 ]
 
 [[package]]
@@ -2260,6 +2269,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87"
 dependencies = [
  "dtoa",
+]
+
+[[package]]
+name = "dtor"
+version = "1.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32897cd56adfc21ae7e4d63c7dcd004bf6b0ca7817c9eb2c2ea36850f3fc9a3d"
+dependencies = [
+ "link-section",
+ "linktime-proc-macro",
 ]
 
 [[package]]
@@ -5381,9 +5400,15 @@ dependencies = [
 
 [[package]]
 name = "link-section"
-version = "0.19.4"
+version = "0.19.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d9aae57673c1a235149777a74d152f3210ebd3e3b13346d2cdb6809e566bd3c"
+checksum = "91d3c7928816ab9ebef4682f0ade7e64c74f0ecd50428cef4eeaa5aa62155307"
+
+[[package]]
+name = "linktime-proc-macro"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
 
 [[package]]
 name = "linux-raw-sys"

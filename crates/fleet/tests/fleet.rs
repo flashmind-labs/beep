@@ -3,8 +3,9 @@
 //! members of one mesh. Waits ride on `updates()` and outer timeouts; nothing sleeps.
 
 use beep_fleet::{
-    Desk, FleetError, ImportJob, Machines, MeshState, Options, RemoteOutcomeStatus, RemoteSource,
-    RepositoryRename, RepositoryRenameResult, SaveRemoteRequest, Session, StandIn, project_id,
+    Added, Desk, FleetError, ImportJob, Machines, MeshState, Options, RemoteOutcomeStatus,
+    RemoteSource, RepositoryRename, RepositoryRenameResult, SaveRemoteRequest, Session, StandIn,
+    SyncHere, Waiting, project_id, with_a_write_in_between,
 };
 use beep_mesh::{
     DeviceKind, JOIN_ALPN, Key, Mesh, PEER_ALPN, PeerClient, SessionFn, transport_config,
@@ -17,7 +18,8 @@ use beep_proto::{
         EnvReport, LinkRx, LinkTx, Open, Opened, SyncthingFolder, ToolInfo,
         agent::{DiffAsk, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
         harness::{AutoCompact, HarnessConfig, ModelCompact},
-        mesh_state::{Credential, SkillSync, StateValue, SyncSpec},
+        mesh_state::{Credential, Place, ProjectRecord, SkillSync, StateValue, SyncSpec},
+        search,
         shell::{self, Event, Request},
         skill_library,
         status::Report,
@@ -27,6 +29,7 @@ use beep_proto::{
 };
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -155,6 +158,12 @@ struct FakeNode {
     syncthing: Vec<SyncthingFolder>,
     /// What its `sync/1` says of the projects it syncs.
     synced: Vec<ProjectStatus>,
+    /// The folder its projects go in; without one it does not say.
+    projects_in: Option<&'static str>,
+    /// Set once it is told a folder may be deleted: it lists no project from then.
+    let_go: AtomicBool,
+    /// A node from before it could say how far it is: no versions, no `DeleteIsSafe`.
+    released: bool,
 }
 
 impl FakeNode {
@@ -169,20 +178,48 @@ impl FakeNode {
     /// What `command` prints: its line in `prints`, else a folder that is not there yet, else a
     /// clone that lands.
     fn prints_for(&self, command: &str) -> String {
+        // What looking before a delete runs: a mark made, and a folder that is there.
+        if command.contains("mktemp) && printf") {
+            return "BEEP:mark\t/tmp/mark\nBEEP:end\t\n".to_owned();
+        }
+
+        if command.contains("BEEP:there") {
+            return "BEEP:there\n".to_owned();
+        }
+
         if let Some((_, out)) = self.prints.iter().find(|(word, _)| command.contains(word)) {
             return (*out).to_owned();
+        }
+
+        let asked = || {
+            let word = command.lines().find_map(|line| line.strip_prefix("d="));
+            word.unwrap_or_default()
+                .replace(['\'', '"'], "")
+                .replace("$HOME", "/home/user")
+        };
+
+        // A folder asked for before an add: not there yet, on a disk with room.
+        if command.contains("BEEP_AUTO:") {
+            return format!("BEEP_AUTO: free 100000000\nBEEP_AUTO: take {}\n", asked());
         }
 
         if !command.contains("BEEP_FOLDER:") {
             return "BEEP_IMPORT: cloned\n".to_owned();
         }
 
-        let word = command.lines().find_map(|line| line.strip_prefix("d="));
-        let path = word
-            .unwrap_or_default()
-            .replace(['\'', '"'], "")
-            .replace("$HOME", "/home/user");
-        format!("BEEP_FOLDER: missing {path}\n")
+        format!("BEEP_FOLDER: missing {}\n", asked())
+    }
+
+    fn statuses(&self) -> Vec<ProjectStatus> {
+        let mut statuses = self.synced.clone();
+
+        if self.released {
+            statuses
+                .iter_mut()
+                .for_each(|status| status.versions = None);
+        }
+
+        statuses
     }
 
     async fn serve(&self, mut tx: LinkTx, mut rx: LinkRx) {
@@ -195,6 +232,15 @@ impl FakeNode {
         }
 
         match open.protocol.as_str() {
+            search::PROTOCOL => {
+                let (Ok(Some(search::Request::Get {})), Some(folder)) =
+                    (rx.recv::<search::Request>().await, self.projects_in)
+                else {
+                    return;
+                };
+                let folder = folder.to_owned();
+                tx.send(&search::Reply::Folder { folder }).await.ok();
+            }
             skill_library::PROTOCOL => {
                 let Some(reads) = &self.skill_reads else {
                     return;
@@ -256,10 +302,25 @@ impl FakeNode {
             }
             "sync/1" => match rx.recv::<sync::Request>().await {
                 Ok(Some(sync::Request::Status {})) => {
-                    let reply = sync::Reply::Status {
-                        projects: self.synced.clone(),
+                    let projects = match self.let_go.load(Ordering::SeqCst) {
+                        true => Vec::new(),
+                        false => self.statuses(),
                     };
-                    tx.send(&reply).await.ok();
+                    tx.send(&sync::Reply::Status { projects }).await.ok();
+                }
+                Ok(Some(sync::Request::Rescan { project })) => {
+                    let found = self.statuses().into_iter().find(|s| s.name == project);
+                    if let Some(status) = found {
+                        tx.send(&sync::Reply::Rescanned { status }).await.ok();
+                    }
+                }
+                Ok(Some(sync::Request::Skipped { .. })) => {
+                    let skipped = sync::Skipped::default();
+                    tx.send(&sync::Reply::Skipped { skipped }).await.ok();
+                }
+                Ok(Some(sync::Request::DeleteIsSafe { .. })) if !self.released => {
+                    self.let_go.store(true, Ordering::SeqCst);
+                    tx.send(&sync::Reply::DeleteNoted {}).await.ok();
                 }
                 // Logged with the commands, so a test sees it came before the folder was made.
                 Ok(Some(sync::Request::SyncthingFiles { folder, enabled })) => {
@@ -1978,14 +2039,8 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         others.push(dev);
     }
 
-    let fakes = [
-        Arc::new(FakeNode::default()),
-        Arc::new(FakeNode::default()),
-        Arc::new(FakeNode {
-            prints: vec![("cygpath", "BEEP_RM: deleted\n")],
-            ..FakeNode::default()
-        }),
-    ];
+    let listing = || node_that_lists(vec![listed("acme/widget")]);
+    let fakes = [listing(), listing(), listing()];
     let devs = [&f.build, &others[0], &others[1]];
     let nodes: Vec<(&Dev, &Arc<FakeNode>)> = devs.iter().copied().zip(fakes.iter()).collect();
     let studio = desk(&f.studio, &nodes).await;
@@ -2025,7 +2080,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         .and_then(|row| row.folder)
         .expect("its folder");
     let said = studio
-        .remove_from_machine("ACME/widget", &others[1].id.to_string(), true)
+        .remove_from_machine("ACME/widget", &others[1].id.to_string(), true, None)
         .await
         .expect("it is removed");
     assert_eq!(said, Some(format!("Deleted {folder} on mini-box.")));
@@ -2034,7 +2089,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
             .lock()
             .expect("log")
             .iter()
-            .filter(|command| command.contains("cygpath"))
+            .filter(|command| command.contains("BEEP_RM:"))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -2050,7 +2105,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
 
     // Off one of two: nothing left to sync with, so the record goes. Its folder stays.
     let said = studio
-        .remove_from_machine("acme/widget", &others[0].id.to_string(), false)
+        .remove_from_machine("acme/widget", &others[0].id.to_string(), false, None)
         .await
         .expect("it is removed");
     assert_eq!(said, None);
@@ -2072,12 +2127,12 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         Ok(_) => panic!("it was not refused"),
     };
     let said = studio
-        .remove_from_machine("acme/widget", &f.build.id.to_string(), true)
+        .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
         .await;
     assert_eq!(refused(said), "A project stays on at least one machine.");
     assert!(deletes(&fakes[0]).is_empty());
     let said = studio
-        .remove_from_machine("acme/widget", &others[0].id.to_string(), false)
+        .remove_from_machine("acme/widget", &others[0].id.to_string(), false, None)
         .await;
     assert_eq!(refused(said), "acme/widget is not on mac-box.");
     assert_eq!(on(&studio).await, vec![f.build.id]);
@@ -2814,6 +2869,21 @@ async fn a_move_is_asked_for_in_the_mesh_and_refused_in_plain_words_when_it_cann
         )
         .await
         .expect("the spec is written");
+    for (dev, folder) in [(&f.build, "/srv/build/app"), (&second, "/Users/me/app")] {
+        let place = Place {
+            folder: folder.to_owned(),
+            imported_ms: 1,
+            fork: None,
+        };
+        f.studio
+            .mesh
+            .set(
+                place_key("acme/app", dev),
+                Some(place.to_bytes().expect("encodes")),
+            )
+            .await
+            .expect("written");
+    }
     let s1 = SessionId::from("s1");
     let ask = |agent: &'static str, cwd: &'static str| MoveAsk {
         agent,
@@ -4542,4 +4612,1090 @@ async fn project_remote_updates_online_checkouts_before_writing_mesh_change() {
 
     // Neither shell write saw the mesh `RemoteChange` yet, so nodes cannot race `.git/config`.
     assert_eq!(*observed_during_apply.lock().unwrap(), vec![0, 1]);
+}
+
+/// A device that adds synced projects on its own, and two that sync them: the desk reads and
+/// writes the first one's copy of the mesh.
+struct Adding {
+    studio: Dev,
+    web: Dev,
+    a: Dev,
+    b: Dev,
+}
+
+const WIDGET: &str = "acme/widget";
+/// Enough, as a probe of a fake node answers.
+const NEEDED: u64 = 1024;
+
+async fn adding() -> Adding {
+    let studio = create("Studio").await;
+    let web = join(&studio, DeviceKind::Desktop, "web-box").await;
+    let a = join(&studio, DeviceKind::Node, "a-box").await;
+    let b = join(&studio, DeviceKind::Node, "b-box").await;
+
+    for dev in [&a, &b] {
+        until(&web.mesh, |m| online(m, dev.id)).await;
+    }
+
+    Adding { studio, web, a, b }
+}
+
+fn web_node() -> Arc<FakeNode> {
+    Arc::new(FakeNode {
+        projects_in: Some("/home/user"),
+        ..FakeNode::default()
+    })
+}
+
+impl Adding {
+    /// A desk on the web device, whose own node is `node`.
+    async fn desk(&self, node: &Arc<FakeNode>) -> Desk {
+        desk(&self.web, &[(&self.web, node)]).await
+    }
+
+    async fn put<T: StateValue>(&self, key: Key, value: Option<&T>) {
+        let bytes = value.map(|value| value.to_bytes().expect("encodes"));
+        self.web.mesh.set(key, bytes).await.expect("written");
+    }
+
+    /// `name`'s record, with a checkout on each of `on`.
+    async fn project(&self, name: &str, on: &[(&Dev, &str)]) {
+        let record = ProjectRecord {
+            url: format!("https://github.com/{name}"),
+            ..ProjectRecord::default()
+        };
+        self.put(Key::Project(name.to_owned()), Some(&record)).await;
+
+        for (dev, folder) in on {
+            let place = Place {
+                folder: (*folder).to_owned(),
+                imported_ms: 1,
+                fork: None,
+            };
+            self.put(place_key(name, dev), Some(&place)).await;
+        }
+    }
+
+    async fn sync(&self, name: &str, on: &[(&Dev, &str)]) {
+        let spec = SyncSpec {
+            folders: on
+                .iter()
+                .map(|(dev, folder)| (dev.id, (*folder).to_owned()))
+                .collect(),
+            ..SyncSpec::default()
+        };
+        self.put(Key::Sync(name.to_owned()), Some(&spec)).await;
+    }
+
+    /// Synced between `a` and `b`.
+    async fn synced(&self, name: &str) {
+        let on = [(&self.a, "/srv/a"), (&self.b, "/srv/b")];
+        self.project(name, &on).await;
+        self.sync(name, &on).await;
+    }
+
+    fn spec(&self, name: &str) -> Option<SyncSpec> {
+        self.web
+            .mesh
+            .get(&Key::Sync(name.to_owned()))
+            .map(|bytes| SyncSpec::from_bytes(&bytes).expect("a spec reads"))
+    }
+
+    fn named(&self, name: &str) -> Vec<EndpointId> {
+        self.spec(name)
+            .map(|spec| spec.folders.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    fn placed(&self, name: &str) -> Option<String> {
+        self.web
+            .mesh
+            .get(&place_key(name, &self.web))
+            .map(|bytes| Place::from_bytes(&bytes).expect("a place reads").folder)
+    }
+
+    /// Every record of the mesh with when it was written: the same when nothing wrote.
+    fn written(&self) -> Vec<(Key, Vec<u8>, (u64, EndpointId))> {
+        let mut all = self.web.mesh.scan_stamped("project/");
+        all.extend(self.web.mesh.scan_stamped("sync/"));
+        all
+    }
+}
+
+fn place_key(name: &str, dev: &Dev) -> Key {
+    Key::Project(format!("{name}/{}", dev.id))
+}
+
+fn ids<const N: usize>(devs: [&Dev; N]) -> Vec<EndpointId> {
+    let mut ids: Vec<EndpointId> = devs.iter().map(|dev| dev.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn a_machine_the_sync_names_without_a_checkout_is_not_shown() {
+    let f = adding().await;
+    let on = [(&f.a, "/srv/a"), (&f.b, "/srv/b")];
+    f.project(WIDGET, &on[..1]).await;
+    f.sync(WIDGET, &on).await;
+    let desk = f.desk(&web_node()).await;
+    let a = f.a.id.to_string();
+
+    let detail = desk.sync_detail(WIDGET).await.expect("a detail");
+    let shown: Vec<_> = detail
+        .machines
+        .iter()
+        .map(|machine| machine.sync.machine_id.clone())
+        .collect();
+    assert_eq!(shown, std::slice::from_ref(&a));
+    let listed = desk.sync().await;
+    assert_eq!(listed[0].machines.len(), 1, "{listed:?}");
+}
+
+/// A removal that crossed an add on this device leaves it with a checkout no sync takes in.
+#[tokio::test]
+async fn a_checkout_the_sync_leaves_out_is_told_and_sync_here_repairs_it() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    assert_eq!(desk.unsynced_here(), BTreeSet::new());
+
+    for record in [Some([(&f.a, "/srv/a"), (&f.b, "/srv/b")]), None] {
+        match record {
+            Some(on) => f.sync(WIDGET, &on).await,
+            None => f.put::<SyncSpec>(Key::Sync(WIDGET.to_owned()), None).await,
+        }
+        assert_eq!(desk.unsynced_here(), BTreeSet::from([WIDGET.to_owned()]));
+
+        let said = desk.sync_here(WIDGET, SyncHere::Default, NEEDED).await;
+
+        assert_eq!(said.map_err(|failed| failed.left), Ok(Added::Done));
+        assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+        assert_eq!(desk.unsynced_here(), BTreeSet::new());
+    }
+}
+
+/// A project on this device alone needs no sync record.
+#[tokio::test]
+async fn a_project_only_here_is_not_told_as_left_out() {
+    let f = adding().await;
+    f.project(WIDGET, &[(&f.web, "/home/user/w")]).await;
+    let desk = f.desk(&web_node()).await;
+
+    assert_eq!(desk.unsynced_here(), BTreeSet::new());
+}
+
+async fn offered(desk: &Desk) -> Vec<(String, Option<Waiting>)> {
+    desk.synced_elsewhere(&BTreeSet::new())
+        .await
+        .expect("read")
+        .into_iter()
+        .map(|candidate| (candidate.project, candidate.waiting))
+        .collect()
+}
+
+async fn added(desk: &Desk, name: &str) -> Added {
+    desk.add_synced(name, NEEDED)
+        .await
+        .unwrap_or_else(|failed| panic!("{}", failed.error))
+}
+
+#[tokio::test]
+async fn a_project_two_devices_sync_is_added_with_its_files() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+
+    let candidates = desk.synced_elsewhere(&BTreeSet::new()).await.expect("read");
+    let [candidate] = candidates.as_slice() else {
+        panic!("{} candidates", candidates.len());
+    };
+    assert_eq!(candidate.folder, "/home/user/acme/widget");
+    assert_eq!(candidate.waiting, None);
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+
+    // Its files come by the sync: it is named with its folder, and has its checkout.
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+    assert_eq!(f.placed(WIDGET).as_deref(), Some("/home/user/acme/widget"));
+    assert_eq!(desk.here(), BTreeSet::from([WIDGET.to_owned()]));
+    assert_eq!(offered(&desk).await, []);
+}
+
+#[tokio::test]
+async fn a_project_on_one_device_is_not_added() {
+    let f = adding().await;
+    let desk = f.desk(&web_node()).await;
+    f.project(WIDGET, &[(&f.a, "/srv/a")]).await;
+    assert_eq!(offered(&desk).await, []);
+    f.sync(WIDGET, &[(&f.a, "/srv/a")]).await;
+    assert_eq!(offered(&desk).await, []);
+    // Two named, one with no checkout any more.
+    f.sync(WIDGET, &[(&f.a, "/srv/a"), (&f.b, "/srv/b")]).await;
+    assert_eq!(offered(&desk).await, []);
+
+    let before = f.written();
+    assert_eq!(added(&desk, WIDGET).await, Added::NotNow);
+    assert_eq!(f.written(), before);
+}
+
+#[tokio::test]
+async fn a_paused_or_pinned_project_is_not_added() {
+    let f = adding().await;
+    let desk = f.desk(&web_node()).await;
+    f.synced(WIDGET).await;
+    let mut paused = f.spec(WIDGET).expect("a spec");
+    paused.paused = true;
+
+    for spec in [paused, SyncSpec::default()] {
+        f.put(Key::Sync(WIDGET.to_owned()), Some(&spec)).await;
+        assert_eq!(offered(&desk).await, []);
+        let before = f.written();
+        assert_eq!(added(&desk, WIDGET).await, Added::NotNow);
+        assert_eq!(f.written(), before);
+    }
+}
+
+#[tokio::test]
+async fn a_removed_device_does_not_count() {
+    let f = adding().await;
+    let desk = f.desk(&web_node()).await;
+    f.synced(WIDGET).await;
+    assert_eq!(offered(&desk).await.len(), 1);
+
+    f.studio.mesh.remove(f.b.id).await.expect("removed");
+    until(&f.web.mesh, |m| !m.is_member(f.b.id)).await;
+
+    assert_eq!(offered(&desk).await, []);
+    assert_eq!(added(&desk, WIDGET).await, Added::NotNow);
+}
+
+#[tokio::test]
+async fn a_folder_with_files_is_left_alone() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let node = Arc::new(FakeNode {
+        prints: vec![("BEEP_AUTO:", "BEEP_AUTO: free 100000000\nBEEP_AUTO: keep\n")],
+        projects_in: Some("/home/user"),
+        ..FakeNode::default()
+    });
+    let desk = f.desk(&node).await;
+    let before = f.written();
+
+    assert_eq!(
+        offered(&desk).await,
+        [(WIDGET.to_owned(), Some(Waiting::NeedsFolder))]
+    );
+    assert_eq!(added(&desk, WIDGET).await, Added::NeedsFolder);
+    assert_eq!(f.written(), before);
+    let ran = node.ran.lock().expect("log");
+    assert!(
+        !ran.iter().any(|command| command.contains("mkdir")),
+        "{ran:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_inside_another_project_or_that_holds_one_is_left_alone() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+
+    for other in ["/home/user/acme", "/home/user/acme/widget/vendor"] {
+        f.project("acme/other", &[(&f.web, other)]).await;
+        assert_eq!(
+            offered(&desk).await,
+            [(WIDGET.to_owned(), Some(Waiting::NeedsFolder))],
+            "{other}"
+        );
+        assert_eq!(added(&desk, WIDGET).await, Added::NeedsFolder);
+        assert_eq!(f.placed(WIDGET), None);
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_say_its_projects_folder_adds_nothing() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&Arc::new(FakeNode::default())).await;
+    let before = f.written();
+
+    assert_eq!(offered(&desk).await, []);
+    let failed = desk.add_synced(WIDGET, NEEDED).await.expect_err("it waits");
+    assert!(!failed.left);
+    assert_eq!(f.written(), before);
+}
+
+#[tokio::test]
+async fn a_disk_with_too_little_room_adds_nothing() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    let before = f.written();
+
+    let said = desk.add_synced(WIDGET, u64::MAX).await;
+
+    assert_eq!(said.map_err(|failed| failed.left), Ok(Added::LowSpace));
+    assert_eq!(f.written(), before);
+}
+
+#[tokio::test]
+async fn a_project_syncthing_keeps_everywhere_waits() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let held = Arc::new(FakeNode {
+        synced: vec![ProjectStatus {
+            name: WIDGET.to_owned(),
+            folder: "/srv/a".to_owned(),
+            state: SyncState::Failed,
+            files: 0,
+            bytes: 0,
+            pending: 0,
+            conflicts: Vec::new(),
+            rescan_secs: None,
+            hint: None,
+            error: Some("Already synced by Syncthing (share)".to_owned()),
+            paused: false,
+            progress: None,
+            waiting: Vec::new(),
+            git_only: false,
+            versions: None,
+        }],
+        ..FakeNode::default()
+    });
+    let node = web_node();
+    let one = desk(&f.web, &[(&f.web, &node), (&f.a, &held)]).await;
+    assert_eq!(offered(&one).await, [(WIDGET.to_owned(), None)]);
+
+    let both = desk(&f.web, &[(&f.web, &node), (&f.a, &held), (&f.b, &held)]).await;
+    let waiting = Waiting::SyncOff {
+        machines: ids([&f.a, &f.b]),
+    };
+    let mut said = offered(&both).await;
+    let Some((_, Some(Waiting::SyncOff { machines }))) = said.first_mut() else {
+        panic!("{said:?}");
+    };
+    machines.sort();
+    assert_eq!(said, [(WIDGET.to_owned(), Some(waiting))]);
+}
+
+#[tokio::test]
+async fn a_project_in_had_is_not_added() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+
+    let had = BTreeSet::from([WIDGET.to_owned()]);
+
+    assert!(desk.synced_elsewhere(&had).await.expect("read").is_empty());
+}
+
+#[tokio::test]
+async fn an_add_does_not_put_back_a_device_being_removed() {
+    let f = adding().await;
+    let x = join(&f.studio, DeviceKind::Node, "x-box").await;
+    until(&f.web.mesh, |m| online(m, x.id)).await;
+    let on = [(&f.a, "/srv/a"), (&f.b, "/srv/b"), (&x, "/srv/x")];
+    f.project(WIDGET, &on).await;
+    // The first half of a removal of `x`: out of the sync, its checkout not yet gone.
+    f.sync(WIDGET, &on[..2]).await;
+    let desk = f.desk(&web_node()).await;
+
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+}
+
+#[tokio::test]
+async fn sync_here_does_not_put_back_a_device_being_removed() {
+    let f = adding().await;
+    let x = join(&f.studio, DeviceKind::Node, "x-box").await;
+    until(&f.web.mesh, |m| online(m, x.id)).await;
+    let on = [(&f.a, "/srv/a"), (&x, "/srv/x")];
+    f.project(WIDGET, &on).await;
+    f.sync(WIDGET, &on[..1]).await;
+    let desk = f.desk(&web_node()).await;
+
+    let said = desk.sync_here(WIDGET, SyncHere::Default, NEEDED).await;
+
+    assert_eq!(said.map_err(|failed| failed.left), Ok(Added::Done));
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a]));
+}
+
+#[tokio::test]
+async fn sync_here_takes_a_project_on_one_device() {
+    let f = adding().await;
+    f.project(WIDGET, &[(&f.a, "/srv/a")]).await;
+    let desk = f.desk(&web_node()).await;
+
+    let said = desk.sync_here(WIDGET, SyncHere::Default, NEEDED).await;
+
+    assert_eq!(said.map_err(|failed| failed.left), Ok(Added::Done));
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a]));
+}
+
+#[tokio::test]
+async fn two_devices_adding_at_once_both_sync() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    // Another device's write, made without this one's, came last.
+    let other = join(&f.studio, DeviceKind::Desktop, "web-two").await;
+    until(&f.web.mesh, |m| online(m, other.id)).await;
+    let on = [(&f.a, "/srv/a"), (&f.b, "/srv/b"), (&other, "/srv/other")];
+    f.project(WIDGET, &on).await;
+    f.sync(WIDGET, &on).await;
+
+    desk.keep_in_sync().await.expect("kept");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b, &other]));
+    let spec = f.spec(WIDGET).expect("a spec");
+    assert_eq!(spec.folders[&f.web.id], "/home/user/acme/widget");
+}
+
+#[tokio::test]
+async fn a_half_written_removal_is_not_undone() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    // `b` is taken off: out of the sync, its checkout not yet gone.
+    f.sync(
+        WIDGET,
+        &[(&f.a, "/srv/a"), (&f.web, "/home/user/acme/widget")],
+    )
+    .await;
+    let before = f.written();
+
+    desk.keep_in_sync().await.expect("kept");
+
+    assert_eq!(f.written(), before);
+}
+
+#[tokio::test]
+async fn a_place_that_is_gone_leaves_the_sync_record() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    f.put::<Place>(place_key(WIDGET, &f.web), None).await;
+
+    desk.keep_in_sync().await.expect("kept");
+
+    assert_eq!(f.named(WIDGET), ids([&f.a, &f.b]));
+}
+
+#[tokio::test]
+async fn keeping_in_sync_makes_no_record_no_pin_and_removes_none() {
+    let f = adding().await;
+    let desk = f.desk(&web_node()).await;
+    f.project(WIDGET, &[(&f.web, "/srv/w"), (&f.a, "/srv/a")])
+        .await;
+
+    // No record: none is made. A pin stays a pin.
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.spec(WIDGET), None);
+    f.put(Key::Sync(WIDGET.to_owned()), Some(&SyncSpec::default()))
+        .await;
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.spec(WIDGET), Some(SyncSpec::default()));
+
+    // Named alone with no checkout: taking it out would leave a pin.
+    f.put::<Place>(place_key(WIDGET, &f.web), None).await;
+    f.sync(WIDGET, &[(&f.web, "/srv/w")]).await;
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.named(WIDGET), ids([&f.web]));
+
+    // One other left: the record stays.
+    f.sync(WIDGET, &[(&f.web, "/srv/w"), (&f.a, "/srv/a")])
+        .await;
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.named(WIDGET), ids([&f.a]));
+}
+
+/// Waits for both copies of the mesh to hold the same sync records.
+async fn agree(one: &Mesh, other: &Mesh) {
+    let (mut ones, mut others) = (one.updates(), other.updates());
+    timeout(LIMIT, async {
+        loop {
+            watched::read_and_update(&mut ones, |_| ());
+            watched::read_and_update(&mut others, |_| ());
+
+            if one.scan_stamped("sync/") == other.scan_stamped("sync/") {
+                return;
+            }
+
+            tokio::select! {
+                changed = ones.changed() => changed.expect("mesh is alive"),
+                changed = others.changed() => changed.expect("mesh is alive"),
+            }
+        }
+    })
+    .await
+    .expect("the two copies came to agree");
+}
+
+/// Two devices whose writes were lost put themselves back, and after a minute of quiet periods
+/// neither writes any more.
+#[tokio::test]
+async fn two_devices_putting_themselves_back_come_to_rest() {
+    let f = adding().await;
+    let two = join(&f.studio, DeviceKind::Desktop, "web-two").await;
+    until(&f.web.mesh, |m| online(m, two.id)).await;
+    until(&two.mesh, |m| online(m, f.web.id)).await;
+    let on = [(&f.a, "/srv/a"), (&f.b, "/srv/b")];
+    f.project(WIDGET, &on).await;
+    f.sync(WIDGET, &on).await;
+    until(&two.mesh, |m| {
+        m.get(&Key::Sync(WIDGET.to_owned())).is_some()
+    })
+    .await;
+    let (first, second) = (web_node(), web_node());
+    let first = f.desk(&first).await;
+    let second = desk(&two, &[(&two, &second)]).await;
+
+    assert_eq!(added(&first, WIDGET).await, Added::Done);
+    // One that sees the other's write arrive while it adds waits for the next quiet time.
+    timeout(LIMIT, async {
+        while added(&second, WIDGET).await == Added::NotNow {}
+    })
+    .await
+    .expect("it is added in the end");
+    // Then a write made without either came last.
+    f.sync(WIDGET, &on).await;
+    agree(&f.web.mesh, &two.mesh).await;
+
+    let all = ids([&f.web, &two, &f.a, &f.b]);
+    let named = |mesh: &Mesh| {
+        mesh.get(&Key::Sync(WIDGET.to_owned()))
+            .map(|bytes| SyncSpec::from_bytes(&bytes).expect("a spec reads"))
+            .map(|spec| spec.folders.keys().copied().collect::<Vec<_>>())
+    };
+    let mut last = f.written();
+    let mut quiet = 0;
+
+    // Twelve rounds of five seconds.
+    for _ in 0..12 {
+        first.keep_in_sync().await.expect("kept");
+        second.keep_in_sync().await.expect("kept");
+        agree(&f.web.mesh, &two.mesh).await;
+        let now = f.written();
+        quiet = if now == last { quiet + 1 } else { 0 };
+        last = now;
+    }
+
+    assert_eq!(named(&f.web.mesh), Some(all.clone()));
+    assert_eq!(named(&two.mesh), Some(all));
+    assert!(
+        quiet >= 9,
+        "still writing after a minute: {quiet} quiet rounds"
+    );
+}
+
+/// A forgotten project's records go one after another: a write of its sync record now could
+/// outlive the delete.
+#[tokio::test]
+async fn a_project_being_forgotten_is_not_written() {
+    let f = adding().await;
+    f.sync(WIDGET, &[(&f.web, "/srv/w"), (&f.a, "/srv/a")])
+        .await;
+    let desk = f.desk(&web_node()).await;
+    let before = f.written();
+
+    desk.keep_in_sync().await.expect("kept");
+
+    assert_eq!(f.written(), before);
+}
+
+/// What a removal from a project on two machines leaves halfway: the sync record gone, both
+/// checkouts still there. Making a record now would name the one being removed.
+#[tokio::test]
+async fn sync_here_waits_when_two_checkouts_have_no_sync_record() {
+    let f = adding().await;
+    f.project(WIDGET, &[(&f.a, "/srv/a"), (&f.b, "/srv/b")])
+        .await;
+    let desk = f.desk(&web_node()).await;
+    let before = f.written();
+
+    let failed = desk
+        .sync_here(WIDGET, SyncHere::Default, NEEDED)
+        .await
+        .expect_err("it waits");
+
+    assert!(!failed.left);
+    assert_eq!(f.written(), before);
+}
+
+#[tokio::test]
+async fn a_project_whose_devices_are_offline_waits_until_a_person_asks() {
+    let f = adding().await;
+    let mut gone = Vec::new();
+
+    for name in ["x-box", "y-box"] {
+        gone.push(join(&f.studio, DeviceKind::Node, name).await);
+    }
+    for dev in &gone {
+        until(&f.web.mesh, |m| online(m, dev.id)).await;
+    }
+    let on = [(&gone[0], "/srv/x"), (&gone[1], "/srv/y")];
+    f.project(WIDGET, &on).await;
+    // Plain files, with no repository.
+    let record = ProjectRecord::default();
+    f.put(Key::Project(WIDGET.to_owned()), Some(&record)).await;
+    f.sync(WIDGET, &on).await;
+    let ids: Vec<EndpointId> = gone.iter().map(|dev| dev.id).collect();
+    drop(gone);
+    until(&f.web.mesh, |m| ids.iter().all(|id| !online(m, *id))).await;
+    let desk = f.desk(&web_node()).await;
+
+    assert_eq!(
+        offered(&desk).await,
+        [(WIDGET.to_owned(), Some(Waiting::NoSource))]
+    );
+    assert_eq!(added(&desk, WIDGET).await, Added::NoSource);
+    assert_eq!(f.placed(WIDGET), None);
+    // Nor is a lost entry put back while none is linked.
+    f.project(WIDGET, &[(&f.web, "/home/user/acme/widget")])
+        .await;
+    f.put(Key::Project(WIDGET.to_owned()), Some(&record)).await;
+    desk.keep_in_sync().await.expect("kept");
+    assert_eq!(f.named(WIDGET).len(), 2);
+    f.put::<Place>(place_key(WIDGET, &f.web), None).await;
+
+    let said = desk.sync_here(WIDGET, SyncHere::Default, NEEDED).await;
+
+    assert_eq!(said.map_err(|failed| failed.left), Ok(Added::Done));
+    assert!(!desk.has_source(WIDGET));
+    assert_eq!(f.named(WIDGET).len(), 3);
+}
+
+/// The projects folder is read for a plain-file project as for a repository.
+#[tokio::test]
+async fn a_plain_file_project_is_added_and_taken_off_with_its_folder() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    f.put(
+        Key::Project(WIDGET.to_owned()),
+        Some(&ProjectRecord::default()),
+    )
+    .await;
+    let node = Arc::new(FakeNode {
+        prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+        projects_in: Some("/home/user"),
+        synced: vec![listed(WIDGET)],
+        ..FakeNode::default()
+    });
+    let holder = node_that_lists(vec![listed(WIDGET)]);
+    let desk = desk(&f.web, &[(&f.web, &node), (&f.a, &holder)]).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+
+    let said = desk
+        .remove_from_machine(WIDGET, &f.web.id.to_string(), true, None)
+        .await
+        .expect("taken off");
+
+    assert!(
+        said.as_deref()
+            .is_some_and(|said| said.starts_with("Deleted ")),
+        "{said:?}"
+    );
+    assert_eq!(f.named(WIDGET), ids([&f.a, &f.b]));
+    assert_eq!(deletes(&node), 1);
+    // Off, and kept off by what the device remembers; a person brings it back.
+    let said = desk.sync_here(WIDGET, SyncHere::Default, NEEDED).await;
+    assert_eq!(said.map_err(|failed| failed.left), Ok(Added::Done));
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+}
+
+#[tokio::test]
+async fn a_full_disk_is_told_before_a_folder_with_files() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let node = Arc::new(FakeNode {
+        prints: vec![("BEEP_AUTO:", "BEEP_AUTO: free 1\nBEEP_AUTO: keep\n")],
+        projects_in: Some("/home/user"),
+        ..FakeNode::default()
+    });
+    let desk = f.desk(&node).await;
+
+    assert_eq!(
+        desk.add_synced(WIDGET, u64::MAX)
+            .await
+            .map_err(|failed| failed.left),
+        Ok(Added::LowSpace)
+    );
+}
+
+#[tokio::test]
+async fn a_relative_folder_is_refused_before_the_device_is_asked() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let node = web_node();
+    let desk = f.desk(&node).await;
+
+    let failed = desk
+        .sync_here(WIDGET, SyncHere::Folder("srv/x"), NEEDED)
+        .await
+        .expect_err("refused");
+
+    assert!(!failed.left);
+    let ran = node.ran.lock().expect("log");
+    assert!(
+        !ran.iter().any(|command| command.contains("BEEP_AUTO:")),
+        "{ran:?}"
+    );
+}
+
+#[tokio::test]
+async fn syncthing_letting_go_is_heard_as_the_node_pushes_it() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let node = web_node();
+    let other = Arc::new(FakeNode::default());
+    let machines = peering(&f.web, &[(&f.web, &node), (&f.a, &other)], &[]);
+    let desk = Desk::open(machines.clone()).await.expect("the desk opens");
+    let push = |error: Option<&str>| {
+        let status = ProjectStatus {
+            name: WIDGET.to_owned(),
+            error: error.map(str::to_owned),
+            ..ProjectStatus::default()
+        };
+        machines.snapshots().push(
+            f.a.id,
+            beep_proto::node::events::Read::SyncList,
+            beep_proto::node::events::Value::Sync(Box::new(sync::Reply::Status {
+                projects: vec![status],
+            })),
+        );
+    };
+    push(Some("Already synced by Syncthing (share)"));
+    let holders = [f.a.id];
+    let freed = desk.until_syncthing_frees(WIDGET, &holders);
+    tokio::pin!(freed);
+    assert!(
+        timeout(Duration::from_millis(500), &mut freed)
+            .await
+            .is_err()
+    );
+
+    push(None);
+
+    timeout(LIMIT, freed).await.expect("heard");
+}
+
+/// A desk over `f.studio` with one node, whose pushed list still has the project, and the
+/// machines to push a new one with.
+async fn removal(f: &Fleet, node: &Arc<FakeNode>) -> (Desk, Arc<Machines>) {
+    let other = node_that_lists(vec![listed("acme/widget")]);
+    let machines = peering(&f.studio, &[(&f.build, node), (&f.laptop, &other)], &[]);
+    let desk = Desk::open(machines.clone()).await.expect("the desk opens");
+
+    for dev in [&f.build, &f.laptop] {
+        desk.import(ImportJob {
+            repo: "acme/widget",
+            machine_id: Some(&dev.id.to_string()),
+            folder: None,
+            parent: None,
+            worktrees: &[],
+        })
+        .await
+        .expect("the import works");
+    }
+
+    (desk, machines)
+}
+
+/// `name`, synced and in step, with an empty list, which any other machine has all of.
+fn listed(name: &str) -> ProjectStatus {
+    ProjectStatus {
+        name: name.to_owned(),
+        state: SyncState::Idle,
+        versions: Some(Box::default()),
+        ..ProjectStatus::default()
+    }
+}
+
+fn deletes(node: &FakeNode) -> usize {
+    let ran = node.ran.lock().expect("log");
+    ran.iter()
+        .filter(|command| command.contains("BEEP_RM:"))
+        .count()
+}
+
+fn node_that_lists(synced: Vec<ProjectStatus>) -> Arc<FakeNode> {
+    Arc::new(FakeNode {
+        prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+        synced,
+        ..FakeNode::default()
+    })
+}
+
+#[tokio::test]
+async fn a_folder_put_back_while_its_node_let_go_is_not_deleted() {
+    let f = fleet().await;
+    let node = node_that_lists(vec![listed("acme/widget")]);
+    let (desk, machines) = removal(&f, &node).await;
+    let build = f.build.id.to_string();
+    let key = Key::Sync("acme/widget".to_owned());
+    let before = f.studio.mesh.get(&key).expect("synced");
+    let removing = desk.remove_from_machine("acme/widget", &build, true, None);
+    let undone = async {
+        until(&f.studio.mesh, |mesh| mesh.get(&key).is_none()).await;
+        // A write made before the removal arrives, and only then does the node let go.
+        f.studio
+            .mesh
+            .set(key.clone(), Some(before.clone()))
+            .await
+            .expect("written");
+        machines.snapshots().push(
+            f.build.id,
+            beep_proto::node::events::Read::SyncList,
+            beep_proto::node::events::Value::Sync(Box::new(sync::Reply::Status {
+                projects: Vec::new(),
+            })),
+        );
+    };
+
+    let (said, ()) = tokio::join!(removing, undone);
+
+    let said = said.expect("taken off").expect("says what became of it");
+    assert!(said.contains("stays"), "{said}");
+    assert_eq!(deletes(&node), 0);
+}
+
+/// A node from before its list rang pushes nothing when it lets go: it is asked once.
+#[tokio::test]
+async fn a_node_that_never_pushes_the_change_is_asked_once() {
+    let f = fleet().await;
+    // Once told, its answer no longer lists the project; what it pushed still does.
+    let node = node_that_lists(vec![listed("acme/widget")]);
+    let (desk, machines) = removal(&f, &node).await;
+    machines.snapshots().push(
+        f.build.id,
+        beep_proto::node::events::Read::SyncList,
+        beep_proto::node::events::Value::Sync(Box::new(sync::Reply::Status {
+            projects: vec![listed("acme/widget")],
+        })),
+    );
+
+    let said = desk
+        .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
+        .await
+        .expect("taken off");
+
+    assert!(
+        said.as_deref()
+            .is_some_and(|said| said.starts_with("Deleted ")),
+        "{said:?}"
+    );
+    assert_eq!(deletes(&node), 1);
+}
+
+/// A node from before it could say what it has is never trusted: neither one that would
+/// lose its folder, nor one that would keep the only other copy.
+#[tokio::test]
+async fn a_folder_stays_when_either_node_cannot_say_what_it_has() {
+    for released in ["the one that loses it", "the one that keeps it"] {
+        let f = fleet().await;
+        let node = |old: bool| {
+            Arc::new(FakeNode {
+                prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+                synced: vec![listed("acme/widget")],
+                released: old,
+                ..FakeNode::default()
+            })
+        };
+        let (losing, keeping) = (
+            node(released == "the one that loses it"),
+            node(released == "the one that keeps it"),
+        );
+        let machines = peering(
+            &f.studio,
+            &[(&f.build, &losing), (&f.laptop, &keeping)],
+            &[],
+        );
+        let desk = Desk::open(machines).await.expect("the desk opens");
+
+        for dev in [&f.build, &f.laptop] {
+            desk.import(ImportJob {
+                repo: "acme/widget",
+                machine_id: Some(&dev.id.to_string()),
+                folder: None,
+                parent: None,
+                worktrees: &[],
+            })
+            .await
+            .expect("the import works");
+        }
+
+        let said = desk
+            .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
+            .await
+            .expect("taken off")
+            .expect("says what became of it");
+
+        assert!(said.contains("stays: "), "{released}: {said}");
+        assert_eq!(deletes(&losing), 0, "{released}");
+    }
+}
+
+/// Another device's write of `acme/widget`'s sync record, as `change` makes it.
+fn rewrite(
+    mesh: &Mesh,
+    change: impl FnOnce(&mut SyncSpec) + Send + 'static,
+) -> impl Future<Output = ()> + Send + 'static {
+    let mesh = mesh.clone();
+
+    async move {
+        let key = Key::Sync(WIDGET.to_owned());
+        let bytes = mesh.get(&key).expect("a record");
+        let mut spec = SyncSpec::from_bytes(&bytes).expect("reads");
+        change(&mut spec);
+        mesh.set(key, Some(spec.to_bytes().expect("encodes")))
+            .await
+            .expect("written");
+    }
+}
+
+#[tokio::test]
+async fn a_pause_that_arrives_during_an_add_stays_and_nothing_is_added() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    let pause = rewrite(&f.web.mesh, |spec| spec.paused = true);
+
+    let said = with_a_write_in_between(pause, added(&desk, WIDGET)).await;
+
+    assert_eq!(said, Added::NotNow);
+    assert!(f.spec(WIDGET).expect("a record").paused);
+    assert_eq!(f.placed(WIDGET), None);
+}
+
+#[tokio::test]
+async fn keeping_in_sync_undoes_no_removal_that_arrives_meanwhile() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    // Lost to another writer, so this device writes itself back.
+    f.sync(WIDGET, &[(&f.a, "/srv/a"), (&f.b, "/srv/b")]).await;
+    let b = f.b.id;
+    let removal = rewrite(&f.web.mesh, move |spec| {
+        spec.folders.remove(&b);
+    });
+
+    with_a_write_in_between(removal, desk.keep_in_sync())
+        .await
+        .expect("kept");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a]));
+}
+
+#[tokio::test]
+async fn naming_every_checkout_keeps_a_pause_that_arrives_meanwhile() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    let web = f.web.id.to_string();
+    let pause = rewrite(&f.web.mesh, |spec| spec.paused = true);
+
+    with_a_write_in_between(pause, desk.add_to_machine(WIDGET, &web, "/home/user/w"))
+        .await
+        .expect("added");
+
+    assert!(f.spec(WIDGET).expect("a record").paused);
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+}
+
+/// A desk on a device that has `acme/widget` with two others, and one more machine that
+/// another device's write names meanwhile.
+async fn with_another(f: &Adding) -> (Desk, impl Future<Output = ()> + Send + 'static, Dev) {
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    let other = join(&f.studio, DeviceKind::Node, "x-box").await;
+    until(&f.web.mesh, |m| online(m, other.id)).await;
+    let id = other.id;
+    let naming = rewrite(&f.web.mesh, move |spec| {
+        spec.folders.insert(id, "/srv/x".to_owned());
+    });
+
+    (desk, naming, other)
+}
+
+#[tokio::test]
+async fn a_removal_keeps_a_machine_that_arrives_meanwhile() {
+    let f = adding().await;
+    let (desk, naming, other) = with_another(&f).await;
+
+    with_a_write_in_between(
+        naming,
+        desk.remove_from_machine(WIDGET, &f.b.id.to_string(), false, None),
+    )
+    .await
+    .expect("removed");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &other]));
+}
+
+#[tokio::test]
+async fn a_pause_keeps_a_machine_that_arrives_meanwhile() {
+    let f = adding().await;
+    let (desk, naming, other) = with_another(&f).await;
+
+    with_a_write_in_between(naming, desk.pause_sync(WIDGET, true))
+        .await
+        .expect("paused");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b, &other]));
+    assert!(f.spec(WIDGET).expect("a record").paused);
+}
+
+#[tokio::test]
+async fn the_master_pause_keeps_a_machine_that_arrives_meanwhile() {
+    let f = adding().await;
+    let (desk, naming, other) = with_another(&f).await;
+
+    with_a_write_in_between(naming, desk.set_project_sync_enabled(false))
+        .await
+        .expect("paused");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b, &other]));
+    assert!(f.spec(WIDGET).expect("a record").paused);
+}
+
+#[tokio::test]
+async fn new_rules_keep_a_machine_that_arrives_meanwhile() {
+    let f = adding().await;
+    let (desk, naming, other) = with_another(&f).await;
+
+    with_a_write_in_between(
+        naming,
+        desk.project_sync_rules(WIDGET, Some("*.log".to_owned())),
+    )
+    .await
+    .expect("saved");
+
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b, &other]));
+    assert_eq!(f.spec(WIDGET).expect("a record").rules, "*.log");
+}
+
+/// A device that adds projects on its own writes no sync record with no one asking.
+#[tokio::test]
+async fn a_session_told_not_to_catch_up_writes_nothing_with_its_first_desk() {
+    let f = adding().await;
+    f.project(WIDGET, &[(&f.a, "/srv/a"), (&f.b, "/srv/b")])
+        .await;
+    let node = web_node();
+    let options = Options {
+        sync_checkouts_at_start: false,
+        ..Options::default()
+    };
+    let session =
+        Session::new(peering(&f.web, &[(&f.web, &node)], &[]), options).expect("a session");
+
+    session.desk().await.expect("a desk");
+
+    assert_eq!(f.spec(WIDGET), None);
 }

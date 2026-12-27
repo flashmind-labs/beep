@@ -1,6 +1,9 @@
 //! The app started as a host starts it, on folders of its own.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
+#[path = "../src/tests/scratch_home.rs"]
+mod scratch_home;
+
 use beep_app::{
     App, Call, Capabilities, Dirs, HostFacts, Parts, Ran, Reply, Running, Sink, fleet::Fleet,
     start, unmanaged,
@@ -17,19 +20,16 @@ use std::{
     time::Duration,
 };
 
-/// One app at a time: it keeps some things for the whole process. Taking the lock the first
-/// time gives the process a home of its own, since a started app writes skills and settings
-/// there.
-static ONE: LazyLock<(Mutex<()>, tempfile::TempDir)> = LazyLock::new(|| {
-    let home = tempfile::tempdir().expect("a home folder");
-    // SAFETY: every test takes this lock before anything reads the environment, and waits
-    // here until it is set.
+/// One app at a time: it keeps some things for the whole process. The process has a home of
+/// its own from its start: see `scratch_home`.
+static ONE: LazyLock<Mutex<()>> = LazyLock::new(|| {
+    // SAFETY: every test takes this lock before anything reads the variable, and waits here
+    // until it is set.
     unsafe {
-        std::env::set_var("HOME", home.path());
         // Loopback only, with no relay and no discovery.
         std::env::set_var("BEEP_TEST_BIND", "127.0.0.1:0");
     }
-    (Mutex::new(()), home)
+    Mutex::new(())
 });
 
 fn parts() -> Parts {
@@ -50,6 +50,7 @@ fn parts() -> Parts {
             voice: false,
             reports: false,
             login_sessions: false,
+            auto_projects: false,
         },
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),
@@ -108,7 +109,7 @@ fn start_named<T>(
 
 #[test]
 fn start_makes_a_mesh_of_one_and_stop_saves_it() {
-    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = tempfile::tempdir().expect("a folder");
     let mesh_of_one = async |app: &App| {
         let fleet = app.state::<Arc<Fleet>>();
@@ -129,7 +130,7 @@ fn start_makes_a_mesh_of_one_and_stop_saves_it() {
 
 #[test]
 fn every_command_has_its_state() {
-    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = tempfile::tempdir().expect("a folder");
 
     let missing = started(root.path(), async |app| unmanaged(app));
@@ -162,7 +163,7 @@ async fn desktop(dir: &Path) -> (Mesh, Router) {
 
 #[test]
 fn a_computer_renamed_while_beep_runs_joins_under_its_new_name() {
-    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = tempfile::tempdir().expect("a folder");
     let name = Arc::new(Mutex::new("build-box".to_owned()));
     let renamed = name.clone();
@@ -198,7 +199,7 @@ fn a_computer_renamed_while_beep_runs_joins_under_its_new_name() {
 /// does not wait for.
 #[test]
 fn reading_the_settings_waits_for_no_name() {
-    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = tempfile::tempdir().expect("a folder");
     let stuck = Arc::new(AtomicBool::new(false));
     let (release, held) = std::sync::mpsc::channel::<()>();

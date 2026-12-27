@@ -22,6 +22,15 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
 
+/// A key as it was read, for `Mesh::swap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// What it holds; `None` when it never did, or was deleted.
+    pub value: Option<Vec<u8>>,
+    /// When it was last written or deleted and by which device; `None` when never.
+    pub stamp: Option<(u64, EndpointId)>,
+}
+
 /// An address and the owner's counter for it. Higher replaces lower.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AddrNote {
@@ -576,6 +585,29 @@ impl Core {
         }
 
         self.set(key, Some(value))?;
+        Ok(true)
+    }
+
+    pub(crate) fn held(&self, key: &Key) -> Held {
+        Held {
+            value: self.state.get(key).map(<[u8]>::to_vec),
+            stamp: self.state.stamp(key),
+        }
+    }
+
+    /// Writes or deletes only while the last write of `key`, a delete included, has the stamp
+    /// `expected`, checked next to the write.
+    pub(crate) fn swap(
+        &mut self,
+        key: Key,
+        expected: Option<(u64, EndpointId)>,
+        value: Option<Vec<u8>>,
+    ) -> Result<bool, MeshError> {
+        if self.state.stamp(&key) != expected {
+            return Ok(false);
+        }
+
+        self.set(key, value)?;
         Ok(true)
     }
 

@@ -7,11 +7,16 @@ rust-version.workspace = true
 description = "Beep in a browser: a self-hosted device of the mesh"
 publish.workspace = true
 
+[features]
+# `BEEP_TEST_MIN_FREE`, for tests of the program.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 argon2.workspace = true
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 beep-app.workspace = true
+beep-fleet.workspace = true
 # `cli` is on for a build of this crate alone and of the workspace alike: see `main`.
 beep-node = { workspace = true, features = ["cli"] }
 beep-proto = { workspace = true, features = ["logging"] }
@@ -32,12 +37,13 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 subtle.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { workspace = true, features = ["io"] }
+tokio-util = { workspace = true, features = ["io", "rt"] }
 totp-rs = { workspace = true, features = ["alloc", "otpauth"] }
 tower-http = { workspace = true, features = ["fs"] }
 url.workspace = true
 
 [dev-dependencies]
+beep-web = { path = ".", features = ["test-support"] }
 beep-proto = { workspace = true, features = ["https"] }
 beep-app = { workspace = true, features = ["test-support"] }
 reqwest = { workspace = true, features = ["json"] }
@@ -46,5 +52,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "test-util"] }
 yawc.workspace = true
 beep-mesh.workspace = true
+ctor.workspace = true
+dtor.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true

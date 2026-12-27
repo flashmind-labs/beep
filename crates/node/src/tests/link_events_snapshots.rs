@@ -976,3 +976,13 @@ async fn external_query_sends_deltas_only_when_follower_opts_in() {
         Some(Reply::Snapshot(s)) if matches!(s.value, Value::Sessions(_))
     ));
 }
+
+/// A list without a project says it is gone, so a node that cannot say answers an error.
+#[tokio::test]
+async fn a_node_still_starting_answers_no_sync_list() {
+    let caller = iroh::SecretKey::generate().public();
+
+    let said = read_value(Offers::default(), caller, Read::SyncList).await;
+
+    assert!(said.is_err(), "{said:?}");
+}

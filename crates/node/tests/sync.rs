@@ -32,6 +32,8 @@ const MARKER: &str = ".beep-sync";
 
 #[path = "sync/background_git.rs"]
 mod background_git;
+#[path = "sync/reach.rs"]
+mod reach;
 
 /// One node: its key, its state and the folder it shares, which outlive
 /// a restart.
@@ -127,12 +129,22 @@ impl Node {
     }
 
     async fn configure_paused(&self, peers: Vec<EndpointAddr>, paused: bool) -> Vec<Refused> {
+        self.configure_at(&self.folder(), peers, paused).await
+    }
+
+    /// Sets the project in `folder`, which need not be there.
+    async fn configure_at(
+        &self,
+        folder: &Path,
+        peers: Vec<EndpointAddr>,
+        paused: bool,
+    ) -> Vec<Refused> {
         self.running()
             .transfers
             .syncs()
             .configure(vec![Project {
                 name: PROJECT.into(),
-                folder: self.folder().to_string_lossy().into_owned(),
+                folder: folder.to_string_lossy().into_owned(),
                 peers,
                 paused,
                 rules: String::new(),
@@ -664,6 +676,14 @@ async fn a_folder_deleted_while_the_node_is_down_is_made_again_and_filled() {
     fs::remove_dir_all(folder_path(&a)).unwrap();
     kept_on(&b).await;
     a.start().await;
+    // The saved list makes no folder: it is made once the project is set again, as the mesh
+    // does.
+    a.running().transfers.syncs().check_folders().await;
+    assert!(!folder_path(&a).exists());
+    let refused = a
+        .configure_at(&folder_path(&a), vec![b.addr()], false)
+        .await;
+    assert!(refused.is_empty(), "{refused:?}");
 
     nothing_deleted(&a, &b).await;
     kept_on(&b).await;
@@ -1171,12 +1191,14 @@ async fn unresolved_merge_warns_and_a_resolved_merge_resumes_sync() {
         &a.folder(),
         &["fetch", &b.folder().to_string_lossy(), "main"],
     );
-    let merge = Command::new("git")
-        .current_dir(a.folder())
-        .args(["merge", "--no-edit", "FETCH_HEAD"])
-        .output()
-        .unwrap();
+    // With the identity `try_git` gives: without one the merge never starts.
+    let merge = try_git(&a.folder(), &["merge", "--no-edit", "FETCH_HEAD"]);
     assert!(!merge.status.success(), "the fixture must conflict");
+    assert!(
+        a.path(".git/MERGE_HEAD").exists(),
+        "{}",
+        String::from_utf8_lossy(&merge.stderr)
+    );
     eventually("unresolved merge to warn rather than wait silently", || {
         a.status()
             .error
@@ -2400,4 +2422,75 @@ async fn ignored_files_wait_during_git_recovery_and_resume_after_review() {
         || read(&b.path(model)).as_deref() == Some(b"updated model"),
     )
     .await;
+}
+
+/// A first Git copy cut short, its state forgotten: the `.git` it left is not a repository of
+/// the user's, and the copy goes on. Its mark never reaches the other machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_git_copy_cut_short_is_not_taken_for_a_repository() {
+    let a = Node::new().await;
+    let b = Node::new().await;
+    new_repo(&a);
+    // What the copy had written when it was cut: folders, and no `HEAD` yet.
+    fs::create_dir_all(b.path(".git/objects")).unwrap();
+    fs::create_dir_all(b.path(".git/refs")).unwrap();
+    write(&b.path(".git/beep-copying"), "");
+
+    a.sync_with(&b).await;
+    b.sync_with(&a).await;
+
+    in_step(&a, &b).await;
+    eventually("the mark to go", || !b.path(".git/beep-copying").exists()).await;
+    file_round(&a, &b).await;
+    assert!(!a.path(".git/beep-copying").exists());
+    assert_eq!(git(&b.folder(), &["status", "--porcelain"]), "");
+}
+
+/// Cut after `HEAD` came and before any ref: no commit, no index and nothing to keep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_git_copy_cut_after_head_goes_on() {
+    let a = Node::new().await;
+    let b = Node::new().await;
+    new_repo(&a);
+    fs::create_dir_all(b.path(".git/objects")).unwrap();
+    fs::create_dir_all(b.path(".git/refs")).unwrap();
+    write(&b.path(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&b.path(".git/beep-copying"), "");
+
+    a.sync_with(&b).await;
+    b.sync_with(&a).await;
+
+    in_step(&a, &b).await;
+    eventually("the mark to go", || !b.path(".git/beep-copying").exists()).await;
+}
+
+/// The mark left on a whole repository, with the state gone, starts no copy over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_repository_with_the_mark_and_no_state_keeps_its_work() {
+    let (mut a, mut b) = synced_repo().await;
+    b.stop().await;
+    for entry in fs::read_dir(b.state.path().join("sync")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "state") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    write(&b.path(".git/beep-copying"), "");
+    let committed = commit(&b, "mine.txt", "committed here\n");
+    write(&b.path("README.md"), "staged here\n");
+    git(&b.folder(), &["add", "README.md"]);
+
+    b.start().await;
+    a.sync_with(&b).await;
+    b.sync_with(&a).await;
+    eventually("the mark to go", || !b.path(".git/beep-copying").exists()).await;
+    file_round(&a, &b).await;
+    // Past the rounds a copy would take.
+    sleep(Duration::from_secs(3)).await;
+
+    assert_eq!(head(&b), Some(committed));
+    assert_eq!(git(&b.folder(), &["status", "--porcelain"]), "M  README.md");
+    assert_eq!(read(&b.path("README.md")), Some(b"staged here\n".to_vec()));
+    a.stop().await;
+    b.stop().await;
 }

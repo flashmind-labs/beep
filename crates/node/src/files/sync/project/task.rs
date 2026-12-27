@@ -12,7 +12,7 @@ use crate::files::sync::{
 };
 use crate::membership::Membership;
 use anyhow::Result;
-use beep_proto::node::sync::State as SyncState;
+use beep_proto::node::sync::{ListPosition, State as SyncState, Versions};
 use beep_proto::watched;
 use iroh::EndpointAddr;
 use iroh_blobs::{BlobFormat, Hash, hashseq::HashSeq};
@@ -101,6 +101,11 @@ pub(super) struct Task {
     pub(super) held: BTreeSet<String>,
     /// The paths the last round could not bring, tried again later.
     pub(super) waiting: Vec<String>,
+    /// How far into each peer's list the folder held everything listed, when it last did.
+    pub(super) applied: Vec<ListPosition>,
+    /// A file a scan could not read is in no list, so the list does not cover the folder
+    /// until a full scan reads every file.
+    pub(super) unread: bool,
 }
 
 /// When held deletes are due: once the folder was quiet for
@@ -425,6 +430,8 @@ impl Task {
             saved_at: Instant::now(),
             held: BTreeSet::new(),
             waiting: Vec::new(),
+            applied: Vec::new(),
+            unread: false,
         }
     }
 
@@ -568,6 +575,20 @@ impl Task {
         };
         let pending = self.pending;
         let error = self.error.clone();
+        // Said only when nothing is in doubt: another machine's folder may be deleted on it.
+        let sure = state == SyncState::Idle
+            && pending == 0
+            && error.is_none()
+            && self.held.is_empty()
+            && !self.unread
+            && !self.shared.copy_under_way()
+            && !self.shared.left_out();
+        let versions = sure.then(|| {
+            Box::new(Versions {
+                own: self.shared.list_position(),
+                applied: self.applied.clone(),
+            })
+        });
         let waiting = self.waiting.clone();
         self.shared.publish(move |status| {
             status.git_only = git_only;
@@ -582,6 +603,7 @@ impl Task {
             status.rescan_secs = rescan_secs;
             status.hint = hint;
             status.error = error;
+            status.versions = versions;
         });
     }
 }

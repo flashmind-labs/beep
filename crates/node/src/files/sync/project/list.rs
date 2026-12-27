@@ -159,6 +159,22 @@ pub(super) fn turn(work: &Work) -> u8 {
     }
 }
 
+/// The listed files the rules left out since they synced, which `plan` passes over: each
+/// with the size and time it is listed with.
+pub(super) fn left_by_rules(state: &State, rules: &Rules) -> Vec<(String, u64, i64)> {
+    state
+        .saved
+        .map
+        .entries()
+        .filter(|entry| valid_path(&entry.path) && !gitdir::in_git(&entry.path))
+        .filter(|entry| rules.skips_any(Path::new(&entry.path), false))
+        .filter_map(|entry| {
+            let file = entry.file.as_ref()?;
+            Some((entry.path.clone(), file.size, file.mtime_ms))
+        })
+        .collect()
+}
+
 /// What it takes to bring the folder in line with the list: the paths
 /// whose entry is not what the folder holds, leaving out paths the rules
 /// skip here. Moves to conflict copies come first within their turn. In

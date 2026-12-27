@@ -6,7 +6,7 @@ import { startDom } from "./start-react-env.ts";
 test("first run remembers Start and closes the screen when another machine is linked", async () => {
   resetUiStorage();
   let machines = ["local"];
-  const { dom, close } = startDom(async cmd => cmd === "list_machines" ? machines : cmd === "build_capabilities" ? { local_host: true, metrics_recording: true, autostart: true, image_clipboard: true, desktop_control: true, option_taps: true, native_files: true, syncthing: true, plugins: true, forwards: true, app_window: true, voice: true, reports: true, login_sessions: false } : null);
+  const { dom, close } = startDom(async cmd => cmd === "list_machines" ? machines : cmd === "build_capabilities" ? { local_host: true, metrics_recording: true, autostart: true, image_clipboard: true, desktop_control: true, option_taps: true, native_files: true, syncthing: true, plugins: true, forwards: true, app_window: true, voice: true, reports: true, login_sessions: false, auto_projects: false } : null);
   const { act, fireEvent, screen, cleanup, waitFor } = await import("@testing-library/react");
   const { firstRun } = await import("../src/screens/center/firstrun.tsx");
   try {

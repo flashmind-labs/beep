@@ -105,56 +105,157 @@ pub(crate) fn find_project(mesh: &Mesh, name: &str) -> Option<Stored> {
         .find(|stored| stored.name.eq_ignore_ascii_case(name.trim()))
 }
 
+/// What a project's `sync/` record holds, read for a change.
+pub(crate) enum HeldSync {
+    Missing,
+    /// It may say more than this build knows.
+    Unreadable,
+    Spec(SyncSpec),
+}
+
+/// What a change makes of a `sync/` record.
+pub(crate) enum SyncChange {
+    Keep,
+    Write(SyncSpec),
+    Delete,
+}
+
+/// Changes `project`'s `sync/` record as `change` says, from what it holds now, and again from
+/// a fresh read each time another write arrived between the two: a record is one value, and
+/// writing over one not read would undo that write. Says whether it wrote. The caller holds
+/// `WRITES`.
+pub(crate) async fn change_sync(
+    mesh: &Mesh,
+    project: &str,
+    mut change: impl FnMut(HeldSync) -> Result<SyncChange>,
+) -> Result<bool> {
+    let key = Key::Sync(project.to_owned());
+
+    loop {
+        let held = mesh.held(&key).await?;
+        let spec = match &held.value {
+            None => HeldSync::Missing,
+            Some(bytes) => match decode::<SyncSpec>(&key, bytes) {
+                Some(spec) => HeldSync::Spec(spec),
+                None => HeldSync::Unreadable,
+            },
+        };
+        let value = match change(spec)? {
+            SyncChange::Keep => return Ok(false),
+            SyncChange::Write(spec) => Some(spec.to_bytes().map_err(anyhow::Error::from)?),
+            SyncChange::Delete => None,
+        };
+
+        #[cfg(any(test, feature = "test-util"))]
+        arrive().await;
+
+        if mesh.swap(key.clone(), &held, value).await? {
+            return Ok(true);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+type Arriving = std::cell::RefCell<Option<futures::future::BoxFuture<'static, ()>>>;
+
+#[cfg(any(test, feature = "test-util"))]
+tokio::task_local! {
+    static ARRIVING: Arriving;
+}
+
+/// Runs the write a test sets to arrive between a read and its write, once.
+#[cfg(any(test, feature = "test-util"))]
+async fn arrive() {
+    let write = ARRIVING.try_with(|write| write.borrow_mut().take()).ok();
+
+    if let Some(write) = write.flatten() {
+        write.await;
+    }
+}
+
+/// Runs `change`, with `write` arriving in the middle of its first change of a `sync/` record,
+/// as another device's write does.
+#[cfg(any(test, feature = "test-util"))]
+pub async fn with_a_write_in_between<T>(
+    write: impl Future<Output = ()> + Send + 'static,
+    change: impl Future<Output = T>,
+) -> T {
+    let write: futures::future::BoxFuture<'static, ()> = Box::pin(write);
+
+    ARRIVING
+        .scope(std::cell::RefCell::new(Some(write)), change)
+        .await
+}
+
 /// Keeps `stored` in step on every machine of the mesh with a checkout: its `sync/` record names
 /// them once there are two, and what else the record says stays. A record with no machines is a
 /// project pinned to where it is, which never syncs. The caller holds `WRITES`.
 pub(crate) async fn sync_checkouts(mesh: &Mesh, stored: &Stored) -> Result<()> {
-    let places: Vec<(&EndpointId, &Place)> = stored
-        .places
-        .iter()
-        .filter(|(machine, _)| mesh.is_member(**machine))
-        .collect();
-    if places.len() < 2 {
-        return Ok(());
-    }
+    change_sync(mesh, &stored.name, |held| {
+        // Read with the record: a checkout removed meanwhile is not named again.
+        let Some(stored) = find_project(mesh, &stored.name) else {
+            return Ok(SyncChange::Keep);
+        };
+        let places: Vec<(&EndpointId, &Place)> = stored
+            .places
+            .iter()
+            .filter(|(machine, _)| mesh.is_member(**machine))
+            .collect();
+        if places.len() < 2 {
+            return Ok(SyncChange::Keep);
+        }
 
-    let key = Key::Sync(stored.name.clone());
-    let mut spec = SyncSpec::default();
-
-    if mesh.get(&key).is_some() {
-        // One that does not read may say more than this build knows: it stays.
-        let Some(held) = read::<SyncSpec>(mesh, &key) else {
-            return Ok(());
+        let (mut spec, before) = match held {
+            HeldSync::Missing => (SyncSpec::default(), None),
+            HeldSync::Unreadable => return Ok(SyncChange::Keep),
+            HeldSync::Spec(spec) if spec.folders.is_empty() => return Ok(SyncChange::Keep),
+            HeldSync::Spec(spec) => (spec.clone(), Some(spec)),
         };
 
-        if held.folders.is_empty() {
-            return Ok(());
+        for (machine, place) in places {
+            spec.folders.insert(*machine, place.folder.clone());
         }
-        spec = held;
-    }
 
-    let before = spec.clone();
+        if !read::<ProjectSyncSettings>(mesh, &Key::ProjectSync)
+            .unwrap_or_default()
+            .enabled
+        {
+            spec.paused = true;
+        }
 
-    for (machine, place) in places {
-        spec.folders.insert(*machine, place.folder.clone());
-    }
+        if before.as_ref() == Some(&spec) {
+            return Ok(SyncChange::Keep);
+        }
 
-    if !read::<ProjectSyncSettings>(mesh, &Key::ProjectSync)
-        .unwrap_or_default()
-        .enabled
-    {
-        spec.paused = true;
-    }
-
-    if spec != before {
-        write(mesh, key, Some(&spec)).await?;
-    }
+        Ok(SyncChange::Write(spec))
+    })
+    .await?;
 
     Ok(())
 }
 
 pub(crate) fn project_key(name: &str) -> Key {
     Key::Project(name.to_owned())
+}
+
+/// The machines with a checkout record of `project`, however its name is spelt: accounts moved
+/// from the old server can spell it in two ways.
+pub(crate) fn placed(mesh: &Mesh, project: &str) -> BTreeMap<EndpointId, Place> {
+    mesh.scan("project/")
+        .into_iter()
+        .filter_map(|(key, bytes)| {
+            let Key::Project(name) = &key else {
+                return None;
+            };
+            let (of, machine) = name.rsplit_once('/')?;
+
+            if !of.eq_ignore_ascii_case(project) {
+                return None;
+            }
+
+            Some((machine.parse().ok()?, decode::<Place>(&key, &bytes)?))
+        })
+        .collect()
 }
 
 pub(crate) fn place_key(name: &str, machine: EndpointId) -> Key {

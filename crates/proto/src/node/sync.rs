@@ -24,6 +24,9 @@ pub const CONTROLS: &str = "sync-controls/1";
 /// Offered beside `PROTOCOL` by a node that takes `Request::Rescan`.
 pub const RESCAN: &str = "sync-rescan/1";
 
+/// How a node's error starts for a project Syncthing holds there.
+pub const HELD_BY_SYNCTHING: &str = "Already synced by Syncthing";
+
 /// How `ProjectStatus::error` starts while the project's folder is not there.
 /// The node makes it again and fills it from its peers.
 pub const FOLDER_MISSING: &str = "The project's folder is missing";
@@ -83,6 +86,13 @@ pub enum Request {
     /// folder is scanned from nothing, fetches what it misses and deletes
     /// nothing on other machines. Answered with `StartedOver`.
     StartOver { project: String },
+    /// The sender is taking `project` off this node to delete its folder, and saw that
+    /// another machine has every file of it: the node may drop it from its list at once.
+    /// Sent after the records are written; it counts for one drop, or not at all after a
+    /// short while. Without it a dropped project stays listed for longer than a desktop that
+    /// does not check waits for it to go, so that such a desktop leaves the folder. Answered
+    /// with `DeleteNoted`; an older node ends the stream instead.
+    DeleteIsSafe { project: String },
 }
 
 /// Which side of a conflict `Request::Resolve` keeps.
@@ -148,6 +158,8 @@ pub enum Reply {
     HandoffApplied {},
     /// `Request::StartOver` is done; the project syncs again.
     StartedOver {},
+    /// `Request::DeleteIsSafe` is noted.
+    DeleteNoted {},
 }
 
 /// Uncommitted edits against one exact commit. Edits arrive unstaged.
@@ -202,6 +214,55 @@ pub struct ProjectStatus {
     /// Git owns the working tree; only explicit handoffs carry uncommitted edits.
     #[serde(default)]
     pub git_only: bool,
+    /// How far its list and folder have come, for [`Self::has_all_of`]. `None` while it
+    /// cannot say so for sure, and from a node from before it.
+    #[serde(default)]
+    pub versions: Option<Box<Versions>>,
+}
+
+/// A node's place in its own file list and in its peers'.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Versions {
+    /// The last change of its own list, which covers every file in its folder.
+    pub own: ListPosition,
+    /// How far into each peer's list its folder holds everything the peer listed.
+    pub applied: Vec<ListPosition>,
+}
+
+/// A change number in one copy of a project's file list, named by its `replica`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPosition {
+    pub replica: u64,
+    pub seq: u64,
+}
+
+impl ProjectStatus {
+    /// Whether this machine surely has every file of `source`, which is how `source` stood
+    /// right after a `Request::Rescan`. Any doubt says no.
+    pub fn has_all_of(&self, source: &Self) -> bool {
+        let settled =
+            |status: &Self| status.state == State::Idle && !status.paused && status.error.is_none();
+        let waits = self.pending > 0 || !self.waiting.is_empty() || self.progress.is_some();
+
+        if self.name != source.name || self.git_only != source.git_only {
+            return false;
+        }
+
+        if !settled(self) || !settled(source) || waits {
+            return false;
+        }
+
+        let (Some(here), Some(there)) = (&self.versions, &source.versions) else {
+            return false;
+        };
+
+        // A list with no change holds no file.
+        there.own.seq == 0
+            || here
+                .applied
+                .iter()
+                .any(|at| at.replica == there.own.replica && at.seq >= there.own.seq)
+    }
 }
 
 /// How far a node is through one round of bringing files in line.
@@ -292,3 +353,7 @@ pub enum Rule {
     #[serde(other)]
     Other,
 }
+
+#[cfg(test)]
+#[path = "../tests/node_sync.rs"]
+mod tests;

@@ -8,6 +8,7 @@ mod direct_syncs;
 mod error;
 mod git_board;
 mod issues;
+mod last_copy;
 mod left_folder;
 mod machines;
 mod moves;
@@ -47,10 +48,13 @@ pub use notice_read::{Read, digest, mark_read, read_marks};
 pub use observer::{observe, phone_ticket};
 pub use peer::PeerShell;
 pub use projects::{
-    ImportJob, ProjectRemote, ProjectRemotes, PushOutcome, RemoteConflict, RemoteMachineOutcome,
-    RemoteOutcomeStatus, RemoteSource, RenameRepositoryTarget, RepositoryRename,
-    RepositoryRenameResult, SaveRemoteRequest, SaveRemoteResult,
+    AddFailed, Added, Candidate, ImportJob, ProjectRemote, ProjectRemotes, PushOutcome,
+    RemoteConflict, RemoteMachineOutcome, RemoteOutcomeStatus, RemoteSource,
+    RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult, SaveRemoteRequest,
+    SaveRemoteResult, SyncHere, Waiting,
 };
+#[cfg(any(test, feature = "test-util"))]
+pub use records::with_a_write_in_between;
 pub use session::{Options, Session};
 pub use settings::PiImported;
 

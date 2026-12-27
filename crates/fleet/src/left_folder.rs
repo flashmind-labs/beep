@@ -2,11 +2,19 @@
 //! once the node there has stopped syncing it, so the delete never reaches the other machines,
 //! and never a folder that holds more than that project.
 
-use crate::{desk::Desk, records::projects};
-use beep_projects::{model::plain_path, quote};
+use crate::{
+    desk::Desk,
+    error::{FleetError, Result},
+    last_copy::Safe,
+    records::{find_project, placed, projects, read},
+};
+use beep_mesh::Key;
+use beep_projects::{imports::ImportError, model::plain_path, quote};
+use beep_proto::FolderCheck;
 use beep_proto::node::{
     events::{Read, Value},
-    sync::Reply,
+    mesh_state::SyncSpec,
+    sync::{PROTOCOL, Reply, Request},
 };
 use iroh::EndpointId;
 use std::time::Duration;
@@ -14,24 +22,63 @@ use tokio::time::timeout;
 
 /// How long the node there has to stop syncing the project.
 const STOP_WAIT: Duration = Duration::from_secs(20);
+/// How long the node has to say what it syncs when asked outright.
+const ASK_WAIT: Duration = Duration::from_secs(10);
 /// How long the delete may take.
 const DELETE_LIMIT: Duration = Duration::from_secs(120);
 /// What the script prints before what it did.
 const MARK: &str = "BEEP_RM:";
 
 impl Desk {
-    /// Deletes `folder`, which `project` had on `machine`, and says what became of it.
-    pub(crate) async fn delete_left_folder(
+    /// What deleting `project`'s folder on `machine` would do, asked before it is done:
+    /// writes nothing.
+    pub async fn delete_check(&self, project: &str, machine: &str) -> Result<FolderCheck> {
+        let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+        let id: EndpointId = machine.parse().map_err(|_| ImportError::NoSuchMachine)?;
+        let Some(place) = stored.places.get(&id) else {
+            return Err(FleetError::refused(format!(
+                "{} is not on {}.",
+                stored.name,
+                self.mesh.name_of(id)
+            )));
+        };
+        let checked = match self.folder_refused(&stored.name, id, &place.folder).await {
+            Some(why) => Err(why),
+            None => {
+                self.check_last_copy(&stored.name, id, &place.folder, false)
+                    .await
+            }
+        };
+
+        Ok(match checked {
+            Ok(safe) => FolderCheck {
+                stays: None,
+                only_here: safe.lines(),
+                confirm: safe.confirm(),
+            },
+            Err(why) => FolderCheck {
+                stays: Some(self.kept(id, &place.folder, &why)),
+                ..FolderCheck::default()
+            },
+        })
+    }
+
+    /// The sentence for a folder that stays, and why.
+    pub(crate) fn kept(&self, machine: EndpointId, folder: &str, why: &str) -> String {
+        let name = self.mesh.name_of(machine);
+
+        format!("The folder {} on {name} stays: {why}", plain_path(folder))
+    }
+
+    /// Why `folder` is never deleted, whoever else has its files.
+    pub(crate) async fn folder_refused(
         &self,
         project: &str,
         machine: EndpointId,
         folder: &str,
-    ) -> String {
-        let shown = plain_path(folder).into_owned();
-        let name = self.mesh.name_of(machine);
-        let kept = |why: &str| format!("{shown} on {name} stays: {why}");
+    ) -> Option<String> {
         let Some(seen) = self.seen_one(machine).await else {
-            return kept("the machine is not in the mesh.");
+            return Some("the machine is not in the mesh.".to_owned());
         };
         let others: Vec<String> = projects(&self.mesh)
             .into_iter()
@@ -40,29 +87,71 @@ impl Desk {
             .collect();
         // Without them, the home folder and the shared ones cannot be told apart.
         let Some(env) = seen.env.as_ref() else {
-            return kept("the machine did not say which folders it shares.");
+            return Some("the machine did not say which folders it shares.".to_owned());
         };
         let roots: Vec<&str> = std::iter::once(env.home.as_str())
             .chain(env.syncthing.iter().map(|f| f.path.as_str()))
             .collect();
-        if let Some(why) = why_kept(&shown, &roots, &others) {
+
+        why_kept(&plain_path(folder), &roots, &others)
+    }
+
+    /// Deletes `folder`, which `project` had on `machine`, after `safe` saw that it holds no
+    /// last copy, and says what became of it.
+    pub(crate) async fn delete_left_folder(
+        &self,
+        project: &str,
+        machine: EndpointId,
+        folder: &str,
+        safe: Safe,
+    ) -> String {
+        let shown = plain_path(folder).into_owned();
+        let name = self.mesh.name_of(machine);
+        let kept = |why: &str| self.kept(machine, folder, why);
+
+        if let Some(why) = self.folder_refused(project, machine, folder).await {
             return kept(&why);
         }
 
+        let Some(seen) = self.seen_one(machine).await else {
+            return kept("the machine is not in the mesh.");
+        };
         let Ok(shell) = seen.machine.shell() else {
             return kept("the machine is offline.");
         };
+        // The records are written, so the node may drop the project at once. A node that
+        // does not take the word keeps the project listed, and the folder stays.
+        self.tell_delete_is_safe(machine, project).await;
 
         if !self.stopped_syncing(machine, project).await {
             return kept("its node did not say it stopped syncing it.");
         }
+        // Waiting took a while, and a write made before the removal can have arrived.
+        if self.on_machine_again(project, machine) {
+            return kept("the project was put on the machine again.");
+        }
 
+        if let Err(why) = self.check_still(project, machine, folder, &safe).await {
+            return kept(&why);
+        }
+
+        let Some(mark) = safe.mark.as_deref() else {
+            return kept("it was not looked at before.");
+        };
+        // Looked and deleted by one script, so nothing comes in between. Git may rewrite its
+        // index whenever it is asked, which changes no content.
         let script = format!(
             "d={word}\n\
+             m={mark}\n\
              if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -u -- \"$d\"); fi\n\
-             if [ ! -e \"$d\" ]; then echo '{MARK} missing'; exit 0; fi\n\
+             if [ ! -e \"$d\" ]; then rm -f -- \"$m\"; echo '{MARK} missing'; exit 0; fi\n\
+             [ -f \"$m\" ] || exit 1\n\
+             n=$(find \"$d\" -cnewer \"$m\" ! -path \"$d\" ! -path \"$d/.git\" ! -path \"$d/.git/index\") || exit 1\n\
+             rm -f -- \"$m\"\n\
+             if [ -n \"$n\" ]; then echo '{MARK} changed'; exit 0; fi\n\
              rm -rf -- \"$d\" 2>&1 && echo '{MARK} deleted'\n",
             word = quote(&shown),
+            mark = quote(mark),
         );
 
         match shell.run(&script, DELETE_LIMIT).await {
@@ -72,13 +161,41 @@ impl Desk {
             Ok(ran) if ran.output.contains(&format!("{MARK} missing")) => {
                 format!("{shown} was not on {name}.")
             }
+            Ok(ran) if ran.output.contains(&format!("{MARK} changed")) => {
+                kept("something in it changed while it was being removed.")
+            }
             Ok(ran) => kept(ran.output.trim()),
             Err(e) => kept(&format!("{e:#}")),
         }
     }
 
+    async fn tell_delete_is_safe(&self, machine: EndpointId, project: &str) {
+        let Ok(client) = self.machines.client(machine).await else {
+            return;
+        };
+        let request = Request::DeleteIsSafe {
+            project: project.to_owned(),
+        };
+        let told = timeout(ASK_WAIT, client.call::<_, Reply>(PROTOCOL, &request)).await;
+
+        if !matches!(told, Ok(Ok(Reply::DeleteNoted {}))) {
+            log::debug!("the node did not take that {project} may be deleted");
+        }
+    }
+
+    /// Whether the records name `machine` for `project` again: in its sync, or with a
+    /// checkout.
+    fn on_machine_again(&self, project: &str, machine: EndpointId) -> bool {
+        let sync = Key::Sync(project.to_owned());
+        let named = self.mesh.get(&sync).is_some()
+            && read::<SyncSpec>(&self.mesh, &sync)
+                .is_none_or(|spec| spec.folders.contains_key(&machine));
+
+        named || placed(&self.mesh, project).contains_key(&machine)
+    }
+
     /// Whether the node on `machine` no longer syncs `project`: waits for the sync status the
-    /// node pushes to drop it.
+    /// node pushes to drop it, then asks once, for a node released before its list rang.
     async fn stopped_syncing(&self, machine: EndpointId, project: &str) -> bool {
         let Ok(client) = self.machines.client(machine).await else {
             return false;
@@ -94,7 +211,16 @@ impl Desk {
             _ => None,
         });
 
-        matches!(timeout(STOP_WAIT, dropped).await, Ok(Ok(())))
+        if matches!(timeout(STOP_WAIT, dropped).await, Ok(Ok(()))) {
+            return true;
+        }
+
+        let asked = client.call(PROTOCOL, &Request::Status {});
+
+        matches!(
+            timeout(ASK_WAIT, asked).await,
+            Ok(Ok(Reply::Status { projects })) if projects.iter().all(|status| status.name != project)
+        )
     }
 }
 

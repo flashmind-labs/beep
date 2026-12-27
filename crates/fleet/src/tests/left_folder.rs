@@ -35,6 +35,7 @@ fn syncing(names: &[&str]) -> Value {
             rescan_secs: None,
             hint: None,
             error: None,
+            versions: None,
         })
         .collect();
     Value::Sync(Box::new(Reply::Status { projects }))

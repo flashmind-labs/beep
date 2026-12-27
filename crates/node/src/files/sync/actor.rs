@@ -10,13 +10,16 @@
 
 use super::project::Shared;
 use crate::{AsyncMutex, lock};
-use beep_proto::node::sync::{Project, ProjectStatus, State};
+use beep_proto::node::{
+    events::Topic,
+    sync::{Project, ProjectStatus, State},
+};
 use futures::future::join_all;
 use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -43,8 +46,12 @@ pub(super) struct Running {
 /// Where a list of projects comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Source {
-    /// Set directly or saved on disk: keeps to `folders`.
+    /// Set directly: keeps to `folders`.
     Direct,
+    /// Saved on disk, read at the start: keeps to `folders` and makes none. A node can be
+    /// stopped before it saved a list without a removed project, whose folder is deleted
+    /// next; only the mesh, or whoever sets the list, knows it is still wanted.
+    Saved,
     /// The signed mesh. A desktop set it, and may run any command on the
     /// machine anyway, so its folder may be anywhere.
     Mesh,
@@ -72,6 +79,9 @@ pub(super) enum Phase {
     Stopping(Arc<Shared>),
     /// Loading.
     Starting,
+    /// Dropped from the list and stopped, and listed for a while yet. Holds which wait
+    /// it is, so the end of an earlier one ends no later one.
+    Leaving(u64),
     /// Syncthing already keeps its folder in step: kept on the list, not
     /// synced, until Syncthing lets go. Holds the reason.
     Held(String),
@@ -128,6 +138,13 @@ impl Entry {
                 folder: self.project.folder.clone(),
                 ..ProjectStatus::default()
             },
+            Phase::Leaving(_) => ProjectStatus {
+                name: self.project.name.clone(),
+                folder: self.project.folder.clone(),
+                state: State::Paused,
+                paused: true,
+                ..ProjectStatus::default()
+            },
         }
     }
 }
@@ -157,6 +174,8 @@ pub(super) struct Projects {
     /// Set once the shutdown began. A change in progress starts and
     /// forgets nothing from then on.
     closing: AtomicBool,
+    /// Counts the waits of dropped projects.
+    left: AtomicU64,
     /// One per project (and per Syncthing folder): the change that holds it
     /// is the only one on that project.
     gates: Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
@@ -175,6 +194,7 @@ impl Default for Projects {
             map: Mutex::default(),
             seen: watch::Sender::new(Seen::default()),
             closing: AtomicBool::new(false),
+            left: AtomicU64::new(0),
             gates: Mutex::default(),
             list: AsyncMutex::new(()),
             ops: Mutex::default(),
@@ -196,8 +216,14 @@ impl Projects {
         self.seen.subscribe()
     }
 
+    /// Every change of the list is pushed to whoever reads it, but not the emptying of a
+    /// node that stops: its projects are still its own.
     fn publish(&self, map: &Map) {
         self.seen.send_replace(Arc::new(map.entries.clone()));
+
+        if !self.closing() {
+            crate::events::system().changed(Topic::new("sync"));
+        }
     }
 
     /// Whether `project` is listed in a phase `of` names, with its folder.
@@ -292,20 +318,6 @@ impl Projects {
         running
     }
 
-    /// `take` for a project that left the list: it is not listed meanwhile.
-    pub(super) fn take_dropped(&self, name: &str) -> Option<Running> {
-        let mut map = lock(&self.map);
-        let running = map.take(name);
-
-        if running.is_some() {
-            map.entries.remove(name);
-        }
-
-        self.publish(&map);
-
-        running
-    }
-
     /// Takes `project` as the new description of the run that has its folder
     /// and rules, and answers that run.
     pub(super) fn keep(&self, project: &Project, from: Source) -> Option<Arc<Shared>> {
@@ -326,6 +338,22 @@ impl Projects {
         self.publish(&map);
 
         kept
+    }
+
+    /// Lists `project`, stopped or not running, as leaving; gives which wait it is.
+    pub(super) fn leave(&self, project: &Project, from: Source) -> u64 {
+        let wait = self.left.fetch_add(1, Ordering::Relaxed);
+        self.put(project, from, Phase::Leaving(wait));
+        wait
+    }
+
+    /// The names of the projects now leaving, with what they were.
+    pub(super) fn leaving(&self) -> Vec<Project> {
+        self.seen()
+            .values()
+            .filter(|entry| matches!(entry.phase, Phase::Leaving(_)))
+            .map(|entry| entry.project.clone())
+            .collect()
     }
 
     pub(super) fn remove(&self, names: &[String]) {

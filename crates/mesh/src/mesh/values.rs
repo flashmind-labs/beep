@@ -2,7 +2,7 @@
 //! them as the types they hold.
 
 use super::Mesh;
-use crate::{Key, MeshError};
+use crate::{Held, Key, MeshError};
 use beep_proto::node::{
     harness::HarnessConfig,
     mesh_state::{
@@ -57,6 +57,36 @@ impl Mesh {
             .inner
             .store
             .run(move |core| core.set_if_stamp(key, expected, value))
+            .await?;
+
+        if wrote {
+            self.inner.changes.send(touched).ok();
+        }
+
+        Ok(wrote)
+    }
+
+    /// What `key` holds and the stamp of its last write, a delete included, read together:
+    /// what `swap` compares against.
+    pub async fn held(&self, key: &Key) -> Result<Held, MeshError> {
+        let key = key.clone();
+        self.inner.store.run(move |core| Ok(core.held(&key))).await
+    }
+
+    /// Writes `value`, or deletes `key` with `None`, only while the stamp of its last write is
+    /// still the one `held` read: a write that arrived since is not overwritten. Returns
+    /// whether it wrote. Desktops only.
+    pub async fn swap(
+        &self,
+        key: Key,
+        held: &Held,
+        value: Option<Vec<u8>>,
+    ) -> Result<bool, MeshError> {
+        let (touched, expected) = (key.clone(), held.stamp);
+        let wrote = self
+            .inner
+            .store
+            .run(move |core| core.swap(key, expected, value))
             .await?;
 
         if wrote {

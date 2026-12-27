@@ -117,6 +117,15 @@ export function closeMenu() {
   open?.close();
 }
 
+/// What a tick found out: the note it shows, what it lists under it, and, when what it lists
+/// goes with the action, what the button says then and what `run` is given for it.
+export interface TickFound {
+  note: string;
+  lines: readonly string[];
+  action: string | null;
+  confirm: string | null;
+}
+
 /// What the confirm sheet says and does.
 export interface ConfirmOptions {
   title: string;
@@ -129,11 +138,17 @@ export interface ConfirmOptions {
   dismissWhileBusy?: boolean;
   /// An unticked box under the text, with `note` in place of the sheet's
   /// note while it is ticked.
-  tick?: { label: string; note: string };
+  tick?: {
+    label: string;
+    note: string;
+    /// Looks, on ticking, at what the tick would do; the button waits for it. It looks
+    /// again after a failed `run`.
+    check?: { busy: string; run(): Promise<TickFound> };
+  };
   /// Does it, told whether the box is ticked; a failure shows in the sheet,
   /// which stays open to try again. With the box ticked, text it gives back
   /// stays shown in the sheet until it is closed.
-  run: (ticked: boolean) => Promise<unknown>;
+  run: (ticked: boolean, found: TickFound | null) => Promise<unknown>;
 }
 
 /// Asks before `options.run`: Esc or Cancel closes the sheet, the action

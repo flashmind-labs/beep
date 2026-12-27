@@ -13,57 +13,75 @@ impl Desk {
         project: &str,
         settings: Option<IgnoredSync>,
     ) -> Result<IgnoredSync> {
-        // A read needs no lock: it never writes back what it read.
-        let _write = match settings {
-            Some(_) => Some(WRITES.lock().await),
-            None => None,
+        let Some(settings) = settings else {
+            // A read needs no lock: it never writes back what it read.
+            return Ok(self.sync_spec(project)?.ignored);
         };
-        let (key, mut spec) = self.sync_spec(project)?;
+        let settings = settings.normalized().map_err(FleetError::refused)?;
+        let _write = WRITES.lock().await;
+        self.change_project_sync(project, |spec| spec.ignored = settings.clone())
+            .await?;
 
-        if let Some(settings) = settings {
-            spec.ignored = settings.normalized().map_err(FleetError::refused)?;
-            write(&self.mesh, key, Some(&spec)).await?;
-        }
-
-        Ok(spec.ignored)
+        Ok(settings)
     }
 
     /// The project's sync rules, in `.gitignore` syntax, which every machine
     /// applies after its `.beepignore`. `rules` replaces them.
     pub async fn project_sync_rules(&self, project: &str, rules: Option<String>) -> Result<String> {
-        let _write = match rules {
-            Some(_) => Some(WRITES.lock().await),
-            None => None,
+        let Some(rules) = rules else {
+            return Ok(self.sync_spec(project)?.rules);
         };
-        let (key, mut spec) = self.sync_spec(project)?;
-
-        if let Some(rules) = rules {
-            let rules = rules.replace("\r\n", "\n").trim().to_owned();
-            if rules.len() > MAX_RULES {
-                return Err(FleetError::refused("Keep the sync rules under 16 KB."));
-            }
-
-            spec.rules = rules;
-            write(&self.mesh, key, Some(&spec)).await?;
+        let rules = rules.replace("\r\n", "\n").trim().to_owned();
+        if rules.len() > MAX_RULES {
+            return Err(FleetError::refused("Keep the sync rules under 16 KB."));
         }
 
-        Ok(spec.rules)
+        let _write = WRITES.lock().await;
+        self.change_project_sync(project, |spec| spec.rules.clone_from(&rules))
+            .await?;
+
+        Ok(rules)
+    }
+
+    /// Changes the project's `sync/<name>` record, making one where there is none. The caller
+    /// holds `WRITES`.
+    async fn change_project_sync(
+        &self,
+        project: &str,
+        change: impl Fn(&mut SyncSpec),
+    ) -> Result<()> {
+        let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+
+        change_sync(&self.mesh, &stored.name, |held| {
+            let mut spec = match held {
+                HeldSync::Spec(spec) => spec,
+                _ => self.sync_spec(project)?,
+            };
+            change(&mut spec);
+
+            Ok(SyncChange::Write(spec))
+        })
+        .await?;
+
+        Ok(())
     }
 
     /// The project's `sync/<name>` record, or a new one for its machines.
-    fn sync_spec(&self, project: &str) -> Result<(Key, SyncSpec)> {
+    fn sync_spec(&self, project: &str) -> Result<SyncSpec> {
         let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
         let key = Key::Sync(stored.name.clone());
-        let spec = read::<SyncSpec>(&self.mesh, &key).unwrap_or_else(|| SyncSpec {
-            folders: stored
-                .places
-                .iter()
-                .filter(|(id, _)| self.mesh.is_member(**id))
-                .map(|(id, place)| (*id, place.folder.clone()))
-                .collect(),
-            ..SyncSpec::default()
-        });
-        Ok((key, spec))
+
+        Ok(
+            read::<SyncSpec>(&self.mesh, &key).unwrap_or_else(|| SyncSpec {
+                folders: stored
+                    .places
+                    .iter()
+                    .filter(|(id, _)| self.mesh.is_member(**id))
+                    .map(|(id, place)| (*id, place.folder.clone()))
+                    .collect(),
+                ..SyncSpec::default()
+            }),
+        )
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
     palette_store::places::within,
 };
 use beep_fleet::Session;
-use beep_proto::{ProjectMachine, SyncthingPlace, node::events::Topic};
+use beep_proto::{FolderCheck, ProjectMachine, SyncthingPlace, node::events::Topic};
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use serde_json::json;
@@ -386,11 +386,24 @@ pub async fn project_change_folder(
     Ok(changed.folder)
 }
 
+/// What deleting the folder `project` has on a machine would do, for the sheet that asks.
+pub async fn project_delete_check(
+    fleet: State<Arc<Session>>,
+    project: String,
+    machine_id: String,
+) -> Result<FolderCheck> {
+    Ok(desk(&fleet)
+        .await?
+        .delete_check(&project, &machine_id)
+        .await?)
+}
+
 /// Takes `project` off `machine_id`: the machine stops syncing it and leaves its list, and the
 /// folder there stays as it is, or with `delete_folder` is deleted once the node there stopped
 /// syncing it; then says what became of it. Refused for the last machine, and while an agent
 /// session is open in the project there, so no agent is left working in a folder that no longer
 /// syncs.
+#[allow(clippy::too_many_arguments)] // A command: its parts are the host's and the request's.
 pub async fn project_remove_from_machine(
     app: App,
     fleet: State<Arc<Session>>,
@@ -399,6 +412,7 @@ pub async fn project_remove_from_machine(
     project: String,
     machine_id: String,
     delete_folder: Option<bool>,
+    confirm: Option<String>,
 ) -> Result<Option<String>> {
     let id = machines
         .member(&machine_id)
@@ -422,7 +436,12 @@ pub async fn project_remove_from_machine(
     let cache = app.state::<crate::palette_store::PaletteStore>();
     let desk = desk(&fleet).await?;
     let removed = desk
-        .remove_from_machine(&project, &machine_id, delete_folder.unwrap_or(false))
+        .remove_from_machine(
+            &project,
+            &machine_id,
+            delete_folder.unwrap_or(false),
+            confirm.as_deref(),
+        )
         .await?;
     machines.projections().forget_syncthing(&project);
     cache.place_removed(&app);

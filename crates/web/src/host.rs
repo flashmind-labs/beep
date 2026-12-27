@@ -58,6 +58,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     voice: false,
     reports: false,
     login_sessions: true,
+    auto_projects: true,
 };
 
 /// The most lines of the pages' errors the log takes in a minute, from all of them.
@@ -130,6 +131,10 @@ pub fn run(name: &str, call: Call) -> Ran {
     if name == "log_webview" {
         return log_page(&call);
     }
+    if let Some(ran) = crate::auto_add::run(name, &call) {
+        return ran;
+    }
+
     if !beep_app::known(name) {
         log::debug!("no command `{name}` on the web");
         return refused(UNAVAILABLE);
@@ -256,6 +261,7 @@ pub(crate) async fn start(
         logs: None,
     };
     let running = beep_app::start(&app, parts).await?;
+    crate::auto_add::start(&app, &config.data);
     let backend = Backend {
         app,
         run,

@@ -39,6 +39,9 @@ pub(super) use branches::BranchTip;
 pub(super) use lfs::{IncomingLfs, LfsOid};
 
 pub(super) const GIT: &str = ".git";
+/// In `.git` while its first copy is under way: without it, a copy cut short, whose state was
+/// forgotten, would pass for a repository of the user's. No list names it (see [`kind`]).
+const COPYING: &str = "beep-copying";
 /// The start of the name of a folder that holds a pack while it arrives.
 const INCOMING: &str = "beep-incoming-";
 const STALE_INCOMING: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -143,6 +146,26 @@ pub(super) fn walks(path: &str) -> bool {
 
     rest.strip_prefix("objects/")
         .is_some_and(|folder| folder == "pack" || (folder.len() == 2 && is_hex(folder)))
+}
+
+/// Whether the `.git` in `root` is a first copy that did not finish.
+pub(super) fn is_copying(root: &std::path::Path) -> bool {
+    root.join(GIT).join(COPYING).is_file()
+}
+
+/// Marks the `.git` in `root` as a copy under way, on disk before this returns.
+pub(super) fn start_copying(root: &std::path::Path) -> std::io::Result<()> {
+    let git = root.join(GIT);
+    std::fs::create_dir_all(&git)?;
+    std::fs::File::create(git.join(COPYING))?.sync_all()
+}
+
+/// Takes the mark off a copy that finished.
+pub(super) fn end_copying(root: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(root.join(GIT).join(COPYING)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `path` is the repository's config, which is rewritten on the way in.

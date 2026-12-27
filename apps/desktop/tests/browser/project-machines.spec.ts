@@ -27,7 +27,7 @@ const responses = {
 };
 
 async function openMachines(page: Page) {
-  await openDesktop(page, false, responses);
+  await openDesktop(page, false, { ...responses, project_delete_check: { stays: null, onlyHere: [], confirm: null } });
   await page.evaluate(name => window.__navigation.open({ projects: { project: name, tile: "machines" } }), projectName);
   await expect(page.locator(".pm-machine")).toHaveCount(4);
 }
@@ -68,6 +68,63 @@ test("removal keeps the folder by default and sends deletion only when selected"
   ]);
   // The machines come as an update once the mesh changes; removing reads them no more.
   expect(await listed()).toBe(before);
+});
+
+async function tickDelete(page: Page) {
+  await page.getByRole("button", { name: "Remove from studio", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: /^Remove .* from studio\?$/ });
+  return { sheet, checkbox: sheet.getByRole("checkbox", { name: "Also delete the folder on studio" }) };
+}
+
+const removals = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "project_remove_from_machine").map(c => c.args));
+
+test("the delete waits for the look, and says the others keep copies only when they do", async ({ page }) => {
+  await openMachines(page);
+  await page.evaluate(() => window.__navigation.hold("project_delete_check"));
+  const { sheet, checkbox } = await tickDelete(page);
+  await expect(sheet).not.toContainText("keep their copies");
+  await checkbox.check();
+  await expect(sheet).toContainText("Looking at what /srv/project on studio holds");
+  await expect(sheet.getByRole("button", { name: "Remove", exact: true })).toBeDisabled();
+  await page.evaluate(() => window.__navigation.release("project_delete_check"));
+  await expect(sheet).toContainText("The other machines keep their copies.");
+  await expect(sheet.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
+});
+
+test("a folder that would stay says why", async ({ page }) => {
+  await openMachines(page);
+  const stays = "The folder /srv/project on studio stays: no other online machine has all of its files yet.";
+  await page.evaluate(stays => window.__navigation.respond("project_delete_check", { stays, onlyHere: [], confirm: null }), stays);
+  const { sheet, checkbox } = await tickDelete(page);
+  await checkbox.check();
+  await expect(sheet).toContainText(stays);
+  await expect(sheet).not.toContainText("keep their copies");
+  await expect(sheet.getByRole("button", { name: "Delete anyway" })).toHaveCount(0);
+});
+
+test("what only the machine has is listed and needs its own click, with the look it confirms", async ({ page }) => {
+  await openMachines(page);
+  const listed = ["1 untracked file: new.txt", "2 stashes"];
+  await page.evaluate(onlyHere => window.__navigation.respond("project_delete_check", { stays: null, onlyHere, confirm: "abc" }), listed);
+  const { sheet, checkbox } = await tickDelete(page);
+  await checkbox.check();
+  await expect(sheet.locator(".am-only li")).toHaveText(listed);
+  await expect(sheet).toContainText("Only studio has these");
+  await expect(sheet).not.toContainText("keep their copies");
+  await expect(sheet.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+  expect(await removals(page)).toEqual([]);
+
+  // Unticked, nothing is listed and nothing is deleted.
+  await checkbox.uncheck();
+  await expect(sheet.locator(".am-only")).toHaveCount(0);
+  await checkbox.check();
+
+  // What changed since is refused, and the sheet looks again.
+  await page.evaluate(() => window.__navigation.rejectOnce("project_remove_from_machine"));
+  await sheet.getByRole("button", { name: "Delete anyway" }).click();
+  await expect(sheet).toContainText("Requested test failure");
+  await sheet.getByRole("button", { name: "Delete anyway" }).click();
+  await expect.poll(() => removals(page)).toEqual(Array(2).fill({ project: projectName, machineId: "studio", deleteFolder: true, confirm: "abc" }));
 });
 
 test("pause operates on the combined view and offline checkouts hide folder changes", async ({ page }) => {

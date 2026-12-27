@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { reason } from "./format.ts";
-import type { ConfirmOptions, RenameOptions } from "./menu.tsx";
+import type { ConfirmOptions, RenameOptions, TickFound } from "./menu.tsx";
 import { Button, Checkbox, NO_AUTO, SheetHead } from "./kit.tsx";
 import { useDialogRef } from "./parts.tsx";
 
@@ -76,26 +76,54 @@ export function MenuBox({ at, close, escape, children }: { at: MenuPlace; close(
   return <div className="cc-menu" ref={dialog} style={place}>{children}</div>;
 }
 
+/// What a tick's check came to: still looking, what it found, or why it could not look.
+type Look = { state: "idle" } | { state: "looking" } | { state: "found"; found: TickFound } | { state: "failed"; why: string };
+
 export function ConfirmView({ options, close, pending }: { options: ConfirmOptions; close(): void; pending(value: boolean): void }) {
   const [busy, setBusy] = useState(false), [ticked, setTicked] = useState(false);
   const [error, setError] = useState<string | null>(null), [result, setResult] = useState<string | null>(null);
-  const action = useRef<HTMLButtonElement>(null), currentTick = useRef(false);
+  const [look, setLook] = useState<Look>({ state: "idle" });
+  const action = useRef<HTMLButtonElement>(null), currentTick = useRef(false), asked = useRef(0);
   useLayoutEffect(() => { action.current?.focus(); }, []);
+  const check = () => {
+    const found = options.tick?.check;
+    if (!found) return;
+    const at = ++asked.current;
+    setLook({ state: "looking" });
+    found.run().then(
+      found => { if (at === asked.current) setLook({ state: "found", found }); },
+      failure => { if (at === asked.current) setLook({ state: "failed", why: reason(failure) }); },
+    );
+  };
+  const tick = (checked: boolean) => {
+    currentTick.current = checked;
+    setTicked(checked);
+    setError(null);
+    if (checked) check();
+    else { asked.current += 1; setLook({ state: "idle" }); }
+  };
+  const found = look.state === "found" ? look.found : null;
   const run = async () => {
-    if (busy) return;
+    if (busy || look.state === "looking") return;
     pending(true); setBusy(true); setError(null);
     try {
-      const response = await options.run(ticked);
+      const response = await options.run(ticked, found);
       pending(false); setBusy(false);
       if (currentTick.current && typeof response === "string" && response) setResult(response);
       else close();
     } catch (failure) {
       pending(false); setBusy(false); setError(reason(failure));
+      // What it found may be what changed.
+      if (currentTick.current) check();
     }
   };
   if (result !== null) return <><SheetHead title={options.title} /><div className="am-msg">{result}</div><div className="gp-foot"><Button onClick={close}>Close</Button></div></>;
-  const note = ticked && options.tick ? options.tick.note : options.note;
-  return <><SheetHead title={options.title} /><div className="am-msg">{options.text}</div>{options.tick && <label className="am-sub am-tick"><Checkbox checked={ticked} change={checked => { currentTick.current = checked; setTicked(checked); }} />{options.tick.label}</label>}<div className="am-sub" hidden={!note}>{note}</div><div className="am-msg bad" hidden={error === null}>{error}</div><div className="gp-foot"><Button look="quiet" onClick={close}>Cancel</Button><Button ref={action} danger disabled={busy} onClick={() => { void run(); }}>{options.action}</Button></div></>;
+  const note = !ticked || !options.tick ? options.note
+    : look.state === "looking" ? options.tick.check?.busy
+    : look.state === "failed" ? look.why
+    : found?.note ?? options.tick.note;
+  const lines = found?.lines ?? [];
+  return <><SheetHead title={options.title} /><div className="am-msg">{options.text}</div>{options.tick && <label className="am-sub am-tick"><Checkbox checked={ticked} change={tick} />{options.tick.label}</label>}<div className="am-sub" hidden={!note}>{note}</div>{lines.length > 0 && <ul className="am-only">{lines.map(line => <li key={line}>{line}</li>)}</ul>}<div className="am-msg bad" hidden={error === null}>{error}</div><div className="gp-foot"><Button look="quiet" onClick={close}>Cancel</Button><Button ref={action} danger disabled={busy || look.state === "looking"} onClick={() => { void run(); }}>{found?.action ?? options.action}</Button></div></>;
 }
 
 export function RenameView({ options, close, pending }: { options: RenameOptions; close(): void; pending(value: boolean): void }) {

@@ -11,6 +11,7 @@ import { Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { EmptyPanel, WindowMark } from "../../ui/kit.tsx";
 import { HazeArt } from "../../ui/painted-art.tsx";
 import { overviewCardModel } from "./overview-card.tsx";
+import { WebSync } from "./web-sync.tsx";
 import { GroupSection, useFolds, useProjectSearch } from "./overview-view.tsx";
 
 /// The desktop's Projects page: a card for every project, by use, with its open conversations as rows.
@@ -54,6 +55,7 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
       {chats.slice(0, CHATS_SHOWN).map(chat => <ProjectChat key={runningKey(chat)} chat={chat} project={name}/>)}
       {more > 0 && <button type="button" className="cc-si more" aria-label={`${more} more in ${box.repo}`} onClick={() => openFromMain({ view: "projects", arg: { project: name, tile: "agents" } }, name)}>{more} more</button>}
     </div>}
+    <WebSync project={name} places={box.places}/>
     <footer><span className="at">{box.where}</span><span className="ago">{box.ago}</span></footer>
   </article>;
 }

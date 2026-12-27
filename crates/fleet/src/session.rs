@@ -218,6 +218,10 @@ fn same_run(a: &WorkflowRun, b: &WorkflowRun) -> bool {
 /// What a session is set up with; the default is what the app uses.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Whether the first desk names every checkout in its sync, for the projects imported
+    /// before that was the rule. Not on a device that joined after it: with no one asking,
+    /// it could name a machine that is being removed.
+    pub sync_checkouts_at_start: bool,
     /// How long a node may be quiet before a usage read takes what it said as all of it.
     pub settle: Duration,
     /// Where GitHub's API is, when it is not github.com.
@@ -233,6 +237,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            sync_checkouts_at_start: true,
             settle: crate::usage_cache::SETTLE,
             github_api: None,
             fresh: FRESH,
@@ -366,7 +371,8 @@ impl Session {
         }))
     }
 
-    /// A desk over the mesh, waiting a few seconds for it to open.
+    /// A desk over the mesh, waiting a few seconds for it to open. The session's first puts
+    /// the imported projects in sync, unless its options say not to.
     pub async fn desk(&self) -> Result<Desk> {
         let opened = Desk::with(self.machines.clone(), self.hosts.clone());
         let mut desk = timeout(self.options.mesh_wait, opened)
@@ -375,7 +381,8 @@ impl Session {
         desk.settle = self.options.settle;
         desk.github_api.clone_from(&self.options.github_api);
 
-        if !self.checkouts_synced.swap(true, Ordering::Relaxed)
+        if self.options.sync_checkouts_at_start
+            && !self.checkouts_synced.swap(true, Ordering::Relaxed)
             && let Err(e) = desk.sync_all_checkouts().await
         {
             // The next session writes them; the desk is good without.

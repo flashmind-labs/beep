@@ -11,6 +11,23 @@ use iroh::{Endpoint, endpoint::presets};
 use std::{sync::Arc, time::Instant};
 use tempfile::TempDir;
 
+/// The checkout records `acme/widget`'s sync record needs to name a machine.
+async fn checkouts(mesh: &Mesh, machines: impl Iterator<Item = &EndpointId>) {
+    for machine in machines {
+        let place = beep_proto::node::mesh_state::Place {
+            folder: "/srv/widget".to_owned(),
+            imported_ms: 1,
+            fork: None,
+        };
+        mesh.set(
+            Key::Project(format!("acme/widget/{machine}")),
+            Some(place.to_bytes().unwrap()),
+        )
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn master_pause_preserves_preferences_and_resumes_new_projects() {
     let dir = TempDir::new().unwrap();
@@ -229,6 +246,7 @@ async fn degraded_node_does_not_stall_sync_and_shows_its_answer_on_the_next_read
     let mut folders = std::collections::BTreeMap::new();
     folders.insert(mesh.me(), "/srv/widget".to_owned());
     folders.insert(node.me(), "/srv/widget".to_owned());
+    checkouts(&mesh, folders.keys()).await;
     mesh.set(
         Key::Sync("acme/widget".into()),
         Some(
@@ -315,6 +333,7 @@ fn widget(files: u64) -> ProjectStatus {
         rescan_secs: None,
         hint: None,
         error: None,
+        versions: None,
     }
 }
 
@@ -372,6 +391,7 @@ async fn a_node_without_the_topic_answers_from_its_last_call_and_redraws_when_it
         .unwrap();
     let mut folders = std::collections::BTreeMap::new();
     folders.insert(mesh.me(), "/srv/widget".to_owned());
+    checkouts(&mesh, folders.keys()).await;
     mesh.set(
         Key::Sync("acme/widget".into()),
         Some(
@@ -422,6 +442,7 @@ async fn a_node_that_pushes_is_not_answered_from_an_old_direct_call() {
         .unwrap();
     let mut folders = std::collections::BTreeMap::new();
     folders.insert(mesh.me(), "/srv/widget".to_owned());
+    checkouts(&mesh, folders.keys()).await;
     mesh.set(
         Key::Sync("acme/widget".into()),
         Some(
@@ -476,6 +497,7 @@ async fn widget_desk(
         .unwrap();
     let mut folders = std::collections::BTreeMap::new();
     folders.insert(mesh.me(), "/srv/widget".to_owned());
+    checkouts(&mesh, folders.keys()).await;
     mesh.set(
         Key::Sync("acme/widget".into()),
         Some(
