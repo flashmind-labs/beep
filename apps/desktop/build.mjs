@@ -60,6 +60,9 @@ const options = {
     app: "src/shell/bar/app.ts",
     center: "src/shell/center/center.ts",
     voice: "src/shell/voice/window.tsx",
+    // The pages `beep-web` serves to a browser.
+    bridge: "src/web/bridge.ts",
+    login: "src/web/login.tsx",
   },
   outdir: "dist",
   // Painted scenes kept as SVG files are bundled as their text.

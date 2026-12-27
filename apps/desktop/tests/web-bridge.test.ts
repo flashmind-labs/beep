@@ -1,0 +1,164 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { decode, encode } from "@msgpack/msgpack";
+import { createBridge, ENDED, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
+
+/// A socket the test drives from the server's side.
+class Server implements Socket {
+  binaryType = "";
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+  sent: unknown[][] = [];
+  send(frame: Uint8Array) { this.sent.push(decode(frame) as unknown[]); }
+  close() {}
+  say(...frame: unknown[]) {
+    this.onmessage?.({ data: new Uint8Array(encode(frame)).buffer });
+  }
+  greet(resumed = false, lastId = 0) {
+    this.onopen?.();
+    this.say(5, "web-1", resumed, lastId);
+  }
+  calls() { return this.sent.filter(frame => frame[0] === 0); }
+}
+
+/// A bridge on mocked timers: an unanswered one retries for ever.
+function start(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sockets: Server[] = [];
+  const seen = { reloaded: 0, login: 0, opened: [] as string[], offline: [] as boolean[] };
+  const browser: Browser = {
+    socket: () => { const socket = new Server(); sockets.push(socket); return socket; },
+    shown: () => true,
+    open: url => { seen.opened.push(url); },
+    reload: () => { seen.reloaded++; },
+    toLogin: () => { seen.login++; },
+    loggedIn: async () => null,
+    offline: offline => { seen.offline.push(offline); },
+  };
+  const bridge = createBridge(browser);
+  bridge.connect();
+  return { bridge, sockets, seen, ...bridge.tauri.core };
+}
+
+test("invoke rejects with the server's error", async t => {
+  const { sockets, invoke } = start(t);
+  sockets[0]!.greet();
+
+  const answered = invoke("list_machines", { paused: false });
+  assert.deepEqual(sockets[0]!.calls(), [[0, 1, "list_machines", "{\"paused\":false}"]]);
+  sockets[0]!.say(1, 1, 1, JSON.stringify({ kind: "lost" }));
+
+  await assert.rejects(answered, error => JSON.stringify(error) === "{\"kind\":\"lost\"}");
+});
+
+test("bytes arrive as an ArrayBuffer and arguments go as Tauri sends them", async t => {
+  const { sockets, invoke } = start(t);
+  sockets[0]!.greet();
+
+  const answered = invoke("read", { data: new Uint8Array([1, 2]), names: new Map([["a", 1]]) });
+  assert.equal(sockets[0]!.calls()[0]![3], "{\"data\":[1,2],\"names\":{\"a\":1}}");
+  sockets[0]!.say(0, 1, 1, new Uint8Array([0, 255]));
+
+  const value = await answered;
+  assert.ok(value instanceof ArrayBuffer);
+  assert.deepEqual([...new Uint8Array(value)], [0, 255]);
+});
+
+test("a channel ends after its last message", t => {
+  const { bridge, sockets, invoke, Channel } = start(t);
+  const socket = sockets[0]!;
+  socket.greet();
+  const heard: unknown[] = [];
+  const channel = new Channel();
+  channel.onmessage = message => heard.push(message);
+  void invoke("follow", { onEvent: channel });
+  assert.equal(socket.calls()[0]![3], `{"onEvent":"__CHANNEL__:${channel.id}"}`);
+  // A callback of the page's own, as `indexedChannel` registers.
+  const raw: unknown[] = [];
+  const id = bridge.internals.transformCallback(call => raw.push(call));
+
+  socket.say(2, 1, channel.id, 1, "\"second\"");
+  socket.say(3, 2, channel.id, 3);
+  socket.say(2, 3, channel.id, 0, "\"first\"");
+  // Sent again after a lost connection.
+  socket.say(2, 3, channel.id, 0, "\"first\"");
+  assert.deepEqual(heard, ["first", "second"]);
+  socket.say(2, 4, channel.id, 2, "\"third\"");
+  socket.say(2, 5, channel.id, 3, "\"after the end\"");
+  socket.say(3, 6, id, 0);
+
+  assert.deepEqual(heard, ["first", "second", "third"]);
+  assert.deepEqual(raw, [{ end: true, index: 0 }]);
+});
+
+test("calls made while offline go out after the return", async t => {
+  const { sockets, seen, invoke } = start(t);
+  sockets[0]!.greet();
+  void invoke("first");
+
+  sockets[0]!.onclose?.({ code: 1006 });
+  void invoke("second");
+  void invoke("third");
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(seen.offline, [false, true]);
+  t.mock.timers.tick(3_000);
+  assert.equal(sockets.length, 2);
+  // The server has the first call, not the others.
+  sockets[1]!.greet(true, 1);
+
+  assert.deepEqual(sockets[1]!.calls().map(frame => frame[2]), ["second", "third"]);
+  assert.deepEqual(sockets[1]!.sent[0], [3, "web-1", 0]);
+  assert.equal(seen.offline.at(-1), false);
+});
+
+test("the server is told what arrived, and a page it dropped reloads", t => {
+  const { sockets, seen } = start(t);
+  sockets[0]!.greet();
+  sockets[0]!.say(4, 1, "notes", "null");
+  sockets[0]!.say(4, 2, "notes", "null");
+  t.mock.timers.tick(200);
+  assert.deepEqual(sockets[0]!.sent.at(-1), [2, 2]);
+
+  sockets[0]!.onclose?.({ code: 1006 });
+  t.mock.timers.tick(5_000);
+  sockets[1]!.greet(false);
+
+  assert.equal(seen.reloaded, 1);
+});
+
+test("an ended session goes to the login page and does not retry", t => {
+  const { sockets, seen } = start(t);
+  sockets[0]!.greet();
+
+  sockets[0]!.onclose?.({ code: ENDED });
+  t.mock.timers.tick(60_000);
+
+  assert.equal(seen.login, 1);
+  assert.equal(sockets.length, 1);
+});
+
+test("only web and mail links open, inside the call", async t => {
+  const { seen, invoke } = start(t);
+
+  void invoke("open_url", { url: "https://example.com/a" });
+  assert.deepEqual(seen.opened, ["https://example.com/a"]);
+  for (const url of ["javascript:alert(1)", "file:///etc/passwd", "not an address"]) {
+    await assert.rejects(invoke("open_url", { url }));
+  }
+  assert.equal(seen.opened.length, 1);
+});
+
+test("a page over plain HTTP still makes version 4 ids", () => {
+  const ids = new Set(Array.from({ length: 100 }, randomUUID));
+
+  assert.equal(ids.size, 100);
+  for (const id of ids) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("web.html is center.html with the bridge in place of the app", () => {
+  const read = (name: string) => readFileSync(new URL(`../dist/${name}`, import.meta.url), "utf8");
+
+  assert.equal(read("web.html"), read("center.html").replace("src=\"center.js\"", "src=\"bridge.js\""));
+});
