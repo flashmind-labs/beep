@@ -31,8 +31,9 @@ pub(super) struct Wanted(pub(super) watch::Receiver<Vec<Topic>>);
 /// Follows the wanted mesh topics until the host is gone.
 pub(crate) async fn follow(app: AppHandle) {
     let wanted = app.state::<Wanted>().0.clone();
-    let events = app.state::<App>().state::<WindowOutbox>();
-    let fleet = app.state::<Arc<Fleet>>().inner().clone();
+    let backend = app.state::<App>().inner().clone();
+    let events = backend.state::<WindowOutbox>();
+    let fleet = backend.state::<Arc<Fleet>>().inner().clone();
 
     let heard = Arc::new(Heard::default());
     let mut reader = Reader::new(heard.clone().sink());
@@ -42,9 +43,9 @@ pub(crate) async fn follow(app: AppHandle) {
         let interests = watched::read_and_update(&mut topics, |wanted| interests(wanted));
 
         if reader.follow(&events, interests) {
-            app.state::<App>()
+            backend
                 .state::<Events>()
-                .start(app.state::<App>().inner().clone(), fleet.clone());
+                .start(backend.clone(), fleet.clone());
         }
 
         tokio::select! {
