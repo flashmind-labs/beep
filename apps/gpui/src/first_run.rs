@@ -1,5 +1,5 @@
 use crate::theme::BeepPalette;
-use beep_app::ControllerHandle;
+use beep_controller::ControllerHandle;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,

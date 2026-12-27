@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use beep_app::RowStatus;
+use beep_controller::RowStatus;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::{
@@ -4023,7 +4023,7 @@ mod tests {
         format_openui_form, looks_like_metric_or_code, parse_openui_block,
     };
     use crate::theme::BeepPalette;
-    use beep_app::RowStatus;
+    use beep_controller::RowStatus;
     use gpui_kit::{Hsla, rgb};
 
     #[test]
@@ -4102,7 +4102,7 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
                             "type": "Table",
                             "columns": ["Crate", "Duration", "Status"],
                             "rows": [
-                                ["beep-app", "1.4s", "ok"],
+                                ["beep-controller", "1.4s", "ok"],
                                 ["beep-gpui", "2.1s", "ok"]
                             ]
                         },
@@ -4145,7 +4145,7 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
             OpenUiNode::Table { columns, rows } => {
                 assert_eq!(columns, &["Crate", "Duration", "Status"]);
                 assert_eq!(rows.len(), 2);
-                assert_eq!(rows[0], vec!["beep-app", "1.4s", "ok"]);
+                assert_eq!(rows[0], vec!["beep-controller", "1.4s", "ok"]);
             }
             other => panic!("expected Table, got {other:?}"),
         }

@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use beep_app::RowStatus;
-use beep_app::state::{
+use beep_controller::RowStatus;
+use beep_controller::state::{
     ChatEntryKind, ProjectSummary, SessionDetail, SessionRow, UsageSnapshot,
     deterministic_color_index,
 };
@@ -737,7 +737,7 @@ impl TimelineViewHandlers {
 
 /// Snapshot props required to render the Beep Horizontal Timeline screen.
 pub struct TimelineViewProps<'a> {
-    pub history: Option<&'a beep_app::TimelineHistory>,
+    pub history: Option<&'a beep_controller::TimelineHistory>,
     pub sessions: &'a [SessionRow],
     pub projects: &'a [ProjectSummary],
     pub open_session: Option<&'a SessionDetail>,
@@ -1256,7 +1256,7 @@ pub fn derive_turns_for_session_row(row: &SessionRow, _now_ms: i64) -> Vec<Timel
 
 /// Input parameters for computing a [`TimelineLayout`].
 pub struct TimelineLayoutInput<'a> {
-    pub history: Option<&'a beep_app::TimelineHistory>,
+    pub history: Option<&'a beep_controller::TimelineHistory>,
     pub sessions: &'a [SessionRow],
     pub projects: &'a [ProjectSummary],
     pub open_session: Option<&'a SessionDetail>,
@@ -1318,7 +1318,7 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
                         tool_count: turn.tools.len(),
                         duration_label: format_turn_duration(duration),
                         running: turn.ended_at.is_none(),
-                        failed: turn.stop == Some(beep_app::StopReason::Failed),
+                        failed: turn.stop == Some(beep_controller::StopReason::Failed),
                         needs_you: turn.ended_at.is_none()
                             && turn.questions.iter().any(|q| q.answered.is_none()),
                         tool_tick_pcts: turn
@@ -3252,8 +3252,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use beep_app::RowStatus;
-    use beep_app::state::{
+    use beep_controller::RowStatus;
+    use beep_controller::state::{
         ChatEntry, ChatEntryKind, ProjectSummary, SessionDetail, SessionRow, ToolStep,
         TranscriptLoad,
     };

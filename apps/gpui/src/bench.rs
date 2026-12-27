@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use beep_app::diff::parse_unified_diff;
-use beep_app::state::ToolStep;
-use beep_app::{AppController, AppPaths, ChatEntry, ChatEntryKind, NullSink};
+use beep_controller::diff::parse_unified_diff;
+use beep_controller::state::ToolStep;
+use beep_controller::{AppController, AppPaths, ChatEntry, ChatEntryKind, NullSink};
 
 /// Target line count for synthetic transcript and diff benchmarks.
 pub const BENCH_LINE_COUNT: usize = 2_000;

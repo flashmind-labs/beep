@@ -1,5 +1,5 @@
 use crate::theme::BeepPalette;
-use beep_app::{ControllerHandle, ReportDraft, ReportPeriod};
+use beep_controller::{ControllerHandle, ReportDraft, ReportPeriod};
 use gpui_kit::component::{
     input::{Input, InputState},
     scroll::ScrollableElement as _,

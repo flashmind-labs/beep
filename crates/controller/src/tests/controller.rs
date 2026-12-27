@@ -492,7 +492,7 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
         },
         AgentEntry {
             kind: AgentEntryKind::Tool {},
-            text: "Read Cargo.toml [completed]\npackage = \"beep-app\"".to_owned(),
+            text: "Read Cargo.toml [completed]\npackage = \"beep-controller\"".to_owned(),
             tool: Some(AgentToolCall {
                 name: Some("Read Cargo.toml".to_owned()),
                 input: Some("Cargo.toml".to_owned()),

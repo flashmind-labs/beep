@@ -4,15 +4,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use beep_app::state::{
+use beep_controller::state::{
     ForgeNotice, ForgeNoticeKind, SessionRow, UsageCreditDetail, UsageDailyRow, UsageHarnessSpend,
     UsageModelSpend, UsagePeriodDetail, UsagePill, UsagePlanDetail, UsageSnapshot, UsageSpendCell,
     UsageTone, UsageVoiceDetail, UsageWindowDetail,
 };
-use beep_app::usage::{
+use beep_controller::usage::{
     agent_label, as_of_label_at, plan_name, reset_label_at, token_count, window_name,
 };
-use beep_app::{Note, NoteKind, RowStatus};
+use beep_controller::{Note, NoteKind, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Div, FontWeight, Hsla, InteractiveElement as _,

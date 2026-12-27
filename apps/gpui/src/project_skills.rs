@@ -1,7 +1,7 @@
 //! A project's Skills sheet: which library skills its checkouts get on every machine.
 
 use crate::theme::{BeepPalette, chrome_font, sans_font};
-use beep_app::{ControllerHandle, LibrarySkill, Pick, ProjectLibraries, SkillLibrary};
+use beep_controller::{ControllerHandle, LibrarySkill, Pick, ProjectLibraries, SkillLibrary};
 use gpui_kit::component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},

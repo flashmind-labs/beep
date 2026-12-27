@@ -1,4 +1,4 @@
-//! UniFFI bindings exposing `beep-app` to native iOS (Swift 6) and Android (Kotlin 2).
+//! UniFFI bindings exposing `beep-controller` to native iOS (Swift 6) and Android (Kotlin 2).
 
 mod openui;
 pub mod types;
@@ -11,7 +11,7 @@ pub use types::{
     MobileTranscriptLoad, MobileWorktreeDiff,
 };
 
-use beep_app::{
+use beep_controller::{
     AppController, AppEvent, AppPaths, ControllerHandle, UiSink,
     events::SharedSink,
     state::{SendPromptRequest, StartSessionRequest},

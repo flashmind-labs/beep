@@ -12,11 +12,11 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::diff::parse_unified_diff;
-use beep_app::state::{
+use beep_controller::diff::parse_unified_diff;
+use beep_controller::state::{
     FileBrowserAction, MeshBanner, SendPromptRequest, SessionImageState, StartSessionRequest,
 };
-use beep_app::{
+use beep_controller::{
     AppEvent, ChatEntry, ControllerHandle, DesktopSetting, DeviceAction, DiffScope, ForgeNotice,
     Note, NoteKind, NoteTarget, PendingQuestion, ProjectSource, ProjectSummary, RowStatus,
     SessionDetail, SessionMoveAction, SessionMoveStatus, SessionRow, SideChat, VoiceState,
@@ -991,7 +991,7 @@ pub struct BeepWorkspace {
     chat_scroll: ScrollHandle,
     chat_pin_next_transcript: bool,
     focus_handle: FocusHandle,
-    pairing_target: beep_app::PairingTarget,
+    pairing_target: beep_controller::PairingTarget,
     pairing_seq: u64,
     pairing_ticket: Option<String>,
     pairing_qr: Option<Arc<RenderImage>>,
@@ -1552,7 +1552,7 @@ impl BeepWorkspace {
             chat_scroll: ScrollHandle::new(),
             chat_pin_next_transcript: false,
             focus_handle,
-            pairing_target: beep_app::PairingTarget::Phone,
+            pairing_target: beep_controller::PairingTarget::Phone,
             pairing_seq: 0,
             pairing_ticket: None,
             pairing_qr: None,
@@ -1827,7 +1827,7 @@ impl BeepWorkspace {
 
     fn attach_terminal(
         &mut self,
-        row: beep_app::TerminalSummary,
+        row: beep_controller::TerminalSummary,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3634,10 +3634,14 @@ impl BeepWorkspace {
 
     /// Requests a fresh mesh pairing ticket and rasterizes its QR code natively via `resvg`.
     pub fn request_pairing_qr(&mut self, cx: &mut Context<Self>) {
-        self.request_invitation(beep_app::PairingTarget::Phone, cx);
+        self.request_invitation(beep_controller::PairingTarget::Phone, cx);
     }
 
-    fn request_invitation(&mut self, target: beep_app::PairingTarget, cx: &mut Context<Self>) {
+    fn request_invitation(
+        &mut self,
+        target: beep_controller::PairingTarget,
+        cx: &mut Context<Self>,
+    ) {
         self.pairing_seq = self.pairing_seq.wrapping_add(1);
         let seq = self.pairing_seq;
         self.pairing_target = target;
@@ -3658,7 +3662,7 @@ impl BeepWorkspace {
                         Ok(image) => {
                             this.pairing_ticket = Some(ticket.clone());
                             this.pairing_qr = Some(image.clone());
-                            if target == beep_app::PairingTarget::Phone {
+                            if target == beep_controller::PairingTarget::Phone {
                                 this.home_view.update(cx, |hv, cx| {
                                     hv.set_pairing(Some(image), Some(ticket), cx);
                                 });
@@ -3703,7 +3707,7 @@ impl BeepWorkspace {
             && let Ok(image) = qr_render_image(&ticket, PAIRING_QR_RASTER_PX, dark)
         {
             self.pairing_qr = Some(image.clone());
-            if self.pairing_target == beep_app::PairingTarget::Phone {
+            if self.pairing_target == beep_controller::PairingTarget::Phone {
                 self.home_view.update(cx, |hv, cx| {
                     hv.set_pairing(Some(image), Some(ticket), cx);
                 });
@@ -6907,11 +6911,11 @@ impl BeepWorkspace {
             pairing_qr: self
                 .pairing_qr
                 .clone()
-                .filter(|_| self.pairing_target == beep_app::PairingTarget::Phone),
+                .filter(|_| self.pairing_target == beep_controller::PairingTarget::Phone),
             pairing_ticket: self
                 .pairing_ticket
                 .clone()
-                .filter(|_| self.pairing_target == beep_app::PairingTarget::Phone),
+                .filter(|_| self.pairing_target == beep_controller::PairingTarget::Phone),
         };
         self.home_view.update(cx, |hv, cx| {
             hv.sync_data(data, cx);
@@ -7238,9 +7242,9 @@ impl Render for BeepWorkspace {
                     let _ = workspace.update(cx, |this, cx| {
                         this.navigate(MainScreen::Machines, cx);
                         if this.pairing_ticket.is_none()
-                            || this.pairing_target != beep_app::PairingTarget::Node
+                            || this.pairing_target != beep_controller::PairingTarget::Node
                         {
-                            this.request_invitation(beep_app::PairingTarget::Node, cx);
+                            this.request_invitation(beep_controller::PairingTarget::Node, cx);
                         }
                     });
                 }
@@ -8072,7 +8076,7 @@ impl Render for BeepWorkspace {
                     let ws = workspace.clone();
                     move |_, cx| {
                         let _ = ws.update(cx, |this, cx| {
-                            this.request_invitation(beep_app::PairingTarget::Desktop, cx)
+                            this.request_invitation(beep_controller::PairingTarget::Desktop, cx)
                         });
                     }
                 }),
@@ -8080,7 +8084,7 @@ impl Render for BeepWorkspace {
                     let ws = workspace.clone();
                     move |_, cx| {
                         let _ = ws.update(cx, |this, cx| {
-                            this.request_invitation(beep_app::PairingTarget::Node, cx)
+                            this.request_invitation(beep_controller::PairingTarget::Node, cx)
                         });
                     }
                 }),
@@ -13567,10 +13571,10 @@ impl BeepWorkspace {
                 continue;
             }
             let author = match &entry.kind {
-                beep_app::ChatEntryKind::User => "You",
-                beep_app::ChatEntryKind::Assistant { agent, .. } => agent.as_str(),
-                beep_app::ChatEntryKind::SystemNote => "System",
-                beep_app::ChatEntryKind::Error => "Error",
+                beep_controller::ChatEntryKind::User => "You",
+                beep_controller::ChatEntryKind::Assistant { agent, .. } => agent.as_str(),
+                beep_controller::ChatEntryKind::SystemNote => "System",
+                beep_controller::ChatEntryKind::Error => "Error",
             };
             let markdown = crate::markdown::transcript_markdown(
                 SharedString::from(format!(
@@ -15975,7 +15979,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use beep_app::{
+    use beep_controller::{
         AppController, AppEvent, AppPaths, ChatEntry, ChatEntryKind, NullSink, PendingQuestion,
         ProjectSummary, QuestionOption, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
         WorktreeSummary,
@@ -17312,7 +17316,7 @@ mod tests {
                 ws.select_session(running.machine_id.clone(), running.id.clone(), cx);
                 for text in ["One", "Two"] {
                     ws.controller
-                        .send_prompt(beep_app::state::SendPromptRequest {
+                        .send_prompt(beep_controller::state::SendPromptRequest {
                             machine_id: running.machine_id.clone(),
                             session_id: running.id.clone(),
                             text: text.into(),
@@ -17345,12 +17349,14 @@ mod tests {
                     composer.give_back("Next", vec![], window, cx)
                 });
                 ws.handle_controller_events(
-                    &[AppEvent::SteerTaken(beep_app::state::SendPromptRequest {
-                        machine_id: running.machine_id.clone(),
-                        session_id: running.id.clone(),
-                        text: "Two".into(),
-                        images: Vec::new(),
-                    })],
+                    &[AppEvent::SteerTaken(
+                        beep_controller::state::SendPromptRequest {
+                            machine_id: running.machine_id.clone(),
+                            session_id: running.id.clone(),
+                            text: "Two".into(),
+                            images: Vec::new(),
+                        },
+                    )],
                     cx,
                 );
             });
@@ -17456,7 +17462,7 @@ mod tests {
             workspace.update_in(cx, |ws, window, cx| {
                 ws.select_session(here.machine_id.clone(), here.id.clone(), cx);
                 let refused = |row: &SessionRow, text: &str| {
-                    AppEvent::PromptRefused(beep_app::state::SendPromptRequest {
+                    AppEvent::PromptRefused(beep_controller::state::SendPromptRequest {
                         machine_id: row.machine_id.clone(),
                         session_id: row.id.clone(),
                         text: text.into(),
@@ -18096,7 +18102,7 @@ mod tests {
                     ws.controller
                         .stop_session(first.machine_id.clone(), first.id.clone());
                     ws.controller
-                        .send_prompt(beep_app::state::SendPromptRequest {
+                        .send_prompt(beep_controller::state::SendPromptRequest {
                             machine_id: first.machine_id.clone(),
                             session_id: first.id.clone(),
                             text: format!("Initial prompt turn {idx}\nSecond line\nThird line"),
@@ -18134,7 +18140,7 @@ mod tests {
                     ws.controller
                         .stop_session(machine_id.clone(), session_id.clone());
                     ws.controller
-                        .send_prompt(beep_app::state::SendPromptRequest {
+                        .send_prompt(beep_controller::state::SendPromptRequest {
                             machine_id: machine_id.clone(),
                             session_id: session_id.clone(),
                             text: format!("Appended prompt turn {idx}\nExtra line"),

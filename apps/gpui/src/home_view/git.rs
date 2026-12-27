@@ -1,8 +1,8 @@
 //! Home's PRs and Issues tabs: a toolbar over one list, the latest first, or a
 //! group per repository.
 
-use beep_app::state::{ForgeNotice, ForgeNoticeKind, ProjectSummary};
-use beep_app::{RowStatus, state::SessionRow};
+use beep_controller::state::{ForgeNotice, ForgeNoticeKind, ProjectSummary};
+use beep_controller::{RowStatus, state::SessionRow};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;

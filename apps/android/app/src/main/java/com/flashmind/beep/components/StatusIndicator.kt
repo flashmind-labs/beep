@@ -36,7 +36,7 @@ import com.flashmind.beep.theme.BeepTheme
 import kotlin.math.abs
 
 /**
- * Fixed 14.dp single-slot status indicator matching `crates/app/src/status.rs` and GPUI `status.rs`:
+ * Fixed 14.dp single-slot status indicator matching `crates/controller/src/status.rs` and GPUI `status.rs`:
  * - NEEDS_YOU: 7.dp amber dot
  * - WORKING: crisp 10.dp emerald arc ring (rotates unless system reduced-motion is active)
  * - FAILED: 7.dp red dot

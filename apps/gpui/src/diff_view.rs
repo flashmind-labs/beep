@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
+use beep_controller::{DiffFile, DiffLine, DiffLineKind, DiffScope, WorktreeDiff};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
@@ -2804,7 +2804,7 @@ fn expand_tabs(text: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use beep_app::diff::parse_unified_diff;
+    use beep_controller::diff::parse_unified_diff;
 
     use super::{
         BASE_GUTTER_CELL_WIDTH_PX, FileChangeStatus, clean_omitted_reason,
@@ -2814,7 +2814,7 @@ mod tests {
         split_hunk_header,
     };
     use crate::theme::BeepPalette;
-    use beep_app::{DiffFile, DiffLine, DiffLineKind, DiffScope};
+    use beep_controller::{DiffFile, DiffLine, DiffLineKind, DiffScope};
 
     #[test]
     fn formats_present_and_absent_line_numbers() {
@@ -3057,7 +3057,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             DIFF_ROW_HEIGHT_PX, DiffPane, DiffRow, DiffSummary, FILE_HEADER_HEIGHT_PX,
             FILE_SPACER_HEIGHT_PX, FOLDED_NOTICE_HEIGHT_PX, HUNK_ROW_HEIGHT_PX,
         };
-        use beep_app::WorktreeDiff;
+        use beep_controller::WorktreeDiff;
         use gpui_kit::px;
 
         const FILE_COUNT: usize = 200;
@@ -3225,7 +3225,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             DiffPane, DiffRow, DiffSummary, FILE_HEADER_HEIGHT_PX, FILE_SPACER_HEIGHT_PX,
             FOLDED_NOTICE_HEIGHT_PX, is_binary_left_out, is_loadable_left_out,
         };
-        use beep_app::WorktreeDiff;
+        use beep_controller::WorktreeDiff;
         use gpui_kit::px;
 
         const TOTAL_FILES: usize = 1_000;
@@ -3430,7 +3430,7 @@ diff --git a/src/lib.rs b/src/lib.rs
         use std::sync::Arc;
 
         use super::{DiffPane, DiffRow, FocusedFoldOutcome};
-        use beep_app::WorktreeDiff;
+        use beep_controller::WorktreeDiff;
 
         let make_hydrated = |path: &str| DiffFile {
             path: path.to_owned(),

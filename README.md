@@ -126,7 +126,7 @@ crates/mesh/        signed membership, tickets and replicated state
 crates/fleet/       controller projects, credentials and settings
 crates/projects/    project code shared by node and desktop
 crates/node/        beep-node: agents, files, sync and processes
-crates/app/         shared desktop and mobile controller and event push state
+crates/controller/         shared desktop and mobile controller and event push state
 crates/mobile-ffi/  UniFFI bindings (BeepMobileCore) for iOS and Android
 crates/report/      problem reports
 crates/server/      beep-server

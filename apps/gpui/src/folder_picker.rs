@@ -1,4 +1,4 @@
-use beep_app::{ControllerHandle, MachineFolder};
+use beep_controller::{ControllerHandle, MachineFolder};
 use gpui_kit::component::{input::InputState, scroll::ScrollableElement as _};
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,

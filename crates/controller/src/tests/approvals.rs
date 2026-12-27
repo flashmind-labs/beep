@@ -5,7 +5,7 @@ fn converts_agent_and_wire_questions_with_trimmed_detail_and_options() {
     let agent_q = AgentQuestion {
         id: 7,
         text: "Run cargo test".to_owned(),
-        detail: Some("  cargo test -p beep-app  ".to_owned()),
+        detail: Some("  cargo test -p beep-controller  ".to_owned()),
         options: vec![
             AgentOption {
                 id: "allow_once".to_owned(),
@@ -23,7 +23,10 @@ fn converts_agent_and_wire_questions_with_trimmed_detail_and_options() {
     let mapped = PendingQuestion::from(&agent_q);
     assert_eq!(mapped.id, "7");
     assert_eq!(mapped.text, "Run cargo test");
-    assert_eq!(mapped.detail.as_deref(), Some("cargo test -p beep-app"));
+    assert_eq!(
+        mapped.detail.as_deref(),
+        Some("cargo test -p beep-controller")
+    );
     assert!(mapped.allow_free_text);
     assert_eq!(mapped.options.len(), 2);
     assert_eq!(mapped.options[0].id, "allow_once");

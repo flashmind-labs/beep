@@ -1,5 +1,5 @@
 use super::*;
-use beep_app::RowStatus;
+use beep_controller::RowStatus;
 use chrono::{Local, TimeZone};
 
 fn item(repo: &str, number: u64, kind: ForgeNoticeKind, updated_ms: i64) -> ForgeNotice {

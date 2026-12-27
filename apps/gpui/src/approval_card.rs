@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use beep_app::{PendingQuestion, QuestionOption};
+use beep_controller::{PendingQuestion, QuestionOption};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
@@ -827,17 +827,17 @@ mod tests {
 
     #[test]
     fn converts_domain_pending_question_and_highlights_allow_choice() {
-        let question = beep_app::PendingQuestion {
+        let question = beep_controller::PendingQuestion {
             id: "q-42".into(),
             text: "Run cargo test --workspace".into(),
             detail: Some("cargo test --workspace".into()),
             options: vec![
-                beep_app::QuestionOption {
+                beep_controller::QuestionOption {
                     id: "reject_once".into(),
                     label: "Decline".into(),
                     description: None,
                 },
-                beep_app::QuestionOption {
+                beep_controller::QuestionOption {
                     id: "allow_once".into(),
                     label: "Allow once".into(),
                     description: None,

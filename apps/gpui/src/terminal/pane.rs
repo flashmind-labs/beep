@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use beep_app::{ControllerHandle, TerminalInput, TerminalSummary};
+use beep_controller::{ControllerHandle, TerminalInput, TerminalSummary};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;

@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use beep_app::{ProjectSummary, RowStatus, SessionRow};
+use beep_controller::{ProjectSummary, RowStatus, SessionRow};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
@@ -1402,7 +1402,7 @@ impl CommandPalette {
 
     pub(crate) fn set_targets(
         &mut self,
-        machines: &[beep_app::MachineSummary],
+        machines: &[beep_controller::MachineSummary],
         files: impl Iterator<Item = String>,
     ) {
         use crate::settings_view::{SEARCHABLE_SETTING_ROWS, SettingsSection};
@@ -2273,7 +2273,7 @@ mod tests {
     };
     use crate::icons::UiGlyph;
     use crate::theme::BeepPalette;
-    use beep_app::{ProjectSummary, RowStatus, SessionRow};
+    use beep_controller::{ProjectSummary, RowStatus, SessionRow};
     use gpui_kit::{Hsla, rgb};
     use std::path::PathBuf;
 

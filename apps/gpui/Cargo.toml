@@ -20,7 +20,7 @@ alacritty_terminal.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 auto-launch.workspace = true
-beep-app = { workspace = true, features = ["desktop"] }
+beep-controller = { workspace = true, features = ["desktop"] }
 beep-proto = { workspace = true }
 beep-plugins.workspace = true
 chrono.workspace = true

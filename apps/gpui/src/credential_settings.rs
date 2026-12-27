@@ -1,7 +1,7 @@
 //! Settings, Credentials: the saved git host tokens and API keys, and replacing one.
 
 use crate::theme::{BeepPalette, RADIUS_SM, chrome_font, sans_font};
-use beep_app::{ControllerHandle, SavedCredential, SecretText, Service};
+use beep_controller::{ControllerHandle, SavedCredential, SecretText, Service};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement as _,

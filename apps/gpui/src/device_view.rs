@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::{Context as _, Result};
-use beep_app::{DeviceKind, DeviceSummary};
+use beep_controller::{DeviceKind, DeviceSummary};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, Context, ElementId, EventEmitter, FontWeight, Hsla,
@@ -1663,12 +1663,12 @@ mod tests {
 
     #[test]
     fn converts_device_summary_and_decodes_png_frames() {
-        let summary = beep_app::DeviceSummary {
+        let summary = beep_controller::DeviceSummary {
             id: "emu-1".into(),
             name: "Pixel 9".into(),
             machine_id: "m-1".into(),
             machine_name: "build-box".into(),
-            kind: beep_app::DeviceKind::AndroidEmulator,
+            kind: beep_controller::DeviceKind::AndroidEmulator,
             booted: true,
             os_version: None,
         };

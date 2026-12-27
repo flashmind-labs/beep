@@ -1,5 +1,5 @@
 use super::*;
-use beep_app::{RowStatus, RowStatusFacts};
+use beep_controller::{RowStatus, RowStatusFacts};
 use std::sync::{Arc, Mutex, PoisonError};
 use tempfile::TempDir;
 

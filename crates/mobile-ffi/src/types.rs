@@ -1,6 +1,6 @@
-//! UniFFI-safe data transfer types mirroring `beep_app` domain state.
+//! UniFFI-safe data transfer types mirroring `beep_controller` domain state.
 
-use beep_app::{
+use beep_controller::{
     AppEvent, ChatEntry, ChatEntryKind, DiffFile, DiffLine, DiffLineKind, MachineSummary,
     PendingQuestion, ProjectSummary, QuestionOption, RowStatus, SessionDetail, SessionRow,
     TranscriptLoad, WorktreeDiff,
@@ -514,7 +514,7 @@ pub enum MobileAppEvent {
 
 impl MobileAppEvent {
     /// Converts a controller [`AppEvent`] into a mobile FFI notification, returning `None` for
-    /// desktop-only events when workspace feature unification enables `beep-app/desktop`.
+    /// desktop-only events when workspace feature unification enables `beep-controller/desktop`.
     pub fn from_app_event(value: AppEvent) -> Option<Self> {
         match value {
             AppEvent::MeshStatusChanged(banner) => Some(Self::MeshStatusChanged {

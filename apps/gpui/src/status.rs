@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use beep_app::RowStatus;
+use beep_controller::RowStatus;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, Div, ElementId, Hsla, IntoElement as _,
     ParentElement as _, Styled as _, div, px,
@@ -302,7 +302,7 @@ mod tests {
         build_neural_spark_matrix, neural_spark_breathing, status_mark,
     };
     use crate::theme::BeepPalette;
-    use beep_app::RowStatus;
+    use beep_controller::RowStatus;
 
     #[test]
     fn maps_every_status_to_a_single_slot_mark() {

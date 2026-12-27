@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-use beep_app::{
+use beep_controller::{
     ControllerHandle, ForgeNotice, ForgeNoticeKind, HistoryRequest, MachinePage, MachineSummary,
     ProjectHistory, ProjectSummary, RowStatus, SessionRow, SessionSearch, problem_line,
 };
@@ -989,7 +989,7 @@ pub struct ProjectsView {
 
 impl ProjectsView {
     pub(crate) fn from_controller(
-        controller: &beep_app::ControllerHandle,
+        controller: &beep_controller::ControllerHandle,
         action: GroupActionCallback,
     ) -> Self {
         let snapshot = controller.project_index();
@@ -6464,7 +6464,7 @@ impl SessionsTab {
         cx.notify();
     }
 
-    fn ask(&self, version: u64) -> Option<oneshot::Receiver<beep_app::SearchReply>> {
+    fn ask(&self, version: u64) -> Option<oneshot::Receiver<beep_controller::SearchReply>> {
         let controller = self.controller.as_ref()?;
 
         self.search.is_current(version).then(|| {
@@ -7507,7 +7507,7 @@ mod tests {
         partition_project_board_lanes, partition_project_sessions, project_repo_basename,
         project_row_status, resolve_project_branch, resolve_project_host_or_group,
     };
-    use beep_app::{
+    use beep_controller::{
         ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, RowStatus, SessionRow,
     };
     use std::path::PathBuf;

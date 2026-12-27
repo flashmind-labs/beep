@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
     "apps/gpui",
-    "crates/app",
+    "crates/controller",
     "crates/fleet",
     "crates/mesh",
     "crates/mobile-ffi",
@@ -17,7 +17,7 @@ members = [
 # A bare `cargo build`, `clippy` or `test` leaves desktop GUI apps out: they need
 # platform GUI libraries. Name it with `-p beep-gpui`.
 default-members = [
-    "crates/app",
+    "crates/controller",
     "crates/fleet",
     "crates/mesh",
     "crates/mobile-ffi",
@@ -41,7 +41,7 @@ publish = false
 [workspace.dependencies]
 cc = "1"
 raw-window-handle = "0.6"
-beep-app = { path = "crates/app", default-features = false }
+beep-controller = { path = "crates/controller", default-features = false }
 beep-fleet = { path = "crates/fleet" }
 beep-mesh = { path = "crates/mesh" }
 beep-plugins = { path = "crates/plugins" }

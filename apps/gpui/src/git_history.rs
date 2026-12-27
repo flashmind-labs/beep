@@ -1,5 +1,5 @@
 use crate::{diff_view::render_file_section, theme::BeepPalette};
-use beep_app::{
+use beep_controller::{
     CommitId, ControllerHandle, GitQuery, GitResult, History, MachineSummary, WorktreeDiff,
 };
 use gpui_kit::component::{

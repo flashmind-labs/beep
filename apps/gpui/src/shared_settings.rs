@@ -1,5 +1,5 @@
 use crate::theme::BeepPalette;
-use beep_app::{ControllerHandle, FlshQuantization, FlshSort, ModelId, SharedChange};
+use beep_controller::{ControllerHandle, FlshQuantization, FlshSort, ModelId, SharedChange};
 use gpui_kit::component::{
     input::{Input, InputState},
     scroll::ScrollableElement as _,

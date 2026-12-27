@@ -825,7 +825,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
         last_message_preview: Some(
             "Tracked old and new line counters per hunk header and added unit coverage.".to_owned(),
         ),
-        last_command: Some("cargo test -p beep-app".to_owned()),
+        last_command: Some("cargo test -p beep-controller".to_owned()),
         is_running: true,
     };
 
@@ -882,7 +882,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             "Connected status/1 disk telemetry and usage.msgpack spend pills.".to_owned(),
         ),
         last_command: Some(
-            "cargo clippy -p beep-app -p beep-gpui --all-targets -- -D warnings".to_owned(),
+            "cargo clippy -p beep-controller -p beep-gpui --all-targets -- -D warnings".to_owned(),
         ),
         is_running: true,
     };
@@ -990,7 +990,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             age_ms: 52 * MINUTE_MS,
             age_label: "52m ago",
             preview: "Q5_K_M keeps WER unchanged while cutting utterance decode to 42 ms.",
-            last_cmd: Some("cargo test -p beep-app voice"),
+            last_cmd: Some("cargo test -p beep-controller voice"),
             branch: "exp/whisper-q5",
         },
         // Yesterday
@@ -1633,7 +1633,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
                     },
                     ToolStep {
                         id: "tool-2".to_owned(),
-                        label: "cargo test -p beep-app".to_owned(),
+                        label: "cargo test -p beep-controller".to_owned(),
                         detail: Some("running unit tests".to_owned()),
                         running: true,
                         failed: false,
@@ -1687,8 +1687,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
                 model: Some("gemini-3.1-pro".to_owned()),
                 tools: vec![ToolStep {
                     id: "tool-s3-1".to_owned(),
-                    label: "cargo clippy -p beep-app -p beep-gpui --all-targets -- -D warnings"
-                        .to_owned(),
+                    label:
+                        "cargo clippy -p beep-controller -p beep-gpui --all-targets -- -D warnings"
+                            .to_owned(),
                     detail: Some("checking workspace targets".to_owned()),
                     running: true,
                     failed: false,

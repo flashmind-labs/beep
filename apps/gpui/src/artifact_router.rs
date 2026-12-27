@@ -525,7 +525,7 @@ Generated the preview artifacts:
 - Diagram: ![System topology](./diagrams/mesh(1).svg)
 - HTML mock: [UI Preview](previews/dashboard.html?theme=dark) and duplicate [again](previews/dashboard.html)
 - Inline files: `captures/android-home.PNG` plus `.worktrees/fix/review.patch:19`
-- Source code (not an artifact preview): [main](src/main.rs:42) and `crates/app/src/state.rs`
+- Source code (not an artifact preview): [main](src/main.rs:42) and `crates/controller/src/state.rs`
 - External links ignored: [Remote PDF](https://example.com/spec.pdf), [Session](beep://session/abc), [Data](data:image/png;base64,AAAA)
 
 [ref-shot]: screens/simulator.webp

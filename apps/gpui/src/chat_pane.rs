@@ -12,8 +12,10 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use beep_app::state::{TodoItem, TodoStatus, ToolStep};
-use beep_app::{ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot};
+use beep_controller::state::{TodoItem, TodoStatus, ToolStep};
+use beep_controller::{
+    ChatEntry, ChatEntryKind, RowStatus, SessionDetail, TranscriptLoad, UsageSnapshot,
+};
 use gpui_kit::base::TextViewStyle;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -3844,8 +3846,8 @@ mod tests {
         prepared_tool_steps, resolve_tool_fold_override, todo_dock_summary, visible_prompt_parts,
     };
     use crate::markdown::{PromptPart, split_prompt_parts};
-    use beep_app::state::{TodoItem, TodoStatus, ToolStep};
-    use beep_app::{ChatEntry, ChatEntryKind, RowStatus};
+    use beep_controller::state::{TodoItem, TodoStatus, ToolStep};
+    use beep_controller::{ChatEntry, ChatEntryKind, RowStatus};
 
     #[test]
     fn header_uses_reported_context_size() {
@@ -4357,7 +4359,7 @@ mod tests {
 
         use super::{ChatImageStatus, ChatPaneHandlers, ChatPaneProps, render_chat_pane};
         use crate::theme::BeepPalette;
-        use beep_app::{
+        use beep_controller::{
             ChatEntry, ChatEntryKind, RowStatus, SessionDetail, SessionRow, TranscriptLoad,
         };
         use gpui_kit::{

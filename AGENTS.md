@@ -56,7 +56,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 | `crates/proto` | Wire types, framing and the lenient MessagePack reader |
 | `crates/plugins` | Plugin runtime and host API |
 | `crates/report`, `crates/server` | Report collection and redaction, and the report receiver |
-| `crates/app` | Shared desktop and mobile controller (`AppController`), event pushes (`AppEvent`), transcripts, diffs, approvals, devices and voice state |
+| `crates/controller` | Shared desktop and mobile controller (`AppController`), event pushes (`AppEvent`), transcripts, diffs, approvals, devices and voice state |
 | `crates/mobile-ffi` | UniFFI bindings (`BeepMobileCore`) and OpenUI parser for iOS and Android |
 | `apps/gpui` | Native GPUI Kit desktop app, `ghostty-vt` and `alacritty_terminal` terminal emulation, native viewers and platform integration |
 | `apps/ios` | Native Swift 6 and SwiftUI iOS 17+ app and Live Activity extension (`project.yml`) |
@@ -70,7 +70,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 - A paired node is the user's machine: desktops answer its `tools/1` writes
   on its word, and "Let Beep use this computer" withholds only compute.
 - The iOS (`apps/ios`) and Android (`apps/android`) apps connect through
-  `crates/mobile-ffi` and `crates/app` as mesh observers. A phone has
+  `crates/mobile-ffi` and `crates/controller` as mesh observers. A phone has
   controller permissions for shared projects, groups, pins, credentials and
   settings. It hosts no node, agents or terminals. Agent and forge
   credentials may be shared with nodes.
@@ -130,7 +130,7 @@ reference in the issue. Use `just reports`, `just report <reference>` and
 ## UI
 
 Change the native apps directly and keep shared controller logic in
-`crates/app`. Views subscribe to `AppEvent` pushes from `AppController` or
+`crates/controller`. Views subscribe to `AppEvent` pushes from `AppController` or
 `BeepMobileCore` instead of polling.
 
 - Desktop (`apps/gpui`): build views with `gpui-kit` components and theme

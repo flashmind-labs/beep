@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use anyhow::Result;
 mod windows;
-use beep_app::state::StartSessionRequest;
-use beep_app::{AppController, AppEvent, AppPaths, ControllerHandle};
+use beep_controller::state::StartSessionRequest;
+use beep_controller::{AppController, AppEvent, AppPaths, ControllerHandle};
 use beep_gpui::bar_window::{QuickBar, QuickBarEvent, quick_bar_window_options};
 use beep_gpui::bench;
 use beep_gpui::platform::{
@@ -57,7 +57,7 @@ fn parse_cli_flags() -> CliFlags {
 
 fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-        tracing_subscriber::EnvFilter::new("warn,beep_gpui=info,beep_app=info")
+        tracing_subscriber::EnvFilter::new("warn,beep_gpui=info,beep_controller=info")
     });
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
@@ -241,7 +241,7 @@ fn toggle_quick_bar(
 }
 
 fn main() -> Result<()> {
-    if let Some(status) = beep_app::mcp_command::run(std::env::args_os().skip(1)) {
+    if let Some(status) = beep_controller::mcp_command::run(std::env::args_os().skip(1)) {
         std::process::exit(status);
     }
 

@@ -5,7 +5,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use beep_app::{VoiceState, VoiceStatus};
+use beep_controller::{VoiceState, VoiceStatus};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Context, EventEmitter, FontWeight, Hsla,
@@ -872,7 +872,7 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use super::VoiceControlsEvent;
-        use beep_app::{VoiceState, VoiceStatus};
+        use beep_controller::{VoiceState, VoiceStatus};
         use gpui_kit::AppContext as _;
         use std::{cell::RefCell, rc::Rc};
 

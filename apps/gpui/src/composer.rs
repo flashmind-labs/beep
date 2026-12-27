@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use beep_app::state::{
+use beep_controller::state::{
     ImageAttachment, MachineSummary, ModelChoice, ModelNaming, ModelRules, SendPromptRequest,
     StartSessionRequest,
 };
-use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
+use beep_controller::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
 use gpui_kit::base::animation::cubic_bezier;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -34,7 +34,7 @@ use crate::icons::{self, HarnessKind, classify_harness};
 use crate::status::still_animations_enabled;
 use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 use crate::voice_view::{VoiceControls, VoiceControlsEvent};
-use beep_app::UploadDestination;
+use beep_controller::UploadDestination;
 
 /// Destination for submitted composer prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2054,7 +2054,7 @@ impl Composer {
             destination,
         );
         let task = cx.spawn(async move |weak, cx| {
-            use beep_app::AttachmentUpload;
+            use beep_controller::AttachmentUpload;
             while let Some(event) = rx.recv().await {
                 let done = !matches!(event, AttachmentUpload::Progress { .. });
                 let _ = weak.update(cx, |this, cx| {
@@ -2876,7 +2876,7 @@ impl Composer {
 
     pub(crate) fn continuation_prompt(
         &mut self,
-        row: &beep_app::SessionRow,
+        row: &beep_controller::SessionRow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(String, Vec<ImageAttachment>)> {
@@ -3274,8 +3274,9 @@ impl Composer {
         };
         let open = self.controller.open_session_arc();
         let sessions = self.controller.sessions_arc();
-        let matches =
-            |row: &beep_app::SessionRow| &row.machine_id == machine_id && &row.id == session_id;
+        let matches = |row: &beep_controller::SessionRow| {
+            &row.machine_id == machine_id && &row.id == session_id
+        };
         let row = open
             .as_ref()
             .map(|detail| &detail.row)
@@ -5051,7 +5052,7 @@ mod tests {
         format_model_pill_label, keep_effort_for_agent, model_rows_for_agent, model_search,
         search_picker_rows, searched_harnesses, supports_fast_mode,
     };
-    use beep_app::state::{MachineSummary, ModelChoice, ModelNaming, ModelRules};
+    use beep_controller::state::{MachineSummary, ModelChoice, ModelNaming, ModelRules};
     use gpui_kit::{Keystroke, Modifiers};
     use std::collections::HashMap;
 
@@ -5059,7 +5060,7 @@ mod tests {
     #[gpui_kit::test]
     fn select_model_from_existing_session_menu_and_stop(cx: &mut gpui_kit::TestAppContext) {
         use super::Composer;
-        use beep_app::{AppController, AppPaths, NullSink, RowStatus};
+        use beep_controller::{AppController, AppPaths, NullSink, RowStatus};
         use gpui_kit::{
             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
             Window, div, px,
@@ -5222,7 +5223,7 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use super::Composer;
-        use beep_app::{AppController, AppPaths, NullSink};
+        use beep_controller::{AppController, AppPaths, NullSink};
         use gpui_kit::{
             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
             Window, div, px,
@@ -5983,7 +5984,7 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use super::Composer;
-        use beep_app::{AppController, AppPaths, NullSink};
+        use beep_controller::{AppController, AppPaths, NullSink};
         use gpui_kit::{
             AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
             Window, div,
@@ -6232,8 +6233,8 @@ mod tests {
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use super::Composer;
-        use beep_app::state::SendPromptRequest;
-        use beep_app::{AppController, AppPaths, NullSink, RowStatus};
+        use beep_controller::state::SendPromptRequest;
+        use beep_controller::{AppController, AppPaths, NullSink, RowStatus};
         use gpui_kit::{
             AppContext as _, ClipboardItem, Context, Entity, Image, ImageFormat, IntoElement,
             ParentElement as _, Render, Styled as _, Window, div,

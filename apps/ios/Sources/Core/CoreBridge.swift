@@ -1135,7 +1135,7 @@ public final class PreviewBeepBackend: BeepCoreBackend, @unchecked Sendable {
         st1 = Stat("Unit tests", "248 / 248", "0 flakes", "ok")
         st2 = Stat("Cold start", "38 ms", "down from 94 ms", "ok")
         checks = List([r1, r2, r3])
-        r1 = Row("beep-app", "cargo test --lib", "pass", "ok")
+        r1 = Row("beep-controller", "cargo test --lib", "pass", "ok")
         r2 = Row("beep-mobile-ffi", "uniffi-bindgen swift", "pass", "ok")
         r3 = Row("ios-simulator", "UI smoke check", "ready", "warn")
         callout = Callout("info", "Staging migration script is dry-run verified and safe to tag.", "Release note")

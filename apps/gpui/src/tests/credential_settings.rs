@@ -1,5 +1,5 @@
 use super::*;
-use beep_app::{AppController, AppPaths, NullSink};
+use beep_controller::{AppController, AppPaths, NullSink};
 use std::sync::Arc;
 
 #[gpui_kit::test]

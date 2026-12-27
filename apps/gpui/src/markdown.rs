@@ -8,8 +8,8 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::state::ToolStep;
-use beep_app::{ChatEntry, ChatEntryKind};
+use beep_controller::state::ToolStep;
+use beep_controller::{ChatEntry, ChatEntryKind};
 use gpui_kit::base::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, SelectableText,
     TextView, TextViewStyle, markdown_ast::Node,
@@ -1806,7 +1806,7 @@ mod tests {
         preprocess_beep_markdown, split_assistant_markdown, split_prompt_parts, tool_group_summary,
     };
     use crate::theme::{BeepPalette, mono_font};
-    use beep_app::state::ToolStep;
+    use beep_controller::state::ToolStep;
     use gpui_kit::{EdgesRefinement, FontStyle, FontWeight, Hsla, px, rems, rgb};
 
     #[test]
@@ -2002,18 +2002,18 @@ thanks";
     #[test]
     fn preprocess_beep_markdown_shortens_file_code_spans_and_skips_fences_links_and_tokens() {
         let input = "\
-Updated (`.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`, `crates/app/src/controller.rs:42`, and `apps/gpui/src/markdown.rs#L196-L240`).
+Updated (`.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`, `crates/controller/src/controller.rs:42`, and `apps/gpui/src/markdown.rs#L196-L240`).
 Keep `cargo test -p beep-gpui`, `a706b6a34`, `origin/native-gpui`, `f53195ef8^:apps/desktop/src/filelinks.ts`, and `https://example.com/a/b.rs` untouched.
-Existing links stay intact: [custom](crates/app/src/lib.rs:10) and [`apps/gpui/src/theme.rs:45`](apps/gpui/src/theme.rs:45).
+Existing links stay intact: [custom](crates/controller/src/lib.rs:10) and [`apps/gpui/src/theme.rs:45`](apps/gpui/src/theme.rs:45).
 
 ```rust
 let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
 ```";
 
         let expected = "\
-Updated ([projects_view.rs:1781](.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781), [controller.rs:42](crates/app/src/controller.rs:42), and [markdown.rs#L196-L240](apps/gpui/src/markdown.rs#L196-L240)).
+Updated ([projects_view.rs:1781](.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781), [controller.rs:42](crates/controller/src/controller.rs:42), and [markdown.rs#L196-L240](apps/gpui/src/markdown.rs#L196-L240)).
 Keep `cargo test -p beep-gpui`, `a706b6a34`, `origin/native-gpui`, `f53195ef8^:apps/desktop/src/filelinks.ts`, and `https://example.com/a/b.rs` untouched.
-Existing links stay intact: [custom](crates/app/src/lib.rs:10) and [`apps/gpui/src/theme.rs:45`](apps/gpui/src/theme.rs:45).
+Existing links stay intact: [custom](crates/controller/src/lib.rs:10) and [`apps/gpui/src/theme.rs:45`](apps/gpui/src/theme.rs:45).
 
 ```rust
 let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;

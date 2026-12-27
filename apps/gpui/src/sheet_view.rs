@@ -1,5 +1,5 @@
 //! The spreadsheet pane: `.xlsx`, `.csv` and `.tsv` in a grid drawn only where it shows.
-//! Reading, editing and writing back live in [`beep_app::sheets`]; a CSV too large to hold
+//! Reading, editing and writing back live in [`beep_controller::sheets`]; a CSV too large to hold
 //! stays on its machine and arrives page by page as it scrolls into view.
 
 use std::cell::RefCell;
@@ -9,12 +9,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use beep_app::sheets::csv::{PAGE_SIZE, PageCache, is_csv_name};
-use beep_app::sheets::{
+use beep_controller::sheets::csv::{PAGE_SIZE, PageCache, is_csv_name};
+use beep_controller::sheets::{
     Cell, CellKind, Hit, MAX_EDITABLE_BYTES, MAX_VIEWABLE_BYTES, Pos, SEARCH_LIMIT, Workbook,
     cell_ref, col_letters, parse_tsv, to_tsv,
 };
-use beep_app::{ControllerHandle, CsvOp, CsvReply};
+use beep_controller::{ControllerHandle, CsvOp, CsvReply};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};

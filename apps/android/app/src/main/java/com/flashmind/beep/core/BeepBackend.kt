@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Single-slot status indicator matching `crates/app/src/status.rs` (`RowStatus`).
+ * Single-slot status indicator matching `crates/controller/src/status.rs` (`RowStatus`).
  * Precedence: NEEDS_YOU > WORKING > FAILED > UNREAD > IDLE.
  */
 enum class MobileRowStatus {
@@ -49,7 +49,7 @@ enum class MobileRowStatus {
 }
 
 /**
- * Connectivity state of the iroh mesh (`crates/app/src/state.rs::MeshBanner`).
+ * Connectivity state of the iroh mesh (`crates/controller/src/state.rs::MeshBanner`).
  */
 @Immutable
 sealed interface MobileMeshBanner {
@@ -60,7 +60,7 @@ sealed interface MobileMeshBanner {
 }
 
 /**
- * Paired machine summary (`crates/app/src/state.rs::MachineSummary`).
+ * Paired machine summary (`crates/controller/src/state.rs::MachineSummary`).
  */
 @Immutable
 data class MobileMachine(
@@ -72,7 +72,7 @@ data class MobileMachine(
 )
 
 /**
- * Project summary (`crates/app/src/state.rs::ProjectSummary`).
+ * Project summary (`crates/controller/src/state.rs::ProjectSummary`).
  */
 @Immutable
 data class MobileProject(
@@ -85,7 +85,7 @@ data class MobileProject(
 )
 
 /**
- * Session list row (`crates/app/src/state.rs::SessionRow`).
+ * Session list row (`crates/controller/src/state.rs::SessionRow`).
  */
 @Immutable
 data class MobileSessionRow(
@@ -110,7 +110,7 @@ data class MobileSessionRow(
 )
 
 /**
- * Quiet single-line tool call step (`crates/app/src/state.rs::ToolStep`).
+ * Quiet single-line tool call step (`crates/controller/src/state.rs::ToolStep`).
  */
 @Immutable
 data class MobileToolStep(
@@ -122,7 +122,7 @@ data class MobileToolStep(
 )
 
 /**
- * Collapsible todo dock status (`crates/app/src/state.rs::TodoStatus`).
+ * Collapsible todo dock status (`crates/controller/src/state.rs::TodoStatus`).
  */
 enum class MobileTodoStatus {
     PENDING,
@@ -131,7 +131,7 @@ enum class MobileTodoStatus {
 }
 
 /**
- * Collapsible todo dock checklist item (`crates/app/src/state.rs::TodoItem`).
+ * Collapsible todo dock checklist item (`crates/controller/src/state.rs::TodoItem`).
  */
 @Immutable
 data class MobileTodoItem(
@@ -140,7 +140,7 @@ data class MobileTodoItem(
 )
 
 /**
- * Chat transcript entry variant (`crates/app/src/state.rs::ChatEntryKind`).
+ * Chat transcript entry variant (`crates/controller/src/state.rs::ChatEntryKind`).
  */
 @Immutable
 sealed interface MobileChatEntryKind {
@@ -181,7 +181,7 @@ sealed interface SessionArtifact {
 }
 
 /**
- * Transcript message block (`crates/app/src/state.rs::ChatEntry`).
+ * Transcript message block (`crates/controller/src/state.rs::ChatEntry`).
  */
 @Immutable
 data class MobileChatEntry(
@@ -193,7 +193,7 @@ data class MobileChatEntry(
 )
 
 /**
- * Transcript loading state (`crates/app/src/state.rs::TranscriptLoad`).
+ * Transcript loading state (`crates/controller/src/state.rs::TranscriptLoad`).
  */
 @Immutable
 sealed interface MobileTranscriptLoad {
@@ -204,7 +204,7 @@ sealed interface MobileTranscriptLoad {
 }
 
 /**
- * Selectable choice presented for a [MobilePendingQuestion] (`crates/app/src/approvals.rs::QuestionOption`).
+ * Selectable choice presented for a [MobilePendingQuestion] (`crates/controller/src/approvals.rs::QuestionOption`).
  */
 @Immutable
 data class MobileQuestionOption(
@@ -215,7 +215,7 @@ data class MobileQuestionOption(
 
 /**
  * Open permission approval or clarifying question waiting for user input on a session
- * (`crates/app/src/approvals.rs::PendingQuestion`).
+ * (`crates/controller/src/approvals.rs::PendingQuestion`).
  */
 @Immutable
 data class MobilePendingQuestion(
@@ -227,7 +227,7 @@ data class MobilePendingQuestion(
 )
 
 /**
- * Full open session view state (`crates/app/src/state.rs::SessionDetail`).
+ * Full open session view state (`crates/controller/src/state.rs::SessionDetail`).
  */
 @Immutable
 data class MobileSessionDetail(
@@ -240,7 +240,7 @@ data class MobileSessionDetail(
 )
 
 /**
- * Composer model picker entry (`crates/app/src/state.rs::ModelChoice`).
+ * Composer model picker entry (`crates/controller/src/state.rs::ModelChoice`).
  */
 @Immutable
 data class MobileModelChoice(
@@ -250,7 +250,7 @@ data class MobileModelChoice(
 )
 
 /**
- * Follow-up prompt payload (`crates/app/src/state.rs::SendPromptRequest`).
+ * Follow-up prompt payload (`crates/controller/src/state.rs::SendPromptRequest`).
  */
 data class MobileSendPromptRequest(
     val machineId: String,
@@ -259,7 +259,7 @@ data class MobileSendPromptRequest(
 )
 
 /**
- * New session launch payload (`crates/app/src/state.rs::StartSessionRequest`).
+ * New session launch payload (`crates/controller/src/state.rs::StartSessionRequest`).
  */
 data class MobileStartSessionRequest(
     val machineId: String,
@@ -271,7 +271,7 @@ data class MobileStartSessionRequest(
 )
 
 /**
- * Unified diff line kind (`crates/app/src/diff.rs::DiffLineKind`).
+ * Unified diff line kind (`crates/controller/src/diff.rs::DiffLineKind`).
  */
 enum class MobileDiffLineKind {
     CONTEXT,
@@ -281,7 +281,7 @@ enum class MobileDiffLineKind {
 }
 
 /**
- * Single diff line (`crates/app/src/diff.rs::DiffLine`).
+ * Single diff line (`crates/controller/src/diff.rs::DiffLine`).
  */
 @Immutable
 data class MobileDiffLine(
@@ -292,7 +292,7 @@ data class MobileDiffLine(
 )
 
 /**
- * Per-file unified diff (`crates/app/src/diff.rs::DiffFile`).
+ * Per-file unified diff (`crates/controller/src/diff.rs::DiffFile`).
  */
 @Immutable
 data class MobileDiffFile(
@@ -303,7 +303,7 @@ data class MobileDiffFile(
 )
 
 /**
- * Complete worktree diff (`crates/app/src/diff.rs::WorktreeDiff`).
+ * Complete worktree diff (`crates/controller/src/diff.rs::WorktreeDiff`).
  */
 @Immutable
 data class MobileWorktreeDiff(
@@ -314,7 +314,7 @@ data class MobileWorktreeDiff(
 )
 
 /**
- * Push events from `BeepMobileCore` (`crates/app/src/events.rs::AppEvent`).
+ * Push events from `BeepMobileCore` (`crates/controller/src/events.rs::AppEvent`).
  */
 sealed interface MobileAppEvent {
     data class MeshStatusChanged(val banner: MobileMeshBanner) : MobileAppEvent
@@ -430,7 +430,7 @@ class EncryptedBeepPreferencesStore(context: Context) : BeepPreferencesStore {
 }
 
 /**
- * Pure Kotlin unified diff parser mirroring `crates/app/src/diff.rs::parse_unified_diff`.
+ * Pure Kotlin unified diff parser mirroring `crates/controller/src/diff.rs::parse_unified_diff`.
  */
 fun parseUnifiedDiff(raw: String, branch: String? = null): MobileWorktreeDiff {
     val files = mutableListOf<MobileDiffFile>()
@@ -550,7 +550,7 @@ private fun parseHunkStarts(header: String): Pair<Int, Int> {
 }
 
 /**
- * Interactive offline backend matching `crates/app/src/preview.rs` so Compose Previews and
+ * Interactive offline backend matching `crates/controller/src/preview.rs` so Compose Previews and
  * debug builds run immediately before `scripts/android-ffi.sh` generates `uniffi.beep_mobile_ffi`.
  */
 class PreviewBeepBackend : BeepBackend {
@@ -670,7 +670,7 @@ class PreviewBeepBackend : BeepBackend {
             agent = "claude",
             model = "claude-sonnet-4-6",
             status = MobileRowStatus.WORKING,
-            doing = "Running cargo test -p beep-app",
+            doing = "Running cargo test -p beep-controller",
             updatedLabel = "now",
             updatedMs = nowMs,
             changedFiles = 2,
@@ -797,14 +797,14 @@ class PreviewBeepBackend : BeepBackend {
                     tools = listOf(
                         MobileToolStep(
                             id = "tool-1",
-                            label = "Read crates/app/src/diff.rs",
+                            label = "Read crates/controller/src/diff.rs",
                             detail = "lines 1..157",
                             running = false,
                             failed = false,
                         ),
                         MobileToolStep(
                             id = "tool-2",
-                            label = "cargo test -p beep-app",
+                            label = "cargo test -p beep-controller",
                             detail = "28 passed",
                             running = false,
                             failed = false,
@@ -821,7 +821,7 @@ class PreviewBeepBackend : BeepBackend {
                     m1 = Stat("Unit tests", "28 / 28", "0 allocations added", "ok")
                     m2 = Stat("Frame budget", "4.2 ms", "60 fps phone target", "ok")
                     checks = List([c1, c2])
-                    c1 = Row("beep-app::diff", "old/new line numbers aligned", "pass", "ok")
+                    c1 = Row("beep-controller::diff", "old/new line numbers aligned", "pass", "ok")
                     c2 = Row("mobile-ffi", "UniFFI snapshot contract", "ready", "ok")
                     acts = Actions([a1, a2])
                     a1 = Button("Run edge-case fuzz", @ToAssistant("Run edge-case hunk header tests."), "primary")
@@ -940,10 +940,10 @@ class PreviewBeepBackend : BeepBackend {
 
         val diffSample = parseUnifiedDiff(
             raw = """
-                diff --git a/crates/app/src/diff.rs b/crates/app/src/diff.rs
+                diff --git a/crates/controller/src/diff.rs b/crates/controller/src/diff.rs
                 index 1111111..2222222 100644
-                --- a/crates/app/src/diff.rs
-                +++ b/crates/app/src/diff.rs
+                --- a/crates/controller/src/diff.rs
+                +++ b/crates/controller/src/diff.rs
                 @@ -38,7 +38,9 @@ pub fn parse_unified_diff(raw: &str, branch: Option<String>) -> WorktreeDiff {
                      let mut files = Vec::new();
                      let mut current: Option<DiffFile> = None;

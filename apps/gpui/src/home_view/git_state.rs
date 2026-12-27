@@ -1,7 +1,9 @@
 //! What Home's PRs and Issues tabs list: sort, filters, repository groups and
 //! the review an agent already made. Mirrors the desktop's `openitems-state.ts`.
 
-use beep_app::state::{ForgeNotice, ForgeNoticeKind, ForgeReview, ProjectSummary, SessionRow};
+use beep_controller::state::{
+    ForgeNotice, ForgeNoticeKind, ForgeReview, ProjectSummary, SessionRow,
+};
 use chrono::{Datelike as _, Days, Local, NaiveDate, TimeZone as _};
 
 /// The rows the list shares between its repositories, and the fewest each one shows.

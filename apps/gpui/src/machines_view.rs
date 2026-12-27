@@ -4,9 +4,9 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beep_app::machines::{BeepNode, InstalledAgent, NodeUpdate};
-use beep_app::state::MeshBanner;
-use beep_app::{MachineSummary, RowStatus};
+use beep_controller::machines::{BeepNode, InstalledAgent, NodeUpdate};
+use beep_controller::state::MeshBanner;
+use beep_controller::{MachineSummary, RowStatus};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -41,11 +41,11 @@ pub type MachineActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Props required to render the Machines view.
 pub struct MachinesViewProps<'a> {
-    pub target: beep_app::PairingTarget,
+    pub target: beep_controller::PairingTarget,
     pub invite_desktop: MachineActionCallback,
     pub invite_node: MachineActionCallback,
     pub machines: &'a [MachineSummary],
-    pub sessions: &'a [beep_app::SessionRow],
+    pub sessions: &'a [beep_controller::SessionRow],
     pub banner: Option<&'a MeshBanner>,
     pub pairing_qr: Option<Arc<RenderImage>>,
     pub pairing_ticket: Option<&'a str>,
@@ -194,9 +194,9 @@ pub fn render_machines_view(props: MachinesViewProps<'_>) -> AnyElement {
             props.pairing_qr,
             props.pairing_ticket,
             match props.target {
-                beep_app::PairingTarget::Phone => props.on_request_pairing.clone(),
-                beep_app::PairingTarget::Desktop => Some(props.invite_desktop.clone()),
-                beep_app::PairingTarget::Node => Some(props.invite_node.clone()),
+                beep_controller::PairingTarget::Phone => props.on_request_pairing.clone(),
+                beep_controller::PairingTarget::Desktop => Some(props.invite_desktop.clone()),
+                beep_controller::PairingTarget::Node => Some(props.invite_node.clone()),
             },
             &palette,
         ));
@@ -359,7 +359,7 @@ fn render_empty_machines_state(
 
 fn render_machines_section(
     machines: &[MachineSummary],
-    sessions: &[beep_app::SessionRow],
+    sessions: &[beep_controller::SessionRow],
     on_mcp: McpCallback,
     on_remove: RemoveMachineCallback,
     on_update: UpdateMachineCallback,
@@ -1092,7 +1092,7 @@ fn pairing_button(
 }
 
 fn render_pairing_section(
-    target: beep_app::PairingTarget,
+    target: beep_controller::PairingTarget,
     pairing_qr: Option<Arc<RenderImage>>,
     pairing_ticket: Option<&str>,
     on_request_pairing: Option<MachineActionCallback>,
@@ -1112,7 +1112,7 @@ fn render_pairing_section(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(13.5))
                 .text_color(palette.fg)
-                .child(match target {beep_app::PairingTarget::Phone=>"Pair phone",beep_app::PairingTarget::Desktop=>"Link desktop",beep_app::PairingTarget::Node=>"Add node"}),
+                .child(match target {beep_controller::PairingTarget::Phone=>"Pair phone",beep_controller::PairingTarget::Desktop=>"Link desktop",beep_controller::PairingTarget::Node=>"Add node"}),
         )
         .child(
             div()
@@ -1123,9 +1123,9 @@ fn render_pairing_section(
                 .text_color(palette.muted)
                 .child(
                     match target {
-                        beep_app::PairingTarget::Phone=>"Scan in Linked devices on your phone. Expires in five minutes.",
-                        beep_app::PairingTarget::Desktop=>"Use this ticket on the other desktop. It grants controller access and expires in five minutes.",
-                        beep_app::PairingTarget::Node=>"Use this ticket to join a compute node. Expires in five minutes.",
+                        beep_controller::PairingTarget::Phone=>"Scan in Linked devices on your phone. Expires in five minutes.",
+                        beep_controller::PairingTarget::Desktop=>"Use this ticket on the other desktop. It grants controller access and expires in five minutes.",
+                        beep_controller::PairingTarget::Node=>"Use this ticket to join a compute node. Expires in five minutes.",
                     },
                 ),
         );
@@ -1198,7 +1198,7 @@ mod tests {
         format_machines_summary, format_running_sessions, machine_role_label, machine_row_status,
         platform_label,
     };
-    use beep_app::{MachineSummary, RowStatus};
+    use beep_controller::{MachineSummary, RowStatus};
 
     #[cfg(debug_assertions)]
     #[gpui_kit::test]
@@ -1212,7 +1212,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let view = cx.entity().downgrade();
                 render_machines_view(MachinesViewProps {
-                    target: beep_app::PairingTarget::Phone,
+                    target: beep_controller::PairingTarget::Phone,
                     invite_desktop: Rc::new(|_, _| {}),
                     invite_node: Rc::new(|_, _| {}),
                     sessions: &[],

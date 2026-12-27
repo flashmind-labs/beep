@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use beep_app::RemoteFileEntry;
+use beep_controller::RemoteFileEntry;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -2381,7 +2381,7 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use beep_app::RemoteFileEntry;
+    use beep_controller::RemoteFileEntry;
     use tempfile::tempdir;
 
     use super::{

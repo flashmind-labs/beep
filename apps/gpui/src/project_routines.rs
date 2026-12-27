@@ -5,7 +5,7 @@ use crate::{
     project_skills::PanelEvent,
     theme::{BeepPalette, RADIUS_SM, chrome_font, sans_font},
 };
-use beep_app::{ControllerHandle, ProjectRoutine, RoutineView};
+use beep_controller::{ControllerHandle, ProjectRoutine, RoutineView};
 use chrono::{DateTime, Local, TimeZone as _};
 use gpui_kit::component::{
     Disableable as _,

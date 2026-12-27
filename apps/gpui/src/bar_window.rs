@@ -5,7 +5,7 @@
 //! crisp prompt input + subtle send control, bare 2x HiDPI SVG harness icons, and
 //! `FontWeight::NORMAL` session rows with zero boxed text pills.
 
-use beep_app::{RowStatus, SessionRow};
+use beep_controller::{RowStatus, SessionRow};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -462,7 +462,7 @@ fn sync_quick_bar_results_cache(
 /// Floating `640x420` Quick Bar GPUI entity for instant session switching and prompt dispatch.
 pub struct QuickBar {
     page: BarPage,
-    machines: Vec<beep_app::MachineSummary>,
+    machines: Vec<beep_controller::MachineSummary>,
     input: Entity<InputState>,
     sessions: Vec<SessionRow>,
     catalog_rev: u64,
@@ -533,7 +533,7 @@ impl QuickBar {
 
     pub fn set_machines(
         &mut self,
-        machines: Vec<beep_app::MachineSummary>,
+        machines: Vec<beep_controller::MachineSummary>,
         cx: &mut Context<Self>,
     ) {
         self.machines = machines;
@@ -1398,7 +1398,7 @@ fn render_hint_pair(keys: &'static str, action: &'static str, palette: &BeepPale
 
 #[cfg(test)]
 mod tests {
-    use beep_app::{RowStatus, SessionRow};
+    use beep_controller::{RowStatus, SessionRow};
 
     use super::{
         QUICK_BAR_HEIGHT_PX, QUICK_BAR_VISIBLE_CAP, QUICK_BAR_WIDTH_PX, QuickBarAction,

@@ -1,6 +1,6 @@
 //! Native workspace windows share one running node and keep their own navigation.
 use super::{LiveWindowSlot, TitlebarOptions, WindowBackgroundAppearance, WindowOptions};
-use beep_app::{
+use beep_controller::{
     AppEvent, ControllerHandle,
     events::{FnSink, SharedSink},
 };

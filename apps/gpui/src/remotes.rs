@@ -1,5 +1,5 @@
 use crate::theme::BeepPalette;
-use beep_app::{
+use beep_controller::{
     ControllerHandle, ProjectRemotes, PushOutcome, RemoteOutcomeStatus, RemoteSource,
     SaveRemoteRequest,
     controller::{RemoteOperation, RemoteReply},

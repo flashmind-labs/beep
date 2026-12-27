@@ -16,8 +16,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use beep_app::RowStatus;
-use beep_app::state::{
+use beep_controller::RowStatus;
+use beep_controller::state::{
     AppSnapshot, ForgeNotice, ForgeNoticeKind, MachineSummary, MeshBanner, ProjectSummary,
     SessionRow, UsageSnapshot, deterministic_color_index,
 };
@@ -4660,8 +4660,8 @@ mod tests {
         format_unix_date, group_idle_by_bucket, is_session_reviewable_idle, notice_button_spec,
         partition_home_sessions, sort_idle_sessions, step_review_index,
     };
-    use beep_app::RowStatus;
-    use beep_app::state::{
+    use beep_controller::RowStatus;
+    use beep_controller::state::{
         AppSnapshot, ForgeNotice, ForgeNoticeKind, MachineSummary, ProjectSummary, SessionRow,
         UsageSnapshot,
     };

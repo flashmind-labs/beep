@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use beep_app::{MachineSummary, TerminalSummary, deterministic_color_index};
+use beep_controller::{MachineSummary, TerminalSummary, deterministic_color_index};
 use gpui_kit::component::{scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
@@ -999,7 +999,7 @@ fn render_right_pane(
 #[cfg(test)]
 mod tests {
     use super::{format_terminal_subtitle, group_terminals_by_machine, terminal_swatch_color};
-    use beep_app::{MachineSummary, TerminalSummary};
+    use beep_controller::{MachineSummary, TerminalSummary};
 
     #[test]
     fn groups_terminals_by_machine_and_appends_unknown_hosts() {

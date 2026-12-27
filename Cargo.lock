@@ -1112,7 +1112,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "beep-app"
+name = "beep-controller"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1185,7 +1185,7 @@ dependencies = [
  "anyhow",
  "auto-launch",
  "base64 0.23.1",
- "beep-app",
+ "beep-controller",
  "beep-plugins",
  "beep-proto",
  "cc",
@@ -1263,7 +1263,7 @@ name = "beep-mobile-ffi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "beep-app",
+ "beep-controller",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

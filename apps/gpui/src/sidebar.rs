@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use beep_app::state::MeshBanner;
-use beep_app::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
+use beep_controller::state::MeshBanner;
+use beep_controller::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
@@ -1945,8 +1945,8 @@ mod tests {
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
-    use beep_app::state::MeshBanner;
-    use beep_app::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
+    use beep_controller::state::MeshBanner;
+    use beep_controller::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
 
     fn sample_project(
         id: &str,

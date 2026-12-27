@@ -1,5 +1,5 @@
 use crate::theme::BeepPalette;
-use beep_app::{
+use beep_controller::{
     ControllerHandle,
     mcp_servers::{Connection, EditableServer, Harness, Reply, Request, Server, Settings, Stdio},
 };

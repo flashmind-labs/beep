@@ -1,5 +1,5 @@
 use crate::{platform::open_external_url, theme::BeepPalette};
-use beep_app::{
+use beep_controller::{
     ControllerHandle,
     sign_in::{Request, State, Tool},
 };
