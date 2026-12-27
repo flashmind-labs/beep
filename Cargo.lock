@@ -855,6 +855,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.11.1",
+ "socket2",
  "strum",
  "tar",
  "tempfile",

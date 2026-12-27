@@ -17,6 +17,7 @@ use beep_proto::node::{LinkRx, LinkTx};
 use beep_proto::watched;
 use futures::future::join_all;
 use image::{ImageFormat, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use socket2::{SockRef, TcpKeepalive};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -44,6 +45,8 @@ const JPEG_QUALITY: u8 = 80;
 const ADB_PORT: &str = "5037";
 /// How long adb's server may take to start.
 const SERVER_START: Duration = Duration::from_secs(30);
+/// How long adb's server may be quiet before it is asked whether it is there.
+const KEEPALIVE: Duration = Duration::from_secs(10);
 const TRACK_REQUEST: &str = "host:track-devices";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 /// The first wait before following adb again after it stopped, doubled
@@ -142,6 +145,11 @@ async fn follow_adb(adb: &Path) -> Result<()> {
     let server = TcpStream::connect(server_address()?)
         .await
         .context("could not reach adb's server")?;
+    // A server on another machine can go away without hanging up.
+    let alive = TcpKeepalive::new()
+        .with_time(KEEPALIVE)
+        .with_interval(KEEPALIVE);
+    SockRef::from(&server).set_tcp_keepalive(&alive)?;
 
     let result = track_devices(server, async || {
         let phones = read().await;
