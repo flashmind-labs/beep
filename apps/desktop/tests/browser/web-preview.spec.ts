@@ -110,6 +110,9 @@ for (const [id, send] of Object.entries(sends)) { send(); document.getElementByI
 /// Every command this run's pages may send: what the app reads as it shows a session and a
 /// preview, what it keeps of its own view, and what the test itself asks. Anything else
 /// fails the run, so a preview cannot reach a command nobody thought of.
+/// Marks in the sent commands where the preview loads with no click behind it.
+const LOADS = "-- the preview loads --";
+
 const HARMLESS = new Set(`agent_artifact agent_artifacts_present agent_file_hashes agent_follow agent_follow_show agent_models
 agent_page_files agent_places agent_session_find agent_sessions agent_start agent_tree agent_worktrees
 build_capabilities center_cached center_close_window center_home center_keep_pages center_open_other
@@ -321,7 +324,7 @@ for (const host of ["loopback", "public"] as const) {
       const told = window as unknown as { heard?: unknown };
       addEventListener("message", e => { if (e.data?.probe) told.heard = e.data.probe; });
     });
-    sent.push("-- the preview loads --");
+    sent.push(LOADS);
     // A query, so that the frame loads again: the fragment alone would not.
     const url = `${hostile}?told#${encodeURIComponent(JSON.stringify({ download, other: base + other }))}`;
     server.seen.length = 0;
@@ -336,17 +339,29 @@ for (const host of ["loopback", "public"] as const) {
     expect(sent).not.toContain("agent_preview_export");
     await expect(page.getByText("opens only on that machine")).toHaveCount(0);
 
-    for (const id of ["script", "session", "rest"]) await inside.locator(`#${id}`).click();
-    await inside.locator("#loopback").click();
-    await page.waitForTimeout(1500);
-    expect(sent, "no forward on the server").not.toContain("machine_forward_port");
-    await expect(page.getByText("localhost:8123 opens only on that machine.")).toBeVisible();
-    await page.getByRole("button", { name: "Dismiss" }).click();
-    await inside.locator("#https").click();
-    await expect.poll(() => tabs.length).toBe(1);
-    await inside.locator("#export").click();
-    await expect.poll(() => downloads).toEqual(["a.svg"]);
-    await page.waitForTimeout(1000);
+    // What the preview itself can make the page ask, by what it posted. A command-W key, on
+    // load or later, asks to close the window, which a server cannot do.
+    const only = (from: number, name: string, allowed: string[]) =>
+      expect(sent.slice(from).filter(command => !allowed.includes(command)), name).toEqual([]);
+    const keys = ["center_close_window", "log_webview"];
+    only(sent.indexOf(LOADS) + 1, "no click", keys);
+    const click = async (id: string, allowed: string[], shows?: () => Promise<unknown>) => {
+      const from = sent.length;
+      await inside.locator(`#${id}`).click();
+      await shows?.();
+      await page.waitForTimeout(1000);
+      only(from, id, allowed);
+    };
+    await click("script", []);
+    await click("session", ["agent_session_find"]);
+    await click("rest", keys);
+    await click("loopback", [], async () => {
+      await expect(page.getByText("localhost:8123 opens only on that machine.")).toBeVisible();
+      await page.getByRole("button", { name: "Dismiss" }).click();
+    });
+    await click("https", [], () => expect.poll(() => tabs.length).toBe(1));
+    // The export opens in a tab of its own, which the pane keeps in mind.
+    await click("export", ["agent_preview_export", "view_memory_set", "ui_storage_set"], () => expect.poll(() => downloads).toEqual(["a.svg"]));
     for (const tab of tabs) await tab.waitForLoadState().catch(() => {});
     const opened = tabs.map(tab => tab.url());
     const after = { url: page.url(), opened, downloads, sent: [...new Set(sent)].sort(), results };
@@ -380,7 +395,7 @@ for (const host of ["loopback", "public"] as const) {
     expect(opened).toEqual(["https://example.invalid/out"]);
     // The export the user's click asks for, once; and nothing else that is not known.
     expect(sent.filter(name => name === "agent_preview_export")).toHaveLength(1);
-    expect([...new Set(sent)].filter(name => !HARMLESS.has(name) && name !== "agent_preview_export" && !name.startsWith("--")).sort()).toEqual([]);
+    expect([...new Set(sent)].filter(name => !HARMLESS.has(name) && name !== "agent_preview_export" && name !== LOADS).sort()).toEqual([]);
     expect(await page.title()).not.toBe("ran");
     expect(page.url()).toBe(`${base}/`);
 
