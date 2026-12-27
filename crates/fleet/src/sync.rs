@@ -44,7 +44,6 @@ const NOT_LISTED: &str =
 /// Why an online machine says nothing of its sync.
 const NO_ANSWER: &str = "It did not say how its sync stands.";
 
-/// `request` to `client`, a refusal from the node as an error.
 /// What of a sync record is shown.
 struct Shown {
     /// The record names no machine at all.
@@ -54,6 +53,7 @@ struct Shown {
     ignored: beep_proto::node::sync::IgnoredSync,
 }
 
+/// `request` to `client`, a refusal from the node as an error.
 async fn sync_call(client: &PeerClient, request: &Request) -> Result<Reply> {
     match client.call(PROTOCOL, request).await? {
         Reply::Error { message } => Err(FleetError::Refused(message)),
