@@ -542,32 +542,13 @@ pub(crate) struct Held {
 impl Held {
     fn from_messages(mut messages: Vec<Message>) -> Self {
         // What was being read is lost: with no words either, there is nothing to give back.
+        // Its resume has not started, so the next one waiting for its session takes it.
+        let unread: Vec<(SessionKey, Option<Resume>)> = messages
+            .iter()
+            .filter(|m| m.state == Stage::Reading)
+            .map(|m| (m.key(), m.resume.clone()))
+            .collect();
         messages.retain(|m| m.state != Stage::Reading || !m.bare());
-        let mut doubtful: Vec<SessionKey> = Vec::new();
-        for message in &mut messages {
-            if message.state == Stage::Reading {
-                message.state = Stage::Failed {
-                    reason: READING_LOST.into(),
-                };
-            } else if message.state == Stage::Sending
-                && message.resume.as_ref().is_some_and(|r| !r.resumed)
-            {
-                message.state = Stage::Failed {
-                    reason: RESUME_DOUBT.into(),
-                };
-                doubtful.push(message.key());
-            }
-        }
-        for message in &mut messages {
-            if message.state == Stage::Waiting && doubtful.contains(&message.key()) {
-                message.state = Stage::Failed {
-                    reason: RESUME_DOUBT.into(),
-                };
-            } else if matches!(message.state, Stage::Waiting | Stage::Sending) {
-                message.state = Stage::Waiting;
-                message.unsure = message.untouched();
-            }
-        }
 
         let next = messages.iter().map(|m| m.id).max().map_or(0, |id| id + 1);
         let redirects = messages
@@ -580,12 +561,46 @@ impl Held {
                 Some((from, m.key()))
             })
             .collect();
-        Self {
+        let mut held = Self {
             messages,
             next,
             redirects,
             ..Self::default()
+        };
+        for message in &mut held.messages {
+            if message.state == Stage::Reading {
+                message.state = Stage::Failed {
+                    reason: READING_LOST.into(),
+                };
+            }
         }
+        for (key, resume) in unread {
+            held.hand_on_resume(&key, resume);
+        }
+
+        let mut doubtful: Vec<SessionKey> = Vec::new();
+        for message in &mut held.messages {
+            if message.state == Stage::Sending
+                && message.resume.as_ref().is_some_and(|r| !r.resumed)
+            {
+                message.state = Stage::Failed {
+                    reason: RESUME_DOUBT.into(),
+                };
+                doubtful.push(message.key());
+            }
+        }
+        for message in &mut held.messages {
+            if message.state == Stage::Waiting && doubtful.contains(&message.key()) {
+                message.state = Stage::Failed {
+                    reason: RESUME_DOUBT.into(),
+                };
+            } else if matches!(message.state, Stage::Waiting | Stage::Sending) {
+                message.state = Stage::Waiting;
+                message.unsure = message.untouched();
+            }
+        }
+
+        held
     }
 
     /// Keeps a message for `key`; true when its session needs a flusher

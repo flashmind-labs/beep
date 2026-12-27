@@ -599,6 +599,28 @@ fn every_message_kept_from_before_a_restart_is_checked_before_it_goes_again() {
     assert_eq!(push(&again, "s1", "third"), 2);
 }
 
+/// A message of pictures alone is dropped at a start, and the resume it carried is not.
+#[test]
+fn a_resume_dropped_with_its_pictures_at_a_start_goes_to_the_next_message() {
+    let (dir, kept, outbox) = outbox();
+    let pictures = Draft {
+        resume: Some(Resume::default()),
+        ..reading("", "t1")
+    };
+    outbox.with(|held| held.push(&key("s1"), pictures));
+    push(&outbox, "s1", "words");
+    outbox.sync();
+    drop(outbox);
+
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
+
+    let next = again
+        .with(|held| held.begin(&key("s1")))
+        .expect("a message to send");
+    assert_eq!(next.text, "words");
+    assert!(next.resume.is_some_and(|resume| !resume.resumed));
+}
+
 #[test]
 fn images_are_cached_and_go_with_their_message() {
     let (dir, kept, outbox) = outbox();
