@@ -2,8 +2,8 @@
 //! task that runs its calls in the order they came.
 
 use super::{
-    Backend, Hub,
     frame::{self, Out},
+    link::{Backend, Conn, Hub},
 };
 use crate::login::SessionId;
 use beep_app::{Body, Call, Channel, ChannelMaker, Ran, Reply, Sink, View};
@@ -18,28 +18,11 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::Instant,
-};
+use tokio::{sync::mpsc, time::Instant};
 
 /// The most bytes of frames a page may leave unreceived, besides the largest one: a single
 /// reply larger than this still arrives, whatever waits around it.
 pub(super) const UNSENT: usize = 16 * 1024 * 1024;
-
-/// Why the server closes a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Why {
-    /// The login session ended: the page goes to the login page.
-    Ended,
-}
-
-/// A page's connection as the page holds it: dropping it closes the socket.
-pub(super) struct Conn {
-    pub(super) id: u64,
-    pub(super) frames: mpsc::UnboundedSender<Bytes>,
-    pub(super) close: oneshot::Sender<Why>,
-}
 
 struct Accepted {
     id: u64,

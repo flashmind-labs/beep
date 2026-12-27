@@ -90,7 +90,7 @@ impl Server {
         running: Option<Running>,
     ) -> Result<Self> {
         let login = Login::start(&admin::database(&config.data), config.is_public())?;
-        let hub = Hub::start(backend, login.clone());
+        let hub = socket::start(backend, login.clone());
         #[cfg(unix)]
         admin::listen(&config.data, login.clone(), hub.clone())?;
 

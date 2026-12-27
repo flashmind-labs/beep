@@ -3,22 +3,22 @@
 
 mod frame;
 mod hub;
+mod link;
 mod page;
 
-pub use hub::Hub;
+pub(crate) use hub::start;
+pub use link::{Backend, Hub};
 
 use crate::login::SessionId;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use beep_app::{App, Call, Ran};
 use bytes::Bytes;
-use hub::Msg;
-use page::{Conn, Why};
+use link::{Conn, Msg, Why};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot},
     time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 
@@ -32,18 +32,6 @@ const HELLO_WITHIN: Duration = Duration::from_secs(10);
 /// one is found.
 const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENT_FOR: Duration = Duration::from_secs(90);
-
-/// What the pages reach.
-#[derive(Clone)]
-pub struct Backend {
-    pub app: App,
-    /// Runs a command, known or not.
-    pub run: fn(&str, Call) -> Ran,
-    /// Ends all a gone page held.
-    pub closed: fn(&App, &str),
-    /// The labels of the pages a person looks at.
-    pub looking: watch::Sender<Vec<String>>,
-}
 
 async fn close(mut socket: WebSocket, why: Result<Why, oneshot::error::RecvError>) {
     if let Ok(Why::Ended) = why {

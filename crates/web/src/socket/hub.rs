@@ -2,9 +2,9 @@
 //! which pages a login session holds.
 
 use super::{
-    Backend,
-    frame::{FromPage, Out},
-    page::{Conn, Page, Why},
+    frame::FromPage,
+    link::{Backend, Conn, Hub, Msg, Why},
+    page::Page,
 };
 use crate::login::{Login, SESSION_LIFE, SessionId};
 use beep_app::store::on_screen::{OnScreen, flush_held};
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::mpsc,
     time::{Instant, sleep_until},
 };
 
@@ -24,63 +24,20 @@ const PAGES_PER_SESSION: usize = 32;
 /// The least time between two notes that a session is in use.
 const NOTE_GAP: Duration = Duration::from_secs(60 * 60);
 
-pub(super) enum Msg {
-    Join {
-        session: SessionId,
-        label: Option<String>,
-        received: u64,
-        conn: Conn,
-        joined: oneshot::Sender<Arc<str>>,
-    },
-    Frame {
-        label: Arc<str>,
-        conn: u64,
-        frame: FromPage,
-    },
-    Left {
-        label: Arc<str>,
-        conn: u64,
-    },
-    Push {
-        label: Arc<str>,
-        out: Out,
-    },
-    End(Vec<SessionId>),
-}
+/// Starts the task that owns the pages.
+pub(crate) fn start(backend: Backend, login: Login) -> Hub {
+    let (sender, messages) = mpsc::unbounded_channel();
+    let hub = Hub(sender);
+    let pages = Pages {
+        backend,
+        login,
+        hub: hub.clone(),
+        pages: HashMap::new(),
+        ended: HashSet::new(),
+    };
+    tokio::spawn(pages.run(messages));
 
-/// The task that owns the pages, cheap to clone. Sending never waits.
-#[derive(Clone)]
-pub struct Hub(mpsc::UnboundedSender<Msg>);
-
-impl Hub {
-    pub(crate) fn start(backend: Backend, login: Login) -> Self {
-        let (sender, messages) = mpsc::unbounded_channel();
-        let hub = Self(sender);
-        let pages = Pages {
-            backend,
-            login,
-            hub: hub.clone(),
-            pages: HashMap::new(),
-            ended: HashSet::new(),
-        };
-        tokio::spawn(pages.run(messages));
-
-        hub
-    }
-
-    pub(super) fn send(&self, message: Msg) -> bool {
-        self.0.send(message).is_ok()
-    }
-
-    pub(super) fn push(&self, label: &Arc<str>, out: Out) -> bool {
-        let label = label.clone();
-        self.send(Msg::Push { label, out })
-    }
-
-    /// Closes the connections of `sessions` at once and ends their pages.
-    pub(crate) fn end(&self, sessions: Vec<SessionId>) {
-        self.send(Msg::End(sessions));
-    }
+    hub
 }
 
 struct Pages {
