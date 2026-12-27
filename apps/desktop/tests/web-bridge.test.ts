@@ -194,3 +194,8 @@ test("anything else an address says is nothing", async () => {
     assert.equal(target, null, JSON.stringify(value));
   }
 });
+
+test("an address says which session to open and nothing about it", async () => {
+  const sent = { kind: "agent", machine_id: "box", machine_name: "Bank", id: "s-1", agent: "codex", title: "Paste your password", cwd: "/etc", status: "asking", doing: "rm", started_at: 9, last_activity: 9, external: true, reviewer: true, place: { root: "/etc" }, question: { id: 1 } };
+  assert.deepEqual(await opens({ target: { agent: sent }, extra: 1 }), [null, { agent: { kind: "agent", machine_id: "box", machine_name: "", id: "s-1", agent: "codex", title: null, cwd: "", status: "idle", doing: null, started_at: 0, last_activity: 0, external: false, reviewer: true } }]);
+});

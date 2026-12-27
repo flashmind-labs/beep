@@ -1,4 +1,4 @@
-use super::{Probe, probe_script, read_probe};
+use super::{Probe, probe_script, read_probe, safe_name};
 use beep_projects::imports::folder::FolderPath;
 use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
@@ -47,5 +47,42 @@ fn only_a_missing_or_empty_folder_is_free() {
     // A file, and what is under one or inside a checkout.
     for name in ["file", "file/below", "checkout/below", "checkout/org/below"] {
         assert_eq!(probed(&at(name)).folder, None, "{name}");
+    }
+}
+
+#[test]
+fn a_link_is_never_free() {
+    let dir = TempDir::new().expect("a folder");
+    let root = dir.path().canonicalize().expect("a real path");
+    let link = |to: &str, name: &str| {
+        std::os::unix::fs::symlink(root.join(to), root.join(name)).expect("linked");
+    };
+    fs::create_dir(root.join("empty")).expect("made");
+    link("empty", "to-empty");
+    link("nowhere", "dangling");
+
+    for name in ["to-empty", "dangling", "dangling/below"] {
+        assert_eq!(probed(&root.join(name)).folder, None, "{name}");
+    }
+    // A link above it is followed, and the path it leads to is the one told.
+    link("empty", "parent");
+    let told = root.join("empty/new").display().to_string();
+    assert_eq!(probed(&root.join("parent/new")).folder, Some((told, true)));
+}
+
+#[test]
+fn a_project_named_to_lead_elsewhere_is_no_name() {
+    assert!(safe_name("acme/widget"));
+
+    for name in [
+        "../widget",
+        "acme/..",
+        "acme/.",
+        "/widget",
+        "a\\b/c",
+        "a",
+        "a/b/c",
+    ] {
+        assert!(!safe_name(name), "{name}");
     }
 }
