@@ -17,6 +17,7 @@ services:
     environment:
       BEEP_WEB_URL: ${BEEP_WEB_URL:-}
       BEEP_WEB_NAME: ${BEEP_WEB_NAME:-}
+      BEEP_WEB_ALLOW_HTTP: ${BEEP_WEB_ALLOW_HTTP:-}
     read_only: true
     tmpfs:
       - /tmp:exec,mode=1777,size=1g
