@@ -58,13 +58,18 @@ async fn bind(key: SecretKey) -> anyhow::Result<Endpoint> {
     // and no discovery. A release is built without `test-support`.
     #[cfg(feature = "test-support")]
     if let Ok(address) = std::env::var("BEEP_TEST_BIND") {
-        return Ok(Endpoint::builder(iroh::endpoint::presets::Minimal)
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
             .secret_key(key)
             .transport_config(beep_mesh::transport_config())
             .clear_ip_transports()
             .bind_addr(address.parse::<std::net::SocketAddr>()?)?
             .bind()
-            .await?);
+            .await?;
+        // For a test that asked for any port to tell the devices that join.
+        for bound in endpoint.bound_sockets() {
+            log::info!("test bind {bound}");
+        }
+        return Ok(endpoint);
     }
 
     bind_endpoint(key, beep_mesh::transport_config()).await

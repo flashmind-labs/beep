@@ -22,7 +22,7 @@ use iroh_tickets::Ticket;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader},
-    net::{SocketAddr, UdpSocket},
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -59,7 +59,8 @@ while read -r line; do
 done
 "#;
 
-/// The folders of a `beep-web`, kept over its restarts, and the port its mesh is on.
+/// The folders of a `beep-web`, kept over its restarts, and the address its mesh is on: any
+/// port at first, the one it said from then on.
 struct Folders {
     root: TempDir,
     udp: SocketAddr,
@@ -77,9 +78,7 @@ impl Folders {
         let agent = root.path().join("bin/opencode");
         std::fs::write(&agent, AGENT).expect("written");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("made");
-        let udp = UdpSocket::bind("127.0.0.1:0")
-            .and_then(|socket| socket.local_addr())
-            .expect("a port");
+        let udp = SocketAddr::from(([127, 0, 0, 1], 0));
 
         Self { root, udp }
     }
@@ -120,7 +119,7 @@ impl Drop for Web {
 }
 
 /// The program, listening, with the setup code when it has no password.
-async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex<String>>) {
+async fn run(folders: &mut Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex<String>>) {
     let root = folders.root.path();
     let mut child = Command::new(env!("CARGO_BIN_EXE_beep-web"))
         .env_clear()
@@ -153,13 +152,16 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
     });
 
     let has_password = folders.data().join("login.sqlite").exists();
-    let (mut address, mut code) = (None, None);
+    let (mut address, mut code, mut udp) = (None, None, None);
     timeout(LIMIT, async {
-        while address.is_none() || (code.is_none() && !has_password) {
+        while address.is_none() || udp.is_none() || (code.is_none() && !has_password) {
             let line = read.recv().await.unwrap_or_else(|| {
                 panic!("beep-web ended:\n{}", log.lock().expect("the log"));
             });
 
+            if let Some((_, at)) = line.split_once("test bind ") {
+                udp = at.split_whitespace().next().and_then(|at| at.parse().ok());
+            }
             if let Some((_, at)) = line.split_once("Beep web listens on ") {
                 address = at.split_whitespace().next().and_then(|at| at.parse().ok());
             }
@@ -170,6 +172,7 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
     })
     .await
     .expect("it listens");
+    folders.udp = udp.expect("its mesh's address");
 
     (child, address.expect("an address"), code, log)
 }
@@ -179,8 +182,8 @@ impl Web {
         Self::start_in(Folders::new()).await
     }
 
-    async fn start_in(folders: Folders) -> Self {
-        let (child, address, code, log) = run(&folders).await;
+    async fn start_in(mut folders: Folders) -> Self {
+        let (child, address, code, log) = run(&mut folders).await;
         let browser = Browser::new(address);
         let answer = browser.set_up_with(&code.expect("a setup code")).await;
         let cookie = answer.cookie("beep_session");
@@ -216,7 +219,7 @@ impl Web {
         .expect("it stops");
         assert!(ended.success(), "{ended}");
 
-        let (child, address, _, log) = run(&self.folders).await;
+        let (child, address, _, log) = run(&mut self.folders).await;
         self.child = child;
         self.log = log;
         self.browser = Browser::new(address);
@@ -495,6 +498,28 @@ async fn it_can_start_a_mesh_and_invite_a_node() {
 #[tokio::test]
 async fn a_companion_lists_projects_through_it_with_no_other_desktop_online() {
     let mut web = Web::start().await;
+    // A checkout on the web's machine, which is a project there is to list.
+    let checkout = web.folders.root.path().join("home/lantern");
+    let git = |args: &[&str]| {
+        let made = Command::new("git")
+            .env_clear()
+            .env("HOME", web.folders.root.path().join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(made.success());
+    };
+    let folder = checkout.to_str().expect("a path");
+    git(&["init", "--quiet", folder]);
+    git(&[
+        "-C",
+        folder,
+        "remote",
+        "add",
+        "origin",
+        "https://example.com/acme/lantern.git",
+    ]);
     let ticket = web
         .call(
             "mesh_invite",
@@ -516,26 +541,48 @@ async fn a_companion_lists_projects_through_it_with_no_other_desktop_online() {
         .find(|status| status.device.name == NAME)
         .expect("the web");
     let id = desktop.device.id;
-    // What a companion looks for when it wants a desktop.
-    assert_eq!(desktop.device.kind, DeviceKind::Desktop);
-    assert!(desktop.online && !mesh.is_observer(id));
+    // What a companion looks for when it wants a desktop: here the web is the only one.
+    let desktops: Vec<_> = mesh
+        .devices()
+        .into_iter()
+        .filter(|status| status.device.kind == DeviceKind::Desktop && status.online)
+        .filter(|status| !mesh.is_observer(status.device.id))
+        .map(|status| status.device.id)
+        .collect();
+    assert_eq!(desktops, [id]);
 
     let request = ToolRequest {
         session: SessionId::from("companion"),
         tool: Tool::Projects,
-        args: json!({ "action": "hosts" }).to_string(),
+        args: json!({ "action": "found" }).to_string(),
         approved: Approved::No,
     };
-    let reply: ToolReply = PeerClient::over(mesh, id)
-        .call_within(LIMIT, tools::PROTOCOL, &request)
-        .await
-        .expect("the web answers");
+    let text = asked(&PeerClient::over(mesh, id), &request).await;
+    let listed: Value = serde_json::from_str(&text).expect("JSON");
+    assert_eq!(listed["problems"], json!([]), "{text}");
+    assert_eq!(listed["found"][0]["name"], "acme/lantern", "{text}");
+}
+
+/// The tool's answer to `request`. Two devices that just met may still be settling their
+/// links, and a call then fails on its way. The companion gives that error to its agent, and
+/// its next call dials again: so does this.
+async fn asked(client: &PeerClient, request: &ToolRequest) -> String {
+    let reply: ToolReply = timeout(LIMIT, async {
+        loop {
+            match client.call_within(LIMIT, tools::PROTOCOL, request).await {
+                Err(e) if e.is_transport() => tokio::time::sleep(Duration::from_millis(100)).await,
+                reply => return reply.expect("the web answers"),
+            }
+        }
+    })
+    .await
+    .expect("the links settle");
     let ToolReply::Done { text, failed } = reply else {
         panic!("{reply:?}");
     };
-
     assert!(!failed, "{text}");
-    serde_json::from_str::<Value>(&text).expect("JSON");
+
+    text
 }
 
 /// Speaks MCP with the server the agent was given, as an agent does.
