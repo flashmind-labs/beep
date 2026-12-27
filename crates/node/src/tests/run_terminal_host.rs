@@ -157,6 +157,27 @@ async fn a_host_of_an_earlier_version_is_found_in_a_long_folder() {
     }
 }
 
+/// The path is worked out before a start waits its turn, and a host of an earlier version that
+/// listened inside the folder may have ended meanwhile.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_start_looks_again_for_where_the_host_listens() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let dir = folder_of_length(temp.path(), 92);
+    let socket = socket_in(&dir);
+    let listener = listen(&socket, &dir).expect("the host listens");
+    let serving = dir.clone();
+    let _host = AbortOnDropHandle::new(tokio::spawn(async move {
+        serve(&serving, listener, &Terminals::default()).await
+    }));
+
+    let opened = open_at(&dir.join(SOCKET), &dir, true)
+        .await
+        .map(|conn| conn.is_some());
+
+    assert!(opened.expect("the running host is found"));
+}
+
 /// The node sends its credentials to whoever answers, so a short folder that others can enter
 /// is refused before anything connects.
 #[tokio::test]
@@ -195,7 +216,7 @@ async fn a_host_is_not_looked_for_in_a_folder_others_can_enter() {
     let socket = shared.join("t.sock");
     let _listener = Listener::bind(&socket).expect("it listens");
 
-    let refused = launch(&socket, &dir).await.map(drop);
+    let refused = launch(&dir, || socket).await.map(drop);
 
     let said = format!("{:#}", refused.expect_err("refused"));
     assert!(

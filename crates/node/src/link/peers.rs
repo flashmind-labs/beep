@@ -78,7 +78,7 @@ pub(super) struct Inner {
     pub(super) own: Own,
     /// `beep-team/1`, served whether or not the node is in a mesh.
     pub(super) team: TeamLink,
-    /// Held for a whole join, so two never run at once.
+    /// Held for a whole join or leave, so no two run at once.
     pub(super) joining: AsyncMutex<()>,
     pub(super) offers: Mutex<Offers>,
     /// Protocols a host will offer once its services are up.
@@ -276,43 +276,49 @@ impl Peers {
     /// sees what it did.
     pub(crate) async fn join(&self, ticket: &str) -> Result<()> {
         let invite: Invitation = ticket.parse()?;
-        let _one = self.inner.joining.lock().await;
-        let old = self.active();
 
-        if old.as_ref().is_some_and(|mesh| mesh.is_member(mesh.me())) {
-            bail!("this node already belongs to a mesh");
-        }
+        in_turn(&self.inner.joining, async move {
+            let old = self.active();
 
-        if let Some(old) = old {
-            self.leave().await;
-            close_within(old).await?;
-        }
+            if old.as_ref().is_some_and(|mesh| mesh.is_member(mesh.me())) {
+                bail!("this node already belongs to a mesh");
+            }
 
-        let mesh = Mesh::join_replacing_lone(
-            &self.inner.own.dir,
-            self.inner.own.endpoint.clone(),
-            invite,
-            &self.inner.own.name,
-        )
+            if let Some(old) = old {
+                self.leave().await;
+                close_within(old).await?;
+            }
+
+            let mesh = Mesh::join_replacing_lone(
+                &self.inner.own.dir,
+                self.inner.own.endpoint.clone(),
+                invite,
+                &self.inner.own.name,
+            )
+            .await
+            .context("could not join")?;
+            self.install(mesh);
+            Ok(())
+        })
         .await
-        .context("could not join")?;
-        self.install(mesh);
-        Ok(())
     }
 
     /// Leaves the mesh for good and deletes what it kept: the node is in none
-    /// after this, and can join another.
+    /// after this, and can join another. A join under way ends first.
     pub(crate) async fn forget(&self) -> Result<()> {
-        let old = self.active();
-        self.leave().await;
+        in_turn(&self.inner.joining, async {
+            let old = self.active();
+            self.leave().await;
 
-        if let Some(old) = old {
-            close_within(old).await?;
-        }
+            if let Some(old) = old {
+                close_within(old).await?;
+            }
 
-        Mesh::forget(&self.inner.own.dir)
-            .await
-            .context("could not delete the mesh")
+            Mesh::forget(&self.inner.own.dir)
+                .await
+                .context("could not delete the mesh")
+        })
+        .await
     }
 
     /// Whether this device is in a mesh it was not removed from.
@@ -495,6 +501,18 @@ async fn close_within(mesh: Mesh) -> Result<()> {
         .map_err(|in_use| anyhow::anyhow!("{in_use}"))
 }
 
+/// Runs `work` once it holds `turns`. The wait and the work each have a limit of their own,
+/// so a long wait cuts no join short after it sent its secret.
+async fn in_turn<T>(turns: &AsyncMutex<()>, work: impl Future<Output = Result<T>>) -> Result<T> {
+    let _turn = timeout(TURN_LIMIT, turns.lock())
+        .await
+        .context("another join or leave is still under way")?;
+
+    timeout(COMMAND_LIMIT, work)
+        .await
+        .context("it took too long")?
+}
+
 /// Takes the mesh commands on the node's socket until the node stops.
 pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
     let mut listener = Listener::bind(&dir.join(MESH_SOCKET))?;
@@ -507,7 +525,7 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
         commands.spawn(async move {
             let _running = watchdog::enter(Step::MeshCommand);
 
-            match timeout(COMMAND_LIMIT, answer(stream, &peers)).await {
+            match timeout(ANSWER_LIMIT, answer(stream, &peers)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log::debug!("a mesh command failed: {e:#}"),
                 Err(_) => log::debug!("a mesh command took too long"),
@@ -518,9 +536,15 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
     }
 }
 
-/// How long a command may take; a join dials a desktop, which has its own
-/// shorter limits, and may first wait behind another join.
+/// How long the work of a join or a leave may take; a join dials a desktop, which has its own
+/// shorter limits.
 const COMMAND_LIMIT: Duration = Duration::from_secs(90);
+/// How long a join or a leave waits for the one under way.
+const TURN_LIMIT: Duration = COMMAND_LIMIT;
+/// How long a whole command may take: its wait, its work, and reading it.
+const ANSWER_LIMIT: Duration = TURN_LIMIT
+    .saturating_add(COMMAND_LIMIT)
+    .saturating_add(CHANNEL_OPEN_WAIT);
 
 async fn answer(stream: Stream, peers: &Peers) -> Result<()> {
     let (read, mut write) = split(stream);
@@ -723,7 +747,7 @@ async fn ask(dir: &Path, request: &str) -> Result<Vec<String>> {
     use crate::run::local_socket;
     /// How long a command waits for the running node.
     /// As long as the node itself gives a command.
-    const ASK_LIMIT: Duration = COMMAND_LIMIT;
+    const ASK_LIMIT: Duration = ANSWER_LIMIT;
     let stream = local_socket::connect(&dir.join(MESH_SOCKET))
         .await
         .context("no node is running from this folder; start it with `beep-node run`")?;

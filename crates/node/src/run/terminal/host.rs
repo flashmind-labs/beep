@@ -394,7 +394,7 @@ async fn open_at(socket: &Path, dir: &Path, start: bool) -> Result<Option<Conn>>
     let stream = match connect(socket).await {
         Ok(stream) => stream,
         Err(_) if !start => return Ok(None),
-        Err(_) => launch(socket, dir).await?,
+        Err(_) => launch(dir, || socket_in(dir)).await?,
     };
     let mut conn = Conn::new(stream);
     let env = spawn_env::vars(&Scope::Shell)
@@ -411,9 +411,11 @@ async fn open_at(socket: &Path, dir: &Path, start: bool) -> Result<Option<Conn>>
 }
 
 /// Starts a host for the node in `dir`, unless one started meanwhile, and
-/// connects to it.
-async fn launch(socket: &Path, dir: &Path) -> Result<Stream> {
+/// connects to it. `find` says where it listens, asked once no other start is
+/// under way: a host of an earlier version may have ended meanwhile.
+async fn launch(dir: &Path, find: impl FnOnce() -> PathBuf) -> Result<Stream> {
     let _starting = STARTING.lock().await;
+    let socket = &find();
     socket::prepare(socket, dir)?;
 
     if let Ok(stream) = connect(socket).await {
