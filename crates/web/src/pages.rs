@@ -1,0 +1,423 @@
+//! The HTTP side: who may ask, the headers of every answer, the pages and their files, and
+//! the login's routes.
+
+use crate::{
+    Web,
+    config::Site,
+    login::{
+        Attempt, DEVICE_LIFE, Granted, MIN_PASSWORD, Refusal, SESSION_LIFE, SessionId, SessionRow,
+        SetupStep,
+    },
+    socket,
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, Request, State, WebSocketUpgrade},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{delete, get, post},
+};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
+use tower_http::services::ServeDir;
+
+const SESSION: &str = "beep_session";
+const DEVICE: &str = "beep_device";
+/// The most bytes of a request to `/api`.
+const API_LIMIT: usize = 8 * 1024;
+
+/// `tauri.conf.json`'s policy, with `'self'` where the app names its own origins.
+const POLICY: &str = "default-src 'self'; connect-src 'self'; \
+    script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: https: blob:; \
+    media-src 'self' blob: https://storage.googleapis.com https://*.elevenlabs.io; \
+    frame-src 'self' blob:; object-src 'self' blob:; base-uri 'none'; form-action 'self'; \
+    frame-ancestors ";
+
+const WRONG_HOST: &str = "<!doctype html><title>Beep</title><h1>This address is not set up</h1>\
+    <p>Set <code>BEEP_WEB_URL</code> to the address you use, for example \
+    <code>https://beep.example.com</code>. For plain HTTP on your own network, set \
+    <code>BEEP_WEB_ALLOW_HTTP=1</code>.</p>";
+
+pub(crate) fn router(web: Web) -> Router {
+    let api = Router::new()
+        .route("/api/setup", post(setup))
+        .route("/api/login", get(login_state).post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/sessions", get(sessions))
+        .route("/api/sessions/{id}", delete(end_session))
+        .layer(DefaultBodyLimit::max(API_LIMIT));
+
+    Router::new()
+        .route("/", get(app_page))
+        .route("/login", get(login_page))
+        .route("/socket", get(connect))
+        .merge(api)
+        .fallback_service(ServeDir::new(&web.config.assets))
+        .layer(middleware::from_fn_with_state(web.clone(), guard))
+        .with_state(web)
+}
+
+/// The one value of header `name`.
+fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+
+    values.next().is_none().then_some(value)
+}
+
+/// Refuses a host the server does not answer for, and an origin other than its own where a
+/// request changes something or opens the socket.
+async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let framed = path.starts_with("/diagrams/");
+    let checked = !matches!(*request.method(), Method::GET | Method::HEAD) || path == "/socket";
+    let site = single(request.headers(), header::HOST).and_then(|host| web.config.site(host));
+
+    let response = match site {
+        None => (StatusCode::MISDIRECTED_REQUEST, Html(WRONG_HOST)).into_response(),
+        Some(site)
+            if checked && single(request.headers(), header::ORIGIN) != Some(&*site.origin) =>
+        {
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Some(site) => {
+            request.extensions_mut().insert(site);
+            next.run(request).await
+        }
+    };
+
+    secured(response, framed)
+}
+
+/// `response` with the headers every answer has. The app frames its own diagram page.
+fn secured(mut response: Response, framed: bool) -> Response {
+    let headers = response.headers_mut();
+    let ancestors = if framed { "'self'" } else { "'none'" };
+    if let Ok(policy) = HeaderValue::from_str(&format!("{POLICY}{ancestors}")) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-cache"));
+
+    response
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<SecretString> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|line| line.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .find_map(|pair| {
+            let (given, value) = pair.trim().split_once('=')?;
+            (given == name).then(|| value.to_owned().into())
+        })
+}
+
+fn set_cookie(name: &str, value: &str, path: &str, seconds: u64, site: &Site) -> HeaderValue {
+    let secure = if site.secure { "; Secure" } else { "" };
+    let cookie = format!(
+        "{name}={value}; HttpOnly; SameSite=Strict; Path={path}; Max-Age={seconds}{secure}"
+    );
+    let mut cookie = HeaderValue::from_str(&cookie).unwrap_or(HeaderValue::from_static(""));
+    cookie.set_sensitive(true);
+    cookie
+}
+
+fn session_cookie(token: &SecretString, site: &Site) -> HeaderValue {
+    let seconds = SESSION_LIFE.as_secs();
+    set_cookie(SESSION, token.expose_secret(), "/", seconds, site)
+}
+
+fn refused(status: StatusCode, error: &str) -> Response {
+    let body = serde_json::json!({ "error": error });
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+}
+
+fn internal(e: impl std::fmt::Display) -> Response {
+    log::error!("login: {e}");
+    refused(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.")
+}
+
+fn refusal(refusal: Refusal) -> Response {
+    match refusal {
+        Refusal::Wait(wait) => {
+            let seconds = wait.as_millis().div_ceil(1000);
+            let mut response = refused(
+                StatusCode::TOO_MANY_REQUESTS,
+                &format!("Too many attempts. Wait {seconds} s."),
+            );
+            if let Ok(seconds) = HeaderValue::from_str(&seconds.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, seconds);
+            }
+            response
+        }
+        Refusal::Wrong => refused(StatusCode::UNAUTHORIZED, "Wrong password or code."),
+        Refusal::AlreadySetUp => refused(StatusCode::CONFLICT, "A password is set already."),
+        Refusal::ShortPassword => refused(
+            StatusCode::BAD_REQUEST,
+            &format!("Use at least {MIN_PASSWORD} characters."),
+        ),
+        Refusal::NeedsReset => refused(
+            StatusCode::FORBIDDEN,
+            "This address needs an authenticator code. Run `beep-web reset-login` in the \
+             container, restart it and set up again.",
+        ),
+        Refusal::Failed(e) => internal(format!("{e:#}")),
+    }
+}
+
+/// The session the request's cookie names.
+async fn session(web: &Web, headers: &HeaderMap) -> Result<SessionId, Box<Response>> {
+    let login_needed = || Box::new(refused(StatusCode::UNAUTHORIZED, "Log in first."));
+    let token = cookie(headers, SESSION).ok_or_else(login_needed)?;
+
+    web.login
+        .with(move |store| store.check(&token))
+        .await
+        .and_then(|checked| checked)
+        .map_err(|e| Box::new(internal(format!("{e:#}"))))?
+        .ok_or_else(login_needed)
+}
+
+/// A page of the built files.
+async fn page(web: &Web, name: &str) -> Response {
+    match tokio::fs::read_to_string(web.config.assets.join(name)).await {
+        Ok(html) => ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response(),
+        Err(e) => internal(format!("reading {name}: {e}")),
+    }
+}
+
+async fn app_page(
+    State(web): State<Web>,
+    Extension(site): Extension<Site>,
+    headers: HeaderMap,
+) -> Response {
+    if session(&web, &headers).await.is_err() {
+        return Redirect::to("/login").into_response();
+    }
+
+    let mut response = page(&web, "web.html").await;
+    // The browser keeps the cookie as long as the server keeps the session.
+    if let Some(token) = cookie(&headers, SESSION) {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, session_cookie(&token, &site));
+    }
+    response
+}
+
+async fn login_page(State(web): State<Web>) -> Response {
+    page(&web, "login.html").await
+}
+
+async fn connect(
+    State(web): State<Web>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let session = match session(&web, &headers).await {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
+    let hub = web.hub.clone();
+
+    upgrade
+        .max_message_size(socket::FRAME_LIMIT)
+        .max_frame_size(socket::FRAME_LIMIT)
+        .on_upgrade(move |socket| socket::serve(socket, session, hub))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginState {
+    /// There is no password yet.
+    setup: bool,
+    /// A login takes an authenticator code.
+    code: bool,
+    logged_in: bool,
+}
+
+async fn login_state(State(web): State<Web>, headers: HeaderMap) -> Response {
+    let logged_in = session(&web, &headers).await.is_ok();
+    match web.login.with(|store| store.state()).await {
+        Ok(Ok((setup, code))) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(LoginState {
+                setup,
+                code,
+                logged_in,
+            }),
+        )
+            .into_response(),
+        Ok(Err(e)) | Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    password: SecretString,
+    code: Option<SecretString>,
+}
+
+#[derive(Deserialize)]
+struct SetupBody {
+    code: SecretString,
+    password: SecretString,
+    totp: Option<SecretString>,
+}
+
+fn attempt(headers: &HeaderMap, password: SecretString, code: Option<SecretString>) -> Attempt {
+    Attempt {
+        password,
+        code: code.filter(|code| !code.expose_secret().is_empty()),
+        device: cookie(headers, DEVICE),
+        agent: single(headers, header::USER_AGENT)
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+/// The answer to a login: its two cookies.
+fn granted(granted: &Granted, site: &Site) -> Response {
+    let mut response = (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({ "done": true })),
+    )
+        .into_response();
+    let device = set_cookie(
+        DEVICE,
+        granted.device.expose_secret(),
+        "/api/login",
+        DEVICE_LIFE.as_secs(),
+        site,
+    );
+    let headers = response.headers_mut();
+    headers.append(header::SET_COOKIE, session_cookie(&granted.session, site));
+    headers.append(header::SET_COOKIE, device);
+    response
+}
+
+async fn setup(
+    State(web): State<Web>,
+    Extension(site): Extension<Site>,
+    headers: HeaderMap,
+    Json(body): Json<SetupBody>,
+) -> Response {
+    let attempt = attempt(&headers, body.password, body.totp);
+    let code = body.code;
+
+    match web
+        .login
+        .with(move |store| store.setup(&code, attempt))
+        .await
+    {
+        Ok(Ok(SetupStep::Done(done))) => granted(&done, &site),
+        Ok(Ok(SetupStep::Enroll(enroll))) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({
+                "uri": enroll.uri.expose_secret(),
+                "svg": enroll.svg.expose_secret(),
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => refusal(e),
+        Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+async fn login(
+    State(web): State<Web>,
+    Extension(site): Extension<Site>,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let attempt = attempt(&headers, body.password, body.code);
+
+    match web.login.with(move |store| store.login(attempt)).await {
+        Ok(Ok(done)) => granted(&done, &site),
+        Ok(Err(e)) => refusal(e),
+        Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+/// Ends session `id`, its connections and its pages.
+async fn end(web: &Web, id: SessionId) -> Result<bool, Box<Response>> {
+    let ended = web
+        .login
+        .with(move |store| store.end(id))
+        .await
+        .and_then(|ended| ended)
+        .map_err(|e| Box::new(internal(format!("{e:#}"))))?;
+    if ended {
+        web.hub.end(vec![id]);
+    }
+
+    Ok(ended)
+}
+
+async fn logout(
+    State(web): State<Web>,
+    Extension(site): Extension<Site>,
+    headers: HeaderMap,
+) -> Response {
+    if let Ok(id) = session(&web, &headers).await
+        && let Err(response) = end(&web, id).await
+    {
+        return *response;
+    }
+
+    let gone = set_cookie(SESSION, "", "/", 0, &site);
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, gone)]).into_response()
+}
+
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    row: SessionRow,
+    current: bool,
+}
+
+async fn sessions(State(web): State<Web>, headers: HeaderMap) -> Response {
+    let own = match session(&web, &headers).await {
+        Ok(own) => own,
+        Err(response) => return *response,
+    };
+
+    match web.login.with(|store| store.sessions()).await {
+        Ok(Ok(rows)) => {
+            let listed: Vec<Listed> = rows
+                .into_iter()
+                .map(|row| Listed {
+                    current: row.id == own,
+                    row,
+                })
+                .collect();
+            ([(header::CACHE_CONTROL, "no-store")], Json(listed)).into_response()
+        }
+        Ok(Err(e)) | Err(e) => internal(format!("{e:#}")),
+    }
+}
+
+async fn end_session(State(web): State<Web>, Path(id): Path<i64>, headers: HeaderMap) -> Response {
+    if let Err(response) = session(&web, &headers).await {
+        return *response;
+    }
+
+    match end(&web, SessionId(id)).await {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => refused(StatusCode::NOT_FOUND, "No such session."),
+        Err(response) => *response,
+    }
+}

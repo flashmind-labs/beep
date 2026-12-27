@@ -1,0 +1,43 @@
+[package]
+name = "beep-web"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Beep in a browser: a self-hosted device of the mesh"
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+beep-app.workspace = true
+beep-node = { workspace = true, features = ["host"] }
+beep-proto = { workspace = true, features = ["logging"] }
+bytes.workspace = true
+futures.workspace = true
+hex.workspace = true
+log.workspace = true
+qrcode = { workspace = true, features = ["svg"] }
+rand.workspace = true
+rmp.workspace = true
+rusqlite.workspace = true
+secrecy = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+totp-rs = { workspace = true, features = ["alloc", "otpauth"] }
+tower-http = { workspace = true, features = ["fs"] }
+url.workspace = true
+
+[dev-dependencies]
+beep-proto = { workspace = true, features = ["https"] }
+beep-app = { workspace = true, features = ["test-support"] }
+reqwest = { workspace = true, features = ["json"] }
+rmp-serde.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true

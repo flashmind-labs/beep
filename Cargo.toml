@@ -12,6 +12,7 @@ members = [
     "crates/report",
     "crates/sdk",
     "crates/server",
+    "crates/web",
 ]
 # A bare `cargo build`, `clippy` or `test` leaves the Tauri app out: it needs
 # the platform's web view libraries. Name it with `-p beep-desktop`.
@@ -26,6 +27,7 @@ default-members = [
     "crates/report",
     "crates/sdk",
     "crates/server",
+    "crates/web",
 ]
 
 [workspace.package]
@@ -51,6 +53,7 @@ agent-client-protocol = "5.5"
 ammonia = "4"
 anyhow = "1"
 arboard = "3.7"
+argon2 = "0.6"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false }
 bao-tree = "0.17"
@@ -163,13 +166,16 @@ thiserror = "2"
 tokio = "1"
 tokio-io-timeout = "1.2.1"
 tokio-stream = "0.1"
+tokio-tungstenite = "0.30"
 tokio-util = { version = "0.7", features = ["codec"] }
 toml = "1"
 toml_edit = "0.25"
+totp-rs = { version = "6", default-features = false }
 tonic = { version = "0.14", default-features = false }
 tonic-prost = "0.14"
 tonic-prost-build = { version = "0.14", default-features = false, features = ["cleanup-markdown"] }
 tower = "0.5"
+tower-http = { version = "0.7", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-appender = "0.2"
 tracing-log = { version = "0.2", default-features = false, features = ["std"] }
@@ -199,6 +205,13 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# A password hash takes a second unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 # Git reads decode packs and walk history on every scan: unoptimized, a
 # debug build spends seconds of CPU in them.
