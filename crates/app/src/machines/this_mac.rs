@@ -131,7 +131,7 @@ impl Machine {
         let offers = self.offers.clone();
         let mcp = lock(&self.mcp).take();
         tokio::spawn(async move {
-            let _provision = provision.start();
+            let _provision = installs().then(|| provision.start());
             let _adapters = offers
                 .agents
                 .catalog
@@ -222,6 +222,19 @@ impl Machine {
     pub fn sync(&self, prefs: &Prefs) {
         self.offers.lend_to_peers(self.lent(prefs));
     }
+}
+
+/// Whether tools are fetched and installed. A test of a host's program turns that off with
+/// `BEEP_TEST_NO_INSTALLS`, so it asks the network for nothing; a release is built without
+/// `test-support`.
+fn installs() -> bool {
+    #[cfg(feature = "test-support")]
+    if std::env::var_os("BEEP_TEST_NO_INSTALLS").is_some() {
+        log::info!("tools are not installed: a test asked for that");
+        return false;
+    }
+
+    true
 }
 
 #[cfg(test)]
