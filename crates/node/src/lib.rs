@@ -76,7 +76,6 @@ pub(crate) fn pause(real: std::time::Duration) -> std::time::Duration {
 /// so they would outlive it.
 #[cfg(feature = "host")]
 pub fn kill_tasks() {
-    run::device::kill_all();
     run::tasks::kill_all();
     run::terminal::kill_all();
 }

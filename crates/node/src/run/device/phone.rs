@@ -7,7 +7,7 @@ use super::{
     adb::{CALL_TIMEOUT, NO_ADB, call},
     screen::{CHANGED, FRAME_GAP, Live, Screen, point},
 };
-use crate::{lock, machine::env, process};
+use crate::{lock, machine::env};
 use anyhow::{Context, Result, bail};
 use beep_proto::node::device::{
     Button, Device, DeviceId, DeviceState, Frame, Input, Key, MAX_TEXT, Platform, Reply, Request,
@@ -20,14 +20,17 @@ use image::{ImageFormat, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
-use tokio::{io::AsyncReadExt, sync::watch};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::watch,
+};
 use tokio_util::task::AbortOnDropHandle;
 
 /// A finger held this long without moving presses long instead of tapping.
@@ -35,6 +38,9 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 /// How far a finger may move, in screen pixels, and still tap.
 const TAP_SLOP: f64 = 16.0;
 const JPEG_QUALITY: u8 = 80;
+/// Where adb's server listens unless the environment says otherwise.
+const ADB_PORT: &str = "5037";
+const TRACK_REQUEST: &str = "host:track-devices";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 /// The first wait before following adb again after it stopped, doubled
 /// each time up to `TRACK_RETRY_MAX`.
@@ -53,16 +59,6 @@ static RELEASES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex:
 
 /// Whether `follow_adb` keeps `PHONES` current, so a list need not ask adb.
 static TRACKING: AtomicBool = AtomicBool::new(false);
-
-/// The running `adb track-devices` group, so `kill_tasks` can end it on host exit.
-static TRACKER: LazyLock<Mutex<Option<process::Group>>> = LazyLock::new(Mutex::default);
-
-/// Ends `adb track-devices` if one is running.
-pub fn kill_all() {
-    if let Some(group) = lock(&TRACKER).take() {
-        group.kill();
-    }
-}
 
 /// The phones adb reaches and the user allowed: as `track_phones` last saw
 /// them while it follows adb, else as adb says now.
@@ -135,49 +131,65 @@ async fn found(find: impl Fn() -> Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Runs `adb track-devices`, which prints the device list at once and again
-/// on every change, until it stops.
+/// Follows adb's device list, reading the phones again on every change, until
+/// adb's server stops.
 async fn follow_adb(adb: &Path) -> Result<()> {
-    let mut command = process::command(adb);
-    process::own_group(&mut command);
-    command
-        .arg("track-devices")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let started = command.spawn();
-    process::launched(adb, &started);
-    let child = started.context("could not run adb")?;
-    let mut leader = process::GroupLeader::new(child);
-    *lock(&TRACKER) = leader.group();
-    let mut out = leader
-        .child_mut()
-        .stdout
-        .take()
-        .context("adb gave no output")?;
-    let mut read = [0; 4096];
+    env::output(adb, &["start-server"]).await;
+    let server = TcpStream::connect(server_address())
+        .await
+        .context("could not reach adb's server")?;
 
-    let result = async {
-        while out.read(&mut read).await? > 0 {
-            let phones = self::read().await;
-            PHONES.send_if_modified(|known| {
-                let changed = *known != phones;
-                *known = phones;
-                changed
-            });
-            // The list reads `PHONES` from here on, which is current now.
-            TRACKING.store(true, Ordering::Release);
-            CHANGED.send_replace(());
-        }
-
-        anyhow::Ok(())
-    }
+    let result = track_devices(server, async || {
+        let phones = read().await;
+        PHONES.send_if_modified(|known| {
+            let changed = *known != phones;
+            *known = phones;
+            changed
+        });
+        // The list reads `PHONES` from here on, which is current now.
+        TRACKING.store(true, Ordering::Release);
+        CHANGED.send_replace(());
+    })
     .await;
     TRACKING.store(false, Ordering::Release);
-    *lock(&TRACKER) = None;
 
     result
+}
+
+/// Where adb's server listens, as adb itself reads it.
+fn server_address() -> String {
+    let socket = std::env::var("ADB_SERVER_SOCKET").ok();
+    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+
+    match socket.as_deref().and_then(|at| at.strip_prefix("tcp:")) {
+        Some(at) if at.contains(':') => at.to_owned(),
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => format!("127.0.0.1:{}", port.as_deref().unwrap_or(ADB_PORT)),
+    }
+}
+
+/// Asks adb's `server` for the device list, which it sends at once and again
+/// on every change, and runs `changed` each time until it hangs up. An
+/// `adb track-devices` process would outlive a node that is killed; the
+/// system closes this connection.
+async fn track_devices(mut server: TcpStream, changed: impl AsyncFn()) -> Result<()> {
+    server
+        .write_all(format!("{:04x}{TRACK_REQUEST}", TRACK_REQUEST.len()).as_bytes())
+        .await?;
+    let mut status = [0; 4];
+    server.read_exact(&mut status).await?;
+
+    if &status != b"OKAY" {
+        bail!("adb's server refused to list devices");
+    }
+
+    let mut list = [0; 4096];
+
+    while server.read(&mut list).await? > 0 {
+        changed().await;
+    }
+
+    Ok(())
 }
 
 /// Sends the phones here now and again on every change, until the caller
