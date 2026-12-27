@@ -9,7 +9,8 @@ import { paneSession, redraw, type PaneSession } from "../../stores/agentpane/pa
 import { shellSize } from "./media-layout.ts";
 import { viewKey } from "../../stores/agentpane/view-memory.ts";
 import { paneShown } from "../../ui/active.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { buildCapabilities, invoke } from "../../ui/tauri.ts";
+import { showFailure } from "../../ui/failbanner-view.tsx";
 import type { AgentTask } from "../../stores/agents/agents-state.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { sessions, sessionsRead } from "../../stores/agents/sessions.ts";
@@ -167,6 +168,10 @@ function render() {
 /// Opens `url` in the browser, forwarding loopback ports from `machineId` first.
 export async function openMachineUrl(machineId: string | null | undefined, url: string, onError?: (message: string) => void) {
   const target = machineId ? loopbackUrl(url) : null;
+  if (target && !(await buildCapabilities()).forwards) {
+    (onError ?? showFailure)(`${new URL(url).host} opens only on that machine.`);
+    return;
+  }
   if (!target || !machineId) {
     await invoke("open_url", { url }).catch(e => {
       if (onError) onError(readError(e));

@@ -9,7 +9,8 @@ use axum::{
     Router,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, header},
+    middleware,
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -24,13 +25,13 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-use tokio::{runtime::Handle, time::Instant};
+use tokio::runtime::Handle;
 use tokio_util::io::ReaderStream;
 
-/// How long a download's address works.
-const DOWNLOAD_LIFE: Duration = Duration::from_secs(60);
-/// How long a saved file that nothing downloads stays.
+/// How long a saved file that nothing downloads stays, and its address works: a save can end
+/// while its page has no connection.
 const KEPT: Duration = Duration::from_secs(10 * 60);
+const EMBEDS: HeaderName = HeaderName::from_static("cross-origin-resource-policy");
 
 /// The saved files that wait to be downloaded, each by the token in its address.
 #[derive(Clone)]
@@ -41,10 +42,9 @@ pub(crate) struct Downloads {
     runtime: Handle,
 }
 
-pub(crate) struct Offered {
+struct Offered {
     session: SessionId,
     path: PathBuf,
-    until: Instant,
 }
 
 impl Downloads {
@@ -62,42 +62,63 @@ impl Downloads {
         self.offered.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// `path` as it really is, when it is a file in the saves folder.
+    fn saved(&self, path: &FsPath) -> Option<PathBuf> {
+        let real = path.canonicalize().ok()?;
+        let saves = self.saves.canonicalize().ok()?;
+
+        (real.starts_with(saves) && real.is_file()).then_some(real)
+    }
+
     /// A token with which `session` downloads `path` once, `None` for what is not a file
     /// that was saved.
-    pub(crate) fn offer(&self, session: SessionId, path: PathBuf) -> Option<String> {
-        if !path.starts_with(&*self.saves) || !path.is_file() {
-            return None;
-        }
-
+    pub(crate) fn offer(&self, session: SessionId, path: &FsPath) -> Option<String> {
+        let path = self.saved(path)?;
         let token = hex::encode(rand::random::<[u8; 32]>());
-        let until = Instant::now() + DOWNLOAD_LIFE;
         let left = path.clone();
-        self.offered().insert(
-            token.clone(),
-            Offered {
-                session,
-                path,
-                until,
-            },
-        );
+        self.offered()
+            .insert(token.clone(), Offered { session, path });
 
         let (downloads, spent) = (self.clone(), token.clone());
         self.runtime.spawn(async move {
             tokio::time::sleep(KEPT).await;
-            // A token that is gone took its file along, and the name may be another's now.
+            // A token that is gone took its file along.
             if downloads.offered().remove(&spent).is_some() {
-                remove(&left).await;
+                downloads.remove(&left);
             }
         });
 
         Some(token)
     }
 
+    /// Deletes a saved file that no page will download.
+    pub(crate) fn discard(&self, path: &FsPath) {
+        if let Some(path) = self.saved(path) {
+            self.remove(&path);
+        }
+    }
+
+    /// Removes the saved file, and the folders the save made for it.
+    fn remove(&self, path: &FsPath) {
+        if let Err(e) = std::fs::remove_file(path) {
+            log::warn!("removing a saved file: {e}");
+        }
+
+        let Ok(saves) = self.saves.canonicalize() else {
+            return;
+        };
+        for folder in path.ancestors().skip(1) {
+            // One that still holds something stays.
+            if folder == saves || std::fs::remove_dir(folder).is_err() {
+                return;
+            }
+        }
+    }
+
     /// The file `token` names, once, for the session it was offered to.
     fn take(&self, token: &str, session: SessionId) -> Option<PathBuf> {
         let mut offered = self.offered();
-        let found = offered.get(token)?;
-        if found.session != session || found.until <= Instant::now() {
+        if offered.get(token)?.session != session {
             return None;
         }
 
@@ -105,24 +126,27 @@ impl Downloads {
     }
 }
 
-async fn remove(path: &FsPath) {
-    if let Err(e) = tokio::fs::remove_file(path).await {
-        log::warn!("removing a saved file: {e}");
-    }
-}
-
 pub(crate) fn router(web: Web) -> Router {
     Router::new()
+        .route("/preview", get(preview))
+        .route("/preview/", get(preview))
         .route("/preview/{*path}", get(preview))
         .route("/download/{token}", get(download))
+        .layer(middleware::map_response(closed))
         .with_state(web)
 }
 
-/// `response` with what every answer here has. `policy` must sandbox it.
-fn closed(mut response: Response, policy: &str, embeds: &'static str) -> Response {
+/// What every answer here has, those the framework makes itself too. A handler's own policy
+/// stands, and must sandbox.
+async fn closed(mut response: Response) -> Response {
     let headers = response.headers_mut();
-    let policy = HeaderValue::from_str(policy).unwrap_or(HeaderValue::from_static("sandbox"));
-    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    headers.remove(header::SET_COOKIE);
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("sandbox; default-src 'none'"));
+    headers
+        .entry(EMBEDS)
+        .or_insert(HeaderValue::from_static("same-origin"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -131,21 +155,9 @@ fn closed(mut response: Response, policy: &str, embeds: &'static str) -> Respons
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(
-        header::HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static(embeds),
-    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     response
-}
-
-fn refused(status: StatusCode) -> Response {
-    closed(
-        status.into_response(),
-        "sandbox; default-src 'none'",
-        "same-origin",
-    )
 }
 
 /// The page `request` asks for, while the page that made it is still there.
@@ -168,38 +180,40 @@ async fn kept(web: &Web, request: Request<Vec<u8>>) -> Option<axum::http::Respon
 /// what is read.
 async fn preview(State(web): State<Web>, headers: HeaderMap, uri: Uri) -> Response {
     let Some(site) = pages::site(&web, &headers) else {
-        return refused(StatusCode::MISDIRECTED_REQUEST);
+        return StatusCode::MISDIRECTED_REQUEST.into_response();
     };
     let request = Request::builder()
         .uri(format!("{}{}", site.origin, uri.path()))
         .body(Vec::new());
     let Ok(request) = request else {
-        return refused(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(response) = kept(&web, request).await else {
-        return refused(StatusCode::NOT_FOUND);
+    let Some(mut response) = kept(&web, request).await else {
+        return StatusCode::NOT_FOUND.into_response();
     };
 
     let Some(policy) = response
         .headers()
         .get(header::CONTENT_SECURITY_POLICY)
         .and_then(|policy| policy.to_str().ok())
+        .and_then(|policy| {
+            HeaderValue::from_str(&format!("{policy}; frame-ancestors 'self'")).ok()
+        })
     else {
-        return refused(response.status());
+        return response.map(Body::from).into_response();
     };
-    let policy = format!("{policy}; frame-ancestors 'self'");
     // The page's origin is opaque, so what it loads from beside it is cross-origin to it.
     let document = response
         .headers()
         .get(header::CONTENT_TYPE)
         .is_some_and(|mime| mime.as_bytes().starts_with(b"text/html"));
-    let embeds = if document {
-        "same-origin"
-    } else {
-        "cross-origin"
-    };
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    if !document {
+        headers.insert(EMBEDS, HeaderValue::from_static("cross-origin"));
+    }
 
-    closed(response.map(Body::from).into_response(), &policy, embeds)
+    response.map(Body::from).into_response()
 }
 
 /// `name` as an attachment's header gives it (RFC 6266): plain for what reads nothing else,
@@ -220,18 +234,22 @@ fn attachment(name: &str) -> String {
 }
 
 /// Streams the file, and deletes it: its token works once.
-async fn file(path: PathBuf) -> std::io::Result<Response> {
+async fn file(downloads: &Downloads, path: PathBuf) -> std::io::Result<Response> {
     let name = path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let file = tokio::fs::File::open(&path).await?;
     let length = file.metadata().await?.len();
     // The open file still reads.
-    remove(&path).await;
+    downloads.remove(&path);
 
     let mut response = Body::from_stream(ReaderStream::new(file)).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, length.into());
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -250,30 +268,27 @@ async fn download(
     headers: HeaderMap,
 ) -> Response {
     let Some(site) = pages::site(&web, &headers) else {
-        return refused(StatusCode::MISDIRECTED_REQUEST);
+        return StatusCode::MISDIRECTED_REQUEST.into_response();
     };
     if pages::foreign(&headers, &site) {
-        return refused(StatusCode::FORBIDDEN);
+        return StatusCode::FORBIDDEN.into_response();
     }
     // A look at the headers must not spend the token.
     if method != Method::GET {
-        return refused(StatusCode::METHOD_NOT_ALLOWED);
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let session = match pages::session(&web, &headers).await {
         Ok(session) => session,
-        Err(response) => return closed(*response, "sandbox", "same-origin"),
+        Err(response) => return *response,
     };
     let Some(path) = web.downloads.take(&token, session) else {
-        return refused(StatusCode::NOT_FOUND);
+        return StatusCode::NOT_FOUND.into_response();
     };
 
-    match file(path).await {
-        Ok(response) => closed(response, "sandbox", "same-origin"),
-        Err(e) => {
-            log::warn!("a download: {e}");
-            refused(StatusCode::NOT_FOUND)
-        }
-    }
+    file(&web.downloads, path).await.unwrap_or_else(|e| {
+        log::warn!("a download: {e}");
+        StatusCode::NOT_FOUND.into_response()
+    })
 }
 
 #[cfg(test)]

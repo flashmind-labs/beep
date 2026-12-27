@@ -17,6 +17,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     thread,
+    time::Duration,
 };
 use tokio::{
     runtime::Handle,
@@ -34,6 +35,9 @@ const SAVES: [&str; 4] = [
     "agent_tree_save",
     "save_machine_log",
 ];
+const SAVE_NAME: &str = "Downloads";
+/// How long a folder that holds nothing is left to the save it was made for.
+const UNUSED: Duration = Duration::from_secs(60 * 60);
 const NO_FOLDERS: &str = "Folders, and several files at once, do not download on the web. \
     Download one file at a time.";
 
@@ -62,6 +66,8 @@ pub fn run(name: &str, call: Call) -> Ran {
     }
 
     match name {
+        // It would listen on the server.
+        "machine_forward_port" if !CAPABILITIES.forwards => refused(UNAVAILABLE),
         // Saves are downloads: no folder of the server is one to pick.
         "set_save_folder" => refused(UNAVAILABLE),
         "agent_tree_save_many" => refused(NO_FOLDERS),
@@ -106,6 +112,26 @@ pub(crate) fn saves(data: &Path) -> PathBuf {
     data.join("cache").join("downloads")
 }
 
+/// A folder for one save, so that no two write the same file, under the name the page then
+/// shows. The folders of saves that wrote nothing go after [`UNUSED`].
+fn save_folder(saves: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(saves)?;
+    for entry in fs::read_dir(saves)?.flatten() {
+        let age = entry.metadata().and_then(|made| made.modified());
+        if age.is_ok_and(|made| made.elapsed().is_ok_and(|age| age > UNUSED)) {
+            // Neither goes while it holds a file.
+            let _ = fs::remove_dir(entry.path().join(SAVE_NAME));
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+    let folder = saves
+        .join(hex::encode(rand::random::<[u8; 8]>()))
+        .join(SAVE_NAME);
+    fs::create_dir_all(&folder)?;
+
+    Ok(folder)
+}
+
 /// Starts the backend on the data folder.
 pub(crate) async fn start(
     config: &Config,
@@ -125,8 +151,8 @@ pub(crate) async fn start(
         version: env!("CARGO_PKG_VERSION").into(),
         autostart: Box::new(|| false),
         permissions: Default::default,
-        downloads: Box::new(move || match fs::create_dir_all(&saves) {
-            Ok(()) => Some(saves.clone()),
+        downloads: Box::new(move || match save_folder(&saves) {
+            Ok(folder) => Some(folder),
             Err(e) => {
                 log::warn!("no folder for saved files: {e}");
                 None
@@ -178,11 +204,14 @@ impl ToPage {
                     .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
                 let token = Handle::current()
                     .block_on(self.hub.session_of(view.to_owned()))
-                    .and_then(|session| self.downloads.offer(session, path))
-                    .ok_or_else(unavailable)?;
-                let offer = json!({ "url": format!("/download/{token}"), "name": name });
+                    .and_then(|session| self.downloads.offer(session, &path));
+                let offered = token.ok_or_else(unavailable).and_then(|token| {
+                    let offer = json!({ "url": format!("/download/{token}"), "name": name });
+                    self.app.send_to(view, "web-download", offer)
+                });
 
-                self.app.send_to(view, "web-download", offer)
+                // A page that is gone by now downloads nothing.
+                offered.inspect_err(|_| self.downloads.discard(&path))
             }
         }
     }

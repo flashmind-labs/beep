@@ -416,3 +416,64 @@ async fn what_a_preview_asks_is_refused_with_the_cookie_too() {
     // The download's token is not spent by what was refused.
     assert_eq!(web.get(&url, &web.cookie).await.status, 200);
 }
+
+/// A port forward would listen on the server, which the page is not on.
+#[tokio::test]
+async fn no_port_is_forwarded_to_the_server() {
+    let mut web = Web::start().await;
+    let machine = web.own_id().await;
+
+    let (answer, _) = web
+        .call(
+            "machine_forward_port",
+            json!({ "machineId": machine, "port": 8123 }),
+        )
+        .await;
+
+    let error = answer.expect_err("refused");
+    assert!(error.contains("on the web"), "{error}");
+}
+
+#[tokio::test]
+async fn two_saves_of_one_name_are_both_downloaded() {
+    let mut web = Web::start().await;
+    let first = web.saved("build-box", "first").await;
+    let second = web.saved("build-box", "second").await;
+
+    for (url, text) in [(first, "first"), (second, "second")] {
+        let answer = web.get(&url, &web.cookie).await;
+        assert_eq!(answer.body, Value::String(text.into()), "{answer:?}");
+        let disposition = header_of(&answer.headers, "content-disposition");
+        assert!(
+            disposition.contains("filename=\"build-box.log\""),
+            "{disposition}"
+        );
+    }
+    let saves = web.root.path().join("data/cache/downloads");
+    assert_eq!(std::fs::read_dir(saves).expect("the folder").count(), 0);
+}
+
+/// Answers the framework makes itself are as closed as the handlers'.
+#[tokio::test]
+async fn every_answer_under_preview_and_download_is_closed() {
+    let web = Web::start().await;
+    let mut away = web.browser.local();
+    away.host = "evil.example".into();
+    let here = web.browser.local();
+
+    for (method, path, at, status) in [
+        (reqwest::Method::POST, "/preview/a/b", &here, 405),
+        (reqwest::Method::DELETE, "/download/ab", &here, 405),
+        (reqwest::Method::GET, "/download/%ff", &here, 400),
+        (reqwest::Method::GET, "/preview", &here, 404),
+        (reqwest::Method::GET, "/preview/", &here, 404),
+        (reqwest::Method::GET, "/preview/a", &away, 421),
+    ] {
+        let answer = web
+            .browser
+            .send(method.clone(), path, at, &web.cookie, None)
+            .await;
+        assert_eq!(answer.status, status, "{method} {path}");
+        assert_sandboxed(&answer.headers);
+    }
+}

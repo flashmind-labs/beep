@@ -2,7 +2,8 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decode, encode } from "@msgpack/msgpack";
-import { createBridge, ENDED, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
+import { JSDOM } from "jsdom";
+import { createBridge, ENDED, offer, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
 
 /// A socket the test drives from the server's side.
 class Server implements Socket {
@@ -170,10 +171,30 @@ test("a picture saves as a download, with no call to the server", async t => {
   const { sockets, seen, invoke } = start(t);
   sockets[0]!.greet();
 
-  assert.equal(await invoke("save_picture", { name: "a/b/chart.png", url: "data:image/png;base64,AA==" }), "downloads/chart.png");
+  assert.equal(await invoke("save_picture", { name: "a/b/chart.png", url: "data:image/png;base64,AA==" }), "Downloads/chart.png");
   assert.deepEqual(seen.downloads, [["data:image/png;base64,AA==", "chart.png"]]);
   await assert.rejects(invoke("save_picture", { name: "x", url: "https://example.com/x.png" }));
   assert.deepEqual(sockets[0]!.calls(), []);
+});
+
+test("blocked links wait in lines of their own, and each can be dismissed", t => {
+  const dom = new JSDOM("<!doctype html><body>");
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.document = dom.window.document;
+  globals.window = { open: () => null };
+  t.after(() => { delete globals.document; delete globals.window; });
+  const { body } = dom.window.document;
+  const links = () => [...body.querySelectorAll("a")].map(link => link.href);
+
+  offer("https://example.com/one");
+  offer("https://example.com/two");
+
+  assert.equal(body.children.length, 1, "one stack, so no line covers another");
+  assert.deepEqual(links(), ["https://example.com/one", "https://example.com/two"]);
+  body.querySelector<HTMLButtonElement>("button[aria-label=Dismiss]")!.click();
+  assert.deepEqual(links(), ["https://example.com/two"]);
+  body.querySelector<HTMLButtonElement>("button[aria-label=Dismiss]")!.click();
+  assert.equal(body.children.length, 0);
 });
 
 test("a page over plain HTTP still makes version 4 ids", () => {

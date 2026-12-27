@@ -253,6 +253,8 @@ fn export_name(name: &str, kind: PreviewExport) -> String {
 /// The HTML pages ready to serve, by the token in their URL.
 pub struct Pages {
     origin: PreviewOrigin,
+    /// Whether each window keeps pages of its own, or all of them share the few.
+    per_window: bool,
     kept: Mutex<VecDeque<Arc<Page>>>,
     /// Bounds the files beside pages read at once.
     reads: Arc<Semaphore>,
@@ -346,9 +348,17 @@ impl Pages {
     pub fn new(origin: PreviewOrigin) -> Self {
         Self {
             origin,
+            per_window: false,
             kept: Mutex::default(),
             reads: Arc::new(Semaphore::new(PARALLEL_READS)),
         }
+    }
+
+    /// Counts the pages kept for each window apart, for a host whose windows do not see one
+    /// another, such as browser tabs.
+    pub fn per_window(mut self, each: bool) -> Self {
+        self.per_window = each;
+        self
     }
 
     /// Keeps `html`, read from `place`, to serve, returning its URL; a
@@ -376,9 +386,14 @@ impl Pages {
         }));
 
         // Cycling through comparisons must not evict the page still on screen.
-        if kept.len() > KEPT_PAGES {
-            let skip_first = kept.front().is_some_and(|page| Some(page.token) == primary);
-            kept.remove(usize::from(skip_first));
+        let counted = |page: &&Arc<Page>| !self.per_window || page.owner == owner;
+        if kept.iter().filter(counted).count() > KEPT_PAGES {
+            let oldest = kept
+                .iter()
+                .position(|page| counted(&page) && Some(page.token) != primary);
+            if let Some(oldest) = oldest {
+                kept.remove(oldest);
+            }
         }
         drop(kept);
 

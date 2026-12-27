@@ -242,7 +242,7 @@ export function createBridge(browser: Browser) {
       const file = String(args?.name).split(/[\\/]/).pop() || "picture";
       if (!/^(data|blob):/.test(url)) return Promise.reject("This picture cannot be saved here.");
       browser.download(url, file);
-      return Promise.resolve(`downloads/${file}`);
+      return Promise.resolve(`Downloads/${file}`);
     }
 
     return new Promise((resolve, reject) => {
@@ -337,25 +337,48 @@ function download(url: string, name: string) {
   link.remove();
 }
 
+const OFFERS = "web-offers";
+
 /// A link the browser would not open by itself, for the user to click.
-function offer(url: string) {
+export function offer(url: string) {
   const tab = window.open(url, "_blank");
   if (tab) {
     tab.opener = null;
     return;
   }
 
+  let stack = document.getElementById(OFFERS);
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = OFFERS;
+    stack.style.cssText = "position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483647;"
+      + "display:flex;flex-direction:column;gap:6px;max-width:90vw";
+    document.body.append(stack);
+  }
+
+  const line = document.createElement("div");
+  line.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 8px 6px 12px;border-radius:6px;"
+    + "background:var(--elev,#222);color:var(--fg,#eee);border:1px solid var(--border,#444);"
+    + "font:12px/18px system-ui,sans-serif";
+  const gone = () => {
+    line.remove();
+    if (!stack.childElementCount) stack.remove();
+  };
   const link = document.createElement("a");
   link.href = url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.textContent = `Open ${url}`;
-  link.style.cssText = "position:fixed;bottom:12px;left:50%;transform:translateX(-50%);z-index:2147483647;"
-    + "max-width:90vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-    + "padding:6px 12px;border-radius:6px;background:var(--elev,#222);color:var(--fg,#eee);"
-    + "border:1px solid var(--border,#444);font:12px/18px system-ui,sans-serif";
-  link.addEventListener("click", () => link.remove());
-  document.body.append(link);
+  link.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit";
+  link.addEventListener("click", gone);
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.ariaLabel = "Dismiss";
+  dismiss.textContent = "\u00d7";
+  dismiss.style.cssText = "border:0;background:none;color:inherit;cursor:pointer;font:16px/16px system-ui";
+  dismiss.addEventListener("click", gone);
+  line.append(link, dismiss);
+  stack.append(line);
 }
 
 /// The line a page without a connection shows.

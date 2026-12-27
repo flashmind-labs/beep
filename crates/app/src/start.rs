@@ -86,7 +86,9 @@ pub fn prepare(app: &App, parts: &Parts) -> anyhow::Result<()> {
     app.manage(OnScreen::default());
     app.manage(parts.capabilities);
     let origin = agents::artifacts::PreviewOrigin::new(&parts.preview_origin)?;
-    app.manage(agents::artifacts::Pages::new(origin));
+    // Where the page is elsewhere than the app, its windows are a browser's tabs.
+    let tabs = !parts.capabilities.native_files;
+    app.manage(agents::artifacts::Pages::new(origin).per_window(tabs));
 
     Ok(())
 }
