@@ -86,6 +86,22 @@ pub struct ProjectSummary {
     pub synced: bool,
     #[serde(default)]
     pub last_activity_ms: i64,
+    /// The name the user gave it; `name` stays its identity.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Its repository's web page.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The harnesses whose sessions may run in it; `None` is every harness.
+    #[serde(default)]
+    pub harnesses: Option<Vec<String>>,
+}
+
+impl ProjectSummary {
+    /// What the project is called on screen.
+    pub fn label(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

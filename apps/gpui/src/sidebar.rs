@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use beep_controller::state::MeshBanner;
 use beep_controller::{MachineSummary, ProjectSummary, RowStatus, SessionRow};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
@@ -17,6 +18,7 @@ use gpui_kit::{
 
 use crate::icons;
 use crate::painted_art::{self, RailScene};
+use crate::project_menu::ProjectMenus;
 use crate::theme::{BeepPalette, RADIUS_SM, chrome_font, label, label_size, sans_font};
 
 /// Fixed width of the Beep left navigation sidebar.
@@ -164,6 +166,8 @@ pub struct SidebarHandlers {
     pub on_select_project: ProjectSelectAction,
     pub on_toggle_group: ToggleGroupAction,
     pub on_select_machine: MachineSelectAction,
+    /// The right-click menus of the project rows.
+    pub project_menus: Option<ProjectMenus>,
 }
 
 impl SidebarHandlers {
@@ -179,6 +183,7 @@ impl SidebarHandlers {
             on_select_project: Rc::new(|_, _, _| {}),
             on_toggle_group: Rc::new(|_, _, _| {}),
             on_select_machine: Rc::new(|_, _, _| {}),
+            project_menus: None,
         }
     }
 }
@@ -227,7 +232,7 @@ pub fn project_short_repo_name(name: &str) -> &str {
 }
 
 /// Resolves `(Some(group_key), short_repo_name)` from `project.group` (falling back to the org
-/// prefix before `'/'` when `group` is `None`), or `(None, project.name)` for ungrouped names.
+/// prefix before `'/'` when `group` is `None`), or `(None, label)` for ungrouped names.
 pub fn project_group_key_and_repo(project: &ProjectSummary) -> (Option<String>, &str) {
     if let Some(group) = project
         .group
@@ -238,11 +243,11 @@ pub fn project_group_key_and_repo(project: &ProjectSummary) -> (Option<String>, 
     {
         return (
             Some(group.to_owned()),
-            project_short_repo_name(&project.name),
+            project_short_repo_name(project.label()),
         );
     }
 
-    if let Some((org, repo)) = project.name.trim().split_once('/') {
+    if let Some((org, repo)) = project.label().trim().split_once('/') {
         let org = org.trim();
         let repo = repo.trim();
         if !org.is_empty() && !repo.is_empty() {
@@ -250,7 +255,7 @@ pub fn project_group_key_and_repo(project: &ProjectSummary) -> (Option<String>, 
         }
     }
 
-    (None, project.name.trim())
+    (None, project.label().trim())
 }
 
 fn has_custom_group(project: &ProjectSummary) -> bool {
@@ -489,7 +494,7 @@ impl SidebarFingerprint {
 
         for p in projects {
             h.write_str(&p.id);
-            h.write_str(&p.name);
+            h.write_str(p.label());
             h.write_bool(p.pinned);
             h.write_opt_str(p.group.as_deref());
             h.write_usize(p.active_count);
@@ -598,7 +603,7 @@ impl CachedSidebarModel {
             if project.pinned {
                 pinned.push(CachedSidebarProject {
                     id: project.id.clone(),
-                    display_label: SharedString::from(project.name.clone()),
+                    display_label: SharedString::from(project.label().to_owned()),
                     element_id: ElementId::Name(SharedString::from(format!(
                         "sidebar-pinned-{}",
                         project.id
@@ -650,7 +655,7 @@ impl CachedSidebarModel {
             } else {
                 project_tree.push(CachedProjectTreeNode::Ungrouped(CachedSidebarProject {
                     id: project.id.clone(),
-                    display_label: SharedString::from(project.name.clone()),
+                    display_label: SharedString::from(project.label().to_owned()),
                     element_id: ElementId::Name(SharedString::from(format!(
                         "sidebar-project-{}",
                         project.id
@@ -843,7 +848,7 @@ pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
                 props.active_screen,
                 props.selected_project,
                 &palette,
-                Rc::clone(&props.handlers.on_select_project),
+                &props.handlers,
             ));
         }
 
@@ -1195,7 +1200,7 @@ fn render_pinned_section(
     active_screen: MainScreen,
     selected_project: Option<&str>,
     palette: &BeepPalette,
-    on_select_project: ProjectSelectAction,
+    handlers: &SidebarHandlers,
 ) -> AnyElement {
     let mut section = div()
         .w_full()
@@ -1211,7 +1216,7 @@ fn render_pinned_section(
             false,
             is_selected,
             palette,
-            Rc::clone(&on_select_project),
+            handlers,
         ));
     }
 
@@ -1277,7 +1282,7 @@ fn render_projects_section(
                             true,
                             is_selected,
                             palette,
-                            Rc::clone(&handlers.on_select_project),
+                            handlers,
                         ));
                     }
                 }
@@ -1289,7 +1294,7 @@ fn render_projects_section(
                     false,
                     is_selected,
                     palette,
-                    Rc::clone(&handlers.on_select_project),
+                    handlers,
                 ));
             }
         }
@@ -1379,12 +1384,13 @@ fn render_project_row(
     indented: bool,
     is_selected: bool,
     palette: &BeepPalette,
-    on_select_project: ProjectSelectAction,
+    handlers: &SidebarHandlers,
 ) -> AnyElement {
     let palette = *palette;
     let active_bg = sidebar_active_fill(&palette);
     let hover_bg = sidebar_hover_fill(&palette);
     let project_id = project.id.clone();
+    let on_select_project = Rc::clone(&handlers.on_select_project);
     let row_id = project.element_id.clone();
     let base_left_pad = if indented { 18.0 } else { 8.0 };
     let text_color = sidebar_item_color(is_selected, &palette);
@@ -1437,7 +1443,14 @@ fn render_project_row(
         row = row.child(render_muted_count_label(count_label.clone(), &palette));
     }
 
-    row.into_any_element()
+    match handlers.project_menus.clone() {
+        Some(menus) => {
+            let id = project.id.clone();
+            row.context_menu(move |menu, _, _| menus.row(menu, &id))
+                .into_any_element()
+        }
+        None => row.into_any_element(),
+    }
 }
 
 fn render_machines_section(
@@ -1824,7 +1837,9 @@ pub fn build_sidebar_groups<'a>(
     let mut groups = Vec::with_capacity(projects.len() + 1);
 
     for project in projects {
-        let project_matches = q.is_empty() || project.name.to_ascii_lowercase().contains(&q);
+        let project_matches = q.is_empty()
+            || project.label().to_ascii_lowercase().contains(&q)
+            || project.name.to_ascii_lowercase().contains(&q);
         let raw_sessions = by_project
             .remove(&Some(project.id.as_str()))
             .unwrap_or_default();
@@ -1833,7 +1848,7 @@ pub fn build_sidebar_groups<'a>(
         if q.is_empty() || project_matches || !ordered.is_empty() {
             groups.push(SidebarProjectGroup {
                 project_id: Some(project.id.as_str()),
-                name: project.name.clone(),
+                name: project.label().to_owned(),
                 sessions: ordered,
             });
         }
@@ -1969,6 +1984,9 @@ mod tests {
             primary_machine_name: None,
             synced: false,
             last_activity_ms: 0,
+            display_name: None,
+            url: None,
+            harnesses: None,
         }
     }
 

@@ -647,6 +647,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("build-box".to_owned()),
             synced: true,
             last_activity_ms: now_ms - 4 * MINUTE_MS,
+            display_name: None,
+            url: Some("https://github.com/acme/widget".to_owned()),
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_beep_id.clone(),
@@ -661,6 +664,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("build-box".to_owned()),
             synced: true,
             last_activity_ms: now_ms - MINUTE_MS,
+            display_name: None,
+            url: Some("https://git.example.com/example/desktop".to_owned()),
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_mobile_id.clone(),
@@ -675,6 +681,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("mac-studio".to_owned()),
             synced: true,
             last_activity_ms: now_ms - 3 * HOUR_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_docs_id.clone(),
@@ -689,6 +698,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("build-box".to_owned()),
             synced: false,
             last_activity_ms: now_ms - HOUR_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_engine_id.clone(),
@@ -703,6 +715,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("gpu-box".to_owned()),
             synced: true,
             last_activity_ms: now_ms - 5 * HOUR_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_lab_id.clone(),
@@ -717,6 +732,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("gpu-box".to_owned()),
             synced: false,
             last_activity_ms: now_ms - DAY_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_infra_id.clone(),
@@ -731,6 +749,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("macbook-air".to_owned()),
             synced: true,
             last_activity_ms: now_ms - 2 * DAY_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
         ProjectSummary {
             id: proj_hw_id.clone(),
@@ -745,6 +766,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             primary_machine_name: Some("mac-studio".to_owned()),
             synced: false,
             last_activity_ms: now_ms - 4 * DAY_MS,
+            display_name: None,
+            url: None,
+            harnesses: None,
         },
     ];
 

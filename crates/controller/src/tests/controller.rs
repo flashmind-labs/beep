@@ -2497,6 +2497,9 @@ async fn ui_startup_cache_round_trips_and_hydrates_snapshot_before_mesh_boot() {
             primary_machine_name: Some("build-box".to_owned()),
             synced: true,
             last_activity_ms: 1_700_000_000_000,
+            display_name: None,
+            url: None,
+            harnesses: None,
         }],
         sessions: vec![SessionRow {
             is_idle: false,

@@ -39,6 +39,9 @@ fn keeps_the_projects_routines_soonest_first() {
         primary_machine_name: None,
         synced: false,
         last_activity_ms: 0,
+        display_name: None,
+        url: None,
+        harnesses: None,
     }];
     let places = [(
         "p".to_owned(),

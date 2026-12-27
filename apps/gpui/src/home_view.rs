@@ -676,6 +676,7 @@ fn fingerprint_projects(projects: &[ProjectSummary]) -> u64 {
     for p in projects {
         h.write_str(&p.id);
         h.write_str(&p.name);
+        h.write_opt_str(p.display_name.as_deref());
         h.write_opt_str(p.group.as_deref());
         h.write_bool(p.pinned);
         h.write_u8(p.color_index);
@@ -845,7 +846,7 @@ fn compute_derived_home_state(
                 .or_insert(proj.color_index);
             chip_by_lower
                 .entry(lower)
-                .or_insert_with(|| trimmed.to_owned());
+                .or_insert_with(|| proj.label().trim().to_owned());
         }
     }
 
@@ -5001,6 +5002,9 @@ mod tests {
                 pinned: idx == 0,
                 color_index: (idx as u8) % 8,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             })
             .collect();
 

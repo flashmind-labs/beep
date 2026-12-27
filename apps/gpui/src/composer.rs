@@ -63,6 +63,8 @@ pub enum ComposerEvent {
     AttachFiles,
     /// The + menu asked for the drawing page.
     Draw,
+    /// The project of this id lets no harness run, so its Harnesses sheet comes first.
+    Harnesses(String),
 }
 
 /// Maximum number of image attachments queued on a single composer prompt.
@@ -795,6 +797,14 @@ pub struct HarnessRailItem {
     pub enabled: bool,
 }
 
+/// Whether a project that allows `allowed` lets `agent` run; `None` allows every harness.
+fn lets_run(allowed: Option<&[String]>, agent: &str) -> bool {
+    allowed.is_none_or(|allowed| {
+        let agent = canonical_agent_id(agent);
+        allowed.iter().any(|one| canonical_agent_id(one) == agent)
+    })
+}
+
 /// Builds the left-column harness rail items matching `railOf` in `agentpick.ts`:
 /// `RAIL = ["claude", "codex", "agy", "pi", "flsh"]` in exact order, followed by extra harnesses
 /// present in `models` or `active_agent` (`opencode`, `hermes`, etc.).
@@ -802,6 +812,7 @@ pub fn build_harness_rail(
     models: &[ModelChoice],
     active_agent: &str,
     is_existing_session: bool,
+    allowed: Option<&[String]>,
 ) -> Vec<HarnessRailItem> {
     let active_canon = canonical_agent_id(active_agent);
     let mut candidate_agents: Vec<String> = RAIL_HARNESSES
@@ -824,6 +835,7 @@ pub fn build_harness_rail(
 
     candidate_agents
         .into_iter()
+        .filter(|agent| (is_existing_session && *agent == active_canon) || lets_run(allowed, agent))
         .map(|agent| {
             let active = agent == active_canon;
             let installed =
@@ -1277,6 +1289,8 @@ struct ComposerPickerState {
     target: ComposerTarget,
     draft_agent: Option<String>,
     selected_model: Option<ModelChoice>,
+    /// The harnesses the draft's project lets run; `None` is every one.
+    allowed: Option<Vec<String>>,
     highlighted_row_key: Option<String>,
     selected_machine_id: Option<String>,
     open_menu: Option<ComposerMenu>,
@@ -1289,6 +1303,7 @@ impl ComposerPickerState {
             target,
             draft_agent: None,
             selected_model: None,
+            allowed: None,
             highlighted_row_key: None,
             selected_machine_id: default_machine,
             open_menu: None,
@@ -1388,21 +1403,31 @@ impl ComposerPickerState {
     }
 
     fn active_draft_agent(&self, models: &[ModelChoice]) -> String {
-        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
+        let runs = |agent: &str| lets_run(self.allowed.as_deref(), agent);
+        if let Some(agent) = self
+            .draft_agent
+            .as_deref()
+            .filter(|agent| !agent.is_empty() && runs(agent))
+        {
             return agent.to_owned();
         }
+
         self.selected_model
-            .as_ref()
-            .or_else(|| models.first())
-            .map(|m| canonical_agent_id(&m.agent))
-            .unwrap_or_else(|| "claude".to_owned())
+            .iter()
+            .chain(models)
+            .map(|model| &model.agent)
+            .chain(self.allowed.iter().flatten())
+            .find(|agent| runs(agent))
+            .map_or_else(|| "claude".to_owned(), |agent| canonical_agent_id(agent))
     }
 
     /// The agent and model a new conversation starts with. Without a pick the agent runs its default.
     fn resolved_agent_and_model(&self, models: &[ModelChoice]) -> (String, Option<String>) {
         match &self.selected_model {
-            Some(choice) => (choice.agent.clone(), Some(choice.model_id.clone())),
-            None => (self.active_draft_agent(models), None),
+            Some(choice) if lets_run(self.allowed.as_deref(), &choice.agent) => {
+                (choice.agent.clone(), Some(choice.model_id.clone()))
+            }
+            _ => (self.active_draft_agent(models), None),
         }
     }
 
@@ -1781,6 +1806,9 @@ impl Composer {
 
     /// Opens or closes `menu`, auto-focusing model search when the model picker opens.
     pub fn toggle_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if menu == ComposerMenu::Model && self.asks_for_harnesses(cx) {
+            return;
+        }
         if self.picker.toggle_menu(menu).is_some() {
             self.menu_scroll = ScrollHandle::new();
             self.model_scroll = ScrollHandle::new();
@@ -1914,10 +1942,40 @@ impl Composer {
         }
     }
 
+    /// Takes the harnesses the draft's project lets run, as the mesh last said.
+    fn read_allowed(&mut self) {
+        self.picker.allowed = self.draft_project().and_then(|id| {
+            let projects = self.controller.projects_arc();
+            let project = projects.iter().find(|project| project.id == id)?;
+            project.harnesses.clone()
+        });
+    }
+
+    fn draft_project(&self) -> Option<&str> {
+        match &self.picker.target {
+            ComposerTarget::NewDraft { project_id, .. } => project_id.as_deref(),
+            ComposerTarget::Existing { .. } => None,
+        }
+    }
+
+    /// Asks for the project's Harnesses sheet when it lets none run; whether it did.
+    fn asks_for_harnesses(&self, cx: &mut Context<Self>) -> bool {
+        let none = self.picker.allowed.as_ref().is_some_and(Vec::is_empty);
+        let project = self.draft_project().filter(|_| none).map(str::to_owned);
+        let asks = project.is_some();
+        if let Some(project) = project {
+            cx.emit(ComposerEvent::Harnesses(project));
+        }
+
+        asks
+    }
+
     /// Updates where submitted prompts are sent (an open session or a new draft).
     pub fn set_target(&mut self, target: ComposerTarget, cx: &mut Context<Self>) {
         let is_new_draft = matches!(target, ComposerTarget::NewDraft { .. });
-        if !self.picker.set_target(target) {
+        let changed = self.picker.set_target(target);
+        self.read_allowed();
+        if !changed {
             return;
         }
         self.stash_panel = None;
@@ -2795,6 +2853,9 @@ impl Composer {
         if trimmed.is_empty() && self.pending_images.is_empty() {
             return;
         }
+        if self.asks_for_harnesses(cx) {
+            return;
+        }
 
         let images = self.take_attachments_and_clear(window, cx);
 
@@ -3191,7 +3252,12 @@ impl Composer {
         } else {
             canonical_agent_id(&self.picker.active_draft_agent(models))
         };
-        let rail_items = build_harness_rail(models, &active_agent, is_existing);
+        let rail_items = build_harness_rail(
+            models,
+            &active_agent,
+            is_existing,
+            self.picker.allowed.as_deref(),
+        );
         let offered: Vec<String> = rail_items
             .iter()
             .filter(|item| item.enabled)
@@ -3249,7 +3315,11 @@ impl Composer {
                     .unwrap_or_else(|| "claude".to_owned());
                 filter_picker_models(models, &active_agent, "", false)
             }
-            ComposerTarget::NewDraft { .. } => models.iter().enumerate().collect(),
+            ComposerTarget::NewDraft { .. } => models
+                .iter()
+                .enumerate()
+                .filter(|(_, model)| lets_run(self.picker.allowed.as_deref(), &model.agent))
+                .collect(),
         };
         if visible.is_empty() {
             return None;
@@ -4482,6 +4552,7 @@ impl Render for Composer {
         if !self.pending_mentions.is_empty() {
             self.flush_pending_mentions(window, cx);
         }
+        self.read_allowed();
         let palette = BeepPalette::current(cx);
         let has_text = !self.input.read(cx).value().trim().is_empty();
         let has_images = !self.pending_images.is_empty();
@@ -5402,6 +5473,33 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_starts_only_what_its_project_allows() {
+        let catalog = ["claude", "codex", "pi"].map(|agent| ModelChoice {
+            agent: agent.to_owned(),
+            model_id: format!("{agent}-one"),
+            label: agent.to_owned(),
+        });
+        let draft = ComposerTarget::NewDraft {
+            project_id: Some("widget".to_owned()),
+            cwd: None,
+        };
+        let mut picker = ComposerPickerState::new(draft, &[]);
+        picker.select_model(0, &catalog);
+        assert_eq!(
+            picker.resolved_agent_and_model(&catalog),
+            ("claude".to_owned(), Some("claude-one".to_owned()))
+        );
+
+        picker.allowed = Some(vec!["codex".to_owned(), "mine".to_owned()]);
+
+        let (agent, model) = picker.resolved_agent_and_model(&catalog);
+        assert_eq!((agent.as_str(), model), ("codex", None));
+        let rail = build_harness_rail(&catalog, &agent, false, picker.allowed.as_deref());
+        let offered: Vec<&str> = rail.iter().map(|item| item.agent.as_str()).collect();
+        assert_eq!(offered, ["codex"]);
+    }
+
+    #[test]
     fn efforts_for_agent_pill_prefix_formatting_and_model_search_filtering() {
         let claude_efforts: Vec<&str> = efforts_for_agent("claude")
             .iter()
@@ -5496,12 +5594,12 @@ mod tests {
         assert_eq!(cross_query[0].1.agent, "agy");
 
         // Rail prioritizes installed harnesses and disables non-active ones on existing sessions.
-        let rail_draft = build_harness_rail(&catalog, "claude", false);
+        let rail_draft = build_harness_rail(&catalog, "claude", false, None);
         assert_eq!(rail_draft[0].agent, "claude");
         assert!(rail_draft[0].active);
         assert!(rail_draft.iter().all(|r| r.enabled));
 
-        let rail_existing = build_harness_rail(&catalog, "claude", true);
+        let rail_existing = build_harness_rail(&catalog, "claude", true, None);
         assert!(
             rail_existing
                 .iter()
@@ -5772,7 +5870,7 @@ mod tests {
                 label: "Claude Sonnet 4.6".to_owned(),
             },
         ];
-        let rail = build_harness_rail(&catalog, "claude", false);
+        let rail = build_harness_rail(&catalog, "claude", false, None);
         let rail_slugs: Vec<&str> = rail.iter().map(|r| r.agent.as_str()).collect();
         assert_eq!(&rail_slugs[..5], RAIL_HARNESSES);
         assert_eq!(&rail_slugs[5..], &["hermes", "opencode"]);

@@ -3604,6 +3604,9 @@ mod tests {
             pinned: true,
             color_index: 4,
             machine_count: 1,
+            display_name: None,
+            url: None,
+            harnesses: None,
         }];
         let layout = build_timeline_layout(TimelineLayoutInput {
             history: None,
@@ -3643,6 +3646,9 @@ mod tests {
                 pinned: true,
                 color_index: 2,
                 machine_count: 2,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
             ProjectSummary {
                 last_activity_ms: 0,
@@ -3657,6 +3663,9 @@ mod tests {
                 pinned: false,
                 color_index: 6,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
         ];
 

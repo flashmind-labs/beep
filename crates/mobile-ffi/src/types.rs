@@ -132,8 +132,8 @@ pub struct MobileProject {
 impl From<ProjectSummary> for MobileProject {
     fn from(value: ProjectSummary) -> Self {
         Self {
+            name: value.label().to_owned(),
             id: value.id,
-            name: value.name,
             local_path: value.local_path.map(path_string),
             group: value.group,
             active_count: u32_count(value.active_count),

@@ -316,7 +316,7 @@ impl<'a> ScoredPaletteCandidate<'a> {
     fn title(&self) -> &str {
         match &self.source {
             ScoredPaletteSource::Action(entry) => &entry.title,
-            ScoredPaletteSource::Project { project, .. } => &project.name,
+            ScoredPaletteSource::Project { project, .. } => project.label(),
             ScoredPaletteSource::Session(session) => &session.title,
         }
     }
@@ -352,7 +352,7 @@ fn project_to_palette_entry(
 ) -> PaletteEntry {
     PaletteEntry {
         kind: PaletteEntryKind::Project,
-        title: project.name.clone(),
+        title: project.label().to_owned(),
         subtitle: project
             .local_path
             .as_ref()
@@ -470,12 +470,15 @@ fn rank_with_actions(
                 .map(Cow::Borrowed)
                 .unwrap_or_else(|| p.to_string_lossy())
         });
-        let full_title_score = score_text(&needle, &project.name);
-        let basename_score = project
-            .name
+        let label = project.label();
+        let full_title_score = max_opt(
+            score_text(&needle, label),
+            score_text(&needle, &project.name),
+        );
+        let basename_score = label
             .rsplit('/')
             .next()
-            .filter(|base| !base.is_empty() && base.len() < project.name.len())
+            .filter(|base| !base.is_empty() && base.len() < label.len())
             .and_then(|base| score_text(&needle, base))
             .map(|s| s - 10);
         let title_score = max_opt(full_title_score, basename_score);
@@ -751,7 +754,7 @@ pub fn resolve_drilldown_project_label(
     sessions: &[SessionRow],
 ) -> String {
     if let Some(proj) = projects.iter().find(|p| p.id == project_id) {
-        return proj.name.clone();
+        return proj.label().to_owned();
     }
     if let Some(name) = sessions
         .iter()
@@ -2292,6 +2295,9 @@ mod tests {
                 pinned: true,
                 color_index: 3,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
             ProjectSummary {
                 last_activity_ms: 0,
@@ -2306,6 +2312,9 @@ mod tests {
                 pinned: false,
                 color_index: 1,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
         ]
     }
@@ -2481,6 +2490,9 @@ mod tests {
                 pinned: idx == 7,
                 color_index: (idx % 8) as u8,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             })
             .collect();
 
@@ -2562,6 +2574,9 @@ mod tests {
             pinned: false,
             color_index: 2,
             machine_count: 2,
+            display_name: None,
+            url: None,
+            harnesses: None,
         });
 
         let sessions: Vec<SessionRow> = (0..50)

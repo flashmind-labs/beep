@@ -87,6 +87,7 @@ mod live;
 #[cfg(feature = "desktop")]
 mod nodes;
 mod notes;
+mod project_settings;
 mod project_skills;
 mod routines;
 mod steers;
@@ -753,9 +754,9 @@ impl AppController {
                 unpinned.push(toggled_item);
             }
             unpinned.sort_by(|a, b| {
-                a.name
+                a.label()
                     .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
+                    .cmp(&b.label().to_ascii_lowercase())
                     .then_with(|| a.name.cmp(&b.name))
             });
             pinned.extend(unpinned);

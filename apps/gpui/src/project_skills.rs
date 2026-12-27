@@ -18,7 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) enum PanelEvent {
     Close,
     ManageSkills,
-    OpenSession { machine: String, session: String },
+    /// The project of this id is gone.
+    ProjectRemoved(String),
+    OpenSession {
+        machine: String,
+        session: String,
+    },
 }
 
 pub(crate) struct ProjectSkillsView {

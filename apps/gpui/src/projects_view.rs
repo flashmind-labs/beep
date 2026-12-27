@@ -25,7 +25,7 @@ use beep_controller::{
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -37,6 +37,8 @@ use gpui_kit::{
 
 use crate::icons::{self, UiGlyph};
 use crate::painted_art;
+use crate::platform::editors::{self, Editor};
+use crate::project_menu::{ProjectAction, ProjectMenus, forge_label, web_host};
 use crate::theme::{
     BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, sans_font,
 };
@@ -268,6 +270,8 @@ fn fingerprint_project(project: &ProjectSummary) -> u64 {
     let mut h = FastHasher::new();
     h.write_str(&project.id);
     h.write_str(&project.name);
+    h.write_opt_str(project.display_name.as_deref());
+    h.write_opt_str(project.url.as_deref());
     h.write_opt_str(project.group.as_deref());
     h.write_bool(project.pinned);
     h.write_bool(project.synced);
@@ -888,12 +892,7 @@ pub struct SingleProjectHeaderProps<'a> {
     pub palette: &'a BeepPalette,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
     pub on_select_tab: Option<SelectProjectTabCallback>,
-    pub on_toggle_pin: Option<ToggleProjectPinCallback>,
-    pub on_window: Option<ProjectsActionCallback>,
-    pub on_remotes: Option<ProjectsActionCallback>,
-    pub on_skills: Option<ProjectsActionCallback>,
-    pub on_routines: Option<ProjectsActionCallback>,
-    pub on_history: Option<ProjectsActionCallback>,
+    pub menus: Option<ProjectMenus>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
 }
 
@@ -915,11 +914,7 @@ pub struct ProjectsViewProps<'a> {
     pub on_select_tab: Option<SelectProjectTabCallback>,
     pub on_toggle_pin: Option<ToggleProjectPinCallback>,
     pub on_back_to_projects: Option<ProjectsActionCallback>,
-    pub on_window: Option<ProjectsActionCallback>,
-    pub on_remotes: Option<ProjectsActionCallback>,
-    pub on_skills: Option<ProjectsActionCallback>,
-    pub on_routines: Option<ProjectsActionCallback>,
-    pub on_history: Option<ProjectsActionCallback>,
+    pub menus: Option<ProjectMenus>,
     pub on_new_session: Option<ProjectNewSessionCallback>,
     pub on_open_session: Option<ProjectSessionCallback>,
     pub on_open_forge_url: Option<ProjectOpenUrlCallback>,
@@ -2475,7 +2470,7 @@ fn sections_by_use(
     order.sort_by_cached_key(|&i| {
         (
             std::cmp::Reverse(card_activity(&cards[i], now)),
-            cards[i].project.name.to_ascii_lowercase(),
+            cards[i].project.label().to_ascii_lowercase(),
         )
     });
     let grouped = |i: usize| {
@@ -2542,7 +2537,8 @@ fn search_sections(
     for section in &mut sections {
         section.cards.retain(|&i| {
             let project = &cards[i].project;
-            project.name.to_lowercase().contains(&query)
+            project.label().to_lowercase().contains(&query)
+                || project.name.to_lowercase().contains(&query)
                 || project
                     .local_path
                     .as_ref()
@@ -2696,10 +2692,11 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(14.0))
                 .text_color(palette.fg)
-                .child(SharedString::from(project.name.clone())),
+                .child(SharedString::from(project.label().to_owned())),
         );
 
-    if let Some(host_or_group) = resolve_project_host_or_group(project) {
+    let host = project.url.as_deref().and_then(web_host);
+    if let Some(host_or_group) = host.or_else(|| resolve_project_host_or_group(project)) {
         left = left.child(
             div()
                 .min_w_0()
@@ -2739,57 +2736,9 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
-    // One menu holds the project's actions, so the header keeps to a line.
-    let pin = props.on_toggle_pin.map(|pin| {
-        let project_id = project.id.clone();
-        let label = if project.pinned { "Unpin" } else { "Pin" };
-        let action: ProjectsActionCallback =
-            Rc::new(move |window, cx| pin(project_id.clone(), window, cx));
-        (label, action)
-    });
-    let page_actions: Vec<(&str, ProjectsActionCallback)> = pin
-        .into_iter()
-        .chain(props.on_window.map(|action| ("New window", action)))
-        .chain(props.on_remotes.map(|action| ("Git remotes", action)))
-        .chain(props.on_history.map(|action| ("Git history", action)))
-        .collect();
-    let agent_actions: Vec<(&str, ProjectsActionCallback)> = props
-        .on_skills
-        .map(|action| ("Skills", action))
-        .into_iter()
-        .chain(props.on_routines.map(|action| ("Routines", action)))
-        .collect();
-    right = right.child(
-        div()
-            .debug_selector(|| "single-project-more".into())
-            .flex_shrink_0()
-            .child(
-                Button::new("single-project-more")
-                    .ghost()
-                    .xsmall()
-                    .size(px(24.0))
-                    .rounded(px(RADIUS_XS))
-                    .tooltip("More")
-                    .child(icons::render_glyph(UiGlyph::More, 14.0, palette.muted))
-                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
-                        let add = |menu: PopupMenu, actions: &[(&str, ProjectsActionCallback)]| {
-                            actions.iter().fold(menu, |menu, (label, action)| {
-                                let action = action.clone();
-                                menu.item(
-                                    PopupMenuItem::new(label.to_string())
-                                        .on_click(move |_, window, cx| action(window, cx)),
-                                )
-                            })
-                        };
-                        let menu = add(menu, &page_actions);
-                        if agent_actions.is_empty() {
-                            return menu;
-                        }
-
-                        add(menu.separator().label("Agents"), &agent_actions)
-                    }),
-            ),
-    );
+    if let Some(menus) = props.menus {
+        right = right.children(project_header_buttons(project, &menus, &palette));
+    }
 
     // The board has the field that starts an agent.
     if props.active_tab != ProjectTab::Overview
@@ -2837,6 +2786,97 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         .child(left)
         .child(right)
         .into_any_element()
+}
+
+/// The header's buttons for `project`: its repository's page, the editors found here, and one menu
+/// with the rest, so the header keeps to a line.
+fn project_header_buttons(
+    project: &ProjectSummary,
+    menus: &ProjectMenus,
+    palette: &BeepPalette,
+) -> Vec<AnyElement> {
+    let quiet = |key: &'static str| Button::new(key).ghost().xsmall().h(px(24.0));
+    let act = |action: ProjectAction| {
+        let (run, id) = (Rc::clone(&menus.run), project.id.clone());
+        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            run(&id, action, window, cx)
+        }
+    };
+    let mut buttons = Vec::new();
+
+    match &project.url {
+        Some(url) => buttons.extend(forge_label(url).map(|label| {
+            quiet("single-project-page")
+                .label(label)
+                .tooltip(url.clone())
+                .on_click(act(ProjectAction::OpenPage))
+                .into_any_element()
+        })),
+        None => buttons.push(
+            quiet("single-project-add-remote")
+                .label("Add remote")
+                .on_click(act(ProjectAction::Remotes))
+                .into_any_element(),
+        ),
+    }
+
+    let editors = editors::installed();
+    if let (Some(folder), [first, rest @ ..]) = (&project.local_path, editors.as_slice()) {
+        buttons.push(
+            quiet("single-project-editor")
+                .label(format!("Open in {}", first.name()))
+                .tooltip(folder.display().to_string())
+                .on_click(act(ProjectAction::OpenIn(*first)))
+                .into_any_element(),
+        );
+        if !rest.is_empty() {
+            let others: Vec<(Editor, _)> = rest
+                .iter()
+                .map(|editor| (*editor, Rc::new(act(ProjectAction::OpenIn(*editor)))))
+                .collect();
+            buttons.push(
+                quiet("single-project-editors")
+                    .tooltip("Other editors")
+                    .child(icons::render_glyph(
+                        UiGlyph::ChevronDown,
+                        12.0,
+                        palette.muted,
+                    ))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                        others.iter().fold(menu, |menu, (editor, open)| {
+                            let open = Rc::clone(open);
+                            menu.item(
+                                PopupMenuItem::new(editor.name())
+                                    .on_click(move |event, window, cx| open(event, window, cx)),
+                            )
+                        })
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
+
+    let (menus, id) = (menus.clone(), project.id.clone());
+    buttons.push(
+        div()
+            .debug_selector(|| "single-project-more".into())
+            .flex_shrink_0()
+            .child(
+                Button::new("single-project-more")
+                    .ghost()
+                    .xsmall()
+                    .size(px(24.0))
+                    .rounded(px(RADIUS_XS))
+                    .tooltip("More")
+                    .child(icons::render_glyph(UiGlyph::More, 14.0, palette.muted))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                        menus.page(menu, &id)
+                    }),
+            )
+            .into_any_element(),
+    );
+
+    buttons
 }
 
 /// Renders the Projects index (`selected_project: None`) or the single-project `.pj-split`
@@ -2941,6 +2981,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
             palette,
             select: props.on_select_project,
             pin: props.on_toggle_pin,
+            menus: props.menus,
             add: props.on_new_session,
             open: props.on_open_session,
             open_url: props.on_open_forge_url,
@@ -3089,6 +3130,7 @@ struct ProjectIndex {
     palette: BeepPalette,
     select: SelectProjectCallback,
     pin: Option<ToggleProjectPinCallback>,
+    menus: Option<ProjectMenus>,
     add: Option<ProjectNewSessionCallback>,
     open: Option<ProjectSessionCallback>,
     open_url: Option<ProjectOpenUrlCallback>,
@@ -3518,10 +3560,11 @@ impl ProjectIndex {
         let project = &card.project;
         let id = project.id.clone();
         let select = self.select.clone();
-        let cut = project.name.rfind('/').map_or(0, |at| at + 1);
-        let (org, repo) = project.name.split_at(cut);
+        let label = project.label();
+        let cut = label.rfind('/').map_or(0, |at| at + 1);
+        let (org, repo) = label.split_at(cut);
         let details = [
-            project.name.as_str(),
+            label,
             card.everywhere.as_str(),
             if project.synced { "Beep sync" } else { "" },
         ]
@@ -3661,7 +3704,8 @@ impl ProjectIndex {
             )
             .child(div().flex_shrink_0().child(card_age(card, now)));
 
-        index_card(&palette)
+        let menus = self.menus.clone().map(|menus| (menus, id.clone()));
+        let card = index_card(&palette)
             .id(SharedString::from(format!("project-tile-{id}")))
             .debug_selector(|| format!("project-tile-{id}"))
             .group("project-card")
@@ -3674,8 +3718,14 @@ impl ProjectIndex {
             .child(head)
             .children((!card.open.is_empty()).then_some(rows))
             .child(foot)
-            .on_click(move |_, window, cx| select(id.clone(), window, cx))
-            .into_any_element()
+            .on_click(move |_, window, cx| select(id.clone(), window, cx));
+
+        match menus {
+            Some((menus, id)) => card
+                .context_menu(move |menu, _, _| menus.row(menu, &id))
+                .into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 
     /// Its agent, its title, and whether it asks, works or since when it rests.
@@ -4425,7 +4475,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(SharedString::from(
-                    project_repo_basename(&project.name).to_owned(),
+                    project_repo_basename(project.label()).to_owned(),
                 )),
         );
 
@@ -5090,12 +5140,7 @@ fn render_single_project_screen(
         palette: &palette,
         on_back_to_projects: props.on_back_to_projects.clone(),
         on_select_tab: props.on_select_tab.clone(),
-        on_toggle_pin: props.on_toggle_pin.clone(),
-        on_window: props.on_window.clone(),
-        on_remotes: props.on_remotes.clone(),
-        on_skills: props.on_skills.clone(),
-        on_routines: props.on_routines.clone(),
-        on_history: props.on_history.clone(),
+        menus: props.menus.clone(),
         on_new_session: props.on_new_session.clone(),
     });
 
@@ -5349,7 +5394,7 @@ fn render_project_board_overview(
         + board_model.idle.len();
 
     let lanes_content = if populated.is_empty() {
-        let repo_name = project_repo_basename(&project.name);
+        let repo_name = project_repo_basename(project.label());
         div()
             .w_full()
             .h_full()
@@ -7527,6 +7572,9 @@ mod tests {
             primary_machine_name: None,
             synced: false,
             last_activity_ms: 0,
+            display_name: None,
+            url: None,
+            harnesses: None,
         }
     }
 
@@ -7716,6 +7764,7 @@ mod tests {
                     palette: super::BeepPalette::dark(),
                     select: Rc::new(move |id, _, _| selected.borrow_mut().push(id)),
                     pin: None,
+                    menus: None,
                     add: None,
                     open: Some(Rc::new(move |_, session, _, _, _| {
                         opened.borrow_mut().push(session)

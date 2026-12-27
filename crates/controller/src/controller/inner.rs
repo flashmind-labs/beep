@@ -43,7 +43,7 @@ use beep_proto::{
     ListWorkTree, MAX_TREE_DEPTH, MachineSession, SessionId,
     node::{
         agent::{DiffAsk, Effort, SessionInfo, Status as NodeSessionStatus},
-        mesh_state::{StateValue, SyncSpec},
+        mesh_state::{ProjectRecord, StateValue, SyncSpec},
     },
 };
 use iroh::{EndpointId, protocol::Router};
@@ -1863,6 +1863,11 @@ pub(super) fn build_mesh_view(core: &LiveCore) -> MeshView {
         };
         let pin_at = pin_timestamps.get(&name.to_ascii_lowercase()).copied();
         let color_index = deterministic_color_index(&name);
+        let record = core
+            .mesh
+            .get(&Key::Project(name.clone()))
+            .and_then(|bytes| beep_proto::lenient::from_slice::<ProjectRecord>(&bytes).ok())
+            .unwrap_or_default();
 
         projects_with_pin.push((
             pin_at,
@@ -1879,6 +1884,14 @@ pub(super) fn build_mesh_view(core: &LiveCore) -> MeshView {
                 primary_machine_name,
                 synced,
                 last_activity_ms: 0,
+                display_name: record.display_name,
+                url: Some(record.url).filter(|url| !url.is_empty()),
+                harnesses: record.harnesses.map(|agents| {
+                    agents
+                        .iter()
+                        .map(|agent| agent.as_ref().to_owned())
+                        .collect()
+                }),
             },
         ));
     }
@@ -1886,16 +1899,16 @@ pub(super) fn build_mesh_view(core: &LiveCore) -> MeshView {
     projects_with_pin.sort_by(|(pin_a, proj_a), (pin_b, proj_b)| match (pin_a, pin_b) {
         (Some(at_a), Some(at_b)) => at_a.cmp(at_b).then_with(|| {
             proj_a
-                .name
+                .label()
                 .to_ascii_lowercase()
-                .cmp(&proj_b.name.to_ascii_lowercase())
+                .cmp(&proj_b.label().to_ascii_lowercase())
         }),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => proj_a
-            .name
+            .label()
             .to_ascii_lowercase()
-            .cmp(&proj_b.name.to_ascii_lowercase())
+            .cmp(&proj_b.label().to_ascii_lowercase())
             .then_with(|| proj_a.name.cmp(&proj_b.name)),
     });
     let projects: Vec<ProjectSummary> = projects_with_pin.into_iter().map(|(_, p)| p).collect();

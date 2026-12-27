@@ -4,6 +4,7 @@
 //! Minisign release update verification.
 
 pub mod autostart;
+pub mod editors;
 pub mod hotkey;
 pub mod notify;
 pub mod tray;

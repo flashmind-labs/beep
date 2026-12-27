@@ -15,6 +15,7 @@ test-support = ["gpui-kit/test-support"]
 
 [dependencies]
 url.workspace = true
+which.workspace = true
 fastrand.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true

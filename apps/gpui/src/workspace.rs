@@ -67,9 +67,13 @@ use crate::openui_view::OpenUiAction;
 use crate::palette_view::{CommandPalette, PaletteCommand, PaletteEvent};
 use crate::pdf_view::PdfPreviewPane;
 use crate::platform::{
-    Autostart, SavedWindowBounds, open_external, open_external_url, send_notification,
+    Autostart, SavedWindowBounds,
+    editors::{self, Editor},
+    open_external, open_external_url, send_notification,
 };
+use crate::project_menu::{ProjectAction, ProjectMenus};
 use crate::project_routines::ProjectRoutinesView;
+use crate::project_sheets::{ProjectHarnesses, RemoveProject, RenameProject};
 use crate::project_skills::{PanelEvent, ProjectSkillsView};
 use crate::projects_view::{
     GroupAction, GroupActionCallback, ProjectRailProps, ProjectTab, ProjectsView,
@@ -575,6 +579,9 @@ enum LocalFilePreview {
 const FILE_CONTEXT_MENU_WIDTH_PX: f32 = 232.0;
 const FILE_CONTEXT_MENU_MARGIN_PX: f32 = 8.0;
 const FILE_DIALOG_WIDTH_PX: f32 = 388.0;
+
+/// Width of a panel that holds a list or an editor.
+const PANEL_WIDTH_PX: f32 = 780.0;
 const SESSION_IMAGE_CACHE_CAPACITY: usize = 128;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -813,6 +820,7 @@ enum WorkspaceDialog {
     Panel {
         title: SharedString,
         view: gpui_kit::AnyView,
+        width: f32,
     },
     /// The drawing page, over the message field `target` had when it opened.
     Draw {
@@ -1204,6 +1212,9 @@ impl BeepWorkspace {
                     this.open_files_dock(cx);
                 }
                 ComposerEvent::Draw => this.open_drawing(window, cx),
+                ComposerEvent::Harnesses(project) => {
+                    this.run_project_action(project, ProjectAction::Harnesses, window, cx);
+                }
             },
         ));
 
@@ -1431,6 +1442,14 @@ impl BeepWorkspace {
             .zip(initial_session.clone())
             .and_then(|key| saved_tabs.of(&key))
             .unwrap_or_default();
+        // The page's "Open in" shows once the editors are found.
+        let finding = cx.background_spawn(async { editors::find() });
+        cx.spawn(async move |weak, cx| {
+            finding.await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+
         let mut workspace = Self {
             detached: false,
             project_scope: None,
@@ -3757,6 +3776,140 @@ impl BeepWorkspace {
     }
 
     /// Opens a sheet that can ask to close, or to open something.
+    fn project_menus(&self, cx: &mut Context<Self>) -> ProjectMenus {
+        let workspace = cx.entity().downgrade();
+
+        ProjectMenus {
+            controller: self.controller.clone(),
+            alone: self.project_scope.is_some(),
+            run: Rc::new(move |id, action, window, cx| {
+                let _ = workspace.update(cx, |this, cx| {
+                    this.run_project_action(id, action, window, cx);
+                });
+            }),
+        }
+    }
+
+    fn run_project_action(
+        &mut self,
+        id: &str,
+        action: ProjectAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let projects = self.controller.projects_arc();
+        let Some(project) = projects.iter().find(|project| project.id == id) else {
+            return;
+        };
+        let controller = self.controller.clone();
+        let name = project.name.clone();
+        let label = project.label();
+
+        match action {
+            ProjectAction::TogglePin => {
+                self.controller.toggle_project_pin(id.to_owned());
+                cx.notify();
+            }
+            ProjectAction::NewWindow => {
+                cx.emit(WorkspaceWindowEvent::Open(WindowTarget::Project(name)));
+            }
+            ProjectAction::OpenIn(editor) => {
+                if let Some(folder) = project.local_path.clone() {
+                    self.open_in_editor(editor, folder, cx);
+                }
+            }
+            ProjectAction::OpenPage => {
+                if let Some(Err(error)) = project.url.as_deref().map(open_external_url) {
+                    self.last_error = Some(error.to_string());
+                    cx.notify();
+                }
+            }
+            ProjectAction::Rename => {
+                let view = cx.new(|cx| RenameProject::new(controller, project, window, cx));
+                self.open_dialog("Rename project".into(), view, window, cx);
+            }
+            ProjectAction::Remotes => {
+                let view = cx.new(|cx| crate::remotes::Remotes::new(controller, name, window, cx));
+                self.workspace_dialog = Some(WorkspaceDialog::Panel {
+                    title: "Git remotes".into(),
+                    view: view.into(),
+                    width: PANEL_WIDTH_PX,
+                });
+                cx.notify();
+            }
+            ProjectAction::History => {
+                let id = id.to_owned();
+                let view =
+                    cx.new(|cx| crate::git_history::HistoryView::new(controller, id, window, cx));
+                self.workspace_dialog = Some(WorkspaceDialog::History(view));
+                cx.notify();
+            }
+            ProjectAction::Skills => {
+                let title = format!("Skills in {label}").into();
+                let view = cx.new(|_| ProjectSkillsView::new(controller, name));
+                self.open_panel(title, view, window, cx);
+            }
+            ProjectAction::Harnesses => {
+                let title = format!("Harnesses in {label}").into();
+                let view = cx.new(|_| ProjectHarnesses::new(controller, project));
+                self.open_dialog(title, view, window, cx);
+            }
+            ProjectAction::Routines => {
+                let id = id.to_owned();
+                let view = cx.new(|cx| ProjectRoutinesView::new(controller, id, cx));
+                self.open_panel("Routines".into(), view, window, cx);
+            }
+            ProjectAction::Remove => {
+                let title = format!("Remove {label}?").into();
+                let view = cx.new(|_| RemoveProject::new(controller, project));
+                self.open_dialog(title, view, window, cx);
+            }
+        }
+    }
+
+    fn open_in_editor(&mut self, editor: Editor, folder: PathBuf, cx: &mut Context<Self>) {
+        let opening = cx.background_spawn(async move { editors::open_in(editor, &folder) });
+        cx.spawn(async move |weak, cx| {
+            let Err(error) = opening.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                let name = editor.name();
+                this.last_error = Some(format!(
+                    "Could not open {name}: {error}. Try opening {name} directly."
+                ));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Leaves the page of a project that is gone. A window that held only that project closes.
+    fn leave_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_scope.as_deref() == Some(id) {
+            window.remove_window();
+            return;
+        }
+        if self.projects_view_selection.as_deref() == Some(id) {
+            self.close_project_selection(window, cx);
+        }
+        if self.project_id.as_deref() == Some(id) {
+            self.project_id = None;
+        }
+    }
+
+    /// A panel as narrow as a dialog.
+    fn open_dialog<V: Render + gpui_kit::EventEmitter<PanelEvent>>(
+        &mut self,
+        title: SharedString,
+        view: Entity<V>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_panel(title, view, window, cx);
+        if let Some(WorkspaceDialog::Panel { width, .. }) = &mut self.workspace_dialog {
+            *width = FILE_DIALOG_WIDTH_PX;
+        }
+    }
+
     fn open_panel<V: Render + gpui_kit::EventEmitter<PanelEvent>>(
         &mut self,
         title: SharedString,
@@ -3764,13 +3917,14 @@ impl BeepWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let asked = cx.subscribe_in(&view, window, |this, _, event, _, cx| {
+        let asked = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
             this.workspace_dialog = None;
             match event {
                 PanelEvent::Close => {}
                 PanelEvent::OpenSession { machine, session } => {
                     this.select_session(machine.clone(), session.clone(), cx);
                 }
+                PanelEvent::ProjectRemoved(id) => this.leave_project(id, window, cx),
                 PanelEvent::ManageSkills => {
                     this.set_screen(MainScreen::Settings);
                     this.settings_section = SettingsSection::Skills;
@@ -3783,6 +3937,7 @@ impl BeepWorkspace {
         self.workspace_dialog = Some(WorkspaceDialog::Panel {
             title,
             view: view.into(),
+            width: PANEL_WIDTH_PX,
         });
         cx.notify();
     }
@@ -7104,12 +7259,10 @@ impl Render for BeepWorkspace {
         self.settings.active_section = self.settings_section;
         self.settings.machines_count = machines.len();
 
-        let draft_project_name = self.project_id.as_deref().and_then(|pid| {
-            projects
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.name.as_str())
-        });
+        let draft_project_name = self
+            .project_id
+            .as_deref()
+            .and_then(|pid| projects.iter().find(|p| p.id == pid).map(|p| p.label()));
 
         if self.cached_attention_rev != Some(snapshot_rev) {
             self.cached_attention_count = compute_attention_count(&sessions, &forge_notices);
@@ -7277,6 +7430,7 @@ impl Render for BeepWorkspace {
                     });
                 }
             }),
+            project_menus: Some(self.project_menus(cx)),
         };
 
         let on_project = self.screen == MainScreen::Projects;
@@ -7624,82 +7778,7 @@ impl Render for BeepWorkspace {
                 });
 
                 self.project_index.render(ProjectsViewProps {
-                    on_window: scoped_project.map(|project| {
-                        let name = project.name.clone();
-                        let workspace = workspace.clone();
-                        Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = workspace.update(cx, |_, cx| {
-                                cx.emit(WorkspaceWindowEvent::Open(WindowTarget::Project(
-                                    name.clone(),
-                                )))
-                            });
-                        }) as crate::projects_view::ProjectsActionCallback
-                    }),
-                    on_remotes: scoped_project.map(|project| {
-                        let project = project.name.clone();
-                        let workspace = workspace.clone();
-                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let view = cx.new(|cx| {
-                                    crate::remotes::Remotes::new(
-                                        this.controller.clone(),
-                                        project.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Git remotes".into(),
-                                    view: view.into(),
-                                });
-                                cx.notify();
-                            });
-                        }) as crate::projects_view::ProjectsActionCallback
-                    }),
-                    on_skills: scoped_project.map(|project| {
-                        let project = project.name.clone();
-                        let workspace = workspace.clone();
-                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let controller = this.controller.clone();
-                                let title = format!("Skills in {project}").into();
-                                let project = project.clone();
-                                let view = cx.new(|_| ProjectSkillsView::new(controller, project));
-                                this.open_panel(title, view, window, cx);
-                            });
-                        }) as crate::projects_view::ProjectsActionCallback
-                    }),
-                    on_routines: scoped_project.map(|project| {
-                        let project = project.id.clone();
-                        let workspace = workspace.clone();
-                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let controller = this.controller.clone();
-                                let project = project.clone();
-                                let view =
-                                    cx.new(|cx| ProjectRoutinesView::new(controller, project, cx));
-                                this.open_panel("Routines".into(), view, window, cx);
-                            });
-                        }) as crate::projects_view::ProjectsActionCallback
-                    }),
-                    on_history: scoped_project.map(|project| {
-                        let project = project.id.clone();
-                        let workspace = workspace.clone();
-                        Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let view = cx.new(|cx| {
-                                    crate::git_history::HistoryView::new(
-                                        this.controller.clone(),
-                                        project.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                this.workspace_dialog = Some(WorkspaceDialog::History(view));
-                                cx.notify();
-                            });
-                        }) as crate::projects_view::ProjectsActionCallback
-                    }),
+                    menus: Some(self.project_menus(cx)),
                     projects: &projects,
                     sessions: &sessions,
                     forge_notices: &forge_notices,
@@ -8103,6 +8182,7 @@ impl Render for BeepWorkspace {
                             this.workspace_dialog = Some(WorkspaceDialog::Panel {
                                 title: "MCP servers".into(),
                                 view: view.into(),
+                                width: PANEL_WIDTH_PX,
                             });
                             cx.notify();
                         });
@@ -8280,6 +8360,7 @@ impl Render for BeepWorkspace {
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
                                     title: "Plugins".into(),
                                     view: view.into(),
+                                    width: PANEL_WIDTH_PX,
                                 });
                                 cx.notify();
                             });
@@ -8306,6 +8387,7 @@ impl Render for BeepWorkspace {
                                         "Agent defaults and routing"
                                     }),
                                     view: view.into(),
+                                    width: PANEL_WIDTH_PX,
                                 });
                                 cx.notify();
                             });
@@ -8325,6 +8407,7 @@ impl Render for BeepWorkspace {
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
                                     title: "Agent sign-in".into(),
                                     view: view.into(),
+                                    width: PANEL_WIDTH_PX,
                                 });
                                 cx.notify();
                             });
@@ -8344,6 +8427,7 @@ impl Render for BeepWorkspace {
                                 this.workspace_dialog = Some(WorkspaceDialog::Panel {
                                     title: "Report a problem".into(),
                                     view: view.into(),
+                                    width: PANEL_WIDTH_PX,
                                 });
                                 cx.notify();
                             });
@@ -10273,12 +10357,17 @@ impl BeepWorkspace {
                     build_harness_rail, efforts_for_agent, model_rows_for_agent,
                 };
                 let models = self.controller.models_arc();
+                let allowed = row.project_id.as_deref().and_then(|id| {
+                    let projects = self.controller.projects_arc();
+                    let project = projects.iter().find(|project| project.id == id)?;
+                    project.harnesses.clone()
+                });
                 let mut options = div()
                     .id("continue-choices")
                     .max_h(px(320.))
                     .overflow_y_scroll();
                 let choices: Vec<(String, String)> = match (agent, model) {
-                    (None, _) => build_harness_rail(&models, &row.agent, false)
+                    (None, _) => build_harness_rail(&models, &row.agent, false, allowed.as_deref())
                         .into_iter()
                         .filter(|a| a.enabled && !a.active)
                         .map(|a| (a.agent, a.label))
@@ -10446,7 +10535,7 @@ impl BeepWorkspace {
                         })),
                 )
             }
-            WorkspaceDialog::Panel { title, view } => div()
+            WorkspaceDialog::Panel { title, view, .. } => div()
                 .flex()
                 .flex_col()
                 .gap(px(10.))
@@ -10892,7 +10981,7 @@ impl BeepWorkspace {
                                 .child(format!(
                                     "{} {}",
                                     if checked { "[x]" } else { "[ ]" },
-                                    project.name
+                                    project.label()
                                 ))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(WorkspaceDialog::Project { selected, .. }) =
@@ -11162,16 +11251,11 @@ impl BeepWorkspace {
         let card = div()
             .id("file-dialog-card")
             .debug_selector(|| "file-dialog-card".into())
-            .w(px(
-                if matches!(
-                    dialog_state,
-                    WorkspaceDialog::History(_) | WorkspaceDialog::Panel { .. }
-                ) {
-                    780.
-                } else {
-                    FILE_DIALOG_WIDTH_PX
-                },
-            ))
+            .w(px(match dialog_state {
+                WorkspaceDialog::Panel { width, .. } => *width,
+                WorkspaceDialog::History(_) => PANEL_WIDTH_PX,
+                _ => FILE_DIALOG_WIDTH_PX,
+            }))
             .max_w(gpui_kit::relative(0.94))
             .rounded(px(RADIUS_MD))
             .border_1()
@@ -12502,11 +12586,11 @@ impl BeepWorkspace {
         let name = projects
             .iter()
             .find(|project| Some(&project.id) == chosen.as_ref())
-            .map_or("Pick a project", |project| project.name.as_str())
+            .map_or("Pick a project", |project| project.label())
             .to_owned();
         let all: Vec<(String, String)> = projects
             .iter()
-            .map(|project| (project.id.clone(), project.name.clone()))
+            .map(|project| (project.id.clone(), project.label().to_owned()))
             .collect();
         let workspace = cx.weak_entity();
 
@@ -16116,6 +16200,9 @@ mod tests {
                 pinned: false,
                 color_index: 0,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
             ProjectSummary {
                 last_activity_ms: 0,
@@ -16130,6 +16217,9 @@ mod tests {
                 pinned: false,
                 color_index: 1,
                 machine_count: 1,
+                display_name: None,
+                url: None,
+                harnesses: None,
             },
         ];
 
@@ -17067,6 +17157,9 @@ mod tests {
             pinned: true,
             color_index: 2,
             machine_count: 1,
+            display_name: None,
+            url: None,
+            harnesses: None,
         }];
 
         let mut detail = SessionDetail {
