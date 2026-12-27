@@ -129,7 +129,11 @@ desktop-smoke:
             kill -KILL "$pid" 2>/dev/null || true
         fi
         wait "$runner" 2>/dev/null || true
-        rm -rf "$scratch"
+        # An installer the app started may still write here: its leftovers never fail the check.
+        for _ in $(seq 30); do
+            rm -rf "$scratch" 2>/dev/null && break
+            sleep 1
+        done
     }
     trap cleanup EXIT
     mkdir -p "$scratch/home" "$scratch/data" "$scratch/config" "$scratch/cache" "$scratch/state"
@@ -149,6 +153,12 @@ desktop-smoke:
     pid=$(cat "$scratch/app.pid" 2>/dev/null || true)
     for _ in $(seq 60); do
         if show | grep -q 'startup: setup done'; then
+            # What setup started runs on: give it time to fail.
+            sleep 5
+            if { show; cat "$err"; } | grep 'panicked' >&2; then
+                echo "desktop-smoke: a task panicked" >&2
+                exit 1
+            fi
             echo "desktop-smoke: setup done"
             exit 0
         fi
