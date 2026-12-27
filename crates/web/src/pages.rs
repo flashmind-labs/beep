@@ -8,6 +8,7 @@ use crate::{
         Attempt, DEVICE_LIFE, Granted, MIN_PASSWORD, Refusal, SESSION_LIFE, SessionId, SessionRow,
         SetupStep,
     },
+    serve::Peer,
     socket,
 };
 use axum::{
@@ -94,7 +95,8 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
     let checked = !matches!(*request.method(), Method::GET | Method::HEAD) || path == "/socket";
     let site = site(&web, request.headers());
 
-    let response = match site {
+    let secure = site.as_ref().is_some_and(|site| site.secure);
+    let mut response = match site {
         None => (StatusCode::MISDIRECTED_REQUEST, Html(WRONG_HOST)).into_response(),
         Some(site)
             if checked && single(request.headers(), header::ORIGIN) != Some(&*site.origin) =>
@@ -109,6 +111,14 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
             next.run(request).await
         }
     };
+
+    // A browser that came over HTTPS stays on it.
+    if secure {
+        response.headers_mut().insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
 
     secured(response, framed)
 }
@@ -174,8 +184,8 @@ fn internal(e: impl std::fmt::Display) -> Response {
 
 fn refusal(refusal: Refusal) -> Response {
     match refusal {
-        Refusal::Wait(wait) => {
-            let seconds = wait.as_millis().div_ceil(1000);
+        Refusal::Wait { left, .. } => {
+            let seconds = left.as_millis().div_ceil(1000);
             let mut response = refused(
                 StatusCode::TOO_MANY_REQUESTS,
                 &format!("Too many attempts. Wait {seconds} s."),
@@ -186,6 +196,14 @@ fn refusal(refusal: Refusal) -> Response {
             response
         }
         Refusal::Wrong => refused(StatusCode::UNAUTHORIZED, "Wrong password or code."),
+        Refusal::SetupRestarted => {
+            let body = serde_json::json!({
+                "error": "The server restarted. The setup must start again.",
+                "restart": true,
+            });
+            let headers = [(header::CACHE_CONTROL, "no-store")];
+            (StatusCode::CONFLICT, headers, Json(body)).into_response()
+        }
         Refusal::AlreadySetUp => refused(StatusCode::CONFLICT, "A password is set already."),
         Refusal::ShortPassword => refused(
             StatusCode::BAD_REQUEST,
@@ -200,17 +218,38 @@ fn refusal(refusal: Refusal) -> Response {
     }
 }
 
-/// The session the request's cookie names.
-pub(crate) async fn session(web: &Web, headers: &HeaderMap) -> Result<SessionId, Box<Response>> {
-    let login_needed = || Box::new(refused(StatusCode::UNAUTHORIZED, "Log in first."));
-    let token = cookie(headers, SESSION).ok_or_else(login_needed)?;
-
-    web.login
+/// The session the request's cookie names, `None` when it names none. An error is the answer
+/// to give: that the store cannot be read says nothing of the login.
+async fn session(
+    web: &Web,
+    peer: &Peer,
+    headers: &HeaderMap,
+) -> Result<Option<SessionId>, Box<Response>> {
+    let Some(token) = cookie(headers, SESSION) else {
+        return Ok(None);
+    };
+    let found = web
+        .login
         .with(move |store| store.check(&token))
         .await
         .and_then(|checked| checked)
-        .map_err(|e| Box::new(internal(format!("{e:#}"))))?
-        .ok_or_else(login_needed)
+        .map_err(|e| Box::new(internal(format!("{e:#}"))))?;
+    if found.is_some() {
+        peer.logged_in();
+    }
+
+    Ok(found)
+}
+
+/// The session of a request that needs one.
+pub(crate) async fn logged_in(
+    web: &Web,
+    peer: &Peer,
+    headers: &HeaderMap,
+) -> Result<SessionId, Box<Response>> {
+    session(web, peer, headers)
+        .await?
+        .ok_or_else(|| Box::new(refused(StatusCode::UNAUTHORIZED, "Log in first.")))
 }
 
 /// A page of the built files.
@@ -224,10 +263,13 @@ async fn page(web: &Web, name: &str) -> Response {
 async fn app_page(
     State(web): State<Web>,
     Extension(site): Extension<Site>,
+    Extension(peer): Extension<Peer>,
     headers: HeaderMap,
 ) -> Response {
-    if session(&web, &headers).await.is_err() {
-        return Redirect::to("/login").into_response();
+    match session(&web, &peer, &headers).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Redirect::to("/login").into_response(),
+        Err(response) => return *response,
     }
 
     let mut response = page(&web, "web.html").await;
@@ -246,19 +288,26 @@ async fn login_page(State(web): State<Web>) -> Response {
 
 async fn connect(
     State(web): State<Web>,
+    Extension(peer): Extension<Peer>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let session = match session(&web, &headers).await {
+    let session = match logged_in(&web, &peer, &headers).await {
         Ok(session) => session,
         Err(response) => return *response,
     };
-    let hub = web.hub.clone();
+    let socket = socket::Socket {
+        session,
+        peer,
+        hub: web.hub.clone(),
+        login: web.login.clone(),
+        limits: web.config.limits.clone(),
+    };
 
     upgrade
         .max_message_size(socket::FRAME_LIMIT)
         .max_frame_size(socket::FRAME_LIMIT)
-        .on_upgrade(move |socket| socket::serve(socket, session, hub))
+        .on_upgrade(move |websocket| socket::serve(websocket, socket))
 }
 
 #[derive(Serialize)]
@@ -271,8 +320,15 @@ struct LoginState {
     logged_in: bool,
 }
 
-async fn login_state(State(web): State<Web>, headers: HeaderMap) -> Response {
-    let logged_in = session(&web, &headers).await.is_ok();
+async fn login_state(
+    State(web): State<Web>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+) -> Response {
+    let logged_in = match session(&web, &peer, &headers).await {
+        Ok(found) => found.is_some(),
+        Err(response) => return *response,
+    };
     match web.login.with(|store| store.state()).await {
         Ok(Ok((setup, code))) => (
             [(header::CACHE_CONTROL, "no-store")],
@@ -345,7 +401,10 @@ async fn setup(
         .with(move |store| store.setup(&code, attempt))
         .await
     {
-        Ok(Ok(SetupStep::Done(done))) => granted(&done, &site),
+        Ok(Ok(SetupStep::Done(done))) => {
+            log::info!("the password is set");
+            granted(&done, &site)
+        }
         Ok(Ok(SetupStep::Enroll(enroll))) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({
@@ -354,9 +413,32 @@ async fn setup(
             })),
         )
             .into_response(),
-        Ok(Err(e)) => refusal(e),
+        Ok(Err(e)) => {
+            noted("setup", &e);
+            // A wrong code answers late, and holds nobody else back.
+            if matches!(e, Refusal::Wrong) {
+                tokio::time::sleep(web.config.limits.setup_delay).await;
+            }
+            refusal(e)
+        }
         Err(e) => internal(format!("{e:#}")),
     }
+}
+
+/// Logs a refused attempt. Nothing the caller chose is in the line.
+fn noted(what: &str, refusal: &Refusal) {
+    let why = match refusal {
+        Refusal::Wait { first: true, .. } => "too many attempts",
+        // A caller that keeps asking fills no log.
+        Refusal::Wait { .. } => return,
+        Refusal::Wrong => "wrong password or code",
+        Refusal::AlreadySetUp => "a password is set already",
+        Refusal::ShortPassword => "the password is too short",
+        Refusal::NeedsReset => "no authenticator for this address",
+        Refusal::SetupRestarted => "the setup must start again",
+        Refusal::Failed(_) => return,
+    };
+    log::info!("{what} refused: {why}");
 }
 
 async fn login(
@@ -368,8 +450,14 @@ async fn login(
     let attempt = attempt(&headers, body.password, body.code);
 
     match web.login.with(move |store| store.login(attempt)).await {
-        Ok(Ok(done)) => granted(&done, &site),
-        Ok(Err(e)) => refusal(e),
+        Ok(Ok(done)) => {
+            log::info!("logged in");
+            granted(&done, &site)
+        }
+        Ok(Err(e)) => {
+            noted("login", &e);
+            refusal(e)
+        }
         Err(e) => internal(format!("{e:#}")),
     }
 }
@@ -392,12 +480,17 @@ async fn end(web: &Web, id: SessionId) -> Result<bool, Box<Response>> {
 async fn logout(
     State(web): State<Web>,
     Extension(site): Extension<Site>,
+    Extension(peer): Extension<Peer>,
     headers: HeaderMap,
 ) -> Response {
-    if let Ok(id) = session(&web, &headers).await
-        && let Err(response) = end(&web, id).await
-    {
-        return *response;
+    match session(&web, &peer, &headers).await {
+        Ok(Some(id)) => {
+            if let Err(response) = end(&web, id).await {
+                return *response;
+            }
+        }
+        Ok(None) => {}
+        Err(response) => return *response,
     }
 
     let gone = set_cookie(SESSION, "", "/", 0, &site);
@@ -411,8 +504,12 @@ struct Listed {
     current: bool,
 }
 
-async fn sessions(State(web): State<Web>, headers: HeaderMap) -> Response {
-    let own = match session(&web, &headers).await {
+async fn sessions(
+    State(web): State<Web>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+) -> Response {
+    let own = match logged_in(&web, &peer, &headers).await {
         Ok(own) => own,
         Err(response) => return *response,
     };
@@ -432,8 +529,13 @@ async fn sessions(State(web): State<Web>, headers: HeaderMap) -> Response {
     }
 }
 
-async fn end_session(State(web): State<Web>, Path(id): Path<i64>, headers: HeaderMap) -> Response {
-    if let Err(response) = session(&web, &headers).await {
+async fn end_session(
+    State(web): State<Web>,
+    Path(id): Path<i64>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = logged_in(&web, &peer, &headers).await {
         return *response;
     }
 

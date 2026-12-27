@@ -292,3 +292,122 @@ async fn a_new_terminal_rings_once_the_list_holds_it() {
     assert_eq!(terminals.list().len(), 1);
     actor.slots[0].term.signal(Signal::Shutdown);
 }
+
+/// A caller on a slow link: it takes a while for each reply.
+#[cfg(unix)]
+struct SlowPeer {
+    typed: mpsc::UnboundedReceiver<Request>,
+    heard: mpsc::UnboundedSender<Reply>,
+}
+
+#[cfg(unix)]
+impl super::super::serve::Peer for SlowPeer {
+    async fn send(&mut self, reply: &Reply) -> anyhow::Result<()> {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let sent = rmp_serde::to_vec(reply)?;
+        self.heard.send(rmp_serde::from_slice(&sent)?)?;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> anyhow::Result<Option<Request>> {
+        Ok(self.typed.recv().await)
+    }
+}
+
+// Output that never ends must not keep a key press waiting: Ctrl+C is what ends it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn input_gets_through_while_output_waits_for_a_slow_peer() {
+    let terminals = std::sync::Arc::new(Terminals::default());
+    let id = started(
+        terminals
+            .answer(Request::Start {
+                command: Some("yes".into()),
+                cwd: None,
+                size: beep_proto::node::terminal::Size::DEFAULT,
+            })
+            .await,
+    );
+    let (typed, keys) = mpsc::unbounded_channel();
+    let (heard, mut replies) = mpsc::unbounded_channel();
+    let serving = tokio::spawn({
+        let terminals = terminals.clone();
+        async move {
+            let mut peer = SlowPeer { typed: keys, heard };
+            super::super::serve::serve_with(&terminals, &mut peer).await
+        }
+    });
+    typed
+        .send(Request::Attach { id, from: 0 })
+        .expect("attached");
+    timeout(Duration::from_secs(20), async {
+        for _ in 0..10 {
+            replies.recv().await.expect("output");
+        }
+    })
+    .await
+    .expect("output flows");
+
+    typed
+        .send(Request::Input {
+            data: serde_bytes::ByteBuf::from(vec![3]),
+        })
+        .expect("typed");
+
+    timeout(Duration::from_secs(5), async {
+        while let Some(reply) = replies.recv().await {
+            if matches!(reply, Reply::Ended { .. }) {
+                return;
+            }
+        }
+        panic!("the stream closed before the terminal ended");
+    })
+    .await
+    .expect("Ctrl+C arrives while the output runs");
+    serving.abort();
+}
+
+// A line typed while a send waits arrives as keys that queue up: none may be lost.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_that_queued_behind_output_all_reach_the_program() {
+    let terminals = std::sync::Arc::new(Terminals::default());
+    // Output that goes on, and then a line read from the keys.
+    let command = "yes & read line; kill $!; echo \"read ${#line} keys\"";
+    let id = started(
+        terminals
+            .answer(Request::Start {
+                command: Some(command.into()),
+                cwd: None,
+                size: beep_proto::node::terminal::Size::DEFAULT,
+            })
+            .await,
+    );
+    let (typed, keys) = mpsc::unbounded_channel();
+    let (heard, mut replies) = mpsc::unbounded_channel();
+    let serving = tokio::spawn({
+        let terminals = terminals.clone();
+        async move {
+            let mut peer = SlowPeer { typed: keys, heard };
+            super::super::serve::serve_with(&terminals, &mut peer).await
+        }
+    });
+    typed
+        .send(Request::Attach { id, from: 0 })
+        .expect("attached");
+    timeout(Duration::from_secs(20), replies.recv())
+        .await
+        .expect("output flows");
+
+    for key in std::iter::repeat_n(b'a', 1000).chain(*b"\r") {
+        typed
+            .send(Request::Input {
+                data: serde_bytes::ByteBuf::from(vec![key]),
+            })
+            .expect("typed");
+    }
+
+    let live = terminals.live(id).expect("kept");
+    wait_for_output(&live, "read 1000 keys").await;
+    serving.abort();
+}

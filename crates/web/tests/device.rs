@@ -74,7 +74,15 @@ impl Folders {
             std::fs::create_dir_all(root.path().join(folder)).expect("made");
         }
 
-        std::fs::write(root.path().join("assets/web.html"), "web").expect("written");
+        for page in [
+            "web.html",
+            "login.html",
+            "bridge.js",
+            "login.js",
+            "center.js",
+        ] {
+            std::fs::write(root.path().join("assets").join(page), "web").expect("written");
+        }
         let agent = root.path().join("bin/opencode");
         std::fs::write(&agent, AGENT).expect("written");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("made");

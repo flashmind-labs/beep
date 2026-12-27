@@ -6,6 +6,19 @@ use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use totp_rs::{Builder, Totp};
 
 const SECRET_BYTES: usize = 20;
+/// The seconds a code belongs to, and how many steps around now one is taken.
+const STEP: u64 = 30;
+const SKEW: u64 = 1;
+
+/// The step of `time`.
+pub(super) fn step_at(time: u64) -> u64 {
+    time / STEP
+}
+
+/// Whether `step` lies further ahead of `time` than any code taken then could.
+pub(super) fn ahead(step: u64, time: u64) -> bool {
+    step > step_at(time) + SKEW
+}
 
 /// What a person adds to their authenticator app.
 pub struct Enrollment {

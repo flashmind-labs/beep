@@ -6,6 +6,9 @@ type SessionId = Pick<AgentRow, "machine_id" | "agent" | "id">;
 /// A session as a conversation: the key of the picker and of a field's draft.
 export const conversationKey = (s: SessionId) => JSON.stringify([s.machine_id, s.agent, s.id]);
 
+/// Where the text of the field `draft` names is kept until it is sent.
+export const draftKeyOf = (draft: string) => `beep.promptDraft.v1.${draft}`;
+
 /// A session of a harness, as the maps of moves, usage and continuing key it.
 export const agentKey = (s: SessionId) => `${s.machine_id}\n${s.agent}\n${s.id}`;
 

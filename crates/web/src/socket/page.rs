@@ -2,27 +2,39 @@
 //! task that runs its calls in the order they came.
 
 use super::{
-    frame::{self, Out},
+    frame::{self, Out, Unreceived},
     link::{Backend, Conn, Hub},
 };
 use crate::login::SessionId;
 use beep_app::{Body, Call, Channel, ChannelMaker, Ran, Reply, Sink, View};
+use beep_proto::watched;
 use bytes::Bytes;
 use futures::FutureExt;
 use serde_json::{Map, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque, btree_map::Entry},
     panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    task::Poll,
+    time::Duration,
 };
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 
-/// The most bytes of frames a page may leave unreceived, besides the largest one: a single
-/// reply larger than this still arrives, whatever waits around it.
-pub(super) const UNSENT: usize = 16 * 1024 * 1024;
+/// The bytes of frames a page may leave unreceived, besides the largest one, so that a single
+/// reply of any size still arrives. Over `SLOW` it must have received something lately.
+const SLOW: usize = 16 * 1024 * 1024;
+const MOST: usize = 64 * 1024 * 1024;
+const PROGRESS_WITHIN: Duration = Duration::from_secs(10);
+/// A frame longer than this goes in pieces of this length.
+const PIECE: usize = 256 * 1024;
+/// A channel with more than this not received takes no more from a stream that asks first.
+const AHEAD: usize = 1024 * 1024;
 
 struct Accepted {
     id: u64,
@@ -38,8 +50,12 @@ pub(super) struct Page {
     /// When the session was last noted as used.
     pub(super) used: Instant,
     pub(super) shown: Arc<AtomicBool>,
-    outbox: VecDeque<(u64, Bytes)>,
+    outbox: VecDeque<Sent>,
     unsent: usize,
+    /// How many frames of each length wait.
+    sizes: BTreeMap<usize, usize>,
+    /// When the page last received something, or had nothing to receive.
+    progress: Instant,
     seq: u64,
     /// The highest call received.
     last_id: u64,
@@ -47,12 +63,25 @@ pub(super) struct Page {
     channels: HashMap<u64, u64>,
     calls: mpsc::UnboundedSender<Accepted>,
     alive: Arc<AtomicBool>,
+    /// Set when the page is gone, which ends the waits of its channels.
+    gone_for_good: watch::Sender<bool>,
+}
+
+/// A frame, or a piece of one, that waits to be received.
+struct Sent {
+    seq: u64,
+    frame: Bytes,
+    /// The channel it counts against, and by how much.
+    counted: Option<(Unreceived, usize)>,
+    /// The length of the frame it completes.
+    whole: Option<usize>,
 }
 
 impl Drop for Page {
     fn drop(&mut self) {
         // Calls not yet run are not run.
         self.alive.store(false, Ordering::Release);
+        self.gone_for_good.send_replace(true);
     }
 }
 
@@ -65,12 +94,14 @@ impl Page {
             .open_view(label, sink(hub.clone(), label.clone(), shown.clone()));
         let (calls, queued) = mpsc::unbounded_channel();
         let alive = Arc::new(AtomicBool::new(true));
+        let (gone_for_good, ended) = watch::channel(false);
         tokio::spawn(run_calls(Caller {
             backend: backend.clone(),
             hub: hub.clone(),
             label: label.clone(),
             view,
             alive: alive.clone(),
+            ended,
             queued,
         }));
 
@@ -82,11 +113,14 @@ impl Page {
             shown,
             outbox: VecDeque::new(),
             unsent: 0,
+            sizes: BTreeMap::new(),
+            progress: Instant::now(),
             seq: 0,
             last_id: 0,
             channels: HashMap::new(),
             calls,
             alive,
+            gone_for_good,
         }
     }
 
@@ -96,11 +130,12 @@ impl Page {
         self.received(received);
         let welcome = frame::welcome(label, resumed, self.last_id);
         let _ = conn.frames.send(welcome.into());
-        for (_, frame) in &self.outbox {
-            let _ = conn.frames.send(frame.clone());
+        for sent in &self.outbox {
+            let _ = conn.frames.send(sent.frame.clone());
         }
         self.conn = Some(conn);
         self.gone = None;
+        self.progress = Instant::now();
     }
 
     pub(super) fn detach(&mut self) {
@@ -110,9 +145,21 @@ impl Page {
 
     /// Drops what the page has received.
     pub(super) fn received(&mut self, seq: u64) {
-        while self.outbox.front().is_some_and(|(sent, _)| *sent <= seq) {
-            if let Some((_, frame)) = self.outbox.pop_front() {
-                self.unsent -= frame.len();
+        while self.outbox.front().is_some_and(|sent| sent.seq <= seq) {
+            if let Some(sent) = self.outbox.pop_front() {
+                if let Some((unreceived, length)) = sent.counted {
+                    unreceived.send_modify(|bytes| *bytes = bytes.saturating_sub(length));
+                }
+                self.unsent -= sent.frame.len();
+                self.progress = Instant::now();
+                if let Some(whole) = sent.whole
+                    && let Entry::Occupied(mut count) = self.sizes.entry(whole)
+                {
+                    *count.get_mut() -= 1;
+                    if *count.get() == 0 {
+                        count.remove();
+                    }
+                }
             }
         }
     }
@@ -132,9 +179,16 @@ impl Page {
     #[must_use]
     pub(super) fn push(&mut self, out: Out) -> bool {
         let seq = self.seq + 1;
+        let mut counted = None;
         let frame = match out {
             Out::Result { id, reply } => frame::result(seq, id, reply),
-            Out::Message { channel, id, body } => {
+            Out::Message {
+                channel,
+                id,
+                body,
+                unreceived,
+            } => {
+                counted = Some((unreceived, length(&body)));
                 let sent = self.channels.entry(channel).or_default();
                 let index = *sent;
                 *sent += 1;
@@ -146,24 +200,56 @@ impl Page {
             }
             Out::Event { event, payload } => frame::event(seq, event, &payload),
         };
-        let frame = Bytes::from(frame);
+        if self.outbox.is_empty() {
+            self.progress = Instant::now();
+        }
+        let length = frame.len();
+        *self.sizes.entry(length).or_default() += 1;
+        if length <= PIECE {
+            self.queue(seq, frame, counted, Some(length));
+        } else {
+            let count = length.div_ceil(PIECE);
+            for (at, part) in frame.chunks(PIECE).enumerate() {
+                let last = at + 1 == count;
+                let seq = self.seq + 1;
+                let piece = frame::piece(seq, last, part);
+                let counted = counted.take_if(|_| last);
+                self.queue(seq, piece, counted, last.then_some(length));
+            }
+        }
 
+        // The largest frame waits without counting: a single reply of any size arrives.
+        let largest = self.sizes.keys().next_back().copied().unwrap_or(0);
+        let waiting = self.unsent.saturating_sub(largest);
+        waiting <= SLOW || (waiting <= MOST && self.progress.elapsed() < PROGRESS_WITHIN)
+    }
+
+    fn queue(
+        &mut self,
+        seq: u64,
+        frame: Vec<u8>,
+        counted: Option<(Unreceived, usize)>,
+        whole: Option<usize>,
+    ) {
+        let frame = Bytes::from(frame);
         self.seq = seq;
         self.unsent += frame.len();
         if let Some(conn) = &self.conn {
             let _ = conn.frames.send(frame.clone());
         }
-        self.outbox.push_back((seq, frame));
-
-        self.unsent <= UNSENT || self.unsent - self.largest() <= UNSENT
+        self.outbox.push_back(Sent {
+            seq,
+            frame,
+            counted,
+            whole,
+        });
     }
+}
 
-    fn largest(&self) -> usize {
-        self.outbox
-            .iter()
-            .map(|(_, frame)| frame.len())
-            .max()
-            .unwrap_or(0)
+fn length(body: &Body) -> usize {
+    match body {
+        Body::Json(json) => json.get().len(),
+        Body::Raw(raw) => raw.len(),
     }
 }
 
@@ -193,7 +279,12 @@ impl Drop for Open {
 }
 
 /// The channels a page names in its arguments, as `__CHANNEL__:7`.
-fn channels(hub: Hub, label: Arc<str>, alive: Arc<AtomicBool>) -> ChannelMaker {
+fn channels(
+    hub: Hub,
+    label: Arc<str>,
+    alive: Arc<AtomicBool>,
+    ended: watch::Receiver<bool>,
+) -> ChannelMaker {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     Arc::new(move |name| {
@@ -205,23 +296,48 @@ fn channels(hub: Hub, label: Arc<str>, alive: Arc<AtomicBool>) -> ChannelMaker {
         };
 
         let alive = alive.clone();
-        Some(Channel::<Body>::new(move |body| {
+        let unreceived: Unreceived = Arc::new(watch::Sender::new(0));
+        let held = unreceived.clone();
+        let channel = Channel::<Body>::new(move |body| {
             // A stream stops once its page is gone.
             if !alive.load(Ordering::Acquire) {
                 return Err(anyhow::anyhow!("the page is gone").into());
             }
 
             let (channel, id) = (open.channel, open.id);
-            if open
-                .hub
-                .push(&open.label, Out::Message { channel, id, body })
-            {
+            // Counted now, so a wait right after this send sees it.
+            count(&held, &body);
+            let message = Out::Message {
+                channel,
+                id,
+                body,
+                unreceived: held.clone(),
+            };
+            if open.hub.push(&open.label, message) {
                 return Ok(());
             }
 
             Err(anyhow::anyhow!("the server is stopping").into())
+        });
+        let ended = ended.clone();
+
+        Some(channel.ready_when(move || {
+            let (mut unreceived, mut ended) = (unreceived.subscribe(), ended.clone());
+            Box::pin(async move {
+                // A page that is gone holds nothing back: the next send says it is gone.
+                tokio::select! {
+                    _ = watched::wait_for(&mut unreceived, |bytes| *bytes <= AHEAD) => {}
+                    _ = watched::wait_for(&mut ended, |ended| *ended) => {}
+                }
+            })
         }))
     })
+}
+
+/// Adds `body` to what its page has not received.
+fn count(unreceived: &Unreceived, body: &Body) {
+    let length = length(body);
+    unreceived.send_modify(|bytes| *bytes += length);
 }
 
 struct Caller {
@@ -230,6 +346,7 @@ struct Caller {
     label: Arc<str>,
     view: View,
     alive: Arc<AtomicBool>,
+    ended: watch::Receiver<bool>,
     queued: mpsc::UnboundedReceiver<Accepted>,
 }
 
@@ -254,6 +371,7 @@ async fn run_calls(mut caller: Caller) {
                 caller.hub.clone(),
                 caller.label.clone(),
                 caller.alive.clone(),
+                caller.ended.clone(),
             ),
         };
         let run = caller.backend.run;
@@ -270,11 +388,16 @@ async fn run_calls(mut caller: Caller) {
                 hub.push(&label, Out::Result { id, reply });
             }
             Ok(Ran::Later(running)) => {
+                let mut running = AssertUnwindSafe(running).catch_unwind();
+                // Polled once here, so calls reach their first wait in the order they came:
+                // keys sent in a burst are queued for the terminal in that order.
+                let first = futures::poll!(&mut running);
                 tokio::spawn(async move {
-                    let reply = AssertUnwindSafe(running)
-                        .catch_unwind()
-                        .await
-                        .unwrap_or_else(|_| failed(&name));
+                    let done = match first {
+                        Poll::Ready(done) => done,
+                        Poll::Pending => running.await,
+                    };
+                    let reply = done.unwrap_or_else(|_| failed(&name));
                     hub.push(&label, Out::Result { id, reply });
                 });
             }

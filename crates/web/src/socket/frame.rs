@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use beep_app::{Body, Reply};
 use rmp::{Marker, decode, encode};
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::watch;
 
 /// What the page sends. Holds arguments, so it has no `Debug`.
 pub(super) enum FromPage {
@@ -19,6 +21,8 @@ pub(super) enum FromPage {
         label: Option<String>,
         received: u64,
     },
+    /// `[4]`: is the connection alive? Answered with `[6]`.
+    Ping,
 }
 
 fn string(bytes: &mut &[u8]) -> Result<String> {
@@ -40,6 +44,7 @@ pub(super) fn read(mut bytes: &[u8]) -> Result<FromPage> {
             name: string(bytes)?,
             args: string(bytes)?,
         },
+        (4, 1) => FromPage::Ping,
         (1, 2) => FromPage::Shown(decode::read_bool(bytes).context("no flag")?),
         (2, 2) => FromPage::Ack(decode::read_int(bytes).context("no seq")?),
         (3, 3) => {
@@ -59,6 +64,9 @@ pub(super) fn read(mut bytes: &[u8]) -> Result<FromPage> {
     })
 }
 
+/// The bytes of one channel that its page has not received, and that its reader waits on.
+pub(super) type Unreceived = Arc<watch::Sender<usize>>;
+
 /// What the backend sends a page, before it has a place in the page's sequence.
 pub(super) enum Out {
     Result {
@@ -66,7 +74,13 @@ pub(super) enum Out {
         reply: Result<Reply, Value>,
     },
     /// A value on the channel the page numbered `id`; `channel` tells apart two uses of it.
-    Message { channel: u64, id: u64, body: Body },
+    Message {
+        channel: u64,
+        id: u64,
+        body: Body,
+        /// Counts the channel's bytes the page has not received.
+        unreceived: Unreceived,
+    },
     /// The backend dropped the channel.
     End { channel: u64, id: u64 },
     Event {
@@ -145,5 +159,22 @@ pub(super) fn welcome(label: &str, resumed: bool, last_id: u64) -> Vec<u8> {
     text(&mut frame, label);
     let _ = encode::write_bool(&mut frame, resumed);
     number(&mut frame, last_id);
+    frame
+}
+
+/// `[6]`, the answer to a ping. It has no place in the page's sequence.
+pub(super) fn pong() -> Vec<u8> {
+    let mut frame = Vec::new();
+    let _ = encode::write_array_len(&mut frame, 1);
+    let _ = encode::write_uint(&mut frame, 6);
+    frame
+}
+
+/// `[7, seq, last, bytes]`: a part of a frame too large to go at once. The page sees each
+/// arrive, so a slow link is never taken for a dead one.
+pub(super) fn piece(seq: u64, last: bool, part: &[u8]) -> Vec<u8> {
+    let mut frame = open(4, 7, seq);
+    let _ = encode::write_bool(&mut frame, last);
+    bytes(&mut frame, part);
     frame
 }

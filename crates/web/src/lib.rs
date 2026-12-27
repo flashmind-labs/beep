@@ -8,6 +8,7 @@ mod host;
 pub mod login;
 mod pages;
 mod previews;
+mod serve;
 mod socket;
 
 pub use admin::reset_login;
@@ -21,11 +22,12 @@ use login::Login;
 use previews::Downloads;
 use secrecy::{ExposeSecret, SecretString};
 use socket::Hub;
-use std::{fs, future::IntoFuture, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 
-/// The most a stop waits before it writes what is kept and goes.
-const STOP_LIMIT: Duration = Duration::from_secs(10);
+/// The most a stop waits before it writes what is kept and goes. With the runtime's own
+/// stop it ends within 8 s, inside the 10 s a container is given.
+const STOP_LIMIT: Duration = Duration::from_secs(6);
 
 /// What a request reaches.
 #[derive(Clone)]
@@ -57,11 +59,19 @@ fn private_folder(path: &Path) -> Result<()> {
 
 async fn bind(config: &Config) -> Result<TcpListener> {
     config.check()?;
-    anyhow::ensure!(
-        config.assets.join("web.html").is_file(),
-        "no built pages at {}: run `npm --prefix apps/desktop run build` or set BEEP_WEB_ASSETS",
-        config.assets.display()
-    );
+    for file in [
+        "web.html",
+        "login.html",
+        "bridge.js",
+        "login.js",
+        "center.js",
+    ] {
+        anyhow::ensure!(
+            config.assets.join(file).is_file(),
+            "no {file} in {}: run `npm --prefix apps/desktop run build` or set BEEP_WEB_ASSETS",
+            config.assets.display()
+        );
+    }
 
     TcpListener::bind(config.listen)
         .await
@@ -101,12 +111,19 @@ impl Server {
         backend: Backend,
         running: Option<Running>,
     ) -> Result<Self> {
-        let login = Login::start(&admin::database(&config.data), config.is_public())?;
+        let login = Login::start(
+            &admin::database(&config.data),
+            config.is_public(),
+            config.limits.clock.clone(),
+        )?;
         let app = backend.app.clone();
         let downloads = Downloads::new(host::saves(&config.data));
         let hub = socket::start(backend, login.clone());
+        // Without it `reset-login` edits the database, which the server notices.
         #[cfg(unix)]
-        admin::listen(&config.data, login.clone(), hub.clone())?;
+        if let Err(e) = admin::listen(&config.data, login.clone(), hub.clone()) {
+            log::warn!("`reset-login` cannot reach this server: {e:#}");
+        }
 
         Ok(Self {
             address: listener.local_addr()?,
@@ -133,51 +150,62 @@ impl Server {
 
     /// Answers until `stop` resolves, then saves what is kept.
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<()> {
+        let limits = self.web.config.limits.clone();
         // Previews and downloads stand outside the pages' guard: their answers carry a
         // sandbox in place of the app's policy.
         let routes = pages::router(self.web.clone()).merge(previews::router(self.web));
-        let served = axum::serve(self.listener, routes).into_future();
-        let served = tokio::select! {
-            served = served => served.context("serving"),
-            () = stop => Ok(()),
-        };
+        tokio::select! {
+            () = serve::serve(self.listener, routes, &limits) => {}
+            () = stop => {}
+        }
         if let Some(running) = self.running {
             running.stop(STOP_LIMIT).await;
         }
 
-        served
+        Ok(())
     }
 }
 
-/// SIGTERM or Ctrl+C.
-async fn asked_to_stop() {
+/// SIGTERM or Ctrl+C. The signals are taken from this call on, so one that comes while the
+/// server starts is not lost.
+fn asked_to_stop() -> Result<impl Future<Output = ()>> {
     #[cfg(unix)]
-    {
+    let (mut term, mut interrupt) = {
         use tokio::signal::unix::{SignalKind, signal};
 
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(e) => {
-                log::warn!("no SIGTERM handler: {e}");
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
+        (
+            signal(SignalKind::terminate()).context("taking SIGTERM")?,
+            signal(SignalKind::interrupt()).context("taking SIGINT")?,
+        )
+    };
 
-    log::info!("stopping");
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+
+        log::info!("stopping");
+    })
 }
 
 /// Runs `beep-web` until it is told to stop.
 pub async fn serve(config: Config) -> Result<()> {
+    let mut stop = std::pin::pin!(asked_to_stop()?);
     let public = config.url.is_some();
-    let server = Server::start(config).await?;
+    if !config.listen.ip().is_loopback() && !public {
+        log::warn!(
+            "listening beyond this computer with no BEEP_WEB_URL: a login takes the password only"
+        );
+    }
+    let server = tokio::select! {
+        server = Server::start(config) => server?,
+        // Nothing a page changed yet: there is nothing to save.
+        () = &mut stop => return Ok(()),
+    };
     log::info!("Beep web listens on {}", server.address());
     if let Some(code) = server.setup_code().await? {
         // To the terminal only: a log file would keep it.
@@ -192,5 +220,5 @@ pub async fn serve(config: Config) -> Result<()> {
         );
     }
 
-    server.run(asked_to_stop()).await
+    server.run(stop).await
 }

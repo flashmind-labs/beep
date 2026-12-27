@@ -9,9 +9,17 @@ mod page;
 pub(crate) use hub::start;
 pub use link::{Backend, Hub};
 
-use crate::login::SessionId;
+use crate::{
+    config::Limits,
+    login::{Login, SessionId},
+    serve::Peer,
+};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use bytes::Bytes;
+use futures::{
+    SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
 use link::{Conn, Msg, Why};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
@@ -19,39 +27,150 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot},
-    time::{Instant, MissedTickBehavior, interval_at, timeout},
+    time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout},
 };
 
 /// The most bytes of one frame from a page.
 pub(crate) const FRAME_LIMIT: usize = 64 * 1024 * 1024;
-/// The close code of a connection whose login session ended.
+/// The close codes of a connection whose login session ended, and of one with no room.
 const ENDED: u16 = 4001;
+const FULL: u16 = 4002;
 /// A connection says who it is within this.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
-/// A quiet connection is asked for a sign of life this often, so a proxy keeps it and a dead
-/// one is found.
-const PING_EVERY: Duration = Duration::from_secs(30);
-const SILENT_FOR: Duration = Duration::from_secs(90);
 
-async fn close(mut socket: WebSocket, why: Result<Why, oneshot::error::RecvError>) {
-    if let Ok(Why::Ended) = why {
-        let frame = CloseFrame {
-            code: ENDED,
-            reason: "logged out".into(),
-        };
-        let _ = timeout(
-            Duration::from_secs(1),
-            socket.send(Message::Close(Some(frame))),
-        )
-        .await;
+/// What a socket is served with.
+pub(crate) struct Socket {
+    pub(crate) session: SessionId,
+    pub(crate) peer: Peer,
+    pub(crate) hub: Hub,
+    pub(crate) login: Login,
+    pub(crate) limits: Limits,
+}
+
+type Sending = SplitSink<WebSocket, Message>;
+
+async fn close(sink: &mut Sending, why: Result<Why, oneshot::error::RecvError>) {
+    let (code, reason) = match why {
+        Ok(Why::Ended) => (ENDED, "logged out"),
+        Ok(Why::Full) => (FULL, "too many pages"),
+        // Taken over or dropped: it ends with no word.
+        Err(_) => return,
+    };
+    let frame = CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    let _ = timeout(
+        Duration::from_secs(1),
+        sink.send(Message::Close(Some(frame))),
+    )
+    .await;
+}
+
+/// Whether the session still stands. A `reset-login` that did not reach this server removes
+/// it from the store only.
+async fn stands(socket: &Socket) -> bool {
+    let session = socket.session;
+    match socket.login.with(move |store| store.holds(session)).await {
+        Ok(Ok(true)) => true,
+        Ok(Ok(false)) => {
+            socket.hub.end(vec![session]);
+            false
+        }
+        Ok(Err(e)) | Err(e) => {
+            log::warn!("reading a session: {e:#}");
+            true
+        }
     }
 }
 
-/// Carries frames between `socket` and its page until either ends it.
-pub(crate) async fn serve(mut socket: WebSocket, session: SessionId, hub: Hub) {
+/// Resolves once no byte came from `peer` for `silent_for`. Part of a frame counts: a slow
+/// upload is alive.
+async fn silent(peer: &Peer, silent_for: Duration) {
+    loop {
+        let due = peer.last_read() + silent_for;
+        if due <= Instant::now() {
+            return;
+        }
+        sleep_until(due).await;
+    }
+}
+
+/// Takes the page's frames to its owner, and answers its pings.
+async fn read(
+    mut stream: SplitStream<WebSocket>,
+    socket: &Socket,
+    label: &std::sync::Arc<str>,
+    conn: u64,
+    pongs: mpsc::UnboundedSender<()>,
+) {
+    while let Some(Ok(message)) = stream.next().await {
+        let bytes = match message {
+            Message::Binary(bytes) => bytes,
+            Message::Ping(_) | Message::Pong(_) => continue,
+            _ => return,
+        };
+        match frame::read(&bytes) {
+            Ok(frame::FromPage::Ping) => {
+                let _ = pongs.send(());
+            }
+            Ok(frame) => {
+                let label = label.clone();
+                socket.hub.send(Msg::Frame { label, conn, frame });
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Sends what the page's owner queues, and keeps the connection alive. Answers with why the
+/// server closes it, `None` when the connection ended by itself.
+async fn write(
+    sink: &mut Sending,
+    socket: &Socket,
+    mut queued: mpsc::UnboundedReceiver<Bytes>,
+    mut pongs: mpsc::UnboundedReceiver<()>,
+    closing: &mut oneshot::Receiver<Why>,
+) -> Option<Result<Why, oneshot::error::RecvError>> {
+    let silent_for = socket.limits.silent_for;
+    let mut ping = interval_at(
+        Instant::now() + socket.limits.ping_every,
+        socket.limits.ping_every,
+    );
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    loop {
+        let message = tokio::select! {
+            biased;
+            why = &mut *closing => return Some(why),
+            Some(()) = pongs.recv() => Message::Binary(frame::pong().into()),
+            _ = ping.tick() => {
+                if !stands(socket).await {
+                    return Some(closing.await);
+                }
+                Message::Ping(Bytes::new())
+            }
+            frame = queued.recv() => match frame {
+                Some(frame) => Message::Binary(frame),
+                None => return Some(closing.await),
+            },
+            () = silent(&socket.peer, silent_for) => return None,
+        };
+        // A slow page holds the send up: the end of its session or its silence still cuts it.
+        tokio::select! {
+            biased;
+            why = &mut *closing => return Some(why),
+            sent = sink.send(message) => if sent.is_err() { return None },
+            () = silent(&socket.peer, silent_for) => return None,
+        }
+    }
+}
+
+/// Carries frames between `websocket` and its page until either ends it.
+pub(crate) async fn serve(mut websocket: WebSocket, socket: Socket) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    let Ok(Some(Ok(Message::Binary(first)))) = timeout(HELLO_WITHIN, socket.recv()).await else {
+    let Ok(Some(Ok(Message::Binary(first)))) = timeout(HELLO_WITHIN, websocket.recv()).await else {
         return;
     };
     let Ok(frame::FromPage::Hello { label, received }) = frame::read(&first) else {
@@ -59,11 +178,11 @@ pub(crate) async fn serve(mut socket: WebSocket, session: SessionId, hub: Hub) {
     };
 
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let (frames, mut queued) = mpsc::unbounded_channel::<Bytes>();
+    let (frames, queued) = mpsc::unbounded_channel::<Bytes>();
     let (close_with, mut closing) = oneshot::channel();
     let (joined, label_of) = oneshot::channel();
-    hub.send(Msg::Join {
-        session,
+    socket.hub.send(Msg::Join {
+        session: socket.session,
         label,
         received,
         conn: Conn {
@@ -73,58 +192,21 @@ pub(crate) async fn serve(mut socket: WebSocket, session: SessionId, hub: Hub) {
         },
         joined,
     });
+    let (mut sink, stream) = websocket.split();
     let Ok(label) = label_of.await else {
         let why = closing.await;
-        return close(socket, why).await;
+        return close(&mut sink, why).await;
     };
 
-    let mut heard = Instant::now();
-    let mut ping = interval_at(heard + PING_EVERY, PING_EVERY);
-    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // Each side is taken in turn, so a stream of output never holds input back.
-    let why = loop {
-        tokio::select! {
-            why = &mut closing => break Some(why),
-            frame = queued.recv() => {
-                let Some(frame) = frame else { break Some((&mut closing).await) };
-                let began = Instant::now();
-                // A slow page holds the send up; an ended session still cuts it.
-                tokio::select! {
-                    biased;
-                    why = &mut closing => break Some(why),
-                    sent = socket.send(Message::Binary(frame)) => if sent.is_err() { break None },
-                }
-                // Nothing was read during a long send: its end is the sign of life.
-                if began.elapsed() >= PING_EVERY {
-                    heard = Instant::now();
-                }
-            }
-            message = socket.recv() => {
-                heard = Instant::now();
-                match message {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        let Ok(frame) = frame::read(&bytes) else { break None };
-                        let label = label.clone();
-                        hub.send(Msg::Frame { label, conn: id, frame });
-                    }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                    _ => break None,
-                }
-            }
-            _ = ping.tick() => {
-                if heard.elapsed() >= SILENT_FOR {
-                    break None;
-                }
-                let sent = timeout(PING_EVERY, socket.send(Message::Ping(Bytes::new()))).await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    break None;
-                }
-            }
-        }
+    // Both at once: input is read while a long send goes out.
+    let (pongs, ponged) = mpsc::unbounded_channel();
+    let why = tokio::select! {
+        why = write(&mut sink, &socket, queued, ponged, &mut closing) => why,
+        () = read(stream, &socket, &label, id, pongs) => None,
     };
 
-    hub.send(Msg::Left { label, conn: id });
+    socket.hub.send(Msg::Left { label, conn: id });
     if let Some(why) = why {
-        close(socket, why).await;
+        close(&mut sink, why).await;
     }
 }

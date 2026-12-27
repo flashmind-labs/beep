@@ -15,6 +15,7 @@ use std::{
     collections::HashMap,
     fs::OpenOptions,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -35,13 +36,18 @@ pub struct SessionId(pub i64);
 type Hash = [u8; 32];
 
 pub enum Refusal {
-    /// Too many wrong attempts: nothing was checked.
-    Wait(Duration),
+    /// Too many wrong attempts: nothing was checked. `first` for the first refusal of a wait.
+    Wait {
+        left: Duration,
+        first: bool,
+    },
     Wrong,
     AlreadySetUp,
     ShortPassword,
     /// The password is right, but was set up with no authenticator, which this address needs.
     NeedsReset,
+    /// The authenticator secret of this setup is gone with a restart.
+    SetupRestarted,
     Failed(anyhow::Error),
 }
 
@@ -96,6 +102,7 @@ pub struct Store {
     pending: Option<SecretSlice<u8>>,
     strangers: Limit,
     devices: HashMap<Hash, Limit>,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 struct Account {
@@ -162,7 +169,8 @@ impl Store {
                  created INTEGER NOT NULL,
                  used INTEGER NOT NULL,
                  agent TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS device (hash BLOB PRIMARY KEY, created INTEGER NOT NULL);",
+             CREATE TABLE IF NOT EXISTS device (hash BLOB PRIMARY KEY, created INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS used_step (step INTEGER PRIMARY KEY);",
         )?;
         let mut store = Self {
             db,
@@ -171,6 +179,7 @@ impl Store {
             pending: None,
             strangers: Limit::default(),
             devices: HashMap::new(),
+            clock: Arc::new(Instant::now),
         };
 
         if store.account()?.is_none() {
@@ -178,6 +187,23 @@ impl Store {
         }
 
         Ok(store)
+    }
+
+    /// Counts the waits after wrong attempts by `clock`.
+    pub(super) fn count_time_by(&mut self, clock: Arc<dyn Fn() -> Instant + Send + Sync>) {
+        self.clock = clock;
+    }
+
+    /// Makes a setup code when there is no password and none, as after a `reset-login` that
+    /// did not reach this server.
+    fn ensure_setup_code(&mut self) -> Result<()> {
+        if self.setup_code.is_none() && self.account()?.is_none() {
+            let code = new_setup_code();
+            eprintln!("No password now. Setup code: {}", code.expose_secret());
+            self.setup_code = Some(code);
+        }
+
+        Ok(())
     }
 
     /// The code `/api/setup` needs, while there is no password.
@@ -205,29 +231,30 @@ impl Store {
     }
 
     /// Whether there is no password yet, and whether a login takes a code.
-    pub fn state(&self) -> Result<(bool, bool)> {
+    pub fn state(&mut self) -> Result<(bool, bool)> {
+        self.ensure_setup_code()?;
         Ok(match self.account()? {
             Some(account) => (false, self.public || account.totp.is_some()),
             None => (true, self.public),
         })
     }
 
+    /// Sets the password. A wrong code is not counted: the code has 50 bits, and the caller
+    /// answers it late. So a stranger cannot make the owner wait.
     pub fn setup(&mut self, code: &SecretString, attempt: Attempt) -> Result<SetupStep, Refusal> {
         if self.account()?.is_some() {
             return Err(Refusal::AlreadySetUp);
         }
-        let now = Instant::now();
-        if let Some(wait) = self.strangers.wait(now) {
-            return Err(Refusal::Wait(wait));
+        if self.public && attempt.code.is_some() && self.pending.is_none() {
+            return Err(Refusal::SetupRestarted);
         }
 
-        // None after a reset by another process, until the server starts again.
+        self.ensure_setup_code()?;
         let Some(own) = &self.setup_code else {
             return Err(Refusal::Wrong);
         };
         let given = code.expose_secret().trim().to_ascii_uppercase();
         if !bool::from(own.expose_secret().as_bytes().ct_eq(given.as_bytes())) {
-            self.strangers.failed(now);
             return Err(Refusal::Wrong);
         }
 
@@ -237,17 +264,16 @@ impl Store {
         }
 
         let mut totp = None;
-        let mut step = 0;
+        let mut step = None;
         if self.public {
             let secret = self.pending.get_or_insert_with(code::new_secret).clone();
             let Some(given) = &attempt.code else {
                 return Ok(SetupStep::Enroll(code::enrollment(&secret)?));
             };
             let Some(matched) = code::step(&secret, given.expose_secret(), self::now())? else {
-                self.strangers.failed(now);
                 return Err(Refusal::Wrong);
             };
-            step = matched;
+            step = Some(matched);
             totp = Some(secret);
         }
 
@@ -260,33 +286,39 @@ impl Store {
             params![
                 hash,
                 totp.as_ref().map(|secret| secret.expose_secret()),
-                step.cast_signed()
+                step.unwrap_or(0).cast_signed()
             ],
         )?;
         if inserted == 0 {
             return Err(Refusal::AlreadySetUp);
         }
+        if let Some(step) = step {
+            self.spend(step)?;
+        }
 
         self.setup_code = None;
         self.pending = None;
-        self.strangers = Limit::default();
         Ok(SetupStep::Done(self.grant(&attempt)?))
     }
 
     pub fn login(&mut self, attempt: Attempt) -> Result<Granted, Refusal> {
+        // With no password there is nothing to guess, so nothing to count.
+        let Some(account) = self.account()? else {
+            return Err(Refusal::Wrong);
+        };
         let known = self.known(attempt.device.as_ref())?;
-        let now = Instant::now();
+        let now = (self.clock)();
         let limit = self.limit(known);
-        if let Some(wait) = limit.wait(now) {
-            return Err(Refusal::Wait(wait));
+        if let Some(left) = limit.wait(now) {
+            let first = limit.note_refusal();
+            return Err(Refusal::Wait { left, first });
         }
 
         let password = attempt.password.expose_secret();
-        let account = self.account()?;
-        let Some(account) = account.filter(|_| password.len() <= MAX_PASSWORD_BYTES) else {
+        if password.len() > MAX_PASSWORD_BYTES {
             self.limit(known).failed(now);
             return Err(Refusal::Wrong);
-        };
+        }
 
         let hash = PasswordHash::new(&account.password)
             .map_err(|e| anyhow!("reading the password hash: {e}"))?;
@@ -302,10 +334,15 @@ impl Store {
             (Some(secret), Some(code)) => code::step(secret, code.expose_secret(), self::now())?,
             _ => None,
         };
-        // A code, or an older one, is taken once.
-        let code_right = match account.totp {
-            Some(_) => step.is_some_and(|step| step > account.step),
-            None => !self.public,
+        // A code is taken once, and none older than the last. A last one far ahead of this
+        // clock is from a clock that was wrong, and holds no new code back.
+        let code_right = match (account.totp, step) {
+            (Some(_), Some(step)) => {
+                (step > account.step || code::ahead(account.step, self::now()))
+                    && !self.spent(step)?
+            }
+            (Some(_), None) => false,
+            (None, _) => !self.public,
         };
 
         if !(right && code_right) {
@@ -314,14 +351,35 @@ impl Store {
         }
 
         if let Some(step) = step {
-            self.db.execute(
-                "UPDATE account SET step = ?1 WHERE id = 1",
-                [step.cast_signed()],
-            )?;
+            self.spend(step)?;
         }
         *self.limit(known) = Limit::default();
 
         Ok(self.grant(&attempt)?)
+    }
+
+    fn spent(&self, step: u64) -> Result<bool> {
+        let spent = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM used_step WHERE step = ?1)",
+            [step.cast_signed()],
+            |row| row.get(0),
+        )?;
+
+        Ok(spent)
+    }
+
+    /// Keeps that the code of `step` was taken.
+    fn spend(&self, step: u64) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO used_step (step) VALUES (?1)",
+            [step.cast_signed()],
+        )?;
+        self.db.execute(
+            "UPDATE account SET step = ?1 WHERE id = 1",
+            [step.cast_signed()],
+        )?;
+
+        Ok(())
     }
 
     fn limit(&mut self, device: Option<Hash>) -> &mut Limit {
@@ -373,21 +431,36 @@ impl Store {
         Ok(Granted { session, device })
     }
 
-    /// The session `token` names, noted as used now.
+    /// The session `token` names, noted as used now. A note that fails leaves it standing.
     pub fn check(&mut self, token: &SecretString) -> Result<Option<SessionId>> {
+        let oldest = now().saturating_sub(SESSION_LIFE.as_secs());
         let found = self
             .db
             .query_row(
-                "SELECT id FROM session WHERE hash = ?1",
-                [hashed(token.expose_secret())],
+                "SELECT id FROM session WHERE hash = ?1 AND used > ?2",
+                params![hashed(token.expose_secret()), oldest.cast_signed()],
                 |row| row.get(0).map(SessionId),
             )
             .optional()?;
-        let Some(id) = found else {
-            return Ok(None);
-        };
 
-        Ok(self.touch(id)?.then_some(id))
+        if let Some(id) = found
+            && let Err(e) = self.touch(id)
+        {
+            log::warn!("noting a session's use: {e:#}");
+        }
+
+        Ok(found)
+    }
+
+    /// Whether session `id` is in the store: a `reset-login` removes it.
+    pub fn holds(&self, id: SessionId) -> Result<bool> {
+        let held = self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?1)",
+            [id.0],
+            |row| row.get(0),
+        )?;
+
+        Ok(held)
     }
 
     /// Notes that session `id` was used now; false when it has ended or is too old.
@@ -442,7 +515,8 @@ impl Store {
     pub fn reset(&mut self) -> Result<Vec<SessionId>> {
         let ended = self.sessions()?.into_iter().map(|row| row.id).collect();
         self.db.execute_batch(
-            "BEGIN; DELETE FROM account; DELETE FROM session; DELETE FROM device; COMMIT;",
+            "BEGIN; DELETE FROM account; DELETE FROM session; DELETE FROM device;
+             DELETE FROM used_step; COMMIT;",
         )?;
         self.setup_code = Some(new_setup_code());
         self.pending = None;

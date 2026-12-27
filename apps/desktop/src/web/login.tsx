@@ -2,35 +2,8 @@
 // log in, and out. It loads none of the app.
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-
-interface State {
-  setup: boolean;
-  code: boolean;
-  loggedIn: boolean;
-}
-
-interface Enrollment {
-  uri: string;
-  svg: string;
-}
-
-type Answer = { kind: "done" } | { kind: "enroll"; enrollment: Enrollment } | { kind: "error"; error: string };
-
-async function post(path: string, body: Record<string, string>): Promise<Answer> {
-  try {
-    const response = await fetch(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const answer = response.status === 204 ? {} : await response.json() as { error?: string; uri?: string; svg?: string };
-    if (!response.ok) return { kind: "error", error: answer.error ?? "Something went wrong." };
-    if (answer.uri && answer.svg) return { kind: "enroll", enrollment: { uri: answer.uri, svg: answer.svg } };
-    return { kind: "done" };
-  } catch {
-    return { kind: "error", error: "No answer from the server. Try again." };
-  }
-}
+import { clear } from "./kept.ts";
+import { post, readState, type Enrollment, type State } from "./login-api.ts";
 
 function Field(props: { label: string; name: string; type?: string; autoComplete: string; minLength?: number }) {
   return (
@@ -64,10 +37,16 @@ function Login() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const read = () => fetch("/api/login")
-    .then(response => response.json() as Promise<State>)
-    .then(setState, () => setError("No answer from the server. Reload the page."));
-  useEffect(() => { void read(); }, []);
+  const read = async () => {
+    const found = await readState();
+    if (found) setState(found);
+    else setError("The server did not answer. Reload the page.");
+  };
+  useEffect(() => {
+    // Whoever logs in next gets nothing a page before kept, after a logout too.
+    clear();
+    void read();
+  }, []);
 
   const send = async (path: string, body: Record<string, string>) => {
     setBusy(true);
@@ -75,6 +54,11 @@ function Login() {
     const answer = await post(path, body);
     setBusy(false);
     if (answer.kind === "error") setError(answer.error);
+    else if (answer.kind === "restart") {
+      setEnrollment(null);
+      setError(answer.error);
+      await read();
+    }
     else if (answer.kind === "enroll") {
       setGiven(body);
       setEnrollment(answer.enrollment);

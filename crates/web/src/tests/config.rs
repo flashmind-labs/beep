@@ -8,6 +8,7 @@ fn config(url: Option<&str>, allow_http: bool) -> Config {
         allow_http,
         name: NAME.into(),
         assets: PathBuf::new(),
+        limits: Limits::default(),
     }
 }
 
@@ -46,4 +47,17 @@ fn plain_http_to_another_host_is_asked_for() {
     );
     assert!(config(Some("http://nas.example"), false).check().is_err());
     assert!(config(Some("http://nas.example"), true).check().is_ok());
+}
+
+#[test]
+fn a_build_with_no_source_tree_needs_the_pages_named() {
+    assert!(assets(None, None).is_err());
+    assert_eq!(
+        assets(Some("/srv/pages".into()), None).expect("named"),
+        PathBuf::from("/srv/pages")
+    );
+    assert_eq!(
+        assets(None, Some("/srv/source".into())).expect("source"),
+        PathBuf::from("/srv/source")
+    );
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::login::Login;
+use crate::{config::Limits, login::Login};
 use std::sync::mpsc::sync_channel;
 
 #[test]
@@ -40,7 +40,12 @@ async fn a_save_that_ends_after_its_page_is_gone_deletes_its_file() {
         looking_at: Box::new(Vec::new),
     };
     let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
-    let login = Login::start(&root.path().join("login.sqlite"), false).expect("a login");
+    let login = Login::start(
+        &root.path().join("login.sqlite"),
+        false,
+        Limits::default().clock,
+    )
+    .expect("a login");
     let backend = Backend {
         app: app.clone(),
         run,

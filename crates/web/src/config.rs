@@ -5,6 +5,8 @@ use std::{
     env,
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use url::Url;
 
@@ -22,6 +24,41 @@ pub struct Config {
     pub name: String,
     /// The built pages, `apps/desktop/dist`.
     pub assets: PathBuf,
+    pub limits: Limits,
+}
+
+/// How long the server waits and how much it holds. Only code sets them: no setting of a
+/// running server changes them, and tests shorten them.
+#[derive(Clone)]
+pub struct Limits {
+    /// A request's headers arrive within this once it began, or the connection closes.
+    pub header_timeout: Duration,
+    /// A connection is kept this long between requests.
+    pub idle_timeout: Duration,
+    /// Open connections, upgraded ones included.
+    pub connections: usize,
+    /// A wrong setup code is answered after this.
+    pub setup_delay: Duration,
+    /// A quiet socket is asked for a sign of life this often.
+    pub ping_every: Duration,
+    /// A socket that gives no byte for this long is closed.
+    pub silent_for: Duration,
+    /// The time the login's waits are counted by.
+    pub clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            header_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(75),
+            connections: 256,
+            setup_delay: Duration::from_secs(1),
+            ping_every: Duration::from_secs(30),
+            silent_for: Duration::from_secs(90),
+            clock: Arc::new(Instant::now),
+        }
+    }
 }
 
 /// The address `BEEP_WEB_URL` names.
@@ -87,10 +124,8 @@ impl Config {
                 .transpose()?,
             allow_http: var("BEEP_WEB_ALLOW_HTTP").as_deref() == Some("1"),
             name: var("BEEP_WEB_NAME").unwrap_or_else(|| NAME.into()),
-            assets: var("BEEP_WEB_ASSETS").map_or_else(
-                || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/dist"),
-                PathBuf::from,
-            ),
+            assets: assets(var("BEEP_WEB_ASSETS"), source_assets())?,
+            limits: Limits::default(),
         };
         config.check()?;
 
@@ -140,6 +175,21 @@ impl Config {
             secure: false,
         })
     }
+}
+
+/// The pages of the source tree, which only a debug build knows.
+fn source_assets() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/dist"));
+    #[cfg(not(debug_assertions))]
+    None
+}
+
+/// The built pages: `set`, or else `source`.
+fn assets(set: Option<String>, source: Option<PathBuf>) -> Result<PathBuf> {
+    set.map(PathBuf::from)
+        .or(source)
+        .context("set BEEP_WEB_ASSETS to the folder of the built pages")
 }
 
 fn is_loopback(host: &str) -> bool {

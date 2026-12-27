@@ -12,10 +12,16 @@ pub use store::{
 };
 
 use anyhow::{Context, Result};
-use std::{path::Path, sync::mpsc, thread};
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+    thread,
+    time::Instant,
+};
 use tokio::sync::oneshot;
 
 type Job = Box<dyn FnOnce(&mut Store) + Send>;
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// The thread that owns the `Store`, cheap to clone. Its work runs one job at a time, off the
 /// async workers: a password is hashed there.
@@ -23,8 +29,9 @@ type Job = Box<dyn FnOnce(&mut Store) + Send>;
 pub struct Login(mpsc::Sender<Job>);
 
 impl Login {
-    pub fn start(path: &Path, public: bool) -> Result<Self> {
+    pub fn start(path: &Path, public: bool, clock: Clock) -> Result<Self> {
         let mut store = Store::open(path, public)?;
+        store.count_time_by(clock);
         let (jobs, queued) = mpsc::channel::<Job>();
         thread::Builder::new()
             .name("login".into())

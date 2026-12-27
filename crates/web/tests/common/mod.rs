@@ -1,13 +1,20 @@
 //! A server on a folder of its own, in front of a backend the tests make, and a browser's
 //! side of it.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+mod clock;
+
+pub use clock::clocked;
 
 use beep_app::{
     App, Body, Call, Channel, Dirs, FromCall, HostEvent, HostFacts, Ran, Reply, State,
     store::on_screen::{OnScreen, emit_latest},
 };
 use beep_proto::watched;
-use beep_web::{Backend, Config, Server, config::PublicUrl};
+use beep_web::{
+    Backend, Config, Server,
+    config::{Limits, PublicUrl},
+};
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use reqwest::{Method, header};
@@ -17,6 +24,7 @@ use serde_json::{Value, value::to_raw_value};
 use std::{
     net::SocketAddr,
     ops::Deref,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -28,6 +36,8 @@ use yawc::{Frame, HttpRequest, OpCode, Options, TcpWebSocket, WebSocket, WebSock
 
 pub const PASSWORD: &str = "correct horse battery";
 pub const PUBLIC: &str = "https://beep.example.com";
+/// The bytes of one value of a `gated` stream.
+pub const PIECE: usize = 256 * 1024;
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// What the stand-in commands note.
@@ -38,6 +48,10 @@ pub struct Noted {
     pub closed: Mutex<Vec<String>>,
     /// A stream was refused because its page was gone.
     pub stopped: AtomicBool,
+    /// Pieces a `gated` stream sent.
+    pub sent: AtomicUsize,
+    /// The values of `queue` calls, in the order they got in.
+    pub queue: tokio::sync::Mutex<Vec<u64>>,
 }
 
 fn json(value: impl Serialize) -> Result<Reply, Value> {
@@ -85,6 +99,31 @@ fn run(name: &str, call: Call) -> Ran {
                 noted.stopped.store(true, Ordering::SeqCst);
             });
             Ran::Now(json(()))
+        }
+        "gated" => {
+            let channel: Channel<Body> = argument(&call, "on_event");
+            let count: usize = argument(&call, "count");
+            let noted = noted.inner().clone();
+            tokio::spawn(async move {
+                for _ in 0..count {
+                    channel.ready().await;
+                    if channel.send(Body::Raw(vec![0; PIECE].into())).is_err() {
+                        break;
+                    }
+                    noted.sent.fetch_add(1, Ordering::SeqCst);
+                }
+                noted.stopped.store(true, Ordering::SeqCst);
+            });
+            Ran::Now(json(()))
+        }
+        // Async, and queued at its first wait, as a terminal's keys are.
+        "queue" => {
+            let value: u64 = argument(&call, "value");
+            let noted = noted.inner().clone();
+            Ran::Later(Box::pin(async move {
+                noted.queue.lock().await.push(value);
+                json(())
+            }))
         }
         "note" => {
             let value: u64 = argument(&call, "value");
@@ -178,10 +217,21 @@ pub async fn server() -> Test {
 }
 
 pub async fn server_with(url: Option<&str>, allow_http: bool) -> Test {
+    server_limited(url, allow_http, Limits::default()).await
+}
+
+pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits) -> Test {
     let dir = tempfile::tempdir().expect("a folder");
     let assets = dir.path().join("assets");
     std::fs::create_dir_all(assets.join("diagrams")).expect("made");
-    for name in ["web.html", "login.html", "center.js", "diagrams/index.html"] {
+    for name in [
+        "web.html",
+        "login.html",
+        "bridge.js",
+        "login.js",
+        "center.js",
+        "diagrams/index.html",
+    ] {
         std::fs::write(assets.join(name), name).expect("written");
     }
     let dirs = Dirs {
@@ -215,6 +265,7 @@ pub async fn server_with(url: Option<&str>, allow_http: bool) -> Test {
         allow_http,
         name: "build-box".into(),
         assets,
+        limits,
     };
     let server = Server::with_backend(config, backend)
         .await
@@ -237,6 +288,28 @@ pub async fn server_with(url: Option<&str>, allow_http: bool) -> Test {
         noted,
         looking,
     }
+}
+
+/// Starts another server on the pages of `test` and the data folder `data`.
+pub async fn start_again(test: &Test, data: PathBuf, limits: Limits) -> anyhow::Result<Server> {
+    let config = Config {
+        listen: "127.0.0.1:0".parse().expect("an address"),
+        data,
+        url: None,
+        allow_http: false,
+        name: "build-box".into(),
+        assets: test.dir.path().join("assets"),
+        limits,
+    };
+    let (looking, _) = watch::channel(Vec::new());
+    let backend = Backend {
+        app: test.app.clone(),
+        run,
+        closed,
+        looking,
+    };
+
+    Server::with_backend(config, backend).await
 }
 
 /// What a browser sends: the address it asks, and that address's origin.
@@ -510,11 +583,35 @@ impl Page {
 
     /// The next frame, its place in the sequence checked.
     pub async fn next(&mut self) -> Vec<Item> {
+        let mut whole = Vec::new();
+        loop {
+            let (frame, last) = self.piece(&mut whole).await;
+            if last {
+                return frame;
+            }
+        }
+    }
+
+    /// The next message: a frame, or a piece of one put after `whole`, and whether the frame
+    /// is complete with it.
+    pub async fn piece(&mut self, whole: &mut Vec<u8>) -> (Vec<Item>, bool) {
         let frame = next(&mut self.socket).await.expect("a frame");
         let seq = frame[1].number();
-        assert_eq!(seq, self.received + 1, "{frame:?}");
+        assert_eq!(seq, self.received + 1, "{:?}", frame[0]);
         self.received = seq;
-        frame
+        if frame[0] != Item::Number(7) {
+            return (frame, true);
+        }
+        let Item::Bytes(part) = &frame[3] else {
+            panic!("a piece holds bytes");
+        };
+        assert!(part.len() <= 256 * 1024, "{}", part.len());
+        whole.extend_from_slice(part);
+
+        match frame[2] {
+            Item::Bool(true) => (items(whole), true),
+            _ => (Vec::new(), false),
+        }
     }
 
     /// The answer to call `id`: whether it succeeded, and its value.

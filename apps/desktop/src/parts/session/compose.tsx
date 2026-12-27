@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type TextareaHTMLAttributes } from "react";
+import { draftKeyOf } from "../../stores/agents/conversation-state.ts";
 import { NO_AUTO } from "../../ui/kit.tsx";
 import { onPhone } from "../../ui/platform.ts";
 import { ComposeOverlay, ComposePopup } from "./compose-overlay.tsx";
@@ -51,7 +52,6 @@ interface ComposeOptions {
 type ComposeFieldProps = ComposeOptions & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "defaultValue"> & { ref?: Ref<HTMLTextAreaElement> };
 
 const VALUE = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
-const draftKeyOf = (draft: string) => `beep.promptDraft.v1.${draft}`;
 
 function keptDraft(key: string | null) {
   return key ? getItem(key) ?? "" : "";

@@ -65,6 +65,8 @@ beep-node = { workspace = true, features = ["host"] }
 security-framework.workspace = true
 
 [dev-dependencies]
+# The tests under `tests/` use what `test-support` turns on.
+beep-app = { path = ".", features = ["test-support"] }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 rmp-serde.workspace = true

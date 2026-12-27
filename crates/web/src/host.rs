@@ -263,7 +263,12 @@ fn answer(event: HostEvent, to: Option<&ToPage>) {
         HostEvent::Open { answer, .. } | HostEvent::Reveal { answer, .. } => {
             (Err(unavailable()), answer)
         }
-        _ => return,
+        HostEvent::Notify(_) | HostEvent::OpenCenter(_) | HostEvent::Waiting(_) => return,
+        // The type may gain variants: a new one that waits hears nothing and fails.
+        _ => {
+            log::warn!("the web does not know what the backend asked of it");
+            return;
+        }
     };
 
     match (answer, done) {

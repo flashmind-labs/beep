@@ -3,7 +3,10 @@ mod common;
 use common::*;
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::atomic::Ordering,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use totp_rs::Secret;
 
 fn public() -> At {
@@ -235,7 +238,8 @@ async fn a_code_works_once() {
 
 #[tokio::test]
 async fn the_sixth_wrong_password_waits() {
-    let test = server().await;
+    let (limits, ahead) = clocked();
+    let test = server_limited(None, false, limits).await;
     test.set_up().await;
 
     for _ in 0..5 {
@@ -247,7 +251,7 @@ async fn the_sixth_wrong_password_waits() {
     assert_eq!(sixth.status, 429);
     assert_eq!(sixth.headers["retry-after"], "1");
     assert_eq!(right.status, 429);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    ahead.store(1_001, Ordering::SeqCst);
     assert_eq!(test.log_in("", PASSWORD).await.status, 200);
 }
 
@@ -270,7 +274,8 @@ async fn many_attempts_at_once_get_no_extra_tries() {
 
 #[tokio::test]
 async fn strangers_cannot_keep_a_known_browser_out() {
-    let test = server().await;
+    let (limits, _) = clocked();
+    let test = server_limited(None, false, limits).await;
     let device = test.set_up().await.cookie("beep_device");
 
     for _ in 0..6 {

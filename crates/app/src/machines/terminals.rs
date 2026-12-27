@@ -838,9 +838,15 @@ pub async fn terminal_attach(
     tokio::pin!(writes);
 
     loop {
+        // No more is read from the node while the reader is behind, so it skips old output.
+        // Input goes on meanwhile.
+        let next = async {
+            on_event.ready().await;
+            rx.recv::<PtyReply>().await
+        };
         tokio::select! {
             () = batch_due(&batch) => batch.flush(&on_event)?,
-            heard_from_node = rx.recv::<PtyReply>() => match heard_from_node {
+            heard_from_node = next => match heard_from_node {
                 Ok(Some(reply)) => match heard(reply) {
                     Heard::Show(event) => batch.send(&on_event, event)?,
                     Heard::End(state) => {

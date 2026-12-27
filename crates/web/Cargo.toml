@@ -16,6 +16,8 @@ beep-proto = { workspace = true, features = ["logging"] }
 bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
 log.workspace = true
 percent-encoding.workspace = true
 qrcode = { workspace = true, features = ["svg"] }

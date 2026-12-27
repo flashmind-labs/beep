@@ -4,9 +4,9 @@
 //! policy is the only wall between its scripts and a server that runs commands on every
 //! machine of its owner: every answer for one carries it, and none knows of a cookie.
 
-use crate::{Web, login::SessionId, pages};
+use crate::{Web, login::SessionId, pages, serve::Peer};
 use axum::{
-    Router,
+    Extension, Router,
     body::Body,
     extract::{Path, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, header},
@@ -265,6 +265,7 @@ async fn download(
     State(web): State<Web>,
     method: Method,
     Path(token): Path<String>,
+    Extension(peer): Extension<Peer>,
     headers: HeaderMap,
 ) -> Response {
     let Some(site) = pages::site(&web, &headers) else {
@@ -277,7 +278,7 @@ async fn download(
     if method != Method::GET {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let session = match pages::session(&web, &headers).await {
+    let session = match pages::logged_in(&web, &peer, &headers).await {
         Ok(session) => session,
         Err(response) => return *response,
     };

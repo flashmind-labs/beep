@@ -155,7 +155,13 @@ impl Pages {
         });
         let (label, was_there, received) = match resumed {
             Some(label) => (label, true, received),
-            None => (self.open(session)?, false, 0),
+            None => match self.open(session) {
+                Some(label) => (label, false, 0),
+                None => {
+                    let _ = conn.close.send(Why::Full);
+                    return None;
+                }
+            },
         };
         let page = self.pages.get_mut(&label)?;
         page.attach(conn, &label, was_there, received);
@@ -209,7 +215,7 @@ impl Pages {
                 }
                 self.publish_looking();
             }
-            FromPage::Hello { .. } => {}
+            FromPage::Hello { .. } | FromPage::Ping => {}
         }
     }
 

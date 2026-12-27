@@ -208,6 +208,25 @@ async fn commands_run_in_the_order_their_calls_came() {
     assert_eq!(*test.noted.order.lock().expect("noted"), [1, 2, 3]);
 }
 
+/// Keys typed in a burst, such as those resent after a lost connection, keep their order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn async_calls_start_in_the_order_they_came() {
+    let test = server().await;
+    let mut page = test.page(&test.session().await).await;
+
+    for value in 1..=500 {
+        page.call(value, "queue", json!({ "value": value })).await;
+    }
+    for _ in 1..=500 {
+        page.next().await;
+    }
+
+    assert_eq!(
+        *test.noted.queue.lock().await,
+        (1..=500).collect::<Vec<u64>>()
+    );
+}
+
 #[tokio::test]
 async fn a_command_that_panics_still_answers() {
     let test = server().await;
@@ -227,7 +246,7 @@ async fn a_page_too_far_behind_starts_over() {
     let session = test.session().await;
     let mut page = test.page(&session).await;
     let label = page.label.clone();
-    let args = json!({ "onEvent": "__CHANNEL__:1", "count": 20 });
+    let args = json!({ "onEvent": "__CHANNEL__:1", "count": 70 });
 
     page.call(1, "flood", args).await;
 
@@ -283,7 +302,7 @@ async fn a_session_holds_a_bounded_number_of_pages() {
         .await
         .expect("upgraded");
     send(&mut refused, &(3, None::<&str>, 0)).await;
-    assert_eq!(next(&mut refused).await, None);
+    assert_eq!(close_code(&mut refused).await, Some(4002));
 
     // The page longest gone makes room.
     let gone = pages.remove(0).label;

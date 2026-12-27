@@ -30,7 +30,7 @@ fn main() -> Result<()> {
         _ => bail!("use `beep-web` or `beep-web reset-login`"),
     };
     // What the backend left running does not hold the exit.
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    runtime.shutdown_timeout(Duration::from_secs(1));
 
     done
 }

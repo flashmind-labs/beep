@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decode, encode } from "@msgpack/msgpack";
 import { JSDOM } from "jsdom";
-import { createBridge, ENDED, offer, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
+import type { Kept } from "../src/web/kept.ts";
+import { createBridge, ENDED, FULL, offer, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
 
 /// A socket the test drives from the server's side.
 class Server implements Socket {
@@ -13,11 +14,13 @@ class Server implements Socket {
   onclose: ((event: { code: number }) => void) | null = null;
   sent: unknown[][] = [];
   send(frame: Uint8Array) { this.sent.push(decode(frame) as unknown[]); }
-  close() {}
+  bufferedAmount = 0;
+  closed = false;
+  close() { this.closed = true; }
   say(...frame: unknown[]) {
     this.onmessage?.({ data: new Uint8Array(encode(frame)).buffer });
   }
-  greet(resumed = false, lastId = 0) {
+  greet(resumed = false, lastId: number | null = 0) {
     this.onopen?.();
     this.say(5, "web-1", resumed, lastId);
   }
@@ -28,10 +31,10 @@ class Server implements Socket {
 function start(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sockets: Server[] = [];
-  const seen = { reloaded: 0, login: 0, opened: [] as string[], offline: [] as boolean[], downloads: [] as string[][], offered: [] as string[] };
+  const seen = { reloaded: 0, login: 0, opened: [] as string[], offline: [] as boolean[], kept: [] as Kept[], status: [] as string[], shown: true, full: false, downloads: [] as string[][], offered: [] as string[] };
   const browser: Browser = {
     socket: () => { const socket = new Server(); sockets.push(socket); return socket; },
-    shown: () => true,
+    shown: () => seen.shown,
     open: url => { seen.opened.push(url); },
     offer: url => { seen.offered.push(url); },
     download: (url, name) => { seen.downloads.push([url, name]); },
@@ -39,6 +42,8 @@ function start(t: TestContext) {
     toLogin: () => { seen.login++; },
     loggedIn: async () => null,
     offline: offline => { seen.offline.push(offline); },
+    keep: kept => { if (seen.full) throw new Error("full"); seen.kept.push(kept); },
+    full: () => { seen.status.push("full"); },
   };
   const bridge = createBridge(browser);
   bridge.connect();
@@ -195,6 +200,135 @@ test("blocked links wait in lines of their own, and each can be dismissed", t =>
   assert.deepEqual(links(), ["https://example.com/two"]);
   body.querySelector<HTMLButtonElement>("button[aria-label=Dismiss]")!.click();
   assert.equal(body.children.length, 0);
+});
+
+/// Drops the connection and comes back to a server that dropped the page.
+function startOver(t: TestContext, sockets: Server[]) {
+  sockets.at(-1)!.onclose?.({ code: 1006 });
+  t.mock.timers.tick(5_000);
+  sockets.at(-1)!.greet(false, 0);
+}
+
+test("a page that is dropped keeps its writes and the words, and reloads", t => {
+  const { sockets, seen, invoke } = start(t);
+  sockets[0]!.greet();
+  void invoke("ui_storage_all");
+  sockets[0]!.say(0, 1, 1, JSON.stringify({ a: "old", kept: "as it was" }));
+  sockets[0]!.say(4, 2, "ui-storage-changed", JSON.stringify({ key: "a", value: "from another tab" }));
+  void invoke("ui_storage_set", { key: "kept", value: "new" });
+  sockets[0]!.say(0, 3, 2, "null");
+  sockets[0]!.onclose?.({ code: 1006 });
+  void invoke("ui_storage_set", { key: "a", value: "1" });
+  void invoke("ui_storage_set", { key: "kept", value: "newer" });
+  void invoke("ui_storage_set", { key: "unseen", value: "1" });
+  void invoke("agent_steer", { steer: { prompt: { text: "offline" } } });
+  t.mock.timers.tick(5_000);
+
+  sockets[1]!.greet(false, 0);
+
+  assert.equal(seen.reloaded, 1);
+  const kept = seen.kept[0]!;
+  assert.deepEqual(kept.writes.map(write => write.before), ["from another tab", "new", null]);
+  assert.deepEqual(kept.texts.map(text => text.text), ["offline"]);
+  assert.equal(sockets[1]!.calls().length, 0, "nothing runs on the dropped page's successor");
+});
+
+test("a page that cannot keep anything still reloads", t => {
+  const { sockets, seen } = start(t);
+  sockets[0]!.greet();
+  seen.full = true;
+
+  startOver(t, sockets);
+
+  assert.equal(seen.reloaded, 1);
+});
+
+test("a page asks a quiet connection whether it lives, and gives up a dead one", t => {
+  const { bridge, sockets, seen } = start(t);
+  sockets[0]!.greet();
+  const pings = () => sockets[0]!.sent.filter(frame => frame[0] === 4).length;
+
+  bridge.online();
+  assert.equal(pings(), 1);
+  sockets[0]!.say(6);
+  t.mock.timers.tick(44_000);
+  assert.equal(pings(), 1);
+  t.mock.timers.tick(1_000);
+  assert.equal(pings(), 2);
+  sockets[0]!.say(6);
+  seen.shown = false;
+  bridge.shownChanged();
+  t.mock.timers.tick(120_000);
+  assert.equal(pings(), 2, "a hidden page asks nothing");
+
+  seen.shown = true;
+  bridge.shownChanged();
+  assert.equal(pings(), 3);
+  t.mock.timers.tick(5_000);
+  assert.equal(sockets[0]!.closed, true);
+  assert.equal(sockets.length, 2, "it connects again at once");
+});
+
+test("a connection with bytes waiting is given up once none of them leave", t => {
+  const { bridge, sockets } = start(t);
+  sockets[0]!.greet();
+  sockets[0]!.bufferedAmount = 5_000;
+
+  bridge.online();
+  sockets[0]!.bufferedAmount = 4_000;
+  t.mock.timers.tick(5_000);
+  assert.equal(sockets[0]!.closed, false, "they are leaving");
+  t.mock.timers.tick(5_000);
+  assert.equal(sockets[0]!.closed, true, "they stopped");
+});
+
+test("a large frame on a slow link is given longer each time", t => {
+  const { bridge, sockets } = start(t);
+  sockets[0]!.greet();
+  bridge.online();
+  t.mock.timers.tick(5_000);
+  sockets[1]!.greet(true, 0);
+
+  bridge.online();
+  t.mock.timers.tick(9_000);
+  assert.equal(sockets[1]!.closed, false);
+  t.mock.timers.tick(1_000);
+  assert.equal(sockets[1]!.closed, true);
+});
+
+test("a page with no room says so and tries again", t => {
+  const { sockets, seen } = start(t);
+
+  sockets[0]!.onclose?.({ code: FULL });
+  t.mock.timers.tick(5_000);
+
+  assert.deepEqual(seen.status, ["full"]);
+  assert.equal(sockets.length, 2);
+});
+
+test("a reply that does not parse rejects its call", async t => {
+  const { sockets, invoke } = start(t);
+  sockets[0]!.greet();
+
+  const answered = invoke("list_machines");
+  sockets[0]!.say(0, 1, 1, "{not json");
+
+  await assert.rejects(answered);
+});
+
+test("a frame that comes in pieces is one frame", async t => {
+  const { bridge, sockets, invoke } = start(t);
+  sockets[0]!.greet();
+  const answered = invoke("agent_file");
+  const whole = encode([0, 1, 1, JSON.stringify("x".repeat(100))]);
+
+  sockets[0]!.say(7, 1, false, whole.slice(0, 40));
+  // Sent again after a lost connection.
+  sockets[0]!.say(7, 1, false, whole.slice(0, 40));
+  bridge.online();
+  sockets[0]!.say(7, 2, true, whole.slice(40));
+
+  assert.equal(await answered, "x".repeat(100));
 });
 
 test("a page over plain HTTP still makes version 4 ids", () => {

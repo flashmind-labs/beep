@@ -25,6 +25,8 @@ pub struct Backend {
 pub(super) enum Why {
     /// The login session ended: the page goes to the login page.
     Ended,
+    /// The session holds as many pages as it may.
+    Full,
 }
 
 /// A page's connection as the page holds it: dropping it closes the socket.
