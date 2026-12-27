@@ -266,6 +266,7 @@ pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits)
         allow_http,
         name: "build-box".into(),
         assets,
+        projects: None,
         limits,
     };
     let server = Server::with_backend(config, backend)
@@ -300,6 +301,7 @@ pub async fn start_again(test: &Test, data: PathBuf, limits: Limits) -> anyhow::
         allow_http: false,
         name: "build-box".into(),
         assets: test.dir.path().join("assets"),
+        projects: None,
         limits,
     };
     let (looking, _) = watch::channel(Vec::new());

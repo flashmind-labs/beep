@@ -11,6 +11,7 @@ use crate::{
     lock,
     process::spawn_env::{self, Scope},
     run::local_socket::{Listener, Stream, connect, is_listening},
+    socket,
 };
 use anyhow::{Context, Result, bail};
 use beep_proto::{
@@ -40,8 +41,8 @@ use tokio_util::{
     codec::{Framed, LengthDelimitedCodec},
 };
 
-/// The host's socket, in the node's folder. The node starts the host
-/// detached for its first terminal and finds it here after a restart.
+/// The host's socket, in the node's folder, or a short one when that path does not fit. The node
+/// starts the host detached for its first terminal and finds it here after a restart.
 const SOCKET: &str = "terminals.sock";
 /// What runs, in the node's folder. When the host died with its
 /// terminals, the next host opens them again as new shells once a node
@@ -113,15 +114,33 @@ impl Peer for Conn {
 /// Runs the host for the node in `dir` until no terminal runs and no node
 /// is connected. Leaves at once when another host listens there.
 pub async fn run(dir: &Path) -> Result<()> {
-    let socket = dir.join(SOCKET);
+    let socket = socket_in(dir);
 
     if is_listening(&socket) {
         log::info!("a terminal host already runs");
         return Ok(());
     }
 
-    let listener = Listener::bind(&socket)?;
+    let listener = listen(&socket, dir)?;
     serve(dir, listener, &Terminals::default()).await
+}
+
+/// Where the host of the node in `dir` listens. An earlier version bound `<dir>/terminals.sock`
+/// wherever the system took it, and Linux takes a few bytes more than the rule here allows: a
+/// host it left is found there.
+fn socket_in(dir: &Path) -> PathBuf {
+    let inside = dir.join(SOCKET);
+
+    if is_listening(&inside) {
+        inside
+    } else {
+        socket::path_for_named(dir, SOCKET)
+    }
+}
+
+fn listen(socket: &Path, dir: &Path) -> Result<Listener> {
+    socket::prepare(socket, dir)?;
+    Listener::bind(socket)
 }
 
 /// Binds a host for the node in `dir` in this process and returns it to
@@ -133,7 +152,7 @@ pub fn in_process(dir: &Path) -> Result<impl Future<Output = Result<()>> + use<>
     }
 
     watch(dir)?;
-    let listener = Listener::bind(&dir.join(SOCKET))?;
+    let listener = listen(&socket_in(dir), dir)?;
     let dir = dir.to_path_buf();
     Ok(async move { serve(&dir, listener, &Terminals::default()).await })
 }
@@ -304,7 +323,7 @@ pub(super) async fn reopen(dir: &Path) {
         log::warn!("could not watch terminal host changes: {error:#}");
     }
 
-    if read_note(dir).is_empty() || is_listening(&dir.join(SOCKET)) {
+    if read_note(dir).is_empty() || is_listening(&socket_in(dir)) {
         return;
     }
 
@@ -366,8 +385,13 @@ async fn relay_in(dir: &Path, link: &mut impl Peer) -> Result<()> {
 /// A hello'd connection to the host for the node in `dir`, starting one
 /// when `start` and none runs; `None` when none runs and not `start`.
 async fn open(dir: &Path, start: bool) -> Result<Option<Conn>> {
-    let socket = dir.join(SOCKET);
-    let stream = match connect(&socket).await {
+    open_at(&socket_in(dir), dir, start).await
+}
+
+async fn open_at(socket: &Path, dir: &Path, start: bool) -> Result<Option<Conn>> {
+    // The hello carries the credentials: a short folder another user made gets no connection.
+    socket::prepare(socket, dir)?;
+    let stream = match connect(socket).await {
         Ok(stream) => stream,
         Err(_) if !start => return Ok(None),
         Err(_) => launch(dir).await?,
@@ -390,7 +414,7 @@ async fn open(dir: &Path, start: bool) -> Result<Option<Conn>> {
 /// connects to it.
 async fn launch(dir: &Path) -> Result<Stream> {
     let _starting = STARTING.lock().await;
-    let socket = dir.join(SOCKET);
+    let socket = socket_in(dir);
 
     if let Ok(stream) = connect(&socket).await {
         return Ok(stream);

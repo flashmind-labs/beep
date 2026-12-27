@@ -71,6 +71,12 @@ docker run -d --restart unless-stopped --hostname build-box \
 - Upgrade by pulling a newer tag. No coding agents are installed: build
   `FROM` this image and add the ones you use.
 
+## Beep in a browser
+
+`beep-web` runs Beep in a container on a server of yours, behind a login. It is
+a device of your mesh, with your projects and coding agents on it.
+[deploy/web](deploy/web/README.md) says how to start it.
+
 ## Phones
 
 The phone app is the desktop app built for iOS and Android. It pairs with a
@@ -126,6 +132,6 @@ crates/node/       beep-node: agents, files, sync and processes
 crates/report/     problem reports
 crates/server/     beep-server
 apps/desktop/      Tauri app for macOS, Windows, iOS and Android
-deploy/            container entrypoints and compose file
+deploy/            container entrypoints and compose files
 scripts/           build helpers
 ```

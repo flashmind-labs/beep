@@ -80,3 +80,22 @@ Disks differ by VM, and that sets most of the spread in `SCALE_ALL`.
 A new scenario is a `tests/e2e/<name>/run.sh` that sources `lib/common.sh`
 and `lib/beep.sh`, calls `fresh_world`, and ends with `summary`; add its name
 to `SCENARIOS` in `e2e.sh`.
+
+## The web version
+
+`tests/e2e/web/run.sh` runs on the local Docker, not on Boat: the web service of
+`deploy/web/compose.yaml` and two `beep-node` containers. It needs `npm ci` in
+`apps/desktop`, Playwright's Chromium and WebKit, and `musl-gcc`. The
+containers find each other through iroh's public discovery and relays.
+
+    tests/e2e/web/run.sh
+
+It checks the login, the join, a project that reaches all three with the same
+`git rev-parse HEAD` and sha256 list, a later commit, a terminal, an agent's 100
+commands with no zombie left, a restart, and then the page itself in both
+engines (`apps/desktop/tests/browser/web-real.spec.ts`). It removes what it
+made, and on a failure keeps the logs in `tests/e2e/.logs/web/`.
+
+- `E2E_WEB_IMAGE`, `E2E_NODE_IMAGE`: use these images instead of building them.
+- `E2E_KEEP=1` leaves the containers running.
+- `E2E_JOBS` (default 8): cargo's jobs.

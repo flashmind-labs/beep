@@ -131,6 +131,57 @@ fn host(dir: &Path) -> AbortOnDropHandle<Result<()>> {
     }))
 }
 
+/// A folder whose path is `length` bytes long, inside `base`.
+#[cfg(target_os = "linux")]
+fn folder_of_length(base: &Path, length: usize) -> PathBuf {
+    let used = base.as_os_str().len() + 1;
+    let folder = base.join("d".repeat(length - used));
+    std::fs::create_dir(&folder).expect("made");
+    folder
+}
+
+/// Linux takes a longer socket path than macOS, so a host of an earlier version listens in a
+/// folder that this one would leave for a short path.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_host_of_an_earlier_version_is_found_in_a_long_folder() {
+    let temp = tempfile::tempdir().expect("a temporary folder");
+
+    for length in [89, 92] {
+        let dir = folder_of_length(temp.path(), length);
+        assert_ne!(socket_in(&dir), dir.join(SOCKET), "nothing listens yet");
+
+        let _earlier = Listener::bind(&dir.join(SOCKET)).expect("it listens");
+
+        assert_eq!(socket_in(&dir), dir.join(SOCKET), "{length}");
+    }
+}
+
+/// The node sends its credentials to whoever answers, so a short folder that others can enter
+/// is refused before anything connects.
+#[tokio::test]
+async fn a_socket_in_a_folder_others_can_enter_is_not_connected_to() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let dir = temp.path().join("node");
+    let shared = temp.path().join("beep");
+    std::fs::create_dir(&shared).expect("made");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).expect("set");
+    let socket = shared.join("t.sock");
+    let _listener = Listener::bind(&socket).expect("it listens");
+
+    let refused = open_at(&socket, &dir, false)
+        .await
+        .map(|conn| conn.is_some());
+
+    let said = format!("{:#}", refused.expect_err("refused"));
+    assert!(
+        said.contains("not a folder only this user can open"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn a_terminal_outlives_the_node_and_replays_what_it_showed() {
     let dir = tempfile::tempdir().expect("a temporary folder");

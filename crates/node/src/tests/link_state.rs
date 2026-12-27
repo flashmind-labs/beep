@@ -47,3 +47,16 @@ fn old_settings_load_and_saving_drops_them() {
     assert!(!saved.contains("webhook_listen"), "{saved}");
     assert!(!saved.contains("server"), "{saved}");
 }
+
+#[test]
+fn a_hosts_search_folder_is_saved_once_and_with_no_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("node");
+    start_search(&dir, "box", &Search::from("/srv/projects")).unwrap();
+    assert_eq!(saved_search(&dir).unwrap(), Search::from("/srv/projects"));
+    assert!(!dir.join(KEY_FILE).exists());
+
+    save_search(&dir, &Search::from("/srv/elsewhere")).unwrap();
+    start_search(&dir, "box", &Search::from("/srv/projects")).unwrap();
+    assert_eq!(saved_search(&dir).unwrap(), Search::from("/srv/elsewhere"));
+}

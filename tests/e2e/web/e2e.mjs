@@ -1,0 +1,171 @@
+// What run.sh checks once the web container is up: it drives the web version's own page in a
+// browser and reads the containers with `docker exec`.
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+const { chromium } = createRequire(new URL("../../../apps/desktop/package.json", import.meta.url))("@playwright/test");
+const { RUN, WEB_CONTAINER: WEB, WEB_PORT, NODE_IMAGE, PASSWORD } = process.env;
+const URL_ = `http://127.0.0.1:${WEB_PORT}`;
+const started = Date.now();
+// `docker cp` makes no folders above what it copies, so it copies a whole `.local`.
+const agentFolder = join(process.env.SCRATCH, "agent");
+mkdirSync(join(agentFolder, "bin"), { recursive: true });
+copyFileSync(new URL("opencode", import.meta.url), join(agentFolder, "bin/opencode"));
+chmodSync(join(agentFolder, "bin/opencode"), 0o755);
+
+const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+/// A container writes its log to both streams.
+const logs = container => {
+  const { stdout, stderr } = spawnSync("docker", ["logs", container], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return stdout + stderr;
+};
+const inside = (container, script) => docker("exec", container, "sh", "-euc", script);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const passed = name => console.log(`ok ${((Date.now() - started) / 1000).toFixed(1)}s  ${name}`);
+
+async function until(what, check, seconds = 90) {
+  const end = Date.now() + seconds * 1000;
+  let last;
+  for (;;) {
+    try {
+      const value = await check();
+      if (value) return value;
+      last = value;
+    } catch (error) {
+      last = error.message ?? error;
+    }
+    if (Date.now() > end) throw new Error(`not within ${seconds}s: ${what}; last: ${JSON.stringify(last)}`);
+    await sleep(500);
+  }
+}
+
+function healthy() {
+  return until("the web container is healthy", () => docker("inspect", "-f", "{{.State.Health.Status}}", WEB) === "healthy", 120);
+}
+
+/// What a folder holds beside `.git` and the sync marker, and the commit it is on.
+function checkout(container, folder) {
+  return inside(container, `cd '${folder}' && git rev-parse HEAD && find . -path ./.git -prune -o -type f ! -name .beep-sync -print | LC_ALL=C sort | while read -r f; do sha256sum "$f"; done`);
+}
+
+function commit(container, folder, script, message) {
+  inside(container, `cd '${folder}' && ${script} && git add -A && git -c user.name=e2e -c user.email=e2e@example.com commit -qm '${message}'`);
+}
+
+const zombies = () => inside(WEB, "ps -eo stat=,ppid=,comm= | awk '$1 ~ /^Z/'");
+
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage();
+  const invoke = (name, args = {}) => page.evaluate(
+    ([name, args]) => window.__TAURI__.core.invoke(name, args).catch(error => { throw new Error(`${name}: ${JSON.stringify(error)}`); }),
+    [name, args],
+  );
+  const open = async () => {
+    await page.goto(URL_);
+    await page.waitForFunction(() => "__TAURI__" in window);
+  };
+
+  await healthy();
+  const code = logs(WEB).match(/use the setup code: (\S+)/)?.[1];
+  if (!code) throw new Error("no setup code in the log");
+  await page.goto(`${URL_}/login`);
+  await page.getByLabel("Setup code").fill(code);
+  await page.getByLabel("New password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Set password" }).click();
+  await page.waitForURL(`${URL_}/`);
+  await page.waitForFunction(() => "__TAURI__" in window);
+  passed("set up and logged in");
+
+  const nodes = {};
+  let machines;
+  let joined = 1;
+  for (const name of ["node-a", "node-b"]) {
+    const ticket = (await invoke("mesh_invite", { kind: "Node", temporary: false })).token;
+    const container = `${RUN}-${name}`;
+    const labels = ["--label", `beep.run=${RUN}`, "--label", "beep.temp=true", "--label", "beep.e2e=web"];
+    docker("volume", "create", ...labels, container);
+    docker("create", "--name", container, "--hostname", name, "--network", `${RUN}_default`, ...labels,
+      "-v", `${container}:/data`, "-e", `BEEP_TICKET=${ticket}`, NODE_IMAGE);
+    // The nodes have the stand-in agent too: the page then always has a device to pick.
+    docker("cp", agentFolder, `${container}:/data/.local`);
+    docker("start", container);
+    joined += 1;
+    // The first join, right after the start, must work: no second ticket.
+    machines = await until(`${name} is online`, async () => {
+      if (logs(container).includes("could not join")) return "failed";
+      const rows = await invoke("list_machines");
+      return rows.filter(row => row.online).length === joined && rows;
+    });
+    if (machines === "failed") throw new Error(`${name} did not join: ${logs(container)}`);
+    nodes[name] = { container };
+  }
+  const webId = machines.find(row => row.name === "web-box").id;
+  for (const [name, node] of Object.entries(nodes)) node.id = machines.find(row => row.name === name)?.id;
+  const [a, b] = [nodes["node-a"], nodes["node-b"]];
+  if (!a.id || !b.id) throw new Error(`no node by its name: ${JSON.stringify(machines.map(row => row.name))}`);
+  passed("two nodes joined the mesh the web made");
+
+  const search = await invoke("machine_search", { machineId: webId });
+  if (JSON.stringify(search).indexOf("/data/projects") < 0) throw new Error(`the web's projects folder is ${JSON.stringify(search)}`);
+  passed("projects go to /data/projects");
+
+  const created = await invoke("create_project", { name: "demo", repository: null, machineIds: [a.id] });
+  const project = created.project;
+  const folderA = created.imported[0].folder;
+  commit(a.container, folderA, "mkdir -p src/deep && echo hello >README.md && echo 'fn main() {}' >src/deep/main.rs && head -c 3000000 /dev/urandom >blob.bin", "First files");
+  passed(`made ${project} on node-a in ${folderA}`);
+
+  const folderB = "/data/demo";
+  await invoke("project_add_to_machine", { project, machineId: b.id, folder: folderB });
+  const folderWeb = "/data/projects/demo";
+  await invoke("project_add_to_machine", { project, machineId: webId, folder: folderWeb });
+  const arrives = async what => {
+    const want = checkout(a.container, folderA);
+    await until(`${what} on node-b`, () => checkout(b.container, folderB) === want);
+    await until(`${what} on the web`, () => checkout(WEB, folderWeb) === want);
+  };
+  await arrives("the project");
+  passed("the project arrived with the same HEAD and files");
+
+  commit(a.container, folderA, "echo more >>README.md && echo new >src/new.txt", "A later change");
+  await arrives("the commit");
+  passed("a commit on node-a arrived");
+
+  // It names folders only.
+  const listed = await invoke("list_machine_folder", { machineId: webId, path: folderWeb });
+  if (!listed.folders.includes("src")) throw new Error(`the web lists ${JSON.stringify(listed)}`);
+  passed("the web lists a folder under /data/projects");
+
+  await invoke("terminal_open", { terminal: { project: "", machineId: webId, name: "e2e", command: "echo from-a-terminal >/data/home/terminal", cwd: folderWeb, cols: 80, rows: 24 } });
+  await until("a terminal of the web ran its command", () => inside(WEB, "cat /data/home/terminal") === "from-a-terminal", 30);
+  passed("a terminal opens on the web");
+
+  await invoke("agent_start", { machineId: webId, agent: "opencode", cwd: folderWeb, prompt: "go" });
+  await until("the agent ran 100 commands", () => inside(WEB, "cat /data/home/commands-run") === "100");
+  await until("no zombie is left", () => zombies() === "", 20);
+  passed("100 finished agent commands left no zombie");
+  const webSession = async () => (await invoke("agent_sessions")).find(row => JSON.stringify(row).includes(webId));
+  const session = await until("the web lists the session", webSession);
+  console.log(`session row: ${JSON.stringify(session)}`);
+
+  const cookie = (await page.context().cookies()).find(c => c.name === "beep_session")?.value;
+  docker("restart", WEB);
+  await healthy();
+  await open();
+  if (page.url() !== `${URL_}/`) throw new Error(`after a restart the page is at ${page.url()}`);
+  const kept = (await page.context().cookies()).find(c => c.name === "beep_session")?.value;
+  if (!cookie || kept !== cookie) throw new Error("the login did not stay");
+  await until("the nodes are online again", async () => (await invoke("list_machines")).filter(row => row.online).length === 3);
+  await until("the session is there again", webSession);
+  await arrives("the project after a restart");
+  passed("a restart kept the login, the mesh and the session");
+
+  const zombie = zombies();
+  if (zombie) throw new Error(`zombies: ${zombie}`);
+  if (logs(WEB).includes("panicked")) throw new Error("a task panicked");
+} finally {
+  await browser.close();
+}

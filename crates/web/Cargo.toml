@@ -12,6 +12,8 @@ anyhow.workspace = true
 argon2.workspace = true
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 beep-app.workspace = true
+# `cli` is on for a build of this crate alone and of the workspace alike: see `main`.
+beep-node = { workspace = true, features = ["cli"] }
 beep-proto = { workspace = true, features = ["logging"] }
 bytes.workspace = true
 futures.workspace = true
@@ -44,6 +46,5 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "test-util"] }
 yawc.workspace = true
 beep-mesh.workspace = true
-beep-node.workspace = true
 iroh.workspace = true
 iroh-tickets.workspace = true

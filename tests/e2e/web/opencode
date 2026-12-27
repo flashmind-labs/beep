@@ -1,0 +1,40 @@
+#!/bin/sh
+# A stand-in coding agent: an `opencode`, which speaks ACP itself, so the node installs nothing
+# for it and no account is signed in to. Each prompt runs 100 commands, half of which leave a
+# child behind that outlives its parent, then answers.
+[ "$1" = acp ] || { echo 1.0.0; exit 0; }
+
+reply() {
+    id=$(printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+    printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"
+}
+
+say() {
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$session" "$1"
+}
+
+session=stand-in-$$
+
+while read -r line; do
+    case "$line" in
+    *'"method":"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
+    *'"method":"session/new"'*) reply "{\"sessionId\":\"$session\"}" ;;
+    *'"method":"session/load"'*)
+        session=$(printf '%s\n' "$line" | sed -nE 's/.*"sessionId":"([^"]*)".*/\1/p')
+        reply '{}' ;;
+    *'"method":"session/prompt"'*)
+        i=0
+        while [ "$i" -lt 100 ]; do
+            if [ $((i % 2)) = 0 ]; then
+                /bin/true </dev/null >/dev/null 2>&1
+            else
+                sh -c 'sleep 0.2 >/dev/null 2>&1 </dev/null &'
+            fi
+            i=$((i + 1))
+        done
+        echo "$i" >>"$HOME/commands-run"
+        say "The stand-in ran $i commands."
+        reply '{"stopReason":"end_turn"}' ;;
+    *'"method":'*'"id":'*|*'"id":'*'"method":'*) reply '{}' ;;
+    esac
+done

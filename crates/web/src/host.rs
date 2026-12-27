@@ -11,6 +11,7 @@ use beep_app::{
     App, Call, Capabilities, Dirs, HostEvent, HostFacts, OpenTarget, Parts, Ran, Reply, Running,
     error::{DesktopError, Result as Answered},
 };
+use beep_node::link::state::{self, Search};
 use beep_proto::watched;
 use serde_json::{Value, json};
 use std::{
@@ -143,6 +144,13 @@ pub(crate) async fn start(
     config: &Config,
 ) -> Result<(Backend, Running, mpsc::UnboundedReceiver<HostEvent>)> {
     let data = config.data.clone();
+    // Where the container puts projects, saved at the first start.
+    if let Some(projects) = &config.projects {
+        let projects = projects.to_str().context("BEEP_WEB_PROJECTS is not text")?;
+        let search = Search::from(projects);
+        state::start_search(&data.join("node"), &config.name, &search)
+            .context("saving the projects folder")?;
+    }
     let home = env::var_os("HOME").map_or_else(|| data.clone(), PathBuf::from);
     let (events, asked) = mpsc::unbounded_channel();
     let (looking, looked_at) = watch::channel(Vec::new());

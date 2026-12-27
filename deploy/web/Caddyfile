@@ -1,0 +1,10 @@
+# The site is BEEP_WEB_URL, the address the server answers for, from deploy/web/.env.
+# Caddy adds no Strict-Transport-Security: the server sends it.
+{$BEEP_WEB_URL} {
+	reverse_proxy beep:47130 {
+		# The server closes a connection that is idle for 75 s: give one up before that.
+		transport http {
+			keepalive 60s
+		}
+	}
+}

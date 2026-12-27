@@ -22,7 +22,8 @@ pub(crate) fn presence_path(dir: &Path) -> PathBuf {
     path_for_named(dir, "presence.sock")
 }
 
-fn path_for_named(dir: &Path, name: &str) -> PathBuf {
+/// The socket `name` of the node in `dir`.
+pub(crate) fn path_for_named(dir: &Path, name: &str) -> PathBuf {
     #[cfg(unix)]
     {
         let tmp = std::env::var_os("TMPDIR").map(PathBuf::from);

@@ -72,7 +72,7 @@ impl Folders {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("a folder");
 
-        for folder in ["home", "bin", "tmp", "assets"] {
+        for folder in ["home", "bin", "tmp", "assets", "projects", "elsewhere"] {
             std::fs::create_dir_all(root.path().join(folder)).expect("made");
         }
 
@@ -136,6 +136,7 @@ fn program(folders: &Folders, udp: SocketAddr) -> Command {
     command
         .env_clear()
         .env("HOME", root.join("home"))
+        .env("SHELL", "/bin/sh")
         .env("TMPDIR", root.join("tmp"))
         .env(
             "PATH",
@@ -145,6 +146,7 @@ fn program(folders: &Folders, udp: SocketAddr) -> Command {
         .env("BEEP_WEB_LISTEN", "127.0.0.1:0")
         .env("BEEP_WEB_ASSETS", root.join("assets"))
         .env("BEEP_WEB_NAME", NAME)
+        .env("BEEP_WEB_PROJECTS", root.join("projects"))
         .env("BEEP_TEST_BIND", udp.to_string())
         .env("BEEP_TEST_NO_INSTALLS", "1")
         .stdout(Stdio::null())
@@ -554,7 +556,7 @@ async fn it_can_start_a_mesh_and_invite_a_node() {
 async fn a_companion_lists_projects_through_it_with_no_other_desktop_online() {
     let mut web = Web::start().await;
     // A checkout on the web's machine, which is a project there is to list.
-    let checkout = web.folders.root.path().join("home/lantern");
+    let checkout = web.folders.root.path().join("projects/lantern");
     let git = |args: &[&str]| {
         let made = Command::new("git")
             .env_clear()
@@ -804,6 +806,64 @@ async fn reset_login_reaches_it_in_a_long_data_folder() {
     // Only the running server ends the sessions at once.
     let refused = web.browser.connect(&web.browser.local(), &web.cookie).await;
     assert_eq!(refused.err(), Some(401));
+}
+
+/// With beep-node's `cli` feature on, the program starts itself to keep its terminals.
+#[tokio::test]
+async fn a_terminal_of_its_own_runs_a_command() {
+    let mut web = Web::start().await;
+    web.call("mesh_invite", json!({ "kind": "Node", "temporary": false }))
+        .await
+        .expect("a mesh");
+    let machines = web.machines(|machines| online(machines, NAME)).await;
+    let id = &named(&machines, NAME).expect("itself")["id"];
+    let work = TempDir::new().expect("a folder");
+
+    let terminal = json!({ "project": "", "machineId": id, "name": "", "cwd": work.path(),
+        "command": "echo ran >out && sleep 60", "cols": 80, "rows": 24 });
+    let opened = web
+        .call("terminal_open", json!({ "terminal": terminal }))
+        .await
+        .expect("a terminal");
+
+    timeout(LIMIT, async {
+        while std::fs::read_to_string(work.path().join("out"))
+            .ok()
+            .as_deref()
+            != Some("ran\n")
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the command ran");
+    // The host that keeps terminals ends by itself once it has none.
+    web.call("terminal_close", json!({ "id": opened["id"] }))
+        .await
+        .expect("closed");
+}
+
+#[tokio::test]
+async fn projects_go_where_the_host_says_until_the_user_chooses() {
+    let mut web = Web::start().await;
+    web.call("mesh_invite", json!({ "kind": "Node", "temporary": false }))
+        .await
+        .expect("a mesh");
+    let machines = web.machines(|machines| online(machines, NAME)).await;
+    let id = named(&machines, NAME).expect("itself")["id"].clone();
+    let root = web.folders.root.path().to_owned();
+    let asked = json!({ "machineId": id });
+
+    let first = web.call("machine_search", asked.clone()).await;
+    assert_eq!(first, Ok(json!(root.join("projects"))));
+
+    let chosen = json!({ "machineId": id, "search": root.join("elsewhere") });
+    web.call("set_machine_search", chosen).await.expect("saved");
+    web.restart().await;
+    web.machines(|machines| online(machines, NAME)).await;
+
+    let kept = web.call("machine_search", asked).await;
+    assert_eq!(kept, Ok(json!(root.join("elsewhere"))));
 }
 
 /// Spends a ticket a desktop minted.

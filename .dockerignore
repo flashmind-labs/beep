@@ -13,6 +13,26 @@ apps/desktop/*
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/icons/
 apps/desktop/src-tauri/sparkle/
+# The web image: the pages' sources and build, and its entrypoint.
+!apps/desktop/package.json
+!apps/desktop/package-lock.json
+!apps/desktop/tsconfig.json
+!apps/desktop/build.mjs
+!apps/desktop/build-plugins.mjs
+!apps/desktop/ghostty/
+!apps/desktop/src/
+!apps/desktop/dist/
+apps/desktop/dist/*.js
+apps/desktop/dist/*.wasm
+apps/desktop/dist/diagrams/
+apps/desktop/dist/pdfjs/
+!apps/diagrams/
+apps/diagrams/node_modules/
+apps/diagrams/assets/mermaid.min.js
+apps/diagrams/assets/*LICENSE*
+!plugins/examples/
+plugins/examples/.*
+!deploy/web/entrypoint.sh
 !deploy/entrypoint.sh
 !deploy/node-entrypoint.sh
 !deploy/onprem/entrypoint.sh

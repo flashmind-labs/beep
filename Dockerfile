@@ -156,6 +156,110 @@ VOLUME /data
 EXPOSE 47120/udp
 ENTRYPOINT ["beep-node-entrypoint"]
 
+# The pages `beep-web` serves. `--target web-dist --output type=local,dest=<dir> .` writes
+# them to <dir>. They are the same for every architecture.
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS web-dist-build
+WORKDIR /src/apps/desktop
+COPY apps/desktop/package.json apps/desktop/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund
+COPY apps/diagrams /src/apps/diagrams
+COPY plugins/examples /src/plugins/examples
+COPY apps/desktop/build.mjs apps/desktop/build-plugins.mjs apps/desktop/tsconfig.json ./
+COPY apps/desktop/ghostty ghostty
+COPY apps/desktop/dist dist
+COPY apps/desktop/src src
+RUN npm run build
+
+FROM scratch AS web-dist
+COPY --from=web-dist-build /src/apps/desktop/dist /
+
+# `beep-web` for the target architecture, cross-compiled on the build machine. It copies only
+# what cargo reads, so a change elsewhere does not build it again. JOBS limits cargo.
+FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie AS web-build
+ARG TARGETARCH
+ARG BUILDARCH
+RUN set -eu; \
+    case "$TARGETARCH" in \
+        amd64) triple=x86_64-unknown-linux-gnu; cross=x86-64; libc=amd64 ;; \
+        arm64) triple=aarch64-unknown-linux-gnu; cross=aarch64; libc=arm64 ;; \
+        *) echo "There is no beep-web for $TARGETARCH." >&2; exit 1 ;; \
+    esac; \
+    echo "export TRIPLE=$triple" >/cross.env; \
+    if [ "$TARGETARCH" != "$BUILDARCH" ]; then \
+        apt-get update; \
+        apt-get install -y --no-install-recommends "gcc-$cross-linux-gnu" "libc6-dev-$libc-cross"; \
+        rm -rf /var/lib/apt/lists/*; \
+        rustup target add "$triple"; \
+        upper=$(echo "$triple" | tr 'a-z-' 'A-Z_'); \
+        lower=$(echo "$triple" | tr '-' '_'); \
+        echo "export CARGO_TARGET_${upper}_LINKER=$cross-linux-gnu-gcc CC_${lower}=$cross-linux-gnu-gcc" >>/cross.env; \
+    fi
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY patches patches
+COPY crates crates
+COPY apps/desktop/src-tauri apps/desktop/src-tauri
+ARG JOBS
+# The package alone, in a target folder no test build shares.
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=beep-web-target-$TARGETARCH,target=/src/target,sharing=locked \
+    . /cross.env \
+    && cargo build --release --locked --package beep-web --target "$TRIPLE" ${JOBS:+--jobs "$JOBS"} \
+    && cp "target/$TRIPLE/release/beep-web" /usr/local/bin/
+
+# Node.js for the target architecture: the agents' adapters need it.
+FROM node:24-trixie-slim AS web-node
+
+# `beep-web` in a container: a device of the mesh with its state, its projects and the agents it
+# installs in the /data volume. It runs as uid 1000 with a read-only root file system. See
+# deploy/web.
+FROM debian:trixie-slim AS web-image
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl git less openssh-client procps ripgrep tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --user-group --no-create-home --home-dir /data/home --shell /bin/bash beep \
+    # A login shell sets PATH anew: put what is installed on the volume back, after the system's.
+    && echo 'PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin"' >/etc/profile.d/beep.sh \
+    # A new named volume takes these folders and their owner from the image.
+    && install -d -o beep -g beep /data /data/beep /data/projects /data/home \
+        /data/home/.local /data/home/.local/bin
+COPY --from=web-node /usr/local/bin/node /opt/node/bin/node
+COPY --from=web-node /usr/local/lib/node_modules/npm /opt/node/lib/node_modules/npm
+COPY --from=web-node /usr/local/LICENSE /opt/node/LICENSE
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /opt/node/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /opt/node/bin/npx \
+    && ln -s /opt/node/bin/node /opt/node/bin/npm /opt/node/bin/npx /usr/local/bin/ \
+    && npm --version
+COPY --from=web-build /usr/local/bin/beep-web /usr/local/bin/
+COPY --from=web-dist / /usr/share/beep-web/
+COPY --chmod=755 deploy/web/entrypoint.sh /usr/local/bin/beep-web-entrypoint
+# The volume's folders come last: what an agent puts there does not stand in for a program the
+# container runs itself.
+ENV HOME=/data/home \
+    XDG_CONFIG_HOME=/data/home/.config \
+    XDG_DATA_HOME=/data/home/.local/share \
+    XDG_STATE_HOME=/data/home/.local/state \
+    XDG_CACHE_HOME=/data/home/.cache \
+    NPM_CONFIG_PREFIX=/data/home/.npm-global \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/data/home/.local/bin:/data/home/.npm-global/bin \
+    LANG=C.UTF-8 \
+    BEEP_WEB_DATA=/data/beep \
+    BEEP_WEB_PROJECTS=/data/projects \
+    BEEP_WEB_ASSETS=/usr/share/beep-web \
+    BEEP_WEB_LISTEN=0.0.0.0:47130
+USER 1000:1000
+WORKDIR /data
+VOLUME /data
+EXPOSE 47130
+STOPSIGNAL SIGTERM
+# The one request that needs no login, which the server does not log.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \
+    CMD /usr/bin/curl -q --noproxy '*' -fsS -o /dev/null "http://127.0.0.1:${BEEP_WEB_LISTEN##*:}/api/login"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/beep-web-entrypoint"]
+
 FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \

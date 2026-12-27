@@ -24,6 +24,8 @@ pub struct Config {
     pub name: String,
     /// The built pages, `apps/desktop/dist`.
     pub assets: PathBuf,
+    /// Where projects go until the user chooses another folder, `BEEP_WEB_PROJECTS`.
+    pub projects: Option<PathBuf>,
     pub limits: Limits,
 }
 
@@ -125,6 +127,7 @@ impl Config {
             allow_http: var("BEEP_WEB_ALLOW_HTTP").as_deref() == Some("1"),
             name: var("BEEP_WEB_NAME").unwrap_or_else(|| NAME.into()),
             assets: assets(var("BEEP_WEB_ASSETS"), source_assets())?,
+            projects: var("BEEP_WEB_PROJECTS").map(Into::into),
             limits: Limits::default(),
         };
         config.check()?;

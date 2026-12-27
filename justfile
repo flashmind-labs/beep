@@ -9,6 +9,14 @@ server_config := ".dev/android-server.toml"
 build-server:
     cargo build --package beep-server
 
+# Build the beep-web container image, deploy/web.
+web-image:
+    docker compose -f deploy/web/compose.yaml build
+
+# Run beep-web in a container on http://localhost:47130; its log has the setup code.
+web-run:
+    docker compose -f deploy/web/compose.yaml up --build
+
 # Run the desktop app from source: an unsigned debug build with the installed
 # Beep's data and mesh, so quit Beep first. `just run apart` starts Beep Dev
 # instead, with its own data and an unpaired key, next to an installed Beep.

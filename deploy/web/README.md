@@ -1,0 +1,252 @@
+# Beep in a browser
+
+A container that is a device of your mesh, behind a login. It syncs your
+projects, runs coding agents and can run commands on every machine of yours.
+
+## Before you start
+
+**Protect its `/data` volume as you protect an SSH key.** It holds the key to
+your machines, your sign-ins and your projects.
+
+- An agent in the container can read and change all of it, the login included,
+  and can reach your network as any program on the server can.
+- On a cloud server, it can also reach the server's metadata service, which can
+  give out the server's own credentials.
+- If somebody takes the key, remove the device on a desktop. That cuts it off.
+- A container has one owner. Each person needs one of their own.
+
+You need Docker 28 or later (older versions can let your local network reach a
+port published to this computer only) and Git.
+
+## Start
+
+1. Get the code. Run all later commands in this folder.
+
+   ```sh
+   git clone https://github.com/flashmind-labs/beep.git
+   cd beep
+   ```
+
+2. Choose who reaches it.
+
+   - **This computer only.** Set nothing.
+   - **A public address.** Put it in `deploy/web/.env`, then see
+     [HTTPS](#https):
+
+     ```sh
+     echo BEEP_WEB_URL=https://beep.example.com >>deploy/web/.env
+     ```
+
+3. Start it. The first build takes some minutes.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml up -d --build
+   ```
+
+4. Read the setup code.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml logs beep | grep "setup code"
+   ```
+
+5. Open `http://localhost:47130`, or your public address. Enter the code and set
+   a password of 12 characters or more. With a public address, also add the
+   authenticator app. Each login then takes a code from it.
+
+The port is open to this computer only. From another computer, use HTTPS or a
+tunnel: `ssh -L 47130:localhost:47130 user@host`.
+
+**Without `BEEP_WEB_URL`, a port you publish has a password only.** Do not
+publish it.
+
+`BEEP_WEB_NAME` in the same file names the device in your mesh (`Beep web` if
+unset). It counts at the first start and at a join.
+
+## Join your devices
+
+On a desktop, open **Machines**, **Add a machine**, **Desktop**, and copy the
+ticket. In the browser, select **Join your devices** and paste it.
+
+To start with no desktop, select **Start here** and add your machines from the
+browser.
+
+## HTTPS
+
+Caddy gets a certificate on its own. Point the DNS name at this server, open
+ports 80 and 443, set `BEEP_WEB_URL` as above, with no port and no path, and
+run:
+
+```sh
+docker compose -f deploy/web/compose.yaml --profile https up -d
+```
+
+Use `--profile https` with each later `up` and `down`. If you set the address
+after you set a password, run [`reset-login`](#forgotten-password).
+
+Your own proxy or tunnel works too. It must:
+
+- forward to `127.0.0.1:47130` with the `Host` and `Origin` headers unchanged,
+- pass the WebSocket at `/socket`, and keep it open for 60 seconds or more
+  without data,
+- close its own idle connections to the server before 75 seconds,
+- limit slow and idle connections from the internet.
+
+## Coding agents
+
+Install them in the browser: **Settings**, **Machines**, then this device. Sign
+in there too: Beep gives you a link, and you paste the code back. The agents and
+their sign-ins stay on the volume. Claude Code and Codex together use about
+1.5 GB.
+
+## SSH keys and Git
+
+The GitHub and Forgejo tokens, API keys and agent accounts in **Settings,
+Credentials** reach this device through the mesh. SSH keys, your Git name and
+an agent's own sign-in do not. Set them here.
+
+Make a key, and print its public part to add at your Git host:
+
+```sh
+docker compose -f deploy/web/compose.yaml exec beep ssh-keygen -t ed25519
+docker compose -f deploy/web/compose.yaml exec beep cat /data/home/.ssh/id_ed25519.pub
+```
+
+Connect once to each host, compare the fingerprint with the one the host
+publishes, and answer `yes`:
+
+```sh
+docker compose -f deploy/web/compose.yaml exec beep ssh -T git@github.com
+```
+
+```sh
+docker compose -f deploy/web/compose.yaml exec beep git config --global user.name "Your Name"
+docker compose -f deploy/web/compose.yaml exec beep git config --global user.email you@example.com
+```
+
+## More tools
+
+The image has git, OpenSSH, ripgrep, curl and Node.js, and no compiler. The root
+file system is read-only, and programs install under `/data`. Add what your
+projects need in an image on top of it, with two files of your own.
+
+`deploy/web/Dockerfile.tools`:
+
+```dockerfile
+FROM beep-web
+USER root
+RUN apt-get update && apt-get install -y build-essential && rm -rf /var/lib/apt/lists/*
+USER 1000:1000
+```
+
+`deploy/web/tools.yaml`:
+
+```yaml
+services:
+  beep:
+    image: beep-web-tools
+    build: !override
+      context: .
+      dockerfile: Dockerfile.tools
+```
+
+Build Beep, then your image on it:
+
+```sh
+docker compose -f deploy/web/compose.yaml build beep
+docker compose -f deploy/web/compose.yaml -f deploy/web/tools.yaml up -d --build
+```
+
+Give both `-f` files to each later `up`, or Beep starts without your tools.
+
+## Update
+
+```sh
+git pull
+docker compose -f deploy/web/compose.yaml up -d --build
+```
+
+With tools of your own, run the two commands of [More tools](#more-tools) after
+`git pull` instead.
+
+## Backup
+
+A backup is as sensitive as the volume. These commands write it to your home
+folder, readable by you only. Keep it out of the repository.
+
+```sh
+docker compose -f deploy/web/compose.yaml stop
+(umask 077; docker run --rm -v beep-web_beep:/data:ro debian:trixie-slim tar -C /data -cz . >~/beep-web-$(date +%F).tar.gz)
+docker compose -f deploy/web/compose.yaml start
+```
+
+## Restore
+
+This replaces what is in the volume. **Never run two containers on one copy:**
+they are one device to the mesh.
+
+1. Remove the container.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml down
+   ```
+
+2. Remove the volume.
+
+   ```sh
+   docker volume rm beep-web_beep
+   ```
+
+3. Make it again, empty.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml create beep
+   ```
+
+4. Unpack the backup into it, owners kept. Use your file's date.
+
+   ```sh
+   docker run --rm -i -v beep-web_beep:/data debian:trixie-slim tar -C /data -xzp --numeric-owner <~/beep-web-2027-01-31.tar.gz
+   ```
+
+5. Start it.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml up -d
+   ```
+
+A folder of the host can take the place of the volume. It must belong to user
+1000: `sudo chown -R 1000:1000 <folder>`.
+
+## Stop and remove
+
+`docker compose -f deploy/web/compose.yaml down` removes the container and keeps
+the volume. **`down -v` also deletes the volume, and with it the key to your
+machines, your sign-ins and every project copy there.** Then remove the device
+on a desktop.
+
+## Forgotten password
+
+```sh
+docker compose -f deploy/web/compose.yaml exec beep beep-web reset-login
+```
+
+It ends every login and prints a new setup code.
+
+## A lost or stolen container
+
+1. On a desktop, open **Settings**, **Machines**, select the container and
+   choose **Remove this machine**. This cuts its key off.
+2. Replace the tokens and API keys in **Settings, Credentials**.
+3. Remove its SSH key where you added it, and sign out its coding agents in
+   their accounts.
+
+The container keeps its copy of your projects.
+
+## Limits
+
+- One owner: one password, no other users.
+- The web version has no plugins, Syncthing, port forwarding, desktop control or
+  autostart.
+- A saved file is a download. Folders and several files at once do not download.
+- No mesh port is published. Connections that cannot go direct use iroh's
+  relays.

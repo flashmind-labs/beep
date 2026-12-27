@@ -13,6 +13,16 @@ fn main() -> Result<()> {
 
     let arguments: Vec<String> = env::args().skip(1).collect();
     beep_proto::logging::start("info,iroh=warn", true, None)?;
+    // With beep-node's `cli` feature, which this crate turns on so that no build differs from
+    // another, the node keeps its terminals in a process of their own: this program again.
+    #[cfg(unix)]
+    if let [command, flag, dir] = arguments.as_slice()
+        && command == "pty-host"
+        && flag == "--dir"
+    {
+        return tokio::runtime::Runtime::new()?
+            .block_on(beep_node::run_terminal_host(dir.as_ref()));
+    }
     let config = Config::from_env()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

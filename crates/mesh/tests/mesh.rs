@@ -9,6 +9,7 @@ use beep_mesh::{
 use beep_proto::node::{LinkRx, LinkTx, Open, Opened, link};
 use beep_proto::watched;
 use futures::StreamExt;
+use iroh::address_lookup::{AddressLookup, EndpointInfo, Error as LookupError, Item as LookupItem};
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
@@ -1534,4 +1535,103 @@ fn on_stream(mesh: &Mesh, handler: StreamHandler) {
             tokio::spawn(handler(stream));
         }
     });
+}
+
+/// An address lookup that finds nothing the first `missing` times it is asked, as the public one
+/// does for a device that has only just started.
+#[derive(Debug)]
+struct Late {
+    missing: usize,
+    found: EndpointInfo,
+    asked: Arc<AtomicUsize>,
+}
+
+impl AddressLookup for Late {
+    fn resolve(
+        &self,
+        _: EndpointId,
+    ) -> Option<futures::stream::BoxStream<'static, Result<LookupItem, LookupError>>> {
+        let found = (self.asked.fetch_add(1, Ordering::SeqCst) >= self.missing)
+            .then(|| Ok(LookupItem::new(self.found.clone(), "late", None)));
+
+        Some(futures::stream::iter(found).boxed())
+    }
+}
+
+/// A short ticket of `from`, which names only its id, redeemed on `endpoint`.
+async fn redeem_short(from: &Dev, endpoint: Endpoint) -> Result<Mesh, MeshError> {
+    let ticket = from
+        .mesh
+        .invite(DeviceKind::Node, Duration::from_secs(3600))
+        .await
+        .expect("ticket");
+    let invite: Invitation = ShortTicket::from(&ticket)
+        .encode_string()
+        .parse()
+        .expect("reads");
+    let dir = TempDir::new().expect("temp dir");
+
+    timeout(LIMIT, Mesh::join(dir.path(), endpoint, invite, "Box"))
+        .await
+        .expect("the join ends")
+}
+
+async fn bind_with(lookup: Late) -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .transport_config(transport_config())
+        .address_lookup(lookup)
+        .bind()
+        .await
+        .expect("endpoint binds")
+}
+
+#[tokio::test]
+async fn a_join_waits_for_a_desktop_that_has_not_published_its_address() {
+    let studio = create("Studio").await;
+    let asked = Arc::new(AtomicUsize::new(0));
+    let lookup = Late {
+        missing: 2,
+        found: studio.router.endpoint().addr().into(),
+        asked: asked.clone(),
+    };
+
+    let joined = redeem_short(&studio, bind_with(lookup).await).await;
+
+    assert!(joined.is_ok(), "{:?}", joined.err());
+    assert!(asked.load(Ordering::SeqCst) >= 3);
+}
+
+#[tokio::test]
+async fn a_join_that_never_finds_the_desktop_says_so() {
+    let studio = create("Studio").await;
+    let lookup = Late {
+        missing: usize::MAX,
+        found: studio.router.endpoint().addr().into(),
+        asked: Arc::default(),
+    };
+    let started = Instant::now();
+
+    let joined = redeem_short(&studio, bind_with(lookup).await).await;
+
+    let Err(error) = joined else {
+        panic!("joined with no desktop to find");
+    };
+    let said = error.to_string();
+    assert!(said.contains("No addressing information"), "{said}");
+    assert!(started.elapsed() >= Duration::from_secs(10), "{said}");
+}
+
+#[tokio::test]
+async fn a_join_with_no_way_to_look_up_the_desktop_fails_at_once() {
+    let studio = create("Studio").await;
+    let started = Instant::now();
+
+    let joined = redeem_short(&studio, bind(&SecretKey::generate()).await).await;
+
+    let Err(error) = joined else {
+        panic!("joined with no desktop to find");
+    };
+    let said = error.to_string();
+    assert!(said.contains("No addressing information"), "{said}");
+    assert!(started.elapsed() < Duration::from_secs(5), "{said}");
 }

@@ -1,0 +1,73 @@
+# Beep in a browser. README.md in this folder says how to use it.
+name: beep-web
+services:
+  beep:
+    build:
+      context: ../..
+      target: web-image
+    # Built on this machine. To use a published image, name it here and remove `build`.
+    image: beep-web
+    restart: unless-stopped
+    ports:
+      # This machine only. Others reach it through HTTPS: see the caddy service.
+      - "127.0.0.1:${BEEP_WEB_PORT:-47130}:47130"
+    volumes:
+      - beep:/data
+    # From deploy/web/.env, see README.md. Empty is unset.
+    environment:
+      BEEP_WEB_URL: ${BEEP_WEB_URL:-}
+      BEEP_WEB_NAME: ${BEEP_WEB_NAME:-}
+    read_only: true
+    tmpfs:
+      - /tmp:exec,mode=1777,size=1g
+    # Room for builds and agents, and an end to a runaway one.
+    pids_limit: 4096
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 15s
+
+  # HTTPS with a certificate Caddy gets on its own: `docker compose --profile https up -d`.
+  # The https profile does not start without the public address. Compose names this service when
+  # it stops the `up`.
+  set-BEEP_WEB_URL-in-env:
+    profiles: [https]
+    image: caddy:2
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      BEEP_WEB_URL: ${BEEP_WEB_URL:-}
+    entrypoint: [sh, -c]
+    command:
+      - |
+        case "$$BEEP_WEB_URL" in
+          https://*/*) ;;
+          https://?*) exit 0 ;;
+        esac
+        echo "The https profile needs BEEP_WEB_URL=https://your.host.name, with no path, in deploy/web/.env." >&2
+        exit 1
+
+  caddy:
+    profiles: [https]
+    depends_on:
+      set-BEEP_WEB_URL-in-env:
+        condition: service_completed_successfully
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "${BEEP_HTTP_PORT:-80}:80"
+      - "${BEEP_HTTPS_PORT:-443}:443"
+    environment:
+      BEEP_WEB_URL: ${BEEP_WEB_URL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  beep:
+  caddy-data:
+  caddy-config:

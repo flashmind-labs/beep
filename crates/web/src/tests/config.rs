@@ -8,6 +8,7 @@ fn config(url: Option<&str>, allow_http: bool) -> Config {
         allow_http,
         name: NAME.into(),
         assets: PathBuf::new(),
+        projects: None,
         limits: Limits::default(),
     }
 }
