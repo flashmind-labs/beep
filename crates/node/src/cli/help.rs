@@ -12,7 +12,7 @@ use crate::Cli;
 const GROUPS: &[(&str, &[&str])] = &[
     ("Mesh", &["mesh join", "mesh devices", "mesh leave"]),
     ("Agents", &["sessions", "hooks"]),
-    ("Service", &["run", "service", "update"]),
+    ("Service", &["run", "service", "update", "restored"]),
     ("Diagnostics", &["status", "logs", "report", "env", "id"]),
     ("Other", &["version"]),
 ];

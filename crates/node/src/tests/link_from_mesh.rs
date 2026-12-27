@@ -557,11 +557,12 @@ impl RealNode {
         self.home.join("notes")
     }
 
+    /// Whether it syncs `project`: one it dropped stays listed for a while, as paused.
     fn lists(&self, project: &str) -> bool {
         self.syncs
             .status()
             .iter()
-            .any(|status| status.name == project)
+            .any(|status| status.name == project && !status.paused)
     }
 
     async fn stop(self) {

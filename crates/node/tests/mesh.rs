@@ -1309,7 +1309,11 @@ async fn a_node_the_record_drops_stops_syncing_and_keeps_its_files() {
         .expect("the record goes");
     let conn_b = pair.desktop.reach(pair.b.id).await;
     timeout(LIMIT, async {
-        while proj_status(&conn_b).await.is_some() {
+        // A dropped project stays listed for a while, as paused.
+        while proj_status(&conn_b)
+            .await
+            .is_some_and(|status| !status.paused)
+        {
             tokio::task::yield_now().await;
         }
     })
@@ -1321,7 +1325,11 @@ async fn a_node_the_record_drops_stops_syncing_and_keeps_its_files() {
     fs::remove_file(pair.a_folder.join("from-b.txt")).expect("a file goes");
     let conn_a = pair.desktop.reach(pair.a.id).await;
     timeout(LIMIT, async {
-        while proj_status(&conn_a).await.is_some() {
+        // A dropped project stays listed for a while, as paused.
+        while proj_status(&conn_a)
+            .await
+            .is_some_and(|status| !status.paused)
+        {
             tokio::task::yield_now().await;
         }
     })
