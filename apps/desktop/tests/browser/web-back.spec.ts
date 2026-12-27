@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openWeb, PHONE_AGENT, session } from "./web-env.ts";
+import { asked, openWeb, PHONE_AGENT, session } from "./web-env.ts";
 
 const title = (page: Page) => page.locator("#title");
 const open = (page: Page, target: unknown) => page.evaluate(target => window.__navigation.open(target as Parameters<typeof window.__navigation.open>[0]), target);
@@ -409,7 +409,9 @@ test("a tab waits for its session's own machine after another machine has listed
 
 test("a tab shows its first page while it looks for a session", async ({ page }) => {
   await openWeb(page, { center_pending: address, agent_sessions: [], agent_session_find: null, center_home: { machines: [], projects: [], running: [], needs_you: [] } });
-  await expect(title(page)).toHaveText("Home", { timeout: 3000 });
+  // Said once the first page is drawn.
+  await expect.poll(() => asked(page), { timeout: 3000 }).toContain("startup_stages");
+  await expect(title(page)).toHaveText("Home");
   // A page the person went to meanwhile stays.
   await open(page, "instructions");
   await page.evaluate(row => {
