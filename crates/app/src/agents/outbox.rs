@@ -119,11 +119,12 @@ pub struct Attach {
 }
 
 /// Why a message fails whose files were still being read when Beep quit.
-const READING_LOST: &str = "Beep quit while its files were read. Edit it to get its words back.";
+const READING_LOST: &str = "Beep quit while its files were read. Edit it to get its words back, \
+     then add the pictures again.";
 
 /// Why a message fails whose window closed or reloaded while it read the files.
-const READING_CLOSED: &str =
-    "The page closed while its files were read. Edit it to get its words back.";
+const READING_CLOSED: &str = "The page closed while its files were read. Edit it to get its words back, then add the \
+     pictures again.";
 
 /// Why a message fails that was resuming its session when Beep quit.
 const RESUME_DOUBT: &str =
@@ -540,6 +541,8 @@ pub(crate) struct Held {
 
 impl Held {
     fn from_messages(mut messages: Vec<Message>) -> Self {
+        // What was being read is lost: with no words either, there is nothing to give back.
+        messages.retain(|m| m.state != Stage::Reading || !m.bare());
         let mut doubtful: Vec<SessionKey> = Vec::new();
         for message in &mut messages {
             if message.state == Stage::Reading {
@@ -1278,19 +1281,23 @@ impl Held {
     }
 
     /// The page in `window` is gone, and with it the files it was reading: their messages
-    /// fail with their words kept, and those behind them go. What changed in each session,
+    /// fail with their words kept, or go when they have none, and those behind them go. What changed in each session,
     /// and whether it needs a flusher started.
     pub(crate) fn closed(&mut self, window: &str) -> Vec<(SessionKey, Changed, bool)> {
-        let lost: Vec<(u64, SessionKey)> = self
+        let lost: Vec<(u64, SessionKey, bool)> = self
             .messages
             .iter()
             .filter(|m| m.state == Stage::Reading && m.window == window)
-            .map(|m| (m.id, m.key()))
+            .map(|m| (m.id, m.key(), m.bare()))
             .collect();
 
         lost.into_iter()
-            .filter_map(|(id, key)| {
-                let changed = self.refused(id, READING_CLOSED.into())?;
+            .filter_map(|(id, key, bare)| {
+                let changed = if bare {
+                    self.take(id).ok()?.1
+                } else {
+                    self.refused(id, READING_CLOSED.into())?
+                };
                 let flusher =
                     self.next_to_send(&key).is_some() && self.flushing.insert(key.clone());
                 Some((key, changed, flusher))

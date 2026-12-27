@@ -34,11 +34,12 @@ pub struct Settings {
     option_taps: bool,
 }
 
-pub fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -> Settings {
+pub async fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -> Settings {
+    let name = fleet.name().await;
     let facts = app.facts();
 
     Settings {
-        name: fleet.name(),
+        name,
         version: facts.version.clone(),
         autostart: (facts.autostart)(),
         agent_notices: prefs.agent_notices(),

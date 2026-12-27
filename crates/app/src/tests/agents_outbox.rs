@@ -572,6 +572,37 @@ fn a_window_completes_and_cancels_only_its_own_message() {
     assert_eq!(texts(&outbox, "s1"), ["theirs"]);
 }
 
+/// The pictures a window was reading are lost with it, and a message of pictures alone has
+/// nothing to give back.
+#[test]
+fn a_row_with_no_words_goes_with_the_window_or_the_app_that_read_it() {
+    let (dir, kept, outbox) = outbox();
+    outbox.with(|held| held.push(&key("s1"), reading("", "t1")));
+    outbox.with(|held| held.push(&key("s1"), reading("words", "t2")));
+
+    let failed = outbox.with(|held| held.closed("tab-1"));
+
+    let rows = &failed.last().expect("changed").1.rows;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].text, "words");
+    assert!(
+        rows[0]
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("pictures"))
+    );
+
+    outbox.with(|held| held.push(&key("s2"), reading("", "t3")));
+    outbox.sync();
+    drop(outbox);
+    let again = Outbox::load(kept, dir.path().join("cache"), runtime());
+
+    assert!(again.read(|held| held.rows(&key("s2"))).is_empty());
+    let rows = again.read(|held| held.rows(&key("s1")));
+    assert_eq!(rows.len(), 1);
+    assert!(READING_LOST.contains("pictures"));
+}
+
 #[tokio::test]
 async fn a_resume_with_no_words_resumes_and_applies_the_pick_and_sends_nothing() {
     let (_dir, _, outbox) = outbox();

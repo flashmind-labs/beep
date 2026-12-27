@@ -176,7 +176,7 @@ commands! {
     fleet::phone::mobile_paired(fleet) async,
     fleet::phone::mobile_pair(fleet, ticket, name) async,
     fleet::phone::mobile_network_changed(fleet) async,
-    settings::app::settings(app, prefs, fleet),
+    settings::app::settings(app, prefs, fleet) async,
     settings::app::set_save_folder(prefs, folder),
     settings::app::use_downloads(prefs),
     settings::app::set_agent_notices(prefs, enabled),

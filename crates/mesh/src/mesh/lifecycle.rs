@@ -121,22 +121,43 @@ impl Mesh {
         invite: impl Into<Invitation>,
         name: &str,
     ) -> Result<Mesh, MeshError> {
-        let invite = Into::<Invitation>::into(invite);
-        let dir = dir.to_owned();
         let me = endpoint.id();
+        // A device that was removed has nothing to keep.
+        let lone = move |devices: &Devices| {
+            !devices.is_member(me) || devices.members().iter().all(|d| d.id == me)
+        };
+        Self::join_replacing(dir, endpoint, invite.into(), name, lone).await
+    }
+
+    /// As `join_replacing_lone`, for a device the mesh in `dir` holds as a node: what that
+    /// mesh holds is its owner's, so nothing of it is kept, whatever devices it has.
+    pub async fn join_replacing_node(
+        dir: &Path,
+        endpoint: Endpoint,
+        invite: impl Into<Invitation>,
+        name: &str,
+    ) -> Result<Mesh, MeshError> {
+        let me = endpoint.id();
+        let node = move |devices: &Devices| !devices.is_desktop(me);
+        Self::join_replacing(dir, endpoint, invite.into(), name, node).await
+    }
+
+    /// Joins in place of the mesh in `dir`, when `leaves` says that one may be left.
+    async fn join_replacing(
+        dir: &Path,
+        endpoint: Endpoint,
+        invite: Invitation,
+        name: &str,
+        leaves: impl Fn(&Devices) -> bool + Send + 'static,
+    ) -> Result<Mesh, MeshError> {
+        let dir = dir.to_owned();
         {
             let dir = dir.clone();
             blocking(move || {
                 Core::recover(&dir)?;
 
                 match Core::load(&dir)? {
-                    // A device that was removed has nothing to keep.
-                    Some(devices)
-                        if devices.is_member(me)
-                            && devices.members().iter().any(|d| d.id != me) =>
-                    {
-                        Err(MeshError::NotLone)
-                    }
+                    Some(devices) if !leaves(&devices) => Err(MeshError::NotLone),
                     _ => Ok(()),
                 }
             })

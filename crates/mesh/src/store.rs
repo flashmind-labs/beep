@@ -54,6 +54,32 @@ fn remove_if_present(dir: &Path) -> Result<(), MeshError> {
     }
 }
 
+/// A name for a forgotten mesh's files that nothing has yet.
+fn free_gone(dir: &Path) -> PathBuf {
+    let mut gone = dir.join(GONE);
+    for number in 1.. {
+        if !gone.exists() {
+            break;
+        }
+        gone = dir.join(format!("{GONE}.{number}"));
+    }
+
+    gone
+}
+
+/// Takes the mesh a swap left aside out of the way: deleted, or, when a file in it cannot be,
+/// moved among the forgotten ones. Left where it is, it would stop the next swap, or be put
+/// back in place of a mesh forgotten since.
+fn drop_aside(dir: &Path) -> Result<(), MeshError> {
+    let aside = dir.join(ASIDE);
+    if let Err(e) = remove_if_present(&aside) {
+        warn!("could not delete {}: {e}", aside.display());
+        fs::rename(&aside, free_gone(dir))?;
+    }
+
+    Ok(())
+}
+
 /// Deletes what forgotten meshes left. What cannot be deleted now, such as a file a scanner
 /// holds on Windows, stops nothing and stays for the next open.
 fn sweep_gone(dir: &Path) {
@@ -147,8 +173,8 @@ impl Core {
         if !live.join("devices.bin").exists() {
             remove_if_present(&live)?;
             fs::rename(&aside, &live)?;
-        } else {
-            remove_if_present(&aside)?;
+        } else if let Err(e) = drop_aside(dir) {
+            warn!("an old mesh stays aside: {e}");
         }
 
         sync_dir(dir)?;
@@ -180,7 +206,10 @@ impl Core {
 
         match started {
             Ok(core) => {
-                remove_if_present(&aside)?;
+                // The new mesh is on disk: nothing here undoes the join.
+                if let Err(e) = drop_aside(dir) {
+                    warn!("an old mesh stays aside: {e}");
+                }
                 sync_dir(dir)?;
                 Ok(core)
             }
@@ -200,7 +229,7 @@ impl Core {
     pub(crate) fn forget(dir: &Path) -> Result<(), MeshError> {
         // First, so a crash from here on cannot put one of them back.
         remove_if_present(&dir.join(OLD_MESH_DIR))?;
-        remove_if_present(&dir.join(ASIDE))?;
+        drop_aside(dir)?;
         Self::retire(dir)?;
         sweep_gone(dir);
         sync_dir(dir)?;
@@ -211,15 +240,8 @@ impl Core {
     /// the next mesh made here.
     pub(crate) fn retire(dir: &Path) -> Result<(), MeshError> {
         sweep_gone(dir);
-        let mut gone = dir.join(GONE);
-        for number in 1.. {
-            if !gone.exists() {
-                break;
-            }
-            gone = dir.join(format!("{GONE}.{number}"));
-        }
 
-        match fs::rename(dir.join(MESH_DIR), gone) {
+        match fs::rename(dir.join(MESH_DIR), free_gone(dir)) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => sync_dir(dir)?,
         }

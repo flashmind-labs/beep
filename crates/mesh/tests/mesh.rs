@@ -312,6 +312,54 @@ async fn a_lone_device_leaves_its_mesh_for_another() {
     assert_eq!(again.devices().len(), 2);
 }
 
+/// As a scanner holding a file does on Windows, a folder here cannot be deleted: the old mesh
+/// is left beside it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_mesh_that_cannot_be_deleted_fails_no_join() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let studio = create("Studio").await;
+    let ticket = studio
+        .mesh
+        .invite(DeviceKind::Desktop, Duration::from_secs(3600))
+        .await
+        .expect("ticket");
+    let (key, dir) = create("Laptop").await.stop().await;
+    let held = dir.path().join("mesh2").join("held");
+    std::fs::create_dir(&held).expect("made");
+    std::fs::write(held.join("file"), b"open elsewhere").expect("written");
+    let mode = |folder: &std::path::Path, mode| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).expect("set")
+    };
+    mode(&held, 0o500);
+
+    let joined = Mesh::join_replacing_lone(dir.path(), bind(&key).await, &ticket, "Laptop").await;
+
+    // Where the folder is now, so that the test's own can go.
+    let held: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read")
+        .map(|entry| entry.expect("an entry").path().join("held"))
+        .filter(|held| held.exists())
+        .collect();
+    let mesh = joined.expect("joins");
+    mesh.close().await.expect("closes");
+    let again = Mesh::open(dir.path(), bind(&key).await)
+        .await
+        .expect("opens")
+        .expect("in a mesh");
+    assert_eq!(again.devices().len(), 2);
+    again.close().await.expect("closes");
+    assert!(
+        !dir.path().join("mesh2.old").exists(),
+        "out of the next swap's way"
+    );
+    Mesh::forget(dir.path()).await.expect("left");
+    for folder in held {
+        mode(&folder, 0o700);
+    }
+}
+
 #[tokio::test]
 async fn a_device_with_company_does_not_leave_its_mesh() {
     let studio = create("Studio").await;

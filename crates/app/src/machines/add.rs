@@ -168,7 +168,7 @@ pub async fn mesh_join(
         .parse::<Invitation>()
         .map_err(|e| DesktopError::BadRequest(e.to_string()))?;
 
-    match fleet.join(invite, &fleet.name()).await {
+    match fleet.join(invite, &fleet.name().await).await {
         Err(DesktopError::Mesh(MeshError::Refused(_))) => {
             Err(DesktopError::BadRequest(USED.into()))
         }

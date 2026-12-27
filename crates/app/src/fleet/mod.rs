@@ -59,6 +59,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(desktop)]
+use tokio::task::spawn_blocking;
 use tokio::{sync::watch, time::timeout};
 
 pub type AsyncMutex<T> = tokio::sync::Mutex<T>;
@@ -79,6 +81,10 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const CLOSE_WAIT: Duration = Duration::from_millis(300);
 
+/// The longest a read of this computer's name is waited for.
+#[cfg(desktop)]
+const NAME_LIMIT: Duration = Duration::from_secs(2);
+
 /// The longest name a machine can be given, in characters.
 const MAX_MACHINE_NAME: usize = 64;
 
@@ -93,6 +99,12 @@ fn is_desktop(mesh: &Mesh, device: EndpointId) -> bool {
     mesh.devices()
         .iter()
         .any(|status| status.device.id == device && status.device.kind == DeviceKind::Desktop)
+}
+
+/// Whether `mesh` holds `device` as a node.
+#[cfg(desktop)]
+fn is_node(mesh: &Mesh, device: EndpointId) -> bool {
+    mesh.is_member(device) && !is_desktop(mesh, device)
 }
 
 /// Closes `mesh` once the other handles are gone, waiting at most `wait`
@@ -182,6 +194,9 @@ pub struct Fleet {
     dir: PathBuf,
     #[cfg(desktop)]
     name: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The name read last, for when reading it takes too long.
+    #[cfg(desktop)]
+    last_name: Mutex<String>,
     /// The embedded node's links. A phone is a mesh observer and runs no node.
     #[cfg(desktop)]
     peers: Peers,
@@ -237,6 +252,7 @@ impl Fleet {
             reach,
             endpoint,
             dir: dir.to_owned(),
+            last_name: Mutex::new(name.to_owned()),
             name: {
                 let name = name.to_owned();
                 Arc::new(move || name.clone())
@@ -377,11 +393,11 @@ impl Fleet {
     /// does not work at all and starts over too.
     #[cfg(desktop)]
     async fn kept_mesh(&self) -> std::result::Result<Mesh, beep_mesh::MeshError> {
-        let name = self.name();
+        let name = self.name().await;
         let open = || mesh::open_or_create(&self.dir, &self.endpoint, &name);
         let kept = open().await?;
 
-        if !kept.is_member(self.me) || is_desktop(&kept, self.me) {
+        if !is_node(&kept, self.me) {
             carry::end(&self.dir);
             return Ok(kept);
         }
@@ -409,59 +425,76 @@ impl Fleet {
     /// elsewhere in the app past `CLOSE_WAIT`.
     ///
     /// A ticket for a node is refused: this device goes back to a mesh of its own. One
-    /// that an earlier version left as a node leaves that mesh before it joins.
+    /// that an earlier version left as a node leaves that mesh only for a ticket that works.
     #[cfg(desktop)]
     pub async fn join(&self, invite: impl Into<Invitation>, name: &str) -> Result<()> {
         let _one = self.joining.lock().await;
         // A removed desktop still needs its saved mesh so the join can replace it.
-        let mut old = self.ready().await.or_else(|error| {
+        let old = self.ready().await.or_else(|error| {
             self.mesh()
                 .filter(|mesh| !mesh.is_member(self.me))
                 .ok_or(error)
         })?;
-        // A node has nothing to carry over: what its mesh holds is another device's.
-        if old.is_member(self.me) && !is_desktop(&old, self.me) {
-            self.detach().await;
-            self.start_over(old).await?;
-            old = self.ready().await?;
+        // A node has nothing to carry over: what its mesh holds is another device's. What an
+        // earlier version carried and never set still waits, and no mark is made: a join cut
+        // short before the swap leaves the node as it was.
+        let node = is_node(&old, self.me);
+        if !node {
+            // A mesh that removed this Mac has nothing to keep.
+            if old.is_member(old.me()) && old.devices().len() > 1 {
+                return Err(DesktopError::BadRequest(
+                    "this computer is in a mesh with other devices".into(),
+                ));
+            }
+            // On disk first, so a crash after the swap still brings them along.
+            carry::save(&self.dir, &old.scan(""))?;
+            carry::begin(&self.dir)?;
         }
-        // A mesh that removed this Mac has nothing to keep.
-        if old.is_member(old.me()) && old.devices().len() > 1 {
-            return Err(DesktopError::BadRequest(
-                "this computer is in a mesh with other devices".into(),
-            ));
+        let joined = self.swap(old, node, invite.into(), name).await;
+        // A node's mesh that could not be left keeps the mark: the next start tries again.
+        if self.mesh().is_some_and(|mesh| !is_node(&mesh, self.me)) {
+            carry::end(&self.dir);
         }
-        // On disk first, so a crash after the swap still brings them along.
-        carry::save(&self.dir, &old.scan(""))?;
-        carry::begin(&self.dir)?;
-        let joined = self.swap(old, invite.into(), name).await;
-        carry::end(&self.dir);
         joined
     }
 
-    /// Trades `old`, this device's own mesh, for the one `invite` names.
+    /// Trades `old`, this device's own mesh or, when `node`, one that holds it as a node, for
+    /// the one `invite` names.
     #[cfg(desktop)]
-    async fn swap(&self, old: Mesh, invite: Invitation, name: &str) -> Result<()> {
+    async fn swap(&self, old: Mesh, node: bool, invite: Invitation, name: &str) -> Result<()> {
         let peers = &self.peers;
+        // What a node had waiting is from before this join, and outlasts its failure.
+        let drop_carried = || {
+            if !node {
+                carry::discard(&self.dir);
+            }
+        };
         self.detach().await;
 
         if let Err(in_use) = self.close_or_keep(old).await {
-            carry::discard(&self.dir);
+            drop_carried();
             return Err(in_use);
         }
 
-        let joined =
-            Mesh::join_replacing_lone(&self.dir, self.endpoint.clone(), invite, name).await;
+        let endpoint = self.endpoint.clone();
+        let joined = if node {
+            Mesh::join_replacing_node(&self.dir, endpoint, invite, name).await
+        } else {
+            Mesh::join_replacing_lone(&self.dir, endpoint, invite, name).await
+        };
         let new = match joined {
             Ok(new) => new,
             Err(e) => {
                 // Nothing changed on disk: the old mesh opens again.
-                carry::discard(&self.dir);
+                drop_carried();
                 self.open().await;
                 return Err(e.into());
             }
         };
         if !is_desktop(&new, self.me) {
+            if let Err(e) = carry::begin(&self.dir) {
+                log::warn!("a node's mesh is not marked to be left: {e}");
+            }
             self.start_over(new).await?;
             return Err(DesktopError::BadRequest(NODE_TICKET.into()));
         }
@@ -566,10 +599,21 @@ impl Fleet {
         self.me
     }
 
-    /// The name this computer has in the mesh, and joins one under.
-    pub fn name(&self) -> String {
+    /// The name this computer has in the mesh, and joins one under. A Mac's comes from a
+    /// program, so it is read off the runtime's workers, and past `NAME_LIMIT` the name read
+    /// last stands.
+    pub async fn name(&self) -> String {
         #[cfg(desktop)]
-        let name = (self.name)();
+        let name = {
+            let read = self.name.clone();
+            match timeout(NAME_LIMIT, spawn_blocking(move || read())).await {
+                Ok(Ok(name)) => {
+                    lock(&self.last_name).clone_from(&name);
+                    name
+                }
+                _ => lock(&self.last_name).clone(),
+            }
+        };
         // A phone's mesh name comes with its pairing.
         #[cfg(mobile)]
         let name = crate::beep::identity::computer_name();

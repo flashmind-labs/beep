@@ -2,14 +2,18 @@
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use beep_app::{
-    App, Capabilities, Dirs, HostFacts, Parts, Running, fleet::Fleet, start, unmanaged,
+    App, Call, Capabilities, Dirs, HostFacts, Parts, Ran, Reply, Running, Sink, fleet::Fleet,
+    start, unmanaged,
 };
 use beep_mesh::{DeviceKind, JOIN_ALPN, Mesh, PEER_ALPN, transport_config};
 use beep_proto::node::desktop::Permissions;
 use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use std::{
     path::Path,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -58,6 +62,17 @@ fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
 /// `started` on a computer whose name is what `name` holds.
 fn named<T>(root: &Path, name: &Arc<Mutex<String>>, with: impl AsyncFnOnce(&App) -> T) -> T {
     let name = name.clone();
+    let read = move || name.lock().unwrap_or_else(PoisonError::into_inner).clone();
+
+    start_named(root, Arc::new(read), with)
+}
+
+/// `started` on a computer whose name `name` reads.
+fn start_named<T>(
+    root: &Path,
+    name: Arc<dyn Fn() -> String + Send + Sync>,
+    with: impl AsyncFnOnce(&App) -> T,
+) -> T {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -71,7 +86,7 @@ fn named<T>(root: &Path, name: &Arc<Mutex<String>>, with: impl AsyncFnOnce(&App)
         let downloads = root.join("downloads");
         let facts = HostFacts {
             version: "0.0.0".into(),
-            name: Arc::new(move || name.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            name,
             autostart: Box::new(|| false),
             permissions: Permissions::default,
             downloads: Box::new(move || Some(downloads.clone())),
@@ -159,7 +174,10 @@ fn a_computer_renamed_while_beep_runs_joins_under_its_new_name() {
             .expect("a ticket");
 
         *renamed.lock().unwrap_or_else(PoisonError::into_inner) = "gpu-box".into();
-        fleet.join(&ticket, &fleet.name()).await.expect("joins");
+        fleet
+            .join(&ticket, &fleet.name().await)
+            .await
+            .expect("joins");
 
         let joined = mesh
             .devices()
@@ -169,5 +187,59 @@ fn a_computer_renamed_while_beep_runs_joins_under_its_new_name() {
         assert_eq!(joined.device.name, "gpu-box");
         router.shutdown().await.expect("stops");
         mesh.close().await.expect("closes");
+    });
+}
+
+/// A Mac's name comes from a program, which the main thread, where an inline command runs,
+/// does not wait for.
+#[test]
+fn reading_the_settings_waits_for_no_name() {
+    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = tempfile::tempdir().expect("a folder");
+    let stuck = Arc::new(AtomicBool::new(false));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let name = {
+        let stuck = stuck.clone();
+        move || {
+            if !stuck.load(Ordering::SeqCst) {
+                return "build-box".to_owned();
+            }
+            let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = held.recv_timeout(Duration::from_secs(20));
+            "late".to_owned()
+        }
+    };
+
+    start_named(root.path(), Arc::new(name), async |app| {
+        app.state::<Arc<Fleet>>().ready().await.expect("a mesh");
+        let view = app.open_view(
+            "a",
+            Sink {
+                emit: Box::new(|_, _| true),
+                visible: Box::new(|| true),
+            },
+        );
+        stuck.store(true, Ordering::SeqCst);
+        let call = Call {
+            app: app.clone(),
+            view,
+            args: Default::default(),
+            channels: Arc::new(|_| None),
+        };
+
+        let Ran::Later(reply) = beep_app::run("settings", call) else {
+            panic!("the settings are read inline");
+        };
+        let Ok(Reply::Json(settings)) = reply.await else {
+            panic!("the settings are not read");
+        };
+
+        assert!(
+            settings.get().contains(r#""name":"build-box""#),
+            "{}",
+            settings.get()
+        );
+        release.send(()).expect("waiting");
     });
 }

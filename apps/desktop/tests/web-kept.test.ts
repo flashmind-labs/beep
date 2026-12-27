@@ -167,6 +167,15 @@ test("a message given back replaces the draft it was typed as, and no other", as
   assert.equal(at.stored[FIELD], "perhaps\nperhaps not");
 });
 
+test("a draft that is a later message given back is not repeated", async () => {
+  const at = server({ [FIELD]: "second" });
+  const texts = ["first", "second"].map(text => ({ text, field: FIELD, pictures: false }));
+
+  await recover({ writes: [], texts }, at.invoke, said().say, NOW);
+
+  assert.equal(at.stored[FIELD], "second\nfirst");
+});
+
 test("a message given back keeps one given back before it that starts it", async () => {
   const at = server();
   const texts = ["go", "go on"].map(text => ({ text, field: FIELD, pictures: false }));

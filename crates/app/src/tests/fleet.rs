@@ -693,6 +693,8 @@ async fn a_node_mesh_that_cannot_be_deleted_does_not_hold_later_joins() {
     mode(0o700);
     refused.expect_err("the mesh stays");
 
+    // The ticket was spent on the way.
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
     join_in_time(&again, &right).await.expect("joins");
 
     assert_desktop_of(&studio.fleet, &again).await;
@@ -961,4 +963,71 @@ async fn a_removed_desktop_joins_again() {
         .expect("joins again");
 
     assert_desktop_of(&studio.fleet, &laptop.fleet).await;
+}
+
+/// A node's ticket is spent and its mesh is there, but it cannot be left now.
+#[tokio::test]
+async fn a_join_that_cannot_leave_a_nodes_mesh_leaves_it_at_the_next_start() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    let key = Key::Project("notes".to_owned());
+    laptop
+        .fleet
+        .mesh()
+        .expect("open")
+        .set(key.clone(), Some(b"keep".to_vec()))
+        .await
+        .expect("set");
+    let obstacle = laptop.dir.path().join("mesh");
+    std::fs::write(&obstacle, b"not a folder").expect("written");
+    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+
+    join_in_time(&laptop.fleet, &wrong)
+        .await
+        .expect_err("the node's mesh stays");
+
+    assert_eq!(own_kind(&laptop.fleet), Some(DeviceKind::Node));
+    assert!(marked(laptop.dir.path()), "the next start tries again");
+    std::fs::remove_file(obstacle).expect("removed");
+    let again = restarted(&laptop, "Laptop").await;
+    assert_started_over(&again, &key);
+    assert!(!marked(laptop.dir.path()));
+    again.stop().await;
+}
+
+#[tokio::test]
+async fn a_node_tries_a_ticket_before_it_leaves_its_mesh() {
+    let studio = start("Studio").await;
+    let (laptop, again) = left_as_a_node(&studio).await;
+    let key = Key::Project("notes".to_owned());
+    // What an earlier version left waiting beside the node's mesh.
+    carry::save(laptop.dir.path(), &[(key.clone(), b"keep".to_vec())]).expect("carried");
+    let host = studio.fleet.mesh().expect("open");
+    let expired = host
+        .invite(DeviceKind::Desktop, Duration::ZERO)
+        .await
+        .expect("a ticket");
+
+    join_in_time(&again, &expired)
+        .await
+        .expect_err("the ticket is no good");
+
+    assert_eq!(own_kind(&again), Some(DeviceKind::Node));
+    assert_eq!(again.mesh().expect("open").id(), host.id());
+    assert!(
+        carry::waits(laptop.dir.path()),
+        "what it carried still waits"
+    );
+    assert!(!marked(laptop.dir.path()), "the next start keeps the node");
+
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&again, &right).await.expect("joins");
+
+    assert_desktop_of(&studio.fleet, &again).await;
+    assert_eq!(
+        again.mesh().expect("open").get(&key),
+        Some(b"keep".to_vec())
+    );
+    assert!(!carry::waits(laptop.dir.path()));
+    again.stop().await;
 }

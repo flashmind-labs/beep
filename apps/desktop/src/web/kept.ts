@@ -250,8 +250,12 @@ export async function recover(kept: Kept, invoke: Invoke, say: (line: string, te
   }
 
   const stored = stores.get("ui_storage");
-  // The server's own drafts, not yet written over.
-  const drafts = new Set(stored?.keys());
+  // The server may still hold one of the messages as the draft it was typed as, whole or a
+  // part: that draft goes.
+  for (const { text, field: key } of kept.texts) {
+    const draft = key ? stored?.get(key) : undefined;
+    if (key && draft !== undefined && text.startsWith(draft.trim())) stored?.delete(key);
+  }
   const shown: string[] = [];
   let back = false;
   for (const { text, field: key } of kept.texts) {
@@ -260,9 +264,7 @@ export async function recover(kept: Kept, invoke: Invoke, say: (line: string, te
       continue;
     }
 
-    // The server may still hold the message as the draft it was typed as, whole or a part.
-    const draft = drafts.delete(key) && text.startsWith(string(stored.get(key)).trim());
-    const after = draft ? "" : stored.get(key);
+    const after = stored.get(key);
     const value = after ? `${text}\n${after}` : text;
     stored.set(key, value);
     back = true;
