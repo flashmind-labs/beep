@@ -221,10 +221,13 @@ test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(90_000);
 test.beforeAll(async () => { server = await start(); });
 test.afterAll(async () => {
-  server?.child.kill();
-  server?.proxy.closeAllConnections();
-  server?.proxy.close();
-  if (server) rmSync(server.root, { recursive: true, force: true });
+  if (!server) return;
+  server.proxy.closeAllConnections();
+  server.proxy.close();
+  // It writes what it keeps as it stops.
+  const gone = new Promise(done => server.child.once("exit", done));
+  if (server.child.kill()) await gone;
+  rmSync(server.root, { recursive: true, force: true });
 });
 
 for (const host of ["loopback", "public"] as const) {
