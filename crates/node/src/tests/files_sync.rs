@@ -526,3 +526,12 @@ async fn a_dropped_project_that_does_not_run_is_forgotten_too() {
     assert_eq!(states, 0);
     transfers.shutdown().await.expect("the node stops");
 }
+
+#[test]
+fn restored_refuses_a_folder_with_no_sync_and_makes_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let blobs = dir.path().join("blobs");
+
+    assert!(mark_restored(&blobs, "`--dir`").is_err());
+    assert!(!blobs.exists());
+}

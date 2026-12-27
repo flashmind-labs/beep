@@ -342,7 +342,7 @@ async fn a_restored_node_takes_what_the_others_did_and_sends_what_it_does_after(
     a.stop().await;
     b.stop().await;
     backup.restore(&a);
-    beep_node::files::sync::mark_restored(a.state.path()).expect("marked");
+    beep_node::files::sync::mark_restored(a.state.path(), "`--dir`").expect("marked");
     a.start().await;
     assert!(!a.state.path().join("sync/restored").exists(), "done once");
     // Edited while the other cannot be reached, so under numbers it has passed.

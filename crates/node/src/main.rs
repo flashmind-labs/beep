@@ -620,7 +620,7 @@ async fn run(cli: Cli) -> Result<()> {
                 "A node runs from {}. Stop the node first.",
                 dir.display()
             );
-            beep_node::files::sync::mark_restored(&dir.join("blobs"))?;
+            beep_node::files::sync::mark_restored(&dir.join("blobs"), "`--dir`")?;
             println!("Marked. The next start of the node takes it as restored.");
             Ok(())
         }

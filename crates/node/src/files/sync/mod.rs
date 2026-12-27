@@ -143,10 +143,16 @@ pub struct Syncs {
 /// Says that the node whose transfers are kept in `dir` was put back from a backup. Its
 /// next start gives every project's list a new name and keeps the list: it has handed out
 /// change numbers since the backup that its peers remember, and would hand them out again
-/// for other changes, which they would never ask for.
-pub fn mark_restored(dir: &Path) -> Result<()> {
+/// for other changes, which they would never ask for. `named` is what names the folder for
+/// the caller, which the refusal of one with no sync says to check.
+pub fn mark_restored(dir: &Path, named: &str) -> Result<()> {
     let dir = dir.join(STATES);
-    fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
+    // Made here, a wrong folder, as `sudo` gives, would pass for the node's.
+    anyhow::ensure!(
+        dir.is_dir(),
+        "There is nothing to mark: {} does not exist, as on a node that never synced. Check {named}.",
+        dir.display()
+    );
     crate::fs::note::write(&dir.join(RESTORED), b"")
 }
 
