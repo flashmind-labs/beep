@@ -125,15 +125,30 @@ try {
 
   const folderB = "/data/demo";
   await invoke("project_add_to_machine", { project, machineId: b.id, folder: folderB });
+  // No one adds it to the web: a project two devices sync comes by itself.
   const folderWeb = "/data/projects/demo";
-  await invoke("project_add_to_machine", { project, machineId: webId, folder: folderWeb });
   const arrives = async what => {
     const want = checkout(a.container, folderA);
     await until(`${what} on node-b`, () => checkout(b.container, folderB) === want);
     await until(`${what} on the web`, () => checkout(WEB, folderWeb) === want);
   };
   await arrives("the project");
-  passed("the project arrived with the same HEAD and files");
+  passed("the project arrived with the same HEAD and files, on the web by itself");
+
+  const said = await invoke("project_remove_from_machine", { project, machineId: webId, deleteFolder: true });
+  if (!String(said).startsWith("Deleted ")) throw new Error(`taking it off said: ${said}`);
+  docker("restart", WEB);
+  await healthy();
+  await open();
+  await until("the nodes are online after the project was taken off", async () => (await invoke("list_machines")).filter(row => row.online).length === 3);
+  // A project is added about 5 s after the records are quiet.
+  await sleep(15_000);
+  inside(WEB, `test ! -e '${folderWeb}'`);
+  passed("taken off with its folder, it stays off after a restart");
+
+  await invoke("web_sync_here", { project, folder: null });
+  await arrives("the project synced here again");
+  passed("Sync here brought it back");
 
   commit(a.container, folderA, "echo more >>README.md && echo new >src/new.txt", "A later change");
   await arrives("the commit");

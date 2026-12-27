@@ -223,7 +223,14 @@ they are one device to the mesh. Where Caddy runs, add `--profile https` after
    docker run --rm -i -v beep-web_beep:/data debian:trixie-slim tar -C /data -xzp --numeric-owner <~/beep-web-2027-01-31.tar.gz
    ```
 
-5. Start it.
+5. Say that its data is from a backup. Without this, changes made here to synced
+   files may not reach your other machines.
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml run --rm --no-deps beep restored
+   ```
+
+6. Start it.
 
    ```sh
    docker compose -f deploy/web/compose.yaml up -d
