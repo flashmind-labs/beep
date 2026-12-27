@@ -81,6 +81,13 @@ impl Provision {
         one.lock_owned().await
     }
 
+    /// Whether `tool` is being installed now.
+    fn installs(&self, tool: impl Display) -> bool {
+        lock(&self.installing)
+            .get(&tool.to_string())
+            .is_some_and(|one| one.try_lock().is_err())
+    }
+
     /// The node's own folder.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -402,8 +409,10 @@ impl Provision {
         Ok(())
     }
 
-    /// Takes the user's credentials in place of the ones before.
-    pub async fn apply(&self, credentials: MachineCredentials) {
+    /// Takes the user's credentials in place of the ones before. teacli gets its logins later
+    /// while it is being installed: that takes minutes on a slow connection, and what else the
+    /// mesh says, such as the projects to sync, does not wait for it.
+    pub async fn apply(self: &Arc<Self>, credentials: MachineCredentials) {
         let MachineCredentials {
             env,
             forgejo,
@@ -420,7 +429,13 @@ impl Provision {
         // A shared API key can change what the Sign-ins row says.
         crate::machine::env::changed();
         *lock(&self.forgejo) = forgejo;
-        self.configure_teacli().await;
+
+        if self.installs(Tool::Teacli) {
+            let provision = self.clone();
+            tokio::spawn(async move { provision.configure_teacli().await });
+        } else {
+            self.configure_teacli().await;
+        }
     }
 
     /// Drops the credentials, from memory and from teacli's config, when
