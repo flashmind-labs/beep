@@ -200,12 +200,18 @@ function showSheet(sheet: HTMLElement, content: ReactNode) {
 }
 function renderShell(sheet: HTMLElement, pages: SettingsPage[], path: SettingsPath, version: string) {
   const openPage = (page: SettingsPage) => goTo(selectPage(page));
+  const openRow = (page: SettingsPage) => {
+    // The Agents rows search finds are on its Configuration tab.
+    if (page === "agents") SET.agentsTab = "config";
+    openPage(page);
+    drawChrome();
+  };
   const openSubPage = (sub: SettingsSub) => {
     if (sub.kind === "agent") SET.agentsTab = "config";
     goTo(openSub(sub));
   };
   showSheet(sheet, <SettingsShell
-    navigation={<SettingsNavigation pages={pages} path={path} version={version} subs={railSubEntries} searchSubs={searchSubEntries} pageName={pageLabel} subName={subLabel} count={navCount} phone={onPhone()} openPage={openPage} openSub={openSubPage} />}
+    navigation={<SettingsNavigation pages={pages} path={path} version={version} subs={railSubEntries} searchSubs={searchSubEntries} pageName={pageLabel} subName={subLabel} count={navCount} phone={onPhone()} openPage={openPage} openRow={openRow} openSub={openSubPage} />}
     breadcrumb={<SettingsBreadcrumb path={path} page={pageLabel(path.page)} sub={path.sub ? subLabel(path.sub) : null} openPage={openPage} />}
     close={() => sheetOwner?.close()}>
     {settingsSections(SET.local?.mac ?? null, true).find(([page]) => page === path.page)?.[1] ?? null}

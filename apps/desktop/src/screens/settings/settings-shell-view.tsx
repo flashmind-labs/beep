@@ -24,7 +24,7 @@ const PAGE_ICONS: Record<SettingsPage, IconName> = {
 interface NavigationProps {
   pages: SettingsPage[]; path: SettingsPath; version: string;
   subs(page: SettingsPage): SettingsSub[]; searchSubs(page: SettingsPage): SettingsSub[]; pageName(page: SettingsPage): string; subName(sub: SettingsSub): string; count(page: SettingsPage): number; phone: boolean;
-  openPage(page: SettingsPage): void; openSub(sub: SettingsSub): void;
+  openPage(page: SettingsPage): void; openRow(page: SettingsPage): void; openSub(sub: SettingsSub): void;
 }
 export function SettingsNavigation(p: NavigationProps) {
   const [query, setQuery] = useState("");
@@ -33,8 +33,10 @@ export function SettingsNavigation(p: NavigationProps) {
   const open = (entry: NavEntry) => {
     setQuery("");
     if (entry.sub) p.openSub(entry.sub);
-    else p.openPage(entry.page);
-    if (entry.setting) pointedSetting.setState({ title: entry.setting });
+    else if (entry.setting) {
+      p.openRow(entry.page);
+      pointedSetting.setState({ title: entry.setting });
+    } else p.openPage(entry.page);
   };
   let lastGroup: string | null = null;
 
