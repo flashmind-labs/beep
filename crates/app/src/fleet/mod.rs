@@ -82,6 +82,19 @@ const CLOSE_WAIT: Duration = Duration::from_millis(300);
 /// The longest name a machine can be given, in characters.
 const MAX_MACHINE_NAME: usize = 64;
 
+/// What a join answers to a ticket that makes this device a node.
+#[cfg(desktop)]
+const NODE_TICKET: &str =
+    "That ticket is for a node. On your desktop, open Add a machine and choose Desktop.";
+
+/// Whether `mesh` holds `device` as a desktop.
+#[cfg(desktop)]
+fn is_desktop(mesh: &Mesh, device: EndpointId) -> bool {
+    mesh.devices()
+        .iter()
+        .any(|status| status.device.id == device && status.device.kind == DeviceKind::Desktop)
+}
+
 /// Closes `mesh` once the other handles are gone, waiting at most `wait`
 /// for them. Handed back, still running, when one stays.
 async fn close_within(mesh: Mesh, wait: Duration) -> Result<(), InUse> {
@@ -326,7 +339,9 @@ impl Fleet {
                 if let Err(e) = carry::replay(&self.dir, &mesh).await {
                     log::warn!("{e}");
                 }
-                if mesh.is_member(self.me)
+                // A node cannot write it, and a mesh that holds this device as one
+                // still opens, for `join` to leave.
+                if is_desktop(&mesh, self.me)
                     && let Err(error) = mesh.set_desktop_hosting(true).await
                 {
                     self.reach.set_opened(MeshState::Failed(error.to_string()));
@@ -350,16 +365,25 @@ impl Fleet {
     /// are written again in the new one. A Mac with other devices in its
     /// mesh does not leave it, and neither does one whose mesh stays in use
     /// elsewhere in the app past `CLOSE_WAIT`.
+    ///
+    /// A ticket for a node is refused: this device goes back to a mesh of its own. One
+    /// that an earlier version left as a node leaves that mesh before it joins.
     #[cfg(desktop)]
     pub async fn join(&self, invite: impl Into<Invitation>, name: &str) -> Result<()> {
         let peers = &self.peers;
         let _one = self.joining.lock().await;
         // A removed desktop still needs its saved mesh so the join can replace it.
-        let old = self.ready().await.or_else(|error| {
+        let mut old = self.ready().await.or_else(|error| {
             self.mesh()
                 .filter(|mesh| !mesh.is_member(self.me))
                 .ok_or(error)
         })?;
+        // A node has nothing to carry over: what its mesh holds is another device's.
+        if old.is_member(self.me) && !is_desktop(&old, self.me) {
+            self.detach().await;
+            self.start_over(old).await?;
+            old = self.ready().await?;
+        }
         // A mesh that removed this Mac has nothing to keep.
         if old.is_member(old.me()) && old.devices().len() > 1 {
             return Err(DesktopError::BadRequest(
@@ -368,11 +392,7 @@ impl Fleet {
         }
         // On disk first, so a crash after the swap still brings them along.
         carry::save(&self.dir, &old.scan(""))?;
-        peers.leave().await;
-        self.reach.set_opened(MeshState::Opening);
-        // The status follows and the alert follows (which let go on seeing the
-        // mesh close) stop holding it; calls still running get `CLOSE_WAIT`.
-        self.status.stop().await;
+        self.detach().await;
 
         if let Err(in_use) = close_within(old, CLOSE_WAIT).await {
             let message = in_use.to_string();
@@ -395,6 +415,10 @@ impl Fleet {
                 return Err(e.into());
             }
         };
+        if !is_desktop(&new, self.me) {
+            self.start_over(new).await?;
+            return Err(DesktopError::BadRequest(NODE_TICKET.into()));
+        }
         let carried = carry::replay(&self.dir, &new).await;
         if let Err(error) = new.set_desktop_hosting(true).await {
             self.reach.set_opened(MeshState::Failed(error.to_string()));
@@ -404,6 +428,30 @@ impl Fleet {
         self.status.watch(new.clone()).await;
         self.reach.set_opened(MeshState::Open(new));
         carried
+    }
+
+    /// Lets go of the open mesh, so it can close.
+    #[cfg(desktop)]
+    async fn detach(&self) {
+        self.peers.leave().await;
+        self.reach.set_opened(MeshState::Opening);
+        // The status follows and the alert follows (which let go on seeing the
+        // mesh close) stop holding it; calls still running get `CLOSE_WAIT`.
+        self.status.stop().await;
+    }
+
+    /// Drops `mesh`, which holds this device as a node, and opens a new mesh of its own.
+    #[cfg(desktop)]
+    async fn start_over(&self, mesh: Mesh) -> Result<()> {
+        if let Err(in_use) = close_within(mesh, CLOSE_WAIT).await {
+            let message = in_use.to_string();
+            self.reach.set_opened(MeshState::Failed(message.clone()));
+            return Err(DesktopError::BadRequest(message));
+        }
+
+        Mesh::forget(&self.dir).await?;
+        self.open().await;
+        Ok(())
     }
 
     /// A phone does not join with a desktop's ticket.
