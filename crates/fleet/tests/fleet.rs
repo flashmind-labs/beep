@@ -210,18 +210,6 @@ impl FakeNode {
         format!("BEEP_FOLDER: missing {}\n", asked())
     }
 
-    fn statuses(&self) -> Vec<ProjectStatus> {
-        let mut statuses = self.synced.clone();
-
-        if self.released {
-            statuses
-                .iter_mut()
-                .for_each(|status| status.versions = None);
-        }
-
-        statuses
-    }
-
     async fn serve(&self, mut tx: LinkTx, mut rx: LinkRx) {
         let Ok(Some(open)) = rx.recv::<Open>().await else {
             return;
@@ -304,15 +292,26 @@ impl FakeNode {
                 Ok(Some(sync::Request::Status {})) => {
                     let projects = match self.let_go.load(Ordering::SeqCst) {
                         true => Vec::new(),
-                        false => self.statuses(),
+                        false => self.synced.clone(),
                     };
                     tx.send(&sync::Reply::Status { projects }).await.ok();
                 }
                 Ok(Some(sync::Request::Rescan { project })) => {
-                    let found = self.statuses().into_iter().find(|s| s.name == project);
+                    let found = self.synced.clone().into_iter().find(|s| s.name == project);
                     if let Some(status) = found {
                         tx.send(&sync::Reply::Rescanned { status }).await.ok();
                     }
+                }
+                Ok(Some(sync::Request::Holdings { project, .. })) if !self.released => {
+                    let datasets = vec![sync::Holding {
+                        name: project,
+                        held: Some(sync::Held {
+                            digest: [1; 32],
+                            files: 1,
+                        }),
+                        why: None,
+                    }];
+                    tx.send(&sync::Reply::Holdings { datasets }).await.ok();
                 }
                 Ok(Some(sync::Request::Skipped { .. })) => {
                     let skipped = sync::Skipped::default();
@@ -4959,7 +4958,6 @@ async fn a_project_syncthing_keeps_everywhere_waits() {
             progress: None,
             waiting: Vec::new(),
             git_only: false,
-            versions: None,
         }],
         ..FakeNode::default()
     });
@@ -5406,12 +5404,11 @@ async fn removal(f: &Fleet, node: &Arc<FakeNode>) -> (Desk, Arc<Machines>) {
     (desk, machines)
 }
 
-/// `name`, synced and in step, with an empty list, which any other machine has all of.
+/// `name`, synced and in step.
 fn listed(name: &str) -> ProjectStatus {
     ProjectStatus {
         name: name.to_owned(),
         state: SyncState::Idle,
-        versions: Some(Box::default()),
         ..ProjectStatus::default()
     }
 }

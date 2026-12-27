@@ -333,7 +333,6 @@ fn widget(files: u64) -> ProjectStatus {
         rescan_secs: None,
         hint: None,
         error: None,
-        versions: None,
     }
 }
 

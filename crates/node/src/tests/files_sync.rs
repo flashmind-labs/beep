@@ -347,7 +347,7 @@ async fn a_dropped_project_stays_listed_until_its_wait_ends() {
     let node = Alone::new().await;
     node.drop_it().await;
     let status = node.listed().expect("still listed");
-    assert!(status.paused && status.versions.is_none(), "{status:?}");
+    assert!(status.paused, "{status:?}");
     let gone = tokio::time::Instant::now();
 
     // A second list without it starts no new wait.

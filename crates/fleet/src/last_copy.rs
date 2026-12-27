@@ -12,9 +12,11 @@ use crate::{
 use beep_mesh::{Key, PeerClient};
 use beep_projects::{Shell, is_windows, quote};
 use beep_proto::node::{
-    events::Read,
     mesh_state::SyncSpec,
-    sync::{PROTOCOL, ProjectStatus, Reply, Request, State, ignored_folder, ignored_project},
+    sync::{
+        Held, Holding, PROTOCOL, ProjectStatus, Reply, Request, State, ignored_folder,
+        ignored_project,
+    },
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::EndpointId;
@@ -22,12 +24,11 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
-use tokio::time::timeout;
 
 /// How long a node may take to scan a project again.
 const RESCAN_WAIT: Duration = Duration::from_secs(130);
-/// How long a node has, after its scan, to say it is in step.
-const SETTLE_WAIT: Duration = Duration::from_secs(20);
+/// How long a node has to answer what it holds, which it may wait 20 s to be sure of.
+const HOLDINGS_WAIT: Duration = Duration::from_secs(30);
 /// How long a script that lists a folder may take.
 const LIST_LIMIT: Duration = Duration::from_secs(120);
 /// How long a short script may take.
@@ -131,54 +132,55 @@ impl Desk {
                 .map(|path| ignored_project(&stored.name, path)),
         );
 
-        rescan(&source, &stored.name).await?;
-        let said = settled(&source, |said| {
-            datasets.iter().all(|name| {
-                find(said, name).is_some_and(|status| {
-                    status.state == State::Idle
-                        && !status.paused
-                        && status.error.is_none()
-                        && status.versions.is_some()
-                })
-            })
-        })
-        .await
-        .ok_or_else(|| {
-            format!(
-                "{} did not say that it has read and synced all of it. An older Beep there \
-                 cannot say so: update it.",
-                source.name
-            )
-        })?;
-        let Some(main) = find(&said, &stored.name) else {
-            return Err(format!("{} does not sync it.", source.name));
-        };
-        let repository = match main.git_only {
+        let git_only = rescan(&source, &stored.name).await?.git_only;
+        let held = holdings(&source, &stored.name, &[]).await?;
+
+        if let Some(why) = datasets.iter().find_map(|name| unsure(&held, name)) {
+            return Err(format!("{} cannot say what it holds: {why}.", source.name));
+        }
+        let repository = match git_only {
             true => Some(repository(&source.shell, &source.name, folder, &ignored).await?),
             false => None,
         };
 
+        let wanted = Wanted {
+            project: &stored.name,
+            git_only,
+            held: &held,
+            datasets: &datasets,
+        };
         let mut others: FuturesUnordered<_> = stored
             .places
             .keys()
             .filter(|other| **other != machine && self.mesh.is_member(**other))
-            .map(|other| self.has_it(*other, &stored.name, &datasets, &said, repository.as_ref()))
+            .map(|other| self.has_it(*other, &wanted, repository.as_ref()))
             .collect();
         let mut found = None;
+        let mut reasons = Vec::new();
 
         while let Some(answer) = others.next().await {
-            if let Some(answer) = answer {
-                found = Some(answer);
-                break;
+            match answer {
+                Ok(answer) => {
+                    found = Some(answer);
+                    break;
+                }
+                Err(why) => reasons.push(why),
             }
         }
 
         drop(others);
         let Some((other, unshared)) = found else {
-            return Err(match repository {
-                Some(_) => "no other online machine has all of its files and commits yet.",
-                None => "no other online machine has all of its files yet.",
-            }
+            let what = match repository {
+                Some(_) => "files and commits",
+                None => "files",
+            };
+            reasons.sort();
+
+            return Err(format!(
+                "no other online machine has all of its {what} yet. {}",
+                reasons.join(" ")
+            )
+            .trim_end()
             .to_owned());
         };
         let mut only_here = Vec::new();
@@ -290,48 +292,100 @@ impl Desk {
         })
     }
 
-    /// Whether `other` surely has everything `source` said of `datasets`, and what of the
-    /// repository it does not have; `None` when it does not, or on any doubt.
+    /// What of the repository `other` does not have, when it surely has everything `wanted`
+    /// says; why not, else.
     async fn has_it(
         &self,
         other: EndpointId,
-        project: &str,
-        datasets: &[String],
-        source: &[ProjectStatus],
+        wanted: &Wanted<'_>,
         repository: Option<&Repository>,
-    ) -> Option<(EndpointId, Vec<Only>)> {
-        let asked = self.asked(other).await.ok()?;
-        rescan(&asked, project).await.ok()?;
-        settled(&asked, |said| {
-            datasets.iter().all(|name| {
-                let (Some(here), Some(there)) = (find(said, name), find(source, name)) else {
-                    return false;
-                };
-                here.has_all_of(there)
-            })
-        })
-        .await?;
+    ) -> Result<(EndpointId, Vec<Only>), Why> {
+        let asked = self.asked(other).await?;
+        let status = rescan(&asked, wanted.project).await?;
+
+        if status.git_only != wanted.git_only {
+            return Err(format!(
+                "{} keeps it another way, as files or as a repository.",
+                asked.name
+            ));
+        }
+
+        let held = holdings(&asked, wanted.project, wanted.held).await?;
+
+        for name in wanted.datasets {
+            if let Some(why) = unsure(&held, name) {
+                return Err(format!("{} cannot say what it holds: {why}.", asked.name));
+            }
+
+            if held_of(&held, name) != held_of(wanted.held, name) {
+                return Err(format!("{} does not hold the same files.", asked.name));
+            }
+        }
+
         let unshared = match repository {
             Some(repository) => {
-                let folder = find_project(&self.mesh, project)?
-                    .places
-                    .get(&other)?
-                    .folder
-                    .clone();
-                compare(&asked.shell, &asked.name, &folder, repository).await?
+                let folder = find_project(&self.mesh, wanted.project)
+                    .and_then(|stored| Some(stored.places.get(&other)?.folder.clone()))
+                    .ok_or_else(|| format!("{} no longer has it.", asked.name))?;
+                compare(&asked.shell, &asked.name, &folder, repository)
+                    .await
+                    .ok_or_else(|| format!("{} lacks a commit of it.", asked.name))?
             }
             None => Vec::new(),
         };
 
-        Some((other, unshared))
+        Ok((other, unshared))
     }
 }
 
-fn find<'a>(said: &'a [ProjectStatus], name: &str) -> Option<&'a ProjectStatus> {
-    said.iter().find(|status| status.name == name)
+/// What another machine has to have.
+struct Wanted<'a> {
+    project: &'a str,
+    git_only: bool,
+    held: &'a [Holding],
+    datasets: &'a [String],
 }
 
-async fn rescan(asked: &Asked, project: &str) -> Result<(), Why> {
+fn held_of(held: &[Holding], name: &str) -> Option<Held> {
+    held.iter()
+        .find(|holding| holding.name == name)
+        .and_then(|holding| holding.held)
+}
+
+/// Why the node did not say what `name` holds; `None` when it did.
+fn unsure(held: &[Holding], name: &str) -> Option<String> {
+    match held.iter().find(|holding| holding.name == name) {
+        Some(Holding { held: Some(_), .. }) => None,
+        Some(Holding { why, .. }) => Some(why.clone().unwrap_or_else(|| "no reason".to_owned())),
+        None => Some("it does not sync there".to_owned()),
+    }
+}
+
+/// What the node's last scan saw; a node from before this ends the stream without a word.
+async fn holdings(asked: &Asked, project: &str, expect: &[Holding]) -> Result<Vec<Holding>, Why> {
+    let request = Request::Holdings {
+        project: project.to_owned(),
+        expect: expect.to_vec(),
+    };
+    let reply = asked
+        .client
+        .call_within(HOLDINGS_WAIT, PROTOCOL, &request)
+        .await;
+
+    match reply {
+        Ok(Reply::Holdings { datasets }) => Ok(datasets),
+        Ok(Reply::Error { message }) => Err(format!("{}: {message}.", asked.name)),
+        // It still answers what it knew before.
+        _ if statuses(asked).await.is_ok() => Err(older(&asked.name)),
+        _ => Err(format!("{} did not answer.", asked.name)),
+    }
+}
+
+fn older(name: &str) -> Why {
+    format!("{name} runs an older Beep, which cannot say what it holds. Update it there.")
+}
+
+async fn rescan(asked: &Asked, project: &str) -> Result<ProjectStatus, Why> {
     let request = Request::Rescan {
         project: project.to_owned(),
     };
@@ -341,7 +395,7 @@ async fn rescan(asked: &Asked, project: &str) -> Result<(), Why> {
         .await;
 
     match reply {
-        Ok(Reply::Rescanned { .. }) => Ok(()),
+        Ok(Reply::Rescanned { status }) => Ok(status),
         Ok(Reply::Error { message }) => {
             Err(format!("{} could not check it: {message}", asked.name))
         }
@@ -353,44 +407,6 @@ async fn statuses(asked: &Asked) -> Result<Vec<ProjectStatus>, Why> {
     match asked.client.call(PROTOCOL, &Request::Status {}).await {
         Ok(Reply::Status { projects }) => Ok(projects),
         _ => Err(format!("{} did not answer.", asked.name)),
-    }
-}
-
-/// The statuses of the node once they are as `want` says, asked outright, so they are newer
-/// than the scan before; it asks again when the node pushes a change, and once more at the
-/// end of the wait, for a push that did not come.
-async fn settled(
-    asked: &Asked,
-    want: impl Fn(&[ProjectStatus]) -> bool,
-) -> Option<Vec<ProjectStatus>> {
-    let pushed = async {
-        let mut last = None;
-
-        loop {
-            let said = statuses(asked).await.ok()?;
-
-            if want(&said) {
-                return Some(said);
-            }
-
-            let next = asked
-                .client
-                .snapshot_until(Read::SyncList, |value| {
-                    (last.as_ref() != Some(value)).then(|| value.clone())
-                })
-                .await;
-
-            match next {
-                Ok(next) => last = Some(next),
-                // Nothing is pushed: the question at the end of the wait is all there is.
-                Err(_) => std::future::pending::<()>().await,
-            }
-        }
-    };
-
-    match timeout(SETTLE_WAIT, pushed).await {
-        Ok(said) => said,
-        Err(_) => statuses(asked).await.ok().filter(|said| want(said)),
     }
 }
 

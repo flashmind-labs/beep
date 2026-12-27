@@ -139,7 +139,7 @@ impl Task {
     async fn try_scan(&mut self, paths: Option<BTreeSet<PathBuf>>) -> Result<()> {
         self.unmarked_missing = false;
         if paths.is_none() {
-            self.unread = false;
+            self.unread = None;
         }
         self.shared.check_ignored().await?;
         let checked = self.check_root().await?;
@@ -380,7 +380,7 @@ impl Task {
                     }
                     // Changed while it was hashed: the next scan sees it again.
                     Err(e) => {
-                        self.unread = true;
+                        self.unread = Some(found.path.clone());
                         log::debug!("{}: {e:#}", self.shared.name);
                     }
                 }

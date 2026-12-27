@@ -93,6 +93,14 @@ pub enum Request {
     /// does not check waits for it to go, so that such a desktop leaves the folder. Answered
     /// with `DeleteNoted`; an older node ends the stream instead.
     DeleteIsSafe { project: String },
+    /// What `project` and its ignored folders hold, asked before a folder of it is deleted:
+    /// answered with `Holdings` once each dataset is sure of its files and, with `expect`,
+    /// holds what that says, or after a while with what it can say then. Call `Rescan` first.
+    /// An older node ends the stream instead.
+    Holdings {
+        project: String,
+        expect: Vec<Holding>,
+    },
 }
 
 /// Which side of a conflict `Request::Resolve` keeps.
@@ -160,6 +168,9 @@ pub enum Reply {
     StartedOver {},
     /// `Request::DeleteIsSafe` is noted.
     DeleteNoted {},
+    Holdings {
+        datasets: Vec<Holding>,
+    },
 }
 
 /// Uncommitted edits against one exact commit. Edits arrive unstaged.
@@ -214,55 +225,25 @@ pub struct ProjectStatus {
     /// Git owns the working tree; only explicit handoffs carry uncommitted edits.
     #[serde(default)]
     pub git_only: bool,
-    /// How far its list and folder have come, for [`Self::has_all_of`]. `None` while it
-    /// cannot say so for sure, and from a node from before it.
-    #[serde(default)]
-    pub versions: Option<Box<Versions>>,
 }
 
-/// A node's place in its own file list and in its peers'.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Versions {
-    /// The last change of its own list, which covers every file in its folder.
-    pub own: ListPosition,
-    /// How far into each peer's list its folder holds everything the peer listed.
-    pub applied: Vec<ListPosition>,
+/// What one dataset of a project (the project, or one of its ignored folders) holds on a
+/// node, for whoever must know that one machine has everything another has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holding {
+    pub name: String,
+    /// `None` when the node cannot say for sure; `why` then says why.
+    pub held: Option<Held>,
+    pub why: Option<String>,
 }
 
-/// A change number in one copy of a project's file list, named by its `replica`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ListPosition {
-    pub replica: u64,
-    pub seq: u64,
-}
-
-impl ProjectStatus {
-    /// Whether this machine surely has every file of `source`, which is how `source` stood
-    /// right after a `Request::Rescan`. Any doubt says no.
-    pub fn has_all_of(&self, source: &Self) -> bool {
-        let settled =
-            |status: &Self| status.state == State::Idle && !status.paused && status.error.is_none();
-        let waits = self.pending > 0 || !self.waiting.is_empty() || self.progress.is_some();
-
-        if self.name != source.name || self.git_only != source.git_only {
-            return false;
-        }
-
-        if !settled(self) || !settled(source) || waits {
-            return false;
-        }
-
-        let (Some(here), Some(there)) = (&self.versions, &source.versions) else {
-            return false;
-        };
-
-        // A list with no change holds no file.
-        there.own.seq == 0
-            || here
-                .applied
-                .iter()
-                .any(|at| at.replica == there.own.replica && at.seq >= there.own.seq)
-    }
+/// The files a node's last scan saw on disk, `.git` aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// Of every path with its content's hash, in path order.
+    #[serde(with = "serde_bytes")]
+    pub digest: [u8; 32],
+    pub files: u64,
 }
 
 /// How far a node is through one round of bringing files in line.
@@ -353,7 +334,3 @@ pub enum Rule {
     #[serde(other)]
     Other,
 }
-
-#[cfg(test)]
-#[path = "../tests/node_sync.rs"]
-mod tests;

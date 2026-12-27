@@ -16,18 +16,20 @@ async fn two() -> Setup {
 /// Waits until the web has read the records of the project and reaches both machines.
 async fn knows(setup: &mut Setup) {
     let args = json!({ "project": WIDGET, "machineId": setup.b.id.to_string() });
-    timeout(LIMIT, async {
+    let mut last = String::new();
+    let checked = timeout(LIMIT, async {
         loop {
             let said = setup.web.call("project_delete_check", args.clone()).await;
 
-            if said.is_ok_and(|said| said["stays"].is_null()) {
+            if said.as_ref().is_ok_and(|said| said["stays"].is_null()) {
                 return;
             }
+            last = format!("{said:?}");
             sleep(Duration::from_millis(500)).await;
         }
     })
-    .await
-    .expect("the web can check");
+    .await;
+    assert!(checked.is_ok(), "the web cannot check: {last}");
 }
 
 fn write(device: &Device, path: &str, content: &str) {

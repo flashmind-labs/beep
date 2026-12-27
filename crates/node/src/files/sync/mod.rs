@@ -14,8 +14,8 @@ use anyhow::{Context, Result, bail, ensure};
 use beep_proto::node::{
     LinkRx, LinkTx,
     sync::{
-        FOLDER_MISSING, Keep, PARENT_MISSING, PROTOCOL, Project, ProjectStatus, Refused, Reply,
-        Request, Skipped,
+        FOLDER_MISSING, Holding, Keep, PARENT_MISSING, PROTOCOL, Project, ProjectStatus, Refused,
+        Reply, Request, Skipped,
     },
 };
 use futures::future::join_all;
@@ -65,6 +65,8 @@ use project::Shared;
 pub(crate) use rules::Rules;
 use watch::{Key, Watcher};
 
+/// How long a node has to be sure of what a project holds, when asked.
+const HOLD_WAIT: Duration = Duration::from_secs(20);
 /// How long a scan `Request::Rescan` asks for may take.
 const RESCAN_LIMIT: Duration = Duration::from_secs(120);
 /// The projects the server last named (which, where, with which peers),
@@ -1013,6 +1015,45 @@ impl Syncs {
             .with_context(|| format!("{project} stopped syncing"))
     }
 
+    /// What `project` and its ignored folders hold, each once it is sure of it and, when
+    /// `expect` names it, holds that.
+    pub async fn holdings(&self, project: &str, expect: &[Holding]) -> Vec<Holding> {
+        let datasets: Vec<Entry> = self
+            .inner
+            .projects
+            .seen()
+            .iter()
+            .filter(|(name, _)| {
+                name.as_str() == project
+                    || beep_proto::node::sync::ignored_folder(name)
+                        .is_some_and(|(owner, _)| owner == project)
+            })
+            .map(|(_, entry)| entry.clone())
+            .collect();
+
+        join_all(datasets.into_iter().map(|entry| async move {
+            let name = entry.project.name.clone();
+            let expected = expect
+                .iter()
+                .find(|holding| holding.name == name)
+                .and_then(|holding| holding.held);
+            let said = match entry.running() {
+                Some(shared) => shared.holding(expected, HOLD_WAIT).await,
+                None => Err(entry
+                    .status()
+                    .error
+                    .unwrap_or_else(|| "it does not sync there".to_owned())),
+            };
+            let (held, why) = match said {
+                Ok(held) => (Some(held), None),
+                Err(why) => (None, Some(why)),
+            };
+
+            Holding { name, held, why }
+        }))
+        .await
+    }
+
     /// What `project`'s rules leave out, at most `limit` paths.
     pub async fn skipped(&self, project: &str, limit: u32) -> Result<Skipped> {
         let Some(shared) = self.project(project) else {
@@ -1239,6 +1280,9 @@ async fn answer(syncs: &Syncs, request: Request) -> Result<Reply> {
             syncs.resolve(&project, &path, keep).await?;
             Reply::Resolved {}
         }
+        Request::Holdings { project, expect } => Reply::Holdings {
+            datasets: syncs.holdings(&project, &expect).await,
+        },
         Request::Skipped { project, limit } => Reply::Skipped {
             skipped: syncs.skipped(&project, limit).await?,
         },

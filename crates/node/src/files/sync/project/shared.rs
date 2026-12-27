@@ -1,7 +1,7 @@
 //! What a project's task shares with the pulls and the node.
 
 use super::{
-    list::{left_by_rules, merge_peer, plan},
+    list::merge_peer,
     state::{Cursor, GitCopy, Saved, State, StoredState, read_saved},
 };
 use crate::files::place::Folder;
@@ -16,13 +16,12 @@ use crate::files::sync::{
 };
 use crate::occupancy::Occupancy;
 use anyhow::{Context, Result, bail};
-use beep_proto::node::sync::{Keep, ListPosition, MAX_SKIPPED, Project, ProjectStatus, Skipped};
+use beep_proto::node::sync::{Held, Keep, MAX_SKIPPED, Project, ProjectStatus, Skipped};
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
@@ -70,6 +69,10 @@ pub(in crate::files::sync) struct Shared {
     pub(super) touched: Notify,
     /// Wakes the task to scan at once, for `rescan`.
     pub(super) forced: Notify,
+    /// Wakes the task to say what the folder holds.
+    pub(super) counting: Notify,
+    /// What it said last.
+    pub(super) counted: watch::Sender<Option<Result<Held, String>>>,
     /// Wakes the task to bring the list in line before a peer is matched.
     pub(super) matching: Notify,
     /// Raised when a peer's advertised commits or branch tips change.
@@ -194,6 +197,8 @@ impl Shared {
             merged: Notify::new(),
             touched: Notify::new(),
             forced: Notify::new(),
+            counting: Notify::new(),
+            counted: watch::Sender::new(None),
             matching: Notify::new(),
             peer_commits: watch::Sender::new(0),
             rescans: watch::Sender::new(0),
@@ -613,66 +618,29 @@ impl Shared {
         })
     }
 
-    /// The last change of its own list.
-    pub(super) fn list_position(&self) -> ListPosition {
-        ListPosition {
-            replica: self.replica,
-            seq: self.last_change_after(0).unwrap_or(0),
-        }
-    }
+    /// The digest and count of the files the last scan saw, `.git` aside.
+    pub(super) async fn held(&self) -> Result<Held> {
+        self.ensure_loaded().await?;
+        let state = self.lock();
+        let mut hasher = blake3::Hasher::new();
+        let mut files = 0;
 
-    /// Whether a peer's entry was ever left out of the list though the peer counts it sent.
-    pub(super) fn left_out(&self) -> bool {
-        let guard = crate::lock(&self.state);
-        match guard.loaded.as_ref() {
-            Some(state) => state.saved.left_out,
-            None => guard.summary.left_out,
-        }
-    }
-
-    /// The peers' cursors, when the folder holds everything the list has up to them. A file
-    /// project's folder must have each listed file and none listed as deleted; a Git
-    /// checkout's files travel through Git, so only its first copy counts.
-    pub(super) async fn settled_positions(&self) -> Option<Vec<ListPosition>> {
-        if self.copy_under_way() || self.ensure_loaded().await.is_err() {
-            return None;
-        }
-
-        let git = self.is_git_only() || self.head().await.ok()?.present;
-        let (positions, unchecked) = {
-            let state = self.lock();
-            let rules = crate::read_lock(&self.rules);
-            let positions = state
-                .saved
-                .cursors
-                .values()
-                .map(|cursor| ListPosition {
-                    replica: cursor.replica,
-                    seq: cursor.seq,
-                })
-                .collect();
-
-            if git {
-                (positions, Vec::new())
-            } else if plan(&state, &rules).is_empty() {
-                (positions, left_by_rules(&state, &rules))
-            } else {
-                return None;
+        // In path order, which every machine agrees on.
+        for (path, seen) in &state.saved.seen {
+            if gitdir::in_git(path) {
+                continue;
             }
-        };
-        let root = self.root().to_owned();
-        let held = spawn_blocking(move || {
-            unchecked.iter().all(|(path, size, mtime_ms)| {
-                fs::symlink_metadata(root.join(path)).is_ok_and(|meta| {
-                    let stat = Stat::from(&meta);
-                    stat.size == *size && stat.mtime_ms() == *mtime_ms
-                })
-            })
-        })
-        .await
-        .unwrap_or(false);
 
-        held.then_some(positions)
+            hasher.update(&(path.len() as u64).to_le_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update(&seen.hash);
+            files += 1;
+        }
+
+        Ok(Held {
+            digest: *hasher.finalize().as_bytes(),
+            files,
+        })
     }
 
     /// Whether a first Git copy is coming in: a peer was chosen, or its mark is there.
@@ -899,13 +867,6 @@ impl Shared {
             }
         }
 
-        let worktree_files = |entries: &[Entry]| {
-            entries
-                .iter()
-                .filter(|entry| entry.file.is_some() && !gitdir::in_git(&entry.path))
-                .count()
-        };
-        let sent_files = worktree_files(entries);
         let entries: Vec<_> = entries
             .iter()
             .filter(|entry| {
@@ -924,10 +885,7 @@ impl Shared {
             })
             .cloned()
             .collect();
-        // A file the peer listed and this node does not take is one it does not have.
-        let skips_files = worktree_files(&entries) < sent_files;
         let merged = merge_peer(&mut state.saved.map, &entries);
-        state.saved.left_out |= skips_files || merged.refused > 0;
 
         if merged.refused > 0 {
             log::warn!(
@@ -975,6 +933,39 @@ impl Shared {
             *now = paused;
             changed
         });
+    }
+
+    /// What the folder holds, once it is sure of it and, with `expect`, holds that; after
+    /// `limit` whatever it can say.
+    pub(in crate::files::sync) async fn holding(
+        &self,
+        expect: Option<Held>,
+        limit: Duration,
+    ) -> Result<Held, String> {
+        if self.is_paused() {
+            return Err("sync is paused there".to_owned());
+        }
+
+        let mut counted = self.counted.subscribe();
+        counted.mark_unchanged();
+        self.counting.notify_one();
+        let mut last = Err("it did not say in time".to_owned());
+        let wanted = async {
+            while counted.changed().await.is_ok() {
+                if let Some(said) = watched::read_and_update(&mut counted, Clone::clone) {
+                    last = said;
+                }
+
+                if let Ok(held) = &last
+                    && expect.is_none_or(|expect| expect == *held)
+                {
+                    return;
+                }
+            }
+        };
+        let _ = timeout(limit, wanted).await;
+
+        last
     }
 
     /// Scans the folder now and brings it in line with what the peers

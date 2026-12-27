@@ -12,7 +12,7 @@ use crate::files::sync::{
 };
 use crate::membership::Membership;
 use anyhow::Result;
-use beep_proto::node::sync::{ListPosition, State as SyncState, Versions};
+use beep_proto::node::sync::{Held, State as SyncState};
 use beep_proto::watched;
 use iroh::EndpointAddr;
 use iroh_blobs::{BlobFormat, Hash, hashseq::HashSeq};
@@ -101,11 +101,9 @@ pub(super) struct Task {
     pub(super) held: BTreeSet<String>,
     /// The paths the last round could not bring, tried again later.
     pub(super) waiting: Vec<String>,
-    /// How far into each peer's list the folder held everything listed, when it last did.
-    pub(super) applied: Vec<ListPosition>,
-    /// A file a scan could not read is in no list, so the list does not cover the folder
-    /// until a full scan reads every file.
-    pub(super) unread: bool,
+    /// A file a scan could not read, which what it saw does not cover until a full scan
+    /// reads every file.
+    pub(super) unread: Option<String>,
 }
 
 /// When held deletes are due: once the folder was quiet for
@@ -302,6 +300,7 @@ pub(in crate::files::sync) async fn run(
                 apply = true;
                 forced = true;
             }
+            () = shared.counting.notified() => {}
             () = shared.matching.notified() => {
                 settle.clear();
                 let changes = watcher.take_changes(shared.key);
@@ -378,6 +377,11 @@ pub(in crate::files::sync) async fn run(
         }
 
         task.save(false).await;
+        // Counted only while someone asks, after whatever this turn changed.
+        if shared.counted.receiver_count() > 0 {
+            let said = task.holding(settle.due.is_some()).await;
+            shared.counted.send_replace(Some(said));
+        }
         if settle.due.is_none() && deletes.due.is_none() && task.pending == 0 && !shared.unsaved() {
             shared.evict_state();
         }
@@ -430,8 +434,7 @@ impl Task {
             saved_at: Instant::now(),
             held: BTreeSet::new(),
             waiting: Vec::new(),
-            applied: Vec::new(),
-            unread: false,
+            unread: None,
         }
     }
 
@@ -539,6 +542,37 @@ impl Task {
         true
     }
 
+    /// What the folder holds as the last scan saw it, or why that cannot be said for sure:
+    /// another machine's folder may be deleted on it. `changed` while a change waits to be
+    /// scanned.
+    pub(super) async fn holding(&self, changed: bool) -> Result<Held, String> {
+        if self.shared.is_paused() {
+            return Err("sync is paused there".to_owned());
+        }
+
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+
+        if let Some(path) = &self.unread {
+            return Err(format!("{path} could not be read there"));
+        }
+
+        if self.shared.copy_under_way() {
+            return Err("its first Git copy is still arriving".to_owned());
+        }
+
+        if self.scan_failed || self.pending > 0 || !self.shared.heard_all() {
+            return Err("it is still syncing".to_owned());
+        }
+
+        if changed || !self.held.is_empty() {
+            return Err("files changed there a moment ago".to_owned());
+        }
+
+        self.shared.held().await.map_err(|e| format!("{e:#}"))
+    }
+
     /// Publishes how far the round is, and what still waits.
     pub(super) fn show(&self, meter: &Meter, waiting: Vec<String>) {
         let progress = meter.progress();
@@ -575,20 +609,6 @@ impl Task {
         };
         let pending = self.pending;
         let error = self.error.clone();
-        // Said only when nothing is in doubt: another machine's folder may be deleted on it.
-        let sure = state == SyncState::Idle
-            && pending == 0
-            && error.is_none()
-            && self.held.is_empty()
-            && !self.unread
-            && !self.shared.copy_under_way()
-            && !self.shared.left_out();
-        let versions = sure.then(|| {
-            Box::new(Versions {
-                own: self.shared.list_position(),
-                applied: self.applied.clone(),
-            })
-        });
         let waiting = self.waiting.clone();
         self.shared.publish(move |status| {
             status.git_only = git_only;
@@ -603,7 +623,6 @@ impl Task {
             status.rescan_secs = rescan_secs;
             status.hint = hint;
             status.error = error;
-            status.versions = versions;
         });
     }
 }

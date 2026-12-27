@@ -200,7 +200,6 @@ impl Task {
         {
             self.pending = 0;
             self.waiting.clear();
-            self.note_applied().await;
             self.publish_status(None);
             return true;
         }
@@ -258,7 +257,6 @@ impl Task {
             self.pending = 0;
             self.waiting.clear();
             self.finish_git().await;
-            self.note_applied().await;
             self.publish_status(None);
             return true;
         }
@@ -391,21 +389,8 @@ impl Task {
             self.fail("keeping the files in the store failed", &e);
         }
 
-        self.note_applied().await;
         self.publish_status(None);
         true
-    }
-
-    /// Takes the peers' cursors as applied when nothing they cover is left to bring. A list
-    /// entry merged during a round, or one the round left, keeps the positions taken before.
-    async fn note_applied(&mut self) {
-        if self.pending > 0 {
-            return;
-        }
-
-        if let Some(applied) = self.shared.settled_positions().await {
-            self.applied = applied;
-        }
     }
 
     /// Whether something the watcher does not report holds the checkout:
