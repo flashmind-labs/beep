@@ -8,7 +8,7 @@ use crate::{
         Attempt, DEVICE_LIFE, Granted, MIN_PASSWORD, Refusal, SESSION_LIFE, SessionId, SessionRow,
         SetupStep,
     },
-    previews, socket,
+    socket,
 };
 use axum::{
     Extension, Json, Router,
@@ -56,9 +56,7 @@ pub(crate) fn router(web: Web) -> Router {
         .merge(api)
         .fallback_service(ServeDir::new(&web.config.assets))
         .layer(middleware::from_fn_with_state(web.clone(), guard))
-        .with_state(web.clone())
-        // Outside the guard: these answers carry a sandbox in place of the app's policy.
-        .merge(previews::router(web))
+        .with_state(web)
 }
 
 /// The one value of header `name`.

@@ -133,7 +133,10 @@ impl Server {
 
     /// Answers until `stop` resolves, then saves what is kept.
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<()> {
-        let served = axum::serve(self.listener, pages::router(self.web)).into_future();
+        // Previews and downloads stand outside the pages' guard: their answers carry a
+        // sandbox in place of the app's policy.
+        let routes = pages::router(self.web.clone()).merge(previews::router(self.web));
+        let served = axum::serve(self.listener, routes).into_future();
         let served = tokio::select! {
             served = served => served.context("serving"),
             () = stop => Ok(()),
