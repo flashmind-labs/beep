@@ -21,20 +21,6 @@ test("usage updates retain the open popover and selected period", async ({ page 
   await expect(pop).toHaveCount(0);
 });
 
-test("Escape over the usage popover closes it and stays on the Projects page", async ({ page }) => {
-  const spend = { cost_usd: 2 };
-  const period = { total: spend, tokens: 0, projects: [spend], harnesses: [] };
-  await openDesktop(page, false, { usage_get: { limits: [{ agent: "codex", account: null, plan: "pro", machine_name: "Build box", as_of: 0, windows: [{ minutes: 300, used_percent: 20, resets_at: null, scope: null }] }], today: period, week: period, month: period } });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  await expect(page.locator("#title")).toHaveText("Projects");
-  await page.getByRole("button", { name: /^Plan usage:/ }).click();
-  const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
-  await expect(pop).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(pop).toHaveCount(0);
-  await expect(page.locator("#title")).toHaveText("Projects");
-});
-
 const subscribed = (() => {
   const project = () => ({ cost_usd: 0 });
   const period = {

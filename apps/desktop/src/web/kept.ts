@@ -2,7 +2,7 @@
 import { conversationKey, draftKeyOf } from "../stores/agents/conversation-state.ts";
 
 /// Where the page after a reload finds what the one before kept.
-export const KEPT = "beep.web.kept";
+const KEPT = "beep.web.kept";
 
 /// A call with no answer yet.
 export interface Unanswered {

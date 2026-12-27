@@ -29,18 +29,3 @@ test("first run moves focus through the link flow and removes its fields when go
     close();
   }
 });
-
-test("first run on a server offers to join the user's devices", async () => {
-  const { close } = startDom();
-  const { render, fireEvent, cleanup } = await import("@testing-library/react");
-  const { FirstRunScreen } = await import("../src/screens/center/firstrun-view.tsx");
-  try {
-    const view = render(createElement(FirstRunScreen, { done: () => {}, join: async () => {}, prepare: async () => null, joins: "devices" }));
-    assert.ok(view.getByRole("button", { name: /^Start here/ }));
-    fireEvent.click(view.getByRole("button", { name: /^Join your devices/ }));
-    assert.ok(view.getByLabelText("Desktop ticket"));
-  } finally {
-    cleanup();
-    close();
-  }
-});

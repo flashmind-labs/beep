@@ -23,7 +23,7 @@ export const FRAME_LIMIT = 64 * 1024 * 1024;
 /// The close code of a connection whose login session ended.
 export const ENDED = 4001;
 /// The close code of a connection for which the session has no room.
-export const FULL = 4002;
+const FULL = 4002;
 /// Schemes a link may have to open a tab.
 const LINKS = new Set(["http:", "https:", "mailto:"]);
 
@@ -508,7 +508,7 @@ export function createBridge(browser: Browser) {
 
 /// A random id, as `crypto.randomUUID` makes it. A browser has that only over HTTPS or on
 /// localhost, and `BEEP_WEB_ALLOW_HTTP` serves the app without either.
-export function randomUUID(): `${string}-${string}-${string}-${string}-${string}` {
+function randomUUID(): `${string}-${string}-${string}-${string}-${string}` {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   const marked = bytes.map((byte, at) => at === 6 ? (byte & 0x0f) | 0x40 : at === 8 ? (byte & 0x3f) | 0x80 : byte);
   const hex = Array.from(marked, byte => byte.toString(16).padStart(2, "0")).join("");
@@ -529,7 +529,7 @@ const OFFERS = "web-offers";
 const OFFERED = 3;
 
 /// A link the browser would not open by itself, for the user to click.
-export function offer(url: string) {
+function offer(url: string) {
   const tab = window.open(url, "_blank");
   if (tab) {
     tab.opener = null;

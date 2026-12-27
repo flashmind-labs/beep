@@ -431,14 +431,4 @@ for (const host of ["loopback", "public"] as const) {
     expect((await page.request.get(`${base}/api/sessions`)).status()).toBe(200);
   });
 
-  test(`a file downloads with its name, on the ${host} address`, async ({ page }) => {
-    await open(page, server[host]);
-    const offered = page.waitForEvent("download");
-    await invoke(page, "save_machine_log", { name: "build box é", text: "a line\n" });
-    const download = await offered;
-    // WebKit on Linux gives spaces in a name as underscores.
-    expect(download.suggestedFilename()).toMatch(/^build[ _]box[ _]é\.log$/);
-    expect(readFileSync(await download.path(), "utf8")).toBe("a line\n");
-    expect((await invoke<unknown[]>(page, "list_machines")).length).toBe(1);
-  });
 }

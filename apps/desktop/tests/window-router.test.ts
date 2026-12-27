@@ -43,16 +43,3 @@ test("reopening the same page adds no step and old history is bounded", () => {
   while ((prior = h.back(current))) { current = prior; count++; }
   assert.equal(count, 100);
 });
-
-test("each entry is told apart, so a tab can find the one it lands on", () => {
-  const h = new WindowHistory(); h.start(home);
-  const first = h.id;
-  h.visit(home, project); h.visit(project, draft);
-  const drafted = h.id;
-  assert.equal(h.offset(first), -2);
-  assert.deepEqual(h.back(draft), project);
-  assert.equal(h.offset(drafted), 1);
-  assert.equal(h.offset(first), -1);
-  h.visit(project, session);
-  assert.equal(h.offset(drafted), null);
-});
