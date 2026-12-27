@@ -94,12 +94,15 @@ kbd { font-family: var(--body); font-size: 11px; line-height: 16px; min-width: 1
   :root[data-skin="cursor"] :is(.dspin, .drun)::before { animation: dot-steps 1.4s steps(8) infinite }
   :root[data-skin="cursor"] .drun:not(#agbody *)::before { animation-iteration-count: 2 }
 }
-@keyframes live-sweep { from { transform: translateX(-62%) } to { transform: translateX(-14%) } }
+@keyframes live-sweep { from { transform: translateX(-62%) } to { transform: translateX(-4.67%) } }
 @keyframes dot-steps { to { transform: translateX(-100%) } }
 :root[data-skin="cursor"]:is([data-hidden], [data-unfocused]) :is(.dspin, .drun)::before,
-:root[data-skin="cursor"] :is([inert], .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun)::before,
+:root[data-skin="cursor"] :is([inert], .cwin.rail-on > .cc-side, .cwin:not(.rail-on) > .cc-rail) :is(.dspin, .drun)::before { animation-play-state: paused }
+/* A sweep stopped halfway would leave the words dim. */
 :root[data-skin="cursor"]:is([data-hidden], [data-unfocused]) :is(.dthink.live, .dlive > button) .lb::after,
-:root[data-skin="cursor"] [inert] :is(.dthink.live, .dlive > button) .lb::after { animation-play-state: paused }
+:root[data-skin="cursor"] [inert] :is(.dthink.live, .dlive > button) .lb::after { display: none }
+/* Home's running mark is a plain dot (center.css). */
+:root[data-skin="cursor"] .pj-active .cc-running .drun::before { display: none }
 /* A Mermaid block not yet drawn announces itself to chat/diagrams.ts as it shows. */
 /* Found even with Reduce motion on, which removes every other animation. */
 pre:not([data-diagram]) > code.language-mermaid { animation: diagram-found 1ms !important }

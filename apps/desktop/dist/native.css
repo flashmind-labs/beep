@@ -773,7 +773,7 @@ body:not(.mobile) .dict-opt .tag.dim { background: transparent; color: var(--dim
 :root[data-skin="cursor"] body:not(.mobile) .dsubrow .t b .kind { padding: 0; border: 0; font: inherit; color: var(--dim) }
 :root[data-skin="cursor"] body:not(.mobile) .dsubrow .t small { font-size: 13px; line-height: 20px; color: var(--dim) }
 :root[data-skin="cursor"] body:not(.mobile) .dcoderen.tool .pl { color: var(--ok) }
-:root[data-skin="cursor"] body:not(.mobile) :is(#agfield#agfield.dinput.small, .cc-pjc .box, .cc-pjc.centered .box) { border-color: var(--border-hi); border-radius: 22px; padding: 7px 8px; box-shadow: none }
+:root[data-skin="cursor"] body:not(.mobile) :is(#agfield#agfield.dinput.small, .cc-pjc .box, .cc-pjc.centered .box) { border-radius: 22px; padding: 7px 8px; box-shadow: none }
 :root[data-skin="cursor"] body:not(.mobile) :is(#agfield#agfield.dinput.small, .cc-pjc .box):focus-within { border-color: color-mix(in srgb, var(--fg) 30%, var(--ink)); box-shadow: none }
 
 /* ----- Glass skins (#1350): translucent macOS Liquid Glass / frosted panes with crisp specular

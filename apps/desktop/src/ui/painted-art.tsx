@@ -200,6 +200,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
           if (!picture.rise) landing = holdLanding(stage);
         }
         if (landing) land(stage, landing, done);
+        if (done === 1) landing = null;
         if (glView) {
           if (done === 1) {
             glLife = holdGl(glView, stage, scene, picture, now);

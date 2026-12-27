@@ -27,13 +27,13 @@ async function open(page: import("@playwright/test").Page) {
 
 const sweep = (page: import("@playwright/test").Page) => page.locator("#agbody .dlive.live .lb").evaluate(el => {
   const style = getComputedStyle(el, "::after");
-  return { name: style.animationName, state: style.animationPlayState };
+  return { name: style.animationName, shown: style.display !== "none" };
 });
 
 test("the Cursor skin sweeps the live line, steps its dots and rests when the window blurs", async ({ page }) => {
   await open(page);
 
-  expect(await sweep(page)).toEqual({ name: "live-sweep", state: "running" });
+  expect(await sweep(page)).toEqual({ name: "live-sweep", shown: true });
   const dots = await page.locator("#agbody .dsubgrp .drun").evaluate(el => {
     const style = getComputedStyle(el, "::before");
     return [style.animationName, style.animationIterationCount];
@@ -44,7 +44,7 @@ test("the Cursor skin sweeps the live line, steps its dots and rests when the wi
   expect((bubble?.x ?? 0) - (words?.x ?? 0)).toBeGreaterThan(100);
 
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  expect((await sweep(page)).state).toBe("paused");
+  expect((await sweep(page)).shown).toBe(false);
 });
 
 test("the Cursor skin keeps still with reduced motion", async ({ page }) => {
