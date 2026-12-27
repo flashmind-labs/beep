@@ -22,12 +22,13 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    WindowControlArea, div, point, px,
+    div, point, px,
 };
 
 use crate::icons::{self, UiGlyph};
+use crate::page::{page, title_row};
 use crate::theme::{
-    BeepPalette, CTL_HEIGHT_PX, RADIUS_XS, chrome_font, label, sans_font, swatch_color,
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, chrome_font, label, sans_font, swatch_color,
 };
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
@@ -1719,7 +1720,7 @@ impl Render for TimelineSearchBoxState {
                 div()
                     .id("timeline-search-clear")
                     .size(px(16.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.bg_selected))
                     .flex()
@@ -1830,23 +1831,19 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
 
     let footer = render_keyboard_hints_footer(&cached.layout, &palette);
 
-    let mut root = div()
-        .id("timeline-gantt-root")
+    let card = div()
         .flex_1()
-        .min_w_0()
         .min_h_0()
-        .size_full()
-        .bg(palette.sheet)
+        .w_full()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .child(
-            div()
-                .w_full()
-                .h(px(1.0))
-                .flex_shrink_0()
-                .bg(palette.dark_tint(0.08, palette.border)),
-        );
+        .child(body_and_toolbar)
+        .child(footer);
+    let mut root = page(header, card, &palette)
+        .id("timeline-gantt-root")
+        .min_h_0()
+        .size_full()
+        .overflow_hidden();
 
     if let Some(focus) = props.focus_handle {
         root = root.track_focus(focus);
@@ -1855,10 +1852,7 @@ pub fn render_timeline_view(props: TimelineViewProps<'_>) -> AnyElement {
         root = root.on_key_down(move |ev, window, cx| on_key(ev, window, cx));
     }
 
-    root.child(header)
-        .child(body_and_toolbar)
-        .child(footer)
-        .into_any_element()
+    root.into_any_element()
 }
 
 fn render_top_header(top_bar: &TopBarCluster<'_>, palette: &BeepPalette) -> AnyElement {
@@ -1890,18 +1884,8 @@ fn render_top_header(top_bar: &TopBarCluster<'_>, palette: &BeepPalette) -> AnyE
 
     let right = render_top_bar_right_cluster(top_bar, &palette);
 
-    div()
+    title_row(TIMELINE_HEADER_HEIGHT_PX, &palette)
         .id("timeline-top-header")
-        .h(px(TIMELINE_HEADER_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(16.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
-        .window_control_area(WindowControlArea::Drag)
-        .flex()
-        .items_center()
         .justify_between()
         .gap(px(12.0))
         .child(left)
@@ -2452,7 +2436,7 @@ fn render_time_axis_header(
                 .left(px(pill_left))
                 .px(px(6.0))
                 .py(px(1.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(pill_bg)
                 .flex()
                 .items_center()
@@ -2633,7 +2617,7 @@ fn render_row_state_pill(state: TimelineRowState, palette: &BeepPalette) -> Opti
             .flex_shrink_0()
             .px(px(5.0))
             .py(px(1.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(badge_fg.opacity(bg_alpha))
             .font_family(chrome_font())
             .font_weight(FontWeight::NORMAL)
@@ -3010,7 +2994,7 @@ fn render_keyboard_hints_footer(layout: &TimelineLayout, palette: &BeepPalette) 
                 .child(
                     div()
                         .px(px(4.0))
-                        .rounded(px(3.0))
+                        .rounded(px(RADIUS_SM))
                         .border_1()
                         .border_color(palette.border)
                         .bg(palette.elevated)

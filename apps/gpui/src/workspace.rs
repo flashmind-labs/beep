@@ -64,6 +64,7 @@ use crate::home_view::{HomeTab, HomeView, HomeViewData, HomeViewEvent};
 use crate::icons;
 use crate::machines_view::{MachinesViewProps, render_machines_view};
 use crate::openui_view::OpenUiAction;
+use crate::page::{SHEET_INSET_PX, sheet};
 use crate::palette_view::{CommandPalette, PaletteCommand, PaletteEvent};
 use crate::pdf_view::PdfPreviewPane;
 use crate::platform::{
@@ -433,7 +434,7 @@ impl Render for DragDockTabGhost {
             .border_1()
             .border_color(palette.accent)
             .shadow_md()
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(11.0))
             .text_color(palette.fg)
@@ -7701,7 +7702,19 @@ impl Render for BeepWorkspace {
                                     },
                                 ))
                                 .child(split_chat);
-                            inspector_pane = inspector_pane.child(split_chat_col);
+                            inspector_pane = match self.settings.skin {
+                                Skin::Calm => inspector_pane
+                                    .pr(px(SHEET_INSET_PX))
+                                    .pb(px(SHEET_INSET_PX))
+                                    .child(
+                                        split_chat_col
+                                            .overflow_hidden()
+                                            .rounded(px(RADIUS_MD))
+                                            .border_1()
+                                            .border_color(palette.border),
+                                    ),
+                                Skin::Linear => inspector_pane.child(split_chat_col),
+                            };
                             if let Some(dock_el) = dock_el {
                                 inspector_pane = inspector_pane
                                     .child(self.render_vertical_splitter(
@@ -8462,26 +8475,6 @@ impl Render for BeepWorkspace {
                     })),
                 },
             }),
-        };
-
-        // A conversation lays out its own sheets, its side pane beside it.
-        let center_pane = if self.screen == MainScreen::Session || self.settings.skin != Skin::Calm
-        {
-            center_pane
-        } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .py(px(SHEET_INSET_PX))
-                .pr(px(SHEET_INSET_PX))
-                .flex()
-                .bg(palette.frame)
-                .child(sheet(
-                    div().flex_1().min_w_0().h_full().flex().child(center_pane),
-                    &palette,
-                ))
-                .into_any_element()
         };
 
         let open_project_for_rail = match self.screen {
@@ -11174,7 +11167,7 @@ impl BeepWorkspace {
                     let extra = n - max_shown;
                     list_box = list_box.child(
                         div()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(format!("...and {extra} more"))),
@@ -11603,7 +11596,7 @@ impl BeepWorkspace {
                 div()
                     .flex_shrink_0()
                     .px(px(4.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(if total_matches == 0 {
                         palette.dim
@@ -12154,7 +12147,7 @@ impl BeepWorkspace {
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(10.5))
                             .text_color(fg)
@@ -12238,7 +12231,7 @@ impl BeepWorkspace {
                 .bg(palette.dark_tint(0.035, palette.elevated))
                 .h(px(24.0))
                 .px(px(5.0))
-                .rounded(px(5.0))
+                .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .hover(move |s| {
                     s.bg(palette.dark_tint(0.05, palette.hover))
@@ -12264,7 +12257,7 @@ impl BeepWorkspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(chip_fg)
                         .child(SharedString::from(branch.to_owned())),
@@ -12287,7 +12280,7 @@ impl BeepWorkspace {
                     .px(px(5.0))
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .rounded(px(5.0))
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(move |s| {
                         s.bg(palette.dark_tint(0.05, palette.hover))
@@ -12296,7 +12289,7 @@ impl BeepWorkspace {
                     .flex()
                     .items_center()
                     .gap(px(3.5))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.5))
                     .text_color(palette.muted)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -12823,7 +12816,7 @@ impl BeepWorkspace {
             .child(
                 div()
                     .whitespace_nowrap()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(if active {
                         FontWeight::MEDIUM
                     } else {
@@ -12840,7 +12833,7 @@ impl BeepWorkspace {
             item = item.child(
                 div()
                     .whitespace_nowrap()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.0))
                     .text_color(hint_color)
                     .child(SharedString::from(n.to_string())),
@@ -12851,7 +12844,7 @@ impl BeepWorkspace {
             item = item.child(
                 div()
                     .whitespace_nowrap()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(9.5))
                     .text_color(hint_color)
                     .child(hint),
@@ -13156,11 +13149,11 @@ impl BeepWorkspace {
                         .flex_shrink_0()
                         .px(px(4.0))
                         .py(px(1.0))
-                        .rounded(px(3.0))
+                        .rounded(px(RADIUS_SM))
                         .bg(palette.active_pill)
                         .border_1()
                         .border_color(palette.border)
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(9.5))
                         .text_color(palette.accent)
                         .child("created"),
@@ -13379,7 +13372,7 @@ impl BeepWorkspace {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(10.0))
                             .text_color(badge_fg)
@@ -13395,7 +13388,7 @@ impl BeepWorkspace {
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(mono_font())
+                                    .font_family(chrome_font())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(12.0))
                                     .line_height(px(16.0))
@@ -13416,7 +13409,7 @@ impl BeepWorkspace {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(meta_text)),
@@ -13857,7 +13850,7 @@ impl BeepWorkspace {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .font_family(mono_font())
+                                    .font_family(chrome_font())
                                     .text_size(px(11.0))
                                     .text_color(palette.dim)
                                     .child("Parent"),
@@ -13876,7 +13869,7 @@ impl BeepWorkspace {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(10.5))
                             .text_color(palette.muted)
                             .child("Open"),
@@ -13935,7 +13928,7 @@ impl BeepWorkspace {
                         .rounded(px(RADIUS_SM))
                         .border_1()
                         .border_color(hairline)
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(10.5))
                         .line_height(px(15.0))
@@ -14639,7 +14632,7 @@ impl BeepWorkspace {
             left_title = left_title.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(status_text.to_owned())),
@@ -14766,7 +14759,7 @@ impl BeepWorkspace {
                         div()
                             .px(px(12.0))
                             .pt(px(8.0))
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .text_color(palette.muted)
                             .child("Preview truncated."),
@@ -14853,7 +14846,7 @@ fn dock_icon_button(palette: &BeepPalette) -> gpui_kit::Div {
     div()
         .size(px(24.0))
         .flex_shrink_0()
-        .rounded(px(5.0))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .flex()
@@ -15318,19 +15311,6 @@ fn with_loopback_port(url: &str, port: u16) -> String {
 
 /// What an entry of a menu on the workspace does.
 type MenuAction = Rc<dyn Fn(&mut BeepWorkspace, &mut Window, &mut Context<BeepWorkspace>)>;
-
-/// The gap between the window's frame and the sheets on it.
-const SHEET_INSET_PX: f32 = 6.;
-
-/// Content on the window's frame: a bordered sheet with round corners.
-fn sheet(content: gpui_kit::Div, palette: &BeepPalette) -> gpui_kit::Div {
-    content
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.sheet)
-        .overflow_hidden()
-}
 
 fn render_sidebar_reopen_button(
     palette: &BeepPalette,

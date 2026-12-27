@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::icons::{self, UiGlyph};
 use crate::status::still_animations_enabled;
-use crate::theme::{BeepPalette, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, chrome_font, sans_font};
 
 /// Compact control height matching inline composer controls (`24px`).
 pub const VOICE_CONTROL_HEIGHT_PX: f32 = 24.0;
@@ -356,7 +356,7 @@ fn render_voice_controls_inner(props: VoiceControlsProps<'_>, show_strip: bool) 
             strip = strip.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(10.5))
                     .text_color(palette.dim)
@@ -371,7 +371,7 @@ fn render_voice_controls_inner(props: VoiceControlsProps<'_>, show_strip: bool) 
                     .id("voice-controls-insert")
                     .h(px(18.0))
                     .px(px(6.0))
-                    .rounded(px(3.5))
+                    .rounded(px(RADIUS_SM))
                     .bg(palette.bg_selected)
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.bg_hover))
@@ -396,7 +396,7 @@ fn render_voice_controls_inner(props: VoiceControlsProps<'_>, show_strip: bool) 
                     .id("voice-controls-cancel")
                     .w(px(18.0))
                     .h(px(18.0))
-                    .rounded(px(3.5))
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(move |s| s.bg(palette.bg_hover))
                     .flex_shrink_0()

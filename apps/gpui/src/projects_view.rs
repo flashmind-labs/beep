@@ -32,10 +32,11 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderImage, RenderOnce,
     Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    WindowControlArea, div, img, linear_color_stop, linear_gradient, px, rgb,
+    WindowControlArea, div, img, px, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
+use crate::page::{lit_edge, page, title_row};
 use crate::painted_art;
 use crate::platform::editors::{self, Editor};
 use crate::project_menu::{ProjectAction, ProjectMenus, forge_label, web_host};
@@ -2719,7 +2720,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .id("single-project-top-board-btn")
                 .h(px(22.0))
                 .px(px(8.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(fill)
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
@@ -2750,7 +2751,7 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
                 .id("single-project-new-agent")
                 .h(px(22.0))
                 .px(px(8.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(fill)
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
@@ -2769,18 +2770,8 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
 
     right = right.child(render_top_bar_right_cluster(&props.top_bar, &palette));
 
-    div()
+    title_row(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX, &palette)
         .id("single-project-top-bar")
-        .h(px(SINGLE_PROJECT_TOP_BAR_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(16.0))
-        .bg(palette.bg_base)
-        .border_b_1()
-        .border_color(project_tint(&palette, 0.055))
-        .window_control_area(WindowControlArea::Drag)
-        .flex()
-        .items_center()
         .justify_between()
         .gap(px(12.0))
         .child(left)
@@ -2907,7 +2898,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
             .max_w_full()
             .px(px(22.0))
             .py(px(20.0))
-            .rounded(px(4.0))
+            .rounded(px(RADIUS_MD))
             .bg(palette.bg_surface)
             .border_1()
             .border_color(palette.border)
@@ -2916,7 +2907,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
             .flex_col()
             .items_start()
             .gap(px(8.0))
-            .child(render_lit_top_edge(&palette))
+            .children(lit_edge(&palette))
             .child(
                 div()
                     .font_family(sans_font())
@@ -2941,7 +2932,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
                     .mt(px(4.0))
                     .h(px(CTL_HEIGHT_PX))
                     .px(px(10.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .bg(palette.accent)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.92))
@@ -3008,16 +2999,7 @@ fn render_projects_view_with(extras: &ProjectsView, props: ProjectsViewProps<'_>
             .into_any_element()
     };
 
-    div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .bg(palette.bg_base)
-        .flex()
-        .flex_col()
-        .child(header)
-        .child(body)
-        .into_any_element()
+    page(header, body, &palette).into_any_element()
 }
 
 fn render_overview_header(
@@ -3069,7 +3051,7 @@ fn render_overview_header(
             .flex_shrink_0()
             .h(px(22.0))
             .px(px(8.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(fill)
             .flex()
             .items_center()
@@ -3100,16 +3082,7 @@ fn render_overview_header(
         tools = tools.child(button);
     }
 
-    div()
-        .h(px(PROJECTS_HEADER_HEIGHT_PX))
-        .flex_shrink_0()
-        .w_full()
-        .px(px(16.0))
-        .bg(palette.bg_base)
-        .border_b_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
+    title_row(PROJECTS_HEADER_HEIGHT_PX, &palette)
         .gap(px(10.0))
         .whitespace_nowrap()
         .child(left)
@@ -3911,7 +3884,7 @@ impl ProjectIndex {
                         row.places.iter().map(|place| {
                             div()
                                 .px(px(6.0))
-                                .rounded(px(3.0))
+                                .rounded(px(RADIUS_SM))
                                 .bg(fill)
                                 .text_size(px(10.5))
                                 .line_height(px(16.0))
@@ -3934,7 +3907,7 @@ impl ProjectIndex {
                             .flex_shrink_0()
                             .h(px(22.0))
                             .px(px(10.0))
-                            .rounded(px(3.0))
+                            .rounded(px(RADIUS_SM))
                             .bg(fill)
                             .cursor_pointer()
                             .hover(move |s| s.bg(fill_hi))
@@ -4114,7 +4087,7 @@ impl ProjectIndex {
                             div()
                                 .flex_shrink_0()
                                 .px(px(6.0))
-                                .rounded(px(3.0))
+                                .rounded(px(RADIUS_SM))
                                 .bg(palette.hover)
                                 .text_size(px(10.5))
                                 .line_height(px(16.0))
@@ -4249,48 +4222,18 @@ fn index_card(palette: &BeepPalette) -> gpui_kit::Div {
     }
 }
 
-/// Specular 1px top edge highlight (`--lit` in `native.css:275`, fading symmetrically from
-/// transparent corners to a centered accent-tinted highlight peak).
-fn render_lit_top_edge(palette: &BeepPalette) -> AnyElement {
-    let peak = if palette.dark {
-        palette.fg.opacity(if palette.paints() { 0.18 } else { 0. })
-    } else {
-        palette.accent.opacity(0.16)
-    };
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(1.0))
-        .flex()
-        .flex_row()
-        .child(div().flex_1().h_full().bg(linear_gradient(
-            90.0,
-            linear_color_stop(peak.opacity(0.0), 0.15),
-            linear_color_stop(peak, 1.0),
-        )))
-        .child(div().flex_1().h_full().bg(linear_gradient(
-            90.0,
-            linear_color_stop(peak, 0.0),
-            linear_color_stop(peak.opacity(0.0), 0.85),
-        )))
-        .into_any_element()
-}
-
 /// Native desktop lit card container (`background: var(--lit), var(--card-fill)`, borderless in
-/// dark mode, subtle `1px` border in light mode, `4px` `--radius`).
+/// dark mode, subtle `1px` border in light mode, `--radius`).
 fn lit_panel(palette: &BeepPalette) -> gpui_kit::Div {
     let mut panel = div()
         .relative()
         .w_full()
-        .rounded(px(4.0))
+        .rounded(px(RADIUS_MD))
         .bg(card_fill(palette))
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(render_lit_top_edge(palette));
+        .children(lit_edge(palette));
 
     if !palette.dark {
         panel = panel.border_1().border_color(palette.border);
@@ -4452,7 +4395,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .flex_1()
         .h(px(26.0))
         .px(px(6.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
         .flex()
@@ -4485,7 +4428,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .h(px(22.0))
         .px(px(6.0))
         .flex_shrink_0()
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(hover_bg)
         .cursor_pointer()
         .hover(move |s| s.bg(active_bg))
@@ -4511,7 +4454,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .w(px(24.0))
         .h(px(24.0))
         .flex_shrink_0()
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
@@ -4575,7 +4518,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .h(px(28.0))
         .px(px(8.0))
         .flex_shrink_0()
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(project_tint(&palette, 0.05))
         .border_1()
         .border_color(if palette.dark {
@@ -4659,7 +4602,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 .mt(px(6.0))
                 .h(px(24.0))
                 .px(px(6.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(palette.fg))
                 .flex()
@@ -4738,14 +4681,14 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
         .mt(px(8.0))
         .mb(px(10.0))
         .p(px(4.0))
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(palette.border)
         .bg(project_color(&palette, 0x0F1011, palette.bg_surface).opacity(0.88))
         .flex()
         .flex_col()
         .gap(px(1.0))
-        .child(render_lit_top_edge(&palette));
+        .children(lit_edge(&palette));
 
     for (row_id, label, count_label, tab) in card_rows {
         let is_active = props.active_tab == tab
@@ -4768,7 +4711,7 @@ pub fn render_project_rail(props: ProjectRailProps<'_>) -> AnyElement {
                 .w_full()
                 .h(px(27.0))
                 .px(px(7.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(if is_active {
                     active_bg
                 } else {
@@ -5026,7 +4969,7 @@ fn render_rail_running_row(
         .mx(px(8.0))
         .px(px(7.0))
         .py(px(7.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .children(is_current.then(|| {
             div()
                 .absolute()
@@ -5078,7 +5021,7 @@ fn render_rail_past_row(
         .mx(px(8.0))
         .py(px(4.5))
         .px(px(7.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .children(is_current.then(|| {
             div()
                 .absolute()
@@ -5229,18 +5172,16 @@ fn render_single_project_screen(
         ),
     };
 
-    div()
+    let body = div()
         .flex_1()
-        .min_w_0()
-        .h_full()
-        .bg(palette.bg_base)
+        .min_h_0()
+        .w_full()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .child(header)
         .child(status_strip)
-        .child(main_body)
-        .into_any_element()
+        .child(main_body);
+
+    page(header, body, &palette).into_any_element()
 }
 
 /// Desktop `.cc-mstrip.pj-strip` (`native.css:469-471, 478`): individual `26px` borderless
@@ -5333,7 +5274,7 @@ fn render_project_status_strip(
             .id(id)
             .h(px(PROJECT_STATUS_STRIP_HEIGHT_PX))
             .px(px(9.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(if is_active { fill_hi } else { fill })
             .border_1()
             .border_color(if is_active {
@@ -5532,7 +5473,7 @@ fn render_project_board_overview(
                             .self_start()
                             .h(px(22.0))
                             .px(px(8.0))
-                            .rounded(px(3.0))
+                            .rounded(px(RADIUS_SM))
                             .bg(fill)
                             .cursor_pointer()
                             .hover(move |s| s.bg(fill_hi))
@@ -5627,7 +5568,7 @@ fn render_project_board_done_row(
         .w_full()
         .px(px(9.0))
         .py(px(6.0))
-        .rounded(px(5.0))
+        .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(project_tint(&palette, 0.05))
         .bg(project_color(&palette, 0x0F1011, palette.bg_surface).opacity(0.52))
@@ -5698,7 +5639,7 @@ fn render_project_board_card(
                 .flex_shrink_0()
                 .px(px(5.0))
                 .py(px(1.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .border_1()
                 .border_color(palette.accent.opacity(0.42))
                 .font_family(chrome_font())
@@ -5773,7 +5714,7 @@ fn render_project_board_card(
                         .flex_shrink_0()
                         .h(px(22.0))
                         .px(px(9.0))
-                        .rounded(px(3.0))
+                        .rounded(px(RADIUS_SM))
                         .bg(palette.accent)
                         .flex()
                         .items_center()
@@ -5840,7 +5781,7 @@ fn render_project_board_card(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(render_lit_top_edge(&palette))
+        .children(lit_edge(&palette))
         .child(title_row)
         .child(meta_row)
         .child(footer_row)
@@ -5879,7 +5820,7 @@ fn render_subtab_back_bar(
         .id("project-subtab-back-board")
         .h(px(24.0))
         .px(px(8.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(fill)
         .cursor_pointer()
         .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
@@ -6616,7 +6557,7 @@ impl RenderOnce for SessionsDetail {
                     .id("project-sessions-toggle-subagents")
                     .h(px(24.0))
                     .px(px(9.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .bg(if self.show_subagents { fill_hi } else { fill })
                     .cursor_pointer()
                     .hover(move |s| s.bg(fill_hi))
@@ -6753,7 +6694,7 @@ impl RenderOnce for SessionsDetail {
                 .mt(px(4.0))
                 .h(px(CTL_HEIGHT_PX))
                 .px(px(10.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(fill)
                 .flex()
                 .items_center()
@@ -6960,7 +6901,7 @@ fn render_bounded_forge_section(
                 .mt(px(4.0))
                 .h(px(CTL_HEIGHT_PX))
                 .px(px(10.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(fill)
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill_hi))
@@ -7048,7 +6989,7 @@ impl RenderOnce for ProjectForgeListDetailElement {
                         .id("pj-forge-filter-needs-you")
                         .h(px(24.0))
                         .px(px(8.0))
-                        .rounded(px(3.0))
+                        .rounded(px(RADIUS_SM))
                         .bg(if active { fill_hi } else { fill })
                         .border_1()
                         .border_color(if active {
@@ -7079,7 +7020,7 @@ impl RenderOnce for ProjectForgeListDetailElement {
                     .id("pj-forge-sort-order")
                     .h(px(24.0))
                     .px(px(8.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .bg(fill)
                     .cursor_pointer()
                     .hover(move |s| s.bg(fill_hi))
@@ -7467,7 +7408,7 @@ fn render_project_machines_detail(
                     div()
                         .px(px(5.5))
                         .py(px(1.0))
-                        .rounded(px(3.0))
+                        .rounded(px(RADIUS_SM))
                         .bg(fill)
                         .text_color(palette.fg)
                         .child(active_branch.clone()),

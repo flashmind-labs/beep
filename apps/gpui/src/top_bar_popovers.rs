@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::icons::{self, HarnessKind, UiGlyph};
-use crate::theme::{BeepPalette, chrome_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, chrome_font, sans_font};
 
 /// Above this percentage used, a limit reading or progress bar turns amber.
 const WARN_USED_PCT: u8 = 70;
@@ -2318,7 +2318,7 @@ fn render_note(
             .children(note.done_label().map(|label| {
                 div()
                     .px(px(6.0))
-                    .rounded(px(5.0))
+                    .rounded(px(RADIUS_SM))
                     .border_1()
                     .border_color(p.border)
                     .text_size(px(10.5))
@@ -2367,7 +2367,7 @@ fn render_note(
                 .id(SharedString::from(format!("note-dismiss-{}", note.id)))
                 .size(px(24.0))
                 .flex_shrink_0()
-                .rounded(px(5.0))
+                .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .flex()
                 .items_center()

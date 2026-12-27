@@ -20,7 +20,7 @@ use gpui_kit::{AppContext as _, Entity, Focusable};
 
 use crate::chat_pane::render_dot_matrix_5x5;
 use crate::icons::{self, UiGlyph};
-use crate::theme::{BeepPalette, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
 
 /// Height of the top Changes toolbar strip (`36px`, `.dv-head`).
 const SUMMARY_HEADER_HEIGHT_PX: f32 = 36.0;
@@ -1727,7 +1727,7 @@ fn render_scope_segmented_toggle(
         .id("diff-scope-toggle")
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
         .p(px(2.0))
-        .rounded(px(3.5))
+        .rounded(px(RADIUS_SM))
         .bg(palette.dark_tint(0.06, palette.bg_elevated))
         .flex_shrink_0()
         .flex()
@@ -1821,7 +1821,7 @@ fn render_refresh_icon_button(
         .id("diff-toolbar-refresh")
         .w(px(TOOLBAR_CONTROL_HEIGHT_PX))
         .h(px(TOOLBAR_CONTROL_HEIGHT_PX))
-        .rounded(px(3.5))
+        .rounded(px(RADIUS_SM))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -1917,7 +1917,7 @@ fn render_compact_diff_button(
         .id(id)
         .h(px(20.0))
         .px(px(7.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(bg)
         .flex_shrink_0()
         .flex()
@@ -1981,7 +1981,7 @@ fn render_empty_state(
         .mt(px(4.0))
         .h(px(24.0))
         .px(px(9.0))
-        .rounded(px(3.5))
+        .rounded(px(RADIUS_SM))
         .bg(palette.dark_tint(0.07, palette.bg_elevated))
         .flex_shrink_0()
         .flex()
@@ -2164,7 +2164,7 @@ fn file_header(
                 .px(px(5.0))
                 .h(px(16.0))
                 .flex_shrink_0()
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .bg(status_color.opacity(0.14))
                 .flex()
                 .items_center()

@@ -5,15 +5,20 @@
 //! - Normal weight on sidebar items (selection is indicated by surface tone).
 //! - Monospace (`IBM Plex Mono`) for code, file paths, diffs, shortcuts, and counts.
 
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    borrow::Cow,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui_kit::component::Theme;
 pub use gpui_kit::component::ThemeMode;
 use gpui_kit::component::highlighter::HighlightTheme;
-use gpui_kit::{App, FontWeight, Global, Hsla, Pixels, SharedString, px, rgb};
+use gpui_kit::{
+    App, Font, FontFallbacks, FontWeight, Global, Hsla, Pixels, SharedString, font, px, rgb,
+};
 use serde::{Deserialize, Serialize};
 
 /// Preferred sans-serif font for navigation chrome and reading prose when installed.
@@ -24,6 +29,10 @@ pub const FONT_MONO: &str = "IBM Plex Mono";
 
 /// Bundled original Beep `IBM Plex Mono` Regular TrueType font (`latin` + `latin-ext`).
 pub const IBM_PLEX_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
+
+/// The icons terminal programs draw, which no text font has.
+const FONT_SYMBOLS: &str = "Symbols Nerd Font Mono";
+const SYMBOLS_NERD_FONT: &[u8] = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
 
 struct BeepFontsRegistered(bool);
 
@@ -62,20 +71,28 @@ pub fn mono_font() -> SharedString {
         .unwrap_or_else(|| SharedString::from(DEFAULT_MONO_FONT))
 }
 
-/// Micro corner radius (`calc(6px * 0.75)` from `skins.css` `--radius-sm`).
-pub const RADIUS_XS: f32 = 4.5;
+/// The font of a terminal's screen: `mono_font`, then the bundled icons.
+pub fn terminal_font() -> Font {
+    Font {
+        fallbacks: Some(FontFallbacks::from_fonts(vec![FONT_SYMBOLS.to_owned()])),
+        ..font(mono_font())
+    }
+}
 
-/// Small control corner radius (`--radius: 6px` from `skins.css`).
+/// Corner radius of buttons, key caps and tags (`--radius-sm`).
+pub const RADIUS_XS: f32 = 6.0;
+
+/// Corner radius of rows and controls (`--radius-sm`).
 pub const RADIUS_SM: f32 = 6.0;
 
-/// Medium container corner radius (inputs, code blocks, error callouts).
-pub const RADIUS_MD: f32 = 8.0;
+/// Corner radius of cards, sheets and fields (`--radius`).
+pub const RADIUS_MD: f32 = 10.0;
 
-/// Large surface corner radius (user message bubbles, popovers, dialogs).
-pub const RADIUS_LG: f32 = 12.0;
+/// Corner radius of messages, popovers and dialogs (`--radius`).
+pub const RADIUS_LG: f32 = 10.0;
 
-/// Standard Beep compact control height (`--ctl-h: 26px` from `skins.css`).
-pub const CTL_HEIGHT_PX: f32 = 26.0;
+/// Height of a control (`--ctl-h`).
+pub const CTL_HEIGHT_PX: f32 = 28.0;
 
 /// Deterministic 8-slot vibrant Beep project and machine swatch hex colors:
 /// emerald, coral, amber, indigo, cyan, violet, orange, teal.
@@ -393,17 +410,17 @@ impl BeepPalette {
         FontWeight::NORMAL
     }
 
-    /// Crisp small radius (`6px`).
+    /// Radius of rows and controls.
     pub fn radius_sm() -> Pixels {
         px(RADIUS_SM)
     }
 
-    /// Crisp medium radius (`8px`).
+    /// Radius of cards.
     pub fn radius_md() -> Pixels {
         px(RADIUS_MD)
     }
 
-    /// Crisp large radius (`12px`).
+    /// Radius of popovers and dialogs.
     pub fn radius_lg() -> Pixels {
         px(RADIUS_LG)
     }
@@ -442,7 +459,10 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
     } else {
         let ok = cx
             .text_system()
-            .add_fonts(vec![std::borrow::Cow::Borrowed(IBM_PLEX_MONO_REGULAR)])
+            .add_fonts(vec![
+                Cow::Borrowed(IBM_PLEX_MONO_REGULAR),
+                Cow::Borrowed(SYMBOLS_NERD_FONT),
+            ])
             .is_ok();
         cx.set_global(BeepFontsRegistered(ok));
         ok
@@ -600,9 +620,9 @@ pub fn apply_beep_theme(dark: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        BeepPalette, CTL_HEIGHT_PX, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS,
-        IBM_PLEX_MONO_REGULAR, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XS, SWATCH_HEX, Skin, label,
-        mono_font, resolve_font_family, sans_font, swatch_color,
+        BeepPalette, DEFAULT_MONO_FONT, DEFAULT_SANS_FONT, FONT_MONO, FONT_SANS,
+        IBM_PLEX_MONO_REGULAR, SWATCH_HEX, Skin, label, mono_font, resolve_font_family, sans_font,
+        swatch_color,
     };
     use gpui_kit::{FontWeight, Hsla, SharedString, rgb};
 
@@ -694,10 +714,6 @@ mod tests {
         assert_eq!(FONT_MONO, "IBM Plex Mono");
         assert!(!sans_font().is_empty());
         assert!(!mono_font().is_empty());
-        assert_eq!(
-            (RADIUS_XS, RADIUS_SM, RADIUS_MD, RADIUS_LG, CTL_HEIGHT_PX),
-            (4.5, 6.0, 8.0, 12.0, 26.0)
-        );
     }
 
     #[test]

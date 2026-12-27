@@ -32,7 +32,9 @@ use image::{DynamicImage, Frame, RgbaImage, imageops};
 
 use crate::icons::{self, HarnessKind, classify_harness};
 use crate::status::still_animations_enabled;
-use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, Skin, chrome_font, sans_font,
+};
 use crate::voice_view::{VoiceControls, VoiceControlsEvent};
 use beep_controller::UploadDestination;
 
@@ -3513,7 +3515,7 @@ impl Composer {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(11.5))
                         .text_color(label_fg)
                         .child("Steer"),
@@ -3538,7 +3540,7 @@ impl Composer {
                         .gap(px(10.0))
                         .child(
                             div()
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .text_size(px(11.0))
                                 .text_color(when_fg)
                                 .child("after the current step"),
@@ -3548,7 +3550,7 @@ impl Composer {
                                 .id(("composer-steer-edit", idx))
                                 .debug_selector(move || format!("composer-steer-edit-{idx}"))
                                 .cursor_pointer()
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .text_size(px(11.5))
                                 .text_color(action_fg)
                                 .hover(move |s| s.text_color(action_hover_fg))
@@ -3683,7 +3685,7 @@ impl Composer {
                             .px(px(2.0))
                             .pt(px(5.0))
                             .pb(px(1.0))
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.0))
                             .child(div().min_w_0().truncate().text_color(fg).child(name))
                             .child(div().flex_shrink_0().text_color(muted).child("attached")),
@@ -4172,7 +4174,7 @@ impl Composer {
             .flex()
             .items_center()
             .gap(px(14.0))
-            .font_family(mono_font())
+            .font_family(chrome_font())
             .text_size(px(11.0))
             .text_color(palette.dim)
             .child(picker_footer_hint("\u{2191}\u{2193}", "move", palette))
@@ -4361,7 +4363,7 @@ impl Composer {
                 div()
                     .px(px(9.0))
                     .py(px(4.0))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.0))
                     .text_color(dim)
                     .child(heading),
@@ -4393,14 +4395,14 @@ fn picker_footer_hint(keycap: &'static str, action: &'static str, palette: &Beep
                 .border_1()
                 .border_color(palette.border)
                 .bg(palette.bg_elevated)
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.muted)
                 .child(keycap),
         )
         .child(
             div()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child(action),
@@ -4529,7 +4531,7 @@ fn menu_row(
                     .min_w_0()
                     .max_w(px(95.0))
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.dim)
                     .child(text.to_owned()),
@@ -4601,12 +4603,11 @@ impl Render for Composer {
         } else {
             palette.elevated
         };
-        let bar_border = if self.is_input_focused(window, cx) {
-            palette.accent.opacity(0.50)
-        } else if palette.dark {
-            Hsla::from(rgb(0xffffff)).opacity(0.09)
+        // Calm shows the caret alone; Linear lights the border too.
+        let bar_border = if Skin::current() == Skin::Linear && self.is_input_focused(window, cx) {
+            palette.accent.opacity(0.70)
         } else {
-            palette.border
+            palette.fg.opacity(0.16)
         };
 
         let muted = palette.muted;
@@ -4753,7 +4754,9 @@ impl Render for Composer {
 
         let show_stop = !has_content && session_running;
         let enabled = has_content || show_stop;
-        let (action_bg, action_fg) = if enabled {
+        let (action_bg, action_fg) = if show_stop {
+            (palette.fg.opacity(0.07), palette.fg)
+        } else if enabled {
             (palette.accent, palette.on_accent)
         } else if palette.dark {
             (Hsla::from(rgb(0xffffff)).opacity(0.06), palette.dim)
@@ -4763,9 +4766,9 @@ impl Render for Composer {
         let send_or_stop_btn = div()
             .id("composer-send-btn")
             .debug_selector(|| "composer-action".into())
-            .size(px(26.0))
+            .size(px(CTL_HEIGHT_PX))
             .flex_shrink_0()
-            .rounded(px(6.0))
+            .rounded(px(RADIUS_SM))
             .bg(action_bg)
             .flex()
             .items_center()
@@ -4795,7 +4798,10 @@ impl Render for Composer {
                 icons::send(action_fg)
             });
 
-        right_controls = right_controls.child(send_or_stop_btn);
+        // Return starts a new conversation, so its field has no button for it.
+        if !starting {
+            right_controls = right_controls.child(send_or_stop_btn);
+        }
 
         let mut main_row = div()
             .relative()
@@ -6456,8 +6462,9 @@ mod tests {
             assert!(composer.input.read(cx).value().trim().is_empty());
             assert_eq!(composer.pending_image_count(), 1);
         });
-        let send_btn = cx.debug_bounds("composer-action").expect("send button");
-        cx.simulate_click(send_btn.center(), Modifiers::default());
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| composer.submit(window, cx));
+        });
         cx.run_until_parked();
         composer.read_with(cx, |composer, _| {
             assert_eq!(composer.pending_image_count(), 0);

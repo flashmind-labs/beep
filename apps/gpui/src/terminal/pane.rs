@@ -14,7 +14,7 @@ use gpui_kit::*;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::{Sender, unbounded_channel};
 
-use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, mono_font, sans_font, terminal_font};
 
 use super::alacritty::AlacrittyVtEngine;
 use super::engine::{
@@ -804,7 +804,7 @@ impl TerminalPane {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .font_family(mono_font())
+            .font(terminal_font())
             .text_size(px(TERMINAL_FONT_SIZE_PX))
             .line_height(px(TERMINAL_LINE_HEIGHT_PX))
             .text_color(palette.fg);

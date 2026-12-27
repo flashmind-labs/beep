@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::icons;
 use crate::openui_view::{OpenUiActionCallback, OpenUiDoc, parse_openui_block, render_openui_doc};
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
 
 /// Maximum entries retained per thread-local transcript Markdown/prompt parse cache.
 const MARKDOWN_CACHE_CAPACITY: usize = 256;
@@ -471,7 +471,7 @@ pub fn beep_inline_code_style(palette: &BeepPalette) -> StyleRefinement {
         .text_size(px(12.5))
         .text_color(fg)
         .bg(bg)
-        .rounded(px(3.5))
+        .rounded(px(RADIUS_SM))
         .px(px(4.5))
         .py(px(1.0))
 }
@@ -562,7 +562,7 @@ fn transcript_extensions(palette: BeepPalette) -> MarkdownExtensions {
                 .flex_shrink_0()
                 .h(px(18.0))
                 .px(px(6.0))
-                .rounded(px(3.0))
+                .rounded(px(RADIUS_SM))
                 .cursor_pointer()
                 .hover(move |s| s.bg(copy_hover_bg).text_color(palette.fg))
                 .flex()
@@ -1421,7 +1421,7 @@ fn has_known_file_extension(basename: &str) -> bool {
 pub(crate) fn prompt_card(text: SharedString, palette: &BeepPalette) -> AnyElement {
     let mut card = div()
         .w_full()
-        .rounded(px(RADIUS_SM))
+        .rounded(px(RADIUS_MD))
         .bg(palette.dark_tint(0.07, palette.bg_elevated))
         .px(px(12.0))
         .py(px(9.0))

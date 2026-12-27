@@ -20,6 +20,7 @@ pub mod machines_view;
 pub mod markdown;
 mod mcp_view;
 pub mod openui_view;
+mod page;
 pub mod painted_art;
 pub mod palette_view;
 pub mod pdf_view;

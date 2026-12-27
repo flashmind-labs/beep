@@ -4017,10 +4017,10 @@ fn badge_colors(tone: OpenUiTone, palette: &BeepPalette) -> (Hsla, Hsla, Hsla) {
 #[cfg(test)]
 mod tests {
     use super::{
-        OPENUI_BUTTON_HEIGHT_PX, OPENUI_CORNER_RADIUS_PX, OPENUI_LABEL_FONT_PX,
-        OpenUiButtonVariant, OpenUiFormField, OpenUiFormValue, OpenUiNode, OpenUiTone,
-        button_visual_tokens, callout_accent_color, extract_fenced_openui_blocks,
-        format_openui_form, looks_like_metric_or_code, parse_openui_block,
+        OPENUI_CORNER_RADIUS_PX, OPENUI_LABEL_FONT_PX, OpenUiButtonVariant, OpenUiFormField,
+        OpenUiFormValue, OpenUiNode, OpenUiTone, button_visual_tokens, callout_accent_color,
+        extract_fenced_openui_blocks, format_openui_form, looks_like_metric_or_code,
+        parse_openui_block,
     };
     use crate::theme::BeepPalette;
     use beep_controller::RowStatus;
@@ -4316,7 +4316,6 @@ a2 = Button("Re-run android test", @ToAssistant("Re-run sync_reconnect_test."), 
         assert_eq!(p.border, Hsla::from(rgb(0xFFFFFF)).opacity(0.065));
         assert_eq!(OPENUI_CORNER_RADIUS_PX, 4.0);
         assert_eq!(OPENUI_LABEL_FONT_PX, 10.0);
-        assert_eq!(OPENUI_BUTTON_HEIGHT_PX, 26.0);
 
         // Callout left-accent tokens: info #5e6ad2, success #4cb782, warn #f2c94c, error #eb5757.
         assert_eq!(

@@ -1607,6 +1607,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             title: "cargo watch -x 'check -p beep-gpui'".to_owned(),
             cwd: Some("/srv/project/beep".to_owned()),
             running: true,
+            project: None,
+            started_ms: Some(now_ms - 10 * MINUTE_MS),
+            ended: None,
         },
         TerminalSummary {
             id: "term-preview-2".to_owned(),
@@ -1615,6 +1618,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             title: "just ios-sim-run".to_owned(),
             cwd: Some("/srv/project/mobile".to_owned()),
             running: true,
+            project: None,
+            started_ms: Some(now_ms - 10 * MINUTE_MS),
+            ended: None,
         },
         TerminalSummary {
             id: "term-preview-3".to_owned(),
@@ -1623,6 +1629,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             title: "python3 scripts/eval_suite.py".to_owned(),
             cwd: Some("/srv/project/lab".to_owned()),
             running: true,
+            project: None,
+            started_ms: Some(now_ms - 10 * MINUTE_MS),
+            ended: None,
         },
         TerminalSummary {
             id: "term-preview-4".to_owned(),
@@ -1631,6 +1640,9 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
             title: "git status -sb".to_owned(),
             cwd: Some("/srv/project/docs".to_owned()),
             running: false,
+            project: None,
+            started_ms: Some(now_ms - HOUR_MS),
+            ended: Some("exited 0".to_owned()),
         },
     ];
 

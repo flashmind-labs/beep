@@ -35,8 +35,8 @@ use crate::markdown::{
 };
 use crate::openui_view::{OpenUiActionCallback, render_openui_doc};
 use crate::theme::{
-    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, chrome_font, label, label_size, mono_font,
-    sans_font,
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, label, label_size,
+    mono_font, sans_font,
 };
 use crate::top_bar_popovers::{TopBarCluster, render_top_bar_right_cluster};
 
@@ -811,7 +811,7 @@ fn render_working_elapsed_lead(open: &SessionDetail, palette: &BeepPalette) -> A
             row = row.child(
                 div()
                     .flex_shrink_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.5))
                     .text_color(dim)
                     .child(SharedString::from(elapsed_str)),
@@ -1339,7 +1339,7 @@ pub fn render_chat_pane(props: ChatPaneProps<'_>) -> AnyElement {
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .text_size(px(11.5))
                             .text_color(palette.dim)
                             .child(SharedString::from(doing_str)),
@@ -1961,7 +1961,7 @@ fn render_transcript_area(
                     })
                     .flex()
                     .items_center()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(11.0))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| on_show_all_entries(window, cx))
@@ -2028,9 +2028,9 @@ fn render_transcript_area(
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
-                                .rounded(px(3.0))
+                                .rounded(px(RADIUS_SM))
                                 .bg(palette.warn.opacity(0.16))
-                                .font_family(mono_font())
+                                .font_family(chrome_font())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_size(px(10.0))
                                 .line_height(px(14.0))
@@ -2815,7 +2815,7 @@ fn render_user_prompt_bubble(
         let has_text = !user.text.is_empty();
         let mut box_el = div()
             .w_full()
-            .rounded(px(RADIUS_SM))
+            .rounded(px(RADIUS_MD))
             .bg(palette.dark_tint(0.07, palette.bg_elevated))
             .px(px(12.0))
             .py(px(9.0))
@@ -2853,22 +2853,26 @@ fn render_user_prompt_bubble(
         return card;
     };
 
+    // The time takes no line of its own: it shows over the block's corner under the pointer.
     div()
+        .group("user-prompt")
+        .relative()
         .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
         .child(card)
         .child(
             div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .pr(px(2.0))
-                .font_family(mono_font())
+                .absolute()
+                .top(px(4.0))
+                .right(px(8.0))
+                .px(px(5.0))
+                .rounded(px(RADIUS_SM))
+                .bg(palette.bg_elevated)
+                .font_family(chrome_font())
                 .text_size(px(10.0))
-                .line_height(px(13.0))
+                .line_height(px(14.0))
                 .text_color(palette.dim)
+                .invisible()
+                .group_hover("user-prompt", |s| s.visible())
                 .child(SharedString::from(ts.to_owned())),
         )
         .into_any_element()
@@ -2925,9 +2929,9 @@ impl RenderOnce for PromptChildRow {
                     .flex_shrink_0()
                     .px(px(5.0))
                     .py(px(1.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .bg(badge_color.opacity(0.12))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.5))
                     .line_height(px(14.0))
                     .text_color(badge_color)
@@ -2964,13 +2968,13 @@ impl RenderOnce for PromptChildRow {
                     .flex_shrink_0()
                     .h(px(20.0))
                     .px(px(6.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(move |s| s.bg(link_hover).text_color(palette.fg))
                     .flex()
                     .items_center()
                     .gap(px(3.5))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.5))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| {
@@ -3121,13 +3125,13 @@ impl RenderOnce for PromptSessionRow {
                     .flex_shrink_0()
                     .h(px(20.0))
                     .px(px(6.0))
-                    .rounded(px(3.0))
+                    .rounded(px(RADIUS_SM))
                     .cursor_pointer()
                     .hover(move |s| s.bg(link_hover).text_color(palette.fg))
                     .flex()
                     .items_center()
                     .gap(px(3.5))
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .text_size(px(10.5))
                     .text_color(palette.muted)
                     .on_click(move |_, window, cx| {
@@ -3417,7 +3421,7 @@ impl RenderOnce for SessionToolStepsBlock {
             .overflow_hidden()
             .px(px(4.0))
             .py(px(2.0))
-            .rounded(px(3.5))
+            .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -3594,7 +3598,7 @@ fn render_beep_tool_command_line(
         .children(timestamp.map(|ts| {
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(10.5))
                 .text_color(palette.dim)
                 .child(ts.clone())
@@ -3723,7 +3727,7 @@ fn render_todo_dock(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(count_text)),
@@ -3731,7 +3735,7 @@ fn render_todo_dock(
         .child(
             div()
                 .flex_shrink_0()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .text_size(px(11.0))
                 .text_color(palette.dim)
                 .child("·"),

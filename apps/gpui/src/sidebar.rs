@@ -1,4 +1,4 @@
-//! Original Beep left navigation sidebar (`246px`) with macOS traffic-light drag spacer,
+//! Original Beep left navigation sidebar (`300px`) with macOS traffic-light drag spacer,
 //! subtle warm top haze, `Search` (`⌘K`) + primary nav (`Home`, `Terminals`, `Timeline`),
 //! `PINNED`, collapsible `PROJECTS` tree, `MACHINES`, `BEEP` (`Settings` `⌘,`), and mesh footer.
 
@@ -22,7 +22,7 @@ use crate::project_menu::ProjectMenus;
 use crate::theme::{BeepPalette, RADIUS_SM, chrome_font, label, label_size, sans_font};
 
 /// Fixed width of the Beep left navigation sidebar.
-pub const SIDEBAR_WIDTH_PX: f32 = 246.0;
+pub const SIDEBAR_WIDTH_PX: f32 = 300.0;
 
 /// Empty draggable titlebar clearance above `"Beep"` on macOS so traffic lights never overlap text.
 pub const MACOS_TITLEBAR_SPACER_PX: f32 = 36.0;
@@ -38,13 +38,13 @@ pub const TITLEBAR_SPACER_HEIGHT_PX: f32 = if cfg!(target_os = "macos") {
 pub const TOP_HAZE_HEIGHT_PX: f32 = painted_art::RAIL_BACKDROP_HEIGHT_PX;
 
 /// Fixed height of primary navigation rows (`Search`, `Home`, `Terminals`, `Timeline`, `Settings`).
-pub const NAV_ROW_HEIGHT_PX: f32 = 28.0;
+pub const NAV_ROW_HEIGHT_PX: f32 = 26.0;
 
 /// Fixed height of project and machine rows (`26px`).
 pub const ITEM_ROW_HEIGHT_PX: f32 = 26.0;
 
 /// Fixed height of collapsible group heading rows (`> org/`).
-pub const GROUP_ROW_HEIGHT_PX: f32 = 25.0;
+pub const GROUP_ROW_HEIGHT_PX: f32 = 22.0;
 
 /// Fixed height of session rows in scoped session lists.
 pub const SESSION_ROW_HEIGHT_PX: f32 = 34.0;
@@ -802,7 +802,7 @@ pub fn resolve_sidebar_rail_scene(
     }
 }
 
-/// Renders the left navigation sidebar (`246px` by default, or `props.width_px` when resized).
+/// Renders the left navigation sidebar (`300px` by default, or `props.width_px` when resized).
 pub fn render_sidebar(props: SidebarProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let sidebar_width_px = props.width_px.unwrap_or(SIDEBAR_WIDTH_PX);
@@ -951,18 +951,16 @@ fn sidebar_item_color(active: bool, palette: &BeepPalette) -> Hsla {
 
 fn render_project_dot(color: Hsla) -> AnyElement {
     div()
-        .w(px(6.0))
-        .h(px(6.0))
+        .size(px(8.0))
         .flex_shrink_0()
-        .rounded(px(RADIUS_SM))
+        .rounded(px(3.0))
         .bg(color)
         .into_any_element()
 }
 
 fn render_status_dot(color: Hsla) -> AnyElement {
     div()
-        .w(px(6.0))
-        .h(px(6.0))
+        .size(px(7.0))
         .flex_shrink_0()
         .rounded_full()
         .bg(color)
@@ -1328,14 +1326,6 @@ fn render_group_heading_row(
         .gap(px(6.0))
         .child(icons::chevron(!collapsed, palette.dim));
 
-    if group.is_custom_group {
-        left = left.child(icons::render_glyph(
-            icons::UiGlyph::Folder,
-            12.0,
-            palette.dim,
-        ));
-    }
-
     left = left.child(
         div()
             .min_w_0()
@@ -1419,7 +1409,7 @@ fn render_project_row(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(text_color)
                         .child(project.display_label.clone()),
                 ),
@@ -1538,7 +1528,7 @@ fn render_machine_row(
                         .truncate()
                         .font_family(sans_font())
                         .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(text_color)
                         .child(machine.name.clone()),
                 ),
@@ -1730,8 +1720,6 @@ fn render_footer_bar(
         .flex_shrink_0()
         .w_full()
         .px(px(16.0))
-        .border_t_1()
-        .border_color(palette.fg.opacity(0.07))
         .flex()
         .items_center()
         .justify_between()
@@ -1951,12 +1939,11 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        CachedProjectTreeNode, CachedSidebarModel, ITEM_ROW_HEIGHT_PX, MACOS_TITLEBAR_SPACER_PX,
-        MainScreen, NAV_ROW_HEIGHT_PX, ProjectTreeNode, SIDEBAR_WIDTH_PX, STATUS_BAR_HEIGHT_PX,
-        SidebarFingerprint, TOP_HAZE_HEIGHT_PX, build_sidebar_groups, group_project_refs_tree,
-        is_group_collapsed, mesh_status_summary, project_group_key_and_repo,
-        project_short_repo_name, resolve_sidebar_rail_scene, session_row_trailing_timestamp,
-        sidebar_machine_dot_color, split_pinned_projects, with_cached_sidebar_model,
+        CachedProjectTreeNode, CachedSidebarModel, MainScreen, ProjectTreeNode, SidebarFingerprint,
+        build_sidebar_groups, group_project_refs_tree, is_group_collapsed, mesh_status_summary,
+        project_group_key_and_repo, project_short_repo_name, resolve_sidebar_rail_scene,
+        session_row_trailing_timestamp, sidebar_machine_dot_color, split_pinned_projects,
+        with_cached_sidebar_model,
     };
     use crate::painted_art::RailScene;
     use crate::theme::BeepPalette;
@@ -2018,13 +2005,6 @@ mod tests {
 
     #[test]
     fn splits_pinned_projects_and_groups_unpinned_by_group_or_org_prefix() {
-        assert_eq!(SIDEBAR_WIDTH_PX, 246.0);
-        assert_eq!(MACOS_TITLEBAR_SPACER_PX, 36.0);
-        assert_eq!(NAV_ROW_HEIGHT_PX, 28.0);
-        assert_eq!(ITEM_ROW_HEIGHT_PX, 26.0);
-        assert_eq!(STATUS_BAR_HEIGHT_PX, 36.0);
-        assert_eq!(TOP_HAZE_HEIGHT_PX, 140.0);
-
         let projects = vec![
             sample_project("p1", "acme/widget", Some("Core"), true, 2, 0),
             sample_project("p2", "platform/engine", Some("platform"), false, 3, 4),

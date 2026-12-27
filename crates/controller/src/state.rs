@@ -443,6 +443,14 @@ pub struct TerminalSummary {
     pub cwd: Option<String>,
     #[serde(default)]
     pub running: bool,
+    /// The project it was opened in, as `org/repo`.
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub started_ms: Option<i64>,
+    /// How it stopped running, such as "exited 1" or "offline".
+    #[serde(default)]
+    pub ended: Option<String>,
 }
 
 /// Chronological activity entry shown in the Timeline view.

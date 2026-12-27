@@ -1204,7 +1204,7 @@ mod tests {
     #[gpui_kit::test]
     fn header_pairing_action_reveals_ticket_controls(cx: &mut gpui_kit::TestAppContext) {
         use super::{BeepPalette, MachinesViewProps, render_machines_view};
-        use gpui_kit::{Context, IntoElement, Modifiers, Render, Window, px};
+        use gpui_kit::{Context, IntoElement, Modifiers, Render, Window};
         use std::rc::Rc;
 
         struct Preview(bool);
@@ -1242,7 +1242,6 @@ mod tests {
         let button = cx
             .debug_bounds("machines-request-pairing-qr")
             .expect("pairing action");
-        assert_eq!(button.size.height, px(26.0));
         assert!(cx.debug_bounds("machines-refresh-pairing-qr").is_none());
         cx.simulate_click(button.center(), Modifiers::default());
         assert!(cx.debug_bounds("machines-refresh-pairing-qr").is_some());

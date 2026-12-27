@@ -593,6 +593,9 @@ impl AppController {
                     title: shell.command,
                     cwd: None,
                     running: true,
+                    project: None,
+                    started_ms: Some(crate::transcript::now_epoch_ms()),
+                    ended: None,
                 };
                 Ok(row)
             }
@@ -4810,6 +4813,14 @@ async fn refresh_terminals_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
             title,
             cwd,
             running: matches!(state, TerminalState::Running {}),
+            project: (!record.project.is_empty()).then_some(record.project),
+            started_ms: i64::try_from(record.started_at).ok(),
+            ended: match state {
+                TerminalState::Running {} => None,
+                TerminalState::Exited { code: Some(code) } => Some(format!("exited {code}")),
+                TerminalState::Exited { code: None } => Some("ended".to_owned()),
+                other => Some(Into::<&'static str>::into(other).to_owned()),
+            },
         });
     }
 
@@ -4837,6 +4848,9 @@ async fn refresh_terminals_live(inner: Arc<Inner>, core: Arc<LiveCore>) {
                 title,
                 cwd: None,
                 running: true,
+                project: None,
+                started_ms: None,
+                ended: None,
             });
         }
     }

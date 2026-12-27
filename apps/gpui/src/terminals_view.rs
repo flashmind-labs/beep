@@ -7,13 +7,16 @@ use gpui_kit::component::{scroll::ScrollableElement as _, tooltip::Tooltip};
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
     IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window,
-    WindowControlArea, div, px, rgb, svg,
+    div, px, rgb, svg,
 };
 
 use crate::icons;
-use crate::painted_art;
+use crate::page::{SHEET_INSET_PX, page_of_cards, sheet, title_row};
 use crate::terminal::{TERMINAL_HEADER_HEIGHT_PX, TerminalPane};
-use crate::theme::{BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_XS, chrome_font, sans_font};
+use crate::theme::{
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, Skin, chrome_font, mono_font, sans_font,
+};
+use crate::top_bar_popovers::format_notification_age;
 
 /// Fixed height of the Terminals top page header (`40px`).
 pub const TERMINALS_HEADER_HEIGHT_PX: f32 = 40.0;
@@ -123,22 +126,26 @@ pub fn group_terminals_by_machine<'a>(
     groups
 }
 
-/// Formats the secondary subtitle line under a terminal row (`cwd · running/exited`).
-pub fn format_terminal_subtitle(terminal: &TerminalSummary) -> String {
-    let state_note = if terminal.running {
-        "running"
-    } else {
-        "exited"
+/// The line under a terminal's name: where it runs, then how long, or how it ended.
+pub fn format_terminal_subtitle(terminal: &TerminalSummary, now_ms: i64) -> String {
+    let place = [terminal.project.as_deref(), terminal.cwd.as_deref()];
+    let note = match (&terminal.ended, terminal.started_ms) {
+        (Some(ended), _) => ended.clone(),
+        (None, Some(started)) => format_notification_age(started, now_ms)
+            .trim_end_matches(" ago")
+            .trim_start_matches("just ")
+            .to_owned(),
+        (None, None) => "running".to_owned(),
     };
-    match terminal
-        .cwd
-        .as_deref()
+
+    place
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(cwd) => format!("{cwd} · {state_note}"),
-        None => state_note.to_owned(),
-    }
+        .filter(|part| !part.is_empty())
+        .chain([note.as_str()])
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 /// Renders the full Beep Terminals split view.
@@ -148,10 +155,8 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
 
     let local = groups.iter().find(|group| group.is_local);
 
-    let running_count = props.terminals.iter().filter(|t| t.running).count();
     let header = render_header(
         props.terminals.len(),
-        running_count,
         groups
             .iter()
             .filter(|group| !group.terminals.is_empty())
@@ -173,31 +178,20 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
         props.handlers.on_new_local_terminal,
     );
 
-    let split = div()
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .flex()
-        .child(left_rail)
-        .child(right_pane);
+    let split = div().flex_1().min_h_0().w_full().flex();
+    let list = div().flex_shrink_0().h_full().child(left_rail);
+    let open = div().flex_1().min_w_0().h_full().flex().child(right_pane);
+    let split = match Skin::current() {
+        Skin::Calm => split
+            .gap(px(SHEET_INSET_PX))
+            .child(sheet(list, &palette))
+            .child(sheet(open, &palette)),
+        Skin::Linear => split
+            .child(list.border_r_1().border_color(palette.fg.opacity(0.06)))
+            .child(open),
+    };
 
-    div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .bg(palette.sheet)
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .w_full()
-                .h(px(1.0))
-                .flex_shrink_0()
-                .bg(palette.dark_tint(0.08, palette.border)),
-        )
-        .child(header)
-        .child(split)
-        .into_any_element()
+    page_of_cards(header, split, &palette).into_any_element()
 }
 
 fn new_terminal_button(
@@ -240,7 +234,6 @@ fn new_terminal_button(
         .text_size(px(12.0))
         .text_color(text)
         .on_click(move |_, window, cx| on_click(window, cx))
-        .child(icons::plus(text))
         .child("New terminal");
 
     if full_width {
@@ -252,7 +245,6 @@ fn new_terminal_button(
 
 fn render_header(
     total_count: usize,
-    running_count: usize,
     machine_count: usize,
     palette: &BeepPalette,
     on_new_local: NewLocalTerminalCallback,
@@ -261,8 +253,8 @@ fn render_header(
 
     let count = match machine_count {
         0 => "None open".to_owned(),
-        1 => format!("{running_count} running · {total_count} on 1 machine"),
-        _ => format!("{running_count} running · {total_count} on {machine_count} machines"),
+        1 => format!("{total_count} on 1 machine"),
+        _ => format!("{total_count} on {machine_count} machines"),
     };
     let title_group = div()
         .min_w_0()
@@ -296,17 +288,7 @@ fn render_header(
         on_new_local,
     );
 
-    div()
-        .h(px(TERMINALS_HEADER_HEIGHT_PX))
-        .window_control_area(WindowControlArea::Drag)
-        .flex_shrink_0()
-        .w_full()
-        .px(px(16.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
-        .flex()
-        .items_center()
+    title_row(TERMINALS_HEADER_HEIGHT_PX, &palette)
         .justify_between()
         .gap(px(12.0))
         .child(title_group)
@@ -319,20 +301,6 @@ fn render_left_rail(
     props: &TerminalsViewProps<'_>,
 ) -> AnyElement {
     let palette = *props.palette;
-    let rail_top = div()
-        .w_full()
-        .px(px(12.0))
-        .pt(px(12.0))
-        .pb(px(4.0))
-        .flex_shrink_0()
-        .child(new_terminal_button(
-            "terminals-rail-new-btn",
-            false,
-            true,
-            &palette,
-            Rc::clone(&props.handlers.on_new_local_terminal),
-        ));
-
     let mut content = div()
         .w_full()
         .py(px(10.0))
@@ -361,12 +329,8 @@ fn render_left_rail(
         .w(px(TERMINALS_LIST_WIDTH_PX))
         .flex_shrink_0()
         .h_full()
-        .bg(palette.sheet)
-        .border_r_1()
-        .border_color(palette.fg.opacity(0.06))
         .flex()
         .flex_col()
-        .child(rail_top)
         .child(
             div()
                 .flex_1()
@@ -530,17 +494,7 @@ fn render_terminal_row(
     } else {
         palette.dim.opacity(0.45)
     };
-    let (badge_text, badge_fg, badge_bg) = if terminal.running {
-        ("running", palette.ok, palette.ok.opacity(0.14))
-    } else {
-        ("exited", palette.dim, palette.bg_hover)
-    };
-    let where_line = terminal
-        .cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("~");
+    let sub = format_terminal_subtitle(terminal, chrono::Utc::now().timestamp_millis());
 
     let hint = if terminal.running {
         "Stop this terminal"
@@ -564,24 +518,11 @@ fn render_terminal_row(
                 .min_w_0()
                 .flex_1()
                 .truncate()
-                .font_family(chrome_font())
+                .font_family(mono_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(12.5))
                 .text_color(palette.fg)
                 .child(terminal.title.clone()),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(3.0))
-                .bg(badge_bg)
-                .font_family(chrome_font())
-                .text_size(px(10.0))
-                .line_height(px(13.0))
-                .text_color(badge_fg)
-                .child(badge_text),
         )
         .child(
             div()
@@ -608,9 +549,9 @@ fn render_terminal_row(
         .w_full()
         .truncate()
         .font_family(chrome_font())
-        .text_size(px(11.0))
+        .text_size(px(11.5))
         .text_color(palette.muted)
-        .child(where_line.to_owned());
+        .child(sub);
 
     let mut row = div()
         .id(ElementId::Name(format!("terminal-row-{term_id}").into()))
@@ -837,7 +778,7 @@ fn render_right_pane(
             .flex_shrink_0()
             .px(px(6.0))
             .py(px(1.5))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(if is_running {
                 palette.ok.opacity(0.14)
             } else {
@@ -939,52 +880,21 @@ fn render_right_pane(
     } else {
         "No terminals yet"
     };
-    let empty_sub = if has_any_terminals {
-        "Select a terminal in the machine list or start a fresh local shell."
-    } else {
-        "Open an interactive shell on this machine or run commands across your mesh."
-    };
-
-    let painting = div()
-        .relative()
-        .w_full()
-        .max_w(px(440.0))
-        .h(px(164.0))
-        .rounded(px(RADIUS_MD))
-        .border_1()
-        .border_color(palette.border)
-        .overflow_hidden()
-        .bg(palette.sheet)
-        .child(painted_art::render_daily_backdrop(palette.dark));
-
     stage
         .bg(palette.sheet)
         .items_center()
         .justify_center()
         .gap(px(12.0))
         .p(px(28.0))
-        .child(painting)
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_size(px(14.0))
-                        .text_color(palette.fg)
-                        .child(empty_title),
-                )
-                .child(
-                    div()
-                        .font_family(sans_font())
-                        .text_size(px(12.5))
-                        .text_color(palette.muted)
-                        .child(empty_sub),
-                ),
+            div().flex().flex_col().items_center().gap(px(5.0)).child(
+                div()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(14.0))
+                    .text_color(palette.fg)
+                    .child(empty_title),
+            ),
         )
         .child(div().mt(px(2.0)).child(new_terminal_button(
             "terminals-empty-open-btn",
@@ -1040,6 +950,9 @@ mod tests {
                 title: "cargo watch".to_owned(),
                 cwd: Some("/srv/project".to_owned()),
                 running: true,
+                project: None,
+                started_ms: Some(60_000),
+                ended: None,
             },
             TerminalSummary {
                 id: "t2".to_owned(),
@@ -1048,6 +961,9 @@ mod tests {
                 title: "nvidia-smi".to_owned(),
                 cwd: None,
                 running: false,
+                project: None,
+                started_ms: Some(60_000),
+                ended: Some("exited 1".to_owned()),
             },
         ];
 
@@ -1062,10 +978,10 @@ mod tests {
         assert_eq!(groups[2].terminals.len(), 1);
 
         assert_eq!(
-            format_terminal_subtitle(&terminals[0]),
-            "/srv/project · running"
+            format_terminal_subtitle(&terminals[0], 660_000),
+            "/srv/project · 10 min"
         );
-        assert_eq!(format_terminal_subtitle(&terminals[1]), "exited");
+        assert_eq!(format_terminal_subtitle(&terminals[1], 660_000), "exited 1");
         assert_eq!(terminal_swatch_color(0), terminal_swatch_color(8));
     }
 }

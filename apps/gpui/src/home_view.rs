@@ -28,15 +28,15 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, RenderImage, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowControlArea, div, img, linear_color_stop,
-    linear_gradient, px, rgb,
+    Styled as _, Subscription, Window, WindowControlArea, div, img, px, rgb,
 };
 
 use self::git_state::{GitFilter, GitSort};
 use crate::icons;
+use crate::page::{lit_edge, page, title_row};
 use crate::painted_art;
 use crate::theme::{
-    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, mono_font, sans_font,
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, chrome_font, sans_font,
 };
 use crate::top_bar_popovers::{
     NotificationItem, TopBarAction, TopBarCluster, TopBarPopover, notice_button_spec,
@@ -1649,20 +1649,8 @@ impl HomeView {
             &palette,
         );
 
-        div()
+        title_row(HOME_TOP_HEADER_HEIGHT_PX, &palette)
             .id("home-top-header")
-            .h(px(HOME_TOP_HEADER_HEIGHT_PX))
-            .flex_shrink_0()
-            .w_full()
-            .px(px(16.0))
-            .bg(if palette.dark {
-                palette.bg_sidebar
-            } else {
-                palette.bg_base
-            })
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .items_center()
             .justify_between()
             .gap(px(12.0))
             .child(left)
@@ -1681,7 +1669,8 @@ impl HomeView {
             .flex_shrink_0()
             .w_full()
             .px(px(16.0))
-            .pt(px(10.0))
+            .pt(px(14.0))
+            .pb(px(12.0))
             .overflow_x_scroll()
             .flex()
             .flex_row()
@@ -2858,10 +2847,10 @@ impl HomeView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono_font())
+                            .font_family(chrome_font())
                             .font_weight(FontWeight::NORMAL)
                             .text_size(px(11.0))
-                            .text_color(palette.accent)
+                            .text_color(palette.muted)
                             .child(SharedString::from(activity_text.to_owned())),
                     ),
             )
@@ -3588,7 +3577,7 @@ impl HomeView {
                 div()
                     .w_full()
                     .truncate()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(FontWeight::NORMAL)
                     .text_size(px(11.0))
                     .text_color(palette.muted)
@@ -3638,7 +3627,7 @@ impl HomeView {
             .flex_col()
             .items_start()
             .gap(px(8.0))
-            .child(render_lit_specular_edge(&palette))
+            .children(lit_edge(&palette))
             .child(
                 div()
                     .font_family(sans_font())
@@ -4155,53 +4144,16 @@ impl Render for HomeView {
             .flex()
             .flex_col()
             .child(top_haze)
-            .child(render_lit_specular_edge(&palette))
+            .children(lit_edge(&palette))
             .child(machine_strip)
             .child(tab_bar)
             .child(body);
 
-        div()
+        page(header, view_box, &palette)
             .id("home-view-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(palette.bg_base)
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(view_box)
     }
-}
-
-fn render_lit_specular_edge(palette: &BeepPalette) -> AnyElement {
-    let edge = palette.fg.opacity(if palette.dark { 0.14 } else { 0.08 });
-    let peak = if palette.dark {
-        palette.accent.opacity(0.42)
-    } else {
-        palette.accent.opacity(0.22)
-    };
-    let clear = edge.opacity(0.0);
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(1.0))
-        .flex()
-        .child(div().flex_1().h_full().bg(linear_gradient(
-            90.0,
-            linear_color_stop(clear, 0.0),
-            linear_color_stop(peak, 1.0),
-        )))
-        .child(div().flex_1().h_full().bg(linear_gradient(
-            90.0,
-            linear_color_stop(peak, 0.0),
-            linear_color_stop(clear, 1.0),
-        )))
-        .into_any_element()
 }
 
 fn home_card(palette: &BeepPalette) -> gpui_kit::Div {
@@ -4216,7 +4168,7 @@ fn home_card(palette: &BeepPalette) -> gpui_kit::Div {
         .overflow_hidden()
         .rounded(px(RADIUS_MD))
         .bg(fill)
-        .child(render_lit_specular_edge(palette));
+        .children(lit_edge(palette));
 
     if !palette.dark {
         card = card.border_1().border_color(palette.border);

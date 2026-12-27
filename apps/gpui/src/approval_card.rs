@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, mono_font, sans_font};
+use crate::theme::{BeepPalette, RADIUS_SM, RADIUS_XS, chrome_font, mono_font, sans_font};
 
 /// Compact horizontal `.bd-answers` option button height (`--ctl-h: 26px`).
 pub const APPROVAL_BUTTON_HEIGHT_PX: f32 = 26.0;
@@ -482,13 +482,13 @@ fn render_kbd_chip(label: &'static str, on_primary: bool, palette: &BeepPalette)
     div()
         .px(px(4.0))
         .h(px(16.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(chip_bg)
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .font_family(mono_font())
+        .font_family(chrome_font())
         .font_weight(FontWeight::MEDIUM)
         .text_size(px(10.0))
         .line_height(px(14.0))
@@ -583,7 +583,7 @@ fn render_option_button(
         .id(btn_id)
         .min_w_0()
         .px(px(APPROVAL_BUTTON_PAD_X_PX))
-        .rounded(px(3.5))
+        .rounded(px(RADIUS_SM))
         .bg(paint.bg)
         .border_1()
         .border_color(paint.border)
@@ -603,7 +603,7 @@ fn render_option_button(
                 .justify_center()
                 .gap(px(5.0))
                 .whitespace_nowrap()
-                .font_family(mono_font())
+                .font_family(chrome_font())
                 .font_weight(if opt.is_primary {
                     FontWeight::SEMIBOLD
                 } else {
@@ -621,7 +621,7 @@ fn render_option_button(
                 btn = btn.child(
                     div()
                         .flex_shrink_0()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .text_size(px(10.5))
                         .text_color(num_color)
                         .child(SharedString::from(format!("{num}."))),
@@ -657,7 +657,7 @@ fn render_option_button(
                 top_line = top_line.child(
                     div()
                         .flex_shrink_0()
-                        .font_family(mono_font())
+                        .font_family(chrome_font())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(11.0))
                         .line_height(px(17.0))
@@ -670,7 +670,7 @@ fn render_option_button(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_family(mono_font())
+                    .font_family(chrome_font())
                     .font_weight(if opt.is_primary {
                         FontWeight::SEMIBOLD
                     } else {
@@ -734,7 +734,7 @@ mod tests {
         deny_shortcut_label, has_leading_choice_number, is_permission_prompt, option_layout_for,
         option_tooltip_text, primary_option_index, resolve_approval_options,
     };
-    use crate::theme::{BeepPalette, CTL_HEIGHT_PX};
+    use crate::theme::BeepPalette;
 
     #[test]
     fn primary_selection_falls_back_to_first_option_when_none_marked() {
@@ -861,7 +861,6 @@ mod tests {
         assert_eq!(card_bg, dark.bg_surface);
         assert_eq!(card_border, Hsla::from(rgb(0xFFFFFF)).opacity(0.09));
         assert_eq!(command_bg, dark.bg_base);
-        assert_eq!(CTL_HEIGHT_PX, 26.0);
 
         let options = vec![
             ApprovalOption::new("allow_once", "Allow once", true),
