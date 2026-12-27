@@ -35,6 +35,8 @@ pub(crate) const MAX_VALUE: usize = 1024 * 1024;
 const QUEUE: usize = 256;
 /// Where a mesh's files wait while another takes their place.
 const ASIDE: &str = "mesh2.old";
+/// A forgotten mesh's files while they are deleted. Nothing reads them.
+const GONE: &str = "mesh2.gone";
 
 fn read_list<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>, MeshError> {
     match fs::read(dir.join(MESH_DIR).join(name)) {
@@ -117,6 +119,8 @@ impl Core {
     /// the old one is put back.
     pub(crate) fn recover(dir: &Path) -> Result<(), MeshError> {
         let (live, aside) = (dir.join(MESH_DIR), dir.join(ASIDE));
+        // What a `forget` cut short left.
+        remove_if_present(&dir.join(GONE))?;
 
         if !aside.exists() {
             return Ok(());
@@ -176,10 +180,26 @@ impl Core {
     /// Removes the mesh in `dir`, one a swap left aside, and the folder of a
     /// mesh from an older version, which holds credentials in plain text.
     pub(crate) fn forget(dir: &Path) -> Result<(), MeshError> {
-        remove_if_present(&dir.join(MESH_DIR))?;
+        // First, so a crash from here on cannot put one of them back.
         remove_if_present(&dir.join(OLD_MESH_DIR))?;
         remove_if_present(&dir.join(ASIDE))?;
+        Self::retire(dir)?;
+        remove_if_present(&dir.join(GONE))?;
         sync_dir(dir)?;
+        Ok(())
+    }
+
+    /// Takes the mesh out of use in one step: a folder half deleted would give its log to
+    /// the next mesh made here.
+    pub(crate) fn retire(dir: &Path) -> Result<(), MeshError> {
+        let gone = dir.join(GONE);
+        remove_if_present(&gone)?;
+
+        match fs::rename(dir.join(MESH_DIR), gone) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => sync_dir(dir)?,
+        }
+
         Ok(())
     }
 

@@ -38,6 +38,11 @@ pub(super) fn save(dir: &Path, settings: &[(Key, Vec<u8>)]) -> Result<()> {
     write().map_err(|e| anyhow::Error::from(e).into())
 }
 
+/// Whether what a join carried is not yet set in a mesh.
+pub(super) fn waits(dir: &Path) -> bool {
+    file(dir).exists()
+}
+
 /// Forgets the file.
 pub(super) fn discard(dir: &Path) {
     match fs::remove_file(file(dir)) {

@@ -527,3 +527,31 @@ fn on_stream(mesh: &Mesh, handler: StreamHandler) {
         }
     });
 }
+
+/// A power cut while a mesh is forgotten, after the first of its two steps.
+#[tokio::test]
+async fn a_forget_cut_short_leaves_nothing_for_the_next_mesh() {
+    let dir = TempDir::new().expect("temp dir");
+    let key = SecretKey::generate();
+    let mesh = Mesh::create(dir.path(), bind(&key).await, "a")
+        .await
+        .expect("mesh");
+    let setting = crate::Key::Project("notes".to_owned());
+    mesh.set(setting.clone(), Some(b"theirs".to_vec()))
+        .await
+        .expect("set");
+    mesh.close().await.expect("closes");
+
+    crate::store::Core::retire(dir.path()).expect("the first step");
+
+    let next = bind(&key).await;
+    let left = Mesh::open(dir.path(), next.clone()).await.expect("opens");
+    assert!(left.is_none());
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+    let fresh = Mesh::create(dir.path(), next, "a").await.expect("mesh");
+    assert_eq!(fresh.get(&setting), None);
+}

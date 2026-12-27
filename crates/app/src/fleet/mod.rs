@@ -84,8 +84,8 @@ const MAX_MACHINE_NAME: usize = 64;
 
 /// What a join answers to a ticket that makes this device a node.
 #[cfg(desktop)]
-const NODE_TICKET: &str =
-    "That ticket is for a node. On your desktop, open Add a machine and choose Desktop.";
+const NODE_TICKET: &str = "That ticket is for a node or a companion, and it is used now. \
+    On your desktop, open Add a machine, choose Desktop and use the new ticket.";
 
 /// Whether `mesh` holds `device` as a desktop.
 #[cfg(desktop)]
@@ -332,7 +332,7 @@ impl Fleet {
     /// Opens the mesh, or makes it.
     #[cfg(desktop)]
     async fn open(&self) {
-        match mesh::open_or_create(&self.dir, &self.endpoint, &self.name).await {
+        match self.kept_mesh().await {
             Ok(mesh) => {
                 // Replay first, then clear any observer marker retained by
                 // older desktop builds that did not host a local node.
@@ -357,6 +357,28 @@ impl Fleet {
                 self.reach.set_opened(MeshState::Failed(e.to_string()));
             }
         }
+    }
+
+    /// The mesh on disk, or a new one. A join cut short before it left a node's mesh is
+    /// undone first: what it carried still waits, and only this device's own mesh takes it.
+    #[cfg(desktop)]
+    async fn kept_mesh(&self) -> std::result::Result<Mesh, beep_mesh::MeshError> {
+        let open = || mesh::open_or_create(&self.dir, &self.endpoint, &self.name);
+        let kept = open().await?;
+
+        // Before the carried settings are replayed, which may take the file away.
+        let node = kept.is_member(self.me) && !is_desktop(&kept, self.me);
+        if !node || !carry::waits(&self.dir) {
+            return Ok(kept);
+        }
+        if let Err(InUse(kept)) = close_within(kept, CLOSE_WAIT).await {
+            return Ok(kept);
+        }
+        if let Err(e) = Mesh::forget(&self.dir).await {
+            log::warn!("leaving a node's mesh: {e}");
+        }
+
+        open().await
     }
 
     /// Joins the mesh `ticket` names, as `name`. A Mac that made its own mesh
@@ -394,14 +416,9 @@ impl Fleet {
         carry::save(&self.dir, &old.scan(""))?;
         self.detach().await;
 
-        if let Err(in_use) = close_within(old, CLOSE_WAIT).await {
-            let message = in_use.to_string();
-            let InUse(old) = in_use;
-            peers.install(old.clone());
-            self.status.watch(old.clone()).await;
-            self.reach.set_opened(MeshState::Open(old));
+        if let Err(in_use) = self.close_or_keep(old).await {
             carry::discard(&self.dir);
-            return Err(DesktopError::BadRequest(message));
+            return Err(in_use);
         }
 
         let joined =
@@ -440,18 +457,29 @@ impl Fleet {
         self.status.stop().await;
     }
 
+    /// Closes `mesh`, which `detach` let go of. One still in use elsewhere goes back, so
+    /// that what asked for this can be tried again.
+    #[cfg(desktop)]
+    async fn close_or_keep(&self, mesh: Mesh) -> Result<()> {
+        let Err(in_use) = close_within(mesh, CLOSE_WAIT).await else {
+            return Ok(());
+        };
+        let message = in_use.to_string();
+        let InUse(mesh) = in_use;
+        self.peers.install(mesh.clone());
+        self.status.watch(mesh.clone()).await;
+        self.reach.set_opened(MeshState::Open(mesh));
+        Err(DesktopError::BadRequest(message))
+    }
+
     /// Drops `mesh`, which holds this device as a node, and opens a new mesh of its own.
     #[cfg(desktop)]
     async fn start_over(&self, mesh: Mesh) -> Result<()> {
-        if let Err(in_use) = close_within(mesh, CLOSE_WAIT).await {
-            let message = in_use.to_string();
-            self.reach.set_opened(MeshState::Failed(message.clone()));
-            return Err(DesktopError::BadRequest(message));
-        }
-
-        Mesh::forget(&self.dir).await?;
+        self.close_or_keep(mesh).await?;
+        let forgotten = Mesh::forget(&self.dir).await;
+        // What is on disk now: a new mesh, or the old one when it could not be deleted.
         self.open().await;
-        Ok(())
+        forgotten.map_err(Into::into)
     }
 
     /// A phone does not join with a desktop's ticket.

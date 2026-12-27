@@ -533,8 +533,8 @@ async fn a_desktop_clears_an_observer_marker_carried_from_an_older_build() {
     again.stop().await;
 }
 
-const NODE_TICKET: &str =
-    "That ticket is for a node. On your desktop, open Add a machine and choose Desktop.";
+const NODE_TICKET: &str = "That ticket is for a node or a companion, and it is used now. \
+    On your desktop, open Add a machine, choose Desktop and use the new ticket.";
 
 /// `mac` again, as after a restart: the same key on a new endpoint.
 async fn restarted(mac: &Mac, name: &str) -> Fleet {
@@ -583,6 +583,12 @@ async fn assert_desktop_of(host: &Fleet, fleet: &Fleet) {
 
 #[tokio::test]
 async fn a_ticket_for_a_node_leaves_a_desktop_in_a_mesh_of_its_own() {
+    for companion in [false, true] {
+        refuses_a_node_ticket(companion).await;
+    }
+}
+
+async fn refuses_a_node_ticket(companion: bool) {
     let studio = start("Studio").await;
     let laptop = start("Laptop").await;
     let key = Key::Project("notes".to_owned());
@@ -593,7 +599,13 @@ async fn a_ticket_for_a_node_leaves_a_desktop_in_a_mesh_of_its_own() {
         .set(key.clone(), Some(b"keep".to_vec()))
         .await
         .expect("the setting is written");
-    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    let host = studio.fleet.mesh().expect("open");
+    let minute = Duration::from_secs(60);
+    let wrong = match companion {
+        true => host.invite_companion(minute).await,
+        false => host.invite(DeviceKind::Node, minute).await,
+    }
+    .expect("a ticket");
 
     let refused = laptop.fleet.join(&wrong, "Laptop").await;
 
@@ -641,4 +653,113 @@ async fn a_desktop_left_as_a_node_joins_with_a_desktop_ticket() {
         assert_desktop_of(&studio.fleet, &again).await;
         again.stop().await;
     }
+}
+
+/// A device an earlier version left as a node of `studio`'s mesh, restarted.
+async fn left_as_a_node(studio: &Mac) -> (Mac, Fleet) {
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    let endpoint = bind(laptop.endpoint.secret_key()).await;
+    let broken = Mesh::join_replacing_lone(laptop.dir.path(), endpoint, &wrong, "Laptop")
+        .await
+        .expect("an earlier version joins");
+    broken.close().await.expect("closes");
+    let again = restarted(&laptop, "Laptop").await;
+    (laptop, again)
+}
+
+async fn join_in_time(fleet: &Fleet, ticket: &JoinTicket) -> crate::error::Result<()> {
+    timeout(LIMIT, fleet.join(ticket, "Laptop"))
+        .await
+        .expect("a join ends")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_node_mesh_that_cannot_be_deleted_does_not_hold_later_joins() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let studio = start("Studio").await;
+    let (laptop, again) = left_as_a_node(&studio).await;
+    let mode = |mode| {
+        std::fs::set_permissions(laptop.dir.path(), std::fs::Permissions::from_mode(mode))
+            .expect("set")
+    };
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    // Nothing in the folder can be renamed or removed.
+    mode(0o500);
+    let refused = join_in_time(&again, &right).await;
+    mode(0o700);
+    refused.expect_err("the mesh stays");
+
+    join_in_time(&again, &right).await.expect("joins");
+
+    assert_desktop_of(&studio.fleet, &again).await;
+    again.stop().await;
+}
+
+#[tokio::test]
+async fn a_node_mesh_in_use_stays_open_for_another_try() {
+    let studio = start("Studio").await;
+    let (_laptop, again) = left_as_a_node(&studio).await;
+    let right = mint(&studio.fleet, DeviceKind::Desktop).await;
+    let held = again.mesh().expect("open");
+    join_in_time(&again, &right).await.expect_err("in use");
+    drop(held);
+
+    join_in_time(&again, &right).await.expect("joins");
+
+    assert_desktop_of(&studio.fleet, &again).await;
+    again.stop().await;
+}
+
+/// A crash between the swap to the node's mesh and leaving it: what the join carried still
+/// waits.
+#[tokio::test]
+async fn a_start_leaves_a_node_mesh_a_join_was_cut_short_in() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    laptop.fleet.stop().await;
+    let key = Key::Project("notes".to_owned());
+    carry::save(laptop.dir.path(), &[(key.clone(), b"keep".to_vec())]).expect("carried");
+    let wrong = mint(&studio.fleet, DeviceKind::Node).await;
+    let endpoint = bind(laptop.endpoint.secret_key()).await;
+    let joined = Mesh::join_replacing_lone(laptop.dir.path(), endpoint, &wrong, "Laptop")
+        .await
+        .expect("joins");
+    joined.close().await.expect("closes");
+
+    let again = restarted(&laptop, "Laptop").await;
+
+    let mine = again.mesh().expect("open");
+    assert_eq!(mine.id(), again.id(), "a mesh of its own");
+    assert_eq!(own_kind(&again), Some(DeviceKind::Desktop));
+    assert_eq!(mine.get(&key), Some(b"keep".to_vec()));
+    again.stop().await;
+}
+
+#[tokio::test]
+async fn a_removed_desktop_joins_again() {
+    let studio = start("Studio").await;
+    let laptop = start("Laptop").await;
+    let first = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&laptop.fleet, &first).await.expect("joins");
+    let mine = laptop.fleet.mesh().expect("open");
+    let host = studio.fleet.mesh().expect("open");
+    until(&host, |mesh| online(mesh, laptop.fleet.id())).await;
+    studio
+        .fleet
+        .remove(laptop.fleet.id())
+        .await
+        .expect("removed");
+    until(&mine, |mesh| !mesh.is_member(laptop.fleet.id())).await;
+    drop(mine);
+
+    let second = mint(&studio.fleet, DeviceKind::Desktop).await;
+    join_in_time(&laptop.fleet, &second)
+        .await
+        .expect("joins again");
+
+    assert_desktop_of(&studio.fleet, &laptop.fleet).await;
 }
