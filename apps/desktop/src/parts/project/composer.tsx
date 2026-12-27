@@ -20,7 +20,7 @@ import { AMBIENT_MS } from "../../ui/active.ts";
 import { makeStartComposer } from "../session/start-composer.tsx";
 import { menuPlaceFor } from "../session/mentionmenu.ts";
 import { base, reason } from "../../ui/format.ts";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, useBuildCapabilities } from "../../ui/tauri.ts";
 import type { Started } from "../../stores/agents/agents-state.ts";
 import type { AgentStarted } from "../../stores/agents/starting-state.ts";
 import { commandKey, isMobile, WINDOWS } from "../../ui/platform.ts";
@@ -143,9 +143,10 @@ function openStartMenu() {
   if (!agent) return openProjectHarnesses(p.name);
 
   const names = accountsOf(agent);
+  const tabbed = !useBuildCapabilities.getState().app_window;
   // The start page's side pane, and the stash: a phone has its own tabs for one and nowhere to show the other.
   const more: MenuItem[] = isMobile() ? [] : [
-    ...(barOnStart(p.name) ? [{ label: "Files", detail: WINDOWS ? "Ctrl+2" : "⌘2", on: showFiles }, { label: "New terminal", detail: WINDOWS ? "Ctrl+T" : "⌘T", on: () => newTerminal() }] : []),
+    ...(barOnStart(p.name) ? [{ label: "Files", detail: tabbed ? undefined : WINDOWS ? "Ctrl+2" : "⌘2", on: showFiles }, { label: "New terminal", detail: tabbed ? undefined : WINDOWS ? "Ctrl+T" : "⌘T", on: () => newTerminal() }] : []),
     ...(projectComp().input.value.trim() ? [{ label: "Stash draft", detail: WINDOWS ? "Ctrl+S" : "⌃S", on: stashMessage }] : []),
   ];
   openMenu(at, "Start with", [
@@ -1013,7 +1014,7 @@ async function addToMachine(project: string, m: AgentHost) {
       const take = (detail: SyncDetail | null) => {
         if (done) return;
         if (!here()) { finish(); return; }
-        const line = copyLine(detail, m.machine_id, m.machine_name);
+        const line = copyLine(detail, m.machine_id, m.machine_name, useBuildCapabilities.getState().syncthing);
         if (line.done) { finish(); return; }
         say([[line.text, line.file].filter(Boolean).join(" · "), line.note].filter(Boolean).join(". "));
       };

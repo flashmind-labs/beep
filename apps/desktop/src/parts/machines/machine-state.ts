@@ -206,11 +206,11 @@ export function projectsSummary(projects: readonly Pick<MachineProject, "chip">[
 /// The projects machine `id` syncs, what needs a look first. `detailOf` gives
 /// a project's read detail, which has the rate, time left, pause and
 /// conflicts; a detail that no longer agrees with the newer row is left out.
-export function machineProjects(id: string, rows: readonly SyncRow[], detailOf: (project: string) => SyncDetail | null | undefined): MachineProject[] {
+export function machineProjects(id: string, rows: readonly SyncRow[], detailOf: (project: string) => SyncDetail | null | undefined, syncthing = true): MachineProject[] {
   const out = rows.filter(r => r.machine_id === id).map(r => {
     const read = detailOf(r.project)?.machines.find(m => m.machine_id === id);
     const m = read?.status === r.status ? read : rowDetail(r);
-    const chip = stateChip(m), n = m.conflicts.length;
+    const chip = stateChip(m, syncthing), n = m.conflicts.length;
     return {
       project: r.project,
       off: m.paused || m.status === "offline",
@@ -296,10 +296,10 @@ export interface MacRow {
 
 /// Home's "This Mac" row while this Mac is not one of `machines`: its state
 /// and, while it is off, the button that turns it on.
-export function thisMacRow(mac: Pick<MacControl, "id" | "name" | "enabled" | "status" | "error"> | null | undefined, machines: readonly { id: string }[] | null | undefined): MacRow | null {
+export function thisMacRow(mac: Pick<MacControl, "id" | "name" | "enabled" | "status" | "error"> | null | undefined, machines: readonly { id: string }[] | null | undefined, name = "This computer"): MacRow | null {
   if (!mac || !Array.isArray(machines) || mac.status === "unlinked" || onPhone()) return null;
   if (machines.some(m => m.id === mac.id)) return null;
-  const row = { name: "This computer", sub: mac.name || "", action: null };
+  const row = { name, sub: mac.name || "", action: null };
   if (!mac.enabled) return { ...row, state: "Off", title: "Let Beep use this computer is off. Add turns it on.", action: "Add" };
 
   if (mac.status === "failed") {

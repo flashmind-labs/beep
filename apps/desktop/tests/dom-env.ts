@@ -4,8 +4,9 @@
 // `src/bar` module, in place of bar-env. `calls` records every `invoke`
 // and `answers` holds what a command returns (null when absent).
 
+import { DESKTOP } from "./fixtures/capabilities.ts";
 export const calls: { cmd: string; args: unknown }[] = [];
-export const answers: Record<string, unknown> = {};
+export const answers: Record<string, unknown> = { build_capabilities: DESKTOP };
 
 const VOID = new Set(["area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };

@@ -10,7 +10,7 @@ test("project views persist through disk commands, migrate legacy storage, and r
     core: {
       invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
         if (cmd === "build_capabilities") {
-          return { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false };
+          return { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true };
         }
         if (cmd === "desktop_trace_enabled") return false;
         if (cmd === "view_memory_all") return Object.fromEntries(disk.entries());

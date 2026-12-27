@@ -2,7 +2,7 @@ import { chooseIgnoredFolders, editSyncRules } from "./ignored-sync.tsx";
 import type { IgnoredSync } from "../../stores/project/ignored-sync-state.ts";
 // A project-wide Syncthing preference, applied by each machine.
 import { createStore } from "zustand/vanilla";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, buildCapabilities, useBuildCapabilities } from "../../ui/tauri.ts";
 import { confirmSheet, openMenu, type MenuAction, type MenuItem, type MenuLine } from "../../ui/menu.tsx";
 import { reason } from "../../ui/format.ts";
 import { latest, STALE } from "../../ui/active.ts";
@@ -28,6 +28,7 @@ export function syncthingImportChoice() {
     dispose: () => { lookup.cancel(); },
     /// For a batch of folders: the choice shows when a machine has Syncthing folders.
     anywhere: async () => {
+      if (!(await buildCapabilities()).syncthing) return;
       const used = await invoke<boolean>("syncthing_in_use").catch(() => false);
       if (used) state.setState({ available: true });
     },
@@ -37,7 +38,7 @@ export function syncthingImportChoice() {
       lastTarget = target;
       lookup.cancel();
       state.setState(value === null ? { checked: true, indeterminate: true, available: false, label: null } : { available: false, label: null });
-      if (!machine || !folder) return;
+      if (!machine || !folder || !(await buildCapabilities()).syncthing) return;
 
       try {
         const found = await lookup.run(Promise.all([
@@ -122,6 +123,9 @@ export function openProjectMenu(event: MouseEvent, project: Project, top: MenuIt
   invoke<string>("project_sync_rules", { project: project.name }).then(rules => {
     insert("rules", [{ label: "Sync rules", icon: "sort", chevron: true, on: () => editSyncRules(project.name, rules, onChanged) }]);
   }, e => insert("rules", [{ label: `Sync rules: ${reason(e)} (retry)`, icon: "sort", on: reopen }]));
+
+  // A page without Syncthing does not offer it as an engine.
+  if (!useBuildCapabilities.getState().syncthing) return;
 
   // Unset keeps each folder's own Syncthing share, so it reads as Syncthing.
   // The line shows once set, or while some machine shares the folder.

@@ -14,7 +14,7 @@ import { viewerShown } from "../../parts/session/viewer-overlay.tsx";
 import { newTerminal } from "../../parts/session/media.ts";
 import { waitingBack, waitingKeys } from "../../parts/bar/waiting.ts";
 import { windowTakes } from "../../ui/windowkeys.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
 
 // ---------- Keys ----------
@@ -43,7 +43,8 @@ document.addEventListener("keydown", e => {
   // The window's palette and pages are the window's.
   if (PANE && cmd && windowTakes(e.key)) return;
   // ⌃` opens a terminal in the session's folder, in its pane.
-  if (S.view === "agent" && e.ctrlKey && !cmd && e.key === "`") { e.preventDefault(); return newTerminal(); }
+  // In a browser tab on Windows or Linux Control is the app's modifier too.
+  if (S.view === "agent" && e.ctrlKey && (!cmd || !useBuildCapabilities.getState().app_window) && e.key === "`") { e.preventDefault(); return newTerminal(); }
   // Keys typed into a terminal of the pane are the terminal's: Tab, Esc
   // and the arrows go to the shell.
   if (!cmd && t instanceof Element && t.closest(".tm-term")) return;

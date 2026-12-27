@@ -23,7 +23,7 @@ import { addMention, askUpload } from "../../stores/agents/mentions.ts";
 import { hideDropOverlay, PATH_TYPE } from "./drop-overlay.tsx";
 import { selectFile, selectionRoots, fileNameError, canPasteFiles, type FileClipboard } from "../../stores/agentpane/file-actions-state.ts";
 import { confirmSheet, renameSheet } from "../../ui/menu.tsx";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 import { AMBIENT_MS, ambient, paneShown } from "../../ui/active.ts";
 import { savedIn } from "../../ui/platform.ts";
 
@@ -601,7 +601,8 @@ function menu(path: string, folder: boolean, x: number, y: number) {
     ...(clip && canPasteFiles(clip, current.key, dir) ? [["paste", `Paste ${clip.paths.length} items into ${dir || "working folder"}`]] as [string, string][] : []),
     ...(single ? [["rename", "Rename..."]] as [string, string][] : []),
     ["-", ""], ["newfile", "New file..."], ["newfolder", "New folder..."], ["refresh", "Refresh"],
-    ...(n ? [["-", ""], ["save", `Save ${n > 1 ? `${n} items ` : ""}to this computer`], ["delete", `Delete ${n > 1 ? `${n} items ` : ""}permanently...`]] as [string, string][] : []),
+    // A browser downloads one file at a time: no folder, no several.
+    ...(n ? [["-", ""], ...(nativeFiles() || n === 1 && !folder ? [["save", `Save ${n > 1 ? `${n} items ` : ""}to this computer`]] as [string, string][] : []), ["delete", `Delete ${n > 1 ? `${n} items ` : ""}permanently...`]] as [string, string][] : []),
   ];
   const selected: FilesMenuProps = { items, local: [], x, y, close: closeFilesMenu, action: act => {
     closeFilesMenu();
@@ -727,7 +728,7 @@ async function saveItems() {
   try {
     const to = await invoke<string>("agent_tree_save_many", { machineId: at.machineId, root: at.root, paths });
     if (current.key === at.key) note(`Saved to ${savedIn(to)}.`);
-    await invoke("reveal_file", { path: to });
+    if (nativeFiles()) await invoke("reveal_file", { path: to });
   } catch (e) { if (current.key === at.key) note(`Download stopped: ${e}. The save folder may contain incomplete files.`); }
   finally { if (current.key === at.key) { setModel({ busy: false }); draw(); } }
 }

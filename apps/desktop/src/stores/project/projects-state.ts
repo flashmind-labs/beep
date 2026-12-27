@@ -573,8 +573,11 @@ export function parseFolded(text: string | null): Set<string> {
 /// `project_sync` row names it and Syncthing does not have that folder,
 /// Syncthing when `where`, the machines its page last read, says so; "" for
 /// neither.
-export function syncedBy(name: string, rows: readonly { project: string; error?: string | null }[], where: readonly { syncthing?: string | null }[] | null | undefined) {
-  return [rows.some(r => r.project === name && !syncedBySyncthing(r)) && "Beep sync", where?.some(m => m.syncthing) && "Syncthing"].filter(Boolean).join(" · ");
+export function syncedBy(name: string, rows: readonly { project: string; error?: string | null }[], where: readonly { name?: string; folder?: string | null; syncthing?: string | null }[] | null | undefined, syncthing = true) {
+  const held = where?.filter(m => m.syncthing) ?? [];
+  const other = syncthing ? held.length > 0 && "Syncthing"
+    : held.some(m => m.folder) && `Sync is off on ${held.filter(m => m.folder).map(m => m.name).join(", ")}`;
+  return [rows.some(r => r.project === name && !syncedBySyncthing(r)) && "Beep sync", other].filter(Boolean).join(" · ");
 }
 
 /// A row of a project's "Where it lives". `kind` is:
@@ -598,6 +601,8 @@ export interface WhereRow {
   /// The Syncthing folder's label when Syncthing keeps the folder in step; on
   /// a machine without it, when that holds every copy online to give it.
   syncthing?: string | null;
+  /// The machine whose copy that is.
+  holder?: string;
 }
 
 /// The rows of a project's "Where it lives": every machine, as
@@ -613,7 +618,7 @@ export function whereRows(project: { machines?: readonly ProjectPlace[] } | null
     if (m.online) {
       const copies = machines.filter(o => o.folder && o.online);
       const free = copies.some(o => !o.syncthing);
-      return { ...one, kind: "none", text: `Not on ${m.name}`, add: free, syncthing: free ? null : copies[0]?.syncthing || null };
+      return { ...one, kind: "none", text: `Not on ${m.name}`, add: free, syncthing: free ? null : copies[0]?.syncthing || null, ...(free || !copies[0]?.syncthing ? {} : { holder: copies[0].name }) };
     }
 
     return { ...one, kind: "offline", text: `Checks when ${m.name} is online` };

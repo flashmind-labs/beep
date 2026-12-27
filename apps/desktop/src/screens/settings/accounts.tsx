@@ -12,7 +12,7 @@ import { ensureMachines, MACHINES } from "../../stores/machines/machine-store.ts
 import { openSignIn } from "../machines/signin.tsx";
 import { setShown, settingsChanged } from "../../stores/settings/settings-state.ts";
 import { Mounted } from "./settings-shell-view.tsx";
-import { Channel, invoke } from "../../ui/tauri.ts";
+import { Channel, invoke, nativeFiles, hostName } from "../../ui/tauri.ts";
 import { AMBIENT_MS, onShownChange } from "../../ui/active.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
 import { formatAgo } from "../../ui/format.ts";
@@ -63,7 +63,7 @@ function Account({ account, state, machines, actions }: { account: GitHubAccount
     {!usable && state.cliError?.key === "github" && <span className="derr">{state.cliError.message}</span>}
   </GitRow>;
 }
-function Choices({ state, accounts, actions }: { state: CredState; accounts: GitHubAccount[]; actions: CredentialActions }) { return <>{ghChoices(state.cli, accounts).map(g => <div className="dline dsm" key={g.login}><span className="dmut">gh on this computer as @{g.login}</span>{g.active && <span className="dsub">active</span>}<span className="dpush"><Use label="Use" busy={state.cliBusy === `gh:${g.login}`} action={() => actions.useAccount(g.login)} /></span></div>)}</>; }
+function Choices({ state, accounts, actions }: { state: CredState; accounts: GitHubAccount[]; actions: CredentialActions }) { return <>{ghChoices(state.cli, accounts).map(g => <div className="dline dsm" key={g.login}><span className="dmut">gh on {hostName()} as @{g.login}</span>{g.active && <span className="dsub">active</span>}<span className="dpush"><Use label="Use" busy={state.cliBusy === `gh:${g.login}`} action={() => actions.useAccount(g.login)} /></span></div>)}</>; }
 function GithubForm({ state, actions, id }: { state: CredState; actions: CredentialActions; id: string }) { return <Form state={state} actions={actions} title="GitHub" subtitle={id === "new" ? "Another account" : "Replace the token"}>Make one on <Link href={GITHUB_TOKEN_PAGE} actions={actions}>GitHub</Link> with repo access, or run <code>gh auth login</code> in Terminal and use that sign-in instead.</Form>; }
 function Github({ state, machines, actions, part }: { state: CredState; machines: CredMachines; actions: CredentialActions; part: "rows" | "adding" }) {
   const accounts = githubAccounts(state), edit = state.edit, gh = state.cli?.github, choices = ghChoices(state.cli, accounts);
@@ -71,7 +71,7 @@ function Github({ state, machines, actions, part }: { state: CredState; machines
   if (!accounts.length && edit?.kind === "github") return <GithubForm state={state} actions={actions} id={edit.id ?? "new"} />;
   if (!accounts.length) {
     const several = choices.length > 1 && !state.ghFlow;
-    const account = several ? `gh on this computer has ${choices.length} accounts` : gh?.state === "signed_in" ? gh.account ? `gh on this computer as @${gh.account}` : "gh signed in on this computer" : "";
+    const account = several ? `gh on ${hostName()} has ${choices.length} accounts` : gh?.state === "signed_in" ? gh.account ? `gh on ${hostName()} as @${gh.account}` : `gh signed in on ${hostName()}` : "";
     const paste = <Button look={gh || several ? "quiet" : "secondary"} small onClick={() => actions.edit("github")}>Paste a token</Button>;
     return <GitRow icon="github" name="GitHub" account={account} usable={false} acts={state.ghFlow ? <Button look="quiet" small onClick={e => { e.currentTarget.disabled = true; actions.cancelSignIn(); }}>Cancel</Button> : <>{!several && gh?.state === "signed_in" && <Use label="Use gh sign-in" busy={state.cliBusy === "github"} action={() => actions.useCli("github")} />}{!several && gh?.state === "signed_out" && <Button look="primary" small onClick={actions.signIn}>Sign in with GitHub</Button>}{paste}</>} chips={<CliChip cli="gh" machines={machines} />}>
       {!several && !state.ghFlow && gh?.state === "signed_out" && <span className="dsub">Opens GitHub in your browser, then saves the sign-in here</span>}{!several && !state.ghFlow && gh?.state === "missing" && <span className="dsub">Make a token on <Link href={GITHUB_TOKEN_PAGE} actions={actions}>GitHub</Link>, then paste it.<br />Or install GitHub CLI (<code>brew install gh</code>) and sign in here</span>}{several && <div className="dgrid6"><Choices state={state} accounts={accounts} actions={actions} /></div>}<Waiting state={state} actions={actions} />{state.cliError?.key === "github" && <span className="derr">{state.cliError.message}</span>}
@@ -100,9 +100,9 @@ function CredentialsView({ state, machines, actions }: { state: CredState; machi
   const keys = apiKeys(state), addingKey = state.edit?.kind === "api_key" && !state.edit.id;
   return <div className="dcreds"><div className="dcred-head">Git hosts</div><Github state={state} machines={machines} actions={actions} part="rows" />
     {state.list.filter((credential): credential is Extract<Credential, { kind: "forgejo" }> => credential.kind === "forgejo").map(credential => <Forgejo key={credential.id} credential={credential} state={state} machines={machines} actions={actions} />)}
-    {teaOffers(state.cli, state.list).map(server => { const key = `forgejo:${server.url}`; return <GitRow key={key} icon="forgejo" name={hostOf(server.url)} account="teacli on this computer" usable={false} acts={<Use label="Use teacli sign-in" busy={state.cliBusy === key} action={() => actions.useCli(key)} />}><span className="dsub">Signed in with teacli here, not in Beep yet</span>{state.cliError?.key === key && <span className="derr">{state.cliError.message}</span>}</GitRow>; })}
+    {teaOffers(state.cli, state.list).map(server => { const key = `forgejo:${server.url}`; return <GitRow key={key} icon="forgejo" name={hostOf(server.url)} account={`teacli on ${hostName()}`} usable={false} acts={<Use label="Use teacli sign-in" busy={state.cliBusy === key} action={() => actions.useCli(key)} />}><span className="dsub">Signed in with teacli here, not in Beep yet</span>{state.cliError?.key === key && <span className="derr">{state.cliError.message}</span>}</GitRow>; })}
     <Github state={state} machines={machines} actions={actions} part="adding" />
-    {addingForgejo && <Form state={state} actions={actions} title="New Forgejo/Gitea server" subtitle="one token per server, teacli on every machine">Make one on your server at <code>/user/settings/applications</code>, with repository and issue access. Or run <code>{"teacli login https://<server> --token <token>"}</code> on this computer and use that sign-in.</Form>}
+    {addingForgejo && <Form state={state} actions={actions} title="New Forgejo/Gitea server" subtitle="one token per server, teacli on every machine">Make one on your server at <code>/user/settings/applications</code>, with repository and issue access. Or run <code>{"teacli login https://<server> --token <token>"}</code> on {hostName()} and use that sign-in.</Form>}
     {(canAddGithub || !addingForgejo) && <div className="dline tight wrap dmt6">{canAddGithub && <Button small onClick={() => actions.addAccount(true)}>+ Add another GitHub account</Button>}{!addingForgejo && <Button small onClick={() => actions.edit("forgejo")}>+ Add a Forgejo/Gitea server</Button>}</div>}
     <div className="dcred-head">API keys</div>
     {!keys.length && !addingKey && <span className="dsub">Your machines get each key as an env var, for flsh's image, video, 3D and speech tools. Keys your machines' coding agents are signed in with are added here too.</span>}
@@ -368,7 +368,7 @@ let agentEditVersion = 0;
 const agentsEntered = () => { agentsShown = true; void ACC.poll?.check(); };
 const agentsLeft = () => { agentsShown = false; agentEditVersion++; };
 export function agentAccountsContent() {
-  return <Mounted entered={agentsEntered} left={agentsLeft}><AgentAccountsView state={ACC} ago={ms => formatAgo(ms, "chat")} now={Date.now()} actions={agentActions} /></Mounted>;
+  return <Mounted entered={agentsEntered} left={agentsLeft}><AgentAccountsView state={ACC} ago={ms => formatAgo(ms, "chat")} now={Date.now()} actions={agentActions} opens={nativeFiles()} /></Mounted>;
 }
 function renderAgents() {
   if (agentsShown) settingsChanged();

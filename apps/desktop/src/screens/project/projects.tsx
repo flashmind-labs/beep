@@ -1,3 +1,4 @@
+import { useBuildCapabilities } from "../../ui/tauri.ts";
 import { lastProjectVisit, leaveProject, noteProjectVisit, readProjectFilter, readProjectSort, saveProjectFilter, saveProjectSort } from "../../stores/project/project-preferences.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
@@ -45,7 +46,7 @@ export function overviewSection(listed: Project[]): PagePart[] {
   const used = phone() ? null : usedAt(home?.projects ?? []);
   const rows = listed.map(p => ({ ...p, last: used && chats.get(p.name)?.some(chat => !sessionIdle(chat) && chat.status !== "asking") ? now : projectActivity(p, peekSessions(p.name), used?.get(p.name)) || null }));
   const byActivity = overviewOrder(rows);
-  const sync = (name: string) => syncedBy(name, state.sync, whereOf(name));
+  const sync = (name: string) => syncedBy(name, state.sync, whereOf(name), useBuildCapabilities.getState().syncthing);
   overviewHost ??= retainedHost(null);
 
   if (!phone()) {

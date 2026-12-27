@@ -339,12 +339,12 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
     ["machines", sheet ? host("machines") : sec("machines", "Machines")],
     ["agents", agents],
     ["routines", sec("routines", "Routines")],
-    ["voice", sec("voice", "Voice")],
+    ...(useBuildCapabilities.getState().voice ? [["voice", sec("voice", "Voice")] as [SettingsPage, ReactElement]] : []),
     ["creds", sec("creds", "Credentials")],
     ["instr", sheet ? host("instr") : sec("instr", "Instructions")],
     ["skills", sheet ? sec("skills", "Skill libraries") : <SettingsSection key="skills" page="skills" title="Skills">{localView("skills-bar")}</SettingsSection>],
     // Plugins run on a desktop only, so a phone and the bar's column do not list them.
-    ...(sheet && !onPhone() ? [["plugins", sec("plugins", "Plugins")] as [SettingsPage, ReactElement]] : []),
+    ...(sheet && !onPhone() && useBuildCapabilities.getState().plugins ? [["plugins", sec("plugins", "Plugins")] as [SettingsPage, ReactElement]] : []),
   ];
 }
 

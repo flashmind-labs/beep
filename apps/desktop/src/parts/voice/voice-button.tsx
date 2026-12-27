@@ -4,12 +4,14 @@ import { createStore } from "zustand/vanilla";
 import { placeWindowParts } from "../center/window-root.tsx";
 import { Button } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, buildCapabilities } from "../../ui/tauri.ts";
 
 /// Whether the voice window is open, as Rust tells it.
 const orbOpen = createStore<{ open: boolean }>(() => ({ open: false }));
 
-void invoke<boolean>("voice_orb_shown").then(open => orbOpen.setState({ open: open === true })).catch(() => {});
+void buildCapabilities().then(async can => {
+  if (can.voice) orbOpen.setState({ open: await invoke<boolean>("voice_orb_shown") === true });
+}).catch(() => {});
 void listen<boolean>("voice-orb", ({ payload }) => orbOpen.setState({ open: payload === true }));
 
 export const orbShown = () => orbOpen.getState().open;
@@ -22,5 +24,5 @@ function VoiceButton() {
 
 /// Puts the button in the top bar.
 export function mountVoice() {
-  placeWindowParts({ voice: <VoiceButton /> });
+  void buildCapabilities().then(can => { if (can.voice) placeWindowParts({ voice: <VoiceButton /> }); });
 }

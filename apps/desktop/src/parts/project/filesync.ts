@@ -281,10 +281,11 @@ export function syncPct(m: Pick<MachineDetail, "status" | "progress" | "files" |
 
 /// A machine's chip: "paused", "syncing 23%", "scanning", "in sync",
 /// "offline", "waiting for Syncthing", "folder missing", "disk missing" or
-/// "not syncing", and whether it asks for a look.
-export function stateChip(m: Pick<MachineDetail, "status" | "paused" | "progress" | "files" | "pending" | "conflicts"> & Partial<Pick<MachineDetail, "error">>): { text: string; wait: boolean } {
+/// "not syncing", and whether it asks for a look. Without `syncthing` the page
+/// does not name it: sync is off there.
+export function stateChip(m: Pick<MachineDetail, "status" | "paused" | "progress" | "files" | "pending" | "conflicts"> & Partial<Pick<MachineDetail, "error">>, syncthing = true): { text: string; wait: boolean } {
   if (m.status === "offline") return { text: "offline", wait: false };
-  if (syncedBySyncthing(m)) return { text: "waiting for Syncthing", wait: false };
+  if (syncedBySyncthing(m)) return { text: syncthing ? "waiting for Syncthing" : "sync is off", wait: false };
   if (m.status === "missing") return { text: "folder missing", wait: true };
   if (m.status === "parent_missing") return { text: "disk missing", wait: true };
   if (m.paused) return { text: "paused", wait: false };
@@ -296,7 +297,8 @@ export function stateChip(m: Pick<MachineDetail, "status" | "paused" | "progress
 
 /// What a machine's row says under its name when it does not sync, with the
 /// node's reason in the title: null while it syncs or says nothing.
-export function stateNote(m: Pick<MachineDetail, "status" | "error" | "can_start_over">): string | null {
+export function stateNote(m: Pick<MachineDetail, "status" | "error" | "can_start_over"> & Partial<Pick<MachineDetail, "machine_name">>, syncthing = true): string | null {
+  if (!syncthing && syncedBySyncthing(m)) return `Sync is off on ${m.machine_name}.`;
   if (m.can_start_over) return "This folder was replaced, so sync stopped.";
   if (m.status === "missing") return "The folder is gone. Beep makes it again and fills it from the other machines.";
   if (m.status === "parent_missing") return "The folder above it is gone too, so nothing is made. Is its disk mounted?";
@@ -306,7 +308,7 @@ export function stateNote(m: Pick<MachineDetail, "status" | "error" | "can_start
 
 /// The header's word for the whole project: "in sync" only when every
 /// machine is; else what holds it up.
-export function syncSummary(d: Pick<SyncDetail, "pinned" | "paused" | "machines">) {
+export function syncSummary(d: Pick<SyncDetail, "pinned" | "paused" | "machines">, syncthing = true) {
   if (d.pinned) return "pinned";
   if (d.paused) return "paused on every machine";
   const all = d.machines;
@@ -316,12 +318,14 @@ export function syncSummary(d: Pick<SyncDetail, "pinned" | "paused" | "machines"
   // Machines Syncthing keeps in step are fine, just not Beep's to sync.
   const st = all.filter(syncedBySyncthing).length;
   const off = all.filter(m => m.status === "offline").length;
-  if (st && st + off === all.length) return ["Syncthing keeps it in step", off && `${off} offline`].filter(Boolean).join(" · ");
+  const held = syncthing ? "Syncthing keeps it in step" : `Sync is off on ${all.filter(syncedBySyncthing).map(m => m.machine_name).join(", ")}`;
+  const some = syncthing ? `${st} by Syncthing` : `sync is off on ${all.filter(syncedBySyncthing).map(m => m.machine_name).join(", ")}`;
+  if (st && st + off === all.length) return [held, off && `${off} offline`].filter(Boolean).join(" · ");
   const ours = all.length - st;
   const synced = all.filter(m => m.status === "in_sync" && !m.paused).length;
-  if (synced === ours) return st ? `in sync · ${st} by Syncthing` : "in sync";
+  if (synced === ours) return st ? `in sync · ${some}` : "in sync";
   const stuck = ours - synced - off;
-  return [`${synced} of ${ours} in sync`, stuck && `${stuck} not syncing`, off && `${off} offline`, st && `${st} by Syncthing`].filter(Boolean).join(" · ");
+  return [`${synced} of ${ours} in sync`, stuck && `${stuck} not syncing`, off && `${off} offline`, st && some].filter(Boolean).join(" · ");
 }
 
 /// "1 change waiting", "3 changes waiting".
@@ -440,14 +444,14 @@ export function rowDetail(r: RowLike, name = "Machine"): MachineDetail {
 
 /// The board's File sync tile: one row per machine with its chip, from the
 /// detail once it is read, else from the `project_sync` rows.
-export function fileSyncTile(d: SyncDetail | null | undefined, rows?: readonly RowLike[] | null, names?: ReadonlyMap<string, string> | null): TileData {
+export function fileSyncTile(d: SyncDetail | null | undefined, rows?: readonly RowLike[] | null, names?: ReadonlyMap<string, string> | null, syncthing = true): TileData {
   const machines: MachineDetail[] = d ? d.machines : (rows || []).map(r => rowDetail(r, names?.get(r.machine_id)));
   if (d === undefined && !machines.length) return { count: "", rows: [], empty: "Loading…" };
   const conflicts = conflictList({ machines }).length;
-  const summary = syncSummary({ pinned: !!d?.pinned, paused: !!d?.paused, machines });
+  const summary = syncSummary({ pinned: !!d?.pinned, paused: !!d?.paused, machines }, syncthing);
   const count = d?.paused ? "paused" : summary === "in sync" && conflicts ? conflictCount(conflicts) : summary;
   const out: TileRow[] = machines.map(m => {
-    const chip = stateChip(m);
+    const chip = stateChip(m, syncthing);
     return {
       id: m.machine_id,
       text: m.machine_name,

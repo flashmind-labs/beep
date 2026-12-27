@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { scrollCaretIntoView } from "./compose.tsx";
-import { Channel, invoke, listen, logError } from "../../ui/tauri.ts";
+import { Channel, invoke, listen, logError, useBuildCapabilities } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
 import { APPLE, onPhone } from "../../ui/platform.ts";
 import { motionAllowed } from "../../ui/motion.ts";
@@ -43,13 +43,14 @@ interface Props {
 /// The mic button, shown on desktops with dictation turned on.
 export function DictateButton({ field, host }: Props) {
   const settings = useStore(dictationSettings.state, state => state.saved);
+  const voice = useBuildCapabilities(can => can.voice);
   useEffect(() => {
-    if (onPhone()) return;
+    if (onPhone() || !voice) return;
     ensureMicWatch();
     if (dictationSettings.state.getState().saved === null) void dictationSettings.load();
-  }, []);
+  }, [voice]);
 
-  if (onPhone() || !settings?.enabled) return null;
+  if (onPhone() || !voice || !settings?.enabled) return null;
   return <Dictation field={field} host={host} shortcut={settings.shortcut} />;
 }
 

@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { WINDOWS } from "./platform.ts";
+import { APPLE, WINDOWS } from "./platform.ts";
+import { useBuildCapabilities } from "./tauri.ts";
 import { NO_AUTO, SheetHead } from "./kit.tsx";
 import { openSheet } from "./parts.tsx";
-import { filterShortcuts, SHORTCUTS, type ShortcutSection } from "./shortcuts.ts";
+import { filterShortcuts, SHORTCUTS, tabShortcuts, type ShortcutSection } from "./shortcuts.ts";
 
 let shut: (() => void) | null = null;
 
@@ -11,7 +12,7 @@ export function toggleShortcuts() {
   if (shut) return shut();
   const { close, render } = openSheet("Keyboard shortcuts", "am-sheet ks-sheet", { onClose: () => { shut = null; } });
   shut = close;
-  render(<ShortcutSheet all={SHORTCUTS} />);
+  render(<ShortcutSheet all={useBuildCapabilities.getState().app_window ? SHORTCUTS : tabShortcuts(SHORTCUTS, APPLE)} />);
 }
 
 function ShortcutSheet({ all }: { all: readonly ShortcutSection[] }) {

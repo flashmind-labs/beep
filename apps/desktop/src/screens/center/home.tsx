@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
-import { invoke, openUrl } from "../../ui/tauri.ts";
+import { invoke, openUrl, nativeFiles, hostName } from "../../ui/tauri.ts";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { Button, ChipToggle } from "../../ui/kit.tsx";
 import { FindField, Segmented } from "../../ui/aria-kit.tsx";
@@ -38,7 +38,7 @@ let keptPeriod: GitPeriod = { kind: "all" };
 function ConnectingView({ stuck: isStuck, text, retry, log }: { stuck: boolean; text: string; retry(): void; log(): void }) {
   const pulse = <div className="cc-pulse"><i /><i /><i /></div>;
   if (!isStuck) return <div className="cc-conn">{pulse}<b>Connecting to your machines…</b></div>;
-  return <div className="cc-conn stuck">{pulse}<b>Still connecting to your machines</b><span className="why">{text}</span><div className="acts"><Button look="primary" onClick={retry}>Retry now</Button><Button onClick={log}>Show log</Button></div></div>;
+  return <div className="cc-conn stuck">{pulse}<b>Still connecting to your machines</b><span className="why">{text}</span><div className="acts"><Button look="primary" onClick={retry}>Retry now</Button>{nativeFiles() && <Button onClick={log}>Show log</Button>}</div></div>;
 }
 
 /// A host that could not be read, on one line until clicked.
@@ -158,7 +158,7 @@ function page(home: HomeView) {
   const low = lowDisks(machines ?? [], lowDiskIds);
   lowDiskIds = new Set(low.map(disk => disk.id));
 
-  return { machines, mac: machines ? thisMacRow(MACHINES.mac, machines) : null, jump,
+  return { machines, mac: machines ? thisMacRow(MACHINES.mac, machines, hostName() === "this server" ? "This server" : "This computer") : null, jump,
     menu: (machine: NonNullable<typeof machines>[number], event: MouseEvent) => showMachineMenu(machine, () => [], event),
     useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low,
     // The board's switch shows while a session is open: without one there is nothing to review.

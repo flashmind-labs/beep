@@ -25,6 +25,9 @@ const JOIN: Record<JoinsWith, { head: string; way: string; sub: string; how: str
   },
 };
 
+/// What the computer being set up is called, by what it joins.
+const HOST: Record<JoinsWith, string> = { computer: "this computer", devices: "this server" };
+
 export function FirstRunScreen({ done, join, prepare, joins }: { done: () => void; join: JoinTicket; prepare: () => Promise<SetupRun | null>; joins: JoinsWith }) {
   const [step, setStep] = useState<Step>({ kind: "choose" });
   const [starting, setStarting] = useState(false);
@@ -47,7 +50,7 @@ export function FirstRunScreen({ done, join, prepare, joins }: { done: () => voi
     setStep({ kind: "setup", run });
   }
 
-  if (step.kind === "setup") return <SetupScreen run={step.run} done={() => { step.run.dispose(); done(); }} />;
+  if (step.kind === "setup") return <SetupScreen host={HOST[joins]} run={step.run} done={() => { step.run.dispose(); done(); }} />;
 
   return <div className="fr-scrim"><SunriseArt /><div ref={dialog} className="fr-card" role="dialog" aria-label="First run">
     <div className="fr-head">
@@ -55,25 +58,25 @@ export function FirstRunScreen({ done, join, prepare, joins }: { done: () => voi
       <div><b>{step.kind === "choose" ? "Welcome to Beep" : JOIN[joins].head}</b><div className="fr-sub">{step.kind === "choose" ? "Run coding agents on your machines." : JOIN[joins].how}</div></div>
     </div>
     {step.kind === "choose" ? <div className="fr-ways">
-      <Button ref={start} className="fr-way first" disabled={starting} onClick={() => void begin()}><span className="fr-big"><b>Start here</b><span>New to Beep. Set this computer up to run coding agents.</span></span><kbd aria-hidden="true">Enter</kbd></Button>
+      <Button ref={start} className="fr-way first" disabled={starting} onClick={() => void begin()}><span className="fr-big"><b>Start here</b><span>New to Beep. Set {HOST[joins]} up to run coding agents.</span></span><kbd aria-hidden="true">Enter</kbd></Button>
       <Button className="fr-way" onClick={() => setStep({ kind: "link" })}><span className="fr-big"><b>{JOIN[joins].way}</b><span>{JOIN[joins].sub}</span></span></Button>
     </div> : <JoinTicketFields done={done} join={join} back={() => setStep({ kind: "choose" })} backLabel="Back" />}
   </div></div>;
 }
 
-function SetupScreen({ run, done }: { run: SetupRun; done: () => void }) {
+function SetupScreen({ host, run, done }: { host: string; run: SetupRun; done: () => void }) {
   const s = useSyncExternalStore(run.subscribe, run.get);
   const dialog = useDialogRef();
   const signingIn = ITEMS.some(item => row(s, item).kind === "signing_in");
 
   // The sign-in sheet opens over this card.
-  return <div className={`fr-scrim${signingIn ? " under" : ""}`}><SunriseArt /><div ref={dialog} className="fr-card fr-setup" role="dialog" aria-label="Set up this computer">
+  return <div className={`fr-scrim${signingIn ? " under" : ""}`}><SunriseArt /><div ref={dialog} className="fr-card fr-setup" role="dialog" aria-label={`Set up ${host}`}>
     <div className="fr-head">
       <Logo />
-      <div><b>Set up this computer</b><div className="fr-sub">What Beep needs to run coding agents here.</div></div>
+      <div><b>Set up {host}</b><div className="fr-sub">What Beep needs to run coding agents here.</div></div>
     </div>
     <div className="fr-items">{ITEMS.map(item => <SetupRow key={item} item={item} row={row(s, item)} running={s.running} act={() => run.act(item)} skip={() => run.skip(item)} />)}</div>
-    <Footer s={s} start={run.start} done={done} />
+    <Footer host={host} s={s} start={run.start} done={done} />
   </div></div>;
 }
 
@@ -92,11 +95,11 @@ function SetupRow({ item, row: r, running, act, skip }: { item: Item; row: Row; 
   </div>;
 }
 
-function Footer({ s, start, done }: { s: Setup; start: () => void; done: () => void }) {
+function Footer({ host, s, start, done }: { host: string; s: Setup; start: () => void; done: () => void }) {
   const left = pending(s).filter(item => !s.skipped.has(item)).length;
 
   if (s.running) return <div className="fr-foot"><Button look="primary" disabled>Setting up…</Button><span className="fr-note">{runningNote(s)}</span><span className="fr-end"><Button look="quiet" onClick={done}>Later</Button></span></div>;
-  if (left === 0) return <div className="fr-foot"><Button look="primary" onClick={done}>Open Beep</Button><span className="fr-note">{ready(s) ? "This computer is ready to run agents." : "The rest finishes in the background."}</span></div>;
+  if (left === 0) return <div className="fr-foot"><Button look="primary" onClick={done}>Open Beep</Button><span className="fr-note">{ready(s) ? `${host[0].toUpperCase()}${host.slice(1)} is ready to run agents.` : "The rest finishes in the background."}</span></div>;
 
   return <div className="fr-foot"><Button look="primary" onClick={start}>Set up all</Button><span className="fr-note">Installs what is missing, then signs in.</span><span className="fr-end"><Button look="quiet" onClick={done}>Later</Button></span></div>;
 }

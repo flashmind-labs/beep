@@ -90,7 +90,7 @@ pub fn prepare(app: &App, parts: &Parts) -> anyhow::Result<()> {
     app.manage(parts.capabilities);
     let origin = agents::artifacts::PreviewOrigin::new(&parts.preview_origin)?;
     // Where the page is elsewhere than the app, its windows are a browser's tabs.
-    let tabs = !parts.capabilities.native_files;
+    let tabs = !parts.capabilities.app_window;
     app.manage(agents::artifacts::Pages::new(origin).per_window(tabs));
 
     Ok(())
@@ -118,7 +118,10 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     app.manage(Arc::new(ViewMemory::load(dir.join("view-memory.json"))));
 
     let palette_store = palette_store::PaletteStore::load(&views);
-    app.manage(palette::PaletteCache::load(&palette_store)?);
+    app.manage(palette::PaletteCache::load(
+        &palette_store,
+        parts.capabilities,
+    )?);
     app.manage(palette_store);
     #[cfg(desktop)]
     app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));

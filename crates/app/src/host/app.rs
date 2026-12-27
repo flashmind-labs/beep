@@ -266,4 +266,13 @@ pub struct Capabilities {
     pub plugins: bool,
     /// Forwarded ports open on the computer the page runs on.
     pub forwards: bool,
+    /// The page is a window of the app, not a tab of a browser: every shortcut and the zoom
+    /// are the app's, and the app updates itself.
+    pub app_window: bool,
+    /// Dictation and live voice.
+    pub voice: bool,
+    /// Reports of a problem, with the app's logs.
+    pub reports: bool,
+    /// The page signed in to its host, which lists the open logins.
+    pub login_sessions: bool,
 }

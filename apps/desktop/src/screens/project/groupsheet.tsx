@@ -1,3 +1,4 @@
+import { commandKey } from "../../ui/platform.ts";
 import { createRef, useLayoutEffect, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { invoke } from "../../ui/tauri.ts";
@@ -50,7 +51,7 @@ export function openGroupSheet(options: GroupSheetOptions) {
   };
   function keys(e: KeyboardEvent) {
     if (e.key === "Escape") { e.preventDefault(); close(); }
-    else if (e.key === "Enter" && e.metaKey) { e.preventDefault(); void save(); }
+    else if (e.key === "Enter" && commandKey(e)) { e.preventDefault(); void save(); }
     else if (e.key === "Enter" && e.target === field()) { e.preventDefault(); if (field()?.value.trim()) add(); else void save(); }
     e.stopImmediatePropagation();
     return true;

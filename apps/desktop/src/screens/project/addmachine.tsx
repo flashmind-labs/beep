@@ -7,7 +7,7 @@ import { pushedView } from "../../ui/snapshot-state.ts";
 // With `from` it is the "Change folder" sheet: the machine points at another
 // folder and the one it had stays on disk as it is. The desk decides what a
 // folder may be; `offers` says what the picker proposes.
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { openSheet } from "../../ui/parts.tsx";
 import { reason } from "../../ui/format.ts";
 import { projectsIn } from "../../stores/addproject/importproject-state.ts";
@@ -51,6 +51,7 @@ export function openAddToMachine(o: AddToMachine) {
 
     const files = await invoke<SyncthingFiles>("project_syncthing_files", { machineId: machine.id, folder: offer.path });
     if (!files.available || !files.enabled) return null;
+    if (!useBuildCapabilities.getState().syncthing) return `Another sync tool keeps this folder on ${machine.name}. Beep turns it off there for this project and syncs it itself.`;
     const share = files.label ? `Syncthing's "${files.label}" folder` : "a Syncthing folder";
     return `This is in ${share}. Beep adds it to Syncthing's ignore list on ${machine.name} and syncs it itself.`;
   };
@@ -90,7 +91,7 @@ export function openAddToMachine(o: AddToMachine) {
   };
 
   const take = (detail: SyncDetail | null) => {
-    copying = copyLine(detail, machine.id, machine.name);
+    copying = copyLine(detail, machine.id, machine.name, useBuildCapabilities.getState().syncthing);
     if (!open) return;
     if (copying.done) close(); else draw();
   };

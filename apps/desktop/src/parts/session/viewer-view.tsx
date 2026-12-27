@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { commandKey } from "../../ui/platform.ts";
 import { hintModel } from "../../stores/bar/hints.ts";
 import { HintView } from "../bar/hints-view.tsx";
-import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { nativeFiles, useBuildCapabilities } from "../../ui/tauri.ts";
 import { COPY_ICON, ICON } from "../../ui/icons.tsx";
 import type { ViewerAct, ViewerFile, ViewerPic } from "./media.tsx";
 import { FRAME_SANDBOX } from "../../stores/agentpane/artifacts-state.ts";
@@ -99,7 +99,7 @@ export function FileViewer({ file, act, open, openLink }: { file: ViewerFile; ac
   const { read } = file;
   const body = read.kind === "loading" ? <Spinner label={`Reading ${file.name}`} />
     : read.kind === "failed" ? <div className="dmuted dcenter dfill">{read.error}</div>
-    : read.kind === "elsewhere" ? <div className="dmuted dcenter dfill">No preview for this file. Open it in its app.</div>
+    : read.kind === "elsewhere" ? <div className="dmuted dcenter dfill">{nativeFiles() ? "No preview for this file. Open it in its app." : "No preview for this file."}</div>
     : read.kind === "text" ? <pre>{read.text}</pre>
     : read.kind === "page" ? <div className="agartframe-box"><iframe key={read.src} className="agartframe" sandbox={FRAME_SANDBOX} referrerPolicy="no-referrer" title={file.name} src={read.src} /></div>
     : read.kind === "document" ? <div className="agartmd" dangerouslySetInnerHTML={{ __html: read.html }} onClick={event => {
@@ -117,7 +117,7 @@ export function FileViewer({ file, act, open, openLink }: { file: ViewerFile; ac
     event.stopPropagation();
     if (event.key === "Escape") { event.preventDefault(); act("close"); }
   }}>
-    <div className="vt"><span className="tt"><b>{file.name}</b><small>{read.kind === "text" && read.cut ? `${file.path}, the start of it` : file.path}</small></span>{!file.full && <IconButton icon="openWindow" label="Open" title="Open in its app" data-v="open" onClick={() => open(file)} />}<Button ref={close} data-v="close" aria-label="Close" onClick={() => act("close")} dangerouslySetInnerHTML={{ __html: ICON.x }} /></div>
+    <div className="vt"><span className="tt"><b>{file.name}</b><small>{read.kind === "text" && read.cut ? `${file.path}, the start of it` : file.path}</small></span>{!file.full && nativeFiles() && <IconButton icon="openWindow" label="Open" title="Open in its app" data-v="open" onClick={() => open(file)} />}<Button ref={close} data-v="close" aria-label="Close" onClick={() => act("close")} dangerouslySetInnerHTML={{ __html: ICON.x }} /></div>
     <div className="vi">{body}</div><HintView value={hintModel([["esc", "close"]])} />
   </div>;
 }

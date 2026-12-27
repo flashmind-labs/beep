@@ -21,7 +21,7 @@ const stubs = new Map(Object.entries({
   "stores/agentpane/pane-state.ts": "export const P = globalThis.previewState; export const redraw = () => {}; export const refollow = () => {}; export const newFileEdit = base => ({ base, view: null, state: null, generation: 0, dirty: false, saving: false, conflict: false, at: null });",
   "parts/session/pane-open.ts": "export const openLocation = () => {};",
   "parts/session/terminal.ts": "export const attach = () => {}; export const bindTermSession = async () => {}; export const detachTerm = () => {}; export const killTerm = () => {}; export const dropTerm = () => {}; export const followTerm = () => {}; export const forgetTerm = () => {}; export const openTerm = () => {};",
-  "ui/tauri.ts": "export const invoke = globalThis.previewInvoke; export const listen = async () => () => {};",
+  "ui/tauri.ts": "export const invoke = globalThis.previewInvoke; export const listen = async () => () => {}; export const nativeFiles = () => true;",
   "parts/session/media.tsx": "export const fileSize = () => ''; export const openViewer = () => {};",
   "ui/active.ts": "export const paneShown = () => true;",
   "ui/menu.tsx": "export const confirmSheet = () => {}; export const openMenu = () => {};",

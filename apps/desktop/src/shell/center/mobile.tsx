@@ -1,10 +1,11 @@
 // The phone layout (spec: tauri-mobile): a bottom tab bar, Back in the top bar in place of
 // the sidebar, and long-press for the menus the desktop opens on right-click. The CSS is
 // mobile.css, scoped to `body.mobile`; this file sets the class and draws the bars.
+import { openDialogs } from "../../ui/parts.tsx";
 import { Icon, type IconName } from "../../ui/icons.tsx";
-import { isMobile, onPhone } from "../../ui/platform.ts";
+import { APPLE, isMobile, onPhone } from "../../ui/platform.ts";
 import { EASE_OUT } from "../../ui/motion.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { placeWindowParts, removeWindowPart, showWindowParts } from "../../parts/center/window-root.tsx";
 import { windowHost } from "../../parts/center/window-shell.tsx";
 import { allTerms } from "../../parts/center/allterms.ts";
@@ -421,7 +422,8 @@ export function initMobile() {
   window.matchMedia("(pointer: coarse)").addEventListener("change", apply);
   document.addEventListener(HOME_TAB_EVENT, syncMobile);
   longPress();
-  swipeBack();
+  // Safari on a phone or tablet has an edge swipe of its own, which would go back too.
+  if (useBuildCapabilities.getState().app_window || !APPLE || matchMedia("(display-mode: standalone)").matches) swipeBack();
   keyboard();
   tips(document);
   if (onPhone()) {
@@ -430,10 +432,60 @@ export function initMobile() {
   }
 }
 
+const FLOATING = '[role="dialog"], [role="menu"], [role="listbox"]';
+
+/// What can lie over the page besides the dialogs: menus, the composer's `/`, `@` and `#` list,
+/// and the notifications. A list that is part of a page is none of these.
+const OVER = '[role="menu"], dialog[open], .cm-menu, .nt-pop';
+
+const shows = (element: Element) => element.isConnected && element.checkVisibility() && !element.closest("[data-exiting]");
+
+/// The one of them on top: the last in the page.
+function topmost() {
+  let top: Element | null = null;
+
+  for (const element of [...openDialogs(), ...document.querySelectorAll(OVER)]) {
+    if (shows(element) && (!top || top.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) top = element;
+  }
+
+  return top;
+}
+
+/// Presses Escape on `top`, and says whether it took it: it closed, or stepped back inside.
+async function dismissed(top: Element) {
+  const before = top.textContent, focused = document.activeElement;
+  // The composer's list has its keys read by the field it belongs to.
+  const at = focused && (top.matches(".cm-menu") || top.contains(focused)) ? focused : top;
+  const taken = !at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+
+  // A card that takes no Escape may still redraw itself, as one that counts down does.
+  return !shows(top) || taken && top.textContent !== before;
+}
+
+/// What a browser tab's Back does before it leaves the page, as the phone's does: closes what
+/// is on top of it, then steps out of an open tile or terminal. False when it did neither, so
+/// Back goes on.
+export async function closeTop() {
+  const top = topmost();
+  if (top) return dismissed(top);
+
+  if (!document.body.classList.contains("mobile")) {
+    if (currentLocation()?.view !== "projects" || !pa.tile || pa.tile === "overview") return false;
+    openTile(null);
+    return true;
+  }
+
+  const to = backTo(at());
+  if (to !== "overview" && to !== "tile" && to !== "terminals") return false;
+  back();
+  return true;
+}
+
 /// Android's back button: closes what floats, then goes back a page, and
 /// leaves the app from the first page.
 function systemBack() {
-  const open = document.querySelector<HTMLElement>('[role="dialog"], [role="menu"], [role="listbox"]');
+  const open = document.querySelector<HTMLElement>(FLOATING);
   if (open) {
     (document.activeElement ?? open).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     return;

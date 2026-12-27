@@ -61,7 +61,9 @@ export function pastedFiles(event: ClipboardEvent): PastedFiles | null {
   if (files.length) return files;
   const items = [...(data?.items ?? [])].filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => file !== null);
   if (items.length) return items;
-  if (!event.isTrusted || data?.types.some(type => type !== "Files") || !useBuildCapabilities.getState().image_clipboard) return null;
+  const can = useBuildCapabilities.getState();
+  // A browser hands over a pasted picture in the event, or not at all.
+  if (!event.isTrusted || data?.types.some(type => type !== "Files") || !can.image_clipboard || !can.app_window) return null;
 
   return invoke<string | null>("read_clipboard_image").then(png =>
     png ? [new File([bytesOf(png)], "image.png", { type: "image/png" })] : [],

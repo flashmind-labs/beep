@@ -29,7 +29,7 @@ import { state } from "../../stores/center/state.ts";
 import { go, openFromMain } from "../../parts/center/nav.ts";
 import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { isMobile } from "../../ui/platform.ts";
-import { conflicted, invoke, openUrl } from "../../ui/tauri.ts";
+import { conflicted, invoke, openUrl, hostName } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
 import { Button, ChipToggle, EmptyPanel, IconButton, LineCounts, LineRow, NO_AUTO, onRowKey, ProjectColumns, type ProjectGroup, Section, SectionHead, Spinner, WindowMark, workLine } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
@@ -505,5 +505,5 @@ function Empty({ home }: { home: HomeView }) {
       {!!state.found?.length && <div id="sec-found"><FoundSection rows={state.found} importing={state.importing} error={state.foundError} importOne={importFromPage} add={addProject} /></div>}
     </>;
   }
-  return <PaintedEmpty><b>{state.home ? "Nothing running" : "Start an agent"}</b><span>{state.home ? "Start an agent on this computer, or add a machine to run it there." : "Your machines connect in the background."}</span><Button look="primary" small onClick={() => go("projects", { project: null })}>Start an agent</Button></PaintedEmpty>;
+  return <PaintedEmpty><b>{state.home ? "Nothing running" : "Start an agent"}</b><span>{state.home ? `Start an agent on ${hostName()}, or add a machine to run it there.` : "Your machines connect in the background."}</span><Button look="primary" small onClick={() => go("projects", { project: null })}>Start an agent</Button></PaintedEmpty>;
 }

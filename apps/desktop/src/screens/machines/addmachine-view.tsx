@@ -7,6 +7,8 @@ import { AddMachineSetup } from "./setup-view.tsx";
 interface AddMachineBodyProps {
   state: AddState; kind: TicketKind; mac: MacSeen | null; macAsked: boolean; now: number;
   machines?: readonly SetupMachine[];
+  /// The app runs on a server, which a new one joins as a desktop does.
+  server?: boolean;
   selectKind: (kind: TicketKind) => void; useThisMac: () => void; start: () => void; close: () => void;
 }
 
@@ -16,7 +18,7 @@ export function AddMachineBody(p: AddMachineBodyProps) {
   const done = p.state.step === "linked" || p.state.step === "paired" || p.state.step === "expired";
   return <>
     <SheetHead title="Add a machine" />
-    {!done && <div className="am-kinds" role="radiogroup" aria-label="Kind of machine">{KINDS.map(k => <Button key={k.kind} className="am-kind" role="radio" aria-checked={p.kind === k.kind} onClick={() => p.selectKind(k.kind)}><b>{k.title}</b><span>{k.sub}</span></Button>)}</div>}
+    {!done && <div className="am-kinds" role="radiogroup" aria-label="Kind of machine">{KINDS.map(k => <Button key={k.kind} className="am-kind" role="radio" aria-checked={p.kind === k.kind} onClick={() => p.selectKind(k.kind)}><b>{k.title}</b><span>{k.kind === "desktop" && p.server ? "macOS, Windows or a server" : k.sub}</span></Button>)}</div>}
     {option && <div className="am-mac"><div className="am-label">This computer</div>{option.button ? <div className="am-line"><div className="am-mac-text">{option.text}</div><Button look="primary" onClick={p.useThisMac}>{option.button}</Button></div> : option.busy ? <div className="am-wait"><Spinner />{option.text}</div> : <div className={`am-msg${option.bad ? " bad" : ""}`}>{option.done && <><span className="ddot" /> </>}{option.text}</div>}</div>}
     {option && p.state.step !== "linked" && p.state.step !== "paired" && <div className="am-label am-other">Another machine</div>}
     <Body {...p} search={search} setSearch={setSearch} />

@@ -1,5 +1,5 @@
 // Reading a file from a machine a part at a time, and what its errors say.
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, nativeFiles } from "../../ui/tauri.ts";
 import { savedIn } from "../../ui/platform.ts";
 import { baseName, bytesOf } from "./media-state.ts";
 import { P, type FilePart } from "./pane-state.ts";
@@ -111,6 +111,6 @@ export function saveWorkFile(rel: string, note: (text: string) => void, root: st
 /// and reveals it.
 export function saveFile(command: string, args: Record<string, unknown>, note: (text: string) => void) {
   void invoke<string>(command, args)
-    .then(to => { note(`Saved to ${savedIn(to)} as ${baseName(to)}`); invoke("reveal_file", { path: to }).catch(() => {}); })
+    .then(to => { note(`Saved to ${savedIn(to)} as ${baseName(to)}`); if (nativeFiles()) invoke("reveal_file", { path: to }).catch(() => {}); })
     .catch(e => note(readError(e)));
 }

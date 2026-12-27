@@ -2,7 +2,7 @@ import { createDocumentScope } from "../../ui/document-root.tsx";
 import { bar } from "../../stores/bar/core.ts";
 import { Button } from "../../ui/kit.tsx";
 import { revealLabel } from "../../ui/platform.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 
 /// The viewer and its notes, drawn at the end of the element they cover.
 export const overlays = createDocumentScope<"viewer" | "notice">();
@@ -22,5 +22,5 @@ export function notice(text: string, { path, bad }: { path?: string; bad?: boole
 }
 
 function ViewerNotice({ text, path, bad }: { text: string; path: string | null; bad: boolean }) {
-  return <div className={`dsaved${bad ? " bad" : ""}`} id="saved" role="status"><span>{text}</span>{path && <Button onClick={() => void invoke("reveal_file", { path }).catch(() => {})}>{revealLabel()}</Button>}</div>;
+  return <div className={`dsaved${bad ? " bad" : ""}`} id="saved" role="status"><span>{text}</span>{path && nativeFiles() && <Button onClick={() => void invoke("reveal_file", { path }).catch(() => {})}>{revealLabel()}</Button>}</div>;
 }

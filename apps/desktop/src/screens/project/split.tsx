@@ -32,7 +32,7 @@ import { projectBranch } from "../../stores/project/gitsync-state.ts";
 import { go } from "../../parts/center/nav.ts";
 import { sessionMenu } from "../../parts/session/sessionmenu.ts";
 import { agentsSection, customAgentsCount, customAgentsSection, whereSection } from "./detailsections.tsx";
-import { openUrl } from "../../ui/tauri.ts";
+import { openUrl, useBuildCapabilities } from "../../ui/tauri.ts";
 import { fsync, runs } from "../../parts/project/sections.ts";
 import { terms, thr, details } from "../../parts/project/stores.ts";
 import { threadPane } from "./threaddetail.tsx";
@@ -174,7 +174,7 @@ export function projectSplit(p: Project, rows: WhereRow[], known: boolean, runni
   thr.ensure(pid);
   const acts = repoActs(p);
   const sync = state.sync.filter(s => s.project === p.name);
-  const syncCount = fileSyncTile(fsync.forTile(p.name), sync, new Map(rows.map(m => [m.id, m.name]))).count;
+  const syncCount = fileSyncTile(fsync.forTile(p.name), sync, new Map(rows.map(m => [m.id, m.name])), useBuildCapabilities.getState().syncthing).count;
   const groups: SplitGroup[] = [];
   // Overview and Running head the list, each one line.
   const top: SplitItem[] = [];

@@ -1,6 +1,11 @@
-export const WINDOWS = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 /// macOS, iOS and iPadOS, where Command is the app modifier.
 export const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent);
+/// The page is a tab of a browser (the `app_window` capability, which the bridge hands over
+/// before the page loads).
+const IN_TAB = typeof window !== "undefined"
+  && (window as { __BEEP_CAPABILITIES__?: { app_window?: unknown } }).__BEEP_CAPABILITIES__?.app_window === false;
+/// Control is the app modifier: on Windows, and in a browser on anything but Apple's.
+export const WINDOWS = typeof navigator !== "undefined" && (navigator.userAgent.includes("Windows") || IN_TAB && !APPLE);
 
 /// The app modifier: Control on Windows, Command on macOS.
 export function commandKey(e: { metaKey: boolean; ctrlKey?: boolean }, windows = WINDOWS): boolean {

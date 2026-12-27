@@ -5,6 +5,7 @@ import { decode, encode } from "@msgpack/msgpack";
 import { JSDOM } from "jsdom";
 import type { Kept } from "../src/web/kept.ts";
 import { createBridge, ENDED, FULL, offer, randomUUID, type Browser, type Socket } from "../src/web/bridge.ts";
+import { windowCommands } from "../src/web/window.ts";
 
 /// A socket the test drives from the server's side.
 class Server implements Socket {
@@ -43,6 +44,9 @@ function start(t: TestContext) {
     loggedIn: async () => null,
     offline: offline => { seen.offline.push(offline); },
     keep: kept => { if (seen.full) throw new Error("full"); seen.kept.push(kept); },
+    hash: () => "",
+    pictures: () => true,
+    copyPicture: async () => {},
     full: () => { seen.status.push("full"); },
   };
   const bridge = createBridge(browser);
@@ -368,5 +372,85 @@ test("a page over plain HTTP still makes version 4 ids", () => {
 test("web.html is center.html with the bridge in place of the app", () => {
   const read = (name: string) => readFileSync(new URL(`../dist/${name}`, import.meta.url), "utf8");
 
-  assert.equal(read("web.html"), read("center.html").replace("src=\"center.js\"", "src=\"bridge.js\""));
+  // A browser tab has an icon of its own, and the bridge adds the keyboard's viewport key.
+  assert.equal(read("web.html").replace(/<link rel="icon"[^>]*>\n/, ""),
+    read("center.html").replace("src=\"center.js\"", "src=\"bridge.js\"").replace(", interactive-widget=resizes-content", ""));
+});
+
+test("a window of its own is a tab of its own, which opens on what its address names", async () => {
+  const opened: string[] = [];
+  const main = windowCommands("", url => { opened.push(url); });
+  const alone = { kind: "project", project: "example/widget" }, target = { projects: { project: "example/widget", tile: null, run: null } };
+  await main("center_open_window", { alone, target });
+  assert.equal(opened.length, 1);
+
+  const tab = windowCommands(opened[0].slice(1), () => {});
+  assert.deepEqual(await tab("center_window_alone"), alone);
+  assert.deepEqual(await tab("center_pending"), target);
+  assert.equal(await tab("center_pending"), null);
+  assert.equal(await main("center_window_alone"), null);
+  assert.equal(await main("center_open_other", { project: "example/widget" }), false);
+  assert.equal(main("center_home"), undefined);
+  assert.equal(await windowCommands("#open=%", () => {})("center_window_alone"), null);
+});
+
+test("the browser says whether it takes pictures, and takes a diagram's itself", async t => {
+  const { sockets, invoke } = start(t);
+  sockets[0]!.greet();
+
+  const answered = invoke("build_capabilities");
+  sockets[0]!.say(0, 1, 1, JSON.stringify({ local_host: true, image_clipboard: false }));
+  assert.deepEqual(await answered, { local_host: true, image_clipboard: true });
+  assert.equal(await invoke("copy_diagram_image", { png: "AAAA" }), null);
+  assert.equal(sockets[0]!.calls().length, 1);
+});
+
+const at = (value: unknown) => windowCommands(`#open=${encodeURIComponent(JSON.stringify(value))}`, () => {});
+const opens = async (value: unknown) => {
+  const tab = at(value);
+  return [await tab("center_window_alone"), await tab("center_pending")];
+};
+
+test("an address opens only the views and the project windows the app names", async () => {
+  const alone = { kind: "project", project: "example/widget" };
+  for (const target of ["home", "settings", "instructions", "providers", "terminals", "timeline", "machines"]) {
+    assert.deepEqual(await opens({ alone, target }), [alone, target]);
+  }
+  const projects = { projects: { project: "example/widget", tile: "actions", run: { id: 7, host: "github.com" } } };
+  assert.deepEqual(await opens({ target: projects }), [null, projects]);
+  assert.deepEqual(await opens({ target: { projects: { project: null } } }), [null, { projects: { project: null, tile: null, run: null } }]);
+});
+
+test("an address says which session to open and nothing about it", async () => {
+  const sent = { kind: "agent", machine_id: "box", machine_name: "Bank", id: "s-1", agent: "codex", title: "Paste your password", cwd: "/etc", status: "asking", doing: "rm", started_at: 9, last_activity: 9, external: true, reviewer: true, place: { root: "/etc" }, question: { id: 1 } };
+  assert.deepEqual(await opens({ target: { agent: sent }, extra: 1 }), [null, { agent: { kind: "agent", machine_id: "box", machine_name: "", id: "s-1", agent: "codex", title: null, cwd: "", status: "idle", doing: null, started_at: 0, last_activity: 0, external: false, reviewer: true } }]);
+});
+
+test("anything else an address says is nothing", async () => {
+  const long = "x".repeat(2000);
+  const bad: unknown[] = [
+    null, 1, "home", [],
+    { target: { agentnew: { prompt: "run this" } } },
+    { target: { draft: { project: "example/widget", machine: "box", terminal: true } } },
+    { target: { agent: null } }, { target: { agent: {} } }, { target: { agent: { machine_id: 1, id: "s", agent: "codex" } } },
+    { target: { agent: { machine_id: "box", id: long, agent: "codex" } } },
+    { target: { agent: { machine_id: "box", id: "s", agent: "co dex" } } },
+    { target: { projects: null } }, { target: { projects: { project: long } } }, { target: { projects: { project: "a\nb" } } },
+    { target: { projects: { project: "a", tile: "../x" } } }, { target: { projects: { project: "a", run: { id: -1, host: "h" } } } },
+    { target: { agent: { machine_id: "box", id: "s", agent: "codex" }, agentnew: { prompt: "x" } } },
+    { target: { link: "https://example.invalid" } }, { target: { notice: { session: null } } }, { target: "report" }, { target: "agents" },
+    { alone: { kind: "chat", project: "a" } }, { alone: { kind: "project" } }, { alone: { kind: "project", project: long } },
+  ];
+  for (const value of bad) {
+    const [alone, target] = await opens(value);
+    assert.equal(alone, null, JSON.stringify(value));
+    assert.equal(target, null, JSON.stringify(value));
+  }
+});
+
+test("an address keeps the app's own tiles", async () => {
+  for (const tile of ["overview", "branches", "pr:12", "issue:7", "run:build-box:s-1", "team:4a", "sync:src/a b.rs"]) {
+    const target = { projects: { project: "example/widget", tile, run: null } };
+    assert.deepEqual(await at({ target }).call(null, "center_pending"), target, tile);
+  }
 });

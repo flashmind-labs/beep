@@ -1,3 +1,4 @@
+import { commandKey } from "../../ui/platform.ts";
 import { createRef, Fragment, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
@@ -157,7 +158,7 @@ function onKey(e: KeyboardEvent) {
   const stop = () => { e.preventDefault(); e.stopPropagation(); };
   const search = searchField.current;
   if (e.key === "Escape" || e.isComposing || !search) return;
-  if (e.metaKey && e.key === "Enter") { stop(); importPicked(); return; }
+  if (commandKey(e) && e.key === "Enter") { stop(); importPicked(); return; }
   const at = document.activeElement;
   const row = at instanceof HTMLElement && at.classList.contains("ap-row") ? at : null;
   if (e.key === " " && row) { stop(); toggle(row.dataset.name || ""); return; }

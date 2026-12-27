@@ -3,16 +3,19 @@ import { Button, EmptyPanel, NO_AUTO, Switch } from "../../ui/kit.tsx";
 import { OpenUiActionsProvider, OpenUiBlock } from "../../ui/openui.tsx";
 import { useStore } from "zustand";
 import { onShownChange, pageShown } from "../../ui/active.ts";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, buildCapabilities } from "../../ui/tauri.ts";
 import { createSpriteDriver, createSpriteScript, type SpriteDriver } from "../../stores/plugins/sprite.ts";
 import { clipBytes, connectPluginSlots, connectPluginTopics, connectPluginVisibility, connectPlugins, followPlugin, instanceBook, instanceId, placementsFor, pluginsStore, publishUi, sendPluginEvent, startDraft, typeInto } from "../../stores/plugins/plugins-state.ts";
 import type { CallbackId, ComposerShown, Placement, PluginAction, PluginNode, PluginPosition, SlotInstance } from "../../stores/plugins/plugins-state.ts";
 
 const bridge = { invoke: (cmd: string, args?: Record<string, unknown>) => invoke(cmd, args), listen };
-void connectPlugins(bridge);
-void connectPluginTopics(bridge);
-connectPluginSlots({ invoke: (cmd, args) => invoke(cmd, args) });
-connectPluginVisibility({ invoke: (cmd, args) => invoke(cmd, args), shown: pageShown, onChange: onShownChange });
+void buildCapabilities().then(can => {
+  if (!can.plugins) return;
+  void connectPlugins(bridge);
+  void connectPluginTopics(bridge);
+  connectPluginSlots({ invoke: (cmd, args) => invoke(cmd, args) });
+  connectPluginVisibility({ invoke: (cmd, args) => invoke(cmd, args), shown: pageShown, onChange: onShownChange });
+});
 
 /// The sprites on this page. They play only while the window shows and the user has not asked for less motion.
 const sprites = new Set<SpriteDriver>();

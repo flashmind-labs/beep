@@ -152,7 +152,7 @@ export function viewerKeys(e: KeyboardEvent, cmd: boolean) {
     : cmd && key === "s" ? "save" : cmd && key === "c" && useBuildCapabilities.getState().image_clipboard ? "copy" : null;
 
   if (act) { e.preventDefault(); viewerAct(act); }
-  else if (cmd && key === "q") invoke("quit");
+  else if (cmd && key === "q" && useBuildCapabilities.getState().app_window) invoke("quit");
 }
 
 /// Saves a picture held as a data URL to the save folder and says where it went.

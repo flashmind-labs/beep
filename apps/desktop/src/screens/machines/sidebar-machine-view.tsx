@@ -6,7 +6,7 @@ import { Button } from "../../ui/kit.tsx";
 
 export function SidebarMachine({ machine }: { machine: MachineCard | { thisMac: MacRow } }) {
   if ("thisMac" in machine) {
-    const mac = machine.thisMac, title = `This computer: ${mac.title}`;
+    const mac = machine.thisMac, title = `${mac.name}: ${mac.title}`;
     if (mac.action) return <div className="cc-si" title={title} onClick={() => jump("m-this-mac")}><span className="ddot off" /><span className="tt">{mac.name}</span><Button look="quiet" small className="mac-add" onClick={event => { event.stopPropagation(); void useThisMac(); }}>{mac.action}</Button></div>;
     return <button type="button" className="cc-si" title={title} aria-label={spoken(mac.name, mac.state)} onClick={() => jump("m-this-mac")}><span className="ddot off" /><span className="tt">{mac.name}</span>{" "}<span className={`n mac-state${mac.bad ? " bad" : ""}`}>{mac.state}</span></button>;
   }

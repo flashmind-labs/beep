@@ -51,6 +51,9 @@ declare global {
     __TAURI__: TauriGlobal;
     __BEEP_RESTORING_WINDOW__?: boolean;
     __TAURI_INTERNALS__: TauriInternals;
+    /// What the host can do, where it hands that over before the page loads, as the browser's
+    /// bridge does.
+    __BEEP_CAPABILITIES__?: unknown;
     /// When the app put the kept Home frame on the page, in milliseconds since the Unix epoch.
     __BEEP_KEPT_FRAME_AT__?: number;
   }
@@ -73,12 +76,22 @@ interface BuildCapabilities {
   plugins: boolean;
   /// Forwarded ports open on the computer the page runs on.
   forwards: boolean;
+  /// The page is a window of the app, not a tab of a browser: every shortcut and the zoom are
+  /// the app's, and the app updates itself.
+  app_window: boolean;
+  /// Dictation and live voice.
+  voice: boolean;
+  /// Reports of a problem, with the app's logs.
+  reports: boolean;
+  /// The page signed in to its host, which lists the open logins.
+  login_sessions: boolean;
 }
 
 const NO_CAPABILITIES: BuildCapabilities = {
   local_host: false, metrics_recording: false, autostart: false,
   image_clipboard: false, desktop_control: false, option_taps: false,
   native_files: false, syncthing: false, plugins: false, forwards: false,
+  app_window: true, voice: false, reports: false, login_sessions: false,
 };
 
 function capabilitiesFrom(value: unknown): BuildCapabilities {
@@ -92,7 +105,11 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     || !("native_files" in value) || typeof value.native_files !== "boolean"
     || !("syncthing" in value) || typeof value.syncthing !== "boolean"
     || !("plugins" in value) || typeof value.plugins !== "boolean"
-    || !("forwards" in value) || typeof value.forwards !== "boolean") {
+    || !("forwards" in value) || typeof value.forwards !== "boolean"
+    || !("app_window" in value) || typeof value.app_window !== "boolean"
+    || !("voice" in value) || typeof value.voice !== "boolean"
+    || !("reports" in value) || typeof value.reports !== "boolean"
+    || !("login_sessions" in value) || typeof value.login_sessions !== "boolean") {
     throw new Error("The app did not report its available features.");
   }
 
@@ -101,12 +118,14 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     autostart: value.autostart, image_clipboard: value.image_clipboard,
     desktop_control: value.desktop_control, option_taps: value.option_taps,
     native_files: value.native_files, syncthing: value.syncthing,
-    plugins: value.plugins, forwards: value.forwards,
+    plugins: value.plugins, forwards: value.forwards, app_window: value.app_window,
+    voice: value.voice, reports: value.reports, login_sessions: value.login_sessions,
   };
 }
 
 /// One native read per window; pending or invalid replies expose no local capabilities.
-export const useBuildCapabilities = create<BuildCapabilities>(() => NO_CAPABILITIES);
+export const useBuildCapabilities = create<BuildCapabilities>(() =>
+  window.__BEEP_CAPABILITIES__ === undefined ? NO_CAPABILITIES : capabilitiesFrom(window.__BEEP_CAPABILITIES__));
 const capabilitiesLoaded = core.invoke<unknown>("build_capabilities").then(capabilitiesFrom).then(value => {
   useBuildCapabilities.setState(value, true);
   return value;
@@ -114,6 +133,15 @@ const capabilitiesLoaded = core.invoke<unknown>("build_capabilities").then(capab
   logError(String(error));
   return NO_CAPABILITIES;
 });
+
+/// Whether the page runs on the computer whose files these are, so it can open and show them.
+export const nativeFiles = () => useBuildCapabilities.getState().native_files;
+
+/// What the page calls the computer the app runs on: one the page is not on is a server.
+export function hostName() {
+  const can = useBuildCapabilities.getState();
+  return can.local_host && !can.native_files ? "this server" : "this computer";
+}
 
 export function buildCapabilities(): Promise<BuildCapabilities> {
   return capabilitiesLoaded;

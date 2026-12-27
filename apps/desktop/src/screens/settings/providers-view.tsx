@@ -1,3 +1,6 @@
+import { onPhone } from "../../ui/platform.ts";
+import { openSignIn } from "../machines/signin.tsx";
+import { nativeFiles } from "../../ui/tauri.ts";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { ModelContextView } from "./model-context-view.tsx";
@@ -117,10 +120,14 @@ function Summary({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
   return <div className={`hv-sum${hv.installed && !on ? " off" : ""}`}><HarnessIcon agent={hv.agent} /><Name name={harnessName(hv.agent)} version={hv.installed && hv.version ? `v${hv.version}` : ""} latest={hasUpdate(hv) ? hv.latest : null} status={s.text} bad={s.bad} />{hv.installed ? <><span className="on">{on ? "On" : "Off"} for {p.machineName}</span><HarnessSwitch hv={hv} p={p} on={on} /></> : <><span /><span /></>}</div>;
 }
 const differs = (names: readonly string[]) => names.length ? <span className="hv-diff" title={`Not the same on ${names.join(", ")}`}>{differsLabel(names)}</span> : undefined;
+/// The agents whose sign-in a machine can run for this page.
+const SIGNS_IN = ["claude", "codex", "opencode", "agy"];
 function Runtime({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
   const draft = p.draft, name = harnessName(hv.agent), pending = p.adapter, busy = p.updating;
   const field = (label: SharedField) => p.others && p.machine ? differsOn(p.others, p.machine, label) : [];
   const status = hv.sign_in;
+  // In a browser every agent signs in by the link and code it prints (sign-in/1).
+  const signsFromHere = !nativeFiles() && !onPhone() && SIGNS_IN.includes(hv.agent) && (status.state === "signed_out" || status.state === "unknown" && hv.agent !== "claude" && hv.agent !== "codex");
   const direct = DIRECT_CLIS[hv.agent];
   const adapterOnly = direct ? ` ACP adapter only: Direct runs the ${direct} CLI found here.` : "";
   return <div className="hv-d">
@@ -128,8 +135,8 @@ function Runtime({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
     {!hv.installed ? <>{!p.inSettings && <div className="hv-stat">Not installed on {p.machineName}.</div>}{hv.install ? <div className="hv-acts"><Button look="primary" disabled={busy} onClick={() => p.update(hv)}>{busy ? "Installing…" : `Install on ${p.machineName}`}</Button><CopyButton look="quiet" text={hv.install} label="Copy install command" /></div> : <div className="hv-note">Install it on the machine, then check again.</div>}</> : <>
       {!p.inSettings && (status.state === "signed_in" ? <div className="hv-stat"><span className="ddot" />{`Signed in${status.account ? ` as ${status.account}` : ""}${planOf(status)}`}</div> : status.state === "beep_token" ? <div className="hv-stat"><span className="ddot" />{`Signs in with the token in Agent accounts (…${status.last4 ?? ""})`}</div> : status.state === "signed_out" ? <div className="hv-stat"><span className="ddot" style={{ background: "var(--hot)" }} />Not signed in on {p.machineName}</div> : <div className="hv-stat">{name} does not say whether it is signed in. Run it on {p.machineName} to sign in.</div>)}
       {status.state === "beep_token" && <div className="hv-acts"><Button onClick={p.openAccounts}>Agent accounts</Button></div>}
-      {status.state === "signed_out" && (hv.agent === "claude" || hv.agent === "codex" ? <div className="hv-acts"><Button look="primary" onClick={p.openAccounts}>Sign in</Button></div> : <div className="hv-note">Run {hv.agent} on {p.machineName} and sign in there.</div>)}
-      {status.state === "unknown" && p.inSettings && <div className="hv-note">{name} does not say whether it is signed in. Run it on {p.machineName} to sign in.</div>}
+      {signsFromHere && p.machine ? <div className="hv-acts"><Button look="primary" onClick={() => openSignIn({ id: p.machine ?? "", name: p.machineName }, hv.agent)}>Sign in</Button></div> : status.state === "signed_out" && (hv.agent === "claude" || hv.agent === "codex" ? <div className="hv-acts"><Button look="primary" onClick={p.openAccounts}>Sign in</Button></div> : <div className="hv-note">Run {hv.agent} on {p.machineName} and sign in there.</div>)}
+      {!signsFromHere && status.state === "unknown" && p.inSettings && <div className="hv-note">{name} does not say whether it is signed in. Run it on {p.machineName} to sign in.</div>}
       {pending ? <>{(!p.inSettings || pending.failed !== null) && <div className={`hv-note${pending.failed === null ? "" : " bad"}`}>{adapterLine(pending)}</div>}{pending.failed !== null && <div className="hv-acts"><Button disabled={busy} onClick={() => p.retryAdapter(hv.agent)}>{busy ? "Trying again…" : "Try again"}</Button></div>}</> : !hv.runnable && <div className="hv-note">Restart beep-node to use it.</div>}
       {hasUpdate(hv) && <div className="hv-acts"><Button disabled={busy || !hv.install} title={!hv.install ? "Beep knows no way to update it here" : undefined} onClick={() => p.update(hv)}>{busy ? "Updating…" : `Update to v${hv.latest}`}</Button></div>}
       {draft && <><h4>Runtime</h4><SettingField label="Binary path" help={`The command Beep starts for ${name} on ${p.machineName}.${adapterOnly}`} flag={differs(field("program"))}><TextInput label="Binary path" placeholder={hv.program ?? hv.agent} value={draft.program} change={v => p.setDraft({ program: v })} /></SettingField><SettingField label={hv.home_var ?? "Home folder"} help="Its home and config folder." flag={differs(field("home"))}><TextInput label={hv.home_var ?? "Home folder"} placeholder={hv.home_default ?? ""} value={draft.home} change={v => p.setDraft({ home: v })} /></SettingField><SettingField label="Launch arguments" help={`Added to every session it starts.${adapterOnly}`} flag={differs(field("args"))}><TextInput label="Launch arguments" placeholder="none" value={draft.args} change={v => p.setDraft({ args: v })} /></SettingField>

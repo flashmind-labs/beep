@@ -117,6 +117,22 @@ export const SHORTCUTS: readonly ShortcutSection[] = [
   ] },
 ];
 
+/// Keys a browser never hands a page, its tabs and windows, and the editor a server has not.
+const NOT_IN_A_TAB = /⌘[wtnrl0-9o](?![a-z])|⌃⇧?tab/i;
+
+/// A terminal reads these as Command keys, which only Apple's keyboards have.
+const APPLE_LINE_KEYS = /^⌘[←→⌫]$/;
+
+/// The shortcuts that work in a browser tab: the browser keeps its own, zooms by itself and
+/// opens nothing from outside. Only Apple's leave ⌥Tab to the page, and there is no voice.
+export function tabShortcuts(sections: readonly ShortcutSection[], apple: boolean): ShortcutSection[] {
+  return sections.filter(s => s.title !== "Anywhere" && s.title !== "General").map(s => ({
+    title: s.title,
+    rows: s.rows.filter(r => !NOT_IN_A_TAB.test(r.keys) && !r.does.startsWith("Dictate") && (apple || !/⌥⇧?Tab/.test(r.keys) && !APPLE_LINE_KEYS.test(r.keys)))
+      .map(r => r.does.startsWith("End Voice") ? { ...r, does: "Up one page" } : r),
+  }));
+}
+
 /// Case and spaces ignored: "⌘k" finds ⌘K.
 const squash = (s: string) => s.toLowerCase().replace(/\s+/g, "");
 

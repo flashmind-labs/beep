@@ -32,6 +32,7 @@ export function dialogAbove(element: HTMLElement) {
 /// shortcuts stand aside while one is in the page.
 const dialogs = new Set<Element>();
 export const dialogOpen = () => [...dialogs].some(el => el.isConnected);
+export const openDialogs = () => [...dialogs].filter(el => el.isConnected);
 
 /// A dialog's ref: it counts as open while drawn. `own` also gets the element.
 export function useDialogRef<T extends Element>(own: RefObject<T | null> | null = null) {

@@ -2,7 +2,7 @@
 // nears the top. The log stays where the reader is.
 
 import { S } from "../../stores/bar/core.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { AG, type OpenAgent, where } from "../../stores/agents/agents-state.ts";
 import { drawAgentBody, rowInView, syncJump } from "./logview.tsx";
 import { OLDER_PAGE, type Run, olderBefore, readsOlder, takeOlder } from "../../stores/agents/older-state.ts";
@@ -86,7 +86,8 @@ export async function jumpToStart() {
 /// Which end of the log a key goes to: Home and ⌘↑ the start, End and ⌘↓
 /// the end. Not while the field has text, which they move through.
 export function logJumpKey(e: KeyboardEvent, cmd: boolean): "start" | "end" | null {
-  if (e.altKey || e.shiftKey || e.ctrlKey || e.isComposing) return null;
+  // Control is the app's modifier in a browser tab on Windows and Linux.
+  if (e.altKey || e.shiftKey || e.isComposing || e.ctrlKey && !(cmd && !useBuildCapabilities.getState().app_window)) return null;
   const t = e.target as HTMLInputElement | null;
   if (t?.matches?.("textarea, input, [contenteditable]") && (t.value ?? t.textContent ?? "") !== "") return null;
   if (e.key === "Home" || (cmd && e.key === "ArrowUp")) return "start";

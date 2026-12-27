@@ -7,7 +7,7 @@ import { mainTarget, useOpensInOtherWindow, type CenterTarget, type ProjectWindo
 import { formatAgo, reason } from "../../ui/format.ts";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { Button, WindowMark, onRowKey } from "../../ui/kit.tsx";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { invoke, listen, nativeFiles } from "../../ui/tauri.ts";
 import { commandKey, WINDOWS } from "../../ui/platform.ts";
 import { asks, badge, bellLabel, conflictProject, copies, copyLine, doneLabel, find, fromNote, markRead, noteAgent, noteProject, opens, skillName, subLine, unreadCount, unreadIds, without, type Held, type Note } from "../../stores/center/notices-state.ts";
 import { go, openScreen } from "../../parts/center/nav.ts";
@@ -65,7 +65,7 @@ function Row({ item: i, p }: { item: Note; p: NoticesProps }) {
 }
 function Skill({ item: i, p }: { item: Note; p: NoticesProps }) {
   const pending = p.keeping.get(i.id), why = p.failed.get(i.id);
-  return <div className="nt-pop"><div className="nt-h"><Button look="quiet" small onClick={p.back}>Notifications</Button><span>{subLine(i, formatAgo(i.at, "since"))}</span><Button small onClick={() => p.dismiss([i.id])}>Dismiss</Button></div><div className="nt-list nt-note"><b>{i.title}</b>{copies(i).map((c, index) => <div className="nt-copy" key={index}><span><span>{c.machine}{c.folder && <i>{c.folder}</i>}</span>{c.held && <small>{copyLine(c)}</small>}</span><span className="nt-acts">{c.here && <Button look="quiet" small onClick={() => void invoke("skill_reveal", { folder: c.folder, name: skillName(i) }).catch(e => console.warn("showing a skill:", e))}>Show in Finder</Button>}{c.held && !i.done && <Button look={c.newest ? "primary" : "secondary"} small disabled={!!pending} onClick={() => { if (c.held) p.keep(i, c.held); }}>{pending?.hash === c.held.hash ? "Keeping" : "Keep this one"}</Button>}</span></div>)}{why && <span className="nt-err">{why}</span>}<p className="nt-hint">{i.held?.length ? "Keep one copy and it replaces the others on every machine and in every agent's folder." : "Beep changes neither copy. Make them the same, or delete one, and this row settles."}</p></div></div>;
+  return <div className="nt-pop"><div className="nt-h"><Button look="quiet" small onClick={p.back}>Notifications</Button><span>{subLine(i, formatAgo(i.at, "since"))}</span><Button small onClick={() => p.dismiss([i.id])}>Dismiss</Button></div><div className="nt-list nt-note"><b>{i.title}</b>{copies(i).map((c, index) => <div className="nt-copy" key={index}><span><span>{c.machine}{c.folder && <i>{c.folder}</i>}</span>{c.held && <small>{copyLine(c)}</small>}</span><span className="nt-acts">{c.here && nativeFiles() && <Button look="quiet" small onClick={() => void invoke("skill_reveal", { folder: c.folder, name: skillName(i) }).catch(e => console.warn("showing a skill:", e))}>Show in Finder</Button>}{c.held && !i.done && <Button look={c.newest ? "primary" : "secondary"} small disabled={!!pending} onClick={() => { if (c.held) p.keep(i, c.held); }}>{pending?.hash === c.held.hash ? "Keeping" : "Keep this one"}</Button>}</span></div>)}{why && <span className="nt-err">{why}</span>}<p className="nt-hint">{i.held?.length ? "Keep one copy and it replaces the others on every machine and in every agent's folder." : "Beep changes neither copy. Make them the same, or delete one, and this row settles."}</p></div></div>;
 }
 
 /// Opens the pane. Set by `mountNotices`.

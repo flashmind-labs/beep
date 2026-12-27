@@ -4,7 +4,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs
 import { ModelControls } from "./model-controls.tsx";
 import { fileSize } from "./media.tsx";
 import { revealLabel } from "../../ui/platform.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 import { resolvePath } from "../../stores/agentpane/media-state.ts";
 import { transferSpeed } from "../../stores/agentpane/files-state.ts";
 import { openTabs } from "./media-layout.ts";
@@ -80,7 +80,8 @@ function PdfCanvasView({ source, name, note, children }: { source: Blob | ArrayB
 
 export function FileActions({ tab, machine, label }: { tab: MediaTab; machine: string | null; label: string }) {
   const saved = tab.exported;
-  if (saved) return <Button onClick={() => void invoke("reveal_file", { path: saved.path }).catch(error => noteTab(tab, readError(error)))}>{revealLabel() === "Share" ? "Share" : "Show in folder"}</Button>;
+  // A browser has no app of this computer to hand a file to.
+  if (saved) return nativeFiles() && <Button onClick={() => void invoke("reveal_file", { path: saved.path }).catch(error => noteTab(tab, readError(error)))}>{revealLabel() === "Share" ? "Share" : "Show in folder"}</Button>;
   if (!tab.path) return null;
   const path = tab.path;
   const note = (text: string) => noteTab(tab, text);
@@ -90,7 +91,7 @@ export function FileActions({ tab, machine, label }: { tab: MediaTab; machine: s
     if (!machine) return;
     saveFile("agent_file_save", { machineId: machine, path, session }, note);
   };
-  return <><IconButton icon="openWindow" label={label} data-mopen="1" onClick={open} /><IconButton icon="save" label="Save" data-msave="1" onClick={save} /></>;
+  return <>{nativeFiles() && <IconButton icon="openWindow" label={label} data-mopen="1" onClick={open} />}<IconButton icon="save" label="Save" data-msave="1" onClick={save} /></>;
 }
 
 /// A video or audio tab. Its element is the tab's, so the pane pauses it out
@@ -106,7 +107,7 @@ export function PlayerView({ tab, machine, video }: { tab: MediaTab; machine: st
     resume(tab, node);
   };
   return <>{failed
-    ? <div className="agpmsg">{video ? "This video does not play here. Open it in QuickTime instead." : "This audio does not play here. Open it in another app instead."}</div>
+    ? <div className="agpmsg">{!nativeFiles() ? `This ${video ? "video" : "audio"} does not play here.` : video ? "This video does not play here. Open it in QuickTime instead." : "This audio does not play here. Open it in another app instead."}</div>
     : video
       ? <div className="agpstage"><video ref={player} controls playsInline preload="auto" src={tab.url ?? undefined} onLoadedMetadata={loaded} onError={() => setFailed(true)} onEnded={event => event.currentTarget.load()} /></div>
       : <div className="agpstage audio"><audio ref={player} controls preload="auto" src={tab.url ?? undefined} onLoadedMetadata={loaded} onError={() => setFailed(true)} /></div>}

@@ -1,7 +1,8 @@
+import { DESKTOP } from "./fixtures/capabilities.ts";
 import { JSDOM } from "jsdom";
 
 export const calls: { cmd: string; args: unknown }[] = [];
-export const answers: Record<string, unknown> = {};
+export const answers: Record<string, unknown> = { build_capabilities: DESKTOP };
 export const removed = new Set<object>();
 const dom = new JSDOM("<!doctype html><div id='bar'></div>", { url: "https://app.test" });
 const win = dom.window;

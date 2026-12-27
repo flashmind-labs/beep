@@ -4,6 +4,24 @@ use beep_proto::SessionId;
 use beep_proto::{AgentStatus, ImportedProject, MachineSession};
 use std::time::{Duration, SystemTime};
 
+/// What the desktop app can do.
+pub(in crate::palette) const DESKTOP: crate::Capabilities = crate::Capabilities {
+    local_host: true,
+    metrics_recording: true,
+    autostart: true,
+    image_clipboard: true,
+    desktop_control: true,
+    option_taps: true,
+    native_files: true,
+    syncthing: true,
+    plugins: true,
+    forwards: true,
+    app_window: true,
+    voice: true,
+    reports: true,
+    login_sessions: false,
+};
+
 fn imported(project: &str, machine: &str) -> ImportedProject {
     ImportedProject {
         project: project.to_owned(),
@@ -126,4 +144,38 @@ fn an_untitled_session_is_named_by_its_project() {
     assert_eq!(index.sessions[0].title, "acme/widget");
     assert_eq!(index.sessions[0].detail, "acme/widget");
     assert_eq!(titles(&index.projects), ["acme/widget"]);
+}
+
+#[test]
+fn a_page_in_a_browser_finds_nothing_it_cannot_do() {
+    let desktop = DESKTOP;
+    // A phone has no plugins and no login item, and keeps what its palette always listed.
+    let phone = crate::Capabilities {
+        plugins: false,
+        autostart: false,
+        ..desktop
+    };
+    let browser = crate::Capabilities {
+        app_window: false,
+        reports: false,
+        ..phone
+    };
+    let found = |can| {
+        let mut index = build_index(&PaletteLists::default(), &[]);
+        index.fit(&can);
+        [titles(&index.actions), titles(&index.settings)]
+            .concat()
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+
+    let all = found(desktop);
+    assert_eq!(found(phone), all);
+    let gone = ["Report a problem", "Plugins", "Launch at login"];
+    let left: Vec<String> = all
+        .into_iter()
+        .filter(|title| !gone.contains(&title.as_str()))
+        .collect();
+    assert_eq!(found(browser), left);
 }

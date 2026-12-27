@@ -1,3 +1,4 @@
+import { useBuildCapabilities } from "../../ui/tauri.ts";
 import { HintView, type HintViewModel } from "../../parts/bar/hints-view.tsx";
 import { Icon, type IconName } from "../../ui/icons.tsx";
 import { IconButton, NO_AUTO } from "../../ui/kit.tsx";
@@ -28,7 +29,7 @@ interface NavigationProps {
 export function SettingsNavigation(p: NavigationProps) {
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  const entries = searching ? searchEntries(p.pages, p.path, query, p.searchSubs, p.subName, p.phone) : navEntries(p.pages, p.path, p.subs);
+  const entries = searching ? searchEntries(p.pages, p.path, query, p.searchSubs, p.subName, p.phone, !useBuildCapabilities.getState().app_window) : navEntries(p.pages, p.path, p.subs);
   const open = (entry: NavEntry) => {
     setQuery("");
     if (entry.sub) p.openSub(entry.sub);
@@ -51,8 +52,11 @@ export function SettingsNavigation(p: NavigationProps) {
       if (group !== null) lastGroup = group;
       return <Fragment key={entry.page}>{showGroup && <div className="dset-grp">{group}</div>}<button className="cc-si" data-goto={entry.page} aria-current={entry.current ? "true" : undefined} onClick={() => open(entry)}><Icon name={PAGE_ICONS[entry.page]} size={14} /><span className="tt">{p.pageName(entry.page)}</span>{p.count(entry.page) > 0 && <span className="n">{p.count(entry.page)}</span>}</button></Fragment>;
     })}
-      {searching && !entries.length && <small className="dset-none">No settings match.</small>}</div><small className="dset-ver">Beep desktop {p.version}</small></>;
+      {searching && !entries.length && <small className="dset-none">No settings match.</small>}</div><small className="dset-ver">{appName()} {p.version}</small></>;
 }
+/// What the version under the pages is a version of.
+const appName = () => useBuildCapabilities.getState().app_window ? "Beep desktop" : "Beep web";
+
 export function SettingsBreadcrumb({ path, page, sub, openPage }: { path: SettingsPath; page: string; sub: string | null; openPage(page: SettingsPage): void }) {
   if (sub === null) return <b>{page}</b>;
   return <><button className="dset-back" data-goto={path.page} aria-label={`Back to ${page}`} onClick={() => openPage(path.page)}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg></button><button className="dset-crumb" data-goto={path.page} onClick={() => openPage(path.page)}>{page}</button><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg><b>{sub}</b></>;
@@ -64,7 +68,7 @@ export function SettingsShell({ navigation, breadcrumb, close, children }: { nav
 }
 
 export function SettingsBarShell({ version, sections, hints }: { version: string; sections: ReactNode; hints: HintViewModel }) {
-  return <><div className="dhead"><span className="tt"><b>Settings</b><small>Beep desktop {version}</small></span></div><div className="dform dformcol">{sections}</div><HintView value={hints} /></>;
+  return <><div className="dhead"><span className="tt"><b>Settings</b><small>{appName()} {version}</small></span></div><div className="dform dformcol">{sections}</div><HintView value={hints} /></>;
 }
 
 export function SettingsSection({ page, title, children }: { page: SettingsPage; title: string; children: ReactNode }) {

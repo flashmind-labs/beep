@@ -13,13 +13,13 @@ use beep_app::{
 };
 use beep_node::link::state::{self, Search};
 use beep_proto::watched;
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     runtime::Handle,
@@ -54,7 +54,72 @@ const CAPABILITIES: Capabilities = Capabilities {
     syncthing: false,
     plugins: false,
     forwards: false,
+    app_window: false,
+    voice: false,
+    reports: false,
+    login_sessions: true,
 };
+
+/// The most lines of the pages' errors the log takes in a minute, from all of them.
+const PAGE_LINES: u32 = 30;
+/// The most bytes of one of them.
+const PAGE_LINE: usize = 2 * 1024;
+static PAGE_ERRORS: Mutex<PageErrors> = Mutex::new(PageErrors {
+    since: None,
+    lines: 0,
+});
+
+/// The minute that counts the pages' errors.
+struct PageErrors {
+    since: Option<Instant>,
+    lines: u32,
+}
+
+impl PageErrors {
+    /// The line to log for `message`, on one line and cut to size, or none past the limit.
+    fn take(&mut self, message: &str, now: Instant) -> Option<String> {
+        let fresh = self
+            .since
+            .is_none_or(|since| now.duration_since(since) >= Duration::from_secs(60));
+        if fresh {
+            *self = Self {
+                since: Some(now),
+                lines: 0,
+            };
+        }
+        if self.lines >= PAGE_LINES {
+            return None;
+        }
+        self.lines += 1;
+
+        let mut line = String::with_capacity(message.len().min(PAGE_LINE));
+        for c in message.chars() {
+            let c = if c.is_control() { ' ' } else { c };
+            if line.len() + c.len_utf8() > PAGE_LINE {
+                break;
+            }
+            line.push(c);
+        }
+
+        Some(line)
+    }
+}
+
+/// Writes an error of a page to the log. What a page says as information is not kept.
+fn log_page(call: &Call) -> Ran {
+    let info = call.args.get("info").and_then(Value::as_bool) == Some(true);
+    if !info && let Some(message) = call.args.get("message").and_then(Value::as_str) {
+        let line = PAGE_ERRORS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(message, Instant::now());
+        if let Some(line) = line {
+            log::error!(target: "webview", "{line}");
+        }
+    }
+
+    Ran::Now(Ok(Reply::Json(RawValue::NULL.to_owned())))
+}
 
 fn refused(why: &str) -> Ran {
     Ran::Now(Err(Value::String(why.into())))
@@ -62,6 +127,9 @@ fn refused(why: &str) -> Ran {
 
 /// Runs the backend's command `name`, or says the web has none.
 pub fn run(name: &str, call: Call) -> Ran {
+    if name == "log_webview" {
+        return log_page(&call);
+    }
     if !beep_app::known(name) {
         log::debug!("no command `{name}` on the web");
         return refused(UNAVAILABLE);
@@ -260,7 +328,8 @@ pub(crate) fn answer_events(
 
 /// Hands a saved file or a link to the page that asked for it, and says to any other caller
 /// that waits that the web cannot do what it asked: nothing is opened on the server.
-/// Notifications, opening the center and the list of what waits are dropped.
+/// Of the list of what waits, the pages hear how long it is; notifications and opening the
+/// center are dropped.
 fn answer(event: HostEvent, to: Option<&ToPage>) {
     let (done, answer) = match event {
         HostEvent::Open {
@@ -274,7 +343,16 @@ fn answer(event: HostEvent, to: Option<&ToPage>) {
         HostEvent::Open { answer, .. } | HostEvent::Reveal { answer, .. } => {
             (Err(unavailable()), answer)
         }
-        HostEvent::Notify(_) | HostEvent::OpenCenter(_) | HostEvent::Waiting(_) => return,
+        // The app tells every page, shown or not, so a hidden tab's title counts them.
+        HostEvent::Waiting(waiting) => {
+            if let Some(to) = to
+                && let Err(e) = to.app.emit("web-waiting", waiting.len())
+            {
+                log::debug!("telling the pages what waits: {e}");
+            }
+            return;
+        }
+        HostEvent::Notify(_) | HostEvent::OpenCenter(_) => return,
         // The type may gain variants: a new one that waits hears nothing and fails.
         _ => {
             log::warn!("the web does not know what the backend asked of it");

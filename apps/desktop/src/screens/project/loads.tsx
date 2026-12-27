@@ -14,7 +14,7 @@ import { copy } from "../../ui/clipboard.ts";
 import { type MenuItem } from "../../ui/menu.tsx";
 import { Changes, UNWATCHED_MS } from "../../ui/pagecache.ts";
 import { prefetchOrder } from "../../stores/project/projectloads.ts";
-import { invoke, listen, openUrl } from "../../ui/tauri.ts";
+import { invoke, listen, openUrl, nativeFiles } from "../../ui/tauri.ts";
 import { FoundSection, RepoSection } from "./outside-lists.tsx";
 import { ProjectRail, type RailCard, type RecentSessions } from "./split-view.tsx";
 import { foundFor, withSyncthing, projectName, projectPastSessions, type Project, type ProjectMachineRow, type SessionRow, type SyncthingPlace, type WhereRow, whereRows } from "../../stores/project/projects-state.ts";
@@ -228,14 +228,14 @@ export function missingMachine(p: Project, m: WhereRow) {
     if (m.kind === "none" && m.add) action = { label: "Add", disabled: false, run: () => openAddToMachine({ project: p.name, machine: m }) };
     else if (m.kind === "none" && p.url) { const url = p.url; action = { label: "Clone here", disabled: false, run: () => importSheet(repoFromRemote(url), m.id) }; }
   }
-  return { text, title, syncthing: m.kind === "none" ? m.syncthing ?? null : null, action };
+  return { text, title, syncthing: m.kind === "none" ? m.syncthing ?? null : null, holder: m.holder ?? null, action };
 }
 
 /// Actions shared by a checkout's machine header and table row.
 export function checkoutItems(p: Project, m: WhereRow, path: string): MenuItem[] {
   return [
     { label: "Start an agent here", on: () => go("pane", { agentnew: { prompt: "", at: { machine: m.id, cwd: path, places: projectPlaces(p), project: p.name } } }) },
-    ...(m.mac ? [{ label: "Open in Finder", on: () => void invoke("open_folder", { path }).catch(e => console.warn("open folder:", e)) }] : []),
+    ...(m.mac && nativeFiles() ? [{ label: "Open in Finder", on: () => void invoke("open_folder", { path }).catch(e => console.warn("open folder:", e)) }] : []),
     { label: "Copy path", on: () => void copy(path) },
   ];
 }

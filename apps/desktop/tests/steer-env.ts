@@ -1,7 +1,8 @@
+import { DESKTOP } from "./fixtures/capabilities.ts";
 import { JSDOM } from "jsdom";
 
 export const calls: { cmd: string; args: unknown }[] = [];
-export const answers: Record<string, unknown> = {};
+export const answers: Record<string, unknown> = { build_capabilities: DESKTOP };
 const listeners = new Map<string, ((event: { payload: unknown }) => void)[]>();
 /// Delivers an event to what the app listens with.
 export const emit = (name: string, payload: unknown) => { for (const listener of listeners.get(name) ?? []) listener({ payload }); };

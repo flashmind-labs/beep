@@ -38,7 +38,7 @@ import {
 import { Icon } from "../../ui/icons.tsx";
 import { Button, ChipToggle, IconButton } from "../../ui/kit.tsx";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 import { FileActions } from "./media-view.tsx";
 import { fileSize } from "./media.tsx";
 import { discardSheet, noteTab, touchTab } from "./pane-tabs.ts";
@@ -990,7 +990,7 @@ export default function SheetView({
       </>)}
       {rel && <IconButton icon="mention" label="Mention" title="Mention it in the message" data-tment="1" onClick={() => addMention(mentioned(tab.root ?? P.session?.cwd ?? "", P.session?.cwd ?? "", rel))} />}
       {rel ? <>
-        {tab.path && machine && <IconButton icon="openWindow" label="Open" title="Open in its app" data-mopen="1" onClick={() => void invoke("agent_file_open", { machineId: machine, path: tab.path, session: P.session?.id ?? null }).catch(error => noteTab(tab, readError(error)))} />}
+        {tab.path && machine && nativeFiles() && <IconButton icon="openWindow" label="Open" title="Open in its app" data-mopen="1" onClick={() => void invoke("agent_file_open", { machineId: machine, path: tab.path, session: P.session?.id ?? null }).catch(error => noteTab(tab, readError(error)))} />}
         <IconButton icon="save" label="Download" data-tdownload="1" onClick={() => saveWorkFile(rel, text => noteTab(tab, text), tab.root ?? "")} />
       </> : <FileActions tab={tab} machine={machine} label="Open" />}
     </div>

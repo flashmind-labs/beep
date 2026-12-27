@@ -8,7 +8,7 @@
 use super::index::build_index;
 use crate::home::{mesh_imports, section};
 use crate::{
-    App,
+    App, Capabilities,
     agents::overlay::overlaid,
     fleet::{Fleet, session_mirror::SessionMirror},
     palette_store::{
@@ -42,24 +42,34 @@ const BRANCH_PROJECTS: usize = 8;
 /// The index, as the windows read it.
 pub struct PaletteCache {
     index: Mutex<String>,
+    /// What the host can do: the index offers nothing else.
+    can: Capabilities,
     read_lists: Notify,
     /// Waits for the rows the opening of the palette asked for, which end with the palette's next
     /// build of the index.
     settling: Mutex<Option<AbortOnDropHandle<()>>>,
 }
 
-fn index_json(lists: &PaletteLists, sessions: &[MachineSession]) -> anyhow::Result<String> {
-    Ok(serde_json::to_string(&build_index(lists, sessions))?)
+fn index_json(
+    lists: &PaletteLists,
+    sessions: &[MachineSession],
+    can: Capabilities,
+) -> anyhow::Result<String> {
+    let mut index = build_index(lists, sessions);
+    index.fit(&can);
+
+    Ok(serde_json::to_string(&index)?)
 }
 
 impl PaletteCache {
     /// Starts from the lists `store` holds.
-    pub fn load(store: &PaletteStore) -> anyhow::Result<Self> {
+    pub fn load(store: &PaletteStore, can: Capabilities) -> anyhow::Result<Self> {
         // The sessions join the index once the mirror holds them.
-        let index = store.read(|lists| index_json(lists, &[]))?;
+        let index = store.read(|lists| index_json(lists, &[], can))?;
 
         Ok(Self {
             index: Mutex::new(index),
+            can,
             read_lists: Notify::new(),
             settling: Mutex::new(None),
         })
@@ -108,7 +118,7 @@ impl PaletteCache {
             let mut held = lock(&self.index);
             let built = app
                 .state::<PaletteStore>()
-                .read(|lists| index_json(lists, &sessions));
+                .read(|lists| index_json(lists, &sessions, self.can));
 
             match built {
                 Ok(index) if index != *held => {

@@ -4,6 +4,7 @@ import { skillSync, projectSync, dockerContainers, toolUpdates, type SyncSetting
 import type { MacSettings } from "./settings.tsx";
 import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { SettingRow } from "./overview-view.tsx";
+import { WebSessions } from "./web-sessions.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
 }
 const PREFERENCES: Record<SyncSettingKind, { store: typeof skillSync; id: string; title: string; loading: string; on: string; off: string }> = {
   skills: { store: skillSync, id: "skillSyncSetting", title: "Sync coding agent skills", loading: "Loading skill sync setting...", on: "Keep your coding agent skills in sync across your machines.", off: "Skill syncing is paused on all your machines. Existing files stay in place." },
-  projects: { store: projectSync, id: "projectSyncSetting", title: "Project sync", loading: "Loading project sync setting...", on: "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place.", off: "Paused for every project on all machines. Turn on to reconcile your projects." },
+  projects: { store: projectSync, id: "projectSyncSetting", title: "Project sync", loading: "Loading project sync setting...", on: "Sync projects across all your machines. Turning off keeps existing files in place.", off: "Paused for every project on all machines. Turn on to reconcile your projects." },
   docker: { store: dockerContainers, id: "dockerContainersSetting", title: "Docker containers in Running", loading: "Loading Docker setting...", on: "Sessions list the containers their agent starts, with their ports. Applies to new sessions.", off: "Sessions list only their own processes. Applies to new sessions." },
   tools: { store: toolUpdates, id: "toolUpdatesSetting", title: "Update tools automatically", loading: "Loading tool update setting...", on: "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines.", off: "Every tool update waits for you on Machines." },
 };
@@ -21,7 +22,8 @@ function SyncPreference({ kind }: { kind: SyncSettingKind }) {
   const { store, id, title, loading, on, off } = PREFERENCES[kind];
   const state = useStore(store.state);
   useEffect(() => { void store.load(); }, [store]);
-  const note = state.enabled === null ? loading : state.enabled ? on : off;
+  const replaces = useBuildCapabilities(can => kind === "projects" && can.syncthing);
+  const note = state.enabled === null ? loading : state.enabled ? replaces ? on.replace("your machines.", "your machines, in place of Syncthing.") : on : off;
   return <SettingRow id={id} title={title} note={note} extra={state.error && <span className="derr" role="alert">{state.error}{state.enabled === null && <> <Button look="quiet" onClick={() => void store.load()}>Retry</Button></>}</span>}><Switch label={title} on={state.enabled ?? false} disabled={state.busy || state.enabled === null} flip={() => void store.change()} /></SettingRow>;
 }
 
@@ -54,7 +56,7 @@ export function GeneralView(p: Props) {
     </Group>
     <Group title="Files">
       {desktop && <SyncPreference kind="projects" />}
-      {desktop && <SettingRow title="Save files to" note={s.save_folder ?? "No folder"}>
+      {desktop && capabilities.native_files && <SettingRow title="Save files to" note={s.save_folder ?? "No folder"}>
         <span>
           {s.save_folder_picked && <Button look="quiet" id="useDownloads" disabled={!idle} onClick={p.useDownloads}>Use Downloads</Button>}
           {capabilities.local_host && <Button id="chooseSaves" disabled={!idle} onClick={p.chooseSaves}>Choose…</Button>}
@@ -66,7 +68,7 @@ export function GeneralView(p: Props) {
       {desktop && <SettingRow title="Update machines automatically" note={s.node_auto_update ? "Each machine updates beep-node when it is seen online, after its agents finish their turns" : "A notification says when a machine is behind"}>
         <Switch id="nodeAutoUpdate" label="Update machines automatically" on={s.node_auto_update} disabled={!idle} flip={() => p.nodeUpdates(!s.node_auto_update)} />
       </SettingRow>}
-      {desktop && <SettingRow title="Developer mode" note={s.developer ? "Updates to every release, patches included" : "Updates to minor releases only"}>
+      {desktop && capabilities.app_window && <SettingRow title="Developer mode" note={s.developer ? "Updates to every release, patches included" : "Updates to minor releases only"}>
         <Switch id="developerMode" label="Developer mode" on={s.developer} disabled={!idle} flip={() => p.developer(!s.developer)} />
       </SettingRow>}
     </Group>
@@ -74,9 +76,10 @@ export function GeneralView(p: Props) {
       {desktop && <SettingRow title="Keyboard shortcuts" note="Every shortcut, by where it works">
         <Button id="openShortcuts" onClick={p.shortcuts}>Show…</Button>
       </SettingRow>}
-      <SettingRow title="Report a problem" note="Collect logs from your machines and send them to us">
+      {capabilities.reports && <SettingRow title="Report a problem" note="Collect logs from your machines and send them to us">
         <Button id="openReport" onClick={p.report}>Report…</Button>
-      </SettingRow>
+      </SettingRow>}
     </Group>
+    {capabilities.login_sessions && <WebSessions name={s.name} version={s.version} />}
   </>;
 }

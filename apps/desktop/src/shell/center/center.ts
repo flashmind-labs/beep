@@ -1,4 +1,5 @@
 // The window renders first, so modules that load after it find its elements.
+import "../../ui/tabkeys.ts";
 import { ensureMac } from "../../stores/machines/machine-store.ts";
 import "../bar/bar-app.tsx";
 import "../../parts/center/window-root.tsx";
@@ -8,19 +9,21 @@ import { initConversationSwitcher } from "../../parts/session/conversation-switc
 // the window's shared state (state.ts). Entry: this file (dist/center.js).
 import "../../ui/window-defaults.ts";
 import "../../ui/zoom.ts";
+import { followTab } from "./tab.ts";
 import { initMobile } from "./mobile.tsx";
 import { toggleSide, toggleSideHidden } from "../../parts/center/window-shell.tsx";
 import { closeFocusedTab } from "../../parts/session/media.ts";
 import { isCloseKey, isZoomKey } from "../../stores/agentpane/media-state.ts";
 import { isNewKey } from "../../stores/terminals/newkey-state.ts";
 import { allTerms } from "../../parts/center/allterms.ts";
-import { buildCapabilities, invoke, listen } from "../../ui/tauri.ts";
+import { buildCapabilities, invoke, listen, useBuildCapabilities } from "../../ui/tauri.ts";
 import { initPalette, openPalette } from "./palette.tsx";
 import type { ProjectPaletteScope } from "./palette-rank.ts";
 import { windowRequests } from "../../stores/bar/core.ts";
 import { seed, type CachedViews } from "../../stores/center/cached.ts";
-import { savedWindowSession, setCurrentWindowAlone, setOpenWindows, windowTitle, type Alone, type CenterTarget } from "../../stores/project/projectwindow.ts";
-import { ensureSessions } from "../../stores/agents/sessions.ts";
+import { mainTarget, savedWindowSession, setCurrentWindowAlone, setOpenWindows, windowTitle, type Alone, type CenterTarget } from "../../stores/project/projectwindow.ts";
+import type { AgentSession } from "../../stores/agents/agents-state.ts";
+import { ensureSessions, nextSessions, sessions } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { mountUsage } from "../../screens/center/usage.tsx";
 import type { UsageView } from "../../stores/center/usage-state.ts";
@@ -91,14 +94,17 @@ initConversationSwitcher({
 // ---------- Keys ----------
 
 initMobile();
-trackpadSwipe({ has: to => !dialogOpen() && hasHistory(to === "forward"), go: to => { goHistory(to === "forward"); } });
 itemScroll();
-// A mouse's back (3) and forward (4) side buttons step like ⌘[ and ⌘]; the webview does not navigate itself.
-for (const type of ["mousedown", "mouseup"] as const) document.addEventListener(type, e => {
-  if (e.button !== 3 && e.button !== 4) return;
-  e.preventDefault();
-  if (type === "mouseup" && !dialogOpen()) goHistory(e.button === 4);
-}, true);
+// A browser navigates by its own swipe and buttons, and the app follows its history.
+if (useBuildCapabilities.getState().app_window) {
+  trackpadSwipe({ has: to => !dialogOpen() && hasHistory(to === "forward"), go: to => { goHistory(to === "forward"); } });
+  // A mouse's back (3) and forward (4) side buttons step like ⌘[ and ⌘]; the webview does not navigate itself.
+  for (const type of ["mousedown", "mouseup"] as const) document.addEventListener(type, e => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    if (type === "mouseup" && !dialogOpen()) goHistory(e.button === 4);
+  }, true);
+} else followTab();
 mountUsage(refresh => invoke<UsageView | null>("usage_get", { refresh }));
 
 function paletteScope(): ProjectPaletteScope<AgentRow> | null {
@@ -267,6 +273,25 @@ listen<Alone[]>("center-windows", ({ payload }) => {
   setOpenWindows(payload ?? []);
 });
 
+/// How long a tab waits for a server that has not read its sessions yet.
+const LIST_WAIT_MS = 10_000;
+
+/// A tab is told which session by its address, and takes the rest from the server, which also
+/// knows the ones the list leaves out, such as a reviewer. None it does not know opens.
+async function listedOnly(pending: CenterTarget | null): Promise<CenterTarget | null> {
+  if (useBuildCapabilities.getState().app_window || typeof pending !== "object" || !pending || !("agent" in pending)) return pending;
+  const { id, machine_id, reviewer } = pending.agent, until = Date.now() + LIST_WAIT_MS;
+  await ensureSessions().catch(e => console.warn("sessions:", e));
+
+  for (;;) {
+    const row = await invoke<AgentSession | null>("agent_session_find", { session: id, machine: machine_id, preferMachineId: machine_id }).catch(() => null);
+    if (row) return mainTarget({ view: "pane", arg: { agent: { ...row, ...(reviewer ? { reviewer } : {}) } } });
+    // A server just started lists nothing until its machines answer.
+    if (sessions.length || Date.now() >= until) return null;
+    await nextSessions(until - Date.now());
+  }
+}
+
 async function readOpening(): Promise<Opening> {
   const [alone, openWindows] = await Promise.all([
     invoke<Alone | null>("center_window_alone").catch(() => null),
@@ -277,7 +302,7 @@ async function readOpening(): Promise<Opening> {
   if (!alone) { mountNotices(); mountVoice(); }
   document.addEventListener("keydown", onWindowKey);
 
-  const pending = await readPending();
+  const pending = await listedOnly(await readPending());
   if (!alone) return { alone, pending };
   const saved = savedWindowSession();
   if (saved || pending) await ensureSessions().catch(() => {});

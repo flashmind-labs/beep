@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { openSheet } from "../../ui/parts.tsx";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
 import { gitignoreSuggestions, ignoredSelection, listedFolders, type GitignoreSuggestions, type IgnoredSync } from "../../stores/project/ignored-sync-state.ts";
 import { Button, Checkbox, ChipToggle, NO_AUTO, SheetHead } from "../../ui/kit.tsx";
@@ -62,7 +62,7 @@ function IgnoredSyncView({ initial, places, save, cancel }: { initial: IgnoredSy
     </div>}
     {!!suggestions.files.length && <div className="am-sub">Files stay on each machine: {suggestions.files.join(", ")}</div>}
     <div className="am-sub">Each folder must be wholly ignored by Git and contain no tracked or staged files. These folders use file sync, including conflict copies. Other uncommitted edits stay local. Build output, linked repositories and paths excluded in .beepignore stay local.</div>
-    <div className="am-sub">Beep waits while Syncthing manages these folders. Turning this off leaves local files in place.</div>
+    <div className="am-sub">{useBuildCapabilities.getState().syncthing && "Beep waits while Syncthing manages these folders. "}Turning this off leaves local files in place.</div>
     <div className="am-msg bad" role="status" hidden={!error}>{error}</div><div className="am-line ip-acts"><Button look="quiet" onClick={cancel}>Cancel</Button><Button look="primary" disabled={busy} onClick={() => save(enabled, paths, setError, setBusy)}>{busy ? "Saving…" : "Save"}</Button></div></>;
 }
 

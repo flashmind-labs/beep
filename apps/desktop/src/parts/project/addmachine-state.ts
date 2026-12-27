@@ -58,7 +58,7 @@ export interface CopyLine {
 /// the machine says how far it is, else "Copying to laptop: 1,204 of 1,880
 /// files", with the large file it waits on under it. The total is what the machines that have the project hold; with
 /// none of them answering, only the count that is known shows.
-export function copyLine(detail: SyncDetail | null | undefined, machineId: string, machineName: string): CopyLine {
+export function copyLine(detail: SyncDetail | null | undefined, machineId: string, machineName: string, syncthing = true): CopyLine {
   const machines = detail?.machines || [];
   const me = machines.find(m => m.machine_id === machineId);
   const others = machines.filter(m => m.machine_id !== machineId);
@@ -70,7 +70,7 @@ export function copyLine(detail: SyncDetail | null | undefined, machineId: strin
     ? [`Copying to ${machineName}: ${bytes(p.bytes_done)} of ${bytes(p.bytes_total)}`, rateText(p.rate), timeLeft(p.eta_secs)].filter(Boolean).join(" · ")
     : total ? `Copying to ${machineName}: ${count(have)} of ${count(total)} files` : `Copying to ${machineName}…`;
   const note = detail?.paused ? "Sync is paused."
-    : machines.some(syncedBySyncthing) ? "Synced by Syncthing"
+    : machines.some(syncedBySyncthing) ? syncthing ? "Synced by Syncthing" : `Sync is off on ${machines.filter(syncedBySyncthing).map(m => m.machine_name).join(", ")}`
     : me?.error ?? null;
   const done = !!me && !!total && have >= total && me.status === "in_sync";
   return { text, pct: me ? syncPct(me) : null, file: fileText(p?.file ?? null) || null, note, done };

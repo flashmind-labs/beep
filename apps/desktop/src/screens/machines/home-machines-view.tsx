@@ -15,7 +15,7 @@ import { machineCaps, machineDisk, machineDot, machineMemory, machineNow, machin
 import { showMachineMenu, useThisMac } from "./table.ts";
 import { trafficRows, trafficSummary } from "../../stores/machines/traffic-state.ts";
 import { Button, Chip, SectionHead, WindowMark, type ButtonLook } from "../../ui/kit.tsx";
-import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { useBuildCapabilities, hostName } from "../../ui/tauri.ts";
 
 /// The machines whose project list is open, for as long as the window lives.
 const useOpenFolds = create<{ open: ReadonlySet<string>; toggle(id: string): void }>(set => ({
@@ -47,7 +47,8 @@ function Machine({ machine, terminals }: { machine: MachineCard; terminals: Term
   const caps = machine.companion ? ["Companion"] : machine.can_host === false ? ["Controller"] : machineCaps(machine);
   const label = machine.companion ? "Companion" : machine.can_host === false ? "Controller" : machineOs(machine);
   const disk = machineDisk(machine), memory = machineMemory(machine), moved = trafficSummary(trafficRows(MACHINES.traffic.find(row => row.id === machine.id)));
-  const projects = machine.online ? machineProjects(machine.id, state.sync, fsync.detail) : [], live = projects.filter(project => project.pct != null || project.chip.wait);
+  const syncthing = useBuildCapabilities(can => can.syncthing);
+  const projects = machine.online ? machineProjects(machine.id, state.sync, fsync.detail, syncthing) : [], live = projects.filter(project => project.pct != null || project.chip.wait);
   const menu = (event: React.MouseEvent) => showMachineMenu(machine, () => [], event.nativeEvent);
   return <div id={`m-${machine.id}`} className={`mcard${machine.online ? "" : " off"}`} onContextMenu={menu}>
     <div className="mtop"><span className="mname" title={machine.name}><Dot machine={machine} /><b>{machine.name}</b><span className="mnote">{[label, machineNow(machine)].filter(Boolean).join(" · ")}</span></span><span className="act">{machine.can_host !== false && <Button small disabled={!machine.online} onClick={() => openTerminals({ newOn: machine.id })}>New terminal</Button>}</span></div>
@@ -68,7 +69,7 @@ function ThisMac({ mac }: { mac: MacRow }) {
 }
 export function HomeMachines({ machines }: { machines: MachineCard[] }) {
   const capabilities = useBuildCapabilities();
-  const unlisted = capabilities.local_host ? thisMacRow(MACHINES.mac, machines) : null;
+  const unlisted = capabilities.local_host ? thisMacRow(MACHINES.mac, machines, hostName() === "this server" ? "This server" : "This computer") : null;
   if (!machines.length && !unlisted) return <div id="sec-machines"><SectionHead title="Machines"><AddMachine small /></SectionHead><div className="cc-panel cc-empty"><b>No machines linked yet</b><AddMachine look="primary" /></div></div>;
   const online = machines.filter(machine => machine.online).length, count = machines.length ? `${online} of ${machines.length} online` : "";
   const terms = byMachine(termMachines(), allTerms.list(ALL) || []);

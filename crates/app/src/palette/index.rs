@@ -3,6 +3,7 @@
 //! it. Entry point: `build_index`.
 
 use super::projects::{Entry, HitKind, project_entries, session_entries};
+use crate::Capabilities;
 use crate::palette_store::lists::PaletteLists;
 use beep_proto::MachineSession;
 use serde::Serialize;
@@ -135,6 +136,29 @@ fn setting_entry(title: String, section: SettingsSection) -> Entry {
     Entry::new(HitKind::Setting, id, title.clone(), detail, &keys)
 }
 
+impl Index {
+    /// Leaves out what a page in a browser cannot do. The apps' own windows keep every
+    /// entry, a phone's too.
+    pub fn fit(&mut self, can: &Capabilities) {
+        if can.app_window {
+            return;
+        }
+
+        let lacking = [
+            (!can.reports, PaletteAction::ReportProblem.title()),
+            (!can.plugins, "Plugins"),
+            (!can.autostart, "Launch at login"),
+        ];
+        let offered = |entry: &Entry| {
+            !lacking
+                .iter()
+                .any(|(lacks, title)| *lacks && entry.title == *title)
+        };
+        self.actions.retain(offered);
+        self.settings.retain(offered);
+    }
+}
+
 /// The index of `lists` and the `sessions` of the machines.
 pub fn build_index(lists: &PaletteLists, sessions: &[MachineSession]) -> Index {
     let imported = lists.projects.as_deref().unwrap_or_default();
@@ -164,4 +188,4 @@ pub fn build_index(lists: &PaletteLists, sessions: &[MachineSession]) -> Index {
 
 #[cfg(test)]
 #[path = "../tests/palette_index.rs"]
-mod tests;
+pub(super) mod tests;

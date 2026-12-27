@@ -6,7 +6,7 @@ import { ComposeOverlay, ComposePopup } from "./compose-overlay.tsx";
 import { composeMessage as compose, expandPills, fenceSpans, hasOverlay, imagePath, lineCount, normalizeNewlines, PASTE_PILL_LINES, pillAt, pillsIn, Pastes, quoteAppend, snapCaret, snapSelection } from "../../stores/chat/compose-text.ts";
 import { bytesOf } from "../../stores/agentpane/media-state.ts";
 import { getItem, removeItem, setItem } from "../../ui/storage.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { ZOOMED } from "../../ui/zoom-state.ts";
 
@@ -375,7 +375,8 @@ function paste(field: HTMLTextAreaElement, e: ClipboardEvent, images: ComposeOpt
   if (!data || data.files.length || [...data.items].some(i => i.kind === "file")) return;
   const text = data.getData("text/plain");
   if (!text) return;
-  const image = images ? imagePath(text) : null;
+  // A path on the user's computer says nothing to a server: it goes in as typed.
+  const image = images && nativeFiles() ? imagePath(text) : null;
 
   if (images && image) {
     e.preventDefault();

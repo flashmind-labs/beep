@@ -5,7 +5,7 @@ import { linkedSession, parseSessionRef, type SessionLinkRef } from "../../store
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { copy } from "../../ui/clipboard.ts";
 import { onPhone } from "../../ui/platform.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 
 export function fileLinkMenu(
   e: MouseEvent,
@@ -48,7 +48,7 @@ export function fileLinkMenu(
     void invoke("agent_file_open", { machineId: folder.machineId, path: full, session })
       .catch(error => window.alert(`Could not open file: ${error}`));
   } };
-  const update = openMenu(e, path, [...items, fallback]);
+  const update = openMenu(e, path, nativeFiles() ? [...items, fallback] : items);
   // Local actions require a file inside the session folder.
   if (!full.startsWith(`${root}/`)) return;
   void localFileItems({ ...folder, path: full.slice(root.length + 1) }, { x: e.clientX, y: e.clientY }).then(more => {

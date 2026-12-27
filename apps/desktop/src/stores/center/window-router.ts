@@ -13,23 +13,25 @@ const routeTree = root.addChildren(
 );
 
 type ParsedHistoryState = HistoryLocation["state"];
-interface Entry { path: string; state: ParsedHistoryState }
+/// `id` tells an entry apart for as long as it is kept, whatever page it comes to hold.
+interface Entry { path: string; state: ParsedHistoryState; id: number }
 
 /// Router history owns navigation state; paths name screens and typed state keeps native targets private.
 export class WindowHistory {
-  private entries: Entry[] = [{ path: "/", state: { __TSR_index: 0, page: null } }];
+  private made = 0;
+  private entries: Entry[] = [{ path: "/", state: { __TSR_index: 0, page: null }, id: 0 }];
   private index = 0;
   private discardAhead = false;
   readonly history = createHistory({
     getLocation: () => { const entry = this.entries[this.index]; return { href: entry.path, pathname: entry.path, search: "", hash: "", state: entry.state }; },
     getLength: () => this.entries.length,
     pushState: (path, state: ParsedHistoryState) => {
-      this.entries.splice(this.index + 1, this.entries.length, { path, state });
+      this.entries.splice(this.index + 1, this.entries.length, { path, state, id: ++this.made });
       this.index++;
       if (this.entries.length > MAX_PAGES + 1) { this.entries.shift(); this.index--; this.entries.forEach((entry, index) => { entry.state.__TSR_index = index; }); }
     },
     replaceState: (path, state: ParsedHistoryState) => {
-      this.entries[this.index] = { path, state };
+      this.entries[this.index] = { path, state, id: this.entries[this.index].id };
       if (this.discardAhead) this.entries.splice(this.index + 1);
       this.discardAhead = false;
     },
@@ -51,6 +53,13 @@ export class WindowHistory {
   }
   back(current: Location) { return this.step(current, false); }
   forward(current: Location) { return this.step(current, true); }
+  /// The entry the window stands on.
+  get id() { return this.entries[this.index].id; }
+  /// How many steps from here the entry `id` is; null once it is dropped.
+  offset(id: number) {
+    const at = this.entries.findIndex(entry => entry.id === id);
+    return at < 0 ? null : at - this.index;
+  }
   /// Whether there is a page that way.
   has(forward: boolean) { return forward ? this.index < this.entries.length - 1 : this.index > 0; }
   private step(current: Location, forward: boolean): Location | null {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::palette::index::tests::DESKTOP;
 use crate::palette_store::{
     PaletteStore,
     lists::{BranchRow, PaletteLists},
@@ -87,7 +88,7 @@ fn cached_projects_are_searchable_before_any_machine_answers() -> anyhow::Result
     views.put(View::Palette, serde_json::to_value(lists)?);
     views.write_unsaved();
     let upgraded = ViewCache::load(path, "0.2.1", runtime.handle().clone());
-    let cache = PaletteCache::load(&PaletteStore::load(&upgraded))?;
+    let cache = PaletteCache::load(&PaletteStore::load(&upgraded), DESKTOP)?;
     let index: serde_json::Value = serde_json::from_str(&lock(&cache.index))?;
     assert_eq!(index["projects"][0]["id"], "acme/widget");
     assert_eq!(index["projects"][0]["keys"][0], "acme/widget");

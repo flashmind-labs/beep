@@ -2,6 +2,7 @@
 // web.html loads it: it connects, seeds the UI storage, then loads the app.
 // The frames are in crates/web/src/socket/frame.rs.
 import { decode, encode } from "@msgpack/msgpack";
+import { windowCommands } from "./window.ts";
 import { canonical, hold, plan, recover, take, type Kept, type StoreName } from "./kept.ts";
 
 const RETRY_MS = 5_000;
@@ -56,6 +57,12 @@ export interface Browser {
   full(): void;
   /// Holds `kept` for the page after the reload.
   keep(kept: Kept): void;
+  /// What the tab's address says after `#`.
+  hash(): string;
+  /// Whether the browser lets a page put a picture on the clipboard.
+  pictures(): boolean;
+  /// Puts a PNG, as base64, on the clipboard.
+  copyPicture(png: string): Promise<void>;
 }
 
 interface Call {
@@ -391,7 +398,16 @@ export function createBridge(browser: Browser) {
     else still();
   }
 
+  const inTab = windowCommands(browser.hash(), browser.open);
+
   function invoke(name: string, args?: Record<string, unknown>): Promise<unknown> {
+    const tabbed = inTab(name, args);
+    if (tabbed) return tabbed;
+    if (name === "copy_diagram_image") return browser.copyPicture(String(args?.png)).then(() => null);
+    // The server says what it can do; the browser adds what it can.
+    if (name === "build_capabilities") {
+      return call(name, args).then(can => typeof can === "object" && can ? { ...can, image_clipboard: browser.pictures() } : can);
+    }
     if (name === "open_url") {
       const url = address(args?.url);
       if (!url || !LINKS.has(url.protocol)) return Promise.reject("Only web and mail links open here.");
@@ -408,6 +424,11 @@ export function createBridge(browser: Browser) {
       return Promise.resolve(`Downloads/${file}`);
     }
 
+    return call(name, args);
+  }
+
+  /// Asks the server.
+  function call(name: string, args?: Record<string, unknown>): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = ++lastCall;
       const json = serialize(args);
@@ -648,8 +669,20 @@ async function boot() {
     offline: offline => line(offline ? "Reconnecting" : null),
     full: () => line("Beep is open in too many tabs. Close one."),
     keep: hold,
+    hash: () => location.hash,
+    pictures: () => window.isSecureContext && typeof ClipboardItem === "function" && !!navigator.clipboard?.write,
+    copyPicture: png => {
+      const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+      return navigator.clipboard.write([new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })]);
+    },
   });
   Object.assign(window, { __TAURI__: bridge.tauri, __TAURI_INTERNALS__: bridge.internals, __BEEP_PHONE__: false });
+  // Android's keyboard must shrink the page, so the composer stays above it. Other browsers
+  // do not know the key, and WebKit logs an error for it.
+  if (/Android/.test(navigator.userAgent)) {
+    const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (viewport) viewport.content += ", interactive-widget=resizes-content";
+  }
   if (!("randomUUID" in crypto)) Object.defineProperty(crypto, "randomUUID", { value: randomUUID });
   document.addEventListener("visibilitychange", bridge.shownChanged);
   window.addEventListener("offline", bridge.drop);
@@ -660,8 +693,9 @@ async function boot() {
   // Nothing of it may keep the app from opening.
   if (kept) await recover(kept, bridge.tauri.core.invoke, say).catch((error: unknown) => console.warn("recovering:", error));
 
-  // The app reads its UI storage as its modules load.
-  Object.assign(window, { __BEEP_UI_STORAGE__: await bridge.tauri.core.invoke("ui_storage_all") });
+  // The app reads its UI storage and what it can do as its modules load.
+  const [storage, capabilities] = await Promise.all([bridge.tauri.core.invoke("ui_storage_all"), bridge.tauri.core.invoke("build_capabilities")]);
+  Object.assign(window, { __BEEP_UI_STORAGE__: storage, __BEEP_CAPABILITIES__: capabilities });
   const app = "./center.js";
   await import(app);
 }

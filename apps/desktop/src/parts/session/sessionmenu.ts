@@ -7,7 +7,7 @@ import { NEW_WINDOW } from "../../stores/project/projectwindow.ts";
 // The right-click menu of a coding agent session, shared by every row that shows one.
 import { confirmSheet, openMenu, type MenuItem, type MenuLine } from "../../ui/menu.tsx";
 import { writeClipboard } from "../../ui/clipboard.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, nativeFiles } from "../../ui/tauri.ts";
 import { openInEditor } from "../project/editors.ts";
 import { sessionHref } from "../../stores/agents/nesting-state.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
@@ -170,7 +170,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
     }
 
     const workspaceGroup: MenuLine[] = [];
-    if (folder && !onPhone()) {
+    if (folder && !onPhone() && nativeFiles()) {
       workspaceGroup.push({ label: "Open in editor", icon: "paneText", on: () => void openInEditor(folder) });
       workspaceGroup.push({ label: "Open folder", icon: "folder", on: () => void invoke("open_folder", { path: folder }).catch(err => console.warn("open folder:", err)) });
     }

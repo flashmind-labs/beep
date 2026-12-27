@@ -1,6 +1,6 @@
 // What a project's name does wherever it shows: pin it, open it in a window, its menu, remove it.
 import { type MouseEvent as ReactMouseEvent } from "react";
-import { invoke, openUrl } from "../../ui/tauri.ts";
+import { invoke, openUrl, nativeFiles } from "../../ui/tauri.ts";
 import { signal } from "../../ui/signal.ts";
 import { onPhone } from "../../ui/platform.ts";
 import { confirmSheet, openMenu, type MenuItem } from "../../ui/menu.tsx";
@@ -85,7 +85,7 @@ function openProjectMenu(e: MouseEvent, name: string) {
     { label: on ? "Unpin" : "Pin to top", icon: "pin", on: () => setProjectOnTop(name, !on) },
   ];
   const folder = p && whereRows(p, whereOf(name) || null, MACHINES.mac?.id || null).find(r => r.mac && r.folder)?.folder;
-  if (folder && !onPhone()) items.push({ label: "Open in editor", icon: "paneText", on: () => void openInEditor(folder) });
+  if (folder && !onPhone() && nativeFiles()) items.push({ label: "Open in editor", icon: "paneText", on: () => void openInEditor(folder) });
   const label = p?.url ? openOnLabel(p.url) : null;
   if (p?.url && label) items.push({ label, icon: "openWindow", on: () => openUrl(p.url!) });
   if (p?.imported) items.push({ label: "Rename", icon: "edit", on: () => void import("./rename.tsx").then(m => m.renameProject(p)) });

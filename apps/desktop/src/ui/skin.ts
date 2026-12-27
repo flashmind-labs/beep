@@ -6,7 +6,7 @@ import { createStore } from "zustand";
 import { parseRows, pluginSkins, type PluginSkin } from "./plugin-rows.ts";
 import { APPLE, onPhone } from "./platform.ts";
 import { getItem, onStorageChange, setItem } from "./storage.ts";
-import { invoke, listen } from "./tauri.ts";
+import { invoke, listen, buildCapabilities } from "./tauri.ts";
 
 interface Skin {
   id: string;
@@ -299,6 +299,7 @@ function takeSetting(payload: unknown) {
 let skinReads = 0;
 
 async function readPluginSkins() {
+  if (!(await buildCapabilities()).plugins) return;
   const mine = ++skinReads;
   takePluginSkins(await invoke<unknown>("plugins_status").catch(() => null), mine);
 }

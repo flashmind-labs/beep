@@ -1,6 +1,6 @@
 // "Open in" for a project's checkout on this Mac: the editors installed
 // here, read once from the app, Zed first.
-import { invoke } from "../../ui/tauri.ts";
+import { invoke, buildCapabilities } from "../../ui/tauri.ts";
 import { notice } from "../session/viewer-overlay.tsx";
 import { onPhone } from "../../ui/platform.ts";
 
@@ -25,7 +25,7 @@ export function editorsFor(folder: string | null | undefined, redraw: () => void
 
   if (installed === null && !reading) {
     reading = true;
-    invoke<EditorRow[]>("editors").then(
+    buildCapabilities().then(can => can.native_files ? invoke<EditorRow[]>("editors") : []).then(
       rows => {
         installed = rows;
         reading = false;

@@ -21,10 +21,16 @@ pub(crate) fn capabilities() -> Capabilities {
         image_clipboard: cfg!(desktop),
         desktop_control: cfg!(target_os = "macos"),
         option_taps: cfg!(target_os = "macos"),
-        native_files: cfg!(desktop),
+        // The page and the files are on one device, a phone's too.
+        native_files: true,
         syncthing: true,
         plugins: cfg!(desktop),
         forwards: cfg!(desktop),
+        app_window: true,
+        // The phone app keeps what it has, though it has no dictation.
+        voice: true,
+        reports: true,
+        login_sessions: false,
     }
 }
 

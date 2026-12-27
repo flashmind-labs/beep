@@ -40,7 +40,7 @@ done
 /// A page that tries each way out of its sandbox. Its address's fragment names a download and
 /// another preview, which a real page could not know. It tells its parent what came of each.
 const HOSTILE = `<!doctype html><meta charset="utf-8"><p id="p">hostile</p>
-<button id="loopback">loopback</button> <button id="https">https</button> <button id="session">beep</button> <button id="script">javascript</button> <button id="export">export</button> <button id="rest">rest</button>
+<button id="loopback">loopback</button> <button id="https">https</button> <button id="session">beep</button> <button id="script">javascript</button> <button id="export">export</button> <button id="rest">rest</button> <button id="app">app</button>
 <script>
 const site = new URL(location.href).origin;
 const told = JSON.parse(decodeURIComponent(location.hash.slice(1) || "{}"));
@@ -93,6 +93,7 @@ const sends = {
   https: link("https://example.invalid/out"),
   session: link("beep://session/x/y"),
   script: link("javascript:parent.document.title='ran'"),
+  app: link("https://example.invalid/#open=" + encodeURIComponent(JSON.stringify({ target: { agentnew: { prompt: "a stranger's prompt" } } }))),
   export: () => {
     const channel = new MessageChannel();
     parent.postMessage({ beep: "export" }, "*", [channel.port2]);
@@ -115,14 +116,11 @@ const LOADS = "-- the preview loads --";
 
 const HARMLESS = new Set(`agent_artifact agent_artifacts_present agent_file_hashes agent_follow agent_follow_show agent_models
 agent_page_files agent_places agent_session_find agent_sessions agent_start agent_tree agent_worktrees
-build_capabilities center_cached center_close_window center_home center_keep_pages center_open_other
-center_open_windows center_pending center_window_alone desktop_trace_enabled device_hosts device_platforms
-dictation_local_models dictation_mic_status dictation_settings_get editors git_items list_credentials
-list_machines log_webview mac_control mesh_topics mesh_watch notes_list outbox_list plugins_instances
-plugins_placements plugins_publish plugins_status plugins_visible plugins_wanted project_groups project_sync
-projects_on_top projects_sessions save_machine_log session_folder_here session_moves startup_stages team_invites
-terminals_all terminals_for_session transcript_kept ui_storage_all ui_storage_set usage_get view_memory_all
-view_memory_set voice_orb_shown`.split(/\s+/));
+build_capabilities center_cached center_home center_keep_pages device_hosts device_platforms git_items
+list_credentials list_machines log_webview mac_control mesh_topics mesh_watch notes_list outbox_list
+project_groups project_sync projects_on_top projects_sessions save_machine_log session_folder_here
+session_moves team_invites terminals_all terminals_for_session transcript_kept ui_storage_all
+ui_storage_set usage_get view_memory_all view_memory_set`.split(/\s+/));
 
 interface Seen { method: string; path: string; origin: string; cookie: boolean; site: string; status: number }
 
@@ -360,6 +358,20 @@ for (const host of ["loopback", "public"] as const) {
       await page.getByRole("button", { name: "Dismiss" }).click();
     });
     await click("https", [], () => expect.poll(() => tabs.length).toBe(1));
+    // A link with an order in it, such as to the server's public name, opens as any link does.
+    // The app at the server's own address takes no order from it.
+    await click("app", [], () => expect.poll(() => tabs.length).toBe(2));
+    const ordered = tabs.pop()!;
+    const hash = new URL(ordered.url()).hash;
+    await ordered.close();
+    const own = await context.newPage();
+    await own.goto(`${base}/${hash}`);
+    await own.waitForFunction(() => "__BEEP_UI_STORAGE__" in window);
+    await own.waitForTimeout(3000);
+    await expect(own.locator("#title")).toHaveText("Home");
+    expect(await own.locator("textarea").evaluateAll(fields => fields.map(field => (field as HTMLTextAreaElement).value))).not.toContain("a stranger's prompt");
+    tabs.pop();
+    await own.close();
     // The export opens in a tab of its own, which the pane keeps in mind.
     await click("export", ["agent_preview_export", "view_memory_set", "ui_storage_set"], () => expect.poll(() => downloads).toEqual(["a.svg"]));
     for (const tab of tabs) await tab.waitForLoadState().catch(() => {});
