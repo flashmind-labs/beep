@@ -70,7 +70,7 @@ fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
         let app = App::new(dirs, facts, tokio::sync::mpsc::unbounded_channel().0);
         let running: Running = start(&app, parts()).await.expect("the app starts");
         let out = with(&app).await;
-        running.stop().await;
+        running.stop(Duration::from_secs(10)).await;
         out
     });
     runtime.shutdown_timeout(Duration::from_secs(5));

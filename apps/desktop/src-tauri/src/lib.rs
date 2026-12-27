@@ -447,8 +447,22 @@ fn setup(
     #[cfg(mobile)]
     let as_login_item = false;
 
+    let parts = beep_app::Parts {
+        name: beep_app::beep::identity::computer_name(),
+        version: env!("CARGO_PKG_VERSION"),
+        capabilities: bar::app::capabilities(),
+        preview_origin: navigation::preview_origin!().to_owned(),
+        #[cfg(desktop)]
+        extra: vec![
+            #[cfg(target_os = "macos")]
+            Arc::new(machines::desktop::Desktop),
+        ],
+        // The embedded node logs to the app's own file.
+        #[cfg(desktop)]
+        logs: platform::logfile::dir().map(Logs::in_directory),
+    };
     // The page may ask for these as soon as its window is made.
-    beep_app::prepare(&backend)?;
+    beep_app::prepare(&backend, &parts)?;
     let dir = beep_app::beep::identity::data_dir(&backend)?;
     #[cfg(desktop)]
     app.manage(store::window_session::WindowSession::load(
@@ -497,20 +511,6 @@ fn setup(
     app.manage(tray::waiting::WaitingList::default());
 
     // The shared part: what the app keeps, this computer's node, the mesh and their tasks.
-    let parts = beep_app::Parts {
-        name: beep_app::beep::identity::computer_name(),
-        version: env!("CARGO_PKG_VERSION"),
-        capabilities: bar::app::capabilities(),
-        preview_origin: navigation::preview_origin!().to_owned(),
-        #[cfg(desktop)]
-        extra: vec![
-            #[cfg(target_os = "macos")]
-            Arc::new(machines::desktop::Desktop),
-        ],
-        // The embedded node logs to the app's own file.
-        #[cfg(desktop)]
-        logs: platform::logfile::dir().map(Logs::in_directory),
-    };
     let running = tauri::async_runtime::block_on(beep_app::start(&backend, parts))?;
     #[cfg(desktop)]
     tauri::async_runtime::spawn_blocking({

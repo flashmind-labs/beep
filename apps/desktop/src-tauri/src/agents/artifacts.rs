@@ -19,8 +19,12 @@ pub(crate) fn serve_uri<R: tauri::Runtime>(
     let Some(backend) = app.try_state::<beep_app::App>() else {
         return responder.respond(unavailable());
     };
+    // Held from `prepare` on.
+    let Some(pages) = backend.try_state::<Pages>() else {
+        return responder.respond(unavailable());
+    };
 
-    match route(&backend.state::<Pages>(), &request) {
+    match route(&pages, &request) {
         Route::Done(response) => responder.respond(response),
         Route::Read(file) => {
             let fleet = backend

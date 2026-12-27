@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     ops::Deref,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::mpsc;
 
@@ -48,6 +48,16 @@ pub struct HostFacts {
 /// The app, cheap to clone.
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
+
+/// An `App` that does not keep it alive, for what the app itself holds.
+#[derive(Clone)]
+pub(crate) struct WeakApp(Weak<Inner>);
+
+impl WeakApp {
+    pub(crate) fn upgrade(&self) -> Option<App> {
+        self.0.upgrade().map(App)
+    }
+}
 
 struct Inner {
     dirs: Dirs,
@@ -85,6 +95,10 @@ impl App {
             views: Mutex::default(),
             listeners: Arc::default(),
         }))
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakApp {
+        WeakApp(Arc::downgrade(&self.0))
     }
 
     /// Holds `value` for the life of the app.

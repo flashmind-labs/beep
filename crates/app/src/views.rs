@@ -170,8 +170,13 @@ impl Pending {
 
 pub fn listen(app: &App) {
     for event in ["agent-title-changed", "reconnected"] {
-        let handle = app.clone();
-        app.listen(event, move |_| changed(handle.clone(), Topic::new("home")));
+        // The app holds its listeners: a strong handle there would never let it drop.
+        let handle = app.downgrade();
+        app.listen(event, move |_| {
+            if let Some(app) = handle.upgrade() {
+                changed(app, Topic::new("home"));
+            }
+        });
     }
 }
 

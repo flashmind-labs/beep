@@ -1,4 +1,5 @@
 use super::*;
+use crate::store::ui_storage::UiStorage;
 use crate::{Body, Call, Channel, Dirs, Ran, Sink};
 use beep_mesh::Key;
 use beep_proto::node::mesh_state::{ProjectRecord, StateValue};
@@ -131,4 +132,66 @@ async fn a_closed_view_leaves_nothing() {
         .expect("the watch ends")
         .expect("it does not panic")
         .ok();
+}
+
+fn bare_app(root: PathBuf) -> App {
+    let dirs = Dirs {
+        data: root.join("data"),
+        cache: root.join("cache"),
+        home: root,
+    };
+
+    App::new(dirs, crate::test_mac::facts(), mpsc::unbounded_channel().0)
+}
+
+#[tokio::test]
+async fn a_stop_that_hangs_still_writes_what_is_kept() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let file = dir.path().join("ui-storage.json");
+    let storage = UiStorage::load(file.clone());
+    storage.set("skin".into(), "calm".into());
+
+    stop_within(Duration::from_millis(10), std::future::pending(), || {
+        storage.flush();
+    })
+    .await;
+
+    assert_eq!(UiStorage::load(file).all()["skin"], "calm");
+}
+
+/// A host's page may ask before `start`, and a window may close before it returns.
+#[test]
+fn a_prepared_app_answers_pages_and_closes_them() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let app = bare_app(dir.path().to_owned());
+    closed(&app, "a");
+    let parts = Parts {
+        name: "build-box".into(),
+        version: "0.0.0",
+        capabilities: Capabilities {
+            local_host: true,
+            metrics_recording: false,
+            autostart: false,
+            image_clipboard: false,
+            desktop_control: false,
+            option_taps: false,
+            native_files: false,
+            syncthing: false,
+            plugins: false,
+            forwards: false,
+        },
+        preview_origin: "https://beep.example.com/preview/".into(),
+        extra: Vec::new(),
+        logs: None,
+    };
+
+    prepare(&app, &parts).expect("prepared");
+
+    assert!(app.try_state::<Capabilities>().is_some());
+    assert!(app.try_state::<agents::artifacts::Pages>().is_some());
+    assert!(
+        app.try_state::<agents::artifacts::PreviewOrigin>()
+            .is_some()
+    );
+    closed(&app, "a");
 }

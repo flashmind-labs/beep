@@ -20,8 +20,8 @@ use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
 use iroh::Endpoint;
 use serde::Serialize;
-use std::sync::Arc;
-use tokio::runtime::Handle;
+use std::{sync::Arc, time::Duration};
+use tokio::{runtime::Handle, time::timeout};
 
 /// What a host's build can do, as its pages ask for it.
 #[derive(Clone, Copy, Serialize)]
@@ -66,10 +66,11 @@ pub struct Running {
     endpoint: Endpoint,
 }
 
-/// Manages what a window asks for as soon as it opens: the UI storage its page is seeded with,
-/// and what each window was told about showing. A host that opens windows before `start` calls
-/// it first; `start` calls it otherwise.
-pub fn prepare(app: &App) -> anyhow::Result<()> {
+/// Manages what a window asks for as soon as it opens: what the build can do, the previews of
+/// agents' pages, the UI storage its page is seeded with and what each window was told about
+/// showing. A host that opens windows before `start` calls it first, once for each `App`, with
+/// the parts it then gives `start`; `start` calls it otherwise.
+pub fn prepare(app: &App, parts: &Parts) -> anyhow::Result<()> {
     if app.try_state::<Arc<UiStorage>>().is_some() {
         return Ok(());
     }
@@ -79,17 +80,22 @@ pub fn prepare(app: &App) -> anyhow::Result<()> {
     let dir = identity::data_dir(app)?;
     app.manage(Arc::new(UiStorage::load(dir.join("ui-storage.json"))));
     app.manage(OnScreen::default());
+    app.manage(parts.capabilities);
+    app.manage(agents::artifacts::Pages::default());
+    app.manage(agents::artifacts::PreviewOrigin(
+        parts.preview_origin.clone(),
+    ));
 
     Ok(())
 }
 
 /// Opens what the app keeps, joins the mesh and starts every shared task. The tasks run on the
-/// runtime this is awaited on.
+/// runtime this is awaited on. Runs once for each `App`.
+///
+/// A host that shows notifications with buttons spawns `notices::follow_actions` itself.
+/// `HostEvent::Waiting` is sent only when what waits changes, so a host keeps the last list.
 pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
-    prepare(app)?;
-    app.manage(parts.capabilities);
-    app.manage(agents::artifacts::Pages::default());
-    app.manage(agents::artifacts::PreviewOrigin(parts.preview_origin));
+    prepare(app, &parts)?;
 
     // What the last run kept, and the endpoint.
     let runtime = Handle::current();
@@ -300,21 +306,37 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
 
 /// Ends all that a closed page or window held: its view, follows, outbox interests, terminals,
 /// devices and runs. Both hosts call it: when a window is destroyed on the desktop, and when a
-/// page is gone on the web.
+/// page is gone on the web. Before `start` has returned it ends what there is.
 pub fn closed(app: &App, label: &str) {
     app.close_view(label);
-    app.state::<agents::kept_transcripts::AgentsShown>()
-        .clear(label);
-    app.state::<agents::follow::Follows>().clear(label);
-    app.state::<fleet::outbox::WindowOutbox>().clear(label);
-    app.state::<projects::live::Followed>().clear(label);
-    app.state::<projects::team_live::TeamLive>()
-        .clear(app, label);
-    app.state::<fleet::session_lists::SessionLists>()
-        .closed(label);
-    app.state::<machines::terminals::Attached>().clear(label);
-    app.state::<machines::devices::Attached>().clear(label);
-    app.state::<OnScreen>().clear(label);
+
+    if let Some(shown) = app.try_state::<agents::kept_transcripts::AgentsShown>() {
+        shown.clear(label);
+    }
+    if let Some(follows) = app.try_state::<agents::follow::Follows>() {
+        follows.clear(label);
+    }
+    if let Some(outbox) = app.try_state::<fleet::outbox::WindowOutbox>() {
+        outbox.clear(label);
+    }
+    if let Some(followed) = app.try_state::<projects::live::Followed>() {
+        followed.clear(label);
+    }
+    if let Some(team) = app.try_state::<projects::team_live::TeamLive>() {
+        team.clear(app, label);
+    }
+    if let Some(lists) = app.try_state::<fleet::session_lists::SessionLists>() {
+        lists.closed(label);
+    }
+    if let Some(terminals) = app.try_state::<machines::terminals::Attached>() {
+        terminals.clear(label);
+    }
+    if let Some(devices) = app.try_state::<machines::devices::Attached>() {
+        devices.clear(label);
+    }
+    if let Some(on_screen) = app.try_state::<OnScreen>() {
+        on_screen.clear(label);
+    }
 }
 
 impl Running {
@@ -359,11 +381,19 @@ impl Running {
         beep_node::kill_tasks();
     }
 
-    /// `begin_stop`, waited for, then `flush`.
-    pub async fn stop(self) {
-        self.begin_stop().await;
-        self.flush();
+    /// `begin_stop`, waited for up to `limit`, then `flush` in either case. It does not end
+    /// every task: the host then shuts its runtime down with a limit.
+    pub async fn stop(self, limit: Duration) {
+        stop_within(limit, self.begin_stop(), || self.flush()).await;
     }
+}
+
+async fn stop_within(limit: Duration, stopping: impl Future<Output = ()>, flush: impl FnOnce()) {
+    if timeout(limit, stopping).await.is_err() {
+        log::warn!("stopping took more than {limit:?}");
+    }
+
+    flush();
 }
 
 #[cfg(test)]
