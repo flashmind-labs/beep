@@ -140,6 +140,15 @@ const SVG_WRITE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24"
 const SVG_UNDO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-4"/></svg>"##;
 const SVG_REDO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5M20 9H9a5 5 0 000 10h2"/></svg>"##;
 const SVG_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>"##;
+const SVG_SLIDERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="#000"/><circle cx="15" cy="12" r="2" fill="#000"/><circle cx="10" cy="18" r="2" fill="#000"/></svg>"##;
+const SVG_LAPTOP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>"##;
+const SVG_MACHINES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v6H3z M3 14h18v6H3z M7 7h.1M7 17h.1"/></svg>"##;
+const SVG_USER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>"##;
+const SVG_KEY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>"##;
+const SVG_BOOK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>"##;
+const SVG_SKILL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19l9-9"/><path d="M14 4l1.2 2.8L18 8l-2.8 1.2L14 12l-1.2-2.8L10 8l2.8-1.2z"/><path d="M19 13l.6 1.4L21 15l-1.4.6L19 17l-.6-1.4L17 15l1.4-.6z"/></svg>"##;
+const SVG_PLUGIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4a2 2 0 1 1 4 0v2h4a1 1 0 0 1 1 1v4h-2a2 2 0 1 0 0 4h2v4a1 1 0 0 1-1 1h-4v-2a2 2 0 1 0-4 0v2H6a1 1 0 0 1-1-1v-4h2a2 2 0 1 0 0-4H5V7a1 1 0 0 1 1-1h4z"/></svg>"##;
+const SVG_VOICE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4M8 6.5v11M12 3.5v17M16 7.5v9M20 10v4"/></svg>"##;
 const SVG_ERASER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20l-4.4-4.4a2 2 0 010-2.8l9.2-9.2a2 2 0 012.8 0l4.8 4.8a2 2 0 010 2.8L11.6 20zM8.2 8.2l7.6 7.6M8 20h13"/></svg>"##;
 const SVG_MORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>"##;
 
@@ -422,6 +431,15 @@ pub enum UiGlyph {
     Redo,
     Trash,
     Eraser,
+    Sliders,
+    Laptop,
+    Machines,
+    User,
+    Key,
+    Book,
+    Skill,
+    Plugin,
+    Voice,
 }
 
 impl UiGlyph {
@@ -429,8 +447,8 @@ impl UiGlyph {
     #[allow(non_upper_case_globals)]
     pub const PullRequest: Self = Self::Pr;
 
-    /// All 35 UI vector glyphs.
-    pub const ALL: [Self; 35] = [
+    /// Every glyph.
+    pub const ALL: [Self; 44] = [
         Self::Search,
         Self::Home,
         Self::Terminals,
@@ -466,6 +484,15 @@ impl UiGlyph {
         Self::Redo,
         Self::Trash,
         Self::Eraser,
+        Self::Sliders,
+        Self::Laptop,
+        Self::Machines,
+        Self::User,
+        Self::Key,
+        Self::Book,
+        Self::Skill,
+        Self::Plugin,
+        Self::Voice,
     ];
 
     const fn svg_bytes(self) -> &'static [u8] {
@@ -505,6 +532,15 @@ impl UiGlyph {
             Self::Redo => SVG_REDO,
             Self::Trash => SVG_TRASH,
             Self::Eraser => SVG_ERASER,
+            Self::Sliders => SVG_SLIDERS,
+            Self::Laptop => SVG_LAPTOP,
+            Self::Machines => SVG_MACHINES,
+            Self::User => SVG_USER,
+            Self::Key => SVG_KEY,
+            Self::Book => SVG_BOOK,
+            Self::Skill => SVG_SKILL,
+            Self::Plugin => SVG_PLUGIN,
+            Self::Voice => SVG_VOICE,
         }
     }
 }

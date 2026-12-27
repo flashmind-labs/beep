@@ -114,6 +114,10 @@ pub struct DesktopSettings {
     pub language: Option<String>,
     pub mistral: bool,
     pub skill_sync: bool,
+    pub project_sync: bool,
+    pub docker_containers: bool,
+    /// Machines install patch releases of their tools on their own.
+    pub tool_updates: bool,
     pub instructions: String,
 }
 
@@ -206,6 +210,9 @@ pub enum DesktopSetting {
     Language(Option<String>),
     FlshZdr(bool),
     SkillSync(bool),
+    ProjectSync(bool),
+    DockerContainers(bool),
+    ToolUpdates(bool),
 }
 
 pub struct ProjectIndexSnapshot {
@@ -829,6 +836,9 @@ impl AppController {
             mistral: core.desk.api_key_secret(ApiKey::ElevenLabs).is_none()
                 && core.desk.api_key_secret(ApiKey::Mistral).is_some(),
             skill_sync: core.desk.skill_sync_enabled(),
+            project_sync: core.desk.project_sync_enabled(),
+            docker_containers: core.desk.docker_containers(),
+            tool_updates: core.desk.tool_patch_updates(),
             instructions: core
                 .desk
                 .instructions()
@@ -971,6 +981,15 @@ impl AppController {
                     }
                     DesktopSetting::SkillSync(enabled) => {
                         core.desk.set_skill_sync_enabled(enabled).await?
+                    }
+                    DesktopSetting::ProjectSync(enabled) => {
+                        core.desk.set_project_sync_enabled(enabled).await?
+                    }
+                    DesktopSetting::DockerContainers(enabled) => {
+                        core.desk.set_docker_containers(enabled).await?
+                    }
+                    DesktopSetting::ToolUpdates(enabled) => {
+                        core.desk.set_tool_patch_updates(enabled).await?
                     }
                     DesktopSetting::FlshZdr(enabled) => {
                         let mut settings = core.desk.flsh();
@@ -4305,7 +4324,7 @@ async fn watch_mesh(inner: Arc<Inner>, core: Arc<LiveCore>) {
             change = changes.recv() => match change {
                 Ok(key) => {
                     let key_str = key.to_string();
-                    if matches!(key, Key::SkillSync | Key::Flsh | Key::InstructionVersion(_) | Key::SkillLibrary(_) | Key::Harness(_)) || key_str.starts_with("credential/") {
+                    if matches!(key, Key::SkillSync | Key::ProjectSync | Key::Docker | Key::ToolUpdates | Key::Flsh | Key::InstructionVersion(_) | Key::SkillLibrary(_) | Key::Harness(_)) || key_str.starts_with("credential/") {
                         inner.sink.emit(AppEvent::SettingsChanged);
                     }
                     if key_str.starts_with("project/")

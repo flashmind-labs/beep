@@ -1007,6 +1007,8 @@ pub struct BeepWorkspace {
     holding_dictation: bool,
     settings: SettingsState,
     settings_section: SettingsSection,
+    /// The screen Settings was opened from.
+    settings_over: MainScreen,
     autostart: Option<Autostart>,
     ui_zoom: f32,
     chat_find_open: bool,
@@ -1579,6 +1581,7 @@ impl BeepWorkspace {
             holding_dictation: false,
             settings,
             settings_section: SettingsSection::General,
+            settings_over: MainScreen::Home,
             autostart,
             ui_zoom: UI_ZOOM_DEFAULT,
             chat_find_open: false,
@@ -1763,6 +1766,9 @@ impl BeepWorkspace {
     fn set_screen(&mut self, next: MainScreen) {
         self.pending_window = None;
         if self.screen != next {
+            if next == MainScreen::Settings {
+                self.settings_over = self.screen;
+            }
             if std::mem::take(&mut self.holding_dictation) {
                 self.controller.cancel_voice_dictation();
             }
@@ -7200,7 +7206,310 @@ impl BeepWorkspace {
 
 impl Render for BeepWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Settings is a sheet, so the screen it was opened from draws under it.
+        let open = self.screen;
+        if open == MainScreen::Settings {
+            self.screen = self.settings_over;
+        }
+        let window = self.render_window(open == MainScreen::Settings, window, cx);
+        self.screen = open;
+
+        window
+    }
+}
+
+impl BeepWorkspace {
+    fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &BeepPalette::current(cx);
         let credentials = self.credential_settings(window, cx);
+        let workspace = cx.entity().downgrade();
+        let sheet = render_settings_view(SettingsViewProps {
+            credentials,
+            state: &self.settings,
+            palette,
+            handlers: SettingsHandlers {
+                on_select_section: Rc::new({
+                    let workspace = workspace.clone();
+                    move |section, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings_section = section;
+                            this.settings.active_section = section;
+                            cx.notify();
+                        });
+                    }
+                }),
+                on_set_look: Rc::new({
+                    let workspace = workspace.clone();
+                    move |skin, dark, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.set_look(skin, dark, cx);
+                        });
+                    }
+                }),
+                on_toggle_hide_sidebar: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.hide_sidebar_in_chats = enabled;
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                }),
+                on_set_panel: Rc::new({
+                    let workspace = workspace.clone();
+                    move |panel, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| this.set_panel_dock(panel, cx));
+                    }
+                }),
+                on_toggle_launch_at_login: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.set_launch_at_login(enabled, cx);
+                        });
+                    }
+                }),
+                on_toggle_notifications: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.agent_notifications = enabled;
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                }),
+                on_toggle_forge_notifications: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.forge_notifications = enabled;
+                            this.controller.set_forge_notes(enabled);
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                }),
+                on_toggle_node_auto_update: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.node_auto_update = enabled;
+                            this.apply_node_updates(cx);
+                        });
+                    }
+                }),
+                on_toggle_developer: Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.developer = enabled;
+                            this.apply_node_updates(cx);
+                        });
+                    }
+                }),
+                on_toggle_window_restoration: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.window_restoration = enabled;
+                            cx.emit(WorkspaceWindowEvent::Restore(enabled));
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_toggle_zdr_only: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.controller
+                                .update_desktop_setting(DesktopSetting::FlshZdr(enabled));
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_shared: Rc::new({
+                    let controller = self.controller.clone();
+                    move |setting| controller.update_desktop_setting(setting)
+                }),
+                on_shortcuts: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.shortcuts_sheet
+                                .update(cx, |sheet, cx| sheet.open(window, cx));
+                        });
+                    }
+                })),
+                on_machines: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |_, cx| {
+                        let _ = workspace
+                            .update(cx, |this, cx| this.navigate(MainScreen::Machines, cx));
+                    }
+                })),
+                on_language: Some(Rc::new({
+                    let controller = self.controller.clone();
+                    move |language| {
+                        controller.update_desktop_setting(DesktopSetting::Language(language))
+                    }
+                })),
+                on_toggle_push_to_talk: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.push_to_talk = enabled;
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_open_data_folder: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |folder, _, cx| {
+                        if let Err(err) = open_external(&folder.to_string_lossy()) {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.last_error = Some(format!("{err}"));
+                                cx.notify();
+                            });
+                        }
+                    }
+                })),
+                on_plugins: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |_, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let dir = this.controller.paths().root().join("plugins");
+                            let view = cx.new(|cx| crate::plugin_view::PluginView::new(dir, cx));
+                            this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                title: "Plugins".into(),
+                                view: view.into(),
+                                width: PANEL_WIDTH_PX,
+                            });
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_manage: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let skills = this.settings.active_section == SettingsSection::Skills;
+                            let view = cx.new(|cx| {
+                                crate::shared_settings::SharedSettings::new(
+                                    this.controller.clone(),
+                                    skills,
+                                    window,
+                                    cx,
+                                )
+                            });
+                            this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                title: SharedString::from(if skills {
+                                    "Skill libraries"
+                                } else {
+                                    "Agent defaults and routing"
+                                }),
+                                view: view.into(),
+                                width: PANEL_WIDTH_PX,
+                            });
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_sign_in: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let view = cx.new(|cx| {
+                                crate::sign_in_view::SignInView::new(
+                                    this.controller.clone(),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                title: "Agent sign-in".into(),
+                                view: view.into(),
+                                width: PANEL_WIDTH_PX,
+                            });
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_report: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let view = cx.new(|cx| {
+                                crate::report_view::ReportView::new(
+                                    this.controller.clone(),
+                                    window,
+                                    cx,
+                                )
+                            });
+                            this.workspace_dialog = Some(WorkspaceDialog::Panel {
+                                title: "Report a problem".into(),
+                                view: view.into(),
+                                width: PANEL_WIDTH_PX,
+                            });
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_edit_instructions: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            let Some(history) = this.controller.instructions_history() else {
+                                this.last_error =
+                                    Some("Instructions require a live workspace".into());
+                                cx.notify();
+                                return;
+                            };
+                            let text = history
+                                .first()
+                                .map(|(_, text)| text.clone())
+                                .unwrap_or_default();
+                            let input =
+                                cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+                            input.update(cx, |state, cx| state.focus(window, cx));
+                            this.workspace_dialog = Some(WorkspaceDialog::Instructions {
+                                input,
+                                history,
+                                saving: false,
+                                error: None,
+                            });
+                            cx.notify();
+                        });
+                    }
+                })),
+            },
+        });
+
+        div()
+            .id("settings-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.step_back_retaining_forward(NavEntry::Home(HomeTab::Board), window, cx);
+            }))
+            .child(sheet)
+            .into_any_element()
+    }
+
+    fn render_window(
+        &mut self,
+        settings_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.sync_device_stream(window, cx);
         self.sync_side_follows(cx);
         self.slide_sidebar(self.sidebar_hidden(), cx);
@@ -8219,262 +8528,8 @@ impl Render for BeepWorkspace {
                 })),
                 palette: &palette,
             }),
-            MainScreen::Settings => render_settings_view(SettingsViewProps {
-                credentials,
-                state: &self.settings,
-                palette: &palette,
-                handlers: SettingsHandlers {
-                    on_select_section: Rc::new({
-                        let workspace = workspace.clone();
-                        move |section, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings_section = section;
-                                this.settings.active_section = section;
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_set_look: Rc::new({
-                        let workspace = workspace.clone();
-                        move |skin, dark, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.set_look(skin, dark, cx);
-                            });
-                        }
-                    }),
-                    on_toggle_hide_sidebar: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.hide_sidebar_in_chats = enabled;
-                                this.save_preferences(cx);
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_set_panel: Rc::new({
-                        let workspace = workspace.clone();
-                        move |panel, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| this.set_panel_dock(panel, cx));
-                        }
-                    }),
-                    on_toggle_launch_at_login: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.set_launch_at_login(enabled, cx);
-                            });
-                        }
-                    }),
-                    on_toggle_notifications: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.agent_notifications = enabled;
-                                this.save_preferences(cx);
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_toggle_forge_notifications: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.forge_notifications = enabled;
-                                this.controller.set_forge_notes(enabled);
-                                this.save_preferences(cx);
-                                cx.notify();
-                            });
-                        }
-                    }),
-                    on_toggle_node_auto_update: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.node_auto_update = enabled;
-                                this.apply_node_updates(cx);
-                            });
-                        }
-                    }),
-                    on_toggle_developer: Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.developer = enabled;
-                                this.apply_node_updates(cx);
-                            });
-                        }
-                    }),
-                    on_toggle_window_restoration: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.window_restoration = enabled;
-                                cx.emit(WorkspaceWindowEvent::Restore(enabled));
-                                this.save_preferences(cx);
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_toggle_zdr_only: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.controller
-                                    .update_desktop_setting(DesktopSetting::FlshZdr(enabled));
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_toggle_skills_sync: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.controller
-                                    .update_desktop_setting(DesktopSetting::SkillSync(enabled));
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_language: Some(Rc::new({
-                        let controller = self.controller.clone();
-                        move |language| {
-                            controller.update_desktop_setting(DesktopSetting::Language(language))
-                        }
-                    })),
-                    on_toggle_push_to_talk: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |enabled, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                this.settings.push_to_talk = enabled;
-                                this.save_preferences(cx);
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_open_data_folder: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |folder, _, cx| {
-                            if let Err(err) = open_external(&folder.to_string_lossy()) {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.last_error = Some(format!("{err}"));
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    })),
-                    on_plugins: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |_, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let dir = this.controller.paths().root().join("plugins");
-                                let view =
-                                    cx.new(|cx| crate::plugin_view::PluginView::new(dir, cx));
-                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Plugins".into(),
-                                    view: view.into(),
-                                    width: PANEL_WIDTH_PX,
-                                });
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_manage: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let skills =
-                                    this.settings.active_section == SettingsSection::Skills;
-                                let view = cx.new(|cx| {
-                                    crate::shared_settings::SharedSettings::new(
-                                        this.controller.clone(),
-                                        skills,
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: SharedString::from(if skills {
-                                        "Skill libraries"
-                                    } else {
-                                        "Agent defaults and routing"
-                                    }),
-                                    view: view.into(),
-                                    width: PANEL_WIDTH_PX,
-                                });
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_sign_in: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let view = cx.new(|cx| {
-                                    crate::sign_in_view::SignInView::new(
-                                        this.controller.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Agent sign-in".into(),
-                                    view: view.into(),
-                                    width: PANEL_WIDTH_PX,
-                                });
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_report: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let view = cx.new(|cx| {
-                                    crate::report_view::ReportView::new(
-                                        this.controller.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                                this.workspace_dialog = Some(WorkspaceDialog::Panel {
-                                    title: "Report a problem".into(),
-                                    view: view.into(),
-                                    width: PANEL_WIDTH_PX,
-                                });
-                                cx.notify();
-                            });
-                        }
-                    })),
-                    on_edit_instructions: Some(Rc::new({
-                        let workspace = workspace.clone();
-                        move |window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
-                                let Some(history) = this.controller.instructions_history() else {
-                                    this.last_error =
-                                        Some("Instructions require a live workspace".into());
-                                    cx.notify();
-                                    return;
-                                };
-                                let text = history
-                                    .first()
-                                    .map(|(_, text)| text.clone())
-                                    .unwrap_or_default();
-                                let input =
-                                    cx.new(|cx| TextareaState::new(window, cx).default_value(text));
-                                input.update(cx, |state, cx| state.focus(window, cx));
-                                this.workspace_dialog = Some(WorkspaceDialog::Instructions {
-                                    input,
-                                    history,
-                                    saving: false,
-                                    error: None,
-                                });
-                                cx.notify();
-                            });
-                        }
-                    })),
-                },
-            }),
+            // Settings is a sheet over the screen it was opened from.
+            MainScreen::Settings => div().into_any_element(),
         };
 
         let open_project_for_rail = match self.screen {
@@ -8774,6 +8829,9 @@ impl Render for BeepWorkspace {
             root = root.child(self.render_file_context_menu(&menu, window, &palette, cx));
         }
 
+        if settings_open {
+            root = root.child(self.render_settings(window, cx));
+        }
         if self.workspace_dialog.is_some() {
             root = root.child(self.render_workspace_dialog(&palette, cx));
         }
@@ -15267,6 +15325,9 @@ fn apply_mesh_settings(settings: &mut SettingsState, controller: &ControllerHand
         settings.language = saved.language;
         settings.mistral = saved.mistral;
         settings.skills_sync_enabled = saved.skill_sync;
+        settings.project_sync = saved.project_sync;
+        settings.docker_containers = saved.docker_containers;
+        settings.tool_updates = saved.tool_updates;
         settings.openrouter_zdr_only = saved.flsh_zdr.unwrap_or(false);
         settings.instructions_preview = saved.instructions;
     }

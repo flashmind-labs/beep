@@ -1,29 +1,22 @@
-//! Multi-section Beep Settings shell ported from `screens/settings/settings-shell-view.tsx`,
-//! `general-view.tsx`, `agentaccounts-view.tsx`, `providers-view.tsx`, `instructions.tsx`,
-//! `skills-view.tsx`, and `voice.tsx`.
-//!
-//! Renders original Beep's two-column Settings layout: a `218px` left navigation pane
-//! (`Settings` heading, live `"Search settings"` filter with `/` keycap, section items
-//! `General`, `Accounts`, `Providers`, `Instructions`, `Skills`, `Voice`, `Mesh`, and version
-//! footer) beside a right detail pane with a breadcrumb top bar (`esc` keycap) and `.st-group`
-//! cards with crisp uppercase mono headings and single-line setting rows.
+//! The Settings sheet: its pages in groups on the left, the picked page's rows on the right.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
+use beep_controller::controller::DesktopSetting;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FontWeight, Hsla,
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, relative, rgb,
 };
 
 use crate::icons::{self, UiGlyph};
 use crate::theme::{
-    BeepPalette, CTL_HEIGHT_PX, RADIUS_SM, RADIUS_XS, Skin, chrome_font, label, label_size,
-    mono_font, sans_font,
+    BeepPalette, CTL_HEIGHT_PX, RADIUS_MD, RADIUS_SM, RADIUS_XS, Skin, chrome_font, label,
+    label_size, mono_font, sans_font,
 };
 
 /// Fixed height of the Settings right-column top breadcrumb bar (`44px`).
@@ -49,120 +42,115 @@ pub const DEFAULT_VOICE_MODEL_LABEL: &str = "whisper-large-v3-turbo (local)";
 pub enum SettingsSection {
     #[default]
     General,
-    Accounts,
+    Appearance,
+    Computer,
+    Machines,
+    Agents,
+    Voice,
     Credentials,
-    Providers,
     Instructions,
     Skills,
-    Voice,
-    Mesh,
+    Plugins,
 }
 
 impl SettingsSection {
-    /// All settings sections in left-rail display order.
-    pub const ALL: [Self; 8] = [
+    /// The pages in the order the left pane lists them.
+    pub const ALL: [Self; 10] = [
         Self::General,
-        Self::Accounts,
+        Self::Appearance,
+        Self::Computer,
+        Self::Machines,
+        Self::Agents,
+        Self::Voice,
         Self::Credentials,
-        Self::Providers,
         Self::Instructions,
         Self::Skills,
-        Self::Voice,
-        Self::Mesh,
+        Self::Plugins,
     ];
 
-    /// Short title shown in the left category rail and breadcrumb.
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Accounts => "Accounts",
+            Self::Appearance => "Appearance",
+            Self::Computer => "This computer",
+            Self::Machines => "Machines",
+            Self::Agents => "Agents",
+            Self::Voice => "Voice",
             Self::Credentials => "Credentials",
-            Self::Providers => "Providers",
             Self::Instructions => "Instructions",
             Self::Skills => "Skills",
-            Self::Voice => "Voice",
-            Self::Mesh => "Mesh",
+            Self::Plugins => "Plugins",
         }
     }
 
-    /// Descriptive subtitle displayed in the section header bar.
-    pub const fn subtitle(self) -> &'static str {
+    /// The heading a page sits under in the left pane.
+    const fn group(self) -> &'static str {
         match self {
-            Self::General => "Appearance, startup behavior, notifications, and window restoration.",
-            Self::Accounts => {
-                "Connected coding agent harnesses and their default model selections."
-            }
-            Self::Credentials => "Git hosts and API keys, as your machines get them.",
-            Self::Providers => {
-                "API routing, OpenRouter Zero Data Retention policy, and quantizations."
-            }
-            Self::Instructions => {
-                "Your global rules injected into every coding agent session Beep launches."
-            }
-            Self::Skills => {
-                "Installed local and Beep skill packs synchronized across your machines."
-            }
-            Self::Voice => "Local Whisper speech-to-text model status and push-to-talk shortcuts.",
-            Self::Mesh => {
-                "Local mesh storage, embedded desktop node status, and native GPUI runtime."
-            }
+            Self::General | Self::Appearance => "App",
+            Self::Computer | Self::Machines => "Fleet",
+            Self::Agents | Self::Voice | Self::Credentials => "Agents",
+            Self::Instructions | Self::Skills | Self::Plugins => "Extensions",
         }
     }
 
-    /// Search keywords matching `SETTINGS_PAGES` in `settings-nav.ts`.
+    /// The words search also finds a page by.
     const fn search_keywords(self) -> &'static str {
         match self {
-            Self::General => {
-                "skin theme calm linear dark light sidebar conversations appearance startup login autostart notifications restore window"
+            Self::General => "name updates version startup notifications",
+            Self::Appearance => {
+                "skin theme colors calm linear dark light layout panel pane dock right bottom sidebar"
             }
-            Self::Accounts => "agents claude codex antigravity agy pi flsh sign in models",
-            Self::Credentials => "git hosts github forgejo gitea token api keys secrets",
-            Self::Providers => "openrouter zdr zero data retention api routing priority anthropic",
+            Self::Computer => "node data folder storage renderer runtime",
+            Self::Machines => "nodes devices mesh",
+            Self::Agents => {
+                "accounts login sign in models coding agents claude codex antigravity pi flsh openrouter zdr routing"
+            }
+            Self::Voice => "voice speech whisper dictation shortcut push to talk option mic",
+            Self::Credentials => "tokens keys api git hosts github forgejo gitea secrets",
             Self::Instructions => "agents.md claude.md prompt rules global",
             Self::Skills => "skill libraries sync packs",
-            Self::Voice => "whisper speech dictation shortcut push to talk option mic",
-            Self::Mesh => "machines nodes data folder runtime gpui openui plugins",
+            Self::Plugins => "extensions openui",
         }
     }
 
     const fn glyph(self) -> UiGlyph {
         match self {
             Self::General => UiGlyph::Settings,
-            Self::Accounts => UiGlyph::Subagents,
-            Self::Credentials => UiGlyph::Write,
-            Self::Providers => UiGlyph::Terminals,
-            Self::Instructions => UiGlyph::File,
-            Self::Skills => UiGlyph::Artifacts,
-            Self::Voice => UiGlyph::Mic,
-            Self::Mesh => UiGlyph::Changes,
+            Self::Appearance => UiGlyph::Sliders,
+            Self::Computer => UiGlyph::Laptop,
+            Self::Machines => UiGlyph::Machines,
+            Self::Agents => UiGlyph::User,
+            Self::Voice => UiGlyph::Voice,
+            Self::Credentials => UiGlyph::Key,
+            Self::Instructions => UiGlyph::Book,
+            Self::Skills => UiGlyph::Skill,
+            Self::Plugins => UiGlyph::Plugin,
         }
     }
 }
 
-/// Searchable individual setting rows indexed under their owning [`SettingsSection`].
+/// The rows search finds by title, under the page that shows them.
 pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
-    (SettingsSection::General, "Theme"),
-    (SettingsSection::General, "Hide sidebar in conversations"),
     (SettingsSection::General, "Launch at login"),
+    (SettingsSection::General, "Window restoration"),
     (SettingsSection::General, "Coding agent notifications"),
     (SettingsSection::General, "Pull request notifications"),
-    (SettingsSection::General, "Window restoration"),
-    (SettingsSection::Providers, "API routing"),
-    (
-        SettingsSection::Providers,
-        "Flsh · Zero Data Retention (ZDR)",
-    ),
-    (SettingsSection::Providers, "Quantizations"),
-    (SettingsSection::Instructions, "Instructions file"),
-    (SettingsSection::Skills, "Sync coding agent skills"),
+    (SettingsSection::General, "Docker containers in Running"),
+    (SettingsSection::General, "Sync coding agent skills"),
+    (SettingsSection::General, "Project sync"),
+    (SettingsSection::General, "Update tools automatically"),
+    (SettingsSection::General, "Update machines automatically"),
+    (SettingsSection::General, "Developer mode"),
+    (SettingsSection::General, "Keyboard shortcuts"),
+    (SettingsSection::General, "Report a problem"),
+    (SettingsSection::Appearance, "Theme"),
+    (SettingsSection::Appearance, "Session panel"),
+    (SettingsSection::Appearance, "Hide sidebar in conversations"),
+    (SettingsSection::Computer, "Data folder"),
+    (SettingsSection::Agents, "Zero Data Retention (ZDR)"),
+    (SettingsSection::Agents, "Agent defaults and routing"),
     (SettingsSection::Voice, "Dictation model"),
     (SettingsSection::Voice, "Push-to-talk dictation"),
-    (SettingsSection::Voice, "Push-to-talk shortcut"),
-    (SettingsSection::Mesh, "Data folder"),
-    (SettingsSection::Mesh, "Local node status"),
-    (SettingsSection::Mesh, "Mesh machines"),
-    (SettingsSection::Mesh, "GPUI backend"),
-    (SettingsSection::Mesh, "Plugin UI policy"),
 ];
 
 /// Summary row for a connected coding harness shown under `Accounts`.
@@ -215,6 +203,9 @@ pub struct SettingsState {
     pub language: Option<String>,
     pub mistral: bool,
     pub skills_sync_enabled: bool,
+    pub project_sync: bool,
+    pub docker_containers: bool,
+    pub tool_updates: bool,
     pub skills: Vec<SkillPackSummary>,
     pub voice_model_label: String,
     pub voice_model_ready: bool,
@@ -251,6 +242,9 @@ impl SettingsState {
             language: None,
             mistral: false,
             skills_sync_enabled: false,
+            project_sync: false,
+            docker_containers: true,
+            tool_updates: true,
             skills: Vec::new(),
             voice_model_label: DEFAULT_VOICE_MODEL_LABEL.to_owned(),
             voice_model_ready: true,
@@ -323,7 +317,10 @@ pub struct SettingsHandlers {
     pub on_toggle_developer: SettingsToggleCallback,
     pub on_toggle_window_restoration: Option<SettingsToggleCallback>,
     pub on_toggle_zdr_only: Option<SettingsToggleCallback>,
-    pub on_toggle_skills_sync: Option<SettingsToggleCallback>,
+    /// Saves a choice every machine shares.
+    pub on_shared: Rc<dyn Fn(DesktopSetting)>,
+    pub on_shortcuts: Option<SettingsAction>,
+    pub on_machines: Option<SettingsAction>,
     pub on_language: Option<Rc<dyn Fn(Option<String>)>>,
     pub on_toggle_push_to_talk: Option<SettingsToggleCallback>,
     pub on_open_data_folder: Option<SettingsOpenPathCallback>,
@@ -349,7 +346,9 @@ impl SettingsHandlers {
             on_toggle_developer: Rc::new(|_, _, _| {}),
             on_toggle_window_restoration: None,
             on_toggle_zdr_only: None,
-            on_toggle_skills_sync: None,
+            on_shared: Rc::new(|_| {}),
+            on_shortcuts: None,
+            on_machines: None,
             on_language: None,
             on_toggle_push_to_talk: None,
             on_open_data_folder: None,
@@ -428,45 +427,45 @@ fn filter_settings_nav_entries(query: &str) -> Vec<SettingsNavEntry> {
     entries
 }
 
-/// Renders original Beep's two-column Settings shell (`218px` left navigation column + right detail column).
+/// The Settings sheet: the pages on the left, the picked one on the right.
 pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
     let palette = *props.palette;
     let state = props.state;
 
-    let connected_accounts = state.accounts.iter().filter(|a| a.connected).count();
     let left_nav = SettingsNavColumn {
         active_section: state.active_section,
-        connected_accounts,
-        skills_count: state.skills.len(),
-        machines_count: state.machines_count,
-        version_label: format!("Beep desktop · {}", state.gpui_backend),
         palette,
         on_select: Rc::clone(&props.handlers.on_select_section),
     };
-
-    let right_header = render_right_header(state.active_section, &palette);
-    let section_body =
-        render_active_section_pane(state, &palette, &props.handlers, props.credentials);
-
     let right_column = div()
         .flex_1()
         .min_w_0()
         .min_h_0()
         .h_full()
-        .bg(palette.sheet)
         .flex()
         .flex_col()
-        .child(right_header)
-        .child(section_body);
+        .child(render_right_header(state.active_section, &palette))
+        .child(render_active_section_pane(
+            state,
+            &palette,
+            &props.handlers,
+            props.credentials,
+        ));
 
     div()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .bg(palette.sheet)
-        .flex()
-        .flex_row()
+        .id("settings-sheet")
+        .occlude()
+        .w(px(1040.0))
+        .max_w(relative(0.92))
+        .h(px(720.0))
+        .max_h(relative(0.88))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(palette.fg.opacity(0.16))
+        .bg(palette.bg_base)
+        .shadow_lg()
         .overflow_hidden()
+        .flex()
         .child(left_nav)
         .child(right_column)
         .into_any_element()
@@ -475,10 +474,6 @@ pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
 struct SettingsNavViewState {
     input: Entity<InputState>,
     active_section: SettingsSection,
-    connected_accounts: usize,
-    skills_count: usize,
-    machines_count: usize,
-    version_label: String,
     palette: BeepPalette,
     on_select: SelectSettingsSectionCallback,
     _sub: Subscription,
@@ -519,10 +514,6 @@ impl SettingsNavViewState {
         Self {
             input,
             active_section: col.active_section,
-            connected_accounts: col.connected_accounts,
-            skills_count: col.skills_count,
-            machines_count: col.machines_count,
-            version_label: col.version_label.clone(),
             palette: col.palette,
             on_select: Rc::clone(&col.on_select),
             _sub: sub,
@@ -542,7 +533,7 @@ impl Render for SettingsNavViewState {
             .mb(px(10.0))
             .font_family(sans_font())
             .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(15.0))
+            .text_size(px(14.0))
             .text_color(palette.fg)
             .child("Settings");
 
@@ -579,6 +570,7 @@ impl Render for SettingsNavViewState {
         }
 
         let mut pages = div().w_full().flex().flex_col().gap(px(2.0));
+        let mut last_group = None;
 
         if entries.is_empty() {
             pages = pages.child(
@@ -594,6 +586,20 @@ impl Render for SettingsNavViewState {
             for entry in entries {
                 match entry {
                     SettingsNavEntry::Section(section) => {
+                        if !searching && last_group != Some(section.group()) {
+                            pages = pages.child(
+                                div()
+                                    .px(px(10.0))
+                                    .pt(px(if last_group.is_none() { 2.0 } else { 12.0 }))
+                                    .pb(px(4.0))
+                                    .font_family(chrome_font())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(label_size()))
+                                    .text_color(palette.dim)
+                                    .child(label(section.group())),
+                            );
+                            last_group = Some(section.group());
+                        }
                         let active = !searching && section == self.active_section;
                         let cb = Rc::clone(&self.on_select);
                         let input = self.input.clone();
@@ -601,19 +607,6 @@ impl Render for SettingsNavViewState {
                             "settings-nav-{}",
                             section.label().to_ascii_lowercase()
                         )));
-
-                        let badge: Option<String> = match section {
-                            SettingsSection::Accounts if self.connected_accounts > 0 => {
-                                Some(self.connected_accounts.to_string())
-                            }
-                            SettingsSection::Skills if self.skills_count > 0 => {
-                                Some(self.skills_count.to_string())
-                            }
-                            SettingsSection::Mesh if self.machines_count > 0 => {
-                                Some(self.machines_count.to_string())
-                            }
-                            _ => None,
-                        };
 
                         let active_bg = palette.selection();
                         let icon_color = if active { palette.fg } else { palette.muted };
@@ -623,10 +616,10 @@ impl Render for SettingsNavViewState {
                             palette.fg.opacity(0.86)
                         };
 
-                        let mut row = div()
+                        let row = div()
                             .id(item_id)
                             .w_full()
-                            .py(px(6.0))
+                            .py(px(4.0))
                             .px(px(10.0))
                             .rounded(px(RADIUS_XS))
                             .bg(if active {
@@ -657,22 +650,6 @@ impl Render for SettingsNavViewState {
                                     .text_color(label_color)
                                     .child(section.label()),
                             );
-
-                        if let Some(count) = badge {
-                            row = row.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded_full()
-                                    .bg(palette.dark_tint(0.07, palette.bg_elevated))
-                                    .font_family(chrome_font())
-                                    .text_size(px(10.5))
-                                    .line_height(px(16.0))
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(count)),
-                            );
-                        }
 
                         pages = pages.child(row);
                     }
@@ -733,7 +710,7 @@ impl Render for SettingsNavViewState {
             .font_family(sans_font())
             .text_size(px(11.5))
             .text_color(palette.muted)
-            .child(SharedString::from(self.version_label.clone()));
+            .child(concat!("Beep desktop ", env!("CARGO_PKG_VERSION")));
 
         div()
             .w(px(SETTINGS_RAIL_WIDTH_PX))
@@ -741,9 +718,7 @@ impl Render for SettingsNavViewState {
             .h_full()
             .py(px(14.0))
             .px(px(8.0))
-            .bg(palette.dark_tint(0.014, palette.bg_sidebar))
-            .border_r_1()
-            .border_color(palette.border)
+            .bg(palette.frame.opacity(0.6))
             .flex()
             .flex_col()
             .child(title)
@@ -763,10 +738,6 @@ impl Render for SettingsNavViewState {
 #[derive(IntoElement)]
 struct SettingsNavColumn {
     active_section: SettingsSection,
-    connected_accounts: usize,
-    skills_count: usize,
-    machines_count: usize,
-    version_label: String,
     palette: BeepPalette,
     on_select: SelectSettingsSectionCallback,
 }
@@ -778,10 +749,6 @@ impl RenderOnce for SettingsNavColumn {
         });
         nav.update(cx, |view, _| {
             view.active_section = self.active_section;
-            view.connected_accounts = self.connected_accounts;
-            view.skills_count = self.skills_count;
-            view.machines_count = self.machines_count;
-            view.version_label = self.version_label;
             view.palette = self.palette;
             view.on_select = self.on_select;
         });
@@ -812,39 +779,21 @@ fn render_right_header(active_section: SettingsSection, palette: &BeepPalette) -
         .w_full()
         .px(px(24.0))
         .pt(px(14.0))
-        .pb(px(12.0))
-        .bg(palette.sheet)
-        .border_b_1()
-        .border_color(palette.border)
+        .pb(px(6.0))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(12.0))
         .child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_baseline()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.0))
-                        .text_color(palette.fg)
-                        .child(active_section.label()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(sans_font())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.0))
-                        .text_color(palette.muted)
-                        .child(active_section.subtitle()),
-                ),
+            div().min_w_0().flex().items_baseline().gap(px(10.0)).child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(sans_font())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.0))
+                    .text_color(palette.fg)
+                    .child(active_section.label()),
+            ),
         )
         .child(render_kbd_chip("esc", palette))
         .into_any_element()
@@ -858,13 +807,18 @@ fn render_active_section_pane(
 ) -> AnyElement {
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
-        SettingsSection::Accounts => render_accounts_section(state, palette, handlers),
+        SettingsSection::Appearance => render_appearance_section(state, palette, handlers),
+        SettingsSection::Computer => render_computer_section(state, palette, handlers),
+        SettingsSection::Machines => render_machines_section(state, palette, handlers),
+        SettingsSection::Agents => sections([
+            render_accounts_section(state, palette, handlers),
+            render_providers_section(state, palette, handlers),
+        ]),
+        SettingsSection::Voice => render_voice_section(state, palette, handlers),
         SettingsSection::Credentials => div().children(credentials).into_any_element(),
-        SettingsSection::Providers => render_providers_section(state, palette, handlers),
         SettingsSection::Instructions => render_instructions_section(state, palette, handlers),
         SettingsSection::Skills => render_skills_section(state, palette, handlers),
-        SettingsSection::Voice => render_voice_section(state, palette, handlers),
-        SettingsSection::Mesh => render_mesh_section(state, palette, handlers),
+        SettingsSection::Plugins => render_plugins_section(state, palette, handlers),
     };
 
     let column = div()
@@ -888,148 +842,289 @@ fn render_active_section_pane(
         .into_any_element()
 }
 
-fn render_general_section(
-    state: &SettingsState,
-    palette: &BeepPalette,
-    handlers: &SettingsHandlers,
-) -> AnyElement {
-    let restore_cb: SettingsToggleCallback = handlers
-        .on_toggle_window_restoration
-        .clone()
-        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
-
-    let appearance_rows = [
-        render_look_row(state, palette, Rc::clone(&handlers.on_set_look)),
-        render_switch_row(
-            "settings-hide-sidebar",
-            "Hide sidebar in conversations",
-            "A conversation has the whole window. The button beside its title brings the left column back.",
-            state.hide_sidebar_in_chats,
-            palette,
-            Rc::clone(&handlers.on_toggle_hide_sidebar),
-        ),
-        render_panel_row(state.panel, palette, Rc::clone(&handlers.on_set_panel)),
-    ];
-
-    let mut report = div()
-        .id("report-problem")
-        .text_color(palette.accent)
-        .child("Review diagnostics");
-    if let Some(open) = handlers.on_report.clone() {
-        report = report
-            .cursor_pointer()
-            .on_click(move |_, window, cx| open(window, cx));
-    }
-    let report_rows = [render_row_shell(
-        "Report a problem",
-        "Inspect diagnostic files before sending them to Beep.",
-        report.into_any_element(),
-        palette,
-    )];
-    let startup_rows = [
-        render_switch_row(
-            "settings-launch-at-login",
-            "Launch at login",
-            "Keep Beep in the tray after a restart.",
-            state.launch_at_login,
-            palette,
-            Rc::clone(&handlers.on_toggle_launch_at_login),
-        ),
-        render_switch_row(
-            "settings-window-restoration",
-            "Window restoration",
-            "Restore open projects, conversations and window positions on launch.",
-            state.window_restoration,
-            palette,
-            restore_cb,
-        ),
-    ];
-
-    let notification_rows = [
-        render_switch_row(
-            "settings-agent-notifications",
-            "Coding agent notifications",
-            if state.agent_notifications {
-                "When a coding agent asks something or finishes a turn."
-            } else {
-                "Coding agents only show under Waiting."
-            },
-            state.agent_notifications,
-            palette,
-            Rc::clone(&handlers.on_toggle_notifications),
-        ),
-        render_switch_row(
-            "settings-forge-notifications",
-            "Pull request notifications",
-            if state.forge_notifications {
-                "When someone asks for your review or assigns you a pull request or issue."
-            } else {
-                "Review requests and assignments only show on Home."
-            },
-            state.forge_notifications,
-            palette,
-            Rc::clone(&handlers.on_toggle_forge_notifications),
-        ),
-    ];
-
-    let update_rows = [
-        render_switch_row(
-            "settings-node-auto-update",
-            "Update machines automatically",
-            if state.node_auto_update {
-                "Each machine updates beep-node when it is seen online, after its agents finish their turns"
-            } else {
-                "A notification says when a machine is behind"
-            },
-            state.node_auto_update,
-            palette,
-            Rc::clone(&handlers.on_toggle_node_auto_update),
-        ),
-        render_switch_row(
-            "settings-developer-mode",
-            "Developer mode",
-            if state.developer {
-                "Updates to every release, patches included"
-            } else {
-                "Updates to minor releases only"
-            },
-            state.developer,
-            palette,
-            Rc::clone(&handlers.on_toggle_developer),
-        ),
-    ];
-
+fn sections(groups: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(16.0))
-        .child(render_st_group(
-            "Appearance",
-            setting_rows(appearance_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Support",
-            setting_rows(report_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Startup",
-            setting_rows(startup_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Notifications",
-            setting_rows(notification_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Updates",
-            setting_rows(update_rows, palette),
-            palette,
-        ))
+        .children(groups)
         .into_any_element()
+}
+
+/// A row's button. It does nothing without an action.
+fn render_action(
+    id: &'static str,
+    name: &'static str,
+    palette: &BeepPalette,
+    action: Option<SettingsAction>,
+) -> AnyElement {
+    let palette = *palette;
+    let button = div()
+        .id(id)
+        .h(px(CTL_HEIGHT_PX))
+        .px(px(10.0))
+        .rounded(px(RADIUS_SM))
+        .bg(palette.fg.opacity(0.07))
+        .flex()
+        .items_center()
+        .font_family(chrome_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(11.5))
+        .text_color(palette.fg)
+        .child(name);
+
+    match action {
+        Some(action) => button
+            .cursor_pointer()
+            .hover(move |s| s.bg(palette.fg.opacity(0.13)))
+            .on_click(move |_, window, cx| action(window, cx))
+            .into_any_element(),
+        None => button.opacity(0.5).into_any_element(),
+    }
+}
+
+/// A switch for a choice every machine shares.
+fn render_shared_switch(
+    id: &'static str,
+    title: &str,
+    [on, off]: [&str; 2],
+    enabled: bool,
+    setting: fn(bool) -> DesktopSetting,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
+    let save = Rc::clone(&handlers.on_shared);
+
+    render_switch_row(
+        id,
+        title,
+        if enabled { on } else { off },
+        enabled,
+        palette,
+        Rc::new(move |enabled, _, _| save(setting(enabled))),
+    )
+}
+
+fn render_general_section(
+    state: &SettingsState,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
+    let restore: SettingsToggleCallback = handlers
+        .on_toggle_window_restoration
+        .clone()
+        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
+    let group =
+        |title: &str, rows: Vec<AnyElement>| render_st_group(title, setting_rows(rows), palette);
+
+    sections([
+        group(
+            "Startup",
+            vec![
+                render_switch_row(
+                    "settings-launch-at-login",
+                    "Launch at login",
+                    "Keep Beep in the tray after a restart",
+                    state.launch_at_login,
+                    palette,
+                    Rc::clone(&handlers.on_toggle_launch_at_login),
+                ),
+                render_switch_row(
+                    "settings-window-restoration",
+                    "Window restoration",
+                    "Reopen your projects and conversations where they were",
+                    state.window_restoration,
+                    palette,
+                    restore,
+                ),
+            ],
+        ),
+        group(
+            "Notifications",
+            vec![
+                render_switch_row(
+                    "settings-agent-notifications",
+                    "Coding agent notifications",
+                    if state.agent_notifications {
+                        "When a coding agent asks something or finishes a turn"
+                    } else {
+                        "Coding agents only show under Waiting"
+                    },
+                    state.agent_notifications,
+                    palette,
+                    Rc::clone(&handlers.on_toggle_notifications),
+                ),
+                render_switch_row(
+                    "settings-forge-notifications",
+                    "Pull request notifications",
+                    if state.forge_notifications {
+                        "When someone asks for your review or assigns you a pull request or issue"
+                    } else {
+                        "Review requests and assignments only show on Home"
+                    },
+                    state.forge_notifications,
+                    palette,
+                    Rc::clone(&handlers.on_toggle_forge_notifications),
+                ),
+            ],
+        ),
+        group(
+            "Sessions",
+            vec![
+                render_shared_switch(
+                    "settings-docker",
+                    "Docker containers in Running",
+                    [
+                        "Sessions list the containers their agent starts, with their ports. Applies to new sessions.",
+                        "Sessions list only their own processes. Applies to new sessions.",
+                    ],
+                    state.docker_containers,
+                    DesktopSetting::DockerContainers,
+                    palette,
+                    handlers,
+                ),
+                render_shared_switch(
+                    "settings-skills-sync",
+                    "Sync coding agent skills",
+                    [
+                        "Keep your coding agent skills in sync across your machines.",
+                        "Skill syncing is paused on all your machines. Existing files stay in place.",
+                    ],
+                    state.skills_sync_enabled,
+                    DesktopSetting::SkillSync,
+                    palette,
+                    handlers,
+                ),
+            ],
+        ),
+        group(
+            "Files",
+            vec![render_shared_switch(
+                "settings-project-sync",
+                "Project sync",
+                [
+                    "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place.",
+                    "Paused for every project on all machines. Turn on to reconcile your projects.",
+                ],
+                state.project_sync,
+                DesktopSetting::ProjectSync,
+                palette,
+                handlers,
+            )],
+        ),
+        group(
+            "Updates",
+            vec![
+                render_shared_switch(
+                    "settings-tool-updates",
+                    "Update tools automatically",
+                    [
+                        "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines.",
+                        "Every tool update waits for you on Machines.",
+                    ],
+                    state.tool_updates,
+                    DesktopSetting::ToolUpdates,
+                    palette,
+                    handlers,
+                ),
+                render_switch_row(
+                    "settings-node-auto-update",
+                    "Update machines automatically",
+                    if state.node_auto_update {
+                        "Each machine updates beep-node when it is seen online, after its agents finish their turns"
+                    } else {
+                        "A notification says when a machine is behind"
+                    },
+                    state.node_auto_update,
+                    palette,
+                    Rc::clone(&handlers.on_toggle_node_auto_update),
+                ),
+                render_switch_row(
+                    "settings-developer-mode",
+                    "Developer mode",
+                    if state.developer {
+                        "Updates to every release, patches included"
+                    } else {
+                        "Updates to minor releases only"
+                    },
+                    state.developer,
+                    palette,
+                    Rc::clone(&handlers.on_toggle_developer),
+                ),
+            ],
+        ),
+        group(
+            "Help",
+            vec![
+                render_row_shell(
+                    "Keyboard shortcuts",
+                    "Every shortcut, by where it works",
+                    render_action(
+                        "open-shortcuts",
+                        "Show…",
+                        palette,
+                        handlers.on_shortcuts.clone(),
+                    ),
+                    palette,
+                ),
+                render_row_shell(
+                    "Report a problem",
+                    "Collect logs from your machines and send them to us",
+                    render_action(
+                        "report-problem",
+                        "Report…",
+                        palette,
+                        handlers.on_report.clone(),
+                    ),
+                    palette,
+                ),
+            ],
+        ),
+    ])
+}
+
+fn render_appearance_section(
+    state: &SettingsState,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
+    setting_rows([
+        render_look_row(state, palette, Rc::clone(&handlers.on_set_look)),
+        render_panel_row(state.panel, palette, Rc::clone(&handlers.on_set_panel)),
+        render_switch_row(
+            "settings-hide-sidebar",
+            "Hide sidebar in conversations",
+            "A conversation you open gets the whole window",
+            state.hide_sidebar_in_chats,
+            palette,
+            Rc::clone(&handlers.on_toggle_hide_sidebar),
+        ),
+    ])
+}
+
+fn render_machines_section(
+    state: &SettingsState,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
+    let linked = match state.machines_count {
+        0 => "None linked yet".to_owned(),
+        1 => "1 machine linked".to_owned(),
+        count => format!("{count} machines linked"),
+    };
+
+    setting_rows([render_row_shell(
+        "Your machines",
+        &linked,
+        render_action(
+            "open-machines",
+            "Show…",
+            palette,
+            handlers.on_machines.clone(),
+        ),
+        palette,
+    )])
 }
 
 fn render_accounts_section(
@@ -1043,13 +1138,7 @@ fn render_accounts_section(
         rows.push(render_row_shell(
             "Machine sign-in",
             "Use an agent’s sign-in flow on a connected computer.",
-            div()
-                .id("machine-sign-in")
-                .cursor_pointer()
-                .text_color(palette.accent)
-                .child("Sign in")
-                .on_click(move |_, window, cx| open(window, cx))
-                .into_any_element(),
+            render_action("machine-sign-in", "Sign in…", palette, Some(open)),
             palette,
         ));
     }
@@ -1124,11 +1213,7 @@ fn render_accounts_section(
         ));
     }
 
-    render_st_group(
-        "Coding agent accounts",
-        setting_rows(rows, palette),
-        palette,
-    )
+    render_st_group("Coding agent accounts", setting_rows(rows), palette)
 }
 
 fn render_providers_section(
@@ -1193,17 +1278,11 @@ fn render_providers_section(
         rows.push(render_row_shell(
             "Agent defaults and routing",
             "Choose default models, sorting and allowed precisions.",
-            div()
-                .id("edit-routing")
-                .cursor_pointer()
-                .text_color(palette.accent)
-                .child("Edit")
-                .on_click(move |_, window, cx| open(window, cx))
-                .into_any_element(),
+            render_action("edit-routing", "Edit…", palette, Some(open)),
             palette,
         ));
     }
-    render_st_group("OpenRouter & routing", setting_rows(rows, palette), palette)
+    render_st_group("OpenRouter & routing", setting_rows(rows), palette)
 }
 
 fn render_instructions_section(
@@ -1211,25 +1290,24 @@ fn render_instructions_section(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
-    let mut edit = div()
-        .id("edit-instructions")
-        .text_color(palette.accent)
-        .child("Edit and view history");
-    if let Some(open) = handlers.on_edit_instructions.clone() {
-        edit = edit
-            .cursor_pointer()
-            .on_click(move |_, window, cx| open(window, cx));
-    }
+    let edit = render_action(
+        "edit-instructions",
+        "Open…",
+        palette,
+        handlers.on_edit_instructions.clone(),
+    );
     let path_rows = [render_row_shell(
         "Global instructions",
-        "Shared with agents alongside repository rules.",
-        edit.into_any_element(),
+        "One text for every coding agent, with its versions, written into each agent's file on your machines",
+        edit,
         palette,
     )];
 
     let preview_box = div()
         .w_full()
+        .mt(px(4.0))
         .p(px(12.0))
+        .rounded(px(RADIUS_SM))
         .bg(palette.code_background())
         .font_family(mono_font())
         .font_weight(FontWeight::NORMAL)
@@ -1251,7 +1329,7 @@ fn render_instructions_section(
         .gap(px(16.0))
         .child(render_st_group(
             "Your rules for every agent",
-            setting_rows(path_rows, palette),
+            setting_rows(path_rows),
             palette,
         ))
         .child(render_st_group(
@@ -1267,36 +1345,12 @@ fn render_skills_section(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
-    let sync_cb: SettingsToggleCallback = handlers
-        .on_toggle_skills_sync
-        .clone()
-        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
-
-    let sync_rows = [render_switch_row(
-        "settings-skills-sync",
-        "Sync coding agent skills",
-        if state.skills_sync_enabled {
-            "Keep your coding agent skills in sync across your machines."
-        } else {
-            "Skill syncing is paused on all your machines. Existing files stay in place."
-        },
-        state.skills_sync_enabled,
-        palette,
-        sync_cb,
-    )];
-
     let mut skill_rows = Vec::new();
     if let Some(open) = handlers.on_manage.clone() {
         skill_rows.push(render_row_shell(
             "Manage libraries",
             "Add repositories and choose which skills to install.",
-            div()
-                .id("manage-skills")
-                .cursor_pointer()
-                .text_color(palette.accent)
-                .child("Manage")
-                .on_click(move |_, window, cx| open(window, cx))
-                .into_any_element(),
+            render_action("manage-skills", "Manage…", palette, Some(open)),
             palette,
         ));
     }
@@ -1309,22 +1363,7 @@ fn render_skills_section(
         ));
     }
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(render_st_group(
-            "Skill sync",
-            setting_rows(sync_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Skill libraries",
-            setting_rows(skill_rows, palette),
-            palette,
-        ))
-        .into_any_element()
+    setting_rows(skill_rows)
 }
 
 fn render_voice_section(
@@ -1536,90 +1575,64 @@ fn render_voice_section(
         ),
     ];
 
-    render_st_group("Dictation", setting_rows(dictation_rows, palette), palette)
+    render_st_group("Dictation", setting_rows(dictation_rows), palette)
 }
 
-fn render_mesh_section(
+fn render_computer_section(
     state: &SettingsState,
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
-    let machines_value = if state.machines_count == 1 {
-        "1 paired machine".to_owned()
-    } else {
-        format!("{} paired machines", state.machines_count)
-    };
-
-    let mesh_rows = [
-        render_path_row(
-            "settings-open-data-folder",
-            "Data folder",
-            "Local mesh keys, replicated state store, and cached logs.",
-            &state.data_folder,
-            palette,
-            handlers.on_open_data_folder.clone(),
-        ),
+    setting_rows([
         render_static_value_row(
-            "Local node status",
-            "Signed iroh mesh membership and embedded desktop agent host.",
+            "Beep on this computer",
+            "Runs coding agents here and shares this computer's projects",
             &state.local_node_status,
             false,
             palette,
         ),
-        render_row_shell(
-            "Mesh machines",
-            "Paired desktops, phones, and Linux/macOS compute nodes.",
-            render_mono_pill(&machines_value, palette),
+        render_path_row(
+            "settings-open-data-folder",
+            "Data folder",
+            "Keys, saved state and logs",
+            &state.data_folder,
             palette,
+            handlers.on_open_data_folder.clone(),
         ),
-    ];
-
-    let mut runtime_rows = vec![
         render_row_shell(
-            "GPUI backend",
-            "Native GPU renderer and component kit version.",
+            "Renderer",
+            "Draws the window on the GPU",
             render_mono_pill(&state.gpui_backend, palette),
             palette,
         ),
+    ])
+}
+
+fn render_plugins_section(
+    state: &SettingsState,
+    palette: &BeepPalette,
+    handlers: &SettingsHandlers,
+) -> AnyElement {
+    setting_rows([
+        render_row_shell(
+            "Plugins",
+            "Install a local plugin or open one you have",
+            render_action(
+                "manage-plugins",
+                "Manage…",
+                palette,
+                handlers.on_plugins.clone(),
+            ),
+            palette,
+        ),
         render_static_value_row(
-            "Plugin UI policy",
-            "Declarative extension rendering policy.",
+            "What a plugin can draw",
+            "Plugins describe their views; Beep draws them",
             &state.plugin_ui_policy,
             false,
             palette,
         ),
-    ];
-
-    if let Some(open) = handlers.on_plugins.clone() {
-        runtime_rows.push(render_row_shell(
-            "Plugins",
-            "Review and install a local plugin or open an installed view.",
-            div()
-                .id("manage-plugins")
-                .cursor_pointer()
-                .text_color(palette.accent)
-                .child("Manage")
-                .on_click(move |_, window, cx| open(window, cx))
-                .into_any_element(),
-            palette,
-        ));
-    }
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .child(render_st_group(
-            "Mesh & storage",
-            setting_rows(mesh_rows, palette),
-            palette,
-        ))
-        .child(render_st_group(
-            "Runtime",
-            setting_rows(runtime_rows, palette),
-            palette,
-        ))
-        .into_any_element()
+    ])
 }
 
 fn render_mono_pill(text: &str, palette: &BeepPalette) -> AnyElement {
@@ -1639,52 +1652,30 @@ fn render_mono_pill(text: &str, palette: &BeepPalette) -> AnyElement {
         .into_any_element()
 }
 
-fn setting_rows(rows: impl IntoIterator<Item = AnyElement>, palette: &BeepPalette) -> AnyElement {
-    let mut list = div().w_full().flex().flex_col();
-    for (index, row) in rows.into_iter().enumerate() {
-        if index != 0 {
-            list = list.child(div().w_full().h(px(1.0)).flex_shrink_0().bg(palette.border));
-        }
-        list = list.child(row);
-    }
-    list.into_any_element()
-}
-
-fn render_st_group(title: &str, body: AnyElement, palette: &BeepPalette) -> AnyElement {
-    let mut card = div()
-        .w_full()
-        .rounded(px(RADIUS_SM))
-        .bg(palette.bg_surface)
-        .border_1()
-        .border_color(palette.card_border())
-        .overflow_hidden();
-
-    if palette.dark {
-        card = card.child(
-            div()
-                .w_full()
-                .h(px(1.0))
-                .bg(Hsla::from(rgb(0xFFFFFF)).opacity(0.045)),
-        );
-    }
-
-    card = card.child(body);
-
+fn setting_rows(rows: impl IntoIterator<Item = AnyElement>) -> AnyElement {
     div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .children(rows)
+        .into_any_element()
+}
+
+fn render_st_group(title: &str, body: AnyElement, palette: &BeepPalette) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
         .child(
             div()
-                .px(px(2.0))
                 .font_family(chrome_font())
                 .font_weight(FontWeight::MEDIUM)
                 .text_size(px(label_size()))
                 .text_color(palette.dim)
                 .child(label(title)),
         )
-        .child(card)
+        .child(body)
         .into_any_element()
 }
 
@@ -1963,9 +1954,7 @@ fn render_row_with_leading(
     let palette = *palette;
     let mut row = div()
         .w_full()
-        .py(px(10.0))
-        .px(px(14.0))
-        .hover(move |s| s.bg(palette.dark_tint(0.02, palette.bg_hover)))
+        .py(px(6.0))
         .flex()
         .items_center()
         .justify_between()
@@ -2083,19 +2072,20 @@ mod tests {
     }
 
     #[test]
-    fn lists_all_eight_sections_and_five_harnesses() {
-        assert_eq!(SettingsSection::ALL.len(), 8);
+    fn lists_the_pages_and_five_harnesses() {
         assert_eq!(
             SettingsSection::ALL.map(SettingsSection::label),
             [
                 "General",
-                "Accounts",
+                "Appearance",
+                "This computer",
+                "Machines",
+                "Agents",
+                "Voice",
                 "Credentials",
-                "Providers",
                 "Instructions",
                 "Skills",
-                "Voice",
-                "Mesh",
+                "Plugins",
             ]
         );
 
@@ -2110,14 +2100,14 @@ mod tests {
     #[test]
     fn filters_settings_nav_by_section_row_title_and_keywords() {
         let all = filter_settings_nav_entries("");
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), SettingsSection::ALL.len());
 
         let zdr = filter_settings_nav_entries("zdr");
         assert!(zdr.contains(&SettingsNavEntry::SettingRow {
-            section: SettingsSection::Providers,
-            title: "Flsh · Zero Data Retention (ZDR)",
+            section: SettingsSection::Agents,
+            title: "Zero Data Retention (ZDR)",
         }));
-        assert!(zdr.contains(&SettingsNavEntry::Section(SettingsSection::Providers)));
+        assert!(zdr.contains(&SettingsNavEntry::Section(SettingsSection::Agents)));
 
         let whisper = filter_settings_nav_entries("dictation model");
         assert!(whisper.contains(&SettingsNavEntry::SettingRow {
