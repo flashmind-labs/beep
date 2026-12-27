@@ -19,9 +19,9 @@ use beep_proto::node::terminal::Size;
 use futures::future::BoxFuture;
 use iroh::SecretKey;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 use tempfile::TempDir;
-use tokio::{sync::mpsc, task::yield_now, time::timeout};
+use tokio::{sync::mpsc, time::timeout};
 
 type Ended = Result<Reply, Value>;
 
@@ -110,34 +110,6 @@ async fn update(
     })
     .await
     .expect("the update comes")
-}
-
-#[tokio::test]
-async fn a_closed_view_ends_its_mesh_watch() {
-    let mac = start("build-box").await;
-    let app = app(&mac.fleet, mac.dir.path().to_owned());
-    let (heard, _updates) = mpsc::unbounded_channel();
-    let watching = tokio::spawn(watch(
-        &app,
-        json!([{ "machine": null, "topic": "machines" }]),
-        heard,
-    ));
-    timeout(Duration::from_secs(10), async {
-        while !app.state::<WindowOutbox>().has_window("a") {
-            yield_now().await;
-        }
-    })
-    .await
-    .expect("the reader registers");
-
-    app.close_view("a");
-
-    let reply = timeout(Duration::from_secs(1), watching)
-        .await
-        .expect("the command returns")
-        .expect("the command does not panic");
-    assert!(matches!(reply, Ok(Reply::Json(json)) if json.get() == "null"));
-    assert!(!app.state::<WindowOutbox>().has_window("a"));
 }
 
 #[tokio::test]

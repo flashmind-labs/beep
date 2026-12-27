@@ -1,6 +1,7 @@
 //! A terminal whose reader falls behind, on the node of this computer.
 //!
-//! A test binary of its own, as `terminal_output.rs` says.
+//! A test binary of its own: the node's terminals are one per process, and they stop with
+//! the runtime that first used them.
 
 #![cfg(all(unix, desktop))]
 

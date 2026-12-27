@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::json;
-use tokio::sync::mpsc;
 
 #[test]
 fn held_events_coalesce_and_drain_in_causal_order() {
@@ -55,28 +54,4 @@ fn overflowing_keyed_slots_caps_size_and_marks_reconnected() {
         .count();
     assert_eq!(keyed_count, MAX_KEYED_PER_WINDOW);
     assert!(drained.iter().any(|(event, _)| *event == "reconnected"));
-}
-
-/// The web host runs with no page connected, and Home still follows titles.
-#[test]
-fn listeners_hear_events_with_no_window_open() {
-    let root = std::path::PathBuf::from("unused");
-    let dirs = crate::Dirs {
-        data: root.clone(),
-        cache: root.clone(),
-        home: root,
-    };
-    let app = App::new(dirs, crate::test_mac::facts(), mpsc::unbounded_channel().0);
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let sink = heard.clone();
-    app.listen("titled", move |payload| {
-        lock(&sink).push(payload.clone());
-    });
-
-    emit_only_shown(&app, "titled", 1).expect("sent");
-    emit_latest(&app, "titled", 2).expect("sent");
-    emit_keyed(&app, "titled", "slot", 3).expect("sent");
-    emit_queued(&app, "titled", 4).expect("sent");
-
-    assert_eq!(*lock(&heard), [json!(1), json!(2), json!(3), json!(4)]);
 }

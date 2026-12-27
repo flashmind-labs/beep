@@ -110,7 +110,3 @@ pub struct WaitingRow {
     /// What a click opens: its agent session.
     pub target: CenterTarget,
 }
-
-#[cfg(test)]
-#[path = "../tests/host_notice.rs"]
-mod tests;

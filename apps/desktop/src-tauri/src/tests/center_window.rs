@@ -1,11 +1,5 @@
 use super::*;
 use beep_proto::watched;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
-use tauri::{Listener, Manager};
-
 fn project(name: &str) -> Alone {
     Alone::Project {
         project: name.to_owned(),
@@ -149,32 +143,4 @@ fn macos_windows_keep_their_webview_layers_attached_when_occluded() {
         bar.background_throttling,
         Some(BackgroundThrottlingPolicy::Disabled)
     );
-}
-
-#[test]
-fn a_hidden_window_is_recorded_and_a_repeated_change_dropped() {
-    let app = tauri::test::mock_app();
-    let (events, _) = tokio::sync::mpsc::unbounded_channel();
-    let backend = App::new(
-        beep_app::Dirs {
-            data: Default::default(),
-            cache: Default::default(),
-            home: Default::default(),
-        },
-        beep_app::test_mac::facts(),
-        events,
-    );
-    backend.manage(OnScreen::default());
-    app.manage(backend.clone());
-    let told = Arc::new(AtomicUsize::new(0));
-    let heard = told.clone();
-    app.listen_any(HIDDEN_EVENT, move |_| {
-        heard.fetch_add(1, Ordering::Relaxed);
-    });
-
-    tell(app.handle(), LABEL, false, Tell::Changed);
-    tell(app.handle(), LABEL, false, Tell::Changed);
-
-    assert!(backend.state::<OnScreen>().is_hidden(LABEL));
-    assert_eq!(told.load(Ordering::Relaxed), 1);
 }

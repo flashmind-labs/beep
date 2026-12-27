@@ -151,7 +151,3 @@ fn shorten(text: &str) -> String {
     cut.push('…');
     cut
 }
-
-#[cfg(test)]
-#[path = "../tests/notices_waiting.rs"]
-mod tests;

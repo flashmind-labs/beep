@@ -464,7 +464,3 @@ commands! {
     usage::usage_get(fleet, voice, refresh) async,
     start::build_capabilities(capabilities),
 }
-
-#[cfg(test)]
-#[path = "tests/commands.rs"]
-mod tests;

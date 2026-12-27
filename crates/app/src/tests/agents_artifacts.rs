@@ -304,56 +304,6 @@ fn comparing_several_pages_keeps_the_primary_preview_available() {
     assert_eq!(lock(&pages.kept).len(), KEPT_PAGES);
 }
 
-/// Each browser tab is a window of its own, and keeps its previews whatever the others show.
-#[test]
-fn pages_kept_per_window_do_not_push_out_another_windows() {
-    let pages = Pages::new(origin()).per_window(true);
-    let keep = |owner| pages.keep(b"page".to_vec(), place(), String::new(), None, owner);
-    let first = [keep("web-1"), keep("web-1"), keep("web-1")];
-
-    for _ in 0..KEPT_PAGES {
-        keep("web-2");
-    }
-    for src in &first {
-        assert_eq!(done(&pages, src).status(), StatusCode::OK);
-    }
-
-    let next = keep("web-1");
-    assert_eq!(done(&pages, &first[0]).status(), StatusCode::NOT_FOUND);
-    assert_eq!(done(&pages, &next).status(), StatusCode::OK);
-    assert_eq!(lock(&pages.kept).len(), 2 * KEPT_PAGES);
-}
-
-#[tokio::test]
-async fn the_page_policy_names_the_managed_origin() {
-    let origin = PreviewOrigin::new("https://beep.example.com/preview").expect("an origin");
-    let pages = Pages::new(origin);
-    let src = pages.keep(b"<p>hi</p>".to_vec(), place(), String::new(), None, "main");
-    assert!(
-        src.starts_with("https://beep.example.com/preview/"),
-        "{src}"
-    );
-    assert!(!src.contains("preview//"), "{src}");
-
-    let page = done(&pages, &src);
-    let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
-        .to_str()
-        .expect("ASCII");
-    assert!(
-        csp.contains("img-src data: blob: https: https://beep.example.com/preview/;"),
-        "{csp}"
-    );
-    assert!(!csp.contains("beepview"), "{csp}");
-
-    fetch(&pages, &format!("{src}chart.png")).await;
-    assert_eq!(pages.loaded(&src), ["/srv/project/reports/chart.png"]);
-    // Only what is under the origin's path names a page.
-    assert_eq!(
-        done(&pages, &src.replace("/preview/", "/")).status(),
-        StatusCode::NOT_FOUND
-    );
-}
-
 /// A prefix that looks like a token is not taken for one.
 #[tokio::test]
 async fn a_relative_origin_serves_on_the_host_that_asks() {

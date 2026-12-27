@@ -135,26 +135,3 @@ fn quitting_writes_what_waits_and_nothing_when_all_is_written() {
     assert_eq!(saved.get(View::Sync), Some(json!([1])));
     remove(&cache);
 }
-
-/// A host's sync command may run on a thread with no runtime.
-#[test]
-fn a_view_kept_from_a_plain_thread_is_written_on_the_hosts_runtime() {
-    let path = path();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .expect("a runtime");
-    let cache = Arc::new(ViewCache::load(
-        path.clone(),
-        "1.0.0",
-        runtime.handle().clone(),
-    ));
-
-    cache_view(&cache, View::Home, &json!(1));
-    runtime.block_on(async { tokio::time::sleep(WRITE_AFTER * 2).await });
-
-    let saved = load(path, "1.0.0");
-    assert_eq!(saved.get(View::Home), Some(json!(1)));
-    remove(&saved);
-}

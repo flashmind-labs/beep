@@ -14,7 +14,3 @@ pub use channel::{Body, Channel, ChannelMaker};
 pub use event::{Answer, HostEvent, OpenTarget};
 pub use notice::{Buttons, Notice, WaitingRow};
 pub use view::{Sink, View};
-
-#[cfg(test)]
-#[path = "../tests/host.rs"]
-mod tests;

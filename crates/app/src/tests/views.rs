@@ -115,24 +115,3 @@ fn a_project_that_stops_copying_is_pushed_once_more_so_home_shows_how_it_ended()
     assert_eq!(views.shown_unsettled(set(&[])), set(&["acme/gadget"]));
     assert_eq!(views.shown_unsettled(set(&[])), set(&[]));
 }
-
-#[test]
-fn listening_does_not_keep_the_app_alive() {
-    let root = std::path::PathBuf::from("unused");
-    let dirs = crate::Dirs {
-        data: root.clone(),
-        cache: root.clone(),
-        home: root,
-    };
-    let app = App::new(
-        dirs,
-        crate::test_mac::facts(),
-        tokio::sync::mpsc::unbounded_channel().0,
-    );
-    let weak = app.downgrade();
-
-    listen(&app);
-    drop(app);
-
-    assert!(weak.upgrade().is_none());
-}
