@@ -1172,7 +1172,7 @@ async fn forgetting_also_removes_a_mesh_folder_from_before_the_move() {
 /// Ticket text, with no network.
 mod tickets {
     use beep_mesh::{DeviceKind, Invitation, JoinSecret, JoinTicket, ShortTicket, TicketError};
-    use iroh::SecretKey;
+    use iroh::{EndpointAddr, SecretKey};
     use iroh_tickets::Ticket;
 
     fn ticket() -> JoinTicket {
