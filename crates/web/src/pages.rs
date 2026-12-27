@@ -13,7 +13,8 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State, WebSocketUpgrade},
+    body::{Body, to_bytes},
+    extract::{Path, Request, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -26,12 +27,15 @@ use std::{
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
+use tokio::time::timeout;
 use tower_http::services::ServeDir;
 
 const SESSION: &str = "beep_session";
 const DEVICE: &str = "beep_device";
 /// The most bytes of a request to `/api`.
 const API_LIMIT: usize = 8 * 1024;
+/// How long its body has to arrive, whole.
+const BODY_WITHIN: Duration = Duration::from_secs(10);
 
 /// `tauri.conf.json`'s policy, with `'self'` where the app names its own origins.
 const POLICY: &str = "default-src 'self'; connect-src 'self'; \
@@ -53,7 +57,7 @@ pub(crate) fn router(web: Web) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}", delete(end_session))
-        .layer(DefaultBodyLimit::max(API_LIMIT));
+        .layer(middleware::from_fn(whole_body));
 
     Router::new()
         .route("/", get(app_page))
@@ -126,6 +130,17 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
     }
 
     secured(response, framed)
+}
+
+/// Reads the body before the handler, so a stalled one does not hold its connection. The
+/// handler has no time limit: what it changed must still be answered.
+async fn whole_body(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    match timeout(BODY_WITHIN, to_bytes(body, API_LIMIT)).await {
+        Ok(Ok(body)) => next.run(Request::from_parts(parts, Body::from(body))).await,
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 /// `response` with the headers every answer has. The app frames its own diagram page.
