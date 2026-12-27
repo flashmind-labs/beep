@@ -530,9 +530,11 @@ const OFFERED = 3;
 
 /// A link the browser would not open by itself, for the user to click.
 function offer(url: string) {
-  const tab = window.open(url, "_blank");
+  // Empty at first, so that the link's page never has this one as its opener.
+  const tab = window.open("about:blank", "_blank");
   if (tab) {
     tab.opener = null;
+    tab.location.href = url;
     return;
   }
 
