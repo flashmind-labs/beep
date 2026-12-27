@@ -182,6 +182,28 @@ async fn a_socket_in_a_folder_others_can_enter_is_not_connected_to() {
     );
 }
 
+/// Starting a host looks for one again first, and that connection gets the credentials too.
+#[tokio::test]
+async fn a_host_is_not_looked_for_in_a_folder_others_can_enter() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let dir = temp.path().join("node");
+    let shared = temp.path().join("beep");
+    std::fs::create_dir(&shared).expect("made");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).expect("set");
+    let socket = shared.join("t.sock");
+    let _listener = Listener::bind(&socket).expect("it listens");
+
+    let refused = launch(&socket, &dir).await.map(drop);
+
+    let said = format!("{:#}", refused.expect_err("refused"));
+    assert!(
+        said.contains("not a folder only this user can open"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn a_terminal_outlives_the_node_and_replays_what_it_showed() {
     let dir = tempfile::tempdir().expect("a temporary folder");

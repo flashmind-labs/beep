@@ -9,13 +9,16 @@ use crate::wire::{self, FrameReader, JOIN_ALPN, MAX_FRAME, MAX_REQUEST};
 use crate::{DeviceOp, Devices, Key, MeshError};
 use iroh::Endpoint;
 use iroh::address_lookup::AddressLookupFailed;
-use iroh::endpoint::{ConnectError, ConnectWithOptsError, Connection};
+use iroh::endpoint::{ConnectOptions, ConnectWithOptsError, Connection};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::error::Elapsed;
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 
+/// How long the joiner looks for the desktop and connects to it.
+const SEARCH: Duration = Duration::from_secs(15);
+/// How long the exchange over that connection gets, on either side.
 const STEP: Duration = Duration::from_secs(15);
 /// How long a stranger gets to send its request.
 const READ: Duration = Duration::from_secs(3);
@@ -57,14 +60,11 @@ fn elapsed<T>(r: Result<Result<T, MeshError>, Elapsed>) -> Result<T, MeshError> 
 
 /// Whether the lookup found no address for the desktop, which a later one may. With no lookup
 /// configured there is none to wait for.
-fn unpublished(error: &ConnectError) -> bool {
+fn unpublished(error: &ConnectWithOptsError) -> bool {
     matches!(
         error,
-        ConnectError::Connect {
-            source: ConnectWithOptsError::NoAddress {
-                source: AddressLookupFailed::NoResults { .. },
-                ..
-            },
+        ConnectWithOptsError::NoAddress {
+            source: AddressLookupFailed::NoResults { .. },
             ..
         }
     )
@@ -78,19 +78,34 @@ pub(crate) async fn redeem(
 ) -> Result<Welcome, MeshError> {
     // Why the last lookup found nothing, while none has found the desktop.
     let mut unfound = None;
-    let work = async {
+    let search = async {
         // A ticket may name only the desktop's id, and a desktop publishes its address only
         // after its first network report: look again until the time is up. Trying again is
         // safe, since the secret goes out only once a connection exists.
-        let conn = loop {
-            match endpoint.connect(invite.addr.clone(), JOIN_ALPN).await {
-                Ok(conn) => break conn,
+        loop {
+            let options = ConnectOptions::new();
+            match endpoint
+                .connect_with_opts(invite.addr.clone(), JOIN_ALPN, options)
+                .await
+            {
+                Ok(connecting) => {
+                    // Found: what can still fail is the connection.
+                    unfound = None;
+                    break connecting.await.map_err(wire::net);
+                }
                 Err(e) if unpublished(&e) => unfound = Some(wire::net(e)),
-                Err(e) => return Err(wire::net(e)),
+                Err(e) => break Err(wire::net(e)),
             }
             sleep(LOOKUP_PAUSE).await;
-        };
-        unfound = None;
+        }
+    };
+    let conn = match timeout(SEARCH, search).await {
+        Ok(conn) => conn?,
+        Err(_) => return Err(unfound.unwrap_or_else(|| wire::net("timed out"))),
+    };
+
+    // A limit of its own: once the secret is out, the desktop spends the ticket.
+    let exchange = async {
         let (mut send, recv) = conn.open_bi().await.map_err(wire::net)?;
         let request = Request {
             secret: invite.secret.clone(),
@@ -102,11 +117,7 @@ pub(crate) async fn redeem(
         conn.close(0u32.into(), b"done");
         reply.ok_or_else(|| wire::net("no answer"))
     };
-
-    let reply = match timeout(STEP, work).await {
-        Ok(reply) => reply?,
-        Err(_) => return Err(unfound.unwrap_or_else(|| wire::net("timed out"))),
-    };
+    let reply = elapsed(timeout(STEP, exchange).await)?;
 
     match reply {
         Reply::Refused(why) => Err(MeshError::Refused(why)),

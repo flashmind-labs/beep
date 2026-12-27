@@ -2,9 +2,9 @@
 //! and outer timeouts; nothing sleeps.
 
 use beep_mesh::{
-    DeviceKind, InUse, Invitation, JOIN_ALPN, JoinSecret, JoinTicket, Key, Mesh, MeshError,
-    MeshProtocol, OPEN_TIMEOUT, PEER_ALPN, PeerClient, PeerStream, SessionFn, ShortTicket,
-    transport_config, with_deadline,
+    DeviceKind, InUse, Invitation, JOIN_ALPN, JoinProtocol, JoinSecret, JoinTicket, Key, Mesh,
+    MeshError, MeshProtocol, OPEN_TIMEOUT, PEER_ALPN, PeerClient, PeerStream, SessionFn,
+    ShortTicket, transport_config, with_deadline,
 };
 use beep_proto::node::{LinkRx, LinkTx, Open, Opened, link};
 use beep_proto::watched;
@@ -12,11 +12,12 @@ use futures::StreamExt;
 use iroh::address_lookup::{AddressLookup, EndpointInfo, Error as LookupError, Item as LookupItem};
 use iroh::endpoint::{Connection, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointId, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use iroh_tickets::Ticket;
 use std::fs::{copy, create_dir_all, read_dir};
 use std::future::Future;
 use std::future::pending as never;
+use std::net::UdpSocket;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1634,4 +1635,77 @@ async fn a_join_with_no_way_to_look_up_the_desktop_fails_at_once() {
     let said = error.to_string();
     assert!(said.contains("No addressing information"), "{said}");
     assert!(started.elapsed() < Duration::from_secs(5), "{said}");
+}
+
+/// A desktop's join handler that answers late, as one across a slow link does.
+#[derive(Debug)]
+struct Slow(JoinProtocol, Duration);
+
+impl ProtocolHandler for Slow {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        tokio::time::sleep(self.1).await;
+        self.0.accept(conn).await
+    }
+}
+
+/// The search and the exchange have a limit each: a desktop found late still gets its answer
+/// through, and the joiner is not left out of a mesh that lists it.
+#[tokio::test]
+async fn a_join_that_found_the_desktop_late_still_has_time_for_its_answer() {
+    let key = SecretKey::generate();
+    let dir = TempDir::new().expect("temp dir");
+    let endpoint = bind(&key).await;
+    let mesh = Mesh::create(dir.path(), endpoint.clone(), "Studio")
+        .await
+        .expect("mesh is created");
+    let router = Router::builder(endpoint)
+        .accept(JOIN_ALPN, Slow(mesh.protocols().1, Duration::from_secs(5)))
+        .spawn();
+    let studio = Dev {
+        mesh,
+        router,
+        key,
+        dir,
+    };
+    // Found after about 12 s, and answered 5 s after that.
+    let lookup = Late {
+        missing: 24,
+        found: studio.router.endpoint().addr().into(),
+        asked: Arc::default(),
+    };
+
+    let joined = redeem_short(&studio, bind_with(lookup).await).await;
+
+    assert!(joined.is_ok(), "{:?}", joined.err());
+    assert!(
+        studio
+            .mesh
+            .devices()
+            .iter()
+            .any(|status| status.device.name == "Box")
+    );
+}
+
+#[tokio::test]
+async fn a_join_that_found_an_address_that_never_answers_does_not_say_none_was_found() {
+    let studio = create("Studio").await;
+    // Bound and never read, so the handshake hangs.
+    let silent = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    let address =
+        EndpointAddr::new(studio.id()).with_ip_addr(silent.local_addr().expect("an address"));
+    // Found after about 8 s, so the hang outlasts the search.
+    let lookup = Late {
+        missing: 16,
+        found: address.into(),
+        asked: Arc::default(),
+    };
+
+    let joined = redeem_short(&studio, bind_with(lookup).await).await;
+
+    let Err(error) = joined else {
+        panic!("joined over an address that never answers");
+    };
+    let said = error.to_string();
+    assert!(said.contains("timed out"), "{said}");
+    assert!(!said.contains("No addressing information"), "{said}");
 }

@@ -394,7 +394,7 @@ async fn open_at(socket: &Path, dir: &Path, start: bool) -> Result<Option<Conn>>
     let stream = match connect(socket).await {
         Ok(stream) => stream,
         Err(_) if !start => return Ok(None),
-        Err(_) => launch(dir).await?,
+        Err(_) => launch(socket, dir).await?,
     };
     let mut conn = Conn::new(stream);
     let env = spawn_env::vars(&Scope::Shell)
@@ -412,11 +412,11 @@ async fn open_at(socket: &Path, dir: &Path, start: bool) -> Result<Option<Conn>>
 
 /// Starts a host for the node in `dir`, unless one started meanwhile, and
 /// connects to it.
-async fn launch(dir: &Path) -> Result<Stream> {
+async fn launch(socket: &Path, dir: &Path) -> Result<Stream> {
     let _starting = STARTING.lock().await;
-    let socket = socket_in(dir);
+    socket::prepare(socket, dir)?;
 
-    if let Ok(stream) = connect(&socket).await {
+    if let Ok(stream) = connect(socket).await {
         return Ok(stream);
     }
 
@@ -433,7 +433,7 @@ async fn launch(dir: &Path) -> Result<Stream> {
         unsafe {
             command.pre_exec(|| rustix::process::setsid().map(drop).map_err(io::Error::from));
         }
-        match listening(command, &socket).await {
+        match listening(command, socket).await {
             Ok(stream) => return Ok(stream),
             Err(e) => {
                 log::debug!("the terminal host did not start: {e:#}");

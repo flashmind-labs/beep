@@ -7,6 +7,7 @@
 //! mesh, so `join` takes effect without a restart.
 
 use crate::{
+    AsyncMutex,
     agents::SessionsAlpn,
     files::transfer::Transfers,
     link::Protocol,
@@ -77,6 +78,8 @@ pub(super) struct Inner {
     pub(super) own: Own,
     /// `beep-team/1`, served whether or not the node is in a mesh.
     pub(super) team: TeamLink,
+    /// Held for a whole join, so two never run at once.
+    pub(super) joining: AsyncMutex<()>,
     pub(super) offers: Mutex<Offers>,
     /// Protocols a host will offer once its services are up.
     pub(super) later: watch::Sender<BTreeSet<String>>,
@@ -269,9 +272,11 @@ impl Peers {
     /// Joins the mesh a desktop's ticket names. The ticket is read once and
     /// never logged or put in an error. A node whose mesh removed it has no
     /// mesh to keep and takes the new one in its place, also after a refused
-    /// try already closed the old one.
+    /// try already closed the old one. A second call waits for the first and
+    /// sees what it did.
     pub(crate) async fn join(&self, ticket: &str) -> Result<()> {
         let invite: Invitation = ticket.parse()?;
+        let _one = self.inner.joining.lock().await;
         let old = self.active();
 
         if old.as_ref().is_some_and(|mesh| mesh.is_member(mesh.me())) {
@@ -514,8 +519,8 @@ pub(crate) async fn listen(dir: &Path, peers: Peers) -> Result<()> {
 }
 
 /// How long a command may take; a join dials a desktop, which has its own
-/// shorter limits.
-const COMMAND_LIMIT: Duration = Duration::from_secs(60);
+/// shorter limits, and may first wait behind another join.
+const COMMAND_LIMIT: Duration = Duration::from_secs(90);
 
 async fn answer(stream: Stream, peers: &Peers) -> Result<()> {
     let (read, mut write) = split(stream);
@@ -717,7 +722,8 @@ pub async fn collect_report_within(
 async fn ask(dir: &Path, request: &str) -> Result<Vec<String>> {
     use crate::run::local_socket;
     /// How long a command waits for the running node.
-    const ASK_LIMIT: Duration = Duration::from_secs(60);
+    /// As long as the node itself gives a command.
+    const ASK_LIMIT: Duration = COMMAND_LIMIT;
     let stream = local_socket::connect(&dir.join(MESH_SOCKET))
         .await
         .context("no node is running from this folder; start it with `beep-node run`")?;

@@ -2,6 +2,7 @@
 //! server, and the sessions devices of the mesh open, until it stops.
 
 use crate::{
+    AsyncMutex,
     agents::{Parts, detect, skills::Skills},
     files::Folders,
     files::transfer::Transfers,
@@ -313,6 +314,7 @@ impl Peers {
         let inner = Arc::new(Inner {
             own,
             team,
+            joining: AsyncMutex::new(()),
             offers: Mutex::new(offers),
             later: watch::channel(BTreeSet::new()).0,
             follower: Mutex::new(None),

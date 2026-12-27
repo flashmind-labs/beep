@@ -77,6 +77,48 @@ async fn status_reports_and_ends_while_the_probe_is_still_running() {
         .ok();
 }
 
+/// A second `mesh join` run while the first is still at it, as after a Ctrl-C.
+#[tokio::test]
+async fn a_second_join_of_the_same_ticket_waits_and_finds_the_node_joined() {
+    use beep_mesh::{JOIN_ALPN, PEER_ALPN};
+    use iroh::{SecretKey, protocol::Router};
+    let bind = || async {
+        Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(SecretKey::generate())
+            .bind()
+            .await
+            .expect("the endpoint binds")
+    };
+    let (desktop, node) = (bind().await, bind().await);
+    let desktop_dir = tempfile::tempdir().expect("temp dir");
+    let mesh = Mesh::create(desktop_dir.path(), desktop.clone(), "desktop")
+        .await
+        .expect("the mesh is created");
+    let (peer, join) = mesh.protocols();
+    let _desktop_router = Router::builder(desktop)
+        .accept(PEER_ALPN, peer)
+        .accept(JOIN_ALPN, join)
+        .spawn();
+    let ticket = mesh
+        .invite(DeviceKind::Node, Duration::from_secs(60))
+        .await
+        .expect("a ticket")
+        .encode_string();
+    let node_dir = tempfile::tempdir().expect("temp dir");
+    let peers = Peers::new(Offers::default().bound(&node, node_dir.path(), "box")).await;
+
+    let (first, second) = tokio::join!(peers.join(&ticket), peers.join(&ticket));
+
+    let mut said = [first, second].map(|joined| match joined {
+        Ok(()) => "joined".to_owned(),
+        Err(e) => format!("{e:#}"),
+    });
+    said.sort();
+    assert_eq!(said, ["joined", "this node already belongs to a mesh"]);
+    assert!(peers.is_member());
+    peers.leave().await;
+}
+
 /// A peer's connection in its handshake must not keep a leave from
 /// closing the mesh.
 #[tokio::test]
