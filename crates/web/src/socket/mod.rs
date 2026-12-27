@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot, watch},
-    time::{Instant, interval_at, timeout},
+    time::{Instant, MissedTickBehavior, interval_at, timeout},
 };
 
 /// The most bytes of one frame from a page.
@@ -92,16 +92,23 @@ pub(crate) async fn serve(mut socket: WebSocket, session: SessionId, hub: Hub) {
 
     let mut heard = Instant::now();
     let mut ping = interval_at(heard + PING_EVERY, PING_EVERY);
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Each side is taken in turn, so a stream of output never holds input back.
     let why = loop {
         tokio::select! {
-            biased;
             why = &mut closing => break Some(why),
             frame = queued.recv() => {
                 let Some(frame) = frame else { break Some((&mut closing).await) };
+                let began = Instant::now();
                 // A slow page holds the send up; an ended session still cuts it.
                 tokio::select! {
-                    sent = socket.send(Message::Binary(frame)) => if sent.is_err() { break None },
+                    biased;
                     why = &mut closing => break Some(why),
+                    sent = socket.send(Message::Binary(frame)) => if sent.is_err() { break None },
+                }
+                // Nothing was read during a long send: its end is the sign of life.
+                if began.elapsed() >= PING_EVERY {
+                    heard = Instant::now();
                 }
             }
             message = socket.recv() => {

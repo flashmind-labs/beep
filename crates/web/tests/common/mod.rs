@@ -24,8 +24,8 @@ use std::{
 };
 use tokio::{net::TcpStream, sync::mpsc, sync::watch, time::timeout};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
-    tungstenite::{self, Message, client::IntoClientRequest},
+    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    tungstenite::{self, Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
 pub const PASSWORD: &str = "correct horse battery";
@@ -97,6 +97,7 @@ fn run(name: &str, call: Call) -> Ran {
             }
             Ran::Now(json(()))
         }
+        "big" => Ran::Now(Ok(Reply::Raw(vec![7; 20 * 1024 * 1024].into()))),
         "open_it" => Ran::Later(Box::pin(async move {
             let asked = call.app.clone();
             tokio::task::spawn_blocking(move || {
@@ -327,7 +328,9 @@ impl Test {
             headers.insert("origin", at.origin.parse().expect("an origin"));
         }
 
-        match connect_async(request).await {
+        // A browser takes a frame of any size.
+        let limits = WebSocketConfig::default().max_frame_size(None);
+        match connect_async_with_config(request, Some(limits), false).await {
             Ok((socket, _)) => Ok(socket),
             Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
             Err(e) => panic!("connecting: {e}"),

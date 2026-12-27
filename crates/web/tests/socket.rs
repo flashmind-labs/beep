@@ -237,6 +237,24 @@ async fn a_page_too_far_behind_starts_over() {
 }
 
 #[tokio::test]
+async fn one_large_reply_arrives_behind_others_not_received() {
+    let test = server().await;
+    let mut page = test.page(&test.session().await).await;
+
+    // Never acknowledged: a small one, one over the cap, and more after it.
+    for (id, name) in [(1, "echo"), (2, "big"), (3, "echo")] {
+        page.call(id, name, json!({})).await;
+    }
+
+    assert!(page.answer(1).await.0);
+    let Item::Bytes(bytes) = page.answer(2).await.1 else {
+        panic!("not bytes");
+    };
+    assert_eq!(bytes.len(), 20 * 1024 * 1024);
+    assert!(page.answer(3).await.0);
+}
+
+#[tokio::test]
 async fn a_session_holds_a_bounded_number_of_pages() {
     let test = server().await;
     let session = test.session().await;

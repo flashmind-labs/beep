@@ -23,8 +23,8 @@ use tokio::{
     time::Instant,
 };
 
-/// The most bytes of frames a page may leave unreceived, besides the oldest one: a single
-/// reply larger than this still arrives.
+/// The most bytes of frames a page may leave unreceived, besides the largest one: a single
+/// reply larger than this still arrives, whatever waits around it.
 pub(super) const UNSENT: usize = 16 * 1024 * 1024;
 
 /// Why the server closes a connection.
@@ -172,8 +172,15 @@ impl Page {
         }
         self.outbox.push_back((seq, frame));
 
-        let oldest = self.outbox.front().map_or(0, |(_, frame)| frame.len());
-        self.unsent - oldest <= UNSENT
+        self.unsent <= UNSENT || self.unsent - self.largest() <= UNSENT
+    }
+
+    fn largest(&self) -> usize {
+        self.outbox
+            .iter()
+            .map(|(_, frame)| frame.len())
+            .max()
+            .unwrap_or(0)
     }
 }
 
