@@ -231,14 +231,9 @@ pub fn flush_held(app: &App, label: &str) {
 
 /// Sends `event` only to windows currently on screen; hidden windows drop it.
 pub fn emit_only_shown(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
-    let views = app.views();
-    if views.is_empty() {
-        return Ok(());
-    }
-
     let value = to_payload(payload)?;
     app.hear(event, &value);
-    for view in views {
+    for view in app.views() {
         if window_shown(app, &view) {
             send(&view, event, &value)?;
         }
@@ -250,15 +245,10 @@ pub fn emit_only_shown(app: &App, event: &'static str, payload: impl Serialize) 
 /// Sends `event` to shown windows now, and keeps only the newest payload for
 /// each hidden window until it shows again.
 pub fn emit_latest(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
-    let views = app.views();
-    if views.is_empty() {
-        return Ok(());
-    }
-
     let value = to_payload(payload)?;
     app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
-    for view in views {
+    for view in app.views() {
         if window_shown(app, &view) {
             send(&view, event, &value)?;
         } else if let Some(told) = &told {
@@ -277,16 +267,11 @@ pub fn emit_keyed(
     key: impl Into<String>,
     payload: impl Serialize,
 ) -> Result<()> {
-    let views = app.views();
-    if views.is_empty() {
-        return Ok(());
-    }
-
     let key = key.into();
     let value = to_payload(payload)?;
     app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
-    for view in views {
+    for view in app.views() {
         if window_shown(app, &view) {
             send(&view, event, &value)?;
         } else if let Some(told) = &told {
@@ -300,15 +285,10 @@ pub fn emit_keyed(
 /// Sends `event` to shown windows now, and queues each transition in order for
 /// hidden windows until they show again.
 pub fn emit_queued(app: &App, event: &'static str, payload: impl Serialize) -> Result<()> {
-    let views = app.views();
-    if views.is_empty() {
-        return Ok(());
-    }
-
     let value = to_payload(payload)?;
     app.hear(event, &value);
     let told = app.try_state::<OnScreen>();
-    for view in views {
+    for view in app.views() {
         if window_shown(app, &view) {
             send(&view, event, &value)?;
         } else if let Some(told) = &told {
