@@ -73,19 +73,14 @@ impl Provision {
 
     /// The lock of `tool`, taken while it is installed.
     async fn installing(&self, tool: impl Display) -> OwnedMutexGuard<()> {
-        let one = lock(&self.installing)
-            .entry(tool.to_string())
-            .or_default()
-            .clone();
-
-        one.lock_owned().await
+        self.install_lock(tool).lock_owned().await
     }
 
-    /// Whether `tool` is being installed now.
-    fn installs(&self, tool: impl Display) -> bool {
+    fn install_lock(&self, tool: impl Display) -> Arc<AsyncMutex<()>> {
         lock(&self.installing)
-            .get(&tool.to_string())
-            .is_some_and(|one| one.try_lock().is_err())
+            .entry(tool.to_string())
+            .or_default()
+            .clone()
     }
 
     /// The node's own folder.
@@ -430,11 +425,11 @@ impl Provision {
         crate::machine::env::changed();
         *lock(&self.forgejo) = forgejo;
 
-        if self.installs(Tool::Teacli) {
+        if let Ok(installing) = self.install_lock(Tool::Teacli).try_lock_owned() {
+            self.write_teacli_logins(installing).await;
+        } else {
             let provision = self.clone();
             tokio::spawn(async move { provision.configure_teacli().await });
-        } else {
-            self.configure_teacli().await;
         }
     }
 
@@ -452,11 +447,16 @@ impl Provision {
         crate::machine::env::changed();
     }
 
+    /// Writes teacli's logins once no install of it runs.
+    async fn configure_teacli(&self) {
+        let installing = self.installing(Tool::Teacli).await;
+        self.write_teacli_logins(installing).await;
+    }
+
     /// Points teacli at the Forgejo servers, or back at the user's own
     /// config when there are none. The one place tokens reach disk: teacli
     /// reads them only from a config file.
-    async fn configure_teacli(&self) {
-        let _installing = self.installing(Tool::Teacli).await;
+    async fn write_teacli_logins(&self, _installing: OwnedMutexGuard<()>) {
         let _writing = self.teacli.lock().await;
         let logins = lock(&self.forgejo).clone();
         let dir = self.dir.clone();
