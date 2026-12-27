@@ -314,7 +314,11 @@ impl Setup {
                     panic!("{said:?}");
                 };
 
-                if projects.iter().all(|status| status.name != WIDGET) {
+                // A dropped project stays listed for a while, as paused.
+                if projects
+                    .iter()
+                    .all(|status| status.name != WIDGET || status.paused)
+                {
                     return;
                 }
                 sleep(Duration::from_millis(100)).await;
@@ -330,7 +334,10 @@ impl Setup {
             .data()
             .join("node/blobs/sync/projects.json");
         wait("the saved list", || {
-            std::fs::read_to_string(&saved).is_ok_and(|list| !list.contains(WIDGET))
+            std::fs::read(&saved)
+                .ok()
+                .and_then(|list| serde_json::from_slice::<Value>(&list).ok())
+                .is_some_and(|list| !list["projects"].to_string().contains(WIDGET))
         })
         .await;
         std::fs::remove_dir_all(self.on_web(WIDGET)).expect("deleted");
