@@ -9,11 +9,11 @@ const { chromium } = createRequire(new URL("../../../apps/desktop/package.json",
 const { RUN, WEB_CONTAINER: WEB, WEB_PORT, NODE_IMAGE, PASSWORD } = process.env;
 const URL_ = `http://127.0.0.1:${WEB_PORT}`;
 const started = Date.now();
-// `docker cp` makes no folders above what it copies, so it copies a whole `.local`.
+// The stand-in agent, under a whole `.local`, which the node's volume does not have yet.
 const agentFolder = join(process.env.SCRATCH, "agent");
-mkdirSync(join(agentFolder, "bin"), { recursive: true });
-copyFileSync(new URL("opencode", import.meta.url), join(agentFolder, "bin/opencode"));
-chmodSync(join(agentFolder, "bin/opencode"), 0o755);
+mkdirSync(join(agentFolder, ".local/bin"), { recursive: true });
+copyFileSync(new URL("opencode", import.meta.url), join(agentFolder, ".local/bin/opencode"));
+chmodSync(join(agentFolder, ".local/bin/opencode"), 0o755);
 
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 /// A container writes its log to both streams.
@@ -90,8 +90,13 @@ try {
     docker("create", "--name", container, "--hostname", name, "--network", `${RUN}_default`, ...labels,
       "-v", `${container}:/data`, "-e", `BEEP_TICKET=${ticket}`, NODE_IMAGE);
     // The nodes have the stand-in agent too: the page then always has a device to pick.
-    docker("cp", agentFolder, `${container}:/data/.local`);
+    // Sent as a stream that names uid 1000, the node's user: `docker cp` of a folder keeps the
+    // owner it has on this machine.
+    const agent = execFileSync("tar", ["-C", agentFolder, "--owner=1000", "--group=1000", "--numeric-owner", "-c", ".local"]);
+    execFileSync("docker", ["cp", "-", `${container}:/data`], { input: agent });
     docker("start", container);
+    const owners = inside(container, "stat -c %u /data/.local /data/.local/bin /data/.local/bin/opencode");
+    if (owners !== "1000\n1000\n1000") throw new Error(`the agent's files belong to ${owners}`);
     joined += 1;
     // The first join, right after the start, must work: no second ticket.
     machines = await until(`${name} is online`, async () => {

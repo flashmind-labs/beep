@@ -53,3 +53,7 @@ admin.sock
 !plugins/examples/composer-cat/art/**
 !/imgs/first-run-macos.png
 !/imgs/agent-work-macos.png
+
+# Files of your own that deploy/web/README.md has you write.
+/deploy/web/Dockerfile.tools
+/deploy/web/tools.yaml

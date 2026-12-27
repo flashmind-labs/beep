@@ -37,10 +37,16 @@ port published to this computer only) and Git.
      echo BEEP_WEB_URL=https://beep.example.com >>deploy/web/.env
      ```
 
-3. Start it. The first build takes some minutes.
+3. Start it. The first build takes some minutes. For this computer only:
 
    ```sh
    docker compose -f deploy/web/compose.yaml up -d --build
+   ```
+
+   For a public address, set up [HTTPS](#https) first, then:
+
+   ```sh
+   docker compose -f deploy/web/compose.yaml --profile https up -d --build
    ```
 
 4. Read the setup code.
@@ -60,9 +66,14 @@ tunnel: `ssh -L 47130:localhost:47130 user@host`.
 publish it.
 
 `BEEP_WEB_NAME` in the same file names the device in your mesh (`Beep web` if
-unset). It counts at the first start and at a join.
+unset). It counts only at the first start and at a join.
 
 ## Join your devices
+
+Get the desktop app for
+[macOS](https://beep.flashmind.com/download/macos),
+[Windows](https://beep.flashmind.com/download/windows) or
+[Linux](https://beep.flashmind.com/download/linux).
 
 On a desktop, open **Machines**, **Add a machine**, **Desktop**, and copy the
 ticket. In the browser, select **Join your devices** and paste it.
@@ -80,7 +91,7 @@ run:
 docker compose -f deploy/web/compose.yaml --profile https up -d
 ```
 
-Use `--profile https` with each later `up` and `down`. If you set the address
+Use `--profile https` with each later `up`, `down`, `stop` and `start`. If you set the address
 after you set a password, run [`reset-login`](#forgotten-password).
 
 Your own proxy or tunnel works too. It must:
@@ -138,7 +149,7 @@ RUN apt-get update && apt-get install -y build-essential && rm -rf /var/lib/apt/
 USER 1000:1000
 ```
 
-`deploy/web/tools.yaml`:
+`deploy/web/tools.yaml` (`!override` needs Docker Compose 2.24 or later):
 
 ```yaml
 services:
@@ -171,7 +182,8 @@ With tools of your own, run the two commands of [More tools](#more-tools) after
 ## Backup
 
 A backup is as sensitive as the volume. These commands write it to your home
-folder, readable by you only. Keep it out of the repository.
+folder, readable by you only. Keep it out of the repository. Where Caddy runs,
+add `--profile https` after `compose.yaml` in the `stop` and `start` commands.
 
 ```sh
 docker compose -f deploy/web/compose.yaml stop
@@ -179,10 +191,13 @@ docker compose -f deploy/web/compose.yaml stop
 docker compose -f deploy/web/compose.yaml start
 ```
 
+Copy the backup to another machine.
+
 ## Restore
 
 This replaces what is in the volume. **Never run two containers on one copy:**
-they are one device to the mesh.
+they are one device to the mesh. Where Caddy runs, add `--profile https` after
+`compose.yaml` in the `down` and last `up` commands.
 
 1. Remove the container.
 
