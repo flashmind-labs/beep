@@ -190,6 +190,20 @@ impl Core {
         Ok(())
     }
 
+    /// An error while an old mesh is still aside, which `recover` could not take away.
+    pub(crate) fn nothing_aside(dir: &Path) -> Result<(), MeshError> {
+        let aside = dir.join(ASIDE);
+        if !aside.try_exists()? {
+            return Ok(());
+        }
+
+        Err(std::io::Error::other(format!(
+            "an old mesh cannot be moved from {}: close the program that holds its files, then join again",
+            aside.display()
+        ))
+        .into())
+    }
+
     /// Starts a mesh in `dir` in place of the one there, which is kept
     /// aside until the new one is on disk. A crash leaves one of the two.
     pub(crate) fn swap_in(

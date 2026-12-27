@@ -361,6 +361,39 @@ async fn an_old_mesh_that_cannot_be_deleted_fails_no_join() {
     }
 }
 
+/// Where the old mesh can be neither deleted nor moved, the swap would fail once the ticket
+/// is spent: the join fails before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_join_that_cannot_finish_leaves_its_ticket_unspent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let studio = create("Studio").await;
+    let ticket = studio
+        .mesh
+        .invite(DeviceKind::Desktop, Duration::from_secs(3600))
+        .await
+        .expect("ticket");
+    let (key, dir) = create("Laptop").await.stop().await;
+    let held = dir.path().join("mesh2.old").join("held");
+    std::fs::create_dir_all(&held).expect("made");
+    std::fs::write(held.join("file"), b"open elsewhere").expect("written");
+    let mode = |folder: &std::path::Path, mode| {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).expect("set")
+    };
+    mode(&held, 0o500);
+    mode(dir.path(), 0o500);
+
+    let refused = Mesh::join_replacing_lone(dir.path(), bind(&key).await, &ticket, "Laptop").await;
+    mode(dir.path(), 0o700);
+    mode(&held, 0o700);
+
+    assert!(refused.is_err());
+    Mesh::join_replacing_lone(dir.path(), bind(&key).await, &ticket, "Laptop")
+        .await
+        .expect("the same ticket still joins");
+}
+
 #[tokio::test]
 async fn a_device_with_company_does_not_leave_its_mesh() {
     let studio = create("Studio").await;

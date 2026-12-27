@@ -155,6 +155,8 @@ impl Mesh {
             let dir = dir.clone();
             blocking(move || {
                 Core::recover(&dir)?;
+                // The swap would fail on it, with the ticket spent.
+                Core::nothing_aside(&dir)?;
 
                 match Core::load(&dir)? {
                     Some(devices) if !leaves(&devices) => Err(MeshError::NotLone),
