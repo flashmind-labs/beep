@@ -5544,6 +5544,7 @@ async fn a_folder_stays_when_either_node_cannot_say_what_it_has() {
             .expect("says what became of it");
 
         assert!(said.contains("stays: "), "{released}: {said}");
+        assert!(said.contains("older Beep"), "{released}: {said}");
         assert_eq!(deletes(&losing), 0, "{released}");
     }
 }

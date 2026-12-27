@@ -416,6 +416,8 @@ async fn rescan(asked: &Asked, project: &str) -> Result<ProjectStatus, Why> {
         Ok(Reply::Error { message }) => {
             Err(format!("{} could not check it: {message}", asked.name))
         }
+        // It still answers what it knew before.
+        _ if statuses(asked).await.is_ok() => Err(older(&asked.name)),
         _ => Err(format!("{} did not answer.", asked.name)),
     }
 }
