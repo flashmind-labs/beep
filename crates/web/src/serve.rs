@@ -87,16 +87,25 @@ impl Peer {
         self.phase.send_replace(phase);
     }
 
+    /// When a connection in `phase` has been kept too long.
+    fn due(&self, phase: Phase, headers: Duration, idle: Duration) -> Option<Instant> {
+        match phase {
+            Phase::Asking(since) => Some(since + headers),
+            // An answer still going out is not idleness.
+            Phase::Idle(since) => Some(since.max(self.at(&self.written)) + idle),
+            Phase::Answering => None,
+        }
+    }
+
     /// Resolves once a request is slow to say what it asks, or none came for `idle`.
     async fn overdue(&self, headers: Duration, idle: Duration) {
         let mut phase = self.phase.subscribe();
         loop {
-            let due = match watched::read_and_update(&mut phase, |phase| *phase) {
-                Phase::Asking(since) => Some(since + headers),
-                // An answer still going out is not idleness.
-                Phase::Idle(since) => Some(since.max(self.at(&self.written)) + idle),
-                Phase::Answering => None,
-            };
+            let due = self.due(
+                watched::read_and_update(&mut phase, |phase| *phase),
+                headers,
+                idle,
+            );
             let wait = async {
                 match due {
                     Some(due) => sleep_until(due).await,
@@ -105,12 +114,9 @@ impl Peer {
             };
             tokio::select! {
                 () = wait => {
-                    // A write meanwhile moves an idle one's time on.
-                    let moved = matches!(
-                        watched::read(&phase, |phase| *phase),
-                        Phase::Idle(since) if since.max(self.at(&self.written)) + idle > Instant::now()
-                    );
-                    if !moved {
+                    // The request may have come, or a write gone, as the time ended.
+                    let due = self.due(watched::read(&phase, |phase| *phase), headers, idle);
+                    if due.is_some_and(|due| due <= Instant::now()) {
                         return;
                     }
                 }
@@ -260,3 +266,7 @@ pub(crate) async fn serve(listener: TcpListener, router: Router, limits: &Limits
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/serve.rs"]
+mod tests;

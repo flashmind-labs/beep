@@ -34,6 +34,7 @@ async fn a_save_that_ends_after_its_page_is_gone_deletes_its_file() {
     };
     let facts = HostFacts {
         version: "0.0.0".into(),
+        name: std::sync::Arc::new(|| "build-box".into()),
         autostart: Box::new(|| false),
         permissions: Default::default,
         downloads: Box::new(|| None),

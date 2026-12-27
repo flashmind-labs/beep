@@ -166,7 +166,6 @@ fn a_prepared_app_answers_pages_and_closes_them() {
     let app = bare_app(dir.path().to_owned());
     closed(&app, "a");
     let parts = Parts {
-        name: "build-box".into(),
         version: "0.0.0",
         capabilities: Capabilities {
             local_host: true,

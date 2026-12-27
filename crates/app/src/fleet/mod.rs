@@ -181,7 +181,7 @@ pub struct Fleet {
     /// The embedded node's folder, which holds the mesh.
     dir: PathBuf,
     #[cfg(desktop)]
-    name: String,
+    name: Arc<dyn Fn() -> String + Send + Sync>,
     /// The embedded node's links. A phone is a mesh observer and runs no node.
     #[cfg(desktop)]
     peers: Peers,
@@ -237,7 +237,10 @@ impl Fleet {
             reach,
             endpoint,
             dir: dir.to_owned(),
-            name: name.to_owned(),
+            name: {
+                let name = name.to_owned();
+                Arc::new(move || name.clone())
+            },
             peers,
             folders,
             serving: Mutex::default(),
@@ -272,6 +275,14 @@ impl Fleet {
             projections: projections::Projections::default(),
             node_ops: Arc::new(jobs::NodeOps::default()),
         }
+    }
+
+    /// This fleet, reading the computer's name from `name` whenever it needs it: a computer
+    /// renamed while Beep runs joins under its new name.
+    #[cfg(desktop)]
+    pub fn named_by(mut self, name: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
+        self.name = name;
+        self
     }
 
     /// This fleet, serving the blobs of the files the app uploads on its endpoint.
@@ -366,7 +377,8 @@ impl Fleet {
     /// does not work at all and starts over too.
     #[cfg(desktop)]
     async fn kept_mesh(&self) -> std::result::Result<Mesh, beep_mesh::MeshError> {
-        let open = || mesh::open_or_create(&self.dir, &self.endpoint, &self.name);
+        let name = self.name();
+        let open = || mesh::open_or_create(&self.dir, &self.endpoint, &name);
         let kept = open().await?;
 
         if !kept.is_member(self.me) || is_desktop(&kept, self.me) {
@@ -557,7 +569,7 @@ impl Fleet {
     /// The name this computer has in the mesh, and joins one under.
     pub fn name(&self) -> String {
         #[cfg(desktop)]
-        let name = self.name.clone();
+        let name = (self.name)();
         // A phone's mesh name comes with its pairing.
         #[cfg(mobile)]
         let name = crate::beep::identity::computer_name();

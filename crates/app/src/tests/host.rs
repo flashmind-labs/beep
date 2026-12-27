@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     commands::{Ran, known, run},
     error::Result,
-    platform::saves_dir,
+    platform::{save_folder, saves_dir},
     store::{
         on_screen::{OnScreen, emit_latest, flush_held},
         ui_storage::UiStorage,
@@ -318,7 +318,9 @@ fn an_ask_nobody_answers_fails() {
 
 #[test]
 fn saves_go_to_the_downloads_folder_as_it_is_at_each_save() {
-    let downloads = Arc::new(std::sync::Mutex::new(Some(PathBuf::from("/srv/old"))));
+    let root = tempfile::tempdir().expect("a folder");
+    let (old, new) = (root.path().join("old"), root.path().join("new"));
+    let downloads = Arc::new(std::sync::Mutex::new(Some(old.clone())));
     let read = downloads.clone();
     let dirs = Dirs {
         data: Default::default(),
@@ -331,15 +333,13 @@ fn saves_go_to_the_downloads_folder_as_it_is_at_each_save() {
     };
     let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
 
-    assert_eq!(
-        saves_dir(&app).expect("a folder"),
-        PathBuf::from("/srv/old")
-    );
-    *downloads.lock().expect("the folder") = Some("/srv/new".into());
-    assert_eq!(
-        saves_dir(&app).expect("a folder"),
-        PathBuf::from("/srv/new")
-    );
+    // Asking where saves go makes nothing; a save does.
+    assert_eq!(save_folder(&app).expect("a folder"), old);
+    assert!(!old.exists());
+    assert_eq!(saves_dir(&app).expect("a folder"), old);
+    assert!(old.is_dir());
+    *downloads.lock().expect("the folder") = Some(new.clone());
+    assert_eq!(saves_dir(&app).expect("a folder"), new);
     *downloads.lock().expect("the folder") = None;
     assert!(saves_dir(&app).is_err());
 }

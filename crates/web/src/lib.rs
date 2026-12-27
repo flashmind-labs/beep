@@ -16,13 +16,19 @@ pub use config::Config;
 pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use beep_app::{App, Running};
 use login::Login;
 use previews::Downloads;
 use secrecy::{ExposeSecret, SecretString};
 use socket::Hub;
-use std::{fs, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs::{self, File, TryLockError},
+    net::SocketAddr,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::net::TcpListener;
 
 /// The most a stop waits before it writes what is kept and goes. With the runtime's own
@@ -37,6 +43,29 @@ pub(crate) struct Web {
     hub: Hub,
     app: App,
     downloads: Downloads,
+    refusals: Arc<pages::Refusals>,
+}
+
+/// Holds `data` for one server, for as long as the file is open: two would write one mesh.
+fn hold(data: &Path) -> Result<File> {
+    let path = data.join("lock");
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!(
+            "Another beep-web already runs on {}. Stop it, or set BEEP_WEB_DATA to another folder.",
+            data.display()
+        ),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
 }
 
 /// A server that is ready to answer. It takes connections once `run`.
@@ -45,6 +74,8 @@ pub struct Server {
     address: SocketAddr,
     web: Web,
     running: Option<Running>,
+    /// The hold on the data folder, for a server with a backend of its own.
+    held: Option<File>,
 }
 
 /// Makes the data folder, for its owner alone.
@@ -82,10 +113,13 @@ impl Server {
     /// Starts the backend on the data folder and listens. Connections wait until `run`, so no
     /// page asks before the backend is ready.
     pub async fn start(config: Config) -> Result<Self> {
-        let listener = bind(&config).await?;
         private_folder(&config.data)?;
+        // Before anything on the folder is read or removed.
+        let held = hold(&config.data)?;
+        let listener = bind(&config).await?;
         let (backend, running, asked) = host::start(&config).await?;
-        let server = Self::open(config, listener, backend, Some(running))?;
+        let mut server = Self::open(config, listener, backend, Some(running))?;
+        server.held = Some(held);
         let web = &server.web;
         host::answer_events(
             asked,
@@ -134,8 +168,10 @@ impl Server {
                 hub,
                 app,
                 downloads,
+                refusals: Arc::default(),
             },
             running,
+            held: None,
         })
     }
 
@@ -150,6 +186,8 @@ impl Server {
 
     /// Answers until `stop` resolves, then saves what is kept.
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<()> {
+        // Until what is kept is saved.
+        let _held = self.held;
         let limits = self.web.config.limits.clone();
         // Previews and downloads stand outside the pages' guard: their answers carry a
         // sandbox in place of the app's policy.

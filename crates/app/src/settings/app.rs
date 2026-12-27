@@ -7,7 +7,7 @@ use crate::{
     error::{DesktopError, Result},
     fleet::{Fleet, Machines},
     machines::{ThisMacView, this_mac::Machine},
-    platform::saves_dir,
+    platform::save_folder,
 };
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
@@ -43,7 +43,7 @@ pub fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -> Sett
         autostart: (facts.autostart)(),
         agent_notices: prefs.agent_notices(),
         forge_notices: prefs.forge_notices(),
-        save_folder: saves_dir(&app).ok(),
+        save_folder: save_folder(&app).ok(),
         save_folder_picked: prefs.save_folder().is_some(),
         developer: prefs.developer(),
         node_auto_update: prefs.node_auto_update(),

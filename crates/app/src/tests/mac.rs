@@ -27,6 +27,7 @@ pub async fn start(name: &str) -> (Arc<Fleet>, tempfile::TempDir) {
 pub fn facts() -> HostFacts {
     HostFacts {
         version: "0.0.0".into(),
+        name: std::sync::Arc::new(|| "build-box".into()),
         autostart: Box::new(|| false),
         permissions: Default::default,
         downloads: Box::new(|| None),

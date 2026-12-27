@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -79,6 +80,7 @@ pub fn run(name: &str, call: Call) -> Ran {
 /// Runs a command that saves a file, then offers the file to the page that asked.
 fn download(name: &str, call: Call) -> Ran {
     let (app, view) = (call.app.clone(), call.view.label().to_owned());
+    sweep(&saves(&app.dirs().data));
     let saved = beep_app::run(name, call);
 
     Ran::Later(Box::pin(async move {
@@ -112,11 +114,13 @@ pub(crate) fn saves(data: &Path) -> PathBuf {
     data.join("cache").join("downloads")
 }
 
-/// A folder for one save, so that no two write the same file, under the name the page then
-/// shows. The folders of saves that wrote nothing go after [`UNUSED`].
-fn save_folder(saves: &Path) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(saves)?;
-    for entry in fs::read_dir(saves)?.flatten() {
+/// Takes away the folders of saves that wrote nothing, after [`UNUSED`].
+fn sweep(saves: &Path) {
+    // With no folder yet there is nothing to take away.
+    let Ok(entries) = fs::read_dir(saves) else {
+        return;
+    };
+    for entry in entries.flatten() {
         let age = entry.metadata().and_then(|made| made.modified());
         if age.is_ok_and(|made| made.elapsed().is_ok_and(|age| age > UNUSED)) {
             // Neither goes while it holds a file.
@@ -124,12 +128,14 @@ fn save_folder(saves: &Path) -> std::io::Result<PathBuf> {
             let _ = fs::remove_dir(entry.path());
         }
     }
-    let folder = saves
-        .join(hex::encode(rand::random::<[u8; 8]>()))
-        .join(SAVE_NAME);
-    fs::create_dir_all(&folder)?;
+}
 
-    Ok(folder)
+/// A folder for one save, so that no two write the same file, under the name the page then
+/// shows. The save makes it.
+fn save_folder(saves: &Path) -> PathBuf {
+    saves
+        .join(hex::encode(rand::random::<[u8; 8]>()))
+        .join(SAVE_NAME)
 }
 
 /// Starts the backend on the data folder.
@@ -149,15 +155,13 @@ pub(crate) async fn start(
     }
     let facts = HostFacts {
         version: env!("CARGO_PKG_VERSION").into(),
+        name: {
+            let name = config.name.clone();
+            Arc::new(move || name.clone())
+        },
         autostart: Box::new(|| false),
         permissions: Default::default,
-        downloads: Box::new(move || match save_folder(&saves) {
-            Ok(folder) => Some(folder),
-            Err(e) => {
-                log::warn!("no folder for saved files: {e}");
-                None
-            }
-        }),
+        downloads: Box::new(move || Some(save_folder(&saves))),
         looking_at: Box::new(move || watched::read(&looked_at, Clone::clone)),
     };
     let dirs = Dirs {
@@ -168,7 +172,6 @@ pub(crate) async fn start(
     let app = App::new(dirs, facts, events);
 
     let parts = Parts {
-        name: config.name.clone(),
         version: env!("CARGO_PKG_VERSION"),
         capabilities: CAPABILITIES,
         preview_origin: PREVIEW_ORIGIN.into(),

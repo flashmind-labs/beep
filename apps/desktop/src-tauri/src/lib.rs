@@ -448,7 +448,6 @@ fn setup(
     let as_login_item = false;
 
     let parts = beep_app::Parts {
-        name: beep_app::beep::identity::computer_name(),
         version: env!("CARGO_PKG_VERSION"),
         capabilities: bar::app::capabilities(),
         preview_origin: navigation::preview_origin!().to_owned(),

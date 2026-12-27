@@ -28,8 +28,6 @@ pub fn build_capabilities(capabilities: State<Capabilities>) -> Capabilities {
 
 /// What `start` takes from its host.
 pub struct Parts {
-    /// The device's name in the mesh. A phone joins under the name it is paired with.
-    pub name: String,
     pub version: &'static str,
     pub capabilities: Capabilities,
     /// Where the host serves the previews of agents' pages from.
@@ -149,7 +147,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     let machine = machines::this_mac::Machine::new(
         &endpoint,
         &dir.join("node"),
-        parts.name,
+        (app.facts().name)(),
         Some(projects::agent::tools(app)),
         parts.extra,
         parts.logs,
@@ -164,6 +162,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
             machine.offers(),
         )
         .await
+        .named_by(app.facts().name.clone())
         .with_uploads(upload_server),
     );
     // A phone embeds no node: it observes the mesh a desktop pairs it with, if any.

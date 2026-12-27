@@ -21,6 +21,11 @@ use axum::{
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 use tower_http::services::ServeDir;
 
 const SESSION: &str = "beep_session";
@@ -414,7 +419,7 @@ async fn setup(
         )
             .into_response(),
         Ok(Err(e)) => {
-            noted("setup", &e);
+            web.refusals.note("setup", &e, (web.config.limits.clock)());
             // A wrong code answers late, and holds nobody else back.
             if matches!(e, Refusal::Wrong) {
                 tokio::time::sleep(web.config.limits.setup_delay).await;
@@ -425,21 +430,61 @@ async fn setup(
     }
 }
 
-/// Logs a refused attempt. Nothing the caller chose is in the line.
-fn noted(what: &str, refusal: &Refusal) {
-    let why = match refusal {
-        Refusal::Wait { first: true, .. } => "too many attempts",
-        // A caller that keeps asking fills no log.
-        Refusal::Wait { .. } => return,
-        Refusal::Wrong => "wrong password or code",
-        Refusal::AlreadySetUp => "a password is set already",
-        Refusal::ShortPassword => "the password is too short",
-        Refusal::NeedsReset => "no authenticator for this address",
-        Refusal::SetupRestarted => "the setup must start again",
-        Refusal::Failed(_) => return,
-    };
-    log::info!("{what} refused: {why}");
+/// The least time between two lines of one kind of refusal.
+const NOTE_EVERY: Duration = Duration::from_secs(60);
+
+/// When each kind of refusal was last logged, and how many were left out since.
+#[derive(Default)]
+pub(crate) struct Refusals(Mutex<HashMap<Kind, Noted>>);
+
+/// What was refused, and why.
+type Kind = (&'static str, &'static str);
+
+/// When a line was last logged, and the refusals left out since.
+type Noted = (Instant, u64);
+
+impl Refusals {
+    /// Logs a refused attempt. A caller that keeps asking fills no log, and nothing it chose
+    /// is in the line.
+    fn note(&self, what: &'static str, refusal: &Refusal, now: Instant) {
+        if let Some(line) = self.line(what, refusal, now) {
+            log::info!("{line}");
+        }
+    }
+
+    /// What to log of a refusal made `now`, `None` while its kind was just logged.
+    fn line(&self, what: &'static str, refusal: &Refusal, now: Instant) -> Option<String> {
+        let why = match refusal {
+            Refusal::Wait { .. } => "too many attempts",
+            Refusal::Wrong => "wrong password or code",
+            Refusal::AlreadySetUp => "a password is set already",
+            Refusal::ShortPassword => "the password is too short",
+            Refusal::NeedsReset => "no authenticator for this address",
+            Refusal::SetupRestarted => "the setup must start again",
+            Refusal::Failed(_) => return None,
+        };
+        let mut logged = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let left_out = match logged.get_mut(&(what, why)) {
+            Some((at, left_out)) if now.saturating_duration_since(*at) < NOTE_EVERY => {
+                *left_out += 1;
+                return None;
+            }
+            Some((_, left_out)) => *left_out,
+            None => 0,
+        };
+        logged.insert((what, why), (now, 0));
+        let more = match left_out {
+            0 => String::new(),
+            left_out => format!(" ({left_out} more left out)"),
+        };
+
+        Some(format!("{what} refused: {why}{more}"))
+    }
 }
+
+#[cfg(test)]
+#[path = "tests/pages.rs"]
+mod tests;
 
 async fn login(
     State(web): State<Web>,
@@ -455,7 +500,7 @@ async fn login(
             granted(&done, &site)
         }
         Ok(Err(e)) => {
-            noted("login", &e);
+            web.refusals.note("login", &e, (web.config.limits.clock)());
             refusal(e)
         }
         Err(e) => internal(format!("{e:#}")),

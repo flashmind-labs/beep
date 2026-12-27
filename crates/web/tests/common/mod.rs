@@ -243,6 +243,7 @@ pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits)
     let read = looking.clone();
     let facts = HostFacts {
         version: "0.0.0".into(),
+        name: std::sync::Arc::new(|| "build-box".into()),
         autostart: Box::new(|| false),
         permissions: Default::default,
         downloads: Box::new(|| None),

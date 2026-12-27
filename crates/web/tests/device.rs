@@ -126,10 +126,11 @@ impl Drop for Web {
     }
 }
 
-/// The program, listening, with the setup code when it has no password.
-async fn run(folders: &mut Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex<String>>) {
+/// `beep-web` on `folders`, with its mesh bound to `udp`.
+fn program(folders: &Folders, udp: SocketAddr) -> Command {
     let root = folders.root.path();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_beep-web"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_beep-web"));
+    command
         .env_clear()
         .env("HOME", root.join("home"))
         .env("TMPDIR", root.join("tmp"))
@@ -141,9 +142,16 @@ async fn run(folders: &mut Folders) -> (Child, SocketAddr, Option<String>, Arc<M
         .env("BEEP_WEB_LISTEN", "127.0.0.1:0")
         .env("BEEP_WEB_ASSETS", root.join("assets"))
         .env("BEEP_WEB_NAME", NAME)
-        .env("BEEP_TEST_BIND", folders.udp.to_string())
+        .env("BEEP_TEST_BIND", udp.to_string())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    command
+}
+
+/// The program, listening, with the setup code when it has no password.
+async fn run(folders: &mut Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex<String>>) {
+    let mut child = program(folders, folders.udp)
         .spawn()
         .expect("beep-web starts");
     let stderr = child.stderr.take().expect("piped");
@@ -768,4 +776,47 @@ async fn joins_desktop(ticket: &str) -> (Mesh, TempDir) {
         .expect("joins");
 
     (mesh, dir)
+}
+
+#[tokio::test]
+async fn reading_the_settings_makes_no_folder() {
+    let mut web = Web::start().await;
+    let saves = web.folders.data().join("cache/downloads");
+    let folders = || std::fs::read_dir(&saves).map_or(0, |entries| entries.count());
+
+    for _ in 0..3 {
+        let settings = web.call("settings", json!({})).await.expect("read");
+        let folder = settings["save_folder"].as_str().expect("a folder");
+        assert!(folder.ends_with("Downloads"), "{folder}");
+    }
+    assert_eq!(folders(), 0);
+
+    // A save makes its own.
+    let export = json!({ "name": "chart", "kind": "svg", "data": "PHN2Zy8+" });
+    for saved in 1..=2 {
+        let path = web
+            .call("agent_preview_export", export.clone())
+            .await
+            .expect("saved");
+        let path = PathBuf::from(path.as_str().expect("a path"));
+        assert!(path.starts_with(&saves) && path.is_file(), "{path:?}");
+        assert_eq!(folders(), saved);
+    }
+}
+
+#[tokio::test]
+async fn a_second_server_on_one_data_folder_is_refused() {
+    let web = Web::start().await;
+    let mut second =
+        tokio::process::Command::from(program(&web.folders, SocketAddr::from(([127, 0, 0, 1], 0))));
+    second.kill_on_drop(true);
+
+    let ended = timeout(LIMIT, second.output())
+        .await
+        .expect("it gives up")
+        .expect("it ran");
+
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(!ended.status.success(), "{said}");
+    assert!(said.contains("Another beep-web already runs on"), "{said}");
 }

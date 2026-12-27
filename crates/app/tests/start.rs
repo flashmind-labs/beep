@@ -4,8 +4,9 @@
 use beep_app::{
     App, Capabilities, Dirs, HostFacts, Parts, Running, fleet::Fleet, start, unmanaged,
 };
-use beep_mesh::DeviceKind;
+use beep_mesh::{DeviceKind, JOIN_ALPN, Mesh, PEER_ALPN, transport_config};
 use beep_proto::node::desktop::Permissions;
+use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use std::{
     path::Path,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -21,13 +22,14 @@ static ONE: LazyLock<(Mutex<()>, tempfile::TempDir)> = LazyLock::new(|| {
     // here until it is set.
     unsafe {
         std::env::set_var("HOME", home.path());
+        // Loopback only, with no relay and no discovery.
+        std::env::set_var("BEEP_TEST_BIND", "127.0.0.1:0");
     }
     (Mutex::new(()), home)
 });
 
 fn parts() -> Parts {
     Parts {
-        name: "build-box".into(),
         version: "0.0.0",
         capabilities: Capabilities {
             local_host: true,
@@ -50,6 +52,12 @@ fn parts() -> Parts {
 
 /// Starts an app on `root`, as a host does, and does `with` it before stopping it.
 fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
+    named(root, &Arc::new(Mutex::new("build-box".to_owned())), with)
+}
+
+/// `started` on a computer whose name is what `name` holds.
+fn named<T>(root: &Path, name: &Arc<Mutex<String>>, with: impl AsyncFnOnce(&App) -> T) -> T {
+    let name = name.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -63,6 +71,7 @@ fn started<T>(root: &Path, with: impl AsyncFnOnce(&App) -> T) -> T {
         let downloads = root.join("downloads");
         let facts = HostFacts {
             version: "0.0.0".into(),
+            name: Arc::new(move || name.lock().unwrap_or_else(PoisonError::into_inner).clone()),
             autostart: Box::new(|| false),
             permissions: Permissions::default,
             downloads: Box::new(move || Some(downloads.clone())),
@@ -107,4 +116,58 @@ fn every_command_has_its_state() {
     let missing = started(root.path(), async |app| unmanaged(app));
 
     assert_eq!(missing, Vec::<String>::new());
+}
+
+/// A desktop of its own mesh, made here, which answers joins.
+async fn desktop(dir: &Path) -> (Mesh, Router) {
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::generate())
+        .transport_config(transport_config())
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .expect("loopback")
+        .bind()
+        .await
+        .expect("binds");
+    let mesh = Mesh::create(dir, endpoint.clone(), "desktop")
+        .await
+        .expect("a mesh");
+    let (peer, join) = mesh.protocols();
+    let router = Router::builder(endpoint)
+        .accept(PEER_ALPN, peer)
+        .accept(JOIN_ALPN, join)
+        .spawn();
+
+    (mesh, router)
+}
+
+#[test]
+fn a_computer_renamed_while_beep_runs_joins_under_its_new_name() {
+    let _one = ONE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = tempfile::tempdir().expect("a folder");
+    let name = Arc::new(Mutex::new("build-box".to_owned()));
+    let renamed = name.clone();
+
+    named(root.path(), &name, async |app| {
+        let fleet = app.state::<Arc<Fleet>>();
+        fleet.ready().await.expect("a mesh");
+        let dir = tempfile::tempdir().expect("a folder");
+        let (mesh, router) = desktop(dir.path()).await;
+        let ticket = mesh
+            .invite(DeviceKind::Desktop, Duration::from_secs(60))
+            .await
+            .expect("a ticket");
+
+        *renamed.lock().unwrap_or_else(PoisonError::into_inner) = "gpu-box".into();
+        fleet.join(&ticket, &fleet.name()).await.expect("joins");
+
+        let joined = mesh
+            .devices()
+            .into_iter()
+            .find(|status| status.device.id == fleet.id())
+            .expect("a member");
+        assert_eq!(joined.device.name, "gpu-box");
+        router.shutdown().await.expect("stops");
+        mesh.close().await.expect("closes");
+    });
 }

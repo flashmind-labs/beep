@@ -34,6 +34,8 @@ pub struct Dirs {
 pub struct HostFacts {
     /// The app's version.
     pub version: String,
+    /// The computer's name, which it has in a mesh and joins one under.
+    pub name: Arc<dyn Fn() -> String + Send + Sync>,
     /// Whether the app starts at login.
     pub autostart: Box<dyn Fn() -> bool + Send + Sync>,
     /// What macOS grants the app.

@@ -4,6 +4,7 @@
 use crate::{bar, center, platform, tray, tray::waiting::WaitingList};
 use anyhow::Context;
 use beep_app::{App, Dirs, HostEvent, HostFacts, OpenTarget, WaitingRow, targets::CenterTarget};
+use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 #[cfg(desktop)]
 use tauri_plugin_autostart::ManagerExt;
@@ -43,6 +44,7 @@ fn facts(handle: &AppHandle) -> HostFacts {
 
     HostFacts {
         version: handle.package_info().version.to_string(),
+        name: Arc::new(beep_app::beep::identity::computer_name),
         #[cfg(desktop)]
         autostart: Box::new(move || launching.autolaunch().is_enabled().unwrap_or(false)),
         #[cfg(mobile)]

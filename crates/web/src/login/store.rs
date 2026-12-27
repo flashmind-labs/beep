@@ -36,10 +36,9 @@ pub struct SessionId(pub i64);
 type Hash = [u8; 32];
 
 pub enum Refusal {
-    /// Too many wrong attempts: nothing was checked. `first` for the first refusal of a wait.
+    /// Too many wrong attempts: nothing was checked.
     Wait {
         left: Duration,
-        first: bool,
     },
     Wrong,
     AlreadySetUp,
@@ -310,8 +309,7 @@ impl Store {
         let now = (self.clock)();
         let limit = self.limit(known);
         if let Some(left) = limit.wait(now) {
-            let first = limit.note_refusal();
-            return Err(Refusal::Wait { left, first });
+            return Err(Refusal::Wait { left });
         }
 
         let password = attempt.password.expose_secret();

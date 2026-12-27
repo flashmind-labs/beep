@@ -31,11 +31,18 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// when none is or it is gone. On an iPhone, the app's Documents folder,
 /// which the Files app shows under "On My iPhone".
 pub fn saves_dir(app: &App) -> Result<PathBuf> {
+    let folder = save_folder(app)?;
+    // A host may name a new folder for each save.
+    std::fs::create_dir_all(&folder).map_err(anyhow::Error::from)?;
+
+    Ok(folder)
+}
+
+/// Where the next save would go, without making anything.
+pub fn save_folder(app: &App) -> Result<PathBuf> {
     #[cfg(target_os = "ios")]
     {
-        let dir = app.dirs().home.join("Documents");
-        std::fs::create_dir_all(&dir).map_err(anyhow::Error::from)?;
-        Ok(dir)
+        Ok(app.dirs().home.join("Documents"))
     }
     #[cfg(not(target_os = "ios"))]
     {
