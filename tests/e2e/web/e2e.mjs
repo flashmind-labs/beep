@@ -126,7 +126,7 @@ try {
   const folderB = "/data/demo";
   await invoke("project_add_to_machine", { project, machineId: b.id, folder: folderB });
   // No one adds it to the web: a project two devices sync comes by itself.
-  const folderWeb = "/data/projects/demo";
+  const folderWeb = `/data/projects/${project}`;
   const arrives = async what => {
     const want = checkout(a.container, folderA);
     await until(`${what} on node-b`, () => checkout(b.container, folderB) === want);
