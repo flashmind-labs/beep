@@ -7,7 +7,7 @@ use super::{
     adb::{CALL_TIMEOUT, NO_ADB, call},
     screen::{CHANGED, FRAME_GAP, Live, Screen, point},
 };
-use crate::{lock, machine::env};
+use crate::{lock, machine::env, process};
 use anyhow::{Context, Result, bail};
 use beep_proto::node::device::{
     Button, Device, DeviceId, DeviceState, Frame, Input, Key, MAX_TEXT, Platform, Reply, Request,
@@ -20,6 +20,7 @@ use image::{ImageFormat, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -30,6 +31,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::watch,
+    time::timeout,
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -40,6 +42,8 @@ const TAP_SLOP: f64 = 16.0;
 const JPEG_QUALITY: u8 = 80;
 /// Where adb's server listens unless the environment says otherwise.
 const ADB_PORT: &str = "5037";
+/// How long adb's server may take to start.
+const SERVER_START: Duration = Duration::from_secs(30);
 const TRACK_REQUEST: &str = "host:track-devices";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG";
 /// The first wait before following adb again after it stopped, doubled
@@ -134,8 +138,8 @@ async fn found(find: impl Fn() -> Option<PathBuf>) -> PathBuf {
 /// Follows adb's device list, reading the phones again on every change, until
 /// adb's server stops.
 async fn follow_adb(adb: &Path) -> Result<()> {
-    env::output(adb, &["start-server"]).await;
-    let server = TcpStream::connect(server_address())
+    start_server(adb).await?;
+    let server = TcpStream::connect(server_address()?)
         .await
         .context("could not reach adb's server")?;
 
@@ -156,16 +160,44 @@ async fn follow_adb(adb: &Path) -> Result<()> {
     result
 }
 
-/// Where adb's server listens, as adb itself reads it.
-fn server_address() -> String {
-    let socket = std::env::var("ADB_SERVER_SOCKET").ok();
-    let port = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+/// Starts adb's server unless it runs. One stopped halfway takes the server
+/// down with it, so a slow start gets its time.
+async fn start_server(adb: &Path) -> Result<()> {
+    let mut command = process::command(adb);
+    command
+        .arg("start-server")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let started = command.spawn();
+    process::launched(adb, &started);
+    timeout(SERVER_START, started.context("could not run adb")?.wait())
+        .await
+        .context("adb's server did not start")??;
 
-    match socket.as_deref().and_then(|at| at.strip_prefix("tcp:")) {
-        Some(at) if at.contains(':') => at.to_owned(),
-        Some(port) => format!("127.0.0.1:{port}"),
-        None => format!("127.0.0.1:{}", port.as_deref().unwrap_or(ADB_PORT)),
+    Ok(())
+}
+
+/// Where adb's server listens, as adb itself reads it.
+fn server_address() -> Result<String> {
+    let set = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+
+    if let Some(socket) = set("ADB_SERVER_SOCKET") {
+        let at = socket
+            .strip_prefix("tcp:")
+            .context("adb's server is not reached over TCP")?;
+
+        return Ok(match at.contains(':') {
+            true => at.to_owned(),
+            false => format!("127.0.0.1:{at}"),
+        });
     }
+
+    let host = set("ANDROID_ADB_SERVER_ADDRESS").unwrap_or_else(|| "127.0.0.1".to_owned());
+    let port = set("ANDROID_ADB_SERVER_PORT").unwrap_or_else(|| ADB_PORT.to_owned());
+
+    Ok(format!("{host}:{port}"))
 }
 
 /// Asks adb's `server` for the device list, which it sends at once and again
