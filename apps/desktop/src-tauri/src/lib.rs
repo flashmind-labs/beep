@@ -457,6 +457,8 @@ fn setup(
             #[cfg(target_os = "macos")]
             Arc::new(machines::desktop::Desktop),
         ],
+        #[cfg(desktop)]
+        always_lent: false,
         // The embedded node logs to the app's own file.
         #[cfg(desktop)]
         logs: platform::logfile::dir().map(Logs::in_directory),

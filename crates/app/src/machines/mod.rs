@@ -42,6 +42,7 @@ pub mod this_mac {
                 enabled: false,
                 status: ThisMacStatus::Off,
                 permissions: Permissions::default(),
+                always_on: false,
             }
         }
         pub fn sync(&self, _: &Prefs) {}
@@ -79,6 +80,8 @@ pub struct ThisMacView {
     enabled: bool,
     status: ThisMacStatus,
     permissions: Permissions,
+    /// The host does not turn it off, so no window offers to.
+    always_on: bool,
 }
 
 /// What the windows follow, by key, each with where its input goes.

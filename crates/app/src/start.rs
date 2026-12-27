@@ -2,7 +2,7 @@
 //! Entry points: `prepare`, `start`, `closed`.
 
 use crate::{
-    App, State, agents,
+    App, Capabilities, State, agents,
     beep::{
         identity,
         state::{Prefs, StateFile},
@@ -18,27 +18,9 @@ use crate::{
 #[cfg(desktop)]
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
-use iroh::Endpoint;
-use serde::Serialize;
+use iroh::{Endpoint, SecretKey};
 use std::{sync::Arc, time::Duration};
 use tokio::{runtime::Handle, time::timeout};
-
-/// What a host's build can do, as its pages ask for it.
-#[derive(Clone, Copy, Serialize)]
-pub struct Capabilities {
-    pub local_host: bool,
-    pub metrics_recording: bool,
-    pub autostart: bool,
-    pub image_clipboard: bool,
-    pub desktop_control: bool,
-    pub option_taps: bool,
-    /// The page runs on the computer whose files these are: open, reveal, editors, save folder.
-    pub native_files: bool,
-    pub syncthing: bool,
-    pub plugins: bool,
-    /// Forwarded ports open on the computer the page runs on.
-    pub forwards: bool,
-}
 
 pub fn build_capabilities(capabilities: State<Capabilities>) -> Capabilities {
     *capabilities
@@ -55,6 +37,10 @@ pub struct Parts {
     /// What this computer's node serves besides the node's own, such as desktop control.
     #[cfg(desktop)]
     pub extra: Vec<Arc<dyn Protocol>>,
+    /// This computer is lent to the mesh whatever its preferences say, and no window offers to
+    /// turn that off: serving the mesh is what the host is for.
+    #[cfg(desktop)]
+    pub always_lent: bool,
     /// The host's own log, which the embedded node logs to.
     #[cfg(desktop)]
     pub logs: Option<Logs>,
@@ -64,6 +50,24 @@ pub struct Parts {
 pub struct Running {
     app: App,
     endpoint: Endpoint,
+}
+
+/// The endpoint the app is on.
+async fn bind(key: SecretKey) -> anyhow::Result<Endpoint> {
+    // A test of a host's program names a loopback address: only that is bound, with no relay
+    // and no discovery. A release is built without `test-support`.
+    #[cfg(feature = "test-support")]
+    if let Ok(address) = std::env::var("BEEP_TEST_BIND") {
+        return Ok(Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .secret_key(key)
+            .transport_config(beep_mesh::transport_config())
+            .clear_ip_transports()
+            .bind_addr(address.parse::<std::net::SocketAddr>()?)?
+            .bind()
+            .await?);
+    }
+
+    bind_endpoint(key, beep_mesh::transport_config()).await
 }
 
 /// Manages what a window asks for as soon as it opens: what the build can do, the previews of
@@ -129,11 +133,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         cache.join("starts"),
         runtime.clone(),
     )));
-    let endpoint = bind_endpoint(
-        identity::secret_key(&identity),
-        beep_mesh::transport_config(),
-    )
-    .await?;
+    let endpoint = bind(identity::secret_key(&identity)).await?;
     app.manage(prefs);
 
     // This computer's node, and the mesh it is in, which opens in the background. The files
@@ -148,7 +148,8 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         Some(projects::agent::tools(app)),
         parts.extra,
         parts.logs,
-    );
+    )
+    .lent_always(parts.always_lent);
     #[cfg(desktop)]
     let fleet = Arc::new(
         Fleet::new(

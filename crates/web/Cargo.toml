@@ -37,5 +37,9 @@ beep-app = { workspace = true, features = ["test-support"] }
 reqwest = { workspace = true, features = ["json"] }
 rmp-serde.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["process", "test-util"] }
 yawc.workspace = true
+beep-mesh.workspace = true
+beep-node.workspace = true
+iroh.workspace = true
+iroh-tickets.workspace = true

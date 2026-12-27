@@ -3,14 +3,14 @@
 
 use crate::{
     App, HostEvent, OpenTarget, State, View,
-    beep::{identity, state::Prefs},
+    beep::state::Prefs,
     error::{DesktopError, Result},
-    fleet::Machines,
+    fleet::{Fleet, Machines},
     machines::{ThisMacView, this_mac::Machine},
     platform::saves_dir,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use url::Url;
 
 #[derive(Serialize)]
@@ -34,11 +34,11 @@ pub struct Settings {
     option_taps: bool,
 }
 
-pub fn settings(app: App, prefs: State<Prefs>) -> Settings {
+pub fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -> Settings {
     let facts = app.facts();
 
     Settings {
-        name: identity::computer_name(),
+        name: fleet.name(),
         version: facts.version.clone(),
         autostart: (facts.autostart)(),
         agent_notices: prefs.agent_notices(),

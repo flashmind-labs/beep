@@ -66,6 +66,7 @@ pub(crate) async fn start(config: &Config) -> Result<(Backend, Running)> {
         capabilities: CAPABILITIES,
         preview_origin: PREVIEW_ORIGIN.into(),
         extra: Vec::new(),
+        always_lent: true,
         logs: None,
     };
     let running = beep_app::start(&app, parts).await?;

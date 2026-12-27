@@ -7,8 +7,7 @@
 use crate::beep::epoch_ms;
 use crate::disk::lock;
 use crate::{
-    App, State,
-    beep::identity::computer_name,
+    App, Capabilities, State,
     error::{DesktopError, Result},
     fleet::{
         Fleet, Machines, files as direct,
@@ -154,16 +153,29 @@ pub async fn mesh_invite(
 /// What the join window says of a ticket that does not work.
 const USED: &str = "This ticket expired or was already used. Ask for a new one.";
 
+/// What a server's page is told when the desktop that made the ticket does not answer.
+const NO_ANSWER: &str =
+    "No answer from the desktop that made this ticket. Check that Beep runs there, then try again.";
+
 /// Joins the mesh a ticket from another desktop names, under this Mac's name. A Mac that is
 /// alone in its own mesh leaves it and brings its settings along.
-pub async fn mesh_join(fleet: State<Arc<Fleet>>, ticket: String) -> Result<()> {
+pub async fn mesh_join(
+    fleet: State<Arc<Fleet>>,
+    capabilities: State<Capabilities>,
+    ticket: String,
+) -> Result<()> {
     let invite = ticket
         .parse::<Invitation>()
         .map_err(|e| DesktopError::BadRequest(e.to_string()))?;
 
-    match fleet.join(invite, &computer_name()).await {
+    match fleet.join(invite, &fleet.name()).await {
         Err(DesktopError::Mesh(MeshError::Refused(_))) => {
             Err(DesktopError::BadRequest(USED.into()))
+        }
+        // A page that runs elsewhere than the app: its server's network error says nothing.
+        Err(DesktopError::Mesh(MeshError::Net(e))) if !capabilities.native_files => {
+            log::warn!("not joining: {e}");
+            Err(DesktopError::BadRequest(NO_ANSWER.into()))
         }
         joined => joined,
     }

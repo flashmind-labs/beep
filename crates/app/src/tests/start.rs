@@ -182,6 +182,7 @@ fn a_prepared_app_answers_pages_and_closes_them() {
         },
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),
+        always_lent: false,
         logs: None,
     };
 

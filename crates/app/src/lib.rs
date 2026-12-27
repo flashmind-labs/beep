@@ -30,7 +30,7 @@ pub mod voice_usage;
 
 pub use commands::{Ran, known, run, unmanaged};
 pub use host::{
-    Answer, App, Body, Buttons, Call, Channel, ChannelMaker, Dirs, FromCall, HostEvent, HostFacts,
-    Notice, OpenTarget, Reply, Sink, State, View, WaitingRow,
+    Answer, App, Body, Buttons, Call, Capabilities, Channel, ChannelMaker, Dirs, FromCall,
+    HostEvent, HostFacts, Notice, OpenTarget, Reply, Sink, State, View, WaitingRow,
 };
-pub use start::{Capabilities, Parts, Running, closed, prepare, start};
+pub use start::{Parts, Running, closed, prepare, start};

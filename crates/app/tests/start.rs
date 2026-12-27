@@ -43,6 +43,7 @@ fn parts() -> Parts {
         },
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),
+        always_lent: false,
         logs: None,
     }
 }

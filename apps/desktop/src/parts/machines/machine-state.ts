@@ -147,6 +147,8 @@ export interface MacControl {
   /// Why the last try failed, while `status` is "failed".
   error: string | null;
   permissions: { screen_recording: boolean; accessibility: boolean };
+  /// The app does not turn it off, as a server does not.
+  always_on: boolean;
 }
 
 const CAPS: Record<string, string> = { gpu: "GPU", cuda: "CUDA", blender: "Blender", unreal: "Unreal", xcode: "Xcode", android: "Android", docker: "Docker", vork: "vork" };

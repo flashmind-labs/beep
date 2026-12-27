@@ -42,6 +42,8 @@ pub struct Machine {
     offers: Bound,
     /// The MCP server's socket, bound with the app and served by `start`.
     mcp: Mutex<Option<Socket>>,
+    /// Lent to the mesh whatever the preferences say.
+    always_lent: bool,
 }
 
 impl Machine {
@@ -98,7 +100,19 @@ impl Machine {
             provision,
             offers,
             mcp: Mutex::new(mcp),
+            always_lent: false,
         }
+    }
+
+    /// The machine lent to the mesh whatever its preferences say, when `always`.
+    #[must_use]
+    pub fn lent_always(mut self, always: bool) -> Self {
+        self.always_lent = always;
+        self
+    }
+
+    fn lent(&self, prefs: &Prefs) -> bool {
+        self.always_lent || prefs.use_mac()
     }
 
     /// Installs gh, teacli and the agent skills, and serves the agents' Beep
@@ -188,7 +202,7 @@ impl Machine {
 
     /// `permissions` are what macOS grants the app now.
     pub fn view(&self, prefs: &Prefs, id: EndpointId, permissions: Permissions) -> ThisMacView {
-        let enabled = prefs.use_mac();
+        let enabled = self.lent(prefs);
         ThisMacView {
             id: id.to_string(),
             name: self.name.clone(),
@@ -199,13 +213,14 @@ impl Machine {
                 ThisMacStatus::Off
             },
             permissions,
+            always_on: self.always_lent,
         }
     }
 
     /// Lends this Mac to the other devices of the mesh, or not, to match the
     /// setting.
     pub fn sync(&self, prefs: &Prefs) {
-        self.offers.lend_to_peers(prefs.use_mac());
+        self.offers.lend_to_peers(self.lent(prefs));
     }
 }
 

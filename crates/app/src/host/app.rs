@@ -230,3 +230,20 @@ impl App {
         self.0.listeners.add(event, Arc::new(heard));
     }
 }
+
+/// What a host's build can do, as its pages ask for it.
+#[derive(Clone, Copy, Serialize)]
+pub struct Capabilities {
+    pub local_host: bool,
+    pub metrics_recording: bool,
+    pub autostart: bool,
+    pub image_clipboard: bool,
+    pub desktop_control: bool,
+    pub option_taps: bool,
+    /// The page runs on the computer whose files these are: open, reveal, editors, save folder.
+    pub native_files: bool,
+    pub syncthing: bool,
+    pub plugins: bool,
+    /// Forwarded ports open on the computer the page runs on.
+    pub forwards: bool,
+}

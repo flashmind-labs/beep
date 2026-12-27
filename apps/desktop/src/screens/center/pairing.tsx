@@ -1,7 +1,7 @@
 // A phone with no mesh yet: scan or paste the code from a desktop's Add machine sheet.
 import { createDocumentScope } from "../../ui/document-root.tsx";
 import { APPLE, onPhone } from "../../ui/platform.ts";
-import { invoke } from "../../ui/tauri.ts";
+import { buildCapabilities, invoke } from "../../ui/tauri.ts";
 import { PairingScreen, type PairingCommands } from "./pairing-view.tsx";
 
 const SCANNER = "plugin:barcode-scanner|";
@@ -25,10 +25,11 @@ const ANDROID_CAMERA: Camera = {
   cancelScan: () => Promise.resolve(),
 };
 
-/// Resolves once this phone belongs to a mesh. A desktop needs no pairing; an unpaired phone
+/// Resolves once this phone belongs to a mesh. A desktop or a server needs no pairing; an unpaired phone
 /// shows the pairing screen over the page until a code works.
 export async function pairing(): Promise<void> {
-  if (!onPhone()) return;
+  // A build that hosts work makes its own mesh, so a phone's browser on a server pairs nothing.
+  if (!onPhone() || (await buildCapabilities()).local_host) return;
   if (await invoke<boolean>("mobile_paired").catch(() => false)) return;
   const screen = createDocumentScope<"pairing">();
 

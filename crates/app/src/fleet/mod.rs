@@ -461,6 +461,17 @@ impl Fleet {
         self.me
     }
 
+    /// The name this computer has in the mesh, and joins one under.
+    pub fn name(&self) -> String {
+        #[cfg(desktop)]
+        let name = self.name.clone();
+        // A phone's mesh name comes with its pairing.
+        #[cfg(mobile)]
+        let name = crate::beep::identity::computer_name();
+
+        name
+    }
+
     /// The endpoint this app reaches the mesh on.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint

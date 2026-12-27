@@ -8,7 +8,24 @@ import { SunriseArt } from "../../ui/painted-art.tsx";
 
 type Step = { kind: "choose" } | { kind: "link" } | { kind: "setup"; run: SetupRun };
 
-export function FirstRunScreen({ done, join, prepare }: { done: () => void; join: JoinTicket; prepare: () => Promise<SetupRun | null> }) {
+/// Where the second way leads: `computer` is this computer joining the user's other one,
+/// `devices` is the server a browser shows joining the user's devices.
+export type JoinsWith = "computer" | "devices";
+
+const JOIN: Record<JoinsWith, { head: string; way: string; sub: string; how: string }> = {
+  computer: {
+    head: "Join your other computer", way: "Join my other computer",
+    sub: "Beep already runs on another computer of yours. Link this one to its machines, projects and keys.",
+    how: "On the computer that already runs Beep, open Machines, then Add a machine, choose Desktop and copy the ticket. This computer then shares its machines, projects and keys.",
+  },
+  devices: {
+    head: "Join your devices", way: "Join your devices",
+    sub: "Beep already runs on a desktop of yours. Paste a ticket to share its machines, projects and keys.",
+    how: "On a desktop that runs Beep, open Machines, then Add a machine, choose Desktop and copy the ticket. This server then shares its machines, projects and keys.",
+  },
+};
+
+export function FirstRunScreen({ done, join, prepare, joins }: { done: () => void; join: JoinTicket; prepare: () => Promise<SetupRun | null>; joins: JoinsWith }) {
   const [step, setStep] = useState<Step>({ kind: "choose" });
   const [starting, setStarting] = useState(false);
   const start = useRef<HTMLButtonElement>(null), dialog = useDialogRef();
@@ -35,11 +52,11 @@ export function FirstRunScreen({ done, join, prepare }: { done: () => void; join
   return <div className="fr-scrim"><SunriseArt /><div ref={dialog} className="fr-card" role="dialog" aria-label="First run">
     <div className="fr-head">
       <Logo />
-      <div><b>{step.kind === "choose" ? "Welcome to Beep" : "Join your other computer"}</b><div className="fr-sub">{step.kind === "choose" ? "Run coding agents on your machines." : "On the computer that already runs Beep, open Machines, then Add a machine, choose Desktop and copy the ticket. This computer then shares its machines, projects and keys."}</div></div>
+      <div><b>{step.kind === "choose" ? "Welcome to Beep" : JOIN[joins].head}</b><div className="fr-sub">{step.kind === "choose" ? "Run coding agents on your machines." : JOIN[joins].how}</div></div>
     </div>
     {step.kind === "choose" ? <div className="fr-ways">
       <Button ref={start} className="fr-way first" disabled={starting} onClick={() => void begin()}><span className="fr-big"><b>Start here</b><span>New to Beep. Set this computer up to run coding agents.</span></span><kbd aria-hidden="true">Enter</kbd></Button>
-      <Button className="fr-way" onClick={() => setStep({ kind: "link" })}><span className="fr-big"><b>Join my other computer</b><span>Beep already runs on another computer of yours. Link this one to its machines, projects and keys.</span></span></Button>
+      <Button className="fr-way" onClick={() => setStep({ kind: "link" })}><span className="fr-big"><b>{JOIN[joins].way}</b><span>{JOIN[joins].sub}</span></span></Button>
     </div> : <JoinTicketFields done={done} join={join} back={() => setStep({ kind: "choose" })} backLabel="Back" />}
   </div></div>;
 }

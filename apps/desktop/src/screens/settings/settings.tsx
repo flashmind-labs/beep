@@ -334,7 +334,8 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
   return [
     ["general", sec("general", "General")],
     ["appearance", sec("appearance", "Appearance")],
-    ...(mac && !onPhone() ? [["mac", sec("mac", "This computer")] as [SettingsPage, ReactElement]] : []),
+    // A server is always lent, so it has no section to turn that off.
+    ...(mac && !mac.always_on && !onPhone() ? [["mac", sec("mac", "This computer")] as [SettingsPage, ReactElement]] : []),
     ["machines", sheet ? host("machines") : sec("machines", "Machines")],
     ["agents", agents],
     ["routines", sec("routines", "Routines")],

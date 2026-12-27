@@ -14,7 +14,7 @@ import { closeFocusedTab } from "../../parts/session/media.ts";
 import { isCloseKey, isZoomKey } from "../../stores/agentpane/media-state.ts";
 import { isNewKey } from "../../stores/terminals/newkey-state.ts";
 import { allTerms } from "../../parts/center/allterms.ts";
-import { invoke, listen } from "../../ui/tauri.ts";
+import { buildCapabilities, invoke, listen } from "../../ui/tauri.ts";
 import { initPalette, openPalette } from "./palette.tsx";
 import type { ProjectPaletteScope } from "./palette-rank.ts";
 import { windowRequests } from "../../stores/bar/core.ts";
@@ -322,7 +322,11 @@ const opening = readOpening();
 void pairing().then(async () => {
   void refresh();
   const [, open] = await Promise.all([showCached(), opening]);
-  if (!onPhone()) void import("../../screens/center/firstrun.tsx").then(m => m.firstRun());
+  // Only a build that hosts work has a first run: a phone browser on a server does, the app on
+  // a phone does not.
+  void buildCapabilities().then(capabilities => {
+    if (capabilities.local_host) void import("../../screens/center/firstrun.tsx").then(m => m.firstRun());
+  });
   start(open);
   startupDrawn();
 }).catch(e => {

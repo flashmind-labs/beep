@@ -16,6 +16,7 @@ use serde::Serialize;
 use serde_json::{Value, value::to_raw_value};
 use std::{
     net::SocketAddr,
+    ops::Deref,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -137,14 +138,39 @@ fn closed(app: &App, label: &str) {
         .push(label.to_owned());
 }
 
-pub struct Test {
+/// A browser's side of the server at `address`.
+pub struct Browser {
     pub address: SocketAddr,
+    pub client: reqwest::Client,
+}
+
+impl Browser {
+    pub fn new(address: SocketAddr) -> Self {
+        Self {
+            address,
+            client: beep_proto::https::client()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("a client"),
+        }
+    }
+}
+
+pub struct Test {
+    pub browser: Browser,
     pub dir: tempfile::TempDir,
     pub setup_code: String,
     pub app: App,
     pub noted: Arc<Noted>,
     pub looking: watch::Receiver<Vec<String>>,
-    pub client: reqwest::Client,
+}
+
+impl Deref for Test {
+    type Target = Browser;
+
+    fn deref(&self) -> &Browser {
+        &self.browser
+    }
 }
 
 pub async fn server() -> Test {
@@ -204,16 +230,12 @@ pub async fn server_with(url: Option<&str>, allow_http: bool) -> Test {
     tokio::spawn(server.run(std::future::pending()));
 
     Test {
-        address,
+        browser: Browser::new(address),
         dir,
         setup_code,
         app,
         noted,
         looking,
-        client: beep_proto::https::client()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("a client"),
     }
 }
 
@@ -252,6 +274,18 @@ impl Answer {
 }
 
 impl Test {
+    /// Sets the password and returns the answer with its cookies.
+    pub async fn set_up(&self) -> Answer {
+        self.browser.set_up_with(&self.setup_code).await
+    }
+
+    /// The session cookie of a browser that set the password.
+    pub async fn session(&self) -> String {
+        self.set_up().await.cookie("beep_session")
+    }
+}
+
+impl Browser {
     pub fn local(&self) -> At {
         let host = format!("127.0.0.1:{}", self.address.port());
         At {
@@ -301,17 +335,11 @@ impl Test {
             .await
     }
 
-    /// Sets the password and returns the answer with its cookies.
-    pub async fn set_up(&self) -> Answer {
-        let body = serde_json::json!({ "code": self.setup_code, "password": PASSWORD });
+    pub async fn set_up_with(&self, code: &str) -> Answer {
+        let body = serde_json::json!({ "code": code, "password": PASSWORD });
         let answer = self.post("/api/setup", "", body).await;
         assert_eq!(answer.status, 200, "{answer:?}");
         answer
-    }
-
-    /// The session cookie of a browser that set the password.
-    pub async fn session(&self) -> String {
-        self.set_up().await.cookie("beep_session")
     }
 
     pub async fn log_in(&self, cookie: &str, password: &str) -> Answer {

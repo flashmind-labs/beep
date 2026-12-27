@@ -48,7 +48,7 @@ test("a remote's path drops the host, the port and .git", () => {
 });
 
 test("This computer gets a row until the mesh lists it", () => {
-  const mac = (over: Partial<MacControl> = {}): Omit<MacControl, "permissions"> => ({ id: "mac-key", name: "Studio", enabled: true, status: "connecting", error: null, ...over });
+  const mac = (over: Partial<MacControl> = {}): Omit<MacControl, "permissions"> => ({ id: "mac-key", name: "Studio", enabled: true, status: "connecting", error: null, always_on: false, ...over });
   assert.equal(thisMacRow(mac(), [{ id: "mac-key" }]), null);
   assert.equal(thisMacRow(mac(), null), null);
   assert.equal(thisMacRow(null, []), null);

@@ -6,16 +6,37 @@ use crate::login::Store;
 use crate::{login::Login, socket::Hub};
 use anyhow::{Context, Result};
 use secrecy::SecretString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::{fs::File, os::fd::AsRawFd};
 
 const DATABASE: &str = "login.sqlite";
 #[cfg(unix)]
 const SOCKET: &str = "admin.sock";
 #[cfg(unix)]
 const RESET: &str = "reset-login";
+/// The longest path a Unix socket's address holds everywhere.
+#[cfg(unix)]
+const LONGEST: usize = 103;
 
-pub(crate) fn database(data: &Path) -> std::path::PathBuf {
+pub(crate) fn database(data: &Path) -> PathBuf {
     data.join(DATABASE)
+}
+
+/// The path to bind or reach the socket of `data` by, good while the folder given with it is
+/// open. On Linux a path too long for a socket's address goes through this process's own
+/// descriptor of the folder.
+#[cfg(unix)]
+fn socket(data: &Path) -> std::io::Result<(PathBuf, Option<File>)> {
+    let path = data.join(SOCKET);
+
+    if !cfg!(target_os = "linux") || path.as_os_str().len() <= LONGEST {
+        return Ok((path, None));
+    }
+    let folder = File::open(data)?;
+    let path = format!("/proc/self/fd/{}/{SOCKET}", folder.as_raw_fd()).into();
+
+    Ok((path, Some(folder)))
 }
 
 /// Clears the login, and ends the sessions' pages.
@@ -39,11 +60,11 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub) -> Result<()> {
         net::UnixListener,
     };
 
-    let path = data.join(SOCKET);
+    let (path, _folder) = socket(data).context("opening the data folder")?;
     // A server that stopped leaves its socket behind.
     let _ = fs::remove_file(&path);
     let listener =
-        UnixListener::bind(&path).with_context(|| format!("listening at {}", path.display()))?;
+        UnixListener::bind(&path).with_context(|| format!("listening in {}", data.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
     tokio::spawn(async move {
@@ -89,7 +110,13 @@ pub async fn reset_login(data: &Path) -> Result<Option<SecretString>> {
             net::UnixStream,
         };
 
-        if let Ok(mut server) = UnixStream::connect(data.join(SOCKET)).await {
+        // No data folder means no server.
+        let reached = match socket(data) {
+            Ok((path, _folder)) => UnixStream::connect(path).await.ok(),
+            Err(_) => None,
+        };
+
+        if let Some(mut server) = reached {
             server.write_all(format!("{RESET}\n").as_bytes()).await?;
             let mut code = String::new();
             server.read_to_string(&mut code).await?;
