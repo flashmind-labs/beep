@@ -1,10 +1,9 @@
 //! `beep-web reset-login`: a second process tells the running server, over a socket in the
 //! data folder that only its owner reaches, so what is open closes at once.
 
-use crate::{
-    login::{Login, Store},
-    socket::Hub,
-};
+use crate::login::Store;
+#[cfg(unix)]
+use crate::{login::Login, socket::Hub};
 use anyhow::{Context, Result};
 use secrecy::SecretString;
 use std::path::Path;
