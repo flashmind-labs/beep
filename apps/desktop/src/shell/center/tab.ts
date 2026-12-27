@@ -83,14 +83,17 @@ function followHistory() {
   const step = () => {
     if (heading !== null) window.history.go(heading - at);
   };
+  const limit = () => {
+    clearTimeout(unmade);
+    unmade = setTimeout(settle, MOVE_MS);
+  };
   /// Takes the browser to `place`. One move at a time, as WebKit drops a second.
   const moveTo = (place: number) => {
     const moving = heading !== null;
     if (!moving && place === at) return;
     heading = place;
     if (moving) return;
-    // One limit for the whole move, however often the browser lands on its way.
-    unmade = setTimeout(settle, MOVE_MS);
+    limit();
     step();
   };
   window.history.replaceState(mark(), "");
@@ -120,9 +123,17 @@ function followHistory() {
   function landedOn(landed: Mark) {
     if (heading !== null) {
       if (landed.load !== load) return;
+      // Only a landing nearer the goal gives the move more time: a swing back and forth ends.
+      if (Math.abs(heading - landed.place) < Math.abs(heading - at)) limit();
       at = landed.place;
       if (at === heading) settle();
       else step();
+      return;
+    }
+
+    // The entry of the page that shows: a move of the app's that landed after its time was up.
+    if (!unanswered && landed.load === load && landed.place === places.get(windowHistory.id)) {
+      at = landed.place;
       return;
     }
 

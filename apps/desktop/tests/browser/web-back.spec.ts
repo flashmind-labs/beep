@@ -86,6 +86,22 @@ test("two Backs over a sheet close it and go one page", async ({ page }) => {
   await expect(title(page)).toHaveText("Projects");
 });
 
+test("a Back the browser is slow to land is one page", async ({ page }) => {
+  await openWeb(page);
+  await behind(page);
+  await open(page, "instructions");
+  await open(page, "terminals");
+  await page.evaluate(() => {
+    const go = history.go.bind(history);
+    history.go = delta => void setTimeout(go, 1500, delta);
+  });
+  await page.keyboard.press("Meta+[");
+  await page.waitForTimeout(2500);
+  await expect(title(page)).toHaveText("Instructions");
+  await back(page);
+  await expect(title(page)).toHaveText("Projects");
+});
+
 test("a tab opens a session the list leaves out, such as a reviewer", async ({ page }) => {
   const listed = { ...session, id: "reviewer", title: "Review of the fix", reply: null, reviewer: false };
   const address = { agent: { ...session, id: "reviewer", title: null, cwd: "", status: "idle" } };
