@@ -182,7 +182,12 @@ fn renew_if_restored(dir: &Path) -> Result<()> {
     }
 
     log::info!("restored from a backup: every synced project is a new copy of its list");
-    fs::remove_file(&flag).with_context(|| format!("removing {}", flag.display()))
+    // Every list is new: a flag that stays only renews them again, which does no harm.
+    if let Err(e) = fs::remove_file(&flag) {
+        log::warn!("removing {}: {e}", flag.display());
+    }
+
+    Ok(())
 }
 
 /// Which state a project in `folder` keeps; another folder starts over.
