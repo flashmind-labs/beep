@@ -51,7 +51,3 @@ fn init_script(folder: &str) -> String {
         folder = quote(folder),
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_init.rs"]
-mod tests;

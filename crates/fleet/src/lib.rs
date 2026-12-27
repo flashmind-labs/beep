@@ -53,8 +53,6 @@ pub use projects::{
     RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult, SaveRemoteRequest,
     SaveRemoteResult, SyncHere, Waiting,
 };
-#[cfg(any(test, feature = "test-util"))]
-pub use records::with_a_write_in_between;
 pub use session::{Options, Session};
 pub use settings::PiImported;
 

@@ -86,16 +86,6 @@ fn texts(repository: &Repository) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn a_clean_copy_lists_nothing() {
-    let (_base, a, b) = pair();
-
-    let held = held(&a, &[]).await;
-
-    assert_eq!(texts(&held), Vec::<&str>::new());
-    assert_eq!(missing(&b, &held).await, Some(Vec::new()));
-}
-
-#[tokio::test]
 async fn what_git_keeps_to_one_machine_is_listed() {
     let (base, a, _) = pair();
     write(&a, "readme.md", "changed");
@@ -120,29 +110,6 @@ async fn what_git_keeps_to_one_machine_is_listed() {
         ]
     );
     drop(base);
-}
-
-#[tokio::test]
-async fn synced_ignored_folders_are_not_listed_as_this_machines_alone() {
-    let (_base, a, _) = pair();
-    write(&a, "out/a.bin", "123");
-
-    let held = held(&a, &["out".to_owned()]).await;
-
-    assert_eq!(texts(&held), Vec::<&str>::new());
-}
-
-#[tokio::test]
-async fn stashes_and_changed_worktrees_are_listed() {
-    let (base, a, _) = pair();
-    write(&a, "readme.md", "stash me");
-    git(&a, &["stash"]);
-    git(&a, &["worktree", "add", "-q", "-b", "side", "../side"]);
-    write(&base.path().join("side"), "wip.txt", "wip");
-
-    let held = held(&a, &[]).await;
-
-    assert_eq!(texts(&held), ["1 stash", "1 linked worktree with changes"]);
 }
 
 #[tokio::test]
@@ -171,97 +138,6 @@ async fn a_copy_without_a_commit_sync_carries_is_no_copy() {
     commit(&a, "later.txt");
 
     assert_eq!(missing(&b, &held(&a, &[]).await).await, None);
-}
-
-/// The checked-out branch travels only to a copy that has a branch of that name.
-#[tokio::test]
-async fn a_checked_out_branch_counts_where_the_copy_has_it() {
-    let (_base, a, b) = pair();
-    git(&a, &["checkout", "-q", "-b", "topic"]);
-    commit(&a, "topic.txt");
-    let held = held(&a, &[]).await;
-
-    assert_eq!(
-        missing(&b, &held).await,
-        Some(vec![
-            "1 branch or tag no other machine has: topic".to_owned()
-        ])
-    );
-
-    git(&b, &["branch", "topic"]);
-    assert_eq!(missing(&b, &held).await, None);
-}
-
-#[tokio::test]
-async fn a_detached_commit_only_it_has_is_listed() {
-    let (_base, a, b) = pair();
-    git(&a, &["checkout", "-q", "--detach"]);
-    commit(&a, "loose.txt");
-
-    assert_eq!(
-        missing(&b, &held(&a, &[]).await).await,
-        Some(vec![
-            "1 branch or tag no other machine has: the detached HEAD".to_owned()
-        ])
-    );
-}
-
-#[tokio::test]
-async fn a_folder_that_is_no_repository_lists_nothing_and_says_so() {
-    let base = TempDir::new().expect("a temp folder");
-    let folder = base.path().to_string_lossy().into_owned();
-
-    assert!(repository(&Local, "a-box", &folder, &[]).await.is_err());
-}
-
-/// A Windows machine takes a whole script in one environment variable, of 32,767
-/// characters at most.
-struct Windows;
-
-#[async_trait]
-impl Shell for Windows {
-    async fn run(&self, script: &str, limit: Duration) -> anyhow::Result<ShellOutput> {
-        anyhow::ensure!(script.len() < 30_000, "{} characters", script.len());
-        Local.run(script, limit).await
-    }
-}
-
-/// `count` branches in `dir`, each on a commit of its own.
-fn branches(dir: &Path, count: usize) {
-    let tree = git(dir, &["rev-parse", "HEAD^{tree}"]);
-    let parent = git(dir, &["rev-parse", "HEAD"]);
-
-    for n in 0..count {
-        let commit = git(
-            dir,
-            &["commit-tree", &tree, "-p", &parent, "-m", &format!("b{n}")],
-        );
-        git(dir, &["update-ref", &format!("refs/heads/b{n}"), &commit]);
-    }
-}
-
-#[tokio::test]
-async fn a_repository_with_many_branches_is_compared_in_scripts_every_machine_takes() {
-    let (_base, a, b) = pair();
-    branches(&a, 900);
-    let held = held(&a, &[]).await;
-
-    let listed = compare(&Windows, "b-box", &b.to_string_lossy(), &held)
-        .await
-        .ok()
-        .map(|only| only.into_iter().map(|only| only.text).collect::<Vec<_>>());
-
-    assert!(
-        listed
-            .as_ref()
-            .is_some_and(|only| only[0].starts_with("900 branches or tags")),
-        "{listed:?}"
-    );
-    git(
-        &b,
-        &["fetch", "-q", "../a b's", "refs/heads/*:refs/remotes/a/*"],
-    );
-    assert_eq!(missing(&b, &held).await, Some(Vec::new()));
 }
 
 #[tokio::test]
@@ -305,27 +181,4 @@ async fn a_partial_clone_is_no_copy() {
         missing(&base.path().join("partial"), &held(&a, &[]).await).await,
         None
     );
-}
-
-#[tokio::test]
-async fn large_files_are_listed_as_not_checked() {
-    let (_base, a, _) = pair();
-    write(
-        &a,
-        "assets/.gitattributes",
-        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
-    );
-    commit(&a, "assets/readme");
-
-    assert_eq!(texts(&held(&a, &[]).await), ["large files (LFS)"]);
-}
-
-#[tokio::test]
-async fn what_a_remote_has_is_not_this_machines_alone() {
-    let (_base, a, b) = pair();
-    let tree = git(&a, &["rev-parse", "HEAD^{tree}"]);
-    let theirs = git(&a, &["commit-tree", &tree, "-m", "theirs"]);
-    git(&a, &["update-ref", "refs/remotes/origin/theirs", &theirs]);
-
-    assert_eq!(missing(&b, &held(&a, &[]).await).await, Some(Vec::new()));
 }

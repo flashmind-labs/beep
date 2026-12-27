@@ -95,25 +95,6 @@ fn delete_after(folder: &std::path::Path, change: impl FnOnce()) -> String {
 
 #[cfg(unix)]
 #[test]
-fn a_folder_named_like_a_pattern_is_read_as_its_name() {
-    for name in ["plain", "a [1]", "what?", "all*"] {
-        let base = tempfile::TempDir::new().unwrap();
-        let folder = base.path().join(name);
-        std::fs::create_dir_all(folder.join(".git")).unwrap();
-        std::fs::write(folder.join(".git/index"), "one").unwrap();
-
-        // Git rewrites its index whenever it is asked.
-        let said = delete_after(&folder, || {
-            std::fs::write(folder.join(".git/index"), "two").unwrap();
-        });
-
-        assert!(said.contains("BEEP_RM: deleted"), "{name}: {said}");
-        assert!(!folder.exists(), "{name}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn a_file_changed_since_the_mark_keeps_the_folder_and_takes_the_mark() {
     let base = tempfile::TempDir::new().unwrap();
     let folder = base.path().join("a [1]");

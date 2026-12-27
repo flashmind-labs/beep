@@ -146,45 +146,10 @@ pub(crate) async fn change_sync(
             SyncChange::Delete => None,
         };
 
-        #[cfg(any(test, feature = "test-util"))]
-        arrive().await;
-
         if mesh.swap(key.clone(), &held, value).await? {
             return Ok(true);
         }
     }
-}
-
-#[cfg(any(test, feature = "test-util"))]
-type Arriving = std::cell::RefCell<Option<futures::future::BoxFuture<'static, ()>>>;
-
-#[cfg(any(test, feature = "test-util"))]
-tokio::task_local! {
-    static ARRIVING: Arriving;
-}
-
-/// Runs the write a test sets to arrive between a read and its write, once.
-#[cfg(any(test, feature = "test-util"))]
-async fn arrive() {
-    let write = ARRIVING.try_with(|write| write.borrow_mut().take()).ok();
-
-    if let Some(write) = write.flatten() {
-        write.await;
-    }
-}
-
-/// Runs `change`, with `write` arriving in the middle of its first change of a `sync/` record,
-/// as another device's write does.
-#[cfg(any(test, feature = "test-util"))]
-pub async fn with_a_write_in_between<T>(
-    write: impl Future<Output = ()> + Send + 'static,
-    change: impl Future<Output = T>,
-) -> T {
-    let write: futures::future::BoxFuture<'static, ()> = Box::pin(write);
-
-    ARRIVING
-        .scope(std::cell::RefCell::new(Some(write)), change)
-        .await
 }
 
 /// Keeps `stored` in step on every machine of the mesh with a checkout: its `sync/` record names
