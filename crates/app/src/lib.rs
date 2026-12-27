@@ -55,11 +55,11 @@ pub use state::{
     AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeItemState, ForgeNotice,
     ForgeNoticeKind, ForgeReview, FoundFolderAgent, FoundFolderPlace, FoundFolderSummary,
     ImageAttachment, MachineRoutines, MachineSummary, MeshBanner, ModelChoice, ModelNaming,
-    ProjectGroupSummary, ProjectLibraries, ProjectRoutine, ProjectSummary, RemoteFileEntry,
-    RemoteTreeEntry, SavedCredential, SendPromptRequest, SessionDetail, SessionImageState,
-    SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem, TodoStatus,
-    ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail, UsagePill,
-    UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
+    ModelRules, ProjectGroupSummary, ProjectLibraries, ProjectRoutine, ProjectSummary,
+    RemoteFileEntry, RemoteTreeEntry, SavedCredential, SendPromptRequest, SessionDetail,
+    SessionImageState, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
+    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
+    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
     deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};

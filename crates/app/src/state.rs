@@ -7,7 +7,10 @@ use crate::{
 };
 use beep_proto::{
     Service,
-    node::{agent::RoutineView, mesh_state::SkillLibrary},
+    node::{
+        agent::{ModelList, ModelPick, RoutineView},
+        mesh_state::SkillLibrary,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
@@ -655,6 +658,62 @@ pub enum ModelNaming {
     Listed { others: bool },
 }
 
+/// How a coding agent's model is picked besides its list, and what runs when none is picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRules {
+    pub naming: ModelNaming,
+    /// The name of the model it runs when none is picked, when it says.
+    pub default: Option<String>,
+}
+
+impl From<&ModelList> for ModelRules {
+    fn from(list: &ModelList) -> Self {
+        let naming = match list.pick {
+            ModelPick::Fixed => ModelNaming::Fixed,
+            ModelPick::Named => ModelNaming::Named,
+            _ if list.models.is_empty() => ModelNaming::Named,
+            _ => ModelNaming::Listed { others: list.named },
+        };
+
+        Self {
+            naming,
+            default: default_model(list),
+        }
+    }
+}
+
+/// The name of the model `list` runs when none is picked: the one it says is current, else what
+/// its own default entry is described as, such as "Opus 4.6 · Most capable".
+fn default_model(list: &ModelList) -> Option<String> {
+    let is_default = |text: &str| text.eq_ignore_ascii_case("default");
+    if let Some(current) = list.current.as_deref()
+        && !current.is_empty()
+        && !is_default(current)
+    {
+        let name = list
+            .models
+            .iter()
+            .find(|model| model.id == current)
+            .map(|model| model.name.as_str())
+            .filter(|name| !name.is_empty());
+        return Some(name.unwrap_or(current).to_owned());
+    }
+
+    let own = list.models.iter().find(|model| {
+        let word = model.name.split(|c: char| !c.is_alphanumeric()).next();
+        is_default(&model.id) || word.is_some_and(is_default)
+    })?;
+    let description = own.description.as_deref()?;
+    let end = [" · ", " - ", ". ", ", "]
+        .into_iter()
+        .filter_map(|cut| description.find(cut))
+        .min()
+        .unwrap_or(description.len());
+    let name = description[..end].trim();
+
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// Image attachment uploaded alongside a prompt or new session request.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ImageAttachment {
@@ -746,3 +805,7 @@ pub struct ProjectRoutine {
     pub routine: RoutineView,
     pub chat_title: Option<String>,
 }
+
+#[cfg(test)]
+#[path = "tests/state.rs"]
+mod tests;

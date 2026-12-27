@@ -19,7 +19,7 @@ use crate::{
     project_index,
     state::{
         ChatEntry, ChatEntryKind, ForgeNotice, FoundFolderSummary, MachineSummary, MeshBanner,
-        ModelChoice, ModelNaming, ProjectGroupSummary, ProjectSummary, RemoteFileEntry,
+        ModelChoice, ModelRules, ProjectGroupSummary, ProjectSummary, RemoteFileEntry,
         SessionDetail, SessionImageState, SessionRow, TerminalSummary, TimelineEntry, TodoItem,
         ToolStep, TranscriptLoad, UsageSnapshot, WorktreeSummary, deterministic_color_index,
     },
@@ -77,6 +77,8 @@ pub struct TimelineHistory {
 }
 
 pub(super) const MACHINE_READ_LIMIT: Duration = Duration::from_secs(6);
+/// How many past sessions one read of a machine's history takes, the most a machine gives.
+pub(super) const HISTORY_PAGE: u32 = 50;
 
 pub(super) const DIFF_READ_LIMIT: Duration = Duration::from_secs(20);
 
@@ -374,7 +376,7 @@ pub(super) struct Snapshot {
     pub(super) open_files_root: Option<PathBuf>,
     pub(super) manual_worktrees: HashMap<(String, String), PathBuf>,
     pub(super) models: Arc<[ModelChoice]>,
-    pub(super) model_naming: Arc<HashMap<String, ModelNaming>>,
+    pub(super) model_rules: Arc<HashMap<String, ModelRules>>,
     pub(super) usage: Arc<UsageSnapshot>,
     pub(super) git_notices: Vec<ForgeNotice>,
     pub(super) forge_notices: Arc<[ForgeNotice]>,
@@ -430,7 +432,7 @@ impl Snapshot {
             )
         ) {
             self.models = source.models.clone();
-            self.model_naming = source.model_naming.clone();
+            self.model_rules = source.model_rules.clone();
         }
         if matches!(event, None | Some(AppEvent::NoticesChanged)) {
             self.git_notices.clone_from(&source.git_notices);
@@ -737,11 +739,11 @@ impl SnapshotGuard<'_> {
         }
     }
 
-    pub(super) fn set_model_naming(&mut self, agent: &str, naming: ModelNaming) -> bool {
-        if self.guard.model_naming.get(agent) == Some(&naming) {
+    pub(super) fn set_model_rules(&mut self, agent: &str, rules: ModelRules) -> bool {
+        if self.guard.model_rules.get(agent) == Some(&rules) {
             false
         } else {
-            Arc::make_mut(&mut self.guard.model_naming).insert(agent.to_owned(), naming);
+            Arc::make_mut(&mut self.guard.model_rules).insert(agent.to_owned(), rules);
             self.snapshot_dirty = true;
             true
         }
@@ -2263,7 +2265,7 @@ pub(super) async fn fetch_machine_sessions(
             if folders.is_empty() {
                 return None;
             }
-            listing::project_history_rows(&client, &host, folders).await
+            listing::project_history_page(&client, &host, folders, HISTORY_PAGE, None).await
         };
         let (owned, outside, history) = tokio::join!(
             timeout(listing::NODE_LIMIT, sessions::list(&client)),
@@ -2275,7 +2277,10 @@ pub(super) async fn fetch_machine_sessions(
             &host,
             owned.ok()?.ok()?,
             outside,
-            history.ok().flatten(),
+            history
+                .ok()
+                .flatten()
+                .map_or_else(Vec::new, |page| page.rows),
         ))
     };
 
@@ -2287,7 +2292,7 @@ pub(super) fn merge_sessions(
     host: &Host,
     owned: Vec<SessionInfo>,
     outside: Vec<MachineSession>,
-    history: Option<Vec<MachineSession>>,
+    history: Vec<MachineSession>,
 ) -> Vec<RawMachineSession> {
     let mut queued_by_key: HashMap<(String, SessionId), Vec<String>> = HashMap::new();
     let mut parent_by_key = HashMap::new();
@@ -2328,7 +2333,7 @@ pub(super) fn merge_sessions(
         })
         .for_each(|linked| add(linked.session.clone()));
     outside.into_iter().for_each(&mut add);
-    listing::merge_owned(history.unwrap_or_default(), owned)
+    listing::merge_owned(history, owned)
         .into_iter()
         .for_each(&mut add);
 

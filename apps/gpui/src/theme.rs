@@ -368,7 +368,8 @@ impl BeepPalette {
         }
     }
 
-    /// Whether paintings and glows show behind content. Calm keeps them to empty screens.
+    /// Whether paintings and glows show behind the sidebar, the rail and lists. Calm keeps them to
+    /// empty screens and the project board.
     pub fn paints(self) -> bool {
         Skin::current() != Skin::Calm
     }

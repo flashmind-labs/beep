@@ -2,8 +2,8 @@
 //! stream, and the conversation on screen follows a stream of its own.
 
 use super::inner::{
-    Following, Inner, LiveCore, MACHINE_READ_LIMIT, MAX_TRANSCRIPT_ENTRIES, PENDING_ID,
-    RawMachineSession, apply_machine_session_rows, build_machine_session_rows,
+    Following, HISTORY_PAGE, Inner, LiveCore, MACHINE_READ_LIMIT, MAX_TRANSCRIPT_ENTRIES,
+    PENDING_ID, RawMachineSession, apply_machine_session_rows, build_machine_session_rows,
     fetch_machine_sessions, folders_on, merge_sessions, session_info_is_running,
     set_open_load_failed,
 };
@@ -19,7 +19,7 @@ use beep_mesh::{
     PeerClient, RETRY,
     machine::{
         Host, beep_view, entries_for, external_session,
-        listing::{outside_requests, outside_rows, project_history_rows},
+        listing::{HistoryPage, outside_requests, outside_rows, project_history_page},
         sessions::{self, TranscriptPage},
     },
 };
@@ -28,8 +28,8 @@ use beep_proto::{
     node::{
         agent::{
             Entry, EntryKind, EntryPatch, ExternalSession, FOLLOW_READERS_FULL, FollowSession,
-            SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionInfo, SessionPatch, SessionSource,
-            SessionUpdate, SessionsReply, Status,
+            HistoryCursor, SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionInfo, SessionPatch,
+            SessionSource, SessionUpdate, SessionsReply, Status,
         },
         events::{HeldSessions, Query, Read, Topic, Value},
         subscriptions::{Reply, Request},
@@ -38,7 +38,7 @@ use beep_proto::{
 };
 use iroh::EndpointId;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     future::{Future, pending},
     pin::{Pin, pin},
     sync::{Arc, PoisonError},
@@ -87,12 +87,17 @@ struct MachineLists {
     owned: Option<Vec<SessionInfo>>,
     /// Sessions started outside Beep, by the id of the query that lists them.
     outside: BTreeMap<u64, Vec<ExternalSession>>,
-    history: Option<Vec<MachineSession>>,
+    /// The past sessions known so far.
+    history: Vec<MachineSession>,
+    /// The past sessions of the pages read since the history was last read from the start.
+    history_pages: Vec<MachineSession>,
     history_read: bool,
     /// Reads of the history that failed since one did not.
     history_missed: u32,
-    /// The project history has to be read again.
+    /// The project history has to be read again from its newest page.
     history_due: bool,
+    /// The page that follows the last one read.
+    history_older: Option<HistoryCursor>,
 }
 
 impl MachineLists {
@@ -162,19 +167,46 @@ impl MachineLists {
         true
     }
 
-    /// Takes in one read of the project history; whether to try again.
-    fn hear_history(&mut self, rows: Option<Vec<MachineSession>>) -> bool {
-        let read = rows.is_some();
-        if read {
-            self.history = rows;
-            self.history_missed = 0;
-        } else {
-            self.history_missed += 1;
+    /// The page of the project history to read now: `None` when there is none, and `Some(None)`
+    /// for the newest one.
+    fn history_ask(&mut self) -> Option<Option<HistoryCursor>> {
+        if let Some(older) = self.history_older.take() {
+            return Some(Some(older));
         }
-        // A failed read cannot say that a past session is gone.
-        self.history_read |= read || self.history_missed >= HISTORY_TRIES;
 
-        !read && self.history_missed < HISTORY_TRIES
+        std::mem::take(&mut self.history_due).then_some(None)
+    }
+
+    /// Takes in the page of the project history older than `before`; whether to ask for it again.
+    /// Each page shows at once: a machine with a long history takes too long to read whole.
+    fn hear_history(&mut self, before: Option<&HistoryCursor>, page: Option<HistoryPage>) -> bool {
+        let Some(page) = page else {
+            self.history_missed += 1;
+            // A failed read cannot say that a past session is gone.
+            self.history_read |= self.history_missed >= HISTORY_TRIES;
+
+            return self.history_missed < HISTORY_TRIES;
+        };
+
+        self.history_missed = 0;
+        if before.is_none() {
+            self.history_pages.clear();
+        }
+        self.history_pages.extend(page.rows);
+        self.history_older = page.next;
+
+        if self.history_older.is_none() {
+            self.history = std::mem::take(&mut self.history_pages);
+            self.history_read = true;
+        } else {
+            // What the pages still to come hold is not gone.
+            let read: HashSet<_> = self.history_pages.iter().map(history_key).collect();
+            self.history
+                .retain(|session| !read.contains(&history_key(session)));
+            self.history.extend(self.history_pages.iter().cloned());
+        }
+
+        false
     }
 
     /// Whether every list has answered once, so a session in none of them is gone.
@@ -188,6 +220,10 @@ impl MachineLists {
 
         Some(merge_sessions(host, owned, outside, self.history.clone()))
     }
+}
+
+fn history_key(session: &MachineSession) -> (String, SessionId) {
+    (session.agent.clone(), session.id.clone())
 }
 
 /// Keeps the sessions of `machine` as the machine pushes them, for as long as it is online.
@@ -300,22 +336,25 @@ async fn watch_sessions(
     let mut relist = core.relist.subscribe();
     let mut ordered = core.ordered.subscribe();
     let mut settled: Option<Instant> = None;
-    let mut history_again: Option<Instant> = None;
+    let mut history_again: Option<(Instant, Option<HistoryCursor>)> = None;
     let mut lists = MachineLists {
         history_due: true,
         ..MachineLists::default()
     };
-    let mut history: Option<Reading<Option<Vec<MachineSession>>>> = None;
+    let mut history: Option<Reading<(Option<HistoryCursor>, Option<HistoryPage>)>> = None;
     let mut shown: Option<Instant> = None;
     let mut due: Option<Instant> = None;
     let mut silent = pin!(sleep(SILENT_AFTER));
 
     loop {
-        if history.is_none() && std::mem::take(&mut lists.history_due) {
+        if history.is_none()
+            && let Some(before) = lists.history_ask()
+        {
             history = Some(read_history(
                 client.clone(),
                 host.clone(),
                 folders_on(inner, machine),
+                before,
             ));
         }
 
@@ -325,14 +364,18 @@ async fn watch_sessions(
                 silent.as_mut().reset(Instant::now() + SILENT_AFTER);
                 lists.hear(reply?.context("the machine closed the stream")?)?
             }
-            rows = answer(&mut history) => {
+            (before, page) = answer(&mut history) => {
                 history = None;
-                history_again = lists.hear_history(rows).then(|| Instant::now() + RETRY);
+                history_again = lists
+                    .hear_history(before.as_ref(), page)
+                    .then(|| (Instant::now() + RETRY, before));
                 true
             }
-            () = at(history_again) => {
-                history_again = None;
-                lists.history_due = true;
+            () = at(history_again.as_ref().map(|(when, _)| *when)) => {
+                match history_again.take() {
+                    Some((_, Some(before))) => lists.history_older = Some(before),
+                    _ => lists.history_due = true,
+                }
                 false
             }
             _ = ordered.changed() => {
@@ -365,23 +408,26 @@ async fn watch_sessions(
     }
 }
 
+/// Reads the page of past sessions older than `before`, and gives `before` back with it.
 fn read_history(
     client: PeerClient,
     host: Host,
     folders: Vec<String>,
-) -> Reading<Option<Vec<MachineSession>>> {
+    before: Option<HistoryCursor>,
+) -> Reading<(Option<HistoryCursor>, Option<HistoryPage>)> {
     Box::pin(async move {
         if folders.is_empty() {
-            return Some(Vec::new());
+            let none = HistoryPage {
+                rows: Vec::new(),
+                next: None,
+            };
+            return (before, Some(none));
         }
 
-        timeout(
-            MACHINE_READ_LIMIT,
-            project_history_rows(&client, &host, folders),
-        )
-        .await
-        .ok()
-        .flatten()
+        let read = project_history_page(&client, &host, folders, HISTORY_PAGE, before.clone());
+        let page = timeout(MACHINE_READ_LIMIT, read).await.ok().flatten();
+
+        (before, page)
     })
 }
 

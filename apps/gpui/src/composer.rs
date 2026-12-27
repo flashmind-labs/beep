@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use beep_app::state::{
-    ImageAttachment, MachineSummary, ModelChoice, ModelNaming, SendPromptRequest,
+    ImageAttachment, MachineSummary, ModelChoice, ModelNaming, ModelRules, SendPromptRequest,
     StartSessionRequest,
 };
 use beep_app::{ControllerHandle, RowStatus, VoiceState, VoiceStatus};
@@ -488,31 +488,6 @@ fn is_default_model_choice(choice: &ModelChoice) -> bool {
     false
 }
 
-fn extract_default_description(label: &str) -> Option<&str> {
-    let trimmed = label.trim();
-    if trimmed.len() <= 7
-        || !trimmed
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("default"))
-    {
-        return None;
-    }
-    let rest = trimmed[7..]
-        .trim_start_matches([' ', '·', '-', ':', '('])
-        .trim_end_matches(')')
-        .trim();
-    if rest.is_empty() {
-        return None;
-    }
-    let cut = [" · ", " - ", ". ", ", "]
-        .into_iter()
-        .filter_map(|sep| rest.find(sep))
-        .min()
-        .unwrap_or(rest.len());
-    let clause = rest[..cut].trim();
-    (!clause.is_empty()).then_some(clause)
-}
-
 fn choice_display_name(choice: &ModelChoice) -> &str {
     let lbl = choice.label.trim();
     if lbl.is_empty() {
@@ -522,31 +497,16 @@ fn choice_display_name(choice: &ModelChoice) -> &str {
     }
 }
 
-/// Resolves the `Default` row's muted right-aligned note for `agent` from `models`
-/// (e.g. `"Gemini 4 Neon"` when known, or `"its own"` when no model is listed).
-pub fn default_row_note_for_agent(agent: &str, models: &[ModelChoice]) -> String {
-    let agent_choices: Vec<&ModelChoice> =
-        models.iter().filter(|m| matches_agent(m, agent)).collect();
-    let own_default = agent_choices
-        .iter()
-        .copied()
-        .find(|m| is_default_model_choice(m));
-    if let Some(own) = own_default
-        && let Some(desc) = extract_default_description(&own.label)
-    {
-        return desc.to_owned();
-    }
-    if let Some(current) = agent_choices
-        .iter()
-        .copied()
-        .find(|m| !is_default_model_choice(m))
-    {
-        let name = choice_display_name(current);
-        if !name.is_empty() {
-            return name.to_owned();
-        }
-    }
-    "its own".to_owned()
+/// What the `Default` row of `agent` says it runs, such as `"Gemini 4 Neon"`, or `"its own"` when
+/// the agent does not say.
+pub fn default_row_note_for_agent(agent: &str, rules: &HashMap<String, ModelRules>) -> String {
+    default_model_of(agent, rules)
+        .unwrap_or("its own")
+        .to_owned()
+}
+
+fn default_model_of<'a>(agent: &str, rules: &'a HashMap<String, ModelRules>) -> Option<&'a str> {
+    rules_of(rules, agent)?.default.as_deref()
 }
 
 /// Builds the filtered model rows (`Default` + non-default models with `twins` disambiguation) and
@@ -554,6 +514,7 @@ pub fn default_row_note_for_agent(agent: &str, models: &[ModelChoice]) -> String
 pub fn model_rows_for_agent(
     agent: &str,
     models: &[ModelChoice],
+    rules: &HashMap<String, ModelRules>,
     query: &str,
 ) -> (Vec<PickRow>, String) {
     let canon = canonical_agent_id(agent);
@@ -570,7 +531,7 @@ pub fn model_rows_for_agent(
 
     let agent_choices: Vec<&ModelChoice> =
         models.iter().filter(|m| matches_agent(m, &canon)).collect();
-    let resolves = default_row_note_for_agent(&canon, models);
+    let resolves = default_row_note_for_agent(&canon, rules);
     let first = PickRow {
         value: String::new(),
         label: "Default".to_owned(),
@@ -664,12 +625,16 @@ fn search_readings(words_text: &str, levels: &[EffortLevel]) -> Vec<(Option<Effo
 
 const NOT_LISTED: &str = "not listed";
 
-fn naming_of(naming: &HashMap<String, ModelNaming>, agent: &str) -> Option<ModelNaming> {
+fn rules_of<'a>(rules: &'a HashMap<String, ModelRules>, agent: &str) -> Option<&'a ModelRules> {
     let canon = canonical_agent_id(agent);
-    naming
+    rules
         .iter()
         .find(|(of, _)| canonical_agent_id(of) == canon)
-        .map(|(_, naming)| *naming)
+        .map(|(_, rules)| rules)
+}
+
+fn naming_of(rules: &HashMap<String, ModelRules>, agent: &str) -> Option<ModelNaming> {
+    rules_of(rules, agent).map(|rules| rules.naming)
 }
 
 /// Whether a start can take `name` as a model: one word, short, no control characters.
@@ -682,7 +647,7 @@ fn startable(name: &str) -> bool {
 fn named_rows(
     agent: &str,
     models: &[ModelChoice],
-    naming: &HashMap<String, ModelNaming>,
+    rules: &HashMap<String, ModelRules>,
     query: &str,
     typed: bool,
 ) -> (Vec<PickRow>, String) {
@@ -696,11 +661,11 @@ fn named_rows(
         effort: None,
     };
     let default_only = || {
-        let mut rows = model_rows_for_agent(agent, models, "").0;
+        let mut rows = model_rows_for_agent(agent, models, rules, "").0;
         rows.truncate(1);
         rows
     };
-    let naming = naming_of(naming, agent);
+    let naming = naming_of(rules, agent);
 
     match naming {
         Some(ModelNaming::Fixed) => (default_only(), "It runs its own model here.".to_owned()),
@@ -713,7 +678,7 @@ fn named_rows(
             (rows, String::new())
         }
         _ => {
-            let (mut rows, note) = model_rows_for_agent(agent, models, q);
+            let (mut rows, note) = model_rows_for_agent(agent, models, rules, q);
             let others = naming == Some(ModelNaming::Listed { others: true });
             if typed && others && rows.is_empty() && !q.is_empty() && startable(q) {
                 rows.push(typed_row(format!("Use {q}"), NOT_LISTED));
@@ -729,7 +694,7 @@ fn named_rows(
 /// model matches ahead of query-matched `Default` rows (1:1 with `searchRows` in `agentpick.ts`).
 pub fn search_picker_rows<S: AsRef<str>>(
     models: &[ModelChoice],
-    naming: &HashMap<String, ModelNaming>,
+    rules: &HashMap<String, ModelRules>,
     active_agent: &str,
     query: &str,
     offered: &[S],
@@ -758,7 +723,7 @@ pub fn search_picker_rows<S: AsRef<str>>(
 
     for agent in &harnesses {
         let has_listed = models.iter().any(|m| matches_agent(m, agent))
-            && naming_of(naming, agent) != Some(ModelNaming::Named);
+            && naming_of(rules, agent) != Some(ModelNaming::Named);
         if !named && !has_listed {
             continue;
         }
@@ -769,7 +734,7 @@ pub fn search_picker_rows<S: AsRef<str>>(
                 && !efforts_for_agent(agent)
                     .iter()
                     .any(|level| starts_effort_level(&rest, level));
-            let (rows, _) = named_rows(agent, models, naming, &rest, takes_typed);
+            let (rows, _) = named_rows(agent, models, rules, &rest, takes_typed);
             let typed = !rest.trim().is_empty();
             for mut row in rows {
                 if let Some(level) = effort_opt {
@@ -810,7 +775,7 @@ pub fn search_picker_rows<S: AsRef<str>>(
         } else {
             parsed.words.as_str()
         };
-        named_rows(first_agent, models, naming, check_query, true).1
+        named_rows(first_agent, models, rules, check_query, true).1
     } else if primary.is_empty() {
         "No model matches.".to_owned()
     } else {
@@ -1312,7 +1277,6 @@ struct ComposerPickerState {
     target: ComposerTarget,
     draft_agent: Option<String>,
     selected_model: Option<ModelChoice>,
-    explicit_default: bool,
     highlighted_row_key: Option<String>,
     selected_machine_id: Option<String>,
     open_menu: Option<ComposerMenu>,
@@ -1325,7 +1289,6 @@ impl ComposerPickerState {
             target,
             draft_agent: None,
             selected_model: None,
-            explicit_default: false,
             highlighted_row_key: None,
             selected_machine_id: default_machine,
             open_menu: None,
@@ -1368,7 +1331,6 @@ impl ComposerPickerState {
         if matches!(self.target, ComposerTarget::NewDraft { .. }) {
             self.draft_agent = Some(canonical_agent_id(&choice.agent));
             self.selected_model = Some(choice.clone());
-            self.explicit_default = false;
         }
         true
     }
@@ -1378,7 +1340,6 @@ impl ComposerPickerState {
         if matches!(self.target, ComposerTarget::NewDraft { .. }) {
             self.draft_agent = Some(canonical_agent_id(agent));
             self.selected_model = None;
-            self.explicit_default = true;
         }
     }
 
@@ -1390,7 +1351,6 @@ impl ComposerPickerState {
         self.highlighted_row_key = None;
         self.draft_agent = Some(canon);
         self.selected_model = None;
-        self.explicit_default = false;
         true
     }
 
@@ -1438,36 +1398,9 @@ impl ComposerPickerState {
             .unwrap_or_else(|| "claude".to_owned())
     }
 
-    fn draft_model_index(&self, models: &[ModelChoice]) -> Option<usize> {
-        if let Some(choice) = &self.selected_model
-            && let Some(idx) = model_index(models, choice)
-        {
-            return Some(idx);
-        }
-        if self.explicit_default {
-            return None;
-        }
-        if let Some(agent) = self.draft_agent.as_deref().filter(|a| !a.is_empty()) {
-            return models
-                .iter()
-                .position(|m| matches_agent(m, agent) && !is_default_model_choice(m));
-        }
-        models.iter().position(|m| !is_default_model_choice(m))
-    }
-
-    fn current_model_choice<'a>(&self, models: &'a [ModelChoice]) -> Option<&'a ModelChoice> {
-        self.draft_model_index(models)
-            .and_then(|idx| models.get(idx))
-    }
-
+    /// The agent and model a new conversation starts with. Without a pick the agent runs its default.
     fn resolved_agent_and_model(&self, models: &[ModelChoice]) -> (String, Option<String>) {
-        if self.explicit_default {
-            return (self.active_draft_agent(models), None);
-        }
-        if let Some(choice) = &self.selected_model {
-            return (choice.agent.clone(), Some(choice.model_id.clone()));
-        }
-        match self.current_model_choice(models) {
+        match &self.selected_model {
             Some(choice) => (choice.agent.clone(), Some(choice.model_id.clone())),
             None => (self.active_draft_agent(models), None),
         }
@@ -1699,6 +1632,8 @@ pub struct Composer {
     just_stashed: bool,
     attachment_notice: Option<String>,
     prewarmed: bool,
+    /// A new conversation's field starts one line high.
+    compact: bool,
     /// Arrow Up took a queued message and has not been let go.
     up_held: bool,
     _subscriptions: Vec<Subscription>,
@@ -1828,6 +1763,7 @@ impl Composer {
             just_stashed: false,
             attachment_notice: None,
             prewarmed: false,
+            compact: false,
             up_held: false,
             _subscriptions: vec![sub, search_sub, voice_sub],
         }
@@ -1968,6 +1904,14 @@ impl Composer {
             self.attachment_notice = Some("Uploads cancelled after switching machines.".into());
         }
         cx.notify();
+    }
+
+    /// Whether a new conversation's field starts one line high, as under a project's board.
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact != compact {
+            self.compact = compact;
+            cx.notify();
+        }
     }
 
     /// Updates where submitted prompts are sent (an open session or a new draft).
@@ -2456,17 +2400,15 @@ impl Composer {
                     self.existing_session_agent_and_model()
                     && canonical_agent_id(&session_agent) == canonical_agent_id(&row.agent)
                 {
-                    let next_model = if !row.value.is_empty() {
-                        Some(row.value.clone())
-                    } else {
-                        models
-                            .iter()
-                            .find(|m| {
-                                matches_agent(m, &session_agent) && !is_default_model_choice(m)
-                            })
-                            .map(|m| m.model_id.clone())
-                            .or(current_model)
-                    };
+                    let next_model = (!row.value.is_empty()).then(|| row.value.clone());
+                    let has_model =
+                        current_model.is_some_and(|model| !model.eq_ignore_ascii_case("default"));
+                    if next_model.is_none() && has_model {
+                        self.attachment_notice = Some(
+                            "A running session cannot go back to Default; pick a model by name."
+                                .to_owned(),
+                        );
+                    }
                     let effort = parsed_effort.or_else(|| self.active_effort_for(&session_agent));
                     let fast = self.active_fast_for(&session_agent);
                     self.controller
@@ -2505,7 +2447,6 @@ impl Composer {
                         model_id: row.value.clone(),
                         label: row.base_label.clone(),
                     });
-                    self.picker.explicit_default = false;
                 }
 
                 if self.prewarmed {
@@ -3263,7 +3204,7 @@ impl Composer {
         };
         let (rows, note) = search_picker_rows(
             models,
-            &self.controller.model_naming(),
+            &self.controller.model_rules(),
             &active_agent,
             &live_query,
             &offered,
@@ -3362,11 +3303,12 @@ impl Composer {
                     m.model_id.eq_ignore_ascii_case(&model) || m.label.eq_ignore_ascii_case(&model)
                 })
                 .map(|(idx, _)| *idx),
-            Some((agent, None, _)) => visible
-                .iter()
-                .find(|(_, m)| matches_agent(m, &agent))
-                .map(|(idx, _)| *idx),
-            None => self.picker.draft_model_index(models),
+            Some((_, None, _)) => None,
+            None => self
+                .picker
+                .selected_model
+                .as_ref()
+                .and_then(|choice| model_index(models, choice)),
         }
     }
 
@@ -3377,6 +3319,13 @@ impl Composer {
 
     fn active_session_meta(&self) -> (String, String, bool) {
         let models = self.controller.models_arc();
+        let rules = self.controller.model_rules();
+        let default = |agent: &str| {
+            default_model_of(agent, &rules)
+                .unwrap_or("Default")
+                .to_owned()
+        };
+
         if let Some((agent, model, running)) = self.existing_session_agent_and_model() {
             let label = match model {
                 Some(id) if !id.eq_ignore_ascii_case("default") => models
@@ -3384,14 +3333,7 @@ impl Composer {
                     .find(|m| matches_agent(m, &agent) && m.model_id.eq_ignore_ascii_case(&id))
                     .map(|m| choice_display_name(m).to_owned())
                     .unwrap_or(id),
-                _ => {
-                    let resolved = default_row_note_for_agent(&agent, &models);
-                    if resolved == "its own" {
-                        "Default".to_owned()
-                    } else {
-                        resolved
-                    }
-                }
+                _ => default(&agent),
             };
             return (agent, label, running);
         }
@@ -3402,13 +3344,9 @@ impl Composer {
                 false,
             );
         }
+
         let agent = self.picker.active_draft_agent(&models);
-        let resolved = default_row_note_for_agent(&agent, &models);
-        let label = if resolved == "its own" {
-            "Default".to_owned()
-        } else {
-            resolved
-        };
+        let label = default(&agent);
         (agent, label, false)
     }
 
@@ -4635,10 +4573,14 @@ impl Render for Composer {
         let input_el = div()
             .flex_1()
             .min_w_0()
-            .min_h(px(if starting { 72.0 } else { 26.0 }))
+            .min_h(px(match (starting, self.compact) {
+                (true, true) => 22.0,
+                (true, false) => 58.0,
+                (false, _) => 26.0,
+            }))
             .flex()
             .map(|field| match starting {
-                true => field.items_start(),
+                true => field.w_full().flex_none().items_start(),
                 false => field.items_center(),
             })
             .child(
@@ -4727,9 +4669,15 @@ impl Render for Composer {
             }));
         }
 
-        right_controls = right_controls.child(model_btn);
-
-        right_controls = right_controls.child(self.voice_controls.clone());
+        // A new conversation has its field over the controls, a running one between them.
+        let (attach_before, attach_after) = match starting {
+            true => (None, Some(attach_btn)),
+            false => (Some(attach_btn), None),
+        };
+        right_controls = right_controls
+            .child(model_btn)
+            .children(attach_after)
+            .child(self.voice_controls.clone());
 
         let show_stop = !has_content && session_running;
         let enabled = has_content || show_stop;
@@ -4781,10 +4729,12 @@ impl Render for Composer {
             .relative()
             .w_full()
             .flex()
-            .flex_row()
             .items_end()
-            .gap(px(8.0))
-            .child(attach_btn)
+            .map(|row| match starting {
+                true => row.flex_col().gap(px(4.0)),
+                false => row.flex_row().gap(px(8.0)),
+            })
+            .children(attach_before)
             .child(input_el)
             .child(right_controls);
 
@@ -4808,13 +4758,7 @@ impl Render for Composer {
         let mut container = div()
             .id("composer-card")
             .w_full()
-            .min_h(px(
-                if matches!(self.picker.target, ComposerTarget::NewDraft { .. }) {
-                    96.0
-                } else {
-                    44.0
-                },
-            ))
+            .min_h(px(44.0))
             .flex()
             .flex_col()
             .justify_center()
@@ -5107,7 +5051,7 @@ mod tests {
         format_model_pill_label, keep_effort_for_agent, model_rows_for_agent, model_search,
         search_picker_rows, searched_harnesses, supports_fast_mode,
     };
-    use beep_app::state::{MachineSummary, ModelChoice, ModelNaming};
+    use beep_app::state::{MachineSummary, ModelChoice, ModelNaming, ModelRules};
     use gpui_kit::{Keystroke, Modifiers};
     use std::collections::HashMap;
 
@@ -5672,6 +5616,11 @@ mod tests {
         );
         assert_eq!(picker.open_menu, None);
         assert_eq!(picker.resolved_machine_id(&machines), "local-box");
+        // Without a pick the agent runs its default, not the first model of the list.
+        assert_eq!(
+            picker.resolved_agent_and_model(&models),
+            ("claude".to_owned(), None)
+        );
 
         // Toggle Model menu open; modified Escape or non-Escape keys do not dismiss it,
         // while plain Escape closes it.
@@ -5898,16 +5847,21 @@ mod tests {
         assert_eq!(dot_rows.len(), 1);
         assert_eq!(dot_rows[0].value, "claude-opus-5-5");
 
+        let rules: HashMap<String, ModelRules> = [("agy", "Gemini 4 Neon"), ("codex", "GPT-5.4")]
+            .into_iter()
+            .map(|(agent, default)| {
+                let rules = ModelRules {
+                    naming: ModelNaming::Listed { others: false },
+                    default: Some(default.to_owned()),
+                };
+                (agent.to_owned(), rules)
+            })
+            .collect();
+
         //    - `"codex gpt"` filters strictly to `codex` and sorts explicit `gpt-5.4` ahead of
         //      query-matched `Default` (whose resolved note is `"GPT-5.4"`).
-        let (codex_rows, _) = search_picker_rows(
-            &catalog,
-            &HashMap::new(),
-            "claude",
-            "codex gpt",
-            &offered,
-            true,
-        );
+        let (codex_rows, _) =
+            search_picker_rows(&catalog, &rules, "claude", "codex gpt", &offered, true);
         assert_eq!(codex_rows.len(), 2);
         assert_eq!(codex_rows[0].agent, "codex");
         assert_eq!(codex_rows[0].value, "gpt-5.4");
@@ -5920,10 +5874,13 @@ mod tests {
         //    - A name outside the list is offered only where the agent takes one, and any
         //      name where it lists none.
         let typed = |naming: ModelNaming, query: &str| {
-            let naming = HashMap::from([("claude".to_owned(), naming)]);
+            let rules = ModelRules {
+                naming,
+                default: None,
+            };
             search_picker_rows(
                 &slug_only_catalog,
-                &naming,
+                &HashMap::from([("claude".to_owned(), rules)]),
                 "claude",
                 query,
                 &offered,
@@ -5950,10 +5907,10 @@ mod tests {
         );
 
         // 5. `Default` row resolution & `twins` note disambiguation (no raw slugs on unique models!).
-        assert_eq!(default_row_note_for_agent("agy", &catalog), "Gemini 4 Neon");
-        assert_eq!(default_row_note_for_agent("pi", &catalog), "its own");
+        assert_eq!(default_row_note_for_agent("agy", &rules), "Gemini 4 Neon");
+        assert_eq!(default_row_note_for_agent("pi", &rules), "its own");
 
-        let (agy_rows, agy_note) = model_rows_for_agent("agy", &catalog, "");
+        let (agy_rows, agy_note) = model_rows_for_agent("agy", &catalog, &rules, "");
         assert_eq!(agy_note, "");
         assert_eq!(agy_rows.len(), 2);
         assert_eq!(agy_rows[0].value, "");
@@ -5963,7 +5920,7 @@ mod tests {
         assert_eq!(agy_rows[1].label, "Gemini 4 Neon");
         assert_eq!(agy_rows[1].note, "", "unique model must not show raw slug");
 
-        let (pi_rows, pi_note) = model_rows_for_agent("pi", &catalog, "");
+        let (pi_rows, pi_note) = model_rows_for_agent("pi", &catalog, &rules, "");
         assert_eq!(pi_rows.len(), 1);
         assert_eq!(pi_rows[0].label, "Default");
         assert_eq!(pi_rows[0].note, "its own");
@@ -6000,7 +5957,7 @@ mod tests {
                 label: "DeepSeek R1".to_owned(),
             },
         ];
-        let (flsh_rows, _) = model_rows_for_agent("flsh", &twins_catalog, "");
+        let (flsh_rows, _) = model_rows_for_agent("flsh", &twins_catalog, &rules, "");
         assert_eq!(flsh_rows.len(), 6);
         assert_eq!(flsh_rows[1].label, "Kimi K2");
         assert_eq!(flsh_rows[1].note, "");

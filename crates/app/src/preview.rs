@@ -10,7 +10,7 @@ use crate::{
     state::{
         ChatEntry, ChatEntryKind, ForgeItemState, ForgeNotice, ForgeNoticeKind, ForgeReview,
         FoundFolderAgent, FoundFolderPlace, FoundFolderSummary, MachineRoutines, MachineSummary,
-        MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary, ProjectLibraries,
+        MeshBanner, ModelChoice, ModelNaming, ModelRules, ProjectGroupSummary, ProjectLibraries,
         ProjectSummary, SavedCredential, SessionDetail, SessionRow, TerminalSummary, TodoItem,
         TodoStatus, ToolStep, TranscriptLoad, UsageSnapshot,
     },
@@ -44,7 +44,7 @@ pub(crate) struct PreviewSeed {
     pub(crate) open_session: Option<SessionDetail>,
     pub(crate) open_diff: Option<WorktreeDiff>,
     pub(crate) models: Vec<ModelChoice>,
-    pub(crate) model_naming: HashMap<String, ModelNaming>,
+    pub(crate) model_rules: HashMap<String, ModelRules>,
     pub(crate) usage: UsageSnapshot,
     pub(crate) git_notices: Vec<ForgeNotice>,
     pub(crate) terminals: Vec<TerminalSummary>,
@@ -1874,7 +1874,13 @@ index 1111111..2222222 100644
         open_session,
         open_diff: Some(sample_diff),
         models,
-        model_naming: HashMap::from([("claude".to_owned(), ModelNaming::Listed { others: true })]),
+        model_rules: HashMap::from([(
+            "claude".to_owned(),
+            ModelRules {
+                naming: ModelNaming::Listed { others: true },
+                default: Some("Claude Opus 4.6".to_owned()),
+            },
+        )]),
         usage,
         git_notices,
         terminals,

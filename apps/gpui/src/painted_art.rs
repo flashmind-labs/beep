@@ -18,15 +18,14 @@ use gpui_kit::{
     linear_color_stop, linear_gradient, point, px, relative, rgb, size,
 };
 
+use crate::theme::BeepPalette;
+
 /// Height of the top-left sidebar Monet dawn haze backdrop (`140px`, `280px` physical at 2x).
 pub const RAIL_BACKDROP_HEIGHT_PX: f32 = 140.0;
 
 /// Height of the bottom-anchored portrait `RailScene` pixel-art backdrop in the `268px` Project Rail
 /// (`476px`, matching the `240:426` portrait aspect ratio at `268px` width, clamped to rail height).
 pub const PROJECT_RAIL_ART_HEIGHT_PX: f32 = 476.0;
-
-/// Height of the full-bleed bottom-right `HorizonArt` backdrop on the single-project board (`520px`).
-pub const PROJECT_HORIZON_BACKDROP_HEIGHT_PX: f32 = 520.0;
 
 /// Duration of the one-shot pixel-by-pixel dissolve-in for `ProjectArt` (`RailScene`), in milliseconds.
 const RAIL_LAND_MS: u64 = 1_200;
@@ -1119,53 +1118,66 @@ pub fn render_horizon_banner(project_name: &str, dark: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// Renders the 2x crisp pixel-art [`HorizonScene`] (`1280x720`, nearest-neighbor crisp blocks)
-/// anchored at the bottom-right of the single-project board (`520px` tall, `ObjectFit::Cover`,
-/// `0.36` dark / `0.24` light opacity) with a soft top linear gradient into `#0f1011` / `#fafafa`.
-pub fn render_project_horizon_backdrop(project_name: &str, dark: bool) -> AnyElement {
+/// Renders the project's pixel-art [`HorizonScene`] over the whole board, dimmer the more
+/// `active_cards` it is behind (`.horizon-art` in `native.css`).
+pub fn render_project_horizon_backdrop(
+    project_name: &str,
+    active_cards: usize,
+    palette: &BeepPalette,
+) -> AnyElement {
     let scene = HorizonScene::for_project(project_name);
-    let surface = if dark {
-        Hsla::from(rgb(0x0F1011))
-    } else {
-        Hsla::from(rgb(0xFAFAFA))
+    let dark = palette.dark;
+    let opacity = match (active_cards, dark) {
+        (0, true) => 0.94,
+        (1..4, true) => 0.72,
+        (_, true) => 0.24,
+        (0, false) => 0.36,
+        (1..4, false) => 0.22,
+        (_, false) => 0.10,
     };
+    // How much of the page covers the scene at each height: all of it at the top, where the
+    // cards are, nothing at the horizon, and some at the floor.
+    let cover = [
+        (0.0, 1.0),
+        (0.20, 0.77),
+        (0.28, 0.50),
+        (0.44, 0.06),
+        (0.60, 0.0),
+        (1.0, 0.58),
+    ];
+    let surface = palette.bg_base;
 
     div()
         .absolute()
-        .bottom_0()
-        .right_0()
-        .w_full()
-        .h(px(PROJECT_HORIZON_BACKDROP_HEIGHT_PX))
+        .inset_0()
         .overflow_hidden()
         .child(
-            div()
-                .size_full()
-                .opacity(if dark { 0.36 } else { 0.24 })
-                .child(
-                    PaintedArtElement::new(
-                        SharedString::from(format!("painted-art-project-horizon-{}", scene.slug())),
-                        PaintedArtKind::Horizon(scene),
-                        dark,
-                        ObjectFit::Cover,
-                        0.62,
-                        1.0,
-                    )
-                    .into_animated_element(),
-                ),
+            div().size_full().opacity(opacity).child(
+                PaintedArtElement::new(
+                    SharedString::from(format!("painted-art-project-horizon-{}", scene.slug())),
+                    PaintedArtKind::Horizon(scene),
+                    dark,
+                    ObjectFit::Cover,
+                    0.62,
+                    1.0,
+                )
+                .into_animated_element(),
+            ),
         )
-        .child(
+        .children(cover.windows(2).map(|stops| {
+            let ((top, from), (bottom, to)) = (stops[0], stops[1]);
             div()
                 .absolute()
-                .top_0()
                 .left_0()
                 .right_0()
-                .h(px(160.0))
+                .top(gpui_kit::relative(top))
+                .h(gpui_kit::relative(bottom - top))
                 .bg(linear_gradient(
                     180.0,
-                    linear_color_stop(surface, 0.0),
-                    linear_color_stop(surface.opacity(0.0), 1.0),
-                )),
-        )
+                    linear_color_stop(surface.opacity(from), 0.0),
+                    linear_color_stop(surface.opacity(to), 1.0),
+                ))
+        }))
         .into_any_element()
 }
 

@@ -7275,6 +7275,9 @@ impl Render for BeepWorkspace {
             }),
         };
 
+        let on_project = self.screen == MainScreen::Projects;
+        self.composer
+            .update(cx, |composer, cx| composer.set_compact(on_project, cx));
         let center_pane = match self.screen {
             MainScreen::Home => self.home_view.clone().into_any_element(),
             MainScreen::Terminals => {
@@ -10276,11 +10279,13 @@ impl BeepWorkspace {
                         .filter(|a| a.enabled && !a.active)
                         .map(|a| (a.agent, a.label))
                         .collect(),
-                    (Some(a), None) => model_rows_for_agent(a, &models, "")
-                        .0
-                        .into_iter()
-                        .map(|m| (m.value, m.label))
-                        .collect(),
+                    (Some(a), None) => {
+                        model_rows_for_agent(a, &models, &self.controller.model_rules(), "")
+                            .0
+                            .into_iter()
+                            .map(|m| (m.value, m.label))
+                            .collect()
+                    }
                     (Some(a), Some(_)) => std::iter::once((String::new(), "Default".into()))
                         .chain(
                             efforts_for_agent(a)

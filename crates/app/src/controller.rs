@@ -13,7 +13,7 @@ use crate::{
     preview,
     state::{
         AppSnapshot, ChatEntry, ChatEntryKind, FileBrowserAction, ForgeNotice, FoundFolderSummary,
-        ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ModelNaming, ProjectGroupSummary,
+        ImageAttachment, MachineSummary, MeshBanner, ModelChoice, ModelRules, ProjectGroupSummary,
         ProjectSummary, RemoteFileEntry, SendPromptRequest, SessionDetail, SessionImageState,
         SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TranscriptLoad,
         UsageSnapshot,
@@ -46,7 +46,7 @@ use beep_proto::node::{
 use beep_proto::{
     AGENT_FILE_CHUNK, ApiKey, SessionId, TerminalState, Upload, check_agent_images,
     node::{
-        agent::{CsvOp, CsvReply, DiffAsk, Effort, FileAction, ModelPick, RelPath, Request},
+        agent::{CsvOp, CsvReply, DiffAsk, Effort, FileAction, RelPath, Request},
         mesh_state::{StateValue, TerminalRecord},
         process::{Task as NodeProcessTask, TaskState},
         status::{PROTOCOL as STATUS_PROTOCOL, Report as StatusReport},
@@ -375,7 +375,7 @@ impl AppController {
             open_files_root: None,
             manual_worktrees: HashMap::new(),
             models: Arc::from(seed.models),
-            model_naming: Arc::new(seed.model_naming),
+            model_rules: Arc::new(seed.model_rules),
             usage: Arc::new(seed.usage),
             git_notices: seed.git_notices,
             forge_notices: Arc::default(),
@@ -530,8 +530,8 @@ impl AppController {
         Arc::clone(&self.inner.read_snapshot().models)
     }
 
-    pub fn model_naming(&self) -> Arc<HashMap<String, ModelNaming>> {
-        Arc::clone(&self.inner.read_snapshot().model_naming)
+    pub fn model_rules(&self) -> Arc<HashMap<String, ModelRules>> {
+        Arc::clone(&self.inner.read_snapshot().model_rules)
     }
 
     pub fn usage(&self) -> UsageSnapshot {
@@ -5986,18 +5986,11 @@ async fn fetch_models_for_agent(
         let Ok(Ok(list)) = timeout(MODEL_READ_LIMIT, sessions::models(&client, agent)).await else {
             continue;
         };
+        let rules = ModelRules::from(&list);
         if list.models.is_empty() {
-            unlisted.get_or_insert(match list.pick {
-                ModelPick::Fixed => ModelNaming::Fixed,
-                _ => ModelNaming::Named,
-            });
+            unlisted.get_or_insert(rules);
             continue;
         }
-        let naming = match list.pick {
-            ModelPick::Fixed => ModelNaming::Fixed,
-            ModelPick::Named => ModelNaming::Named,
-            _ => ModelNaming::Listed { others: list.named },
-        };
 
         let new_choices: Vec<ModelChoice> = list
             .models
@@ -6031,8 +6024,8 @@ async fn fetch_models_for_agent(
                 .unwrap_or(models.len());
             models.retain(|m| m.agent != agent);
             models.splice(index..index, new_choices);
-            let named = snap.set_model_naming(agent, naming);
-            snap.set_models(models) || named
+            let ruled = snap.set_model_rules(agent, rules);
+            snap.set_models(models) || ruled
         };
         if changed {
             inner.sink.emit(AppEvent::SessionsChanged);
@@ -6041,7 +6034,7 @@ async fn fetch_models_for_agent(
     }
 
     let changed =
-        unlisted.is_some_and(|naming| inner.write_snapshot().set_model_naming(agent, naming));
+        unlisted.is_some_and(|rules| inner.write_snapshot().set_model_rules(agent, rules));
     if changed {
         inner.sink.emit(AppEvent::SessionsChanged);
     }

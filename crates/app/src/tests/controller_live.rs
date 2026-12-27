@@ -210,18 +210,77 @@ fn one_agent_that_cannot_be_scanned_leaves_the_rest_of_the_list() {
     assert!(lists.outside.contains_key(&1));
 }
 
+fn past(id: &str, last_activity: u64) -> MachineSession {
+    let mut info = session(id, Status::Ended);
+    info.last_activity = last_activity;
+    beep_mesh::machine::listing::beep_session(&host(), info)
+}
+
+fn page(rows: Vec<MachineSession>, next: Option<u64>) -> Option<HistoryPage> {
+    let next = next.map(|last_activity| HistoryCursor {
+        last_activity,
+        agent: "codex".to_owned(),
+        id: "last".into(),
+    });
+    Some(HistoryPage { rows, next })
+}
+
+fn past_ids(lists: &MachineLists) -> Vec<&str> {
+    let mut ids: Vec<&str> = lists.history.iter().map(|past| past.id.as_ref()).collect();
+    ids.sort_unstable();
+    ids
+}
+
 #[test]
 fn a_history_that_cannot_be_read_does_not_count_as_empty_at_once() {
     let mut lists = MachineLists::default();
-    assert!(lists.hear_history(None));
+
+    assert!(lists.hear_history(None, None));
     assert!(!lists.history_read);
-    assert!(lists.hear_history(None));
-    // A node that never answers must not keep closed sessions on screen for good.
-    assert!(!lists.hear_history(None));
+    assert!(!lists.hear_history(None, page(Vec::new(), None)));
     assert!(lists.history_read);
 
-    assert!(!lists.hear_history(Some(Vec::new())));
-    assert_eq!(lists.history_missed, 0);
+    let mut lists = MachineLists::default();
+    let tries = (1..=HISTORY_TRIES)
+        .filter(|_| lists.hear_history(None, None))
+        .count();
+    assert_eq!(tries + 1, HISTORY_TRIES as usize);
+    assert!(lists.history_read);
+}
+
+#[test]
+fn each_page_of_a_long_history_shows_at_once_and_a_failed_one_loses_nothing() {
+    let mut lists = MachineLists {
+        history_due: true,
+        ..MachineLists::default()
+    };
+
+    assert_eq!(lists.history_ask(), Some(None));
+    lists.hear_history(None, page(vec![past("new", 30)], Some(30)));
+    assert_eq!(past_ids(&lists), ["new"]);
+    assert!(!lists.history_read, "older pages are still to come");
+
+    let older = lists
+        .history_ask()
+        .expect("the next page")
+        .expect("a cursor");
+    assert_eq!(older.last_activity, 30);
+    assert!(
+        lists.hear_history(Some(&older), None),
+        "the page is asked again"
+    );
+    assert_eq!(past_ids(&lists), ["new"]);
+    lists.hear_history(Some(&older), page(vec![past("old", 10)], None));
+    assert_eq!(past_ids(&lists), ["new", "old"]);
+    assert!(lists.history_read);
+    assert_eq!(lists.history_ask(), None);
+
+    // Read again: what an older page may still hold stays until that page says otherwise.
+    lists.hear_history(None, page(vec![past("newer", 40)], Some(40)));
+    assert_eq!(past_ids(&lists), ["new", "newer", "old"]);
+    let older = lists.history_ask().flatten().expect("a cursor");
+    lists.hear_history(Some(&older), page(vec![past("new", 30)], None));
+    assert_eq!(past_ids(&lists), ["new", "newer"]);
 }
 
 #[tokio::test]

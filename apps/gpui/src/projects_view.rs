@@ -23,8 +23,9 @@ use beep_app::{
     ProjectHistory, ProjectSummary, RowStatus, SessionRow, SessionSearch, problem_line,
 };
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -2738,90 +2739,62 @@ pub fn render_single_project_header(props: SingleProjectHeaderProps<'_>) -> AnyE
         );
     }
 
-    if let Some(on_pin) = props.on_toggle_pin {
+    // One menu holds the project's actions, so the header keeps to a line.
+    let pin = props.on_toggle_pin.map(|pin| {
         let project_id = project.id.clone();
-        let pinned = project.pinned;
-        right = right.child(
-            div()
-                .id("single-project-pin-toggle")
-                .h(px(22.0))
-                .px(px(8.0))
-                .rounded(px(3.0))
-                .bg(fill)
-                .cursor_pointer()
-                .hover(move |s| s.bg(fill_hi).text_color(palette.fg))
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .font_family(chrome_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(11.5))
-                .text_color(if pinned { palette.fg } else { palette.muted })
-                .on_click(move |_, window, cx| on_pin(project_id.clone(), window, cx))
-                .child(render_pin_glyph(
-                    10.5,
-                    if pinned { palette.hot } else { palette.dim },
-                ))
-                .child(if pinned { "Unpin" } else { "Pin" }),
-        );
-    }
+        let label = if project.pinned { "Unpin" } else { "Pin" };
+        let action: ProjectsActionCallback =
+            Rc::new(move |window, cx| pin(project_id.clone(), window, cx));
+        (label, action)
+    });
+    let page_actions: Vec<(&str, ProjectsActionCallback)> = pin
+        .into_iter()
+        .chain(props.on_window.map(|action| ("New window", action)))
+        .chain(props.on_remotes.map(|action| ("Git remotes", action)))
+        .chain(props.on_history.map(|action| ("Git history", action)))
+        .collect();
+    let agent_actions: Vec<(&str, ProjectsActionCallback)> = props
+        .on_skills
+        .map(|action| ("Skills", action))
+        .into_iter()
+        .chain(props.on_routines.map(|action| ("Routines", action)))
+        .collect();
+    right = right.child(
+        div()
+            .debug_selector(|| "single-project-more".into())
+            .flex_shrink_0()
+            .child(
+                Button::new("single-project-more")
+                    .ghost()
+                    .xsmall()
+                    .size(px(24.0))
+                    .rounded(px(RADIUS_XS))
+                    .tooltip("More")
+                    .child(icons::render_glyph(UiGlyph::More, 14.0, palette.muted))
+                    .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+                        let add = |menu: PopupMenu, actions: &[(&str, ProjectsActionCallback)]| {
+                            actions.iter().fold(menu, |menu, (label, action)| {
+                                let action = action.clone();
+                                menu.item(
+                                    PopupMenuItem::new(label.to_string())
+                                        .on_click(move |_, window, cx| action(window, cx)),
+                                )
+                            })
+                        };
+                        let menu = add(menu, &page_actions);
+                        if agent_actions.is_empty() {
+                            return menu;
+                        }
 
-    if let Some(window_action) = props.on_window {
-        right = right.child(
-            div()
-                .id("project-new-window")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.fg)
-                .child("New window")
-                .on_click(move |_, window, cx| window_action(window, cx)),
-        );
-    }
-    if let Some(remotes) = props.on_remotes {
-        right = right.child(
-            div()
-                .id("project-remotes")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.fg)
-                .child("Git remotes")
-                .on_click(move |_, window, cx| remotes(window, cx)),
-        );
-    }
-    if let Some(skills) = props.on_skills {
-        right = right.child(
-            div()
-                .id("project-skills")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.fg)
-                .child("Skills")
-                .on_click(move |_, window, cx| skills(window, cx)),
-        );
-    }
-    if let Some(routines) = props.on_routines {
-        right = right.child(
-            div()
-                .id("project-routines-link")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.fg)
-                .child("Routines")
-                .on_click(move |_, window, cx| routines(window, cx)),
-        );
-    }
-    if let Some(history) = props.on_history {
-        right = right.child(
-            div()
-                .id("project-history")
-                .cursor_pointer()
-                .text_size(px(12.))
-                .text_color(palette.fg)
-                .child("Git history")
-                .on_click(move |_, window, cx| history(window, cx)),
-        );
-    }
-    if let Some(on_new) = props.on_new_session {
+                        add(menu.separator().label("Agents"), &agent_actions)
+                    }),
+            ),
+    );
+
+    // The board has the field that starts an agent.
+    if props.active_tab != ProjectTab::Overview
+        && let Some(on_new) = props.on_new_session
+    {
         let project_id = project.id.clone();
         right = right.child(
             div()
@@ -5370,17 +5343,10 @@ fn render_project_board_overview(
     let now_ms = quantize_board_now_ms(current_epoch_ms());
     let board_model = cached_project_board_model(project, all_sessions, now_ms);
     let populated = board_model.populated_lanes();
-    let active_cards =
-        board_model.needs_you.len() + board_model.working.len() + board_model.ready_to_review.len();
-
-    // Density-responsive HorizonArt dimming (`split.tsx:284-286`, `native.css:574-581`).
-    let veil_alpha = if active_cards == 0 {
-        0.0
-    } else if active_cards < 4 {
-        0.16
-    } else {
-        0.48
-    };
+    let active_cards = board_model.needs_you.len()
+        + board_model.working.len()
+        + board_model.ready_to_review.len()
+        + board_model.idle.len();
 
     let lanes_content = if populated.is_empty() {
         let repo_name = project_repo_basename(&project.name);
@@ -5388,7 +5354,7 @@ fn render_project_board_overview(
             .w_full()
             .h_full()
             .px(px(24.0))
-            .pb(px(130.0))
+            .pb(px(16.0))
             .flex()
             .flex_col()
             .items_center()
@@ -5425,7 +5391,7 @@ fn render_project_board_overview(
             .w_full()
             .px(px(16.0))
             .pt(px(6.0))
-            .pb(px(130.0))
+            .pb(px(16.0))
             .flex()
             .flex_row()
             .items_start()
@@ -5565,35 +5531,23 @@ fn render_project_board_overview(
         .overflow_y_scrollbar()
         .child(lanes_content);
 
-    let floating_composer =
-        composer.map(|composer| render_project_floating_composer(composer, &palette));
-
-    let mut root =
-        div()
-            .id("project-board-overview")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .bg(palette.bg_base)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .children(palette.paints().then(|| {
-                painted_art::render_project_horizon_backdrop(&project.name, palette.dark)
-            }));
-
-    if veil_alpha > 0.0 {
-        root = root.child(
-            div()
-                .absolute()
-                .inset_0()
-                .bg(palette.bg_base.opacity(veil_alpha)),
-        );
-    }
-
-    root.child(board_scroll)
-        .children(floating_composer)
+    div()
+        .id("project-board-overview")
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .bg(palette.bg_base)
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(painted_art::render_project_horizon_backdrop(
+            &project.name,
+            active_cards,
+            &palette,
+        ))
+        .child(board_scroll)
+        .children(composer.map(render_project_composer))
         .into_any_element()
 }
 
@@ -5849,22 +5803,15 @@ fn render_project_board_card(
 }
 
 /// The field over the bottom of the board, on a fade that keeps the lanes readable behind it.
-fn render_project_floating_composer(composer: AnyElement, palette: &BeepPalette) -> AnyElement {
+fn render_project_composer(composer: AnyElement) -> AnyElement {
     div()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
+        .relative()
+        .flex_shrink_0()
+        .w_full()
         .px(px(16.0))
-        .pt(px(26.0))
-        .pb(px(12.0))
+        .pb(px(14.0))
         .flex()
         .justify_center()
-        .bg(gpui_kit::linear_gradient(
-            0.0,
-            gpui_kit::linear_color_stop(palette.bg_base, 0.55),
-            gpui_kit::linear_color_stop(palette.bg_base.opacity(0.0), 1.0),
-        ))
         .child(
             div()
                 .w_full()
