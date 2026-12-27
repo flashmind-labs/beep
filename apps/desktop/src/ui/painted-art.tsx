@@ -3,15 +3,15 @@
 // pond under its footbridge and Parliament in the evening fog. Each is an SVG file in `scenes/`,
 // drawn in any vector editor; the strokes take their colours from it. In a scene's file:
 // - `class="glint"`: shown only in the strokes that catch the light.
-// - `class="ink"`, on a child of the root: drawn sharp over the strokes as the painting fills in.
+// - `class="ink"`, on a child of the root: drawn sharp over the strokes once the painting lands.
 // - `class="rise"`, on a child of the root: climbs `data-rise` of the height into the place
 //   drawn as the painting fills in, shown only above `data-level`.
 // - `data-level` on the root: where water or open ground begins, down the height (0 to 1).
 //   Strokes lie level below it and rows sway widest there.
 // - `preserveAspectRatio="none"` on the root stretches it to the canvas instead of cropping it.
-// A scene paints
-// itself once after the app opens. From then on it stays alive while it is on screen: at each
-// beat its rows of pixels sway, most on water and open ground, and a few short runs of them take
+// A scene lands pixel by pixel once after the app opens; one with something rising climbs into
+// place instead. From then on it stays alive while it is on screen: at each beat its
+// rows of pixels sway, most on water and open ground, and a few short runs of them take
 // a new light, and each has its own life too: the sun's path glitters, its glow breathes, fog
 // drifts, flowers breathe on the pond and a bird crosses now and then. A project board's horizon is
 // pixel art in `scenes/` that lands pixel by pixel, then its lights flicker, its water ripples,
@@ -30,7 +30,7 @@ export function SunriseArt() {
   return <PaintedArt scene="sunrise" />;
 }
 
-/// The dawn haze, which fills in stroke by stroke the first time it shows.
+/// The dawn haze, which lands pixel by pixel the first time it shows.
 export function HazeArt() {
   return <PaintedArt scene="haze" />;
 }
@@ -84,7 +84,7 @@ export function ProjectArt({ project }: { project: string }) {
       }
       const begun = railBegan.get(scene) ?? beginRail(scene, now);
       const done = still ? 1 : Math.min(1, (now - begun) / RAIL_LAND_MS);
-      const reach = done < 1 ? done * done * (3 - 2 * done) : 3;
+      const reach = done < 1 ? landed(done) : 3;
       drawHorizonGl(glView, art.width, art.height, 9999, now, reach, null);
 
       return done < 1 ? "paint" : "rest";
@@ -133,8 +133,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
       const done = still ? 1 : Math.min(1, (now - begun) / LAND_MS);
 
       if (done < 1) {
-        const reach = done * done * (3 - 2 * done);
-        drawHorizonGl(glView, HORIZON_W, HORIZON_H, art.water, now, reach, null);
+        drawHorizonGl(glView, HORIZON_W, HORIZON_H, art.water, now, landed(done), null);
         return "paint";
       }
       if (still) {
@@ -175,7 +174,8 @@ function PaintedArt({ scene }: { scene: Scene }) {
 
     // `life` is the finished painting, kept to move it; it is dropped when the strokes are laid again.
     // `picture` is the scene's SVG drawn at the canvas's size; nothing is painted before it.
-    let strokes: Stroke[] = [], last = 0, life: Life | null = null, glLife: GlLife | null = null, picture: Picture | null = null, gone = false;
+    // `landing` is the painting whole, while its pixels land.
+    let strokes: Stroke[] = [], landing: Landing | null = null, last = 0, life: Life | null = null, glLife: GlLife | null = null, picture: Picture | null = null, gone = false;
     const still = reducedMotion();
     const alive = !still && scene !== "haze";
     const glView = alive ? initGl(target) : null;
@@ -195,7 +195,11 @@ function PaintedArt({ scene }: { scene: Scene }) {
       }
       if (done === 1 || now - last >= FRAME_MS) {
         last = now;
-        draw(stage, strokes, done, picture, target.clientWidth, target.clientHeight);
+        if (!landing) {
+          draw(stage, strokes, picture.rise ? done : 1, picture, target.clientWidth, target.clientHeight);
+          if (!picture.rise) landing = holdLanding(stage);
+        }
+        if (landing) land(stage, landing, done);
         if (glView) {
           if (done === 1) {
             glLife = holdGl(glView, stage, scene, picture, now);
@@ -217,6 +221,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
       const width = target.clientWidth, height = target.clientHeight;
       life = null;
       glLife = null;
+      landing = null;
       picture = null;
       void load(scene).then(layers => {
         if (gone || !layers || width !== target.clientWidth || height !== target.clientHeight) return;
@@ -306,7 +311,7 @@ function sceneLoop(target: HTMLCanvasElement, step: (now: number) => Next) {
 }
 
 /// How long each scene takes to paint itself, and the time between two painted frames.
-const PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: 2600, haystacks: 4200, lilies: 4200, parliament: 4200 }, FRAME_MS = 33;
+const LAND_MS = 2600, PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: LAND_MS, haystacks: LAND_MS, lilies: LAND_MS, parliament: LAND_MS }, FRAME_MS = 33;
 /// A living painting: the time between two beats, the share of its pixels that take a new light at
 /// each, the longest run that changes together and how far its light moves either way.
 const BEAT_MS = 1000, METEOR_FRAME_MS = 100, BEAT_SHARE = 0.03, RUN = 4, SWING = 0.13;
@@ -470,10 +475,8 @@ function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, pictur
     context.fillRect(0, y, width, 6);
   }
 
-  // A scene with something rising is repainted whole as it moves; the others fill in stroke by stroke.
-  const shown = picture.rise ? strokes.length : Math.round(strokes.length * done);
-  for (let i = 0; i < shown; i++) {
-    const s = strokes[i], dx = Math.cos(s.tilt) * s.length / 2, dy = Math.sin(s.tilt) * s.length / 2;
+  for (const s of strokes) {
+    const dx = Math.cos(s.tilt) * s.length / 2, dy = Math.sin(s.tilt) * s.length / 2;
     context.strokeStyle = paint(colourAt(picture, s.x / width, s.y / height, s.glint, lift), light * (0.86 + s.tint * 0.28));
     context.lineWidth = s.width;
     context.beginPath();
@@ -487,6 +490,42 @@ function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, pictur
     context.drawImage(picture.ink, 0, 0, width, height);
     context.globalAlpha = 1;
   }
+}
+
+/// How much of a scene has landed when `done` of its time has passed: slow, then fast, then slow.
+const landed = (done: number) => done * done * (3 - 2 * done);
+
+/// A whole painting while its pixels land: its pixels and when each lands (0 to 1), by chance and
+/// slightly bottom first, as the horizon's shader has it.
+interface Landing { whole: ImageData; at: Float32Array }
+
+function holdLanding(target: HTMLCanvasElement): Landing | null {
+  const { width, height } = target;
+  const whole = width && height ? target.getContext("2d")?.getImageData(0, 0, width, height) : null;
+  if (!whole) return null;
+
+  const next = sequence(7);
+  return { whole, at: Float32Array.from({ length: width * height }, (_, i) => 0.72 * next() + 0.28 * (1 - Math.floor(i / width) / height)) };
+}
+
+/// Shows the pixels that have landed, each flashing bright as it does.
+function land(target: HTMLCanvasElement, { whole, at }: Landing, done: number) {
+  const context = target.getContext("2d");
+  if (!context || done === 1) {
+    context?.putImageData(whole, 0, 0);
+    return;
+  }
+
+  const frame = new ImageData(whole.width, whole.height), reach = landed(done);
+  for (let p = 0; p < at.length; p++) {
+    if (at[p] > reach) continue;
+    const i = p * 4, light = reach - at[p] < 0.035 ? 1.7 : 1;
+    frame.data[i] = whole.data[i] * light;
+    frame.data[i + 1] = whole.data[i + 1] * light;
+    frame.data[i + 2] = whole.data[i + 2] * light;
+    frame.data[i + 3] = whole.data[i + 3];
+  }
+  context.putImageData(frame, 0, 0);
 }
 
 /// A finished painting kept to move it: its own pixels, the ones on the canvas, each pixel's light
@@ -788,7 +827,7 @@ function fly(life: GlLife, now: number) {
 type Horizon = (typeof HORIZON_SCENES)[number];
 
 /// A horizon's native pixel-art size, how long it takes to dissolve in, and shooting star parameters.
-const HORIZON_W = 640, HORIZON_H = 360, LAND_MS = 2600;
+const HORIZON_W = 640, HORIZON_H = 360;
 const METEOR_SPEED = 52, METEOR_TAIL = 12, METEOR_MS = 1600;
 
 /// Each horizon SVG loads in its own lazy bundle chunk on first use.
