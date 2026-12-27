@@ -255,6 +255,20 @@ async fn one_large_reply_arrives_behind_others_not_received() {
 }
 
 #[tokio::test]
+async fn a_stream_stops_when_its_page_ends() {
+    let test = server().await;
+    let session = test.session().await;
+    let mut page = test.page(&session).await;
+    page.call(1, "stream", json!({ "onEvent": "__CHANNEL__:1" }))
+        .await;
+    page.answer(1).await;
+
+    test.post("/api/logout", &session, json!({})).await;
+
+    until(|| test.noted.stopped.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test]
 async fn a_session_holds_a_bounded_number_of_pages() {
     let test = server().await;
     let session = test.session().await;

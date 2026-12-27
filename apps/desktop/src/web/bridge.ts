@@ -65,6 +65,15 @@ export function serialize(args: unknown): string {
   });
 }
 
+/// `URL.parse`, which Safari has only from version 18.
+function address(text: unknown): URL | null {
+  try {
+    return new URL(String(text));
+  } catch {
+    return null;
+  }
+}
+
 export function createBridge(browser: Browser) {
   const calls = new Map<number, Call>();
   const callbacks = new Map<number, (call: ChannelCall) => void>();
@@ -203,7 +212,7 @@ export function createBridge(browser: Browser) {
 
   function invoke(name: string, args?: Record<string, unknown>): Promise<unknown> {
     if (name === "open_url") {
-      const url = URL.parse(String(args?.url));
+      const url = address(args?.url);
       if (!url || !LINKS.has(url.protocol)) return Promise.reject("Only web and mail links open here.");
       browser.open(url.href);
       return Promise.resolve(null);

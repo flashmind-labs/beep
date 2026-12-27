@@ -18,15 +18,12 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
-use tokio::{net::TcpStream, sync::mpsc, sync::watch, time::timeout};
-use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config,
-    tungstenite::{self, Message, client::IntoClientRequest, protocol::WebSocketConfig},
-};
+use tokio::{sync::mpsc, sync::watch, time::timeout};
+use yawc::{Frame, HttpRequest, OpCode, Options, TcpWebSocket, WebSocket, WebSocketError};
 
 pub const PASSWORD: &str = "correct horse battery";
 pub const PUBLIC: &str = "https://beep.example.com";
@@ -38,6 +35,8 @@ pub struct Noted {
     pub runs: AtomicUsize,
     pub order: Mutex<Vec<u64>>,
     pub closed: Mutex<Vec<String>>,
+    /// A stream was refused because its page was gone.
+    pub stopped: AtomicBool,
 }
 
 fn json(value: impl Serialize) -> Result<Reply, Value> {
@@ -72,6 +71,17 @@ fn run(name: &str, call: Call) -> Ran {
                         tokio::time::sleep(Duration::from_millis(2)).await;
                     }
                 }
+            });
+            Ran::Now(json(()))
+        }
+        "stream" => {
+            let channel: Channel<u64> = argument(&call, "on_event");
+            let noted = noted.inner().clone();
+            tokio::spawn(async move {
+                while channel.send(1).is_ok() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                noted.stopped.store(true, Ordering::SeqCst);
             });
             Ran::Now(json(()))
         }
@@ -313,26 +323,26 @@ impl Test {
         .await
     }
 
-    pub async fn connect(
-        &self,
-        at: &At,
-        cookie: &str,
-    ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, u16> {
-        let mut request = format!("ws://{}/socket", self.address)
-            .into_client_request()
-            .expect("a request");
-        let headers = request.headers_mut();
-        headers.insert("host", at.host.parse().expect("a host"));
-        headers.insert("cookie", cookie.parse().expect("a cookie"));
+    pub async fn connect(&self, at: &At, cookie: &str) -> Result<Socket, u16> {
+        let url = format!("ws://{}/socket", self.address)
+            .parse()
+            .expect("an address");
+        let mut request = HttpRequest::builder()
+            .header("host", &at.host)
+            .header("cookie", cookie);
         if !at.origin.is_empty() {
-            headers.insert("origin", at.origin.parse().expect("an origin"));
+            request = request.header("origin", &at.origin);
         }
-
         // A browser takes a frame of any size.
-        let limits = WebSocketConfig::default().max_frame_size(None);
-        match connect_async_with_config(request, Some(limits), false).await {
-            Ok((socket, _)) => Ok(socket),
-            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+        let limits = Options::default().with_limits(64 << 20, 128 << 20);
+
+        match WebSocket::connect(url)
+            .with_options(limits)
+            .with_request(request)
+            .await
+        {
+            Ok(socket) => Ok(socket),
+            Err(WebSocketError::InvalidStatusCode(status)) => Err(status),
             Err(e) => panic!("connecting: {e}"),
         }
     }
@@ -419,38 +429,40 @@ fn items(mut bytes: &[u8]) -> Vec<Item> {
         .collect()
 }
 
-pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Socket = TcpWebSocket;
 
 pub async fn send(socket: &mut Socket, frame: &impl Serialize) {
     let frame = rmp_serde::to_vec(frame).expect("a frame");
     socket
-        .send(Message::binary(frame))
+        .send(Frame::binary(frame))
         .await
         .expect("sent to the server");
 }
 
-/// The next frame, `None` when the server closed.
-pub async fn next(socket: &mut Socket) -> Option<Vec<Item>> {
+/// The next message, `None` when the connection ended.
+async fn received(socket: &mut Socket) -> Option<Frame> {
     loop {
-        let message = timeout(LIMIT, socket.next())
+        let frame = timeout(LIMIT, socket.next())
             .await
-            .expect("the server says something");
-        match message {
-            Some(Ok(Message::Binary(bytes))) => return Some(items(&bytes)),
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            _ => return None,
+            .expect("the server says something")?;
+        if !matches!(frame.opcode(), OpCode::Ping | OpCode::Pong) {
+            return Some(frame);
         }
     }
+}
+
+/// The next frame, `None` when the server closed.
+pub async fn next(socket: &mut Socket) -> Option<Vec<Item>> {
+    let frame = received(socket).await?;
+    (frame.opcode() == OpCode::Binary).then(|| items(frame.payload()))
 }
 
 /// The close code the server ends the socket with.
 pub async fn close_code(socket: &mut Socket) -> Option<u16> {
     loop {
-        let message = timeout(LIMIT, socket.next()).await.expect("it closes");
-        match message {
-            Some(Ok(Message::Close(frame))) => return frame.map(|frame| frame.code.into()),
-            Some(Ok(_)) => {}
-            _ => return None,
+        let frame = received(socket).await?;
+        if frame.opcode() == OpCode::Close {
+            return frame.close_code().map(u16::from);
         }
     }
 }

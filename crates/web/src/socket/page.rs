@@ -193,7 +193,7 @@ impl Drop for Open {
 }
 
 /// The channels a page names in its arguments, as `__CHANNEL__:7`.
-fn channels(hub: Hub, label: Arc<str>) -> ChannelMaker {
+fn channels(hub: Hub, label: Arc<str>, alive: Arc<AtomicBool>) -> ChannelMaker {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     Arc::new(move |name| {
@@ -204,7 +204,13 @@ fn channels(hub: Hub, label: Arc<str>) -> ChannelMaker {
             label: label.clone(),
         };
 
+        let alive = alive.clone();
         Some(Channel::<Body>::new(move |body| {
+            // A stream stops once its page is gone.
+            if !alive.load(Ordering::Acquire) {
+                return Err(anyhow::anyhow!("the page is gone").into());
+            }
+
             let (channel, id) = (open.channel, open.id);
             if open
                 .hub
@@ -244,7 +250,11 @@ async fn run_calls(mut caller: Caller) {
             app: caller.backend.app.clone(),
             view: caller.view.clone(),
             args: Map::new(),
-            channels: channels(caller.hub.clone(), caller.label.clone()),
+            channels: channels(
+                caller.hub.clone(),
+                caller.label.clone(),
+                caller.alive.clone(),
+            ),
         };
         let run = caller.backend.run;
         let command = name.clone();
