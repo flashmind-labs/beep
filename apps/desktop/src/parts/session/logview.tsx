@@ -5,7 +5,7 @@ import { attachmentPictures, promptAttachments } from "../../stores/agents/promp
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
 import { toolDetails } from "./tool-details.ts";
 import { duration, esc, linkified, money, plural, tokenCount } from "../../ui/format.ts";
-import { beepCall, beepLine, commandOf, diffBlocks, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnSections, type Turn, type TurnState } from "./agentturns.ts";
+import { beepCall, beepLine, commandOf, diffBlocks, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
 import { cachedCommandHtml } from "../../stores/agents/command-state.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { drawPane } from "./media-draw.ts";
@@ -276,7 +276,16 @@ if (typeof document !== "undefined") {
   window.addEventListener("blur", releaseWindow);
 }
 
-// Elapsed clocks use when this window first saw the call running.
+/// Where the calls that can still run start, as the last draw worked it out.
+let runsFrom = 0;
+
+const UNFINISHED = new Set(["pending", "in_progress"]);
+
+/// Whether the call at `at` runs in the agent's turn. An adapter may leave a
+/// running call "pending", so both states count.
+const callRuns = (status: string, at: number) => UNFINISHED.has(status) && at >= runsFrom && AGENT_ACTIVE.has(AG.page?.session.status);
+
+// When this window first saw a call run, for nodes that do not date entries.
 const toolStarts = new Map<string, number>();
 
 /// A tool entry as one line: its mark and a short label ("Ran cargo test").
@@ -288,7 +297,7 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   const failed = status === "failed", open = stepOpen(failed, at === newestStep, AG.steps.get(at));
   // A command in the background runs on after its turn ended.
   const backgrounded = status === "in_progress" && backgroundedEntry(at);
-  const live = status === "in_progress" && (AGENT_ACTIVE.has(AG.page?.session.status) || backgrounded);
+  const live = backgrounded || callRuns(status, at);
   // While the agent asks, the call it holds waits on the answer, not running.
   const waiting = live && !backgrounded && AG.page?.session.status === "asking";
   const label = stepLabel(en.text, live, open);
@@ -305,7 +314,7 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
     }
     toolStarts.set(key, Date.now());
   }
-  const since = live && !waiting ? toolStarts.get(key) ?? null : null;
+  const since = !live || waiting ? null : en.sent_at != null ? en.sent_at * 1000 : toolStarts.get(key) ?? null;
   if (!live) toolStarts.delete(key);
   // A command may be cut at any width, so it always opens.
   const opens = inspected || !!output || long || (beep ? !!beep.detail : parts.kind === "command");
@@ -671,6 +680,8 @@ interface TurnMemory {
   runs: Set<number>;
   /// The notes of made files opened, by their place in the session.
   made: Set<number>;
+  /// How many turns the node had ended, and where the calls of the one after them start.
+  work: { ended: number; from: number } | null;
 }
 
 const turnMemory = new Map<string, TurnMemory>();
@@ -683,7 +694,7 @@ export function turnsOf(session: string) {
     turnMemory.set(session, m);
     return m;
   }
-  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set() };
+  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set(), work: null };
   turnMemory.set(session, m);
   while (turnMemory.size > KEPT_TURN_MEMORY) {
     const oldest = turnMemory.keys().next().value;
@@ -714,6 +725,20 @@ function noteTurns(session: string, turns: Turn[], prompt: (t: Turn) => string |
   m.running = running;
 
   return m;
+}
+
+/// Where the calls that can still run start. A message sent while the agent
+/// works joins the node's turn. Once that turn ends, what it left unfinished
+/// was stopped. The node says when: its count of ended turns grows. Without an
+/// earlier count, or for a session it does not run, the entries tell.
+function noteWork(m: TurnMemory, p: AgentPage, turns: Turn[]) {
+  const { status, external } = p.session, end = p.earlier + p.entries.length;
+  const works = AGENT_ACTIVE.has(status) && status !== "starting";
+  const newest = external || !m.work ? workingTurn(p.entries, turns, p.earlier) : turns.at(-1);
+
+  if (external || status === "starting" || m.work?.ended !== p.turns) m.work = { ended: p.turns, from: works ? newest?.key ?? end : end };
+
+  return m.work.from;
 }
 
 /// The places of the tool rows the reader opened.
@@ -954,6 +979,12 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   const entry = (at: number) => p.entries[at - p.earlier];
   const prompt = (t: Turn) => { const said = t.user == null ? null : entry(t.user); return said?.kind === "user" && said.text.trim() ? said.text.trim() : null; };
   const m = noteTurns(sessionId, turns, prompt, active && lastTurn ? lastTurn.key : null);
+  runsFrom = noteWork(m, p, turns);
+  // The calls that still run stay in view, also under a message sent meanwhile.
+  const unfinished = turns.filter(t => t.key >= runsFrom).flatMap(t => t.steps.filter(at => {
+    const read = toolRead(entry(at));
+    return !!read && !read.sub && callRuns(read.parts.status, at) && !backgroundedEntry(at);
+  }));
   // A reader away from the end of a running manager turn stays in it: it does not fold when it ends.
   if (mlog && lastTurn && active && sessionBody()?.stuck === false) m.opened.add(lastTurn.key);
   const view: ManagerView | null = mlog ? { log: mlog, base, fresh: newLines(mlog, sessionId), runs: turnsOf(sessionId).runs } : null;
@@ -1010,6 +1041,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     if (start != null) turnStarts.set(t.key, start);
     const state: TurnState = !running ? "done" : s.status === "asking" ? "waiting" : "working";
     const ms = start == null ? null : running ? Date.now() - start : end == null ? null : end - start;
+    const works = running || t.steps.some(at => unfinished.includes(at));
     // The last tool may need to open on failure inside its progress group.
     const lastStep = t.steps.at(-1);
     const latestTool = t.steps.findLast(at => entry(at).kind === "tool");
@@ -1024,7 +1056,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const doing = (!stopping && thought != null ? thoughtLine(entry(thought).text) : "") || status;
     if (running) thinking = liveAt != null || status === "Thinking";
     return () => {
-      const log = view ? managerRows(p, t, running || m.opened.has(t.key), { ...view, fresh: running ? view.fresh : new Set() }) : null;
+      const log = view ? managerRows(p, t, works || m.opened.has(t.key), { ...view, fresh: running ? view.fresh : new Set() }) : null;
       const work = log ? log.rows : turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => {
         if (!section.progress) return rowsOf(p, section.ats);
         const key = section.ats[0], opened = m.opened.has(key);
@@ -1035,22 +1067,24 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
         const preview = latestTool != null && section.ats.includes(latestTool)
           && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null;
         if (preview != null) kept.add(preview);
+        for (const at of section.ats) if (unfinished.includes(at)) kept.add(at);
         const folding = section.ats.filter(at => !kept.has(at));
-        const stats = progressSummary(p.entries, group, p.earlier);
-        const head = turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
+        const stats = progressSummary(p.entries, group, p.earlier, section.ats.filter(at => !unfinished.includes(at)));
+        const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
         const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
         const pictures = seen.map(n => entryPic(n)).join("");
         const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;
         const shownRows = rowsOf(p, opened ? section.ats : section.ats.filter(at => kept.has(at)));
-        const collapse: ActivityRow | null = opened ? { kind: "note", id: `collapse:${key}`, at: key, value: { kind: "collapse" } } : null;
+        const collapse: ActivityRow | null = head && opened ? { kind: "note", id: `collapse:${key}`, at: key, value: { kind: "collapse" } } : null;
         return [...(head ? [head] : []), ...(pics ? [pics] : []), ...shownRows, ...(collapse ? [collapse] : [])];
       });
       const reply = work.findLast(row => row.kind === "reply" && row.text);
       if (reply?.kind === "reply") reply.copy = true;
 
-      const head = log?.foldable && !running ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state, start: start ?? null, ms, stats: "", turn: null, opened: false });
-      const shownTitle = newest != null ? toolParts(entry(newest))?.title.trim() : "";
-      const liveDoing = state === "working" && doing !== "Thinking" && !(shownTitle && (shownTitle.includes(doing) || doing.includes(shownTitle))) ? doing : "";
+      const head = log?.foldable && !works ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: works && !running ? "working" : state, start: start ?? null, ms, stats: "", turn: null, opened: false });
+      const shown = newest != null ? [newest, ...unfinished] : unfinished;
+      const said = shown.some(at => { const title = toolParts(entry(at))?.title.trim(); return !!title && (title.includes(doing) || doing.includes(title)); });
+      const liveDoing = state === "working" && doing !== "Thinking" && !said ? doing : "";
       // Replied, but subagents or commands in the background hold the turn open.
       // A compaction the node started after the reply says so instead.
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;

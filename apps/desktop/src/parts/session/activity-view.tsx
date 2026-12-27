@@ -178,7 +178,7 @@ function BeepHeadView({ head }: { head: BeepHead }) {
     <span className="bs">{head.status}{head.since !== null && <> · <ToolClock since={head.since} /></>}</span></>;
 }
 
-const ToolClock = ({ since }: { since: number }) => <Since start={since} title="Time since this window saw the tool running" />;
+const ToolClock = ({ since }: { since: number }) => <Since start={since} title="Time since the call started" />;
 
 function ToolBodyView({ body, at }: { body: ToolBody; at: number }) {
   if (body.kind === "details") return <Details details={body.details} />;

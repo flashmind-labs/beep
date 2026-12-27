@@ -128,7 +128,7 @@ test("the latest call stays visible until completion, while manual expansion sur
   assert.equal(rows()[0].dataset.row, "42");
   assert.equal(rows()[0].getAttribute("aria-expanded"), "false", "output stays compact");
   assert.ok(rows()[0].textContent.includes("Running"));
-  assert.ok(head().textContent.includes("Ran 2 commands"), "summary includes the preview");
+  assert.ok(head().textContent.includes("Ran 1 command"), "a running call is not counted as run");
   assert.equal(head().getAttribute("aria-expanded"), "false");
 
   page.entries[2].text = "cargo test [completed]";
@@ -325,4 +325,81 @@ test("bottom-pinning partial state clears once older loading reaches start or go
   AG.older.stop = "gone";
   drawAgentBody();
   assert.equal(bar.querySelector(".dagmain")?.classList.contains("partial"), false);
+});
+
+test("calls that still run stay in view with their own time when a message is sent meanwhile", () => {
+  globalThis.getSelection = () => null;
+  globalThis.getComputedStyle = () => ({ rowGap: "0" }) as CSSStyleDeclaration;
+  const id = "steered-running-calls", started = Math.floor(Date.now() / 1000) - 360;
+  const page: AgentPage = {
+    session: { machine_id: "m1", machine_name: "build-box", id, agent: "claude", cwd: "/srv/project", status: "working", doing: "gh issue list", external: false, question: null },
+    entries: [{ kind: "user", text: "Install the app" },
+      { kind: "tool", text: "cargo build [completed]" },
+      { kind: "tool", text: "adb logcat [in_progress]", sent_at: started },
+      { kind: "tool", text: "gh issue list [pending]", sent_at: started }],
+    earlier: 0, plan: [], error: null, queued: 0, turns: 0, usage: null,
+  };
+  Object.assign(AG, { open: { machine_id: "m1", agent: "claude", session: id }, page, child: null });
+  AG.steps.clear();
+  showSessionBody();
+  const rows = () => [...bar.querySelectorAll<HTMLElement>(".tool.row")].map(row => row.dataset.row);
+  drawAgentBody();
+  assert.deepEqual(rows(), ["2", "3"]);
+
+  page.entries.push({ kind: "user", text: "Why so long" });
+  drawAgentBody();
+  assert.deepEqual(rows(), ["2", "3"], "the message does not hide them");
+  assert.ok(bar.querySelector('.hd[data-turn="1"]')?.textContent.includes("Ran 1 command"));
+  assert.equal(bar.querySelector('.tool.row[data-row="2"] [data-since]')?.textContent, "6m 0s");
+  assert.ok(bar.querySelector('.tool.row[data-row="3"]')?.textContent.includes("Running"), "an adapter may leave a running call pending");
+  assert.equal(bar.querySelector(".dlive .lb")?.textContent, "Working", "the live line does not repeat a row in view");
+  assert.ok(!bar.textContent.includes("Worked for"));
+
+  page.entries[2].text = "adb logcat [completed]";
+  drawAgentBody();
+  assert.deepEqual(rows(), ["3"], "a finished call folds");
+
+  page.entries.push({ kind: "agent", text: "Still waiting for the list." });
+  drawAgentBody();
+  assert.deepEqual(rows(), ["3"], "a call runs on while the agent does more");
+
+  // The node leaves a stopped call unfinished in the log.
+  page.session.status = "idle";
+  page.turns = 1;
+  drawAgentBody();
+  assert.deepEqual(rows(), []);
+  page.entries.push({ kind: "user", text: "Try again" });
+  page.session.status = "working";
+  drawAgentBody();
+  assert.deepEqual(rows(), [], "a stopped call does not run again with the next message");
+
+  // An agent that takes no steer ends its turn and starts the next in one update.
+  page.entries.push({ kind: "tool", text: "cargo test [pending]" });
+  drawAgentBody();
+  assert.deepEqual(rows(), ["7"]);
+  page.entries.push({ kind: "user", text: "Skip the tests" });
+  page.turns = 2;
+  drawAgentBody();
+  assert.deepEqual(rows(), []);
+});
+
+test("a session that starts again does not show its old calls as running", () => {
+  globalThis.getSelection = () => null;
+  globalThis.getComputedStyle = () => ({ rowGap: "0" }) as CSSStyleDeclaration;
+  const page: AgentPage = {
+    session: { machine_id: "m1", machine_name: "build-box", id: "restarted-calls", agent: "claude", cwd: "/srv/project", status: "starting", external: false, question: null },
+    entries: [{ kind: "user", text: "Build" }, { kind: "tool", text: "cargo build [pending]", sent_at: 1 }, { kind: "tool", text: "cargo test [pending]", sent_at: 1 }],
+    earlier: 0, plan: [], error: null, queued: 0, turns: 0, usage: null,
+  };
+  Object.assign(AG, { open: { machine_id: "m1", agent: "claude", session: "restarted-calls" }, page, child: null });
+  AG.steps.clear();
+  showSessionBody();
+  drawAgentBody();
+  assert.equal(bar.querySelectorAll(".tool.row [data-since]").length, 0);
+  page.session.status = "idle";
+  drawAgentBody();
+  page.entries.push({ kind: "user", text: "Again" });
+  page.session.status = "working";
+  drawAgentBody();
+  assert.equal(bar.querySelectorAll(".tool.row [data-since]").length, 0);
 });

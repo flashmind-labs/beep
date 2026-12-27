@@ -56,6 +56,12 @@ export function splitTurns(entries: LogEntry[], offset = 0): Turn[] {
   return turns;
 }
 
+/// The newest turn the agent worked in. A message it has not taken up yet
+/// opens a turn without work.
+export function workingTurn(entries: LogEntry[], turns: Turn[], offset = 0) {
+  return turns.findLast(t => t.answer.length > 0 || t.steps.some(at => entries[at - offset].kind !== "other"));
+}
+
 /// Consecutive thoughts and tools share a progress fold. Agent output and
 /// notes stay outside it and start a new group for subsequent activity.
 export function turnSections(entries: LogEntry[], t: Turn, offset = 0): { progress: boolean; ats: number[] }[] {
