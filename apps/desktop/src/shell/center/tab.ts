@@ -69,7 +69,9 @@ function followHistory() {
 
   const mark = (guard = false) => ({ beep: { load, id: windowHistory.id, place: at, guard } });
   const push = (guard = false) => {
-    if (heading !== null) at = heading;
+    // On the way back the browser is taken as there already. On the way forward the push cuts
+    // off what it was heading for, from where it stands.
+    if (heading !== null && heading < at) at = heading;
     settle();
     // What lies ahead goes with a push.
     for (const [id, place] of places) if (place > at) places.delete(id);
@@ -79,17 +81,17 @@ function followHistory() {
   /// Asks the browser for `heading`. It says nothing of a move it cannot make: past the
   /// entries it keeps, or one a frame's own entry takes.
   const step = () => {
-    if (heading === null) return;
-    clearTimeout(unmade);
-    unmade = setTimeout(settle, MOVE_MS);
-    window.history.go(heading - at);
+    if (heading !== null) window.history.go(heading - at);
   };
   /// Takes the browser to `place`. One move at a time, as WebKit drops a second.
   const moveTo = (place: number) => {
     const moving = heading !== null;
     if (!moving && place === at) return;
     heading = place;
-    if (!moving) step();
+    if (moving) return;
+    // One limit for the whole move, however often the browser lands on its way.
+    unmade = setTimeout(settle, MOVE_MS);
+    step();
   };
   window.history.replaceState(mark(), "");
 
@@ -109,7 +111,13 @@ function followHistory() {
     else moveTo(place);
   });
 
-  async function landedOn(landed: Mark) {
+  /// Landings are answered one after another, as closing what is on top takes frames.
+  let turn = Promise.resolve();
+  /// The landings not yet answered, and the Backs among them that closed something: each of
+  /// those is one page less to go.
+  let unanswered = 0, spent = 0;
+
+  function landedOn(landed: Mark) {
     if (heading !== null) {
       if (landed.load !== load) return;
       at = landed.place;
@@ -127,14 +135,32 @@ function followHistory() {
       return;
     }
 
-    const steps = windowHistory.offset(landed.id);
+    unanswered++;
+    turn = turn.then(() => answer(landed, from)).catch(e => console.warn("history:", e));
+  }
+
+  async function answer(landed: Mark, from: number) {
     const back = landed.place < from;
+    const closed = back && windowHistory.offset(landed.id) !== null && await closeTop();
+    unanswered--;
+    if (closed) spent++;
+    else follow(landed.id, from, back);
+
+    // What closed took a Back: the browser returns to where the app then stands.
+    if (unanswered || !spent) return;
+    spent = 0;
+    moveTo(places.get(windowHistory.id) ?? from);
+  }
+
+  /// Shows the app's entry `id`, which the browser landed on.
+  function follow(id: number, from: number, back: boolean) {
+    const offset = windowHistory.offset(id);
     // From a page the app dropped, as when a sent draft takes the draft's place, the browser
-    // returns. So it does when what is on top closes first, to wherever the app then stands.
-    if (steps === null) return moveTo(from);
-    if (back && await closeTop()) return moveTo(places.get(windowHistory.id) ?? from);
+    // returns.
+    if (offset === null) return moveTo(from);
     // Under the guard there is nothing of the app's left.
-    if (steps === 0) return void (back && window.history.back());
+    if (offset === 0) return void (back && window.history.back());
+    const steps = offset + spent;
     following = true;
 
     try {
@@ -146,7 +172,7 @@ function followHistory() {
 
   window.addEventListener("popstate", event => {
     const landed = markOf(event.state);
-    if (landed) void landedOn(landed);
+    if (landed) landedOn(landed);
   });
 }
 

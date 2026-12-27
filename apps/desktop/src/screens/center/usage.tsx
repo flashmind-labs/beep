@@ -51,7 +51,8 @@ export function mountUsage(read: (refresh: boolean) => Promise<UsageView | null>
   };
 
   document.addEventListener("click", e => { if (open && !e.composedPath().includes(windowHost("usage"))) toggle(false); });
-  document.addEventListener("keydown", e => { if (open && e.key === "Escape") toggle(false); });
+  // The popover takes the key, which else also goes up a page.
+  document.addEventListener("keydown", e => { if (open && e.key === "Escape") { e.preventDefault(); toggle(false); } });
   // Spending changes with every turn; the pill follows at most once a second.
   subscribeChanges(topic("usage"), { deliver: "each", receive: event => {
     const pushed = pushedView<UsageView | null>(event.data, "usage_get");

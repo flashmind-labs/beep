@@ -23,7 +23,7 @@ import { windowRequests } from "../../stores/bar/core.ts";
 import { seed, type CachedViews } from "../../stores/center/cached.ts";
 import { mainTarget, savedWindowSession, setCurrentWindowAlone, setOpenWindows, windowTitle, type Alone, type CenterTarget } from "../../stores/project/projectwindow.ts";
 import type { AgentSession } from "../../stores/agents/agents-state.ts";
-import { ensureSessions, nextSessions, sessions } from "../../stores/agents/sessions.ts";
+import { ensureSessions, nextSessions } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { mountUsage } from "../../screens/center/usage.tsx";
 import type { UsageView } from "../../stores/center/usage-state.ts";
@@ -33,7 +33,8 @@ import { windowCommand } from "../../ui/windowkeys.ts";
 import { mountVoice } from "../../parts/voice/voice-button.tsx";
 import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
-import { openDetachedWindow } from "./views.tsx";
+import { opensHere, openDetachedWindow } from "./views.tsx";
+import { windowHistory } from "../../stores/center/window-router.ts";
 import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openFromMain } from "../../parts/center/nav.ts";
 import { drawSide, paneOn, projectHere } from "./sidebar.tsx";
 import { openProjects, addProject, openAddMachine } from "../../parts/project/addflow.ts";
@@ -264,8 +265,8 @@ windowRequests.follow(request => {
 /// What the window opens on: its project or chat, with the chat's row as far as the sessions
 /// know it, or for the main window what the bar or tray asked for. Asked at load, beside the
 /// kept views and Home's reads.
-type Opening = { alone: null; pending: CenterTarget | null }
-  | { alone: Alone; pending: CenterTarget | null; saved: ReturnType<typeof savedWindowSession> };
+type Opening = { alone: null; pending: CenterTarget | null; later: Sought["later"] }
+  | { alone: Alone; pending: CenterTarget | null; later: Sought["later"]; saved: ReturnType<typeof savedWindowSession> };
 
 let windowsFromEvent = false;
 listen<Alone[]>("center-windows", ({ payload }) => {
@@ -276,20 +277,40 @@ listen<Alone[]>("center-windows", ({ payload }) => {
 /// How long a tab waits for a server that has not read its sessions yet.
 const LIST_WAIT_MS = 10_000;
 
+/// What a tab's address asks for: `pending` to open with, else `later` for a session the
+/// server does not know yet.
+interface Sought { pending: CenterTarget | null; later: Promise<CenterTarget | null> | null }
+
 /// A tab is told which session by its address, and takes the rest from the server, which also
 /// knows the ones the list leaves out, such as a reviewer. None it does not know opens.
-async function listedOnly(pending: CenterTarget | null): Promise<CenterTarget | null> {
-  if (useBuildCapabilities.getState().app_window || typeof pending !== "object" || !pending || !("agent" in pending)) return pending;
-  const { id, machine_id, reviewer } = pending.agent, until = Date.now() + LIST_WAIT_MS;
+async function listedOnly(pending: CenterTarget | null): Promise<Sought> {
+  if (useBuildCapabilities.getState().app_window || typeof pending !== "object" || !pending || !("agent" in pending)) return { pending, later: null };
+  const { id, machine_id, reviewer } = pending.agent;
   await ensureSessions().catch(e => console.warn("sessions:", e));
-
-  for (;;) {
+  const find = async () => {
     const row = await invoke<AgentSession | null>("agent_session_find", { session: id, machine: machine_id, preferMachineId: machine_id }).catch(() => null);
-    if (row) return mainTarget({ view: "pane", arg: { agent: { ...row, ...(reviewer ? { reviewer } : {}) } } });
-    // A server just started lists nothing until its machines answer.
-    if (sessions.length || Date.now() >= until) return null;
-    await nextSessions(until - Date.now());
-  }
+    return row && mainTarget({ view: "pane", arg: { agent: { ...row, ...(reviewer ? { reviewer } : {}) } } });
+  };
+  // A server just started knows a session only once that session's machine has answered.
+  const search = async () => {
+    for (const until = Date.now() + LIST_WAIT_MS;;) {
+      const changed = nextSessions(Math.max(0, until - Date.now()));
+      const found = await find();
+      if (found || Date.now() >= until) return found;
+      await changed;
+    }
+  };
+  const now = await find();
+
+  return now ? { pending: now, later: null } : { pending: null, later: search() };
+}
+
+/// Opens a session found after the first page showed, unless the person has moved on.
+async function openFound(later: Promise<CenterTarget | null>) {
+  const stood = windowHistory.id;
+  const found = await later;
+  if (typeof found !== "object" || !found || !("agent" in found) || windowHistory.id !== stood) return;
+  if (!windowAlone || opensHere({ view: "pane", arg: { agent: found.agent } })) showPending(found, null);
 }
 
 async function readOpening(): Promise<Opening> {
@@ -302,22 +323,19 @@ async function readOpening(): Promise<Opening> {
   if (!alone) { mountNotices(); mountVoice(); }
   document.addEventListener("keydown", onWindowKey);
 
-  const pending = await listedOnly(await readPending());
-  if (!alone) return { alone, pending };
+  const { pending, later } = await listedOnly(await readPending());
+  if (!alone) return { alone, pending, later };
   const saved = savedWindowSession();
   if (saved || pending) await ensureSessions().catch(() => {});
-  return { alone, pending, saved };
+  return { alone, pending, later, saved };
 }
 
 function start(opening: Opening) {
   dropKeptFrame();
   document.title = windowTitle(opening.alone);
-  if (!opening.alone) {
-    showPending(opening.pending, "home");
-    markCenterReady();
-    return;
-  }
-  openDetachedWindow(opening.alone, opening.saved, opening.pending, target => showPending(target, null));
+  if (!opening.alone) showPending(opening.pending, "home");
+  else openDetachedWindow(opening.alone, opening.saved, opening.pending, target => showPending(target, null));
+  if (opening.later) void openFound(opening.later);
   markCenterReady();
 }
 

@@ -272,6 +272,91 @@ for (const size of SIZES) {
       await expect.poll(() => page.url()).not.toContain("center.html");
     });
 
+    test("Back closes an expanded diagram, and leaves the session", async ({ page }) => {
+      await conversation(page, { agent_view: { session, plan: [], entries: [{ kind: "agent", text: "A diagram", html: '<pre><code class="language-mermaid">graph TD; A--&gt;B</code></pre>' }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null } });
+      const frame = page.locator('iframe[title="Mermaid diagram"]');
+      await expect(frame).toBeVisible();
+      await closes(page, async () => {
+        await frame.contentFrame().locator("body").evaluate(() => parent.postMessage({ kind: "beep-diagram", action: "expand" }, "*"));
+        return page.getByRole("dialog", { name: "Diagram" });
+      });
+    });
+
+    test("Back closes the usage popover, and stays on the Projects page", async ({ page }) => {
+      test.skip(size.phone, "a phone has no usage pill");
+      const spend = { cost_usd: 2 }, period = { total: spend, tokens: 0, projects: [spend], harnesses: [] };
+      await openWeb(page, { usage_get: { limits: [{ agent: "codex", account: null, plan: "pro", machine_name: "build-box", as_of: 0, windows: [{ minutes: 300, used_percent: 20, resets_at: null, scope: null }] }], today: period, week: period, month: period } });
+      await behind(page);
+      await closes(page, async () => {
+        await page.getByRole("button", { name: /^Plan usage:/ }).filter({ visible: true }).first().click();
+        return page.getByRole("dialog", { name: "Plan usage and cost" });
+      });
+    });
+
+    test("a page opened while the browser is on its way forward keeps Back in step", async ({ page }) => {
+      await openWeb(page);
+      await behind(page);
+      await open(page, "instructions");
+      await page.keyboard.press("Meta+[");
+      await expect(title(page)).toHaveText("Projects");
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "]", metaKey: true, bubbles: true }));
+        window.__navigation.open("terminals");
+      });
+      await page.waitForTimeout(1500);
+      await page.evaluate(() => {
+        Reflect.set(window, "__landings", 0);
+        addEventListener("popstate", () => Reflect.set(window, "__landings", Reflect.get(window, "__landings") + 1));
+      });
+      // To the page whose entry the push cut off.
+      await page.keyboard.press("Meta+[");
+      await page.waitForTimeout(2500);
+      await expect(title(page)).toHaveText("Instructions");
+      expect(await page.evaluate(() => Reflect.get(window, "__landings"))).toBeLessThanOrEqual(2);
+    });
+
+    /// Two of the browser's Backs, the second as soon as the first has landed.
+    const twice = (page: Page) => page.evaluate(() => {
+      addEventListener("popstate", () => history.back(), { once: true });
+      history.back();
+    });
+
+    test("two Backs over what takes no Escape are two pages", async ({ page }) => {
+      await openWeb(page);
+      await behind(page);
+      await open(page, "instructions");
+      await open(page, "terminals");
+      await page.evaluate(() => {
+        const menu = document.body.appendChild(document.createElement("div"));
+        menu.setAttribute("role", "menu");
+        menu.style.cssText = "position:fixed;left:0;bottom:0;width:40px;height:20px";
+      });
+      await twice(page);
+      await page.waitForTimeout(700);
+      await expect(title(page)).toHaveText("Projects");
+      await page.evaluate(() => document.querySelector("body > [role=menu]")?.remove());
+      await page.goForward();
+      await expect(title(page)).not.toHaveText("Projects");
+    });
+
+    test("two Backs over a sheet close it and go one page", async ({ page }) => {
+      await openWeb(page);
+      await behind(page);
+      await open(page, "instructions");
+      await open(page, "terminals");
+      await page.keyboard.press("Meta+/");
+      const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      await expect(sheet).toBeVisible();
+      await twice(page);
+      await page.waitForTimeout(700);
+      await expect(sheet).toBeHidden();
+      await expect(title(page)).not.toHaveText("Terminals");
+      await expect(title(page)).not.toHaveText("Projects");
+      await back(page);
+      await expect(title(page)).toHaveText("Projects");
+    });
+
     test("two quick steps back are two pages, and the browser stays in step", async ({ page }) => {
       await openWeb(page);
       await behind(page);
@@ -308,4 +393,29 @@ test("a tab waits for a server that has not read its sessions yet", async ({ pag
     window.__navigation.notify("home", [{ command: "agent_sessions", value: [row] }, { command: "center_home", value: { machines: [], projects: [], running: [row], needs_you: [] } }]);
   }, listed);
   await expect.poll(() => viewed(page)).toContain("reviewer");
+});
+
+test("a tab waits for its session's own machine after another machine has listed", async ({ page }) => {
+  const other = { ...session, id: "elsewhere", machine_id: "gpu-box", machine_name: "gpu-box" };
+  await openWeb(page, { center_pending: address, agent_sessions: [other], agent_session_find: null, center_home: { machines: [], projects: [], running: [other], needs_you: [] } });
+  await page.waitForTimeout(1000);
+  await page.evaluate(([row, other]) => {
+    window.__navigation.respond("agent_session_find", row);
+    window.__navigation.respond("agent_sessions", [other, row]);
+    window.__navigation.notify("home", [{ command: "agent_sessions", value: [other, row] }, { command: "center_home", value: { machines: [], projects: [], running: [other, row], needs_you: [] } }]);
+  }, [listed, other]);
+  await expect.poll(() => viewed(page)).toContain("reviewer");
+});
+
+test("a tab shows its first page while it looks for a session", async ({ page }) => {
+  await openWeb(page, { center_pending: address, agent_sessions: [], agent_session_find: null, center_home: { machines: [], projects: [], running: [], needs_you: [] } });
+  await expect(title(page)).toHaveText("Home", { timeout: 3000 });
+  // A page the person went to meanwhile stays.
+  await open(page, "instructions");
+  await page.evaluate(row => {
+    window.__navigation.respond("agent_session_find", row);
+    window.__navigation.notify("home", [{ command: "agent_sessions", value: [row] }]);
+  }, listed);
+  await page.waitForTimeout(1000);
+  expect(await viewed(page)).toEqual([]);
 });

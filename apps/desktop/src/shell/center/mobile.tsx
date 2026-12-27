@@ -454,9 +454,11 @@ function topmost() {
 /// Presses Escape on `top`, and says whether it took it: it closed, or stepped back inside.
 async function dismissed(top: Element) {
   const before = top.textContent, focused = document.activeElement;
+  // A <dialog> closes on the browser's `cancel`, which a script's Escape does not raise.
+  const native = top instanceof HTMLDialogElement;
   // The composer's list has its keys read by the field it belongs to.
-  const at = focused && (top.matches(".cm-menu") || top.contains(focused)) ? focused : top;
-  const taken = !at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  const at = !native && focused && (top.matches(".cm-menu") || top.contains(focused)) ? focused : top;
+  const taken = !at.dispatchEvent(native ? new Event("cancel", { cancelable: true }) : new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   await new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn)));
 
   // A card that takes no Escape may still redraw itself, as one that counts down does.

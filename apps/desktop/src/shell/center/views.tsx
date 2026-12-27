@@ -145,7 +145,7 @@ function windowScope(): WindowScope | null {
 }
 
 /// A session may have moved out of this project or chat since it was saved.
-function opensHere(page: Location): boolean {
+export function opensHere(page: Location): boolean {
   return route(windowScope(), page) === "here";
 }
 
