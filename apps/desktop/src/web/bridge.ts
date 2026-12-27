@@ -2,7 +2,7 @@
 // web.html loads it: it connects, seeds the UI storage, then loads the app.
 // The frames are in crates/web/src/socket/frame.rs.
 import { decode, encode } from "@msgpack/msgpack";
-import { windowCommands } from "./window.ts";
+import { tabHash, windowCommands } from "./window.ts";
 import { canonical, hold, plan, recover, take, type Kept, type StoreName } from "./kept.ts";
 
 const RETRY_MS = 5_000;
@@ -671,7 +671,7 @@ async function boot() {
     offline: offline => line(offline ? "Reconnecting" : null),
     full: () => line("Beep is open in too many tabs. Close one."),
     keep: hold,
-    hash: () => location.hash,
+    hash: tabHash,
     pictures: () => window.isSecureContext && typeof ClipboardItem === "function" && !!navigator.clipboard?.write,
     copyPicture: png => {
       const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));

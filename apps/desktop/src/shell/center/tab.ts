@@ -4,7 +4,9 @@
 import { AG } from "../../stores/agents/agents-state.ts";
 import { windowHistory } from "../../stores/center/window-router.ts";
 import { homeDataChanged, state } from "../../stores/center/state.ts";
-import { aloneProject, currentLocation, goHistory, headWanted } from "../../parts/center/nav.ts";
+import { aloneProject, currentLocation, goHistory, headWanted, windowAlone } from "../../parts/center/nav.ts";
+import { mainTarget } from "../../stores/project/projectwindow.ts";
+import { keepPlace } from "../../web/window.ts";
 import { listen } from "../../ui/tauri.ts";
 import { closeTop } from "./mobile.tsx";
 import { projectRows } from "../../stores/project/projectrows.ts";
@@ -191,6 +193,10 @@ export function followTab() {
   // The styles of what only a browser tab shows go by this.
   document.documentElement.toggleAttribute("data-tab", true);
   followHistory();
+  window.addEventListener("pagehide", () => {
+    const page = currentLocation();
+    if (page) keepPlace(windowAlone, mainTarget(page));
+  });
   headWanted.follow(title);
   homeDataChanged.follow(title);
   void listen<number>("web-waiting", ({ payload }) => {

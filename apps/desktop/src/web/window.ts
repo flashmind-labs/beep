@@ -1,9 +1,26 @@
 // The app's window and timing commands, as a browser tab answers them. A project or a chat opened in a
-// window of its own is a tab of its own, which its address after `#` names.
+// window of its own is a tab of its own, which its address after `#` names. A reload keeps the page
+// the tab showed, told the same way.
 
 import type { Alone, CenterTarget } from "../stores/project/projectwindow.ts";
+import { placeHeld, holdPlace } from "./kept.ts";
 
 const OPEN = "#open=";
+
+/// What an address says after `#` to open `args`.
+const addressed = (args: unknown) => `${OPEN}${encodeURIComponent(JSON.stringify(args))}`;
+
+/// Keeps what shows, as the tab's page is left.
+export function keepPlace(alone: Alone | null, target: CenterTarget) {
+  holdPlace(addressed({ alone, target }));
+}
+
+/// What the tab opens on: the page it showed before a reload, else what its address names.
+export function tabHash(): string {
+  const [load] = performance.getEntriesByType("navigation");
+
+  return (load && "type" in load && load.type === "reload" ? placeHeld() : null) ?? location.hash;
+}
 
 /// The views with nothing to say about them.
 const VIEWS = ["home", "settings", "instructions", "providers", "terminals", "timeline", "machines"] as const;
@@ -76,7 +93,7 @@ function opened(hash: string) {
 export function windowCommands(hash: string, open: (url: string) => void) {
   const { alone, target } = opened(hash);
   let pending = target;
-  const tab = (args: unknown) => open(`/${OPEN}${encodeURIComponent(JSON.stringify(args))}`);
+  const tab = (args: unknown) => open(`/${addressed(args)}`);
 
   return (name: string, args: Record<string, unknown> = {}): Promise<unknown> | undefined => {
     switch (name) {

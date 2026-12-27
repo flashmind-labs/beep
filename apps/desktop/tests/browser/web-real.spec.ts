@@ -97,7 +97,8 @@ test("a browser logs in, opens a synced project and talks to an agent", async ({
   await page.screenshot({ path: test.info().outputPath("reply.png") });
 
   await page.reload();
-  await expect(reply).toBeVisible({ timeout: 30_000 });
+  // The session's own page, not Home, which shows the reply too.
+  await expect(page.locator("#agconv").getByText(REPLY).last()).toBeVisible({ timeout: 30_000 });
   await page.screenshot({ path: test.info().outputPath("reloaded.png") });
   expect(errors).toEqual([]);
 });

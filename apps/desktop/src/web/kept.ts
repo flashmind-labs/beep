@@ -276,3 +276,16 @@ export async function recover(kept: Kept, invoke: Invoke, say: (line: string, te
   if (shown.length) say(UNSENT + (back ? "" : pictures), shown);
   if (unsaved.length) say(UNSAVED, unsaved);
 }
+
+/// Where the tab keeps the address of the page it showed, for its reload.
+const PLACE = "beep.web.place";
+
+export function holdPlace(address: string) {
+  try { sessionStorage.setItem(PLACE, address); }
+  catch { /* a reload opens what its own address names */ }
+}
+
+export function placeHeld(): string | null {
+  try { return sessionStorage.getItem(PLACE); }
+  catch { return null; }
+}
