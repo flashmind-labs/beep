@@ -70,7 +70,9 @@ async fn held(folder: &Path, synced: &[String]) -> Repository {
 }
 
 async fn missing(folder: &Path, repository: &Repository) -> Option<Vec<String>> {
-    let only = compare(&Local, "b-box", &folder.to_string_lossy(), repository).await?;
+    let only = compare(&Local, "b-box", &folder.to_string_lossy(), repository)
+        .await
+        .ok()?;
 
     Some(only.into_iter().map(|only| only.text).collect())
 }
@@ -210,4 +212,120 @@ async fn a_folder_that_is_no_repository_lists_nothing_and_says_so() {
     let folder = base.path().to_string_lossy().into_owned();
 
     assert!(repository(&Local, "a-box", &folder, &[]).await.is_err());
+}
+
+/// A Windows machine takes a whole script in one environment variable, of 32,767
+/// characters at most.
+struct Windows;
+
+#[async_trait]
+impl Shell for Windows {
+    async fn run(&self, script: &str, limit: Duration) -> anyhow::Result<ShellOutput> {
+        anyhow::ensure!(script.len() < 30_000, "{} characters", script.len());
+        Local.run(script, limit).await
+    }
+}
+
+/// `count` branches in `dir`, each on a commit of its own.
+fn branches(dir: &Path, count: usize) {
+    let tree = git(dir, &["rev-parse", "HEAD^{tree}"]);
+    let parent = git(dir, &["rev-parse", "HEAD"]);
+
+    for n in 0..count {
+        let commit = git(
+            dir,
+            &["commit-tree", &tree, "-p", &parent, "-m", &format!("b{n}")],
+        );
+        git(dir, &["update-ref", &format!("refs/heads/b{n}"), &commit]);
+    }
+}
+
+#[tokio::test]
+async fn a_repository_with_many_branches_is_compared_in_scripts_every_machine_takes() {
+    let (_base, a, b) = pair();
+    branches(&a, 900);
+    let held = held(&a, &[]).await;
+
+    let listed = compare(&Windows, "b-box", &b.to_string_lossy(), &held)
+        .await
+        .ok()
+        .map(|only| only.into_iter().map(|only| only.text).collect::<Vec<_>>());
+
+    assert!(
+        listed
+            .as_ref()
+            .is_some_and(|only| only[0].starts_with("900 branches or tags")),
+        "{listed:?}"
+    );
+    git(
+        &b,
+        &["fetch", "-q", "../a b's", "refs/heads/*:refs/remotes/a/*"],
+    );
+    assert_eq!(missing(&b, &held).await, Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn a_shallow_copy_of_a_whole_repository_is_no_copy() {
+    let (base, a, _) = pair();
+    commit(&a, "two.txt");
+    git(
+        base.path(),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            &format!("file://{}", a.display()),
+            "shallow",
+        ],
+    );
+
+    assert_eq!(
+        missing(&base.path().join("shallow"), &held(&a, &[]).await).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_partial_clone_is_no_copy() {
+    let (base, a, _) = pair();
+    git(&a, &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        base.path(),
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            &format!("file://{}", a.display()),
+            "partial",
+        ],
+    );
+
+    assert_eq!(
+        missing(&base.path().join("partial"), &held(&a, &[]).await).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn large_files_are_listed_as_not_checked() {
+    let (_base, a, _) = pair();
+    write(
+        &a,
+        "assets/.gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    commit(&a, "assets/readme");
+
+    assert_eq!(texts(&held(&a, &[]).await), ["large files (LFS)"]);
+}
+
+#[tokio::test]
+async fn what_a_remote_has_is_not_this_machines_alone() {
+    let (_base, a, b) = pair();
+    let tree = git(&a, &["rev-parse", "HEAD^{tree}"]);
+    let theirs = git(&a, &["commit-tree", &tree, "-m", "theirs"]);
+    git(&a, &["update-ref", "refs/remotes/origin/theirs", &theirs]);
+
+    assert_eq!(missing(&b, &held(&a, &[]).await).await, Some(Vec::new()));
 }

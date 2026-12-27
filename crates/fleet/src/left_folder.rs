@@ -5,11 +5,11 @@
 use crate::{
     desk::Desk,
     error::{FleetError, Result},
-    last_copy::Safe,
+    last_copy::{Safe, prefix},
     records::{find_project, placed, projects, read},
 };
 use beep_mesh::Key;
-use beep_projects::{imports::ImportError, model::plain_path, quote};
+use beep_projects::{ShellOutput, imports::ImportError, model::plain_path, quote};
 use beep_proto::FolderCheck;
 use beep_proto::node::{
     events::{Read, Value},
@@ -45,7 +45,7 @@ impl Desk {
         let checked = match self.folder_refused(&stored.name, id, &place.folder).await {
             Some(why) => Err(why),
             None => {
-                self.check_last_copy(&stored.name, id, &place.folder, false)
+                self.check_last_copy(&stored.name, id, &place.folder, None)
                     .await
             }
         };
@@ -135,37 +135,26 @@ impl Desk {
             return kept(&why);
         }
 
-        let Some(mark) = safe.mark.as_deref() else {
+        let Some(id) = safe.mark.as_deref() else {
             return kept("it was not looked at before.");
         };
-        // Looked and deleted by one script, so nothing comes in between. Git may rewrite its
-        // index whenever it is asked, which changes no content.
-        let script = format!(
-            "d={word}\n\
-             m={mark}\n\
-             if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -u -- \"$d\"); fi\n\
-             if [ ! -e \"$d\" ]; then rm -f -- \"$m\"; echo '{MARK} missing'; exit 0; fi\n\
-             [ -f \"$m\" ] || exit 1\n\
-             n=$(find \"$d\" -cnewer \"$m\" ! -path \"$d\" ! -path \"$d/.git\" ! -path \"$d/.git/index\") || exit 1\n\
-             rm -f -- \"$m\"\n\
-             if [ -n \"$n\" ]; then echo '{MARK} changed'; exit 0; fi\n\
-             rm -rf -- \"$d\" 2>&1 && echo '{MARK} deleted'\n",
-            word = quote(&shown),
-            mark = quote(mark),
-        );
+        let script = delete_script(&shown, id);
+        let said = |ran: &ShellOutput, what: &str| ran.output.contains(&format!("{MARK} {what}"));
+        let part = |why: &str| format!("Only part of {shown} on {name} was deleted: {why}");
 
         match shell.run(&script, DELETE_LIMIT).await {
-            Ok(ran) if ran.output.contains(&format!("{MARK} deleted")) => {
-                format!("Deleted {shown} on {name}.")
-            }
-            Ok(ran) if ran.output.contains(&format!("{MARK} missing")) => {
-                format!("{shown} was not on {name}.")
-            }
-            Ok(ran) if ran.output.contains(&format!("{MARK} changed")) => {
+            Ok(ran) if said(&ran, "deleted") => format!("Deleted {shown} on {name}."),
+            Ok(ran) if said(&ran, "missing") => format!("{shown} was not on {name}."),
+            Ok(ran) if said(&ran, "changed") => {
                 kept("something in it changed while it was being removed.")
             }
-            Ok(ran) => kept(ran.output.trim()),
-            Err(e) => kept(&format!("{e:#}")),
+            Ok(ran) if said(&ran, "removing") && ran.timed_out => {
+                part("it did not finish in time.")
+            }
+            Ok(ran) if said(&ran, "removing") => part(&reason(&ran)),
+            Ok(ran) => kept(&reason(&ran)),
+            // Nothing tells how far it came.
+            Err(e) => format!("{shown} on {name} may be partly deleted: {e:#}"),
         }
     }
 
@@ -221,6 +210,46 @@ impl Desk {
             timeout(ASK_WAIT, asked).await,
             Ok(Ok(Reply::Status { projects })) if projects.iter().all(|status| status.name != project)
         )
+    }
+}
+
+/// Looks and deletes by one script, so nothing comes in between: anything in `folder` with a
+/// newer ctime than the mark of run `id` keeps it. Git may rewrite its index whenever it is
+/// asked, which changes no content. A folder gone before it is entered is told apart from one
+/// that cannot be.
+fn delete_script(folder: &str, id: &str) -> String {
+    format!(
+        "d={word}\n\
+             if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -u -- \"$d\"); fi\n\
+             if [ ! -e \"$d\" ]; then echo '{MARK} missing'; exit 0; fi\n\
+             cd -- \"$d\" || exit 1\n\
+             {prefix}\
+             [ -f \"${{p}}mark.tmp\" ] || {{ echo 'the mark made before the look is gone'; exit 1; }}\n\
+             n=$(find . -cnewer \"${{p}}mark.tmp\" ! -path . ! -path ./.git ! -path ./.git/index ! -name 'beep-{id}-*' ! -name '.beep-{id}-*') || exit 1\n\
+             rm -f -- \"${{p}}mark.tmp\"\n\
+             if [ -n \"$n\" ]; then echo '{MARK} changed'; exit 0; fi\n\
+             cd / || exit 1\n\
+             echo '{MARK} removing'\n\
+             rm -rf -- \"$d\" 2>&1 && echo '{MARK} deleted'\n",
+        word = quote(folder),
+        prefix = prefix(id),
+    )
+}
+
+/// Why a script failed: what it said, else how it ended.
+fn reason(ran: &ShellOutput) -> String {
+    let said: Vec<&str> = ran
+        .output
+        .lines()
+        .filter(|line| !line.starts_with(MARK))
+        .collect();
+    let said = said.join("\n").trim().to_owned();
+
+    match ran.exit_code {
+        _ if ran.timed_out => "it did not finish in time.".to_owned(),
+        _ if !said.is_empty() => said,
+        Some(code) => format!("the command failed with code {code}."),
+        None => "the command was cut off.".to_owned(),
     }
 }
 

@@ -179,8 +179,8 @@ impl FakeNode {
     /// clone that lands.
     fn prints_for(&self, command: &str) -> String {
         // What looking before a delete runs: a mark made, and a folder that is there.
-        if command.contains("mktemp) && printf") {
-            return "BEEP:mark\t/tmp/mark\nBEEP:end\t\n".to_owned();
+        if command.contains("mark.tmp\" && printf") {
+            return "BEEP:end\t\n".to_owned();
         }
 
         if command.contains("BEEP:there") {

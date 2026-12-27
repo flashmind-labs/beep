@@ -35,6 +35,8 @@ const LIST_LIMIT: Duration = Duration::from_secs(120);
 const SHORT_LIMIT: Duration = Duration::from_secs(30);
 /// The most left-out paths a plain folder's node is asked for.
 const SKIPPED: u32 = 1000;
+/// The most bytes of words one script writes into a list.
+const CHUNK: usize = 8_000;
 /// The most names one line of the list shows.
 const NAMES: usize = 10;
 /// What the listing scripts print before each of their lines.
@@ -51,7 +53,8 @@ pub(crate) struct Safe {
     repository: Option<Vec<Only>>,
     /// Everything only this machine has.
     only_here: Vec<Only>,
-    /// The file on the machine that loses the folder, made before it was looked at.
+    /// The run of the mark on the machine that loses the folder, made before it was looked
+    /// at.
     pub(crate) mark: Option<String>,
 }
 
@@ -97,6 +100,8 @@ struct Repository {
     head: Option<String>,
     head_branch: Option<String>,
     default_branch: String,
+    /// It has only part of its history.
+    shallow: bool,
     /// The commits linked worktrees are at.
     tips: Vec<String>,
     /// What is listed whatever the other machine has.
@@ -105,21 +110,21 @@ struct Repository {
 
 impl Desk {
     /// Looks whether `project`'s folder on `machine` may be deleted, while the machine still
-    /// syncs it. `mark` leaves a file there for [`Desk::changed_since`].
+    /// syncs it. `mark` names the run whose mark the delete compares with; the caller tidies
+    /// it away.
     pub(crate) async fn check_last_copy(
         &self,
         project: &str,
         machine: EndpointId,
         folder: &str,
-        mark: bool,
+        mark: Option<&str>,
     ) -> Result<Safe, Why> {
         let stored = find_project(&self.mesh, project)
             .ok_or_else(|| "the project is not known.".to_owned())?;
         let source = self.asked(machine).await?;
-        let mark = match mark {
-            true => Some(make_mark(&source).await?),
-            false => None,
-        };
+        if let Some(id) = mark {
+            make_mark(&source, folder, id).await?;
+        }
         let ignored: Vec<String> = read::<SyncSpec>(&self.mesh, &Key::Sync(stored.name.clone()))
             .and_then(|spec| spec.ignored.normalized().ok())
             .filter(|config| config.enabled)
@@ -199,7 +204,7 @@ impl Desk {
             other,
             repository,
             only_here,
-            mark,
+            mark: mark.map(str::to_owned),
         })
     }
 
@@ -256,9 +261,7 @@ impl Desk {
             .map(|config| config.folders)
             .unwrap_or_default();
         let repository = repository(&source.shell, &source.name, folder, &ignored).await?;
-        let unshared = compare(&other.shell, &other.name, &place.folder, &repository)
-            .await
-            .ok_or_else(gone)?;
+        let unshared = compare(&other.shell, &other.name, &place.folder, &repository).await?;
         let changed = repository
             .local
             .iter()
@@ -270,6 +273,14 @@ impl Desk {
         }
 
         Ok(())
+    }
+
+    /// Removes the mark of run `id` from `folder` on `machine`; a deleted folder took it.
+    pub(crate) async fn tidy_mark(&self, machine: EndpointId, folder: &str, id: &str) {
+        match self.asked(machine).await {
+            Ok(asked) => tidy(&asked.shell, folder, id).await,
+            Err(why) => log::warn!("a temporary file may be left in {folder}: {why}"),
+        }
     }
 
     async fn asked(&self, machine: EndpointId) -> Result<Asked, Why> {
@@ -327,9 +338,7 @@ impl Desk {
                 let folder = find_project(&self.mesh, wanted.project)
                     .and_then(|stored| Some(stored.places.get(&other)?.folder.clone()))
                     .ok_or_else(|| format!("{} no longer has it.", asked.name))?;
-                compare(&asked.shell, &asked.name, &folder, repository)
-                    .await
-                    .ok_or_else(|| format!("{} lacks a commit of it.", asked.name))?
+                compare(&asked.shell, &asked.name, &folder, repository).await?
             }
             None => Vec::new(),
         };
@@ -410,14 +419,87 @@ async fn statuses(asked: &Asked) -> Result<Vec<ProjectStatus>, Why> {
     }
 }
 
-/// The start of a script in `folder`.
-fn enter(folder: &str) -> String {
+/// The start of a script: it goes into `folder`, after which every path is a fixed one, so
+/// no name of the folder is ever read as a pattern.
+pub(crate) fn enter(folder: &str) -> String {
     let word = quote(&beep_projects::model::plain_path(folder));
 
     format!(
         "d={word}\n\
-         if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -u -- \"$d\"); fi\n"
+         if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -u -- \"$d\"); fi\n\
+         cd -- \"$d\" || exit 1\n"
     )
+}
+
+/// Sets `$p`, the start of the name of each temporary file of `id`: in `.git` for a
+/// repository, where it never travels, else one of the node's own names, which sync leaves
+/// alone. Either is on the file system of what it is compared with.
+pub(crate) fn prefix(id: &str) -> String {
+    format!("if [ -d .git ]; then p=./.git/beep-{id}-; else p=./.beep-{id}-; fi\n")
+}
+
+/// A name for one run's temporary files.
+pub(crate) fn run_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Removes every temporary file of `id` in `folder`. Called on each way out, as a script
+/// that was cut off removed nothing.
+pub(crate) async fn tidy(shell: &dyn Shell, folder: &str, id: &str) {
+    let script = format!(
+        "{}rm -f -- ./.git/beep-{id}-*.tmp ./.beep-{id}-*.tmp\n",
+        enter(folder)
+    );
+
+    if let Err(e) = shell.run(&script, SHORT_LIMIT).await {
+        log::warn!("a temporary file may be left in {folder}: {e:#}");
+    }
+}
+
+/// Puts `words`, a line each, into the temporary file `what` of `id`, in scripts short
+/// enough for every machine: Windows takes a whole script in one environment variable.
+async fn put_list(
+    shell: &dyn Shell,
+    name: &str,
+    folder: &str,
+    id: &str,
+    what: &str,
+    words: impl Iterator<Item = String>,
+) -> Result<(), Why> {
+    let mut chunks = vec![String::new()];
+
+    for word in words {
+        let word = quote(&word);
+
+        if chunks
+            .last()
+            .is_some_and(|chunk| !chunk.is_empty() && chunk.len() + word.len() > CHUNK)
+        {
+            chunks.push(String::new());
+        }
+
+        if let Some(chunk) = chunks.last_mut() {
+            chunk.push(' ');
+            chunk.push_str(&word);
+        }
+    }
+
+    for (at, chunk) in chunks.iter().enumerate() {
+        let file = format!("\"${{p}}{what}.tmp\"");
+        let write = match (at, chunk.is_empty()) {
+            (_, true) => format!(": > {file}"),
+            (0, false) => format!("printf '%s\\n'{chunk} > {file}"),
+            (_, false) => format!("printf '%s\\n'{chunk} >> {file}"),
+        };
+        let script = format!(
+            "{}{}{write} && printf '{LINE}end\\t\\n'\n",
+            enter(folder),
+            prefix(id)
+        );
+        listing(shell, name, &script).await?;
+    }
+
+    Ok(())
 }
 
 /// Runs `script` there; anything but a clean end is no answer.
@@ -449,13 +531,15 @@ async fn listing(
     Ok(lines)
 }
 
-async fn make_mark(asked: &Asked) -> Result<String, Why> {
-    let script = format!("m=$(mktemp) && printf '{LINE}mark\\t%s\\n{LINE}end\\t\\n' \"$m\"\n");
-    listing(&asked.shell, &asked.name, &script)
-        .await?
-        .into_iter()
-        .find_map(|(tag, value)| (tag == "mark" && !value.is_empty()).then_some(value))
-        .ok_or_else(|| format!("{} did not answer.", asked.name))
+/// Makes the mark `find` compares ctimes with, in the folder itself, so both come from one
+/// clock.
+async fn make_mark(asked: &Asked, folder: &str, id: &str) -> Result<(), Why> {
+    let script = format!(
+        "{}{}: > \"${{p}}mark.tmp\" && printf '{LINE}end\\t\\n'\n",
+        enter(folder),
+        prefix(id)
+    );
+    listing(&asked.shell, &asked.name, &script).await.map(drop)
 }
 
 /// What the repository in `folder` holds: its refs, and what Git keeps to one machine.
@@ -465,24 +549,42 @@ async fn repository(
     folder: &str,
     synced: &[String],
 ) -> Result<Repository, Why> {
+    let id = run_id();
+    let held = inventory(shell, name, folder, synced, &id).await;
+    tidy(shell, folder, &id).await;
+
+    held
+}
+
+async fn inventory(
+    shell: &dyn Shell,
+    name: &str,
+    folder: &str,
+    synced: &[String],
+    id: &str,
+) -> Result<Repository, Why> {
     // Ignored folders that sync are not this machine's alone.
     let excludes: String = synced
         .iter()
         .map(|path| format!(" {}", quote(&format!(":(exclude){path}"))))
         .collect();
     let script = format!(
-        "{enter}cd -- \"$d\" && [ -d .git ] || exit 1\n\
+        "{enter}[ -d .git ] || exit 1\n\
          export GIT_OPTIONAL_LOCKS=0\n\
-         t=$(mktemp) || exit 1\n\
+         t=./.git/beep-{id}-list.tmp\n\
          trap 'rm -f \"$t\"' EXIT\n\
-         git for-each-ref --format='{LINE}ref%09%(objectname) %(refname)' || exit 1\n\
+         if [ -f .git/shallow ]; then printf '{LINE}shallow\\t\\n'; fi\n\
+         git for-each-ref --format='%(objectname) %(refname)' > \"$t\" || exit 1\n\
+         awk '$2 !~ /^refs\\/remotes\\// {{ print \"{LINE}ref\\t\" $0 }}' \"$t\"\n\
+         {{ git ls-files -z --cached --others --exclude-standard -- ':(glob)**/.gitattributes'; printf '%s\\0' .git/info/attributes; }} > \"$t\" || exit 1\n\
+         if [ -n \"$(xargs -0 sh -c 'for f; do [ -f \"$f\" ] && grep -l filter=lfs \"$f\"; done' _ < \"$t\")\" ]; then printf '{LINE}lfs\\t\\n'; fi\n\
          printf '{LINE}head\\t%s %s\\n' \"$(git rev-parse -q --verify HEAD)\" \"$(git symbolic-ref -q HEAD)\"\n\
          printf '{LINE}default\\t%s\\n' \"$(git symbolic-ref -q refs/remotes/origin/HEAD)\"\n\
          git -c core.quotePath=false status --porcelain --untracked-files=all > \"$t\" || exit 1\n\
          awk '/^\\?\\?/ {{ u++; if (u <= {NAMES}) print \"{LINE}untracked_name\\t\" substr($0, 4); next }} \
          {{ c++; if (c <= {NAMES}) print \"{LINE}changed_name\\t\" substr($0, 4) }} \
          END {{ print \"{LINE}changed\\t\" c + 0; print \"{LINE}untracked\\t\" u + 0 }}' \"$t\"\n\
-         git ls-files -z -o -i --exclude-standard -- . ':(exclude).beep-sync'{excludes} > \"$t\" || exit 1\n\
+         git ls-files -z -o -i --exclude-standard -- . ':(exclude).beep-sync' ':(exclude).beep-*.tmp'{excludes} > \"$t\" || exit 1\n\
          xargs -0 sh -c '[ $# -eq 0 ] || ls -ldn -- \"$@\"' _ < \"$t\" 2>/dev/null | \
          awk '{{ n++; s += $5 }} END {{ print \"{LINE}ignored\\t\" n + 0; print \"{LINE}ignored_bytes\\t\" s + 0 }}'\n\
          tr '\\0' '\\n' < \"$t\" | head -n {NAMES} | while IFS= read -r line; do printf '{LINE}ignored_name\\t%s\\n' \"$line\"; done\n\
@@ -545,6 +647,7 @@ async fn repository(
                 }
             }
             "tip" if is_oid(value) => held.tips.push(value.clone()),
+            "shallow" => held.shallow = true,
             _ => {}
         }
     }
@@ -597,11 +700,19 @@ async fn repository(
         &[],
     );
 
+    if lines.iter().any(|(tag, _)| tag == "lfs") {
+        let large = "large files (LFS)".to_owned();
+        held.local.push(Only {
+            key: large.clone(),
+            text: large,
+        });
+    }
+
     Ok(held)
 }
 
-/// What of `repository` the one in `folder` there does not have, as lines; `None` when it
-/// lacks a commit sync carries, or does not say.
+/// What of `repository` the one in `folder` there does not have, as lines; why it is no
+/// copy when it lacks a commit sync carries, or part of its history, or does not say.
 ///
 /// Sync carries the default branch, and the checked-out one where the other has a branch of
 /// that name.
@@ -610,7 +721,21 @@ async fn compare(
     name: &str,
     folder: &str,
     repository: &Repository,
-) -> Option<Vec<Only>> {
+) -> Result<Vec<Only>, Why> {
+    let id = run_id();
+    let only = compared(shell, name, folder, repository, &id).await;
+    tidy(shell, folder, &id).await;
+
+    only
+}
+
+async fn compared(
+    shell: &dyn Shell,
+    name: &str,
+    folder: &str,
+    repository: &Repository,
+    id: &str,
+) -> Result<Vec<Only>, Why> {
     let wanted: HashSet<&str> = repository
         .refs
         .iter()
@@ -619,21 +744,36 @@ async fn compare(
         .chain(repository.tips.iter().map(String::as_str))
         .filter(|oid| is_oid(oid))
         .collect();
-    let wanted: Vec<&str> = wanted.into_iter().collect();
+    let lines = wanted.iter().map(|oid| format!("{oid}^{{commit}}"));
+    put_list(shell, name, folder, id, "want", lines).await?;
+    // Whether each is here and reached by a ref, asked of all at once.
     let script = format!(
-        "{enter}cd -- \"$d\" && [ -d .git ] || exit 1\n\
-         git for-each-ref --format='{LINE}ref%09%(objectname) %(refname)' || exit 1\n\
-         for o in {oids}; do\n\
-         if git cat-file -e \"$o\" 2>/dev/null && [ -n \"$(git for-each-ref --count=1 --contains \"$o\" 2>/dev/null)\" ]; then printf '{LINE}has\\t%s\\n' \"$o\"; fi\n\
-         done\n\
+        "{enter}[ -d .git ] || exit 1\n\
+         {prefix}\
+         if [ -f .git/shallow ]; then printf '{LINE}shallow\\t\\n'; fi\n\
+         if [ -n \"$(git config --get extensions.partialClone)$(git config --get-regexp '^remote\\..*\\.promisor$' | grep ' true$')\" ]; then printf '{LINE}partial\\t\\n'; fi\n\
+         git for-each-ref --format='{LINE}ref%09%(objectname) %(refname)' refs/heads refs/tags || exit 1\n\
+         git cat-file --batch-check='%(objectname) %(objecttype)' < \"${{p}}want.tmp\" > \"${{p}}found.tmp\" || exit 1\n\
+         awk '$2 == \"commit\" {{ print $1 }}' \"${{p}}found.tmp\" | git rev-list --ignore-missing --stdin --not --all > \"${{p}}out.tmp\" || exit 1\n\
+         paste -d ' ' \"${{p}}want.tmp\" \"${{p}}found.tmp\" | awk -v out=\"${{p}}out.tmp\" 'BEGIN {{ while ((getline l < out) > 0) gone[l] = 1 }} \
+         $3 == \"commit\" && !($2 in gone) {{ sub(/\\^\\{{commit\\}}$/, \"\", $1); print \"{LINE}has\\t\" $1 }}'\n\
          printf '{LINE}end\\t\\n'\n",
         enter = enter(folder),
-        oids = match wanted.is_empty() {
-            true => "''".to_owned(),
-            false => wanted.join(" "),
-        },
+        prefix = prefix(id),
     );
-    let lines = listing(shell, name, &script).await.ok()?;
+    let lines = listing(shell, name, &script).await?;
+    let told = |wanted: &str| lines.iter().any(|(tag, _)| tag == wanted);
+
+    if told("partial") {
+        return Err(format!(
+            "{name} has a partial clone of it, which lacks files of its history."
+        ));
+    }
+
+    if told("shallow") && !repository.shallow {
+        return Err(format!("{name} has only part of its history."));
+    }
+
     let has: HashSet<&str> = lines
         .iter()
         .filter_map(|(tag, value)| (tag == "has").then_some(value.as_str()))
@@ -654,7 +794,7 @@ async fn compare(
         .any(|(name, oid)| carried(name) && !has.contains(oid.as_str()));
 
     if lacks_carried {
-        return None;
+        return Err(format!("{name} lacks a commit of it."));
     }
 
     // Copies of other machines' and hosts' branches are theirs, and stashes are counted.
@@ -701,13 +841,42 @@ async fn compare(
         shown(&branches, count)
     );
 
-    Some(match count {
+    Ok(match count {
         0 => Vec::new(),
         _ => vec![Only {
             key: format!("{text} {branches:?}"),
             text,
         }],
     })
+}
+
+/// How many files `paths` in `folder` are, and their bytes, as listing lines.
+async fn sizes(
+    shell: &dyn Shell,
+    name: &str,
+    folder: &str,
+    paths: &[String],
+) -> Result<Vec<(String, String)>, Why> {
+    let id = run_id();
+    let lines = async {
+        let words = paths.iter().map(|path| format!("./{path}"));
+        put_list(shell, name, folder, &id, "paths", words).await?;
+        let script = format!(
+            "{enter}{prefix}\
+             while IFS= read -r f; do\n\
+             if [ -d \"$f\" ] && [ ! -L \"$f\" ]; then find \"$f\" ! -type d ! -name '.beep-*.tmp' -exec ls -ldn {{}} +; \
+             elif [ -e \"$f\" ] || [ -L \"$f\" ]; then ls -ldn -- \"$f\"; fi\n\
+             done < \"${{p}}paths.tmp\" 2>/dev/null | awk '{{ n++; s += $5 }} END {{ print \"{LINE}files\\t\" n + 0; print \"{LINE}bytes\\t\" s + 0 }}'\n\
+             printf '{LINE}end\\t\\n'\n",
+            enter = enter(folder),
+            prefix = prefix(&id),
+        );
+        listing(shell, name, &script).await
+    }
+    .await;
+    tidy(shell, folder, &id).await;
+
+    lines
 }
 
 /// What the rules leave out of `dataset`, whose project is in `folder`.
@@ -731,21 +900,7 @@ async fn left_out(asked: &Asked, dataset: &str, folder: &str) -> Result<Option<O
         .iter()
         .map(|left| format!("{under}{}", left.path))
         .collect();
-    let words: Vec<String> = paths
-        .iter()
-        .map(|path| quote(&format!("./{path}")))
-        .collect();
-    let script = format!(
-        "{enter}cd -- \"$d\" || exit 1\n\
-         for p in {words}; do\n\
-         if [ -d \"$p\" ] && [ ! -L \"$p\" ]; then find \"$p\" ! -type d -exec ls -ldn {{}} +; \
-         elif [ -e \"$p\" ] || [ -L \"$p\" ]; then ls -ldn -- \"$p\"; fi\n\
-         done 2>/dev/null | awk '{{ n++; s += $5 }} END {{ print \"{LINE}files\\t\" n + 0; print \"{LINE}bytes\\t\" s + 0 }}'\n\
-         printf '{LINE}end\\t\\n'\n",
-        enter = enter(folder),
-        words = words.join(" "),
-    );
-    let lines = listing(&asked.shell, &asked.name, &script).await?;
+    let lines = sizes(&asked.shell, &asked.name, folder, &paths).await?;
     let value = |wanted: &str| {
         lines
             .iter()

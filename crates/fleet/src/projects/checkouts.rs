@@ -4,7 +4,7 @@ use super::store::row;
 use crate::{
     desk::{Desk, Seen},
     error::{FleetError, Result},
-    last_copy::{Safe, Why},
+    last_copy::{Safe, Why, run_id},
     records::{
         HeldSync, Place, ProjectRecord, Stored, SyncChange, WRITES, change_sync, find_project,
         now_ms, place_key, project_key, projects, read, sync_checkouts, write,
@@ -279,10 +279,34 @@ impl Desk {
         confirm: Option<&str>,
     ) -> Result<Option<String>> {
         let id: EndpointId = machine.parse().map_err(|_| ImportError::NoSuchMachine)?;
-        let checked = match delete_folder {
-            true => self.check_before_delete(project, id, confirm).await?,
-            false => None,
-        };
+
+        if !delete_folder {
+            self.leave(project, id).await?;
+            return Ok(None);
+        }
+
+        let run = run_id();
+        let folder = find_project(&self.mesh, project)
+            .and_then(|stored| Some(stored.places.get(&id)?.folder.clone()));
+        let said = self.delete_from_machine(project, id, confirm, &run).await;
+
+        // On every way out; a deleted folder took its mark with it.
+        if let Some(folder) = folder {
+            self.tidy_mark(id, &folder, &run).await;
+        }
+
+        said
+    }
+
+    /// [`Desk::remove_from_machine`] with the folder, its mark made as `run`.
+    async fn delete_from_machine(
+        &self,
+        project: &str,
+        id: EndpointId,
+        confirm: Option<&str>,
+        run: &str,
+    ) -> Result<Option<String>> {
+        let checked = self.check_before_delete(project, id, confirm, run).await?;
         let (name, left) = self.leave(project, id).await?;
 
         Ok(match checked {
@@ -299,6 +323,7 @@ impl Desk {
         project: &str,
         id: EndpointId,
         confirm: Option<&str>,
+        run: &str,
     ) -> Result<Option<std::result::Result<Safe, Why>>> {
         let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
         let Some(place) = stored.places.get(&id) else {
@@ -310,7 +335,7 @@ impl Desk {
         }
 
         let checked = self
-            .check_last_copy(&stored.name, id, &place.folder, true)
+            .check_last_copy(&stored.name, id, &place.folder, Some(run))
             .await;
 
         if let Ok(safe) = &checked

@@ -546,7 +546,8 @@ pub async fn send(socket: &mut Socket, frame: &impl Serialize) {
 /// The next message, `None` when the connection ended.
 async fn received(socket: &mut Socket) -> Option<Frame> {
     loop {
-        let frame = timeout(LIMIT, socket.next())
+        // A look before a delete waits for another machine a while before it answers.
+        let frame = timeout(3 * LIMIT, socket.next())
             .await
             .expect("the server says something")?;
         if !matches!(frame.opcode(), OpCode::Ping | OpCode::Pong) {

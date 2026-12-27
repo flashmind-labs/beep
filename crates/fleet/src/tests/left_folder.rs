@@ -75,3 +75,55 @@ async fn a_project_is_stopped_when_the_node_pushes_a_status_without_it() {
     assert!(stopped);
     endpoint.close().await;
 }
+
+/// Runs the delete of `folder` after `change` since its mark, and says what it printed.
+#[cfg(unix)]
+fn delete_after(folder: &std::path::Path, change: impl FnOnce()) -> String {
+    let mark = folder.join(".git/beep-0a-mark.tmp");
+    std::fs::write(&mark, "").unwrap();
+    // Past the clock the file system stamps with.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    change();
+    let ran = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(delete_script(&folder.to_string_lossy(), "0a"))
+        .output()
+        .unwrap();
+
+    String::from_utf8_lossy(&ran.stdout).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_named_like_a_pattern_is_read_as_its_name() {
+    for name in ["plain", "a [1]", "what?", "all*"] {
+        let base = tempfile::TempDir::new().unwrap();
+        let folder = base.path().join(name);
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        std::fs::write(folder.join(".git/index"), "one").unwrap();
+
+        // Git rewrites its index whenever it is asked.
+        let said = delete_after(&folder, || {
+            std::fs::write(folder.join(".git/index"), "two").unwrap();
+        });
+
+        assert!(said.contains("BEEP_RM: deleted"), "{name}: {said}");
+        assert!(!folder.exists(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_changed_since_the_mark_keeps_the_folder_and_takes_the_mark() {
+    let base = tempfile::TempDir::new().unwrap();
+    let folder = base.path().join("a [1]");
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+
+    let said = delete_after(&folder, || {
+        std::fs::write(folder.join("new.txt"), "new").unwrap();
+    });
+
+    assert!(said.contains("BEEP_RM: changed"), "{said}");
+    assert!(folder.join("new.txt").exists());
+    assert!(!folder.join(".git/beep-0a-mark.tmp").exists());
+}
