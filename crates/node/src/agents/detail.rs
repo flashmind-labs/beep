@@ -164,10 +164,11 @@ impl<'a> Tool<'a> {
     fn read(text: &'a str) -> Self {
         let images = text.lines().any(is_image);
 
+        // `parseTool` strips the backticks only from a title with a status.
         let (title, status, rest) = if let Some(found) = STATUS.captures(text) {
             let (marker, [status, _]) = found.extract();
             let at = found.get_match().start();
-            (&text[..at], status, &text[at + marker.len()..])
+            (plain_title(&text[..at]), status, &text[at + marker.len()..])
         } else {
             // With no output, the image lines are the only ones after the title.
             let mut title = text.trim_end();
@@ -175,13 +176,13 @@ impl<'a> Tool<'a> {
                 title = head.trim_end();
             }
             match title.strip_suffix(" (failed)") {
-                Some(title) => (title, "failed", ""),
-                None => (title, "", ""),
+                Some(title) => (Cow::Borrowed(title.trim()), "failed", ""),
+                None => (Cow::Borrowed(title.trim()), "", ""),
             }
         };
 
         Self {
-            title: plain_title(title),
+            title,
             status,
             output: rest.lines().filter(|line| !is_image(line)).collect(),
             images,

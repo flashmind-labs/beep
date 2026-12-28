@@ -13,6 +13,7 @@
   { "text": "Write /srv/project/notes.txt [pending]", "kind": "edit" },
   { "text": "`ls` -la [completed]", "kind": "search" },
   { "text": "cargo test --workspace [in_progress]", "kind": "command" },
+  { "text": "`ls` -la", "kind": "command" },
   { "text": "Skill", "kind": "command" },
   { "text": "Artifact /srv/project/report.html [completed]", "kind": "command" },
   { "text": "  Read src/main.rs\nsecond line [completed]", "kind": "read" }
