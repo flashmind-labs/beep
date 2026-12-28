@@ -1019,17 +1019,7 @@ impl Bare {
 /// leaves it: a node acts on the record only where it has one.
 async fn checkouts(mesh: &Mesh, spec: &SyncSpec) {
     for (machine, folder) in &spec.folders {
-        let place = Place {
-            folder: folder.clone(),
-            imported_ms: 1,
-            fork: None,
-        };
-        mesh.set(
-            Key::Project(format!("proj/{machine}")),
-            Some(place.to_bytes().expect("encodes")),
-        )
-        .await
-        .expect("the checkout is written");
+        record(mesh, "proj", *machine, Some(Path::new(folder))).await;
     }
 }
 
@@ -1144,6 +1134,7 @@ async fn a_project_syncs_on_nodes_that_share_no_folders_and_after_a_restart() {
     // record that names the home folder or the node's own opens neither.
     let added = TempDir::new().expect("a temp folder");
     fs::write(added.path().join("added.txt"), "added").expect("a file");
+    fs::write(pair.a.home.path().join("private.txt"), "private").expect("a file");
     let own = [("home", pair.a.home.path()), ("node", pair.a.dir.path())];
     for (project, folder) in own.into_iter().chain([("added", added.path())]) {
         record(&pair.desktop.mesh, project, pair.a.id, Some(folder)).await;
@@ -1152,6 +1143,8 @@ async fn a_project_syncs_on_nodes_that_share_no_folders_and_after_a_restart() {
     until_read(&conn, &root, "added.txt", true).await;
     let own = pair.a.dir.path().display().to_string();
     until_read(&conn, &own, "node.toml", false).await;
+    let home = pair.a.home.path().display().to_string();
+    until_read(&conn, &home, "private.txt", false).await;
     record(&pair.desktop.mesh, "added", pair.a.id, None).await;
     until_read(&conn, &root, "added.txt", false).await;
 
