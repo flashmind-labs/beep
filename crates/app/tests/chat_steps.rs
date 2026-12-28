@@ -1,0 +1,367 @@
+//! A chat read as turns, steps and calls, from the node of this computer with a scripted agent.
+
+#![cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+
+#[path = "../src/tests/scratch_home.rs"]
+mod scratch_home;
+
+use beep_app::{
+    App, Body, Call, Capabilities, Channel, Dirs, HostFacts, Parts, Ran, Reply, Sink, View,
+    fleet::Fleet, run, start,
+};
+use beep_proto::node::desktop::Permissions;
+use serde_json::{Map, Value, json};
+use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use tokio::{sync::mpsc, time::timeout};
+use uuid::Uuid;
+
+const LIMIT: Duration = Duration::from_secs(4);
+
+/// An ACP adapter whose turn says a word, runs two commands, says another and
+/// runs a third, which goes on until a line comes on the pipe.
+const AGENT: &str = r#"#!/bin/sh
+[ "$1" = acp ] || exit 0
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$1"; }
+say() { update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$1"'"}}'; }
+call() { update '{"sessionUpdate":"tool_call","toolCallId":"'"$1"'","title":"make '"$1"'","kind":"execute","status":"'"$2"'","rawInput":{"command":"make '"$1"'"},"content":[{"type":"content","content":{"type":"text","text":"'"$1"'-mark"}}]}'; }
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{}}' ;;
+    *'"session/new"'*) reply '{"sessionId":"s"}' ;;
+    *'"session/prompt"'*)
+      say looking
+      call one completed
+      call two completed
+      say halfway
+      call three in_progress
+      read -r _ < "$GATE"
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"three","status":"completed"}'
+      say finished
+      reply '{"stopReason":"end_turn"}' ;;
+    *'"id"'*) reply '{}' ;;
+  esac
+done
+"#;
+
+/// Runs command `name` of `view`; its channel feeds `sent`.
+async fn call(
+    app: &App,
+    view: &View,
+    sent: &mpsc::UnboundedSender<Body>,
+    name: &str,
+    args: Value,
+) -> Value {
+    let sent = sent.clone();
+    let call = Call {
+        app: app.clone(),
+        view: view.clone(),
+        args: match args {
+            Value::Object(args) => args,
+            _ => Map::new(),
+        },
+        channels: Arc::new(move |_| {
+            let sent = sent.clone();
+            Some(Channel::new(move |body| {
+                let _ = sent.send(body);
+                Ok(())
+            }))
+        }),
+    };
+    let reply = match run(name, call) {
+        Ran::Now(reply) => reply,
+        Ran::Later(reply) => reply.await,
+    };
+
+    match reply.unwrap_or_else(|e| panic!("{name}: {e}")) {
+        Reply::Json(json) => serde_json::from_str(json.get()).expect("JSON"),
+        Reply::Raw(_) => panic!("{name} answered bytes"),
+    }
+}
+
+/// The page a follow holds, joined from its updates as the window joins them.
+struct Followed {
+    updates: mpsc::UnboundedReceiver<Body>,
+    earlier: u64,
+    entries: Vec<Value>,
+}
+
+impl Followed {
+    async fn until(&mut self, what: &str, done: impl Fn(&[Value], &str) -> bool) {
+        let waited = timeout(LIMIT, async {
+            loop {
+                let Some(Body::Json(update)) = self.updates.recv().await else {
+                    panic!("the follow ended");
+                };
+                let update: Value = serde_json::from_str(update.get()).expect("JSON");
+                let page = &update["page"];
+                let earlier = page["earlier"].as_u64().expect("a position");
+                let entries = page["entries"].as_array().expect("entries");
+
+                if self.entries.is_empty() || update["kind"] == "snapshot" {
+                    self.earlier = earlier;
+                    self.entries.clone_from(entries);
+                } else {
+                    self.entries
+                        .truncate(usize::try_from(earlier - self.earlier).expect("in the page"));
+                    self.entries.extend(entries.iter().cloned());
+                }
+
+                assert_eq!(
+                    self.earlier + self.entries.len() as u64,
+                    update["cursor"]["next"].as_u64().expect("an end"),
+                    "one entry a position"
+                );
+
+                if done(
+                    &self.entries,
+                    page["session"]["status"].as_str().unwrap_or(""),
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what} did not come: {:#?}", self.entries);
+    }
+}
+
+fn text(row: &Value) -> &str {
+    row["text"].as_str().unwrap_or("")
+}
+
+fn kinds(rows: &[Value]) -> Vec<&str> {
+    rows.iter()
+        .map(|row| row["kind"].as_str().unwrap_or(""))
+        .collect()
+}
+
+/// The bin folder with the agent, and the pipe that lets its turn end.
+fn scripted(dir: &Path) -> std::path::PathBuf {
+    let gate = dir.join("gate");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.expect("mkfifo runs").success());
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("made");
+    let agent = bin.join("flsh");
+    std::fs::write(&agent, AGENT).expect("written");
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).expect("runnable");
+
+    // SAFETY: the only test of its binary, before its runtime.
+    unsafe {
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        std::env::set_var("GATE", &gate);
+        std::env::set_var("BEEP_TEST_BIND", "127.0.0.1:0");
+        std::env::set_var("BEEP_TEST_NO_INSTALLS", "1");
+        std::env::set_var("BEEP_NODE_TEST", "1");
+    }
+
+    gate
+}
+
+#[test]
+fn a_chat_opens_turn_by_turn() {
+    let root = tempfile::tempdir().expect("a folder");
+    let gate = scripted(root.path());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+
+    runtime.block_on(async {
+        let dirs = Dirs {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+            home: root.path().join("home"),
+        };
+        let facts = HostFacts {
+            version: "0.0.0".into(),
+            name: Arc::new(|| "build-box".to_owned()),
+            autostart: Box::new(|| false),
+            permissions: Permissions::default,
+            downloads: Box::new(|| None),
+            looking_at: Box::new(Vec::new),
+        };
+        let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
+        let parts = Parts {
+            version: "0.0.0",
+            capabilities: Capabilities {
+                local_host: true,
+                metrics_recording: false,
+                autostart: false,
+                image_clipboard: false,
+                desktop_control: false,
+                option_taps: false,
+                native_files: false,
+                syncthing: false,
+                plugins: false,
+                forwards: false,
+                app_window: false,
+                voice: false,
+                reports: false,
+                login_sessions: false,
+                auto_projects: false,
+            },
+            preview_origin: "https://beep.example.com/preview/".into(),
+            extra: Vec::new(),
+            always_lent: true,
+            logs: None,
+        };
+        let running = start(&app, parts).await.expect("the app starts");
+        let fleet = app.state::<Arc<Fleet>>();
+        timeout(LIMIT, fleet.ready())
+            .await
+            .expect("a mesh in time")
+            .expect("a mesh");
+        let view = app.open_view(
+            "a",
+            Sink {
+                emit: Box::new(|_, _| true),
+                visible: Box::new(|| true),
+            },
+        );
+        let quiet = mpsc::unbounded_channel().0;
+        let machine = fleet.me.to_string();
+        let started = call(
+            &app,
+            &view,
+            &quiet,
+            "agent_start",
+            json!({ "machineId": machine, "agent": "flsh", "cwd": root.path(), "prompt": "go" }),
+        )
+        .await;
+        let at =
+            json!({ "machineId": machine, "agent": "flsh", "session": started["session"]["id"] });
+        let args = |more: Value| {
+            let mut args = at.clone();
+            args.as_object_mut()
+                .expect("an object")
+                .extend(more.as_object().expect("an object").clone());
+            args
+        };
+        let follow = |id: Uuid| {
+            let (sent, updates) = mpsc::unbounded_channel();
+            let task = tokio::spawn({
+                let (app, view) = (app.clone(), view.clone());
+                let args = args(json!({ "id": id, "last": 50, "onEvent": "__CHANNEL__:1" }));
+                async move { call(&app, &view, &sent, "agent_follow", args).await }
+            });
+            let followed = Followed {
+                updates,
+                earlier: 0,
+                entries: Vec::new(),
+            };
+            (task, followed)
+        };
+
+        // While it runs, the command shown open gets its output.
+        let id = Uuid::new_v4();
+        let (task, mut live) = follow(id);
+        live.until("the running command", |rows, _| {
+            rows.iter().any(|row| text(row).contains("make three"))
+        })
+        .await;
+        call(
+            &app,
+            &view,
+            &quiet,
+            "agent_follow_show",
+            json!({ "id": id }),
+        )
+        .await;
+        let third = live
+            .entries
+            .iter()
+            .position(|row| text(row).contains("make three"))
+            .expect("the command");
+        assert!(!text(&live.entries[third]).contains("three-mark"));
+        call(
+            &app,
+            &view,
+            &quiet,
+            "agent_open_running",
+            json!({ "id": id, "at": [third] }),
+        )
+        .await;
+        live.until("its output", |rows, _| {
+            text(&rows[third]).contains("three-mark")
+        })
+        .await;
+        tokio::task::spawn_blocking(move || std::fs::write(gate, "go\n").expect("written"))
+            .await
+            .expect("the turn goes on");
+        live.until("the answer", |rows, status| {
+            status == "idle" && rows.iter().any(|row| text(row).contains("finished"))
+        })
+        .await;
+        call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+        task.await.expect("the follow ends");
+
+        // Read again, the finished turn is one fold over its positions.
+        let id = Uuid::new_v4();
+        let (task, mut chat) = follow(id);
+        chat.until("the chat", |rows, _| !rows.is_empty()).await;
+        call(
+            &app,
+            &view,
+            &quiet,
+            "agent_follow_show",
+            json!({ "id": id }),
+        )
+        .await;
+        assert_eq!(
+            kinds(&chat.entries),
+            [
+                "user", "folded", "folded", "folded", "folded", "folded", "agent"
+            ]
+        );
+        assert_eq!(chat.entries[1]["fold"]["kind"], "Turn");
+        assert_eq!(chat.entries[1]["fold"]["len"], 5);
+        assert_eq!(chat.entries[2], json!({ "kind": "folded", "text": "" }));
+
+        let open = async |at: u64| {
+            let page = call(&app, &view, &quiet, "agent_open", args(json!({ "at": at }))).await;
+            assert_eq!(page["at"], at);
+            page["entries"].as_array().expect("entries").clone()
+        };
+        let turn = open(1).await;
+        assert_eq!(kinds(&turn), ["agent", "folded", "folded", "agent", "tool"]);
+        assert_eq!(turn[1]["fold"]["len"], 2);
+        // The call shown open while it ran still is.
+        assert!(text(&turn[4]).contains("three-mark"));
+
+        let steps = open(2).await;
+        assert_eq!(kinds(&steps), ["tool", "tool"]);
+        assert_eq!(steps[0]["tool"]["omitted"], true);
+        assert!(!text(&steps[0]).contains("one-mark"));
+
+        let body = open(2).await;
+        assert_eq!(body.len(), 1);
+        assert!(text(&body[0]).contains("one-mark"));
+
+        // The disk copy has what was opened.
+        let kept = timeout(LIMIT, async {
+            loop {
+                let kept = call(&app, &view, &quiet, "transcript_kept", at.clone()).await;
+
+                if kept["page"]["entries"][2]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("one-mark"))
+                {
+                    break kept;
+                }
+
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("kept in time");
+        assert!(text(&kept["page"]["entries"][5]).contains("three-mark"));
+
+        call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+        task.await.expect("the follow ends");
+        running.stop(Duration::from_secs(5)).await;
+    });
+    runtime.shutdown_timeout(Duration::from_secs(1));
+}

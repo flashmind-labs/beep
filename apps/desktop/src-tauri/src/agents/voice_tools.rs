@@ -355,7 +355,7 @@ async fn read_session(app: &App, fleet: &Arc<Fleet>, args: &Value) -> Result<Str
             &row.id,
             "reading session transcript",
             READ_LIMIT,
-            direct::session(fleet, machine, &request),
+            direct::session(fleet, machine, &request, None),
         )
         .await?;
 

@@ -10,7 +10,7 @@ import { type AgentRow, type AgentPage, type OpenAgent, type AgentModes, type Ag
 import { drawAgentBody } from "./logview.tsx";
 import { disposeQueue } from "./composer-ui.tsx";
 import { invoke, listen, logError, logInfo, recordTiming } from "../../ui/tauri.ts";
-import { joinRuns, newestRead } from "../../stores/agents/older-state.ts";
+import { joinRuns, newestRead, viewRead } from "../../stores/agents/older-state.ts";
 import { hasNews, LINKED, noteAfterRead, readFailed, RETRY_MS, viewError } from "../../stores/agents/reconnect-state.ts";
 import { endPage, mergePage, setPageQueued } from "../../stores/agents/open-page.ts";
 import { followStale, followsOnly, forgetLog, isOpen, setNote, setReadNote, openSession, staleFrame, stoppingNow } from "./open-state.ts";
@@ -19,7 +19,7 @@ import { isNativeSession, nativeUpdate } from "../../stores/agents/native-sessio
 import { keepNativeSession, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
 import { conversationHistory, openOf } from "../../stores/agents/conversation-state.ts";
 import { became, isStarting } from "../../stores/agents/starting-state.ts";
-import { loadOlder } from "./older.ts";
+import { loadOlder, readsWhole } from "./older.ts";
 import { readModes } from "./modepill.tsx";
 import { readTasks } from "./tasks.tsx";
 import { drawModelPill } from "./modelpill.tsx";
@@ -44,6 +44,7 @@ const activityOf = (s: AgentRow): Activity =>
 /// show at once when opened again. Off screen an update only joins its model.
 export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
   ...nativeFeed,
+  open: (o, id, receive) => nativeFeed.openWith(o, id, receive, viewRead(window.innerHeight), readsWhole(o)),
   // What it said of its modes and tasks goes stale unless it is the open session, read again after a gap.
   unfollowed: o => { if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
   receive: (o, update) => {
@@ -315,7 +316,7 @@ export async function pollAgent(readNow = false) {
   void tracked("tasks", readTasks(o)).then(tasks => { if (still()) { transcripts.setTasks(transcriptKey(o), tasks); drawRest(); } });
 
   try {
-    const page = await tracked("view", invoke<AgentPage>("agent_view", { ...where(o), last: newestRead(AG.page, AGENT_LAST, window.innerHeight) }, AGENT_READ_WAIT_MS));
+    const page = await tracked("view", invoke<AgentPage>("agent_view", { ...where(o), last: newestRead(AG.page, AGENT_LAST, window.innerHeight), full: readsWhole(o) }, AGENT_READ_WAIT_MS));
 
     if (still()) {
       // A push received while this fallback read ran is newer than its reply.

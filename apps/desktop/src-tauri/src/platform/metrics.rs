@@ -55,6 +55,7 @@ const COMMANDS: &[&str] = &[
     "session_move_progress",
     "agent_view",
     "agent_older",
+    "agent_open",
     "agent_modes",
     "agent_tasks",
     "agent_sessions",

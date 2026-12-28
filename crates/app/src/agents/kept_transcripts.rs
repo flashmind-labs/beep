@@ -25,7 +25,7 @@ use std::{
 use tokio::sync::oneshot;
 
 /// The most sessions kept; writing another drops the oldest written.
-const MAX_SESSIONS: usize = 64;
+pub(crate) const MAX_SESSIONS: usize = 64;
 /// The most bytes all kept sessions take together.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most one session's page may take: room for the JSON form of a node's
@@ -93,6 +93,11 @@ impl KeptTranscripts {
     /// The page and cursor kept for `key`, or `None`.
     pub async fn read(&self, key: SessionKey) -> Result<Option<KeptTranscript>> {
         self.ask(move |store| store.read(&key)).await
+    }
+
+    /// Drops what was kept of `key` for good.
+    pub(crate) async fn forget(&self, key: SessionKey) -> Result<()> {
+        self.ask(move |store| store.forget(&key)).await
     }
 
     /// Keeps `kept` for `key` in the background, replacing what was kept.
@@ -229,21 +234,6 @@ pub async fn transcript_kept(
         session,
     })
     .await
-}
-
-/// Drops what was kept of a session, when it is deleted.
-pub async fn transcript_forget(
-    kept: State<Arc<KeptTranscripts>>,
-    machine_id: String,
-    agent: String,
-    session: SessionId,
-) -> Result<()> {
-    let key = SessionKey {
-        machine_id,
-        agent,
-        session,
-    };
-    kept.ask(move |store| store.forget(&key)).await
 }
 
 /// How long after a webview last read an agent session it still counts as shown there.

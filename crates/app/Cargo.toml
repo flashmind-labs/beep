@@ -37,6 +37,7 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 pulldown-latex = { workspace = true }
 qrcode = { workspace = true, features = ["svg"] }
 regex.workspace = true
+rmp-serde.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 rusqlite.workspace = true
 rust_decimal.workspace = true
@@ -71,6 +72,5 @@ ctor.workspace = true
 dtor.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-rmp-serde.workspace = true
 yawc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

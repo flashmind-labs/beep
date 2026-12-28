@@ -18,6 +18,7 @@
 //! else runs it.
 mod checkout;
 mod external;
+pub mod fields;
 mod follow;
 mod models;
 mod review;

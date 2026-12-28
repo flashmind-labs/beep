@@ -3,7 +3,10 @@
 //! ends, it asks something, or it shows again. While its window is hidden
 //! everything is held, and the newest state goes once the window shows.
 
-use crate::agents::sessions::ModesRow;
+use crate::agents::{
+    opened::{fold_start, shorten},
+    sessions::ModesRow,
+};
 use beep_proto::{AgentSessionView, AgentStatus, AgentTask, node::agent::SessionCursor};
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -134,9 +137,11 @@ pub(super) fn join_view(
 
     let mut entries = std::mem::take(&mut held.entries);
     entries.truncate(keep);
+    shorten(&mut entries, keep);
     entries.extend(next.entries);
 
     let cut = start.saturating_sub(from).min(entries.len() as u64);
+    let cut = usize::try_from(cut).map_or(cut, |cut| fold_start(&entries, cut) as u64);
     let (cut, earlier) = match (usize::try_from(cut), u32::try_from(from + cut)) {
         (Ok(cut), Ok(earlier)) => (cut, earlier),
         _ => (0, held.earlier),

@@ -23,6 +23,7 @@ futures.workspace = true
 iroh.workspace = true
 log.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"], optional = true }
+rmp.workspace = true
 rmp-serde.workspace = true
 rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
 serde.workspace = true

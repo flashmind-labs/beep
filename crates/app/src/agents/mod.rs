@@ -18,6 +18,7 @@ pub(crate) mod kept_folder;
 pub mod kept_transcripts;
 pub(crate) mod media;
 pub(crate) mod moving;
+pub mod opened;
 pub mod outbox;
 pub mod overlay;
 pub(crate) mod pi_settings;

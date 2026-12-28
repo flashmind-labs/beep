@@ -39,7 +39,7 @@ pub async fn transcript(
     last: u32,
     thoughts: bool,
 ) -> Result<(Vec<Entry>, u32), MeshError> {
-    let page = transcript_before(node, session, last, thoughts, None).await?;
+    let page = transcript_before(node, session, last, thoughts, None, Detail::Full).await?;
     Ok((page.entries, page.earlier))
 }
 
@@ -52,13 +52,14 @@ pub async fn transcript_before(
     last: u32,
     thoughts: bool,
     before: Option<u64>,
+    detail: Detail,
 ) -> Result<TranscriptPage, MeshError> {
     let request = SessionsRequest::Transcript {
         session: session.clone(),
         last,
         thoughts,
         before,
-        detail: Detail::Full,
+        detail,
     };
     query_reply!(
         once(node, request).await?,

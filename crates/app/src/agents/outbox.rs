@@ -2147,7 +2147,7 @@ impl Link for MeshLink {
                 last: CHECK_LAST,
                 before: None,
             };
-            let read = direct::session(&fleet, self.machine, &request);
+            let read = direct::session(&fleet, self.machine, &request, None);
             let view = fleet
                 .asked(
                     self.machine,

@@ -939,6 +939,7 @@ dependencies = [
  "log",
  "n0-error",
  "reqwest",
+ "rmp",
  "rmp-serde",
  "rustls",
  "serde",

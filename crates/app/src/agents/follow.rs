@@ -3,6 +3,7 @@
 
 use super::{
     kept_transcripts::{AgentsShown, KeptTranscripts, SessionKey},
+    opened::{Opened, Taken, fold_start, shorten, unfold},
     sessions::{ModesRow, SessionPage},
 };
 use crate::fleet::Fleet;
@@ -17,10 +18,11 @@ use beep_mesh::machine;
 use beep_proto::watched;
 use beep_proto::{
     AgentMode, AgentSessionModes, AgentSessionView, AgentSlug, AgentStatus, AgentTask, SessionId,
+    lenient,
     node::agent::{
-        Detail, Entry, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
+        Detail, Entry, EntryKind, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
         SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionPatch, SessionSnapshot, SessionSource,
-        SessionUpdate,
+        SessionUpdate, fields,
     },
 };
 use serde::Serialize;
@@ -35,7 +37,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::watch,
+    sync::{broadcast, watch},
     time::{Instant as TokioInstant, Sleep, sleep, sleep_until},
 };
 use uuid::Uuid;
@@ -68,6 +70,8 @@ struct Reader {
     _stop: watch::Sender<bool>,
     /// Whether the window shows its session.
     shown: watch::Sender<bool>,
+    /// The running calls the window shows open.
+    running: watch::Sender<Vec<u64>>,
     /// Whether its session asks a question, from its newest update.
     asking: Arc<AtomicBool>,
     /// The session it follows, marked read while it shows.
@@ -161,6 +165,18 @@ impl Readers {
             }
 
             self.cancelled.push_back((window.to_owned(), id));
+        }
+    }
+
+    /// Reader `id` of `window` shows the running calls at `at` open.
+    fn running(&self, window: &str, id: Uuid, at: Vec<u64>) {
+        let reader = self
+            .active
+            .get(window)
+            .and_then(|readers| readers.iter().find(|reader| reader.id == id));
+
+        if let Some(reader) = reader {
+            reader.running.send_replace(at);
         }
     }
 
@@ -264,6 +280,12 @@ pub async fn agent_unfollow(window: View, follows: State<Follows>, id: Uuid) -> 
     Ok(())
 }
 
+/// The running calls shown open in reader `id`'s session; their bodies then
+/// come with its updates. Synchronous, so calls apply in order.
+pub fn agent_open_running(window: View, follows: State<Follows>, id: Uuid, at: Vec<u64>) {
+    follows.readers().running(window.label(), id, at);
+}
+
 /// The window shows reader `id`'s session, or none: only that one is marked
 /// read and keeps its notices quiet. Synchronous, so calls apply in order.
 pub fn agent_follow_show(app: App, window: View, follows: State<Follows>, id: Option<Uuid>) {
@@ -294,10 +316,17 @@ pub async fn agent_follow(
     last: u32,
     after: Option<SessionCursor>,
     on_event: Channel<Update>,
+    full: Option<bool>,
 ) -> Result<()> {
     crate::agents::starts::not_followed(&session)?;
     let (cancel, mut cancelled) = watch::channel(false);
     let (shown, mut on_screen) = watch::channel(false);
+    let (running, mut wanted) = watch::channel(Vec::new());
+    let detail = if full.unwrap_or(false) {
+        Detail::Full
+    } else {
+        Detail::Turns
+    };
     let asking = Arc::new(AtomicBool::new(false));
 
     if app.view(window.label()).is_none() {
@@ -308,6 +337,7 @@ pub async fn agent_follow(
         id,
         _stop: cancel,
         shown,
+        running,
         asking: asking.clone(),
         followed: SessionKey {
             machine_id: machine_id.clone(),
@@ -346,8 +376,12 @@ pub async fn agent_follow(
             after,
             patches: true,
             shown: initial_shown,
-            detail: Detail::Full,
+            detail,
         };
+        let opened = app.state::<Arc<Opened>>().inner().clone();
+        let mut told = opened.told();
+        // The running calls the node was asked for on this stream.
+        let mut asked: Vec<u64> = Vec::new();
         let (mut tx, mut rx) = client
             .open_sending(SESSION_FOLLOW_PROTOCOL, &request)
             .await?;
@@ -376,10 +410,20 @@ pub async fn agent_follow(
         let mut silence = Silence::new();
 
         loop {
+            // A node serving `Full` ends the stream on `Open`.
+            if node_controls && follow_state.detail != Detail::Full {
+                let open = watched::read(&wanted, Clone::clone);
+
+                if open != asked {
+                    let _ = tx.send(&FollowControl::Open(open.clone())).await;
+                    asked = open;
+                }
+            }
+
             let due = pace.due();
             let keep_due = keeper.due();
-            let (kind, snapshot, shown, from_node) = match wake(
-                rx.recv::<SessionUpdate>(),
+            let (kind, mut snapshot, shown, from_node) = match wake(
+                rx.recv_with(read_update),
                 &mut silence,
                 due,
                 keep_due,
@@ -388,10 +432,12 @@ pub async fn agent_follow(
                 watching,
                 &mut mirror_rows,
                 mirror_open,
+                &mut told,
+                &mut wanted,
             )
             .await?
             {
-                Woke::Frame(update) => {
+                Woke::Frame((update, source)) => {
                     if app.view(window.label()).is_none() {
                         return Ok(());
                     }
@@ -412,16 +458,18 @@ pub async fn agent_follow(
 
                     let (kind, snapshot) = match update {
                         SessionUpdate::Snapshot(snapshot) => {
-                            let snapshot = *snapshot;
-                            follow_state.record_snapshot(&snapshot, true);
+                            let mut snapshot = *snapshot;
+                            snapshot.entries = unfold(snapshot.entries);
+                            follow_state.record_snapshot(&snapshot, true, source);
                             if snapshot.controls {
                                 node_controls = true;
                             }
                             (UpdateKind::Snapshot, snapshot)
                         }
                         SessionUpdate::Delta(snapshot) => {
-                            let snapshot = *snapshot;
-                            follow_state.record_snapshot(&snapshot, false);
+                            let mut snapshot = *snapshot;
+                            snapshot.entries = unfold(snapshot.entries);
+                            follow_state.record_snapshot(&snapshot, false, source);
                             if snapshot.controls {
                                 node_controls = true;
                             }
@@ -429,7 +477,7 @@ pub async fn agent_follow(
                         }
                         SessionUpdate::Patch(patch) => {
                             node_controls = true;
-                            let snapshot = follow_state.apply_patch(*patch)?;
+                            let snapshot = follow_state.apply_patch(*patch, source)?;
                             (UpdateKind::Delta, snapshot)
                         }
                         SessionUpdate::KeepAlive => continue,
@@ -461,6 +509,7 @@ pub async fn agent_follow(
                             last_end = None;
                             node_controls = false;
                             sent_shown = visible;
+                            asked.clear();
                             silence.heard();
                             continue;
                         }
@@ -480,6 +529,13 @@ pub async fn agent_follow(
                             resumed = snapshot.resumed,
                             "session follow received its first page"
                         );
+                    }
+
+                    // A call opened while it ran stays open once it ended.
+                    for &at in &asked {
+                        if let Some(entry) = follow_state.ended_body(at) {
+                            opened.take_call(&followed, at, entry);
+                        }
                     }
 
                     (kind, snapshot, shown, true)
@@ -521,6 +577,32 @@ pub async fn agent_follow(
                 }
                 Woke::Keep => {
                     keeper.write(Instant::now());
+                    continue;
+                }
+                Woke::Told(taken) => {
+                    let Some(taken) = taken.filter(|taken| taken.key == followed) else {
+                        continue;
+                    };
+                    keeper.open(taken.at, &taken.entries, Instant::now()).await;
+                    // Every window that follows the session shows it open, so
+                    // none opens the fold it already replaced.
+                    let Some(snapshot) = follow_state.holding(taken.at) else {
+                        continue;
+                    };
+
+                    if app.view(window.label()).is_none() {
+                        return Ok(());
+                    }
+
+                    let shown = watched::read(&on_screen, |shown| *shown);
+                    (UpdateKind::Delta, snapshot, shown, false)
+                }
+                Woke::Wanted { closed } => {
+                    // The reader is gone, which cancels this follow.
+                    if closed {
+                        return Ok(());
+                    }
+
                     continue;
                 }
                 Woke::Screen { closed } => {
@@ -565,6 +647,10 @@ pub async fn agent_follow(
                     continue;
                 }
             };
+
+            if detail != Detail::Full && !snapshot.entries.is_empty() {
+                opened.apply(&followed, snapshot.earlier, &mut snapshot.entries);
+            }
 
             let (mut view, modes, tasks) = match snapshot.source {
                 SessionSource::Owned(info) => {
@@ -697,9 +783,30 @@ enum Woke<T> {
     Frame(T),
     Pace,
     Keep,
-    Screen { closed: bool },
-    Window { closed: bool },
-    Mirror { closed: bool },
+    Screen {
+        closed: bool,
+    },
+    Window {
+        closed: bool,
+    },
+    Mirror {
+        closed: bool,
+    },
+    /// The user opened something; `None` when one was missed.
+    Told(Option<Arc<Taken>>),
+    Wanted {
+        closed: bool,
+    },
+}
+
+/// A frame of the stream, and the encoded source it holds, if any.
+type Frame = (SessionUpdate, Option<Vec<u8>>);
+
+fn read_update(bytes: &[u8]) -> std::result::Result<Frame, rmp_serde::decode::Error> {
+    let update = lenient::from_slice(bytes)?;
+    // What the update decoded from holds the source it names.
+    let source = fields::source_in(bytes).ok().flatten().map(<[u8]>::to_vec);
+    Ok((update, source))
 }
 
 /// Waits for the node's next frame or for something else the loop does:
@@ -717,6 +824,8 @@ async fn wake<T, E: Into<DesktopError>>(
     watching: bool,
     mirror_rows: &mut watch::Receiver<Arc<Rows>>,
     mirror_open: bool,
+    told: &mut broadcast::Receiver<Arc<Taken>>,
+    wanted: &mut watch::Receiver<Vec<u64>>,
 ) -> Result<Woke<T>> {
     tokio::select! {
         frame = recv => {
@@ -738,6 +847,9 @@ async fn wake<T, E: Into<DesktopError>>(
         changed = on_screen.changed() => Ok(Woke::Screen { closed: changed.is_err() }),
         changed = window_shown.changed(), if watching => Ok(Woke::Window { closed: changed.is_err() }),
         changed = mirror_rows.changed(), if mirror_open => Ok(Woke::Mirror { closed: changed.is_err() }),
+        // The sender lives in app state, so it only ever lags.
+        taken = told.recv() => Ok(Woke::Told(taken.ok())),
+        changed = wanted.changed() => Ok(Woke::Wanted { closed: changed.is_err() }),
     }
 }
 
@@ -760,19 +872,31 @@ impl Silence {
 }
 
 /// Reconstructs contiguous snapshots from incremental `SessionUpdate::Patch` frames
-/// so downstream pacing, disk caching, and webview state stay unchanged.
+/// so downstream pacing, disk caching, and webview state stay unchanged. Its
+/// entries are one a position, folds unfolded, as the node sent them.
 #[derive(Default)]
 struct FollowState {
     source: Option<SessionSource>,
+    /// The source as the node sent it, which field patches change.
+    encoded: Vec<u8>,
     cursor: Option<SessionCursor>,
     earlier: u64,
     entries: Vec<Entry>,
+    /// What the node serves.
+    detail: Detail,
 }
 
 impl FollowState {
-    fn record_snapshot(&mut self, snapshot: &SessionSnapshot, is_snapshot: bool) {
+    fn record_snapshot(
+        &mut self,
+        snapshot: &SessionSnapshot,
+        is_snapshot: bool,
+        encoded: Option<Vec<u8>>,
+    ) {
         self.source = Some(snapshot.source.clone());
+        self.encoded = encoded.unwrap_or_default();
         self.cursor = Some(snapshot.cursor.clone());
+        self.detail = snapshot.detail;
 
         if (is_snapshot && !snapshot.resumed)
             || self.entries.is_empty()
@@ -787,6 +911,7 @@ impl FollowState {
                 && let Ok(keep) = usize::try_from(snapshot.earlier - self.earlier)
             {
                 self.entries.truncate(keep);
+                shorten(&mut self.entries, keep);
                 self.entries.extend(snapshot.entries.iter().cloned());
             } else {
                 self.earlier = snapshot.earlier;
@@ -797,9 +922,23 @@ impl FollowState {
         self.trim_to(snapshot.cursor.start);
     }
 
-    fn apply_patch(&mut self, patch: SessionPatch) -> Result<SessionSnapshot> {
+    fn apply_patch(
+        &mut self,
+        patch: SessionPatch,
+        encoded: Option<Vec<u8>>,
+    ) -> Result<SessionSnapshot> {
         if let Some(source) = patch.source {
             self.source = Some(source);
+            self.encoded = encoded.unwrap_or_default();
+        }
+
+        // A field that does not fit ends the stream, which then starts anew.
+        if !patch.fields.is_empty() {
+            let bad = |e: &dyn std::fmt::Display| {
+                DesktopError::BadRequest(format!("session field patch: {e}"))
+            };
+            self.encoded = fields::apply(&self.encoded, &patch.fields).map_err(|e| bad(&e))?;
+            self.source = Some(lenient::from_slice(&self.encoded).map_err(|e| bad(&e))?);
         }
 
         let source = self.source.clone().ok_or_else(|| {
@@ -830,8 +969,18 @@ impl FollowState {
                             DesktopError::BadRequest("session patch replace out of range".into())
                         })?;
 
-                    if offset < self.entries.len() {
-                        self.entries[offset] = entry;
+                    if let Some(held) = self.entries.get_mut(offset) {
+                        // A step that changed where its fold starts stays
+                        // folded, and shows once the fold is opened.
+                        let folded = held.fold.is_some()
+                            && matches!(
+                                entry.kind,
+                                EntryKind::Agent | EntryKind::Tool | EntryKind::Thought
+                            );
+
+                        if !folded {
+                            *held = entry;
+                        }
                     } else if offset == self.entries.len() {
                         self.entries.push(entry);
                     } else {
@@ -850,6 +999,7 @@ impl FollowState {
                             DesktopError::BadRequest("session patch truncate out of range".into())
                         })?;
                     self.entries.truncate(keep);
+                    shorten(&mut self.entries, keep);
                     min_touched = Some(min_touched.map_or(next, |m| m.min(next)));
                 }
             }
@@ -867,21 +1017,51 @@ impl FollowState {
             .unwrap_or(patch.cursor.next)
             .max(self.earlier)
             .min(patch.cursor.next);
-        let start = usize::try_from(earlier - self.earlier).unwrap_or(self.entries.len());
-        let entries = self.entries[start..].to_vec();
+        let snapshot = self.page_from(source, patch.cursor.clone(), earlier);
 
         self.trim_to(patch.cursor.start);
-        self.cursor = Some(patch.cursor.clone());
+        self.cursor = Some(patch.cursor);
 
-        Ok(SessionSnapshot {
+        Ok(snapshot)
+    }
+
+    /// The entries from position `at` on, or from the start of the fold that
+    /// covers it: a page that starts inside one cuts it short.
+    fn page_from(&self, source: SessionSource, cursor: SessionCursor, at: u64) -> SessionSnapshot {
+        let start = usize::try_from(at.saturating_sub(self.earlier))
+            .unwrap_or(self.entries.len())
+            .min(self.entries.len());
+        let start = fold_start(&self.entries, start);
+
+        SessionSnapshot {
             source,
-            entries,
-            earlier,
-            cursor: patch.cursor,
+            entries: self.entries[start..].to_vec(),
+            earlier: self.earlier + start as u64,
+            cursor,
             resumed: false,
             controls: true,
-            detail: Detail::Full,
-        })
+            detail: self.detail,
+        }
+    }
+
+    /// As `page_from`, for a position it holds.
+    fn holding(&self, at: u64) -> Option<SessionSnapshot> {
+        let cursor = self.cursor.clone()?;
+
+        if at < self.earlier || at >= cursor.next {
+            return None;
+        }
+
+        Some(self.page_from(self.source.clone()?, cursor, at))
+    }
+
+    /// The whole call at `at`, when the node sent one.
+    fn ended_body(&self, at: u64) -> Option<&Entry> {
+        let index = usize::try_from(at.checked_sub(self.earlier)?).ok()?;
+        let entry = self.entries.get(index)?;
+        let call = entry.tool.as_ref()?;
+
+        (entry.kind == EntryKind::Tool && !call.omitted && call.call != 0).then_some(entry)
     }
 
     fn session_only(&self) -> Option<SessionSnapshot> {
@@ -894,7 +1074,7 @@ impl FollowState {
             cursor,
             resumed: false,
             controls: true,
-            detail: Detail::Full,
+            detail: self.detail,
         })
     }
 
@@ -902,10 +1082,15 @@ impl FollowState {
         if start > self.earlier {
             let cut = (start - self.earlier).min(self.entries.len() as u64);
 
-            if let Ok(cut_usize) = usize::try_from(cut) {
-                self.entries.drain(..cut_usize);
-                self.earlier += cut;
+            if let Ok(cut) = usize::try_from(cut) {
+                let cut = fold_start(&self.entries, cut);
+                self.entries.drain(..cut);
+                self.earlier += cut as u64;
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/agents_follow.rs"]
+mod tests;

@@ -6,7 +6,8 @@ use crate::host::{App, State, View};
 use crate::{
     agents::{
         kept_folder::PastedImage,
-        kept_transcripts::{AgentsShown, SessionKey},
+        kept_transcripts::{AgentsShown, KeptTranscripts, SessionKey},
+        opened::{self, Opened, Shown, Taken},
         overlay::{overlaid, overlaid_rows},
         starts::{Start, Started, Starts, start_request},
         steering::DevicePick,
@@ -31,7 +32,7 @@ use beep_proto::SessionId;
 use beep_proto::node::mesh_state::SessionMove;
 use beep_proto::{
     AgentEntry, AgentEntryKind, AgentMode, AgentModels, AgentPlanStep, AgentSessionModes,
-    AgentSessionUsage, AgentSessionView, AgentTask, AgentToolCall, ApiError, GetAgentSession,
+    AgentSessionUsage, AgentSessionView, AgentTask, AgentToolCall, ApiError, Fold, GetAgentSession,
     GetAgentSessionModes, GetAgentSessionTasks, ListAgentModels, ModelId, ResumeAgentSession,
     node::agent::{CheckoutPlan, Effort, StopReason},
 };
@@ -41,7 +42,7 @@ use std::{str::FromStr, sync::Arc, time::Instant};
 use tokio::sync::broadcast;
 
 #[derive(Debug, Serialize)]
-struct EntryRow {
+pub(crate) struct EntryRow {
     kind: &'static str,
     text: String,
     /// What the agent said or thought, as the chat shows Beep's replies:
@@ -59,7 +60,12 @@ struct EntryRow {
     ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<AgentToolCall>,
-    sent_at: Option<u64>,
+    /// What a `folded` row stands for; none on the blank rows under it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fold: Option<Fold>,
+    /// Not there on a blank row, which holds only its kind and no text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_at: Option<Option<u64>>,
 }
 
 impl From<AgentEntry> for EntryRow {
@@ -88,6 +94,7 @@ impl From<AgentEntry> for EntryRow {
             ),
             _ => (None, None),
         };
+        let blank = matches!(entry.kind, AgentEntryKind::Folded {}) && entry.fold.is_none();
         Self {
             kind: entry.kind.into(),
             text: entry.text,
@@ -95,7 +102,8 @@ impl From<AgentEntry> for EntryRow {
             child_html,
             ms,
             tool: entry.tool,
-            sent_at: entry.sent_at,
+            fold: entry.fold,
+            sent_at: (!blank).then_some(entry.sent_at),
         }
     }
 }
@@ -611,7 +619,8 @@ pub async fn agent_delete(
 }
 
 /// Why a session could not be read, which the session view tells apart:
-/// `{ kind: "lost" }`, `{ kind: "gone" }` or `{ kind: "failed", message }`.
+/// `{ kind: "lost" }`, `{ kind: "gone" }`, `{ kind: "moved" }` or
+/// `{ kind: "failed", message }`.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewError {
@@ -619,6 +628,8 @@ pub enum ViewError {
     Lost,
     /// The machine has no such session.
     Gone,
+    /// What stands there now is not what was to be opened.
+    Moved,
     /// What the machine or the app said.
     Failed { message: String },
 }
@@ -650,8 +661,10 @@ pub async fn agent_view(
     machine_id: String,
     agent: String,
     session: SessionId,
+    opened: State<Arc<Opened>>,
     last: u32,
     before: Option<u64>,
+    full: Option<bool>,
 ) -> Result<SessionPage, ViewError> {
     // A start is read from this device, before its machine has the session.
     if let Ok(start) = session.as_ref().parse::<StartId>() {
@@ -678,7 +691,14 @@ pub async fn agent_view(
         before,
     };
     let machine = fleet.machine(&request.machine_id)?;
-    let read = direct::session(&fleet, machine, &request);
+    let key = SessionKey {
+        machine_id: request.machine_id.clone(),
+        agent: request.agent.clone(),
+        session: request.session.clone(),
+    };
+    let unfold = |earlier, entries| opened.page(&key, earlier, entries);
+    let unfold: Option<direct::Unfold<'_>> = (!full.unwrap_or(false)).then_some(&unfold);
+    let read = direct::session(&fleet, machine, &request, unfold);
     let mut view = fleet
         .asked(
             machine,
@@ -690,11 +710,6 @@ pub async fn agent_view(
         .await?;
 
     if before.is_none() && !view.session.external {
-        let key = SessionKey {
-            machine_id: request.machine_id.clone(),
-            agent: request.agent.clone(),
-            session: request.session.clone(),
-        };
         let earlier = u64::from(view.earlier);
         super::outbox::settled(
             &app,
@@ -731,13 +746,17 @@ pub struct OlderPage {
 
 /// The newest `last` entries of a session, or the entries before `before`.
 /// Reads only the transcript, without marking the session as viewed.
+// The arguments are the fields of the window's `invoke` call.
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_older(
     fleet: State<Arc<Fleet>>,
+    opened: State<Arc<Opened>>,
     machine_id: String,
     agent: String,
     session: SessionId,
     last: u32,
     before: Option<u64>,
+    full: Option<bool>,
 ) -> Result<OlderPage, ViewError> {
     let request = GetAgentSession {
         machine_id,
@@ -747,7 +766,14 @@ pub async fn agent_older(
         before,
     };
     let machine = fleet.machine(&request.machine_id)?;
-    let read = direct::older(&fleet, machine, &request);
+    let key = SessionKey {
+        machine_id: request.machine_id.clone(),
+        agent: request.agent.clone(),
+        session: request.session.clone(),
+    };
+    let unfold = |earlier, entries| opened.page(&key, earlier, entries);
+    let unfold: Option<direct::Unfold<'_>> = (!full.unwrap_or(false)).then_some(&unfold);
+    let read = direct::older(&fleet, machine, &request, unfold);
     let (entries, earlier, at_start) = fleet
         .asked(
             machine,
@@ -763,6 +789,77 @@ pub async fn agent_older(
         earlier,
         at_start,
     })
+}
+
+/// The entries behind a fold or a call, to put at `[at, at + entries.len())`.
+#[derive(Debug, Serialize)]
+pub struct OpenedPage {
+    at: u64,
+    entries: Vec<EntryRow>,
+}
+
+/// Loads what stands behind position `at`: a fold's entries or one call's
+/// body, and keeps it opened.
+pub async fn agent_open(
+    fleet: State<Arc<Fleet>>,
+    opened: State<Arc<Opened>>,
+    kept: State<Arc<KeptTranscripts>>,
+    machine_id: String,
+    agent: String,
+    session: SessionId,
+    at: u64,
+) -> Result<OpenedPage, ViewError> {
+    let key = SessionKey {
+        machine_id,
+        agent,
+        session,
+    };
+    // A page from before the app started is known by its disk copy.
+    let shown = match opened.shown(&key, at) {
+        Some(shown) => shown,
+        None => kept
+            .read(key.clone())
+            .await?
+            .and_then(|kept| Shown::in_page(&kept.page, at))
+            .ok_or(ViewError::Moved)?,
+    };
+    let machine = fleet.machine(&key.machine_id)?;
+    let read = opened::read(&fleet, machine, &key.session, at, &shown);
+    let mut entries = fleet
+        .asked(machine, &key.session, "opening the steps", READ_LIMIT, read)
+        .await?;
+
+    if !shown.answered_by(&entries) {
+        return Err(ViewError::Moved);
+    }
+
+    opened.take(&key, shown.fold().cloned(), at, entries.clone());
+    opened.apply(&key, at, &mut entries);
+    let rows = beep_mesh::machine::entries_for(entries.clone(), true)
+        .into_iter()
+        .map(EntryRow::from)
+        .collect();
+    opened.tell(Taken { key, at, entries });
+
+    Ok(OpenedPage { at, entries: rows })
+}
+
+/// Drops what was kept of a session and what was opened in it, when it is
+/// deleted.
+pub async fn transcript_forget(
+    kept: State<Arc<KeptTranscripts>>,
+    opened: State<Arc<Opened>>,
+    machine_id: String,
+    agent: String,
+    session: SessionId,
+) -> Result<()> {
+    let key = SessionKey {
+        machine_id,
+        agent,
+        session,
+    };
+    opened.forget(&key);
+    kept.forget(key).await
 }
 
 /// The folder on this Mac for a session's folder, to open in an editor; `None`

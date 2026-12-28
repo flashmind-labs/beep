@@ -20,7 +20,7 @@ async function openedPr({ machine_id, agent, id }: AgentSession, url: string) {
   let before: number | null = null;
 
   for (let page = 0; page < 4; page++) {
-    const run: Run = await invoke<Run>("agent_older", { machineId: machine_id, agent, session: id, last: OLDER_PAGE, before });
+    const run: Run = await invoke<Run>("agent_older", { machineId: machine_id, agent, session: id, last: OLDER_PAGE, before, full: true });
     if (before !== null && !answersBefore(run, before)) return false;
     if (run.entries.some(entry => createdPr(entry, url))) return true;
     if (!run.earlier || !run.entries.length || run.at_start) return false;

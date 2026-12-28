@@ -9,10 +9,11 @@ import { viewRead } from "./older-state.ts";
 const followFrom = (cursor: TranscriptCursor | undefined): TranscriptCursor | null => cursor?.fingerprint ? cursor : null;
 
 /// Opens the follow of `o` as `id`, asking for the newest `last` entries, and calls `receive` with each update.
-function openWith<T>(o: OpenAgent, id: string, receive: (update: T) => void, last: number): Promise<void> {
+/// `full` asks for every entry whole.
+function openWith<T>(o: OpenAgent, id: string, receive: (update: T) => void, last: number, full = false): Promise<void> {
   const onEvent = new Channel<T>();
   onEvent.onmessage = receive;
-  return invoke<void>("agent_follow", { ...where(o), id, last, after: followFrom(transcripts.get(transcriptKey(o))?.cursor), onEvent });
+  return invoke<void>("agent_follow", { ...where(o), id, last, after: followFrom(transcripts.get(transcriptKey(o))?.cursor), onEvent, full });
 }
 
 export const nativeFeed = {

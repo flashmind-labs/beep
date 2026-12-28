@@ -32,8 +32,8 @@ use beep_proto::{
     agent_name, image_key, media_mime,
     node::{
         agent::{
-            self, AgentCommand, Request, SessionsRequest, StopReason, TimelineTurn, TurnFrom,
-            WorkPlace, Worktree,
+            self, AgentCommand, Detail, Request, SessionsRequest, StopReason, TimelineTurn,
+            TurnFrom, WorkPlace, Worktree,
         },
         events::Read,
         harness::{HarnessConfig, HarnessInfo, harness},
@@ -463,11 +463,38 @@ pub async fn hold_scanned_reads(fleet: &Fleet, machine: EndpointId) -> bool {
     true
 }
 
+/// Makes a page read at `Detail::Turns` into the one the window holds, from
+/// the position of its first entry and its entries.
+pub type Unfold<'a> = &'a (dyn Fn(u64, Vec<agent::Entry>) -> Vec<agent::Entry> + Sync);
+
+/// The entries of one page, read at `Detail::Turns` when there is an `unfold`.
+fn entries_read(
+    entries: Vec<agent::Entry>,
+    earlier: u32,
+    unfold: Option<Unfold<'_>>,
+) -> Vec<beep_proto::AgentEntry> {
+    let entries = match unfold {
+        Some(unfold) => unfold(u64::from(earlier), entries),
+        None => entries,
+    };
+    machine::entries_for(entries, true)
+}
+
+fn detail(unfold: Option<Unfold<'_>>) -> Detail {
+    if unfold.is_some() {
+        Detail::Turns
+    } else {
+        Detail::Full
+    }
+}
+
 /// One session in full; a transcript that cannot be read leaves `entries` empty.
+/// With no `unfold`, every entry is whole.
 pub async fn session(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSession,
+    unfold: Option<Unfold<'_>>,
 ) -> Result<AgentSessionView> {
     let client = fleet.client(machine).await?;
     let host = fleet.host_of(machine);
@@ -477,7 +504,14 @@ pub async fn session(
     let last = get.last.clamp(1, MAX_ENTRIES);
     let (listed, read) = tokio::join!(
         limited(sessions::list_all(&client)),
-        sessions::transcript_before(&client, &get.session, last, true, get.before),
+        sessions::transcript_before(
+            &client,
+            &get.session,
+            last,
+            true,
+            get.before,
+            detail(unfold)
+        ),
     );
     let mut view = match listed?
         .into_iter()
@@ -519,7 +553,7 @@ pub async fn session(
 
     match read {
         Ok(page) => {
-            view.entries = machine::entries_for(page.entries, true);
+            view.entries = entries_read(page.entries, page.earlier, unfold);
             view.earlier = page.earlier;
         }
         Err(e) => {
@@ -543,6 +577,7 @@ pub async fn older(
     fleet: &Fleet,
     machine: EndpointId,
     get: &GetAgentSession,
+    unfold: Option<Unfold<'_>>,
 ) -> Result<(Vec<beep_proto::AgentEntry>, u32, bool)> {
     let client = fleet.client(machine).await?;
     let last = get.last.clamp(1, MAX_ENTRIES);
@@ -552,10 +587,11 @@ pub async fn older(
         last,
         true,
         get.before,
+        detail(unfold),
     ))
     .await?;
     Ok((
-        machine::entries_for(page.entries, true),
+        entries_read(page.entries, page.earlier, unfold),
         page.earlier,
         page.at_start,
     ))

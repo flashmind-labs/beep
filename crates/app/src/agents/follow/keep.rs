@@ -5,9 +5,11 @@
 use super::pace::{Pushed, UpdateKind, running};
 use crate::agents::{
     kept_transcripts::{KeptTranscript, KeptTranscripts, SessionKey},
-    sessions::SessionPage,
+    opened::{fold_start, shorten},
+    sessions::{EntryRow, SessionPage},
 };
-use beep_proto::node::agent::SessionCursor;
+use beep_mesh::machine;
+use beep_proto::node::agent::{Entry, SessionCursor};
 use serde_json::Value;
 use std::{
     sync::Arc,
@@ -53,19 +55,8 @@ impl Keeper {
         let append = matches!(pushed.kind, UpdateKind::Delta) || pushed.resumed;
 
         // A follow going on from the webview's cursor joins the page kept before.
-        if append && self.held.is_none() && !self.loaded {
-            self.loaded = true;
-            self.held = match self.kept.read(self.key.clone()).await {
-                Ok(Some(KeptTranscript {
-                    page,
-                    cursor: Some(cursor),
-                })) => Some(Held { page, cursor }),
-                Ok(_) => None,
-                Err(e) => {
-                    log::warn!("reading the kept transcript: {e}");
-                    None
-                }
-            };
+        if append {
+            self.load().await;
         }
 
         let page = match serde_json::to_value(SessionPage::from(pushed.view.clone())) {
@@ -91,6 +82,38 @@ impl Keeper {
                 .written
                 .is_none_or(|written| now.saturating_duration_since(written) >= RUNNING_EVERY)
         {
+            self.write(now);
+        }
+    }
+
+    async fn load(&mut self) {
+        if self.held.is_some() || self.loaded {
+            return;
+        }
+
+        self.loaded = true;
+        self.held = match self.kept.read(self.key.clone()).await {
+            Ok(Some(KeptTranscript {
+                page,
+                cursor: Some(cursor),
+            })) => Some(Held { page, cursor }),
+            Ok(_) => None,
+            Err(e) => {
+                log::warn!("reading the kept transcript: {e}");
+                None
+            }
+        };
+    }
+
+    /// Puts `entries`, which the user opened from position `at`, over those
+    /// positions of the page and writes it.
+    pub(super) async fn open(&mut self, at: u64, entries: &[Entry], now: Instant) {
+        self.load().await;
+
+        if let Some(held) = &mut self.held
+            && put(&mut held.page, at, entries).is_some()
+        {
+            self.dirty = true;
             self.write(now);
         }
     }
@@ -126,6 +149,30 @@ impl Drop for Keeper {
     }
 }
 
+/// Overwrites the rows of `page` that `entries`, from position `at`, cover.
+fn put(page: &mut Value, at: u64, entries: &[Entry]) -> Option<()> {
+    let earlier = page.get("earlier")?.as_u64()?;
+    let rows = page.get_mut("entries")?.as_array_mut()?;
+
+    for (offset, entry) in machine::entries_for(entries.to_vec(), true)
+        .into_iter()
+        .enumerate()
+    {
+        let Some(index) = (at + offset as u64).checked_sub(earlier) else {
+            continue;
+        };
+        let Some(row) = usize::try_from(index)
+            .ok()
+            .and_then(|index| rows.get_mut(index))
+        else {
+            continue;
+        };
+        *row = serde_json::to_value(EntryRow::from(entry)).ok()?;
+    }
+
+    Some(())
+}
+
 pub(super) fn join_with_window(
     held: Option<Held>,
     append: bool,
@@ -155,6 +202,7 @@ pub(super) fn join_with_window(
         }
 
         entries.truncate(keep);
+        shorten(&mut entries, keep);
         entries.extend(fresh);
         (entries, from)
     } else {
@@ -174,6 +222,9 @@ pub(super) fn join_with_window(
     if cut > entries.len() {
         return None;
     }
+
+    let cut = fold_start(&entries, cut);
+    let retain_start = earlier + cut as u64;
 
     entries.drain(..cut);
     page["entries"] = Value::Array(entries);

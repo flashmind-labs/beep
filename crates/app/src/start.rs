@@ -129,6 +129,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
         dir.join("transcripts"),
     )));
+    app.manage(Arc::new(agents::opened::Opened::default()));
     app.manage(Arc::new(agents::outbox::Outbox::load(
         dir.join("outbox"),
         cache.join("outbox"),

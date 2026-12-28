@@ -4,6 +4,10 @@
 import { S } from "../../stores/bar/core.ts";
 import { invoke, useBuildCapabilities } from "../../ui/tauri.ts";
 import { AG, type OpenAgent, where } from "../../stores/agents/agents-state.ts";
+import { isManagerChat } from "../../stores/agents/assistant-state.ts";
+import { sessions } from "../../stores/agents/sessions.ts";
+import { state } from "../../stores/center/state.ts";
+import { onPhone } from "../../ui/platform.ts";
 import { drawAgentBody, rowInView, syncJump } from "./logview.tsx";
 import { OLDER_PAGE, type Run, olderBefore, readsOlder, takeOlder } from "../../stores/agents/older-state.ts";
 import { paneShown } from "../../ui/active.ts";
@@ -37,6 +41,12 @@ function wantsOlder(older: typeof AG.older) {
   return readsOlder(older.all, paneShown(), sessionBody()?.scrollTop ?? null);
 }
 
+/// A manager's chat reads command output for its timeline, so it is read whole.
+export function readsWhole(o: OpenAgent): boolean {
+  const s = sessions.find(s => s.machine_id === o.machine_id && s.id === o.session);
+  return !!s && !onPhone() && isManagerChat(s, state.home?.projects ?? []);
+}
+
 async function readOlder(open: OpenAgent, older: typeof AG.older) {
   try {
     while (S.view === "agent" && AG.open === open && AG.page) {
@@ -47,7 +57,7 @@ async function readOlder(open: OpenAgent, older: typeof AG.older) {
         return;
       }
 
-      const got = await invoke<Run>("agent_older", { ...where(open), last: OLDER_PAGE, before });
+      const got = await invoke<Run>("agent_older", { ...where(open), last: OLDER_PAGE, before, full: readsWhole(open) });
       if (S.view !== "agent" || AG.open !== open || !AG.page) return;
       // A fresh snapshot can move the start while this read is in flight.
       if (AG.page.earlier !== before) continue;

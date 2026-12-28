@@ -2,8 +2,10 @@
 //! encoding, so a changed token count does not send the plan again.
 
 use anyhow::{Context, Result};
-use beep_proto::node::agent::{FieldPatch, SessionSource};
-use serde::{Deserialize, de::IgnoredAny};
+use beep_proto::node::agent::{
+    FieldPatch, SessionSource,
+    fields::{items, variant},
+};
 
 /// The position of `state` in `SessionInfo`.
 const STATE: usize = 5;
@@ -60,26 +62,4 @@ pub(super) fn patches(old: &SessionSource, new: &SessionSource) -> Result<Option
     }
 
     Ok(Some(patches))
-}
-
-/// The next value of `rest`, still encoded.
-fn value<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8]> {
-    let from = *rest;
-    IgnoredAny::deserialize(&mut rmp_serde::Deserializer::new(&mut *rest))
-        .context("reading an encoded field")?;
-    from.get(..from.len() - rest.len())
-        .context("an encoded field is cut short")
-}
-
-/// An encoded enum's variant and its payload.
-fn variant(mut bytes: &[u8]) -> Result<(&[u8], &[u8])> {
-    rmp::decode::read_map_len(&mut bytes).context("reading the variant")?;
-    let name = value(&mut bytes)?;
-    Ok((name, bytes))
-}
-
-/// The fields of an encoded struct.
-fn items(mut bytes: &[u8]) -> Result<Vec<&[u8]>> {
-    let len = rmp::decode::read_array_len(&mut bytes).context("reading the fields")?;
-    (0..len).map(|_| value(&mut bytes)).collect()
 }
