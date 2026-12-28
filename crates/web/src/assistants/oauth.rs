@@ -12,7 +12,7 @@ use crate::{
     config::{Site, is_loopback},
     login::{Attempt, Login},
     pages::{self, internal, refused},
-    serve::{Calling, Peer},
+    serve::Peer,
 };
 use axum::{
     Extension, Json, Router,
@@ -29,7 +29,6 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::OwnedSemaphorePermit;
 use url::{Url, form_urlencoded};
 
 const SCOPES: [&str; 2] = ["beep:read", "beep:control"];
