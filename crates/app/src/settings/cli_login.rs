@@ -114,7 +114,7 @@ pub async fn cli_logins() -> Result<CliLogins> {
 /// one of the GitHub accounts, checked with GitHub.
 pub async fn use_gh_account(fleet: FleetState, login: String) -> Result<CredentialView> {
     let login = parse_login(&login).ok_or_else(|| refused("That is not a GitHub login"))?;
-    let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this computer"))?;
+    let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this machine"))?;
     let token = gh_account_token(&gh, &login).await?;
     credentials::save(&fleet, Service::GitHub, token).await
 }
@@ -145,7 +145,7 @@ async fn gh_account_token(gh: &Path, login: &str) -> Result<SecretText> {
     }
 
     Err(refused(&format!(
-        "gh has no token for @{login} on this computer"
+        "gh has no token for @{login} on this machine"
     )))
 }
 
@@ -221,8 +221,8 @@ pub async fn save_gh_login(fleet: &Arc<Session>) -> Result<CredentialView> {
 async fn gh_token() -> Result<SecretText> {
     match gh_login(false).await? {
         Login::SignedIn { token, .. } => Ok(token),
-        Login::SignedOut => Err(refused("gh is not signed in on this computer")),
-        Login::Missing => Err(refused("gh is not installed on this computer")),
+        Login::SignedOut => Err(refused("gh is not signed in on this machine")),
+        Login::Missing => Err(refused("gh is not installed on this machine")),
     }
 }
 

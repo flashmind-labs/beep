@@ -21,6 +21,10 @@ function Form(props: { action: string; error: string; busy: boolean; submit(fiel
   );
 }
 
+/// The app, on what the address asked of it: a click on a notification with an ended login
+/// comes here with that. Nothing else of the address goes on, and the app checks it.
+const app = () => `/${location.hash.startsWith("#open=") ? location.hash : ""}`;
+
 // The server serves this page at `/authorize` too.
 const consenting = location.pathname === "/authorize";
 
@@ -64,7 +68,7 @@ function Login() {
       setGiven(body);
       setEnrollment(answer.enrollment);
     } else if (path === "/api/logout" || consenting) await read();
-    else location.assign("/");
+    else location.assign(app());
   };
 
   if (!state) return <main><h1>Beep</h1>{error && <p className="error" role="alert">{error}</p>}</main>;
@@ -76,7 +80,7 @@ function Login() {
       <main>
         <h1>Beep</h1>
         <p>You are logged in.</p>
-        <a href="/">Open Beep</a>
+        <a href={app()}>Open Beep</a>
         <Form action="Log out" error={error} busy={busy} submit={() => void send("/api/logout", {})}>{null}</Form>
       </main>
     );

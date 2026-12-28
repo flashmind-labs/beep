@@ -695,7 +695,8 @@ async function boot() {
   const bridge = createBridge({
     socket: webSocket,
     shown: () => !document.hidden,
-    open: url => { window.open(url, "_blank", "noopener"); },
+    // Outside a click the browser blocks the tab, which `noopener` would hide: offer it.
+    open: url => { if (navigator.userActivation?.isActive === false) offer(url); else window.open(url, "_blank", "noopener"); },
     offer,
     download,
     reload: () => location.reload(),

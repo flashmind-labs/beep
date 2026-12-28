@@ -81,7 +81,7 @@ pub async fn gh_sign_in(
     sign_in: State<GhSignIn>,
     on_code: Channel<DeviceCode>,
 ) -> Result<CredentialView> {
-    let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this computer"))?;
+    let gh = find_tool("gh").ok_or_else(|| refused("gh is not installed on this machine"))?;
     let mut started = sign_in.start()?;
     let _finish = Finish(&sign_in);
     run_gh(&app, &view, &gh, &on_code, &mut started.ended).await?;

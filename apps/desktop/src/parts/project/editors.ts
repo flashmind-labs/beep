@@ -1,9 +1,10 @@
 // "Open in" for a project's checkout. On this computer: the editors installed here, read
 // once from the app, Zed first. In a browser, on another machine: links the editors take.
-import { invoke, buildCapabilities } from "../../ui/tauri.ts";
+import { invoke, buildCapabilities, useBuildCapabilities } from "../../ui/tauri.ts";
 import { notice } from "../session/viewer-overlay.tsx";
-import { onPhone } from "../../ui/platform.ts";
-import { renameSheet } from "../../ui/menu.tsx";
+import { isMobile, onPhone } from "../../ui/platform.ts";
+import { openMenu, renameSheet, type MenuItem, type MenuLine } from "../../ui/menu.tsx";
+import { ensureMac, MACHINES } from "../../stores/machines/machine-store.ts";
 
 /// An installed editor (EditorRow).
 export interface EditorRow {
@@ -134,4 +135,36 @@ export function openRemote(editor: RemoteEditor, at: RemoteFolder) {
   const kept = keptSshName(at.machine);
   if (kept) open(kept);
   else askSshName(at, open);
+}
+
+/// The folders of `where` an editor on the user's own computer can open from a browser: those
+/// of machines other than the server, which runs no SSH. Which one that is must be read
+/// first: until then there are none, and `read` runs once it is.
+export function remoteFolders(where: readonly { id: string; name: string; folder: string | null }[], read?: () => void): RemoteFolder[] {
+  if (useBuildCapabilities.getState().app_window || isMobile()) return [];
+  if (!MACHINES.mac) {
+    void ensureMac().then(read, (error: unknown) => console.warn("this computer's state:", error));
+    return [];
+  }
+
+  return where.flatMap(r => r.id !== MACHINES.mac?.id && r.folder && linkable(r.folder) ? [{ machine: r.id, name: r.name, folder: r.folder }] : []);
+}
+
+/// The menu lines that open a folder of `folders`, under its machine's name when there are more.
+export function remoteEditorItems(folders: readonly RemoteFolder[]): MenuItem[] {
+  const items = (at: RemoteFolder) => [
+    ...REMOTE_EDITORS.map(editor => ({ label: editor.name, on: () => openRemote(editor.id, at) })),
+    { label: "SSH name", detail: keptSshName(at.machine) ?? "Not set", on: () => askSshName(at) },
+  ];
+  const [only, ...more] = folders;
+  return only && !more.length ? items(only) : folders.map(at => ({ kind: "section" as const, label: at.name, items: items(at) }));
+}
+
+/// A menu's "Open in" line for `folders`: its lines, with a way `back` to the menu.
+export function remoteEditorsLine(e: MouseEvent, folders: readonly RemoteFolder[], back: () => void): MenuLine {
+  return { label: "Open in", icon: "paneText", chevron: true, on: () => openMenu(e, "Open in", [
+    { label: "Back", icon: "back", on: back },
+    { kind: "separator" },
+    ...remoteEditorItems(folders),
+  ]) };
 }

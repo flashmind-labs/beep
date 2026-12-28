@@ -285,7 +285,7 @@ pub async fn claude_sign_in(
     }
 
     let claude = find_tool("claude").ok_or_else(|| {
-        refused("Claude Code is not installed on this computer. Install it in Coding agents, or paste a token.")
+        refused("Claude Code is not installed on this machine. Install it in Coding agents, or paste a token.")
     })?;
     let cancelled = sign_in.start()?;
     let token = tokio::spawn(async move {

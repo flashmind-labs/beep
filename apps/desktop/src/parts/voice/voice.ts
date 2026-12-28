@@ -2,7 +2,7 @@
 // commands, and runs the model's direct Beep tools.
 import { Channel, invoke, listen, logError } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
-import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
+import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmSender, type Mic, type PcmSender } from "../../stores/chat/mic.ts";
 import { Playback } from "../../stores/voice/playback.ts";
 import {
   afterTool, parseVoiceStarted, parseVoiceUpdate, resetsResponse, voiceReduce, VOICE_IDLE,
@@ -14,8 +14,8 @@ interface Run {
   id: string | null;
   mic: Mic | null;
   playback: Playback | null;
-  /// Audio chunks go out one after another.
-  sending: Promise<unknown>;
+  /// The microphone's sound on its way to the model.
+  audio: PcmSender;
   closed: boolean;
   /// The model's current response is complete, so queued speech ending ends "speaking".
   responseDone: boolean;
@@ -45,18 +45,16 @@ function finish(r: Run) {
   if (run === r) run = null;
   const { id, mic, playback } = r;
   playback?.close();
-  void r.sending.then(() => mic?.close()).catch(() => {});
+  r.audio.drop();
+  void mic?.close();
   if (id) void invoke("voice_stop", { id }).catch((error: unknown) => logError(`voice stop: ${String(error)}`));
 }
 
 function sendPcm(r: Run, pcm: Int16Array) {
-  const id = r.id;
-  if (!id || r.closed) return;
+  if (r.closed) return;
 
   // Muted audio is silence, so the model's turn detection still hears the user stop.
-  for (const pcmBase64 of pcmChunks(view.muted ? new Int16Array(pcm.length) : pcm)) {
-    r.sending = r.sending.then(() => invoke("voice_audio", { id, pcmBase64 })).catch((error: unknown) => logError(`voice audio: ${String(error)}`));
-  }
+  r.audio.push(view.muted ? new Int16Array(pcm.length) : pcm);
 }
 
 async function open() {
@@ -67,7 +65,8 @@ async function open() {
     return;
   }
 
-  const r: Run = { id: null, mic: null, playback: null, sending: Promise.resolve(), closed: false, responseDone: false };
+  const audio = pcmSender(error => logError(`voice audio: ${String(error)}`));
+  const r: Run = { id: null, mic: null, playback: null, audio, closed: false, responseDone: false };
   run = r;
   show({ ...VOICE_IDLE, phase: { kind: "connecting" }, muted: view.muted });
 
@@ -93,6 +92,7 @@ async function open() {
       return;
     }
 
+    audio.open(pcmBase64 => invoke("voice_audio", { id: started.id, pcmBase64 }));
     r.playback = new Playback(started.outputRate, () => settleSpeaking(r));
     r.mic = await openMic(started.inputRate, pcm => sendPcm(r, pcm), () => fail(r, "Microphone disconnected."));
     if (r.closed) void r.mic.close();

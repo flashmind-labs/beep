@@ -4,6 +4,7 @@ import { openDesktop, openExample, openStartForm, projectName, sessionSettled } 
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex", "claude"], workspace: "/srv/project", home: "/path/to/work", capabilities: [] }];
 
 /// A microphone that plays a tone, and a dictation the test speaks into with `window.say(event)`.
+/// Its sound is what `window.hear(level)` gives: a tenth of a second at that level.
 async function fakeDictation(page: Page) {
   await page.evaluate(() => {
     navigator.mediaDevices.getUserMedia = async () => {
@@ -11,6 +12,16 @@ async function fakeDictation(page: Page) {
       tone.connect(out);
       tone.start();
       return out.stream;
+    };
+    const processor = AudioContext.prototype.createScriptProcessor;
+    AudioContext.prototype.createScriptProcessor = function (...args) {
+      const node = processor.apply(this, args), rate = this.sampleRate;
+      Object.defineProperty(node, "onaudioprocess", {
+        set(heard: (event: unknown) => void) {
+          Reflect.set(window, "hear", (level: number) => heard({ inputBuffer: { getChannelData: () => new Float32Array(rate / 10).fill(level) } }));
+        },
+      });
+      return node;
     };
     const invoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = async <T>(command: string, args?: Record<string, unknown>) => {
@@ -54,9 +65,24 @@ test("the start composer writes what is said at the caret and stops on the mic",
   await expect(input).toHaveValue("Please fix the login crash");
   await expect(page.locator(".dict-status.listening")).toBeVisible();
   await expect.poll(async () => (await box.boundingBox())?.height ?? 0).toBeGreaterThan(resting + 25);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_audio" && typeof call.args.pcmBase64 === "string"))).toBe(true);
+  const hear = (level: number) => page.evaluate(level => { const hear = Reflect.get(window, "hear"); if (typeof hear === "function") hear(level); }, level);
+  /// The sound sent so far, as the tenths of a second and last level of each chunk, and the stop.
+  const sent = () => page.evaluate(() => window.__navigation.calls().flatMap(call => {
+    if (call.command === "dictation_stop") return ["stop"];
+    if (call.command !== "dictation_audio") return [];
+    const bytes = Uint8Array.from(atob(String(call.args.pcmBase64)), c => c.charCodeAt(0));
+    return [`${Math.round(bytes.length / 3200)} at ${(new DataView(bytes.buffer).getInt16(bytes.length - 2, true) / 32767).toFixed(1)}`];
+  }));
+  // While a chunk is on its way, what comes waits and then goes as one, before the stop.
+  await page.evaluate(() => window.__navigation.hold("dictation_audio"));
+  await expect.poll(() => page.evaluate(() => typeof Reflect.get(window, "hear"))).toBe("function");
+  for (const level of [0.1, 0.2, 0.3]) await hear(level);
+  expect(await sent()).toEqual(["1 at 0.1"]);
   await page.getByRole("button", { name: "Stop dictation (Esc cancels)" }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_stop"))).toBe(true);
+  await expect(page.locator(".dict-status.listening")).toBeHidden();
+  expect(await sent()).toEqual(["1 at 0.1"]);
+  await page.evaluate(() => window.__navigation.release("dictation_audio"));
+  await expect.poll(sent).toEqual(["1 at 0.1", "2 at 0.3", "stop"]);
   await page.evaluate(() => { const say = Reflect.get(window, "say"); if (typeof say === "function") say({ kind: "done", nothing_heard: false }); });
   await expect(page.getByRole("button", { name: "Dictate prompt" })).toBeEnabled();
   await expect(input).toHaveValue("Please fix the login crash");

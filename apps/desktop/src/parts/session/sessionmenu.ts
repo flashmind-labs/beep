@@ -3,12 +3,12 @@ import { sessionDestinations, sessionProject } from "../project/sessionproject.t
 import { readProjectHarnesses } from "../project/project-harnesses.tsx";
 import { forgetView } from "../../stores/agentpane/view-memory.ts";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
-import { NEW_WINDOW } from "../../stores/project/projectwindow.ts";
 // The right-click menu of a coding agent session, shared by every row that shows one.
 import { confirmSheet, openMenu, type MenuItem, type MenuLine } from "../../ui/menu.tsx";
 import { writeClipboard } from "../../ui/clipboard.ts";
-import { invoke, nativeFiles } from "../../ui/tauri.ts";
-import { openInEditor } from "../project/editors.ts";
+import { invoke, nativeFiles, useBuildCapabilities } from "../../ui/tauri.ts";
+import { ensureMac } from "../../stores/machines/machine-store.ts";
+import { openInEditor, remoteEditorsLine, remoteFolders } from "../project/editors.ts";
 import { sessionHref } from "../../stores/agents/nesting-state.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { parentSession, sessions } from "../../stores/agents/sessions.ts";
@@ -31,7 +31,7 @@ import { continuePicks, forgetLog, resumeFollow, setNote, turnRuns } from "./ope
 import { conversationKey } from "../../stores/agents/conversation-state.ts";
 import { currentMentions, mentionsOf } from "../../stores/agents/mentions.ts";
 import { heldMessage } from "../../stores/agents/agentqueue.ts";
-import { openProjectWindow } from "../project/projectops.ts";
+import { newWindowLabel, openProjectWindow } from "../project/projectops.ts";
 import { aloneProject } from "../center/nav.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { redrawAgentHints } from "./session-head.tsx";
@@ -142,7 +142,7 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
     const place = s.place ?? placeOf(s);
     const project = sessionProject({ ...s, main: place?.main })?.name ?? null;
     if (!onPhone() && project && aloneProject() !== project) {
-      openGroup.push({ label: NEW_WINDOW, icon: "openWindow", on: () => openProjectWindow(project, place ? { ...s, place } : s) });
+      openGroup.push({ label: newWindowLabel(), icon: "openWindow", on: () => openProjectWindow(project, place ? { ...s, place } : s) });
     }
 
     const runGroup: MenuLine[] = [];
@@ -174,6 +174,8 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
       workspaceGroup.push({ label: "Open in editor", icon: "paneText", on: () => void openInEditor(folder) });
       workspaceGroup.push({ label: "Open folder", icon: "folder", on: () => void invoke("open_folder", { path: folder }).catch(err => console.warn("open folder:", err)) });
     }
+    const remote = onPhone() ? [] : remoteFolders([{ id: s.machine_id, name: s.machine_name || "the machine", folder: s.cwd }]);
+    if (remote.length) workspaceGroup.push(remoteEditorsLine(e, remote, () => void sessionMenu(e, s, open, onProject)));
     if (offers.delete) {
       const targets = sessionDestinations(s);
       if (targets.length) workspaceGroup.push({ label: "Move to project", icon: "move", chevron: true, on: () => {
@@ -229,9 +231,11 @@ export async function sessionMenu(e: MouseEvent, s: AgentRow, open: (s: AgentRow
   const hosts = AG.hosts ? Promise.resolve() : ensureAgentHosts().then(() => {});
   const project = sessionProject(s)?.name ?? null;
   const harnesses = project ? readProjectHarnesses(project) : Promise.resolve();
+  // Which machine is the server says what a browser can open.
+  const server = useBuildCapabilities.getState().app_window ? Promise.resolve() : ensureMac().then(() => {}, () => {});
   // Shown at once with what is known; the folder, hosts and mesh fill in a moment later.
   const update = openMenu(e, s.title || "Session", build(null, false), s.machine_name || undefined);
-  const [resolvedFolder, resolvedReachable] = await Promise.all([folder, reachable, hosts, harnesses]);
+  const [resolvedFolder, resolvedReachable] = await Promise.all([folder, reachable, hosts, harnesses, server]);
   update(build(resolvedFolder, resolvedReachable));
 }
 

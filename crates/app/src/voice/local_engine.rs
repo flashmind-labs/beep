@@ -161,19 +161,20 @@ mod transcribe {
                     let _ = event_tx.send(event);
                 },
             );
-            (outcome, generation, worker_stats)
+            // Here, where a cancelled dictation, which drops this future, cannot skip it.
+            if let Some(generation) = generation {
+                worker_local.schedule_unload(generation);
+            }
+            (outcome, worker_stats)
         });
 
         while let Some(event) = event_rx.recv().await {
             emit(event);
         }
 
-        let (outcome, generation, final_stats) = worker
+        let (outcome, final_stats) = worker
             .await
             .map_err(|e| format!("Local dictation stopped unexpectedly: {e}"))?;
-        if let Some(generation) = generation {
-            local.schedule_unload(generation);
-        }
         *stats = final_stats;
         outcome
     }

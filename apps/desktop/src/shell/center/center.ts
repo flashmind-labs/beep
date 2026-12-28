@@ -32,7 +32,7 @@ import { windowCommand } from "../../ui/windowkeys.ts";
 import { mountVoice } from "../../parts/voice/voice-button.tsx";
 import { state, pagesAccount, keepPagesFile, listsChanged, sessionsChanged, sessionsDue, sessionsOf } from "../../stores/center/state.ts";
 import { draw, homeTab, jump } from "../../screens/center/home.tsx";
-import { opensHere, openDetachedWindow } from "./views.tsx";
+import { openDetachedWindow } from "./views.tsx";
 import { windowHistory } from "../../stores/center/window-router.ts";
 import { currentLocation, windowAlone, aloneProject, go, goHistory, hasHistory, openFromMain } from "../../parts/center/nav.ts";
 import { drawSide, paneOn, projectHere } from "./sidebar.tsx";
@@ -315,7 +315,8 @@ async function openFound(later: Promise<CenterTarget | null>) {
   const stood = windowHistory.id;
   const found = await later;
   if (typeof found !== "object" || !found || !("agent" in found) || windowHistory.id !== stood) return;
-  if (!windowAlone || opensHere({ view: "pane", arg: { agent: found.agent } })) showPending(found, null);
+  // A project's own tab offers what is elsewhere as a link to open.
+  showPending(found, null);
 }
 
 /// Shows what a click on a browser's notification is about.

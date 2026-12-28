@@ -56,7 +56,7 @@ pub async fn settings(app: App, prefs: State<Prefs>, fleet: State<Arc<Fleet>>) -
 pub fn set_save_folder(prefs: State<Prefs>, folder: PathBuf) -> Result<()> {
     if !folder.is_absolute() || !folder.is_dir() {
         return Err(DesktopError::BadRequest(format!(
-            "{} is not a folder on this computer.",
+            "{} is not a folder on this machine.",
             folder.display()
         )));
     }

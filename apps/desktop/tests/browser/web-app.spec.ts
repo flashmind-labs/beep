@@ -1,4 +1,4 @@
-import { expect, test, type BrowserContext } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { extname, resolve } from "node:path";
@@ -65,6 +65,9 @@ test("a notice shows once with two pages open, and its click shows or answers in
   await tell(done);
   await tell(asks);
   await expect.poll(async () => (await shown(context))?.sort()).toEqual(["Codex asks", "Codex is done"]);
+  // The same words told again have an id of their own, and are another notification.
+  await tell({ ...done, id: "notice:2" });
+  await expect.poll(async () => (await shown(context))?.sort()).toEqual(["Codex asks", "Codex is done", "Codex is done"]);
 
   const showing = async () => (await Promise.all(pages.map(page => page.locator("#agconv").isVisible()))).filter(Boolean).length;
   await click(context, "Codex is done");
@@ -73,7 +76,7 @@ test("a notice shows once with two pages open, and its click shows or answers in
   await click(context, "Codex asks", "allow");
   const answers = async () => (await Promise.all(pages.map(page => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "notes_answer"))))).flat();
   await expect.poll(answers).toEqual([{ command: "notes_answer", args: { id: asks.id, allow: true } }]);
-  await expect.poll(() => shown(context)).toEqual([]);
+  await expect.poll(() => shown(context)).toEqual(["Codex is done"]);
 });
 
 test("Open in links to another machine's folder by the SSH name the browser keeps", async ({ page }) => {
@@ -85,7 +88,9 @@ test("Open in links to another machine's folder by the SSH name the browser keep
   }, true));
   const machine = (name: string, folder: string) => ({ id: name, name, online: true, folder, checking: false, checked_at: 1 });
   // A browser resolves `..` into the name before it: that folder gets no link.
-  await openWeb(page, { project_machines: [machine("gpu-box", "C:\\Users\\example\\My #1"), machine("bad-box", "/../other")] });
+  // The server is neither gpu-box nor build-box, where the sessions run.
+  const mac = { id: "server", name: "server", enabled: true, status: "connected", error: null, permissions: {}, always_on: true };
+  await openWeb(page, { mac_control: mac, project_machines: [machine("gpu-box", "C:\\Users\\example\\My #1"), machine("bad-box", "/../other")] });
   await page.evaluate(() => window.__navigation.open({ projects: { project: "example/widget" } }));
   const followed = () => page.evaluate(() => Reflect.get(window, "followed"));
   const open = async (item: RegExp) => {
@@ -109,5 +114,24 @@ test("Open in links to another machine's folder by the SSH name the browser keep
   await expect.poll(followed).toEqual(["vscode://vscode-remote/ssh-remote+dev@gpu-box/C:/Users/example/My%20%231"]);
   await open(/^Zed/);
   await expect.poll(followed).toContain("zed://ssh/dev@gpu-box/C:/Users/example/My%20%231");
+
+  // A project's and a session's menu give the same, for a folder on another machine.
+  const fromMenu = async (row: Locator, item: RegExp) => {
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open in", exact: true }).click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
+  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
+  await fromMenu(page.getByText("example/widget", { exact: true }).last(), /^Cursor/);
+  await expect.poll(followed).toContain("cursor://vscode-remote/ssh-remote+dev@gpu-box/C:/Users/example/My%20%231");
+  await page.evaluate(() => window.__navigation.open("home"));
+  await page.getByText("First notification").filter({ visible: true }).first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Open in new tab" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Open in", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Zed/ }).click();
+  await page.getByRole("dialog", { name: "SSH name of build-box on your computer" }).getByRole("textbox").fill("build-box");
+  await page.keyboard.press("Enter");
+  await expect.poll(followed).toContain("zed://ssh/build-box/srv/project");
+
   expect(await page.evaluate(() => JSON.stringify(window.__navigation.calls()))).not.toContain("dev@gpu-box");
 });

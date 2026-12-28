@@ -98,7 +98,7 @@ pub async fn host_repos(fleet: State<Arc<Session>>) -> Result<Vec<HostRepos>> {
 pub fn open_folder(app: App, path: PathBuf) -> Result<()> {
     if !openable(&path) {
         return Err(DesktopError::BadRequest(
-            "That folder is not on this computer.".into(),
+            "That folder is not on this machine.".into(),
         ));
     }
 

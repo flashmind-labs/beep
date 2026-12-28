@@ -6,7 +6,6 @@ use crate::{
 };
 use beep_proto::AgentNoticeKey;
 use serde::{Deserialize, Serialize};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// A notification for the host to show. One that cannot be clicked there shows
 /// its title and body only.
@@ -39,22 +38,6 @@ impl Buttons {
 }
 
 impl Notice {
-    /// What names this notification, so that a host told it twice shows it once: the key of
-    /// the question it asks, else a hash of what it says and is about.
-    pub fn id(&self) -> String {
-        if let Some(Buttons::Answer(key)) = &self.buttons {
-            return key.clone();
-        }
-        let said = (&self.title, &self.body, &self.target, &self.buttons);
-        let mut hasher = DefaultHasher::new();
-        // Plain data with text keys always serializes.
-        serde_json::to_string(&said)
-            .unwrap_or_default()
-            .hash(&mut hasher);
-
-        format!("notice:{:016x}", hasher.finish())
-    }
-
     /// A notification with nothing to answer or open.
     pub fn text(title: &str, body: &str) -> Self {
         Self {

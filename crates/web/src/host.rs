@@ -537,9 +537,15 @@ fn noticed(notice: &Notice) -> Value {
         .buttons
         .as_ref()
         .filter(|buttons| matches!(buttons, Buttons::Answer(_)));
+    // What names it, so that pages of a browser show it once: the key of the question it asks,
+    // else one of its own, as the same words told again are another notification.
+    let id = match answer {
+        Some(Buttons::Answer(key)) => key.clone(),
+        _ => format!("notice:{}", hex::encode(rand::random::<[u8; 8]>())),
+    };
 
     json!({
-        "id": notice.id(),
+        "id": id,
         "title": notice.title,
         "body": notice.body,
         "target": notice.target,

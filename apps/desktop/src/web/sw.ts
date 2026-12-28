@@ -23,6 +23,16 @@ interface Click extends Event {
   waitUntil(done: Promise<unknown>): void;
 }
 
+/// Whether the tab was opened on one project alone: it cannot show what is elsewhere.
+function alone({ url }: Client) {
+  try {
+    const value: unknown = JSON.parse(decodeURIComponent(new URL(url).hash.slice("#open=".length)));
+    return typeof value === "object" && value !== null && !!Reflect.get(value, "alone");
+  } catch {
+    return false;
+  }
+}
+
 const isClick = (event: Event): event is Click => "notification" in event && "action" in event && "waitUntil" in event;
 
 async function clicked(action: string, data: unknown) {
@@ -37,8 +47,10 @@ async function clicked(action: string, data: unknown) {
 
   // The app's pages only: not the login's, and not a page an agent made.
   const pages = (await clients.matchAll({ type: "window", includeUncontrolled: true })).filter(page => new URL(page.url).pathname === "/");
-  const page = pages.find(page => page.focused) ?? pages.find(page => page.visibilityState === "visible") ?? pages[0];
   const answer = typeof id === "string" && (action === "allow" || action === "deny") ? { id, allow: action === "allow" } : null;
+  // Any page can answer; to show something, one that shows the whole app.
+  const able = answer ? pages : pages.filter(page => !alone(page));
+  const page = able.find(page => page.focused) ?? able.find(page => page.visibilityState === "visible") ?? able[0];
 
   if (page) {
     page.postMessage(answer ? { answer } : { target });

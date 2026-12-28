@@ -61,6 +61,56 @@ export function pcmChunks(pcm: Int16Array): string[] {
   return chunks;
 }
 
+/// Sends PCM in order, one chunk at a time: what comes while one is on its way joins into the
+/// next, so a slow link does not fall further behind with each chunk. It holds what comes
+/// before `open`.
+export function pcmSender(failed: (error: unknown) => void) {
+  let waiting: Int16Array[] = [];
+  let send: ((pcmBase64: string) => Promise<unknown>) | null = null;
+  let sending: Promise<void> | null = null;
+
+  const drain = async (to: (pcmBase64: string) => Promise<unknown>) => {
+    while (waiting.length) {
+      for (const chunk of pcmChunks(join(waiting.splice(0)))) await to(chunk).catch(failed);
+    }
+    sending = null;
+  };
+  const start = () => {
+    if (send && !sending && waiting.length) sending = drain(send);
+  };
+
+  return {
+    push(pcm: Int16Array) {
+      waiting.push(pcm);
+      start();
+    },
+    open(to: (pcmBase64: string) => Promise<unknown>) {
+      send = to;
+      start();
+    },
+    /// Whether audio waits to be sent.
+    waits: () => waiting.length > 0,
+    /// Resolves once all that waits is sent.
+    sent: () => sending ?? Promise.resolve(),
+    /// Forgets what waits, for a session that is over.
+    drop() {
+      waiting = [];
+    },
+  };
+}
+
+export type PcmSender = ReturnType<typeof pcmSender>;
+
+function join(parts: Int16Array[]) {
+  const all = new Int16Array(parts.reduce((length, part) => length + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return all;
+}
+
 function base64(bytes: Uint8Array) {
   let text = "";
   for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));

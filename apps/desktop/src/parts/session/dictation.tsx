@@ -15,7 +15,7 @@ import { Icon } from "../../ui/icons.tsx";
 import { openDialogs } from "../../ui/parts.tsx";
 import { CELL_W, drawMound, micEnergy, MOUND_COLS_MAX, themeColors } from "../../ui/mound.ts";
 import { applyTranscript, classifyMicError, createDictationSettings, elapsed, HOLD_OPTION_MS, IDLE, isBareOptionDown, MIC_AVAILABLE, micButtonNote, nextTurn, parseEvent, parseMicStatus, pausePlayingMedia, reanchorDraft, resumePausedMedia, startDraft, type DictationDraft, type MicStatus, type Turn } from "../../stores/chat/dictation-state.ts";
-import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
+import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmSender, type Mic, type PcmSender } from "../../stores/chat/mic.ts";
 
 /// The shared setting, read once per window.
 export const dictationSettings = createDictationSettings(invoke, () => new Channel<unknown>());
@@ -69,10 +69,8 @@ interface Run {
   held: boolean;
   /// Released before `dictation_start` returned its id.
   stopping: boolean;
-  /// Audio recorded before the app gave the dictation its id.
-  pending: string[];
-  /// Chunks go out one after another.
-  sending: Promise<unknown>;
+  /// The sound on its way to the app; it waits there until the app gives the dictation its id.
+  audio: PcmSender;
   startedAt: number;
 }
 
@@ -127,6 +125,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
 
   const finish = (r: Run) => {
     if (run.current === r) run.current = null;
+    r.audio.drop();
     releaseMic(r);
   };
 
@@ -167,14 +166,6 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     setTurn(t => nextTurn(t, event));
   };
 
-  const send = (r: Run, pcm: Int16Array) => {
-    for (const chunk of pcmChunks(pcm)) {
-      const id = r.id;
-      if (id === null) { r.pending.push(chunk); continue; }
-      r.sending = r.sending.then(() => invoke("dictation_audio", { id, pcmBase64: chunk })).catch((error: unknown) => logError(`dictation audio: ${String(error)}`));
-    }
-  };
-
   const fail = (r: Run, message: string) => {
     if (run.current !== r) return;
     finish(r);
@@ -205,8 +196,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
       writing: false,
       held,
       stopping: false,
-      pending: [],
-      sending: Promise.resolve(),
+      audio: pcmSender(error => logError(`dictation audio: ${String(error)}`)),
       startedAt: performance.now(),
     };
     run.current = r;
@@ -232,7 +222,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     r.micLease = lease;
 
     let micFailure: { message: string; status: MicStatus | null } | null = null;
-    const micTask = openMic(16_000, pcm => send(r, pcm), () => fail(r, "Microphone disconnected.")).then(
+    const micTask = openMic(16_000, pcm => r.audio.push(pcm), () => fail(r, "Microphone disconnected.")).then(
       opened => opened,
       (error: unknown) => {
         micFailure = classifyMicError(error);
@@ -267,9 +257,9 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
 
     r.id = id;
     r.startedAt = performance.now();
-    for (const chunk of r.pending.splice(0)) r.sending = r.sending.then(() => invoke("dictation_audio", { id, pcmBase64: chunk })).catch(() => {});
+    r.audio.open(pcmBase64 => invoke("dictation_audio", { id, pcmBase64 }));
     if (r.stopping) {
-      void r.sending.then(() => invoke("dictation_stop", { id })).catch((error: unknown) => fail(r, String(error)));
+      void r.audio.sent().then(() => invoke("dictation_stop", { id })).catch((error: unknown) => fail(r, String(error)));
       return;
     }
     node.focus();
@@ -279,7 +269,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     const r = run.current;
     if (!r) return;
     r.held = false;
-    const hadMic = r.mic !== null || r.pending.length > 0;
+    const hadMic = r.mic !== null || r.audio.waits();
     releaseMic(r);
     if (r.id === null) {
       if (!hadMic) { cancel(); return; }
@@ -290,7 +280,7 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
 
     const id = r.id;
     setTurn(t => nextTurn(t, { kind: "thinking" }));
-    void r.sending.then(() => invoke("dictation_stop", { id })).catch((error: unknown) => fail(r, String(error)));
+    void r.audio.sent().then(() => invoke("dictation_stop", { id })).catch((error: unknown) => fail(r, String(error)));
   };
 
   const cancel = () => {

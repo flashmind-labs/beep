@@ -20,9 +20,6 @@ export interface ProjectWindowProps {
   menu: { onContextMenu: MouseEventHandler };
 }
 
-/// The menu line that opens a project in its own window.
-export const NEW_WINDOW = "Open in New Window";
-
 /// Whether a click opens the project in a window of its own: ⌘ with the
 /// main button, or the middle button.
 export function opensNewWindow(e: ClickLike): boolean {

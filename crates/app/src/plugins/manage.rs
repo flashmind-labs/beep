@@ -91,7 +91,7 @@ pub(crate) async fn plugins_stage_folder(
     let plugins = plugins_folder(&app)?;
     if !folder.is_absolute() || !folder.is_dir() {
         return Err(PluginsError::Disk(format!(
-            "{} is not a folder on this computer.",
+            "{} is not a folder on this machine.",
             folder.display()
         )));
     }

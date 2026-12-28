@@ -1,13 +1,13 @@
 // What a project's name does wherever it shows: pin it, open it in a window, its menu, remove it.
 import { type MouseEvent as ReactMouseEvent } from "react";
-import { invoke, openUrl, nativeFiles } from "../../ui/tauri.ts";
+import { invoke, openUrl, nativeFiles, ownsKeys } from "../../ui/tauri.ts";
 import { signal } from "../../ui/signal.ts";
 import { onPhone } from "../../ui/platform.ts";
 import { confirmSheet, openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { MACHINES } from "../../stores/machines/machine-store.ts";
 import { whereRows, openOnLabel, removeProjectSheet, REMOVE_PROJECT } from "../../stores/project/projects-state.ts";
-import { openInEditor } from "./editors.ts";
-import { mainTarget, NEW_WINDOW, opensNewWindow, type Alone, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
+import { openInEditor, remoteEditorsLine, remoteFolders } from "./editors.ts";
+import { mainTarget, opensNewWindow, type Alone, type ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import { openProjects, loadFound } from "./addflow.ts";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { state, whereOf, homeDataChanged, listsChanged, projectLoaded } from "../../stores/center/state.ts";
@@ -15,6 +15,9 @@ import { currentLocation } from "../center/nav.ts";
 import { forgetProject } from "../../stores/center/homeedit.ts";
 import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
+
+/// The menu line that opens a project apart: a window, or in a browser's tab another tab.
+export const newWindowLabel = () => ownsKeys() ? "Open in New Window" : "Open in new tab";
 
 /// Pins project `name` to the top of the sidebar, or unpins it. Not the
 /// file sync pin, which keeps a project on the machines it is on.
@@ -81,11 +84,14 @@ function openProjectMenu(e: MouseEvent, name: string) {
   const p = projectRows()?.find(x => x.name === name);
   const on = state.top.includes(name);
   const items: MenuItem[] = [
-    ...(onPhone() ? [] : [{ label: NEW_WINDOW, icon: "openWindow" as const, on: () => openProjectWindow(name) }]),
+    ...(onPhone() ? [] : [{ label: newWindowLabel(), icon: "openWindow" as const, on: () => openProjectWindow(name) }]),
     { label: on ? "Unpin" : "Pin to top", icon: "pin", on: () => setProjectOnTop(name, !on) },
   ];
-  const folder = p && whereRows(p, whereOf(name) || null, MACHINES.mac?.id || null).find(r => r.mac && r.folder)?.folder;
+  const where = p ? whereRows(p, whereOf(name) || null, MACHINES.mac?.id || null) : [];
+  const folder = where.find(r => r.mac && r.folder)?.folder;
   if (folder && !onPhone() && nativeFiles()) items.push({ label: "Open in editor", icon: "paneText", on: () => void openInEditor(folder) });
+  const remote = onPhone() ? [] : remoteFolders(where);
+  if (remote.length) items.push(remoteEditorsLine(e, remote, () => openProjectMenu(e, name)));
   const label = p?.url ? openOnLabel(p.url) : null;
   if (p?.url && label) items.push({ label, icon: "openWindow", on: () => openUrl(p.url!) });
   if (p?.imported) items.push({ label: "Rename", icon: "edit", on: () => void import("./rename.tsx").then(m => m.renameProject(p)) });
