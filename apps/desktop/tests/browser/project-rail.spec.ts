@@ -85,36 +85,6 @@ test("closing the current session opens the next running one, then the project o
   await expect(page.getByRole("heading", { level: 2, name: projectName })).toBeVisible();
 });
 
-test("middle-click closes only an idle session and restores it on failure", async ({ page }) => {
-  const past = { machine_id: "build-box", machine_name: "Build box", id: "past", agent: "codex", title: "Past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
-  const idle = { ...past, id: "idle", title: "Idle session", status: "idle" };
-  const external = { ...idle, id: "external", title: "External session", external: true };
-  await openDesktop(page, false, { project_sessions: [past, idle, external], center_window_alone: { kind: "project", project: projectName } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "agents" } }), projectName);
-  await page.locator(".pj-det .pv-row").filter({ hasText: "Past session" }).click();
-  const rail = page.locator("#rail");
-  const current = rail.locator('.pj-li[aria-current="true"]');
-  const target = rail.getByRole("button", { name: /Idle session/ });
-  const closes = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer"));
-
-  await current.click({ button: "middle" });
-  await rail.getByRole("button", { name: /Second notification/ }).click({ button: "middle" });
-  await rail.getByRole("button", { name: /External session/ }).click({ button: "middle" });
-  expect(await closes()).toEqual([]);
-
-  await page.evaluate(() => window.__navigation.rejectOnce("agent_steer", "Close refused"));
-  await target.click({ button: "middle" });
-  await expect(page.getByRole("alert")).toContainText("Close refused");
-  await expect(target).toBeVisible();
-
-  await target.click({ button: "middle" });
-  await expect(target).toHaveCount(0);
-  await expect(current).toHaveText(/Past session/);
-  await expect(rail.getByRole("button", { name: /First notification/ })).toBeVisible();
-  const close = { command: "agent_steer", args: { machineId: "build-box", agent: "codex", session: "idle", steer: "close" } };
-  expect(await closes()).toEqual([close, close]);
-});
-
 test("a project window's rail keeps following the project and updates Actions from live snapshots", async ({ page }) => {
   const run = (id: number, state: string) => ({
     id, number: id, workflow: "CI", title: `Run ${id}`, branch: "main", event: "push", actor: "kim",

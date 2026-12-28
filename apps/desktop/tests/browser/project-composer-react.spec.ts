@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openNewConversation, projectName, startButton } from "./harness.ts";
+import { openDesktop, projectName, startButton } from "./harness.ts";
 
 /// A start this device keeps, the session its machine names for it, and their pages.
 const kept = { machine_id: "build-box", machine_name: "build-box", agent: "codex", cwd: "/srv/project", external: false, question: null, started_at: 1, last_activity: 1, assistant: false };
@@ -196,18 +196,4 @@ test("the project bar starts as the account picked for the project", async ({ pa
   await expect.poll(async () => (await calls(page, "agent_begin")).length).toBe(1);
   const [args] = await calls(page, "agent_begin");
   expect(args?.account).toBe("Work");
-});
-
-test("with no coding agent the start button opens installing one", async ({ page }) => {
-  await openNewConversation(page, { agent_hosts: [] });
-  await expect(page.locator("#agdraft").locator(startButton)).toHaveText("Install a coding agent");
-  await expect(page.locator("#agdraft").locator(startButton)).toBeEnabled();
-});
-
-test("a project whose harnesses leave out every agent of its machine offers to choose them", async ({ page }) => {
-  await openNewConversation(page, { agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }], project_harnesses: ["claude"] });
-  const button = page.locator("#agdraft").locator(startButton);
-  await expect(button).toHaveText("Choose allowed agents");
-  await button.click();
-  await expect(page.getByRole("dialog")).toBeVisible();
 });

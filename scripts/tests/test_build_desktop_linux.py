@@ -41,42 +41,21 @@ esac
             result = subprocess.run(["bash", str(SCRIPT)], env=env, text=True, capture_output=True)
             return result, int(count.read_text()), (root / "args").read_text().splitlines()
 
-    def test_retries_server_error_and_keeps_build_arguments(self):
-        result, count, args = self.run_build("retry")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(count, 2)
-        self.assertEqual(args, ["build", "--ci", "--verbose", "--bundles", "deb,appimage", "--config",
-                                '{"bundle":{"createUpdaterArtifacts":true}}', "--", "--locked"])
+    def test_retries_server_errors_and_keeps_build_arguments(self):
+        for responses in ("retry", "runtime"):
+            with self.subTest(responses):
+                result, count, args = self.run_build(responses)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(count, 2)
+                self.assertEqual(args, ["build", "--ci", "--verbose", "--bundles", "deb,appimage", "--config",
+                                        '{"bundle":{"createUpdaterArtifacts":true}}', "--", "--locked"])
 
-    def test_does_not_retry_compilation_errors(self):
-        result, count, _ = self.run_build("compile")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(count, 1)
-
-    def test_retries_runtime_server_error(self):
-        result, count, _ = self.run_build("runtime")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(count, 2)
-
-    def test_stops_after_three_runtime_server_errors(self):
-        result, count, _ = self.run_build("runtime_always")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(count, 3)
-
-    def test_does_not_retry_missing_runtime(self):
-        result, count, _ = self.run_build("runtime_missing")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(count, 1)
-
-    def test_does_not_retry_other_packaging_errors(self):
-        result, count, _ = self.run_build("packaging")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(count, 1)
-
-    def test_stops_after_three_server_errors(self):
-        result, count, _ = self.run_build("always")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(count, 3)
+    def test_gives_up_after_three_server_errors_and_at_once_on_others(self):
+        for responses, tries in [("always", 3), ("runtime_always", 3), ("compile", 1), ("runtime_missing", 1), ("packaging", 1)]:
+            with self.subTest(responses):
+                result, count, _ = self.run_build(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(count, tries)
 
 
 if __name__ == "__main__":

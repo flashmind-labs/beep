@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop, openExample } from "./harness.ts";
 
 const machines = [{ id: "build-box", name: "Build box", online: true, folder: "/srv/project", checking: false, checked_at: 1 }, { id: "other", name: "Other box", online: true, folder: "/srv/project", checking: false, checked_at: 1 }];
 const hosts = [{ machine_id: "other", machine_name: "Other box", agents: ["codex"], workspace: "/srv/project", home: "/srv", capabilities: [] }];
 async function openAgent(page: import("@playwright/test").Page) {
   await openDesktop(page, true, { project_machines: machines, agent_hosts: hosts, session_move_probe: true });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "Build box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { machine_name: "Build box", title: "Example" });
   await expect(page.locator("#agmoveb")).toBeVisible();
 }
 
@@ -29,7 +29,7 @@ test("a move pushed with the home lists shows at once and reads no sessions", as
   await openAgent(page);
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_sessions").length);
   const before = await reads();
-  const session = { kind: "agent", machine_id: "build-box", machine_name: "Build box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
+  const session = exampleSession({ machine_name: "Build box", title: "Example" });
   const record = { session: "notice-one", agent: "codex", from: "build-box", to: "other", project: "", at: Date.now() };
   const progress = { answer: "known", phase: "conversation", copied: 0, total: 0, source_away: false, reason: null, worktree: null, worktree_at: 0, worktrees: 0, edits_left: false, files_copied: 0, files_total: 0 };
   await page.evaluate(views => window.__navigation.notify("moves", views), [{ command: "session_move_progress", args: { session: "notice-one" }, value: progress }]);

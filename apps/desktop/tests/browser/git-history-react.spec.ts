@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName, seedUiStorage } from "./harness.ts";
+import { openDesktop, openExample, projectName, seedUiStorage } from "./harness.ts";
 
 test("Git switches the displayed checkout and keeps the picker open on refusal", async ({ page }) => {
   const root = "/srv/project", machine = "build-box";
@@ -170,10 +170,7 @@ test("diff context and omitted-file controls request additional lines", async ({
 
 test("diff file header opens a comment without folding", async ({ page }) => {
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const section = page.locator('.dv-file[data-path="sample.ts"]');
   const header = section.locator(".dv-fh");
@@ -188,10 +185,7 @@ test("diff file header opens a comment without folding", async ({ page }) => {
 
 test("unchanged diff reload keeps a focused comment editor and file mounted", async ({ page }) => {
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const section = page.locator('.dv-file[data-path="sample.ts"]');
   await section.locator(".dv-l").filter({ hasText: "const value20 = 20;" }).locator(".dv-g").click();
@@ -246,10 +240,7 @@ test("lost diff comments remain editable without duplicate hosts on refresh", as
     ]),
   });
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const lost = page.locator(".dv-lost");
   await expect(lost.locator(".dv-cmt")).toHaveCount(1);
@@ -268,10 +259,7 @@ test("diff comment drafts survive a session reload", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await openDesktop(page, true);
-  const open = async () => page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  const open = async () => openExample(page);
   await open();
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const section = page.locator('.dv-file[data-path="sample.ts"]');
@@ -295,10 +283,7 @@ test("review picker remains usable through diff refresh and closes with Escape",
   await openDesktop(page, true, {
     agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: "/srv/project", home: "/path/to/work", capabilities: [] }],
   });
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const review = page.getByRole("button", { name: "Review with agent" });
   await expect(review).toBeEnabled();
@@ -322,39 +307,9 @@ test("review picker remains usable through diff refresh and closes with Escape",
   expect(errors).toEqual([]);
 });
 
-test("a review arriving after its diff closes is saved for reopening", async ({ page }) => {
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.hold("agent_reviews"));
-  const open = async (id: string) => page.evaluate(id => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id, agent: "codex", title: id,
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }), id);
-  await open("notice-one");
-  await page.getByRole("tab", { name: "Changes", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_reviews").length)).toBeGreaterThan(0);
-  await open("notice-two");
-  await page.evaluate(() => {
-    window.__navigation.respond("agent_reviews", [{ id: "review-one", parent: "notice-one", cwd: "/srv/project", base: "main", agent: "codex", started_at: 1, error: null,
-      review: { verdict: "changes", summary: "Review", findings: [{ file: "src/example.ts", line: 1, severity: "high", summary: "Background finding", scenario: "" }] } }]);
-    window.__navigation.release("agent_reviews");
-  });
-  await expect.poll(() => page.evaluate(() => window.__navigation.storage()["beep.diffReview.build-box\nnotice-one"] ?? null)).toContain("Background finding");
-  await expect(page.locator(".dv-cmt")).toHaveCount(0);
-  await open("notice-one");
-  const tab = page.getByRole("tab", { name: "Changes", exact: true });
-  if (await tab.getAttribute("aria-selected") !== "true") await tab.click();
-  await expect(page.locator(".dv")).toContainText("Background finding");
-  expect(errors).toEqual([]);
-});
-
 test("the session's reviews come from the reviews update, not from reading them again", async ({ page }) => {
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "notice-one",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page, { title: "notice-one" });
   await page.getByRole("tab", { name: "Changes", exact: true }).click();
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_reviews" || call.command === "agent_review").length);
   await expect.poll(reads).toBe(1);

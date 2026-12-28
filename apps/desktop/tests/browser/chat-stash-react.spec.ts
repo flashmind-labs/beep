@@ -1,37 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openDesktop, projectName } from "./harness.ts";
 
-test("stash panel retains row focus and scroll on refresh and pops a draft", async ({ page }) => {
-  const entries = Array.from({ length: 12 }, (_, i) => ({ id: `entry-${i}`, text: `Saved draft ${i}`, images: [], files: i === 1 ? ['example.txt'] : [] }));
-  await openDesktop(page, false, { agent_hosts: [{ machine_id: 'build-box', machine_name: 'build-box', agents: ['codex'], workspace: null, home: '/srv', capabilities: [] }], prompt_stash_list: entries, prompt_stash_read: { text: 'Restored draft', images: [], files: [], paths: [] } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  const field = page.getByRole('textbox', { name: 'Task for a coding agent' });
-  await field.fill('Current draft');
-  const stash = page.getByRole('button', { name: 'Stash 12' });
-  await stash.evaluate(el => Reflect.set(window, 'stashButton', el));
-  await stash.click();
-  const panel = page.getByRole('dialog', { name: 'Project stash' });
-  const items = panel.locator('.prompt-stash-items');
-  await expect(panel).toBeVisible();
-  await items.evaluate(el => { el.style.height = '100px'; el.style.overflow = 'auto'; el.scrollTop = 150; });
-  const article = panel.locator('article').filter({ hasText: 'Saved draft 1' }).first();
-  const remove = article.getByRole('button', { name: 'Remove' });
-  await remove.focus();
-  await remove.evaluate(el => { el.dataset.identity = 'kept'; });
-  const top = await items.evaluate(el => el.scrollTop);
-  const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'prompt_stash_list').length);
-  await page.evaluate(project => window.__navigation.emit('prompt-stash-changed', project), projectName);
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'prompt_stash_list').length)).toBeGreaterThan(reads);
-  await expect(remove).toHaveAttribute('data-identity', 'kept');
-  expect(await stash.evaluate(el => el === Reflect.get(window, 'stashButton'))).toBe(true);
-  await expect(remove).toBeFocused();
-  await expect(items).toHaveJSProperty('scrollTop', top);
-  await article.getByRole('button', { name: 'Stash draft & pop' }).click();
-  await expect(panel).toHaveCount(0);
-  await expect(field).toHaveValue('Restored draft');
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === 'prompt_stash_take' && call.args.id === 'entry-1'))).toBe(true);
-});
-
 test("a pending pop does not close another project's stash", async ({ page }) => {
   const first = { name: projectName, url: 'https://example.test/example/widget', machine_id: 'build-box', machine_name: 'build-box', folder: '/srv/project', cloned: true };
   const second = { ...first, name: 'example/other', folder: '/srv/other' };

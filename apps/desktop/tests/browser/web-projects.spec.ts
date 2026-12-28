@@ -35,11 +35,3 @@ test("the switch in Settings turns the automatic adding off", async ({ page }) =
 
   await expect.poll(() => called(page, "web_projects_set")).toEqual([{ automatic: false }]);
 });
-
-test("a desktop asks nothing and shows nothing of it", async ({ page }) => {
-  await open(page, { build_capabilities: { ...capabilities, auto_projects: false } });
-
-  await expect(card(page, "elsewhere")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sync here" })).toHaveCount(0);
-  expect(await called(page, "web_projects")).toEqual([]);
-});

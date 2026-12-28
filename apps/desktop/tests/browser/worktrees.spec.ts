@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop, openExample } from "./harness.ts";
 
 test("the worktree picker can pause following and search branches or paths", async ({ page }) => {
   const errors: string[] = [];
@@ -41,10 +41,7 @@ test("the worktree picker can pause following and search branches or paths", asy
   await page.keyboard.press("Escape");
   await expect(search).toHaveCount(0);
   await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page, { title: "First notification" });
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator(".agwt:visible").click();
   await expect(page.getByRole("menuitemcheckbox", { name: "Follow the agent" })).toBeChecked();
@@ -52,7 +49,7 @@ test("the worktree picker can pause following and search branches or paths", asy
 });
 
 test("a link from a subfolder session opens a file in a worktree at the checkout's top", async ({ page }) => {
-  const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "web-one", agent: "codex", title: "Mock", cwd: "/srv/project/apps/web", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
+  const session = exampleSession({ id: "web-one", title: "Mock", cwd: "/srv/project/apps/web", status: "idle", question: null });
   const entries = [{ kind: "agent", text: "[Notes](.worktrees/fix/notes.txt)", html: '<p><a href=".worktrees/fix/notes.txt">Notes</a></p>' }];
   await openDesktop(page, false, {
     agent_view: { session, model: null, plan: [], earlier: 0, error: null, turns: 1, queued: 0, queued_messages: [], entries },

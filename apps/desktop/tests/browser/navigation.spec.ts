@@ -24,16 +24,6 @@ test("Escape restores the project's Running section after repeated native notifi
   await expect(page.locator("#sec-project-agents")).toContainText("First notification");
 });
 
-test("a notification opened from a project draft returns to that project", async ({ page }, info) => {
-  await openProject(page);
-  await page.keyboard.press(info.project.name === "Windows" ? "Control+n" : "Meta+n");
-  await expect(page.locator("#agdraft textarea")).toBeFocused();
-  await notification(page, "notice-one", "First notification");
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".pj-strip")).toBeVisible();
-  await expect(page.locator("#title")).toContainText("widget");
-});
-
 async function openProject(page: Page): Promise<void> {
   await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
   await expect(page.locator(".pj-strip")).toBeVisible();

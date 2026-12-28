@@ -27,46 +27,29 @@ class WithoutCfgTest(unittest.TestCase):
         self.assertNotIn("fn t", out)
         self.assertEqual(out.count("\n"), text.count("\n"))
 
-    def test_keeps_non_test_cfg(self):
-        text = '#[cfg(not(test))]\nfn a() {}\n#[cfg(unix)]\nfn b() {}\n'
-        self.assertEqual(depgraph.without_cfg_test(text), text)
+    def test_blanks_an_item_to_its_own_end(self):
+        for text, kept, gone in [
+            ("struct S { #[cfg(test)] a: u8, b: X }\nimpl Y {}\n", ["b: X }", "impl Y {}"], "a: u8"),
+            ("enum E { #[cfg(test)] A(u8), B }\nfn z() {}\n", ["B }"], "A("),
+            ("match x {\n #[cfg(test)] 1 => foo(),\n _ => bar(),\n}\n", ["_ => bar()"], "foo"),
+            ("struct S { b: X, #[cfg(test)] a: u8 }\nimpl Y {}\n", ["b: X,", "}\nimpl Y {}"], "a: u8"),
+            ("#[cfg(test)]\nconst fn a() -> u8 { 1 }\nfn keep() {}\n", ["fn keep() {}"], "const fn"),
+        ]:
+            with self.subTest(text):
+                out = depgraph.without_cfg_test(text)
+                self.assertEqual(out.count("\n"), text.count("\n"))
+                self.assertNotIn(gone, out)
+                for part in kept:
+                    self.assertIn(part, out)
 
-    def blanked(self, text):
-        out = depgraph.without_cfg_test(text)
-        self.assertEqual(out.count("\n"), text.count("\n"))
-        return out
+    def test_leaves_what_is_not_only_for_tests(self):
+        others = ("not(test)", "all(not(test), unix)", 'all(feature = "test-utils", unix)', "any(test, unix)", "unix")
+        texts = [f"#[cfg({pred})]\nfn a() {{}}\nfn b() {{}}\n" for pred in others]
+        texts.append('// #[cfg(test)]\nfn a() { let s = "#[cfg(test)]"; }\n/* #[cfg(test)] */\nfn b() {}\n')
 
-    def test_field_variant_and_arm_end_at_their_comma(self):
-        out = self.blanked("struct S { #[cfg(test)] a: u8, b: X }\nimpl Y {}\n")
-        self.assertIn("b: X }", out)
-        self.assertIn("impl Y {}", out)
-        self.assertNotIn("a: u8", out)
-        out = self.blanked("enum E { #[cfg(test)] A(u8), B }\nfn z() {}\n")
-        self.assertIn("B }", out)
-        self.assertNotIn("A(", out)
-        out = self.blanked("match x {\n #[cfg(test)] 1 => foo(),\n _ => bar(),\n}\n")
-        self.assertIn("_ => bar()", out)
-        self.assertNotIn("foo", out)
-
-    def test_last_field_without_comma_stops_at_the_closer(self):
-        out = self.blanked("struct S { b: X, #[cfg(test)] a: u8 }\nimpl Y {}\n")
-        self.assertIn("b: X,", out)
-        self.assertIn("}\nimpl Y {}", out)
-        self.assertNotIn("a: u8", out)
-
-    def test_only_a_positive_test_requirement_blanks(self):
-        for pred in ("not(test)", "all(not(test), unix)", 'all(feature = "test-utils", unix)', "any(test, unix)"):
-            text = f"#[cfg({pred})]\nfn a() {{}}\n"
-            self.assertEqual(depgraph.without_cfg_test(text), text, pred)
-
-    def test_const_fn_ends_at_its_body(self):
-        out = self.blanked("#[cfg(test)]\nconst fn a() -> u8 { 1 }\nfn keep() {}\n")
-        self.assertIn("fn keep() {}", out)
-        self.assertNotIn("const fn", out)
-
-    def test_markers_in_comments_and_strings_do_not_trigger(self):
-        text = '// #[cfg(test)]\nfn a() { let s = "#[cfg(test)]"; }\n/* #[cfg(test)] */\nfn b() {}\n'
-        self.assertEqual(depgraph.without_cfg_test(text), text)
+        for text in texts:
+            with self.subTest(text):
+                self.assertEqual(depgraph.without_cfg_test(text), text)
 
 
 RUST = {
@@ -115,29 +98,26 @@ class RustStructs(unittest.TestCase):
         self.by_name = {n["name"]: i for i, n in self.info["nodes"].items()}
         self.kinds = {(self.info["nodes"][e["from"]]["name"], self.info["nodes"][e["to"]]["name"], e["kind"]): e for e in self.info["edges"]}
 
-    def test_nodes_are_long_lived_structs_without_tests_or_borrowers(self):
+    def test_nodes_and_edges(self):
+        # Long-lived structs only: no borrowers, nothing for tests.
         names = set(self.by_name)
         self.assertTrue({"Hub", "Top", "Low", "Side", "Copy1", "fns in a"} <= names)
         self.assertFalse({"Borrowed", "OnlyInTests", "fns in unrelated"} & names)
 
-    def test_field_edges_and_weak(self):
         self.assertIn(("Top", "Low", "owns"), self.kinds)
         self.assertIn(("Top", "Hub", "owns"), self.kinds)
         self.assertTrue(self.kinds[("Top", "Side", "owns")]["weak"])
         self.assertFalse(self.kinds[("Top", "Low", "owns")]["weak"])
 
-    def test_call_edges_split_ask_order_push_and_ignore_comments(self):
         self.assertIn(("Top", "Low", "ask"), self.kinds)
         self.assertIn(("Top", "Low", "order"), self.kinds)
         self.assertIn(("Top", "Hub", "push"), self.kinds)
         self.assertNotIn(("Top", "Side", "ask"), self.kinds)
         self.assertIn("go", self.kinds[("Side", "Top", "order")]["label"])
 
-    def test_free_fn_serves_param_and_its_fields(self):
         self.assertIn(("fns in a", "Top", "order"), self.kinds)
         self.assertIn(("fns in a", "Low", "ask"), self.kinds)
 
-    def test_kinds(self):
         n = self.info["nodes"]
         self.assertEqual(n[self.by_name["Low"]]["kind"], "lock")
         self.assertEqual(n[self.by_name["Hub"]]["kind"], "store")
@@ -237,11 +217,11 @@ CLASH = {
 
 
 class DuplicatedState(unittest.TestCase):
-    def test_private_types_with_one_name_do_not_match_but_one_type_does(self):
+    def test_only_one_shared_type_matches(self):
         rows = depgraph.duplicated_state(depgraph.build_rust(CLASH))
         self.assertEqual([(r[1], sorted(n for n, _, _ in r[2])) for r in rows], [("item", ["W", "Z"])])
 
-    def test_handle_types_are_not_state(self):
+        # A handle is not state.
         src = {"h.rs": "pub struct P { mesh: Mesh, tx: Sender<u8> }\npub struct Q { mesh: Mesh, tx: Sender<u8> }\n"}
         self.assertEqual(depgraph.duplicated_state(depgraph.build_rust(src)), [])
 

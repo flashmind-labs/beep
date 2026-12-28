@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, pdfFixture } from "./harness.ts";
+import { exampleSession, openDesktop, openExample, pdfFixture } from "./harness.ts";
 
 const listing = (names: string[]) => ({ folders: [{ path: "", entries: names.map(name => ({ name, folder: false, size: 1, ignored: false, change: null })), more: 0 }], truncated: false });
 
 test("file tree keeps its menu and rows during refresh, and confirms bulk deletion", async ({ page }, info) => {
   await openDesktop(page, true, { agent_tree: listing(["a.txt", "b.txt", "report.html"]) });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   const tree = page.getByRole("tree", { name: "Working files" });
   const row = (name: string) => tree.locator("[data-fpath]").filter({ hasText: name });
@@ -49,7 +49,7 @@ test("file tree keeps its menu and rows during refresh, and confirms bulk deleti
 
 test("file tree keeps keyboard navigation, filtering and drag payloads", async ({ page }) => {
   await openDesktop(page, true, { agent_tree: listing(["alpha.txt", "beta.txt"]) });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   const tree = page.getByRole("tree", { name: "Working files" });
   await expect(tree.locator('[data-fpath="alpha.txt"]')).toBeVisible();
@@ -114,7 +114,7 @@ test("switching worktrees ignores an older pending tree refresh", async ({ page 
 test("a folder event refreshes the open HTML preview after a same-size agent edit", async ({ page }) => {
   const text = (word: string) => ({ size: word.length, text: word, cut: false, binary: false, editable: true });
   const artifact = (word: string) => ({ kind: "html", src: `data:text/html,${word}` });
-  const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
+  const session = exampleSession({ title: "Example", question: null });
   await page.clock.install();
   const path = ".worktrees/site/index.html";
   const entries = [{ kind: "agent", text: `[Preview](${path})`, html: `<p><a href="${path}">Preview</a></p>` }];
@@ -157,7 +157,7 @@ test("a folder event refreshes the open HTML preview after a same-size agent edi
 test("video and PDF tabs retain their controls and native media", async ({ page }) => {
   const pdf = pdfFixture();
   await openDesktop(page, true, { agent_tree: listing(["clip.mp4", "report.pdf"]), agent_file: { size: Buffer.from(pdf, "base64").length, mime: "application/octet-stream", data: pdf } });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { title: "Example" });
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator('[data-fpath="clip.mp4"]').click();
   const video = page.locator(".agpview:visible").filter({ has: page.getByRole("button", { name: "Open in QuickTime" }) });
@@ -175,7 +175,7 @@ test("video and PDF tabs retain their controls and native media", async ({ page 
 test("a text file edits in the pane, saves with the shortcut and stops when it changed", async ({ page }) => {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await openDesktop(page, true, { agent_tree: listing(["notes.txt"]), agent_tree_text: { size: 6, text: "hello\n", cut: false, binary: false, editable: true }, agent_tree_edit: null });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { title: "Example" });
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator('[data-fpath="notes.txt"]').click();
   await page.locator("[data-tedit]").click();

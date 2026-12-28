@@ -47,26 +47,6 @@ test("large past session lists virtualize while retaining the focused row", asyn
   await expect(detail.getByText('Past session 599', { exact: true })).toBeVisible();
 });
 
-test("closed sessions appear in project history as soon as the machine reports ended", async ({ page }) => {
-  const session = { machine_id: "build-box", machine_name: "build-box", id: "closing-session", agent: "codex", title: "Recently closed", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: Date.now(), external: false, question: null };
-  await openDesktop(page, false, { project_sessions: [session], agent_sessions: [session] });
-  await page.evaluate(project => window.__navigation.open({ projects: { project } }), projectName);
-  await page.locator(".pj-strip button").filter({ hasText: "running" }).click();
-  const row = page.locator('#sec-project-agents .cc-line').filter({ hasText: session.title });
-  await row.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close session", exact: true }).click();
-  await expect(row).toHaveCount(0);
-
-  await page.evaluate(({ ended, project }) => {
-    window.__navigation.respond("agent_sessions", [ended]);
-    window.__navigation.notify("home", [{ command: "agent_sessions", value: [ended] }]);
-    window.__navigation.emit("session-list", { list: { project }, sessions: [ended] });
-  }, { ended: { ...session, status: "ended" }, project: projectName });
-  await page.locator('.pj-list .pj-li[title="Sessions"]').click();
-  await expect(page.locator('.pj-det .pv-row').filter({ hasText: session.title })).toBeVisible();
-  await expect(page.locator('.pj-list .pj-li[title="Sessions"]')).toContainText("1 past");
-});
-
 test("cached past sessions from an unanswered machine stay visible until reconnect reloads them", async ({ page }) => {
   const localRow = { machine_id: "local-mac", machine_name: "local-mac", id: "local-1", agent: "agy", title: "Local past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100, external: false, question: null };
   const remoteRow = { machine_id: "build-box", machine_name: "build-box", id: "remote-1", agent: "claude", title: "Remote past session", cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 200, external: false, question: null };

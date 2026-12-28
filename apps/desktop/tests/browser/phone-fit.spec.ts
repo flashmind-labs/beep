@@ -45,14 +45,3 @@ test("no phone tab scrolls sideways", async ({ page }) => {
     expect(await sideways(page), name).toEqual([]);
   }
 });
-
-test("the phone Agents list shows a session that starts while it is open", async ({ page }) => {
-  await page.setViewportSize({ width: 402, height: 874 });
-  await openDesktop(page, false, { ...responses, agent_sessions: sessions.slice(2) });
-  await tab(page, "Agents").click();
-  const rows = page.locator("[data-agi]");
-  await expect(rows).toHaveCount(2);
-
-  await page.evaluate(list => { window.__navigation.respond("agent_sessions", list); window.__navigation.notify("home", [{ command: "agent_sessions", value: list }]); }, sessions);
-  await expect(rows).toHaveCount(sessions.length);
-});

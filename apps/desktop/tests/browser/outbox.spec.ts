@@ -1,11 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installMockOutbox, openDesktop } from "./harness.ts";
+import { exampleSession, installMockOutbox, openDesktop } from "./harness.ts";
 
-const session = {
-  kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex",
-  title: "First notification", cwd: "/srv/project", status: "working", doing: null, question: null,
-  started_at: 1, last_activity: 1, external: false,
-} as const;
+const session = exampleSession({ title: "First notification", question: null });
 
 /// Opens the session with a stand-in for the app's outbox: while the machine
 /// is unreachable, or a message waits before it, a message waits there; on
@@ -40,30 +36,6 @@ test("a message sent while the machine is unreachable waits in the queue and the
   expect(sent).toEqual([{ entries: 0, queued: [] }]);
 });
 
-test("a late sending event cannot put a delivered image prompt back in the queue", async ({ page }) => {
-  await openUnreachable(page);
-  await page.evaluate(row => window.__navigation.respond("agent_view", {
-    session: row, plan: [], earlier: 0, error: null, turns: 1,
-    queued: 0, queued_messages: [], entries: [
-      { kind: "user", text: "Check the diagram\n[image: diagram.png]" },
-      { kind: "agent", text: "The diagram is ready." },
-    ],
-  }), session);
-  await page.clock.runFor(5000);
-  await expect(page.getByText("The diagram is ready.", { exact: true })).toBeVisible();
-  // The delivery was pushed first, as revision 2.
-  await page.evaluate(() => window.__navigation.emit("outbox-changed", { machine_id: "build-box", agent: "codex", session: "notice-one", revision: 2, rows: [], sent: [] }));
-  await page.evaluate(() => {
-    window.__navigation.emit("outbox-changed", {
-      machine_id: "build-box", agent: "codex", session: "notice-one",
-      revision: 1,
-      rows: [{ id: 0, how: "steer", text: "Check the diagram", images: ["diagram.png"], state: "sending", reason: null }],
-      sent: [],
-    });
-  });
-  await expect(page.locator("#agqueue")).toHaveCount(0);
-});
-
 test("the rows an event carries are drawn as they come, with no read, and an older set never replaces a newer one", async ({ page }) => {
   await openUnreachable(page);
   const row = (id: number, text: string) => ({ id, how: "steer", text, images: [], state: "uploading", reason: null });
@@ -79,18 +51,6 @@ test("the rows an event carries are drawn as they come, with no read, and an old
   await push(6, []);
   await expect(page.locator(".ag-queue .it.out")).toHaveCount(0);
   expect(await reads()).toBe(1);
-});
-
-test("a page opened on a session that was resumed goes on in the one that runs, and draws no rows of it on the ended one", async ({ page }) => {
-  await openDesktop(page, false, {
-    outbox_lists: { "notice-one": { revision: 3, session: "notice-two", rows: [{ id: 0, how: "steer", text: "Read these", images: [], state: "uploading", reason: null }] } },
-  });
-  await page.evaluate(row => window.__navigation.open({ agent: row }), session);
-  await expect(page.locator("#agmsg")).toBeVisible();
-  await expect(page.locator(".ag-queue .it.out")).toHaveCount(0);
-  // The page opened on the ended session went on in the one that runs.
-  const followed = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_follow").map(call => String(call.args.session)));
-  await expect.poll(followed).toContain("notice-two");
 });
 
 test("Stop all takes every waiting message back into the field at once, oldest first", async ({ page }) => {

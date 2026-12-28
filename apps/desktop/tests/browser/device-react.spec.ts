@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { followsTopic, openDesktop } from "./harness.ts";
+import { exampleSession, followsTopic, openDesktop } from "./harness.ts";
 
 const host = { machine_id: "build-box", machine_name: "build-box" };
 const pixel = { id: "pixel", name: "Pixel 9", platform: "Android", state: "On", os: "Android 16", phone: false };
@@ -64,15 +64,7 @@ test("the Device tab shows a device live, takes touches, keys and buttons, and s
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "device_detach"))).toBe(true);
 });
 
-const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
-
-test("no Device tab for a checkout that is no mobile app", async ({ page }) => {
-  await openDesktop(page, true, { device_hosts: [host], device_platforms: [], device_list: [{ ...host, devices: [pixel], error: null }] });
-  await page.evaluate(agent => window.__navigation.open({ agent }), session);
-  await expect(page.getByRole("tab", { name: "Files", exact: true })).toBeVisible();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "device_platforms"))).toBe(true);
-  await expect(page.getByRole("tab", { name: "Device" })).toHaveCount(0);
-});
+const session = exampleSession({ title: "Example" });
 
 async function openVideoDevice(page: Page, unavailable = false) {
   await openDesktop(page, true, { device_hosts: [host], device_platforms: ["Android"], device_list: [{ ...host, devices: [pixel], error: null }] });

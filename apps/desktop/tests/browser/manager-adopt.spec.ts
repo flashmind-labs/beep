@@ -19,6 +19,12 @@ const line = (page: Page, title: string) => page.locator("#sec-project-agents .c
 
 test("a session with no parent can be given to the project's manager after a confirm", async ({ page }) => {
   await openRunning(page, [manager, loose, child]);
+  // A manager's own agent is not offered the item.
+  await line(page, "Managed work").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close session" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Give to manager" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
   await line(page, "Loose work").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Give to manager" }).click();
   const sheet = page.getByRole("dialog", { name: "Give this session to the manager?" });
@@ -27,11 +33,4 @@ test("a session with no parent can be given to the project's manager after a con
 
   await sheet.getByRole("button", { name: "Give to manager" }).click();
   await expect.poll(() => calls(page, "agent_adopt")).toEqual([{ machineId: "build-box", manager: "manager-one", machine: "build-box", session: "loose-one" }]);
-});
-
-test("a manager's own agent is not offered the item", async ({ page }) => {
-  await openRunning(page, [manager, loose, child]);
-  await line(page, "Managed work").click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "Close session" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Give to manager" })).toHaveCount(0);
 });

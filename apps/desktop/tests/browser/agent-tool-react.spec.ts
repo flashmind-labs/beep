@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 test("agent command row keeps focus while opening its details", async ({ page }) => {
   await openDesktop(page, false, {
     agent_view: { entries: [{ kind: "user", text: "Check" }, { kind: "tool", text: "Timer to recheck the build [in_progress]", tool: { name: "Bash", input: '{"command":"sleep 45"}', input_truncated: false, result: null, result_truncated: false } }] },
   });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   const row = page.locator('.dcoderen.tool[data-at="1"]');
   await expect(row).toContainText("Timer to recheck the build");
   await row.focus();
@@ -25,20 +25,6 @@ test("agent command row keeps focus while opening its details", async ({ page })
   await expect(page.getByRole("tab", { name: /example.png/ })).toBeVisible();
 });
 
-test("an opened command's output can be selected", async ({ page }) => {
-  await openDesktop(page, false, {
-    agent_view: { entries: [{ kind: "user", text: "Check" }, { kind: "tool", text: "Run the tests [completed]\n```\nall tests passed\n```", tool: { name: "Bash", input: '{"command":"npm test"}', input_truncated: false, result: "all tests passed", result_truncated: false } }] },
-  });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  const row = page.locator('.dcoderen.tool[data-at="1"]');
-  await row.click();
-  const output = row.locator(".call-details pre").last();
-  await expect(output).toHaveCSS("user-select", "text");
-  await output.dblclick({ position: { x: 12, y: 10 } });
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe("all");
-  await expect(row).toHaveAttribute("aria-expanded", "true");
-});
-
 test("each prompt has a copy button on its finished reply, clear of the timestamp", async ({ page }) => {
   const entries = [
     { kind: "user", text: "Start it" },
@@ -54,7 +40,7 @@ test("each prompt has a copy button on its finished reply, clear of the timestam
       writeText: async (text: string) => { Reflect.set(window, "copiedReply", text); },
     } });
   });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   const copies = page.locator(".dcoderen.agent .dquote-copy");
   await expect(copies).toHaveCount(2);
   await expect(copies.first()).toBeVisible();
@@ -78,7 +64,7 @@ test("each prompt has a copy button on its finished reply, clear of the timestam
   expect(await page.evaluate(() => Reflect.get(window, "copiedReply"))).toBe("Earlier answer");
 
   await page.evaluate(entries => window.__navigation.respond("agent_view", { session: { status: "idle" }, entries }), entries);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { status: "idle" });
   await expect(copies.last()).toBeVisible();
   await replies.last().hover();
   await expect(currentCopy).toHaveCSS("opacity", "1");

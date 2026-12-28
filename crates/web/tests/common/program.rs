@@ -1,6 +1,7 @@
 //! `beep-web` run as its own program, on a home and a data folder of its own, and a browser
-//! logged in to it. Everything is on loopback: a test build of the
-//! program binds `BEEP_TEST_BIND` with no relay and no discovery.
+//! logged in to it. Everything is on loopback: a test build of the program binds
+//! `BEEP_TEST_BIND` with no relay and no discovery, and with `BEEP_TEST_NO_INSTALLS` it
+//! fetches no tool from the network.
 #![allow(dead_code)]
 
 use crate::common::{Browser, Page};
@@ -9,16 +10,15 @@ use beep_proto::watched;
 use iroh::{Endpoint, SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader},
-    net::{SocketAddr, UdpSocket},
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tempfile::TempDir;
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{io::AsyncBufReadExt, sync::mpsc, time::timeout};
 
 pub const LIMIT: Duration = Duration::from_secs(40);
 pub const NAME: &str = "web-box";
@@ -43,7 +43,8 @@ while read -r line; do
 done
 "#;
 
-/// The folders of a `beep-web`, kept over its restarts, and the port its mesh is on.
+/// The folders of a `beep-web`, kept over its restarts, and the address its mesh is on: any
+/// port at first, the one it said from then on.
 pub struct Folders {
     pub root: TempDir,
     pub udp: SocketAddr,
@@ -69,9 +70,7 @@ impl Folders {
         let agent = root.path().join("bin/opencode");
         std::fs::write(&agent, AGENT).expect("written");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("made");
-        let udp = UdpSocket::bind("127.0.0.1:0")
-            .and_then(|socket| socket.local_addr())
-            .expect("a port");
+        let udp = SocketAddr::from(([127, 0, 0, 1], 0));
 
         Self { root, udp }
     }
@@ -91,19 +90,20 @@ impl Folders {
 
 /// A running `beep-web` and a browser logged in to it.
 pub struct Web {
-    child: Child,
+    pub child: tokio::process::Child,
     pub folders: Folders,
     pub browser: Browser,
     pub cookie: String,
-    page: Page,
-    calls: u64,
-    log: Arc<Mutex<String>>,
+    pub page: Page,
+    pub calls: u64,
+    /// The call that has the page told of changes to the machines, once one does.
+    watch: Option<u64>,
+    pub log: Arc<Mutex<String>>,
 }
 
 impl Drop for Web {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.child.start_kill();
 
         if std::thread::panicking() {
             eprintln!("--- beep-web ---\n{}", self.log.lock().expect("the log"));
@@ -111,12 +111,14 @@ impl Drop for Web {
     }
 }
 
-/// The program, listening, with the setup code when it has no password.
-async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex<String>>) {
+/// `beep-web` on `folders`, with its mesh bound to `udp`.
+pub fn program(folders: &Folders, udp: SocketAddr) -> Command {
     let root = folders.root.path();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_beep-web"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_beep-web"));
+    command
         .env_clear()
         .env("HOME", root.join("home"))
+        .env("SHELL", "/bin/sh")
         .env("TMPDIR", root.join("tmp"))
         .env(
             "PATH",
@@ -126,17 +128,37 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
         .env("BEEP_WEB_LISTEN", "127.0.0.1:0")
         .env("BEEP_WEB_ASSETS", root.join("assets"))
         .env("BEEP_WEB_NAME", NAME)
-        .env("BEEP_TEST_BIND", folders.udp.to_string())
+        .env("BEEP_WEB_PROJECTS", root.join("home"))
+        .env("BEEP_TEST_BIND", udp.to_string())
+        .env("BEEP_TEST_NO_INSTALLS", "1")
+        // Its node waits little and downloads nothing.
+        .env("BEEP_NODE_TEST", "1")
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    command
+}
+
+/// The program, listening, with the setup code when it has no password.
+async fn run(
+    folders: &mut Folders,
+) -> (
+    tokio::process::Child,
+    SocketAddr,
+    Option<String>,
+    Arc<Mutex<String>>,
+) {
+    let mut child = tokio::process::Command::from(program(folders, folders.udp))
+        .kill_on_drop(true)
         .spawn()
         .expect("beep-web starts");
     let stderr = child.stderr.take().expect("piped");
     let log = Arc::new(Mutex::new(String::new()));
     let kept = log.clone();
     let (lines, mut read) = mpsc::unbounded_channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+    tokio::spawn(async move {
+        let mut said = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = said.next_line().await {
             let mut log = kept.lock().expect("the log");
             log.push_str(&line);
             log.push('\n');
@@ -145,13 +167,16 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
     });
 
     let has_password = folders.data().join("login.sqlite").exists();
-    let (mut address, mut code) = (None, None);
+    let (mut address, mut code, mut udp) = (None, None, None);
     timeout(LIMIT, async {
-        while address.is_none() || (code.is_none() && !has_password) {
+        while address.is_none() || udp.is_none() || (code.is_none() && !has_password) {
             let line = read.recv().await.unwrap_or_else(|| {
                 panic!("beep-web ended:\n{}", log.lock().expect("the log"));
             });
 
+            if let Some((_, at)) = line.split_once("test bind ") {
+                udp = at.split_whitespace().next().and_then(|at| at.parse().ok());
+            }
             if let Some((_, at)) = line.split_once("Beep web listens on ") {
                 address = at.split_whitespace().next().and_then(|at| at.parse().ok());
             }
@@ -162,14 +187,18 @@ async fn run(folders: &Folders) -> (Child, SocketAddr, Option<String>, Arc<Mutex
     })
     .await
     .expect("it listens");
+    folders.udp = udp.expect("its mesh's address");
 
     (child, address.expect("an address"), code, log)
 }
 
 impl Web {
     pub async fn start() -> Self {
-        let folders = Folders::new();
-        let (child, address, code, log) = run(&folders).await;
+        Self::start_in(Folders::new()).await
+    }
+
+    pub async fn start_in(mut folders: Folders) -> Self {
+        let (child, address, code, log) = run(&mut folders).await;
         let browser = Browser::new(address);
         let answer = browser.set_up_with(&code.expect("a setup code")).await;
         let cookie = answer.cookie("beep_session");
@@ -182,35 +211,32 @@ impl Web {
             cookie,
             page,
             calls: 0,
+            watch: None,
             log,
         }
     }
 
     /// SIGTERM, then the same folders again.
     pub async fn restart(&mut self) {
+        let pid = self.child.id().expect("it runs").to_string();
         let asked = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
+            .args(["-TERM", &pid])
             .status()
             .expect("kill runs");
         assert!(asked.success());
-        let ended = timeout(LIMIT, async {
-            loop {
-                if let Some(status) = self.child.try_wait().expect("waited") {
-                    return status;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("it stops");
+        let ended = timeout(LIMIT, self.child.wait())
+            .await
+            .expect("it stops")
+            .expect("waited");
         assert!(ended.success(), "{ended}");
 
-        let (child, address, _, log) = run(&self.folders).await;
+        let (child, address, _, log) = run(&mut self.folders).await;
         self.child = child;
         self.log = log;
         self.browser = Browser::new(address);
         self.page = self.browser.page(&self.cookie).await;
         self.calls = 0;
+        self.watch = None;
     }
 
     /// The page runs a command.
@@ -224,6 +250,54 @@ impl Web {
         } else {
             Err(value.json().to_string())
         }
+    }
+
+    /// The machines the page lists, once `ready` holds of them: listed again each time the
+    /// page is told they changed.
+    pub async fn machines(&mut self, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        if self.watch.is_none() {
+            self.calls += 1;
+            self.watch = Some(self.calls);
+            let watch = json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "topics": [{ "machine": null, "topic": "machines" }],
+                "onEvent": "__CHANNEL__:1",
+                "since": null,
+            });
+            self.page.call(self.calls, "mesh_watch", watch).await;
+        }
+        let mut last = Value::Null;
+        let found = timeout(LIMIT, async {
+            loop {
+                self.calls += 1;
+                self.page.call(self.calls, "list_machines", json!({})).await;
+                // A change told before the answer may be one the answer does not hold.
+                let mut changed = false;
+                loop {
+                    let frame = self.page.next().await;
+                    match frame[0].number() {
+                        2 => changed = true,
+                        kind @ (0 | 1) if frame[2].number() == self.calls => {
+                            assert_eq!(kind, 0, "{frame:?}");
+                            last = frame[3].json();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let machines = last.as_array().expect("machines");
+
+                if ready(machines) {
+                    return machines.clone();
+                }
+                while !changed {
+                    changed = self.page.next().await[0].number() == 2;
+                }
+            }
+        })
+        .await;
+
+        found.unwrap_or_else(|_| panic!("the machines never came: {last}"))
     }
 
     pub async fn join(&mut self, ticket: &str) -> Result<Value, String> {

@@ -1,21 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const session = {
-  kind: "agent" as const,
-  machine_id: "build-box",
-  machine_name: "build-box",
-  id: "notice-one",
-  agent: "codex",
-  title: "Split panels session",
-  cwd: "/srv/project",
-  status: "working",
-  doing: null,
-  started_at: 1,
-  last_activity: 1,
-  external: false,
-};
+const session = exampleSession({ title: "Split panels session" });
 
 /// Presses `tab` and drags it to `to` until `sign` shows, still held: the panes
 /// may move into place under the first try.

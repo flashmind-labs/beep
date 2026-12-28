@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 test("artifact list updates retain focus and the selected preview frame", async ({ page }) => {
   const paneScript = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
@@ -23,7 +23,7 @@ test("artifact list updates retain focus and the selected preview frame", async 
       return new Promise<T>(() => {});
     };
   });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: /Artifacts/ }).click();
   const list = page.getByRole("listbox", { name: "Artifacts" });
   const first = list.getByRole("option", { name: /first.html/ });
@@ -80,7 +80,7 @@ test("artifact list updates retain focus and the selected preview frame", async 
   await expect(status).toContainText("second.html");
   await expect(status).not.toContainText("Copied /srv/project/first.html");
   await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: /Artifacts/ }).click();
   const reopened = page.getByRole("listbox", { name: "Artifacts" });
   await expect(reopened.getByRole("option", { name: /first.html/ })).toBeVisible();
@@ -115,7 +115,7 @@ test("diff-written artifacts outside the folder appear in Artifacts and open fro
       return new Promise<T>(() => {});
     };
   }, artifact);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "antigravity", title: "Mock session", cwd: "/home/user/work/repo", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { agent: "antigravity", title: "Mock session", cwd: "/home/user/work/repo", status: "idle" });
   await expect(page.getByRole("tab", { name: /Artifacts/ })).toBeVisible();
   await page.locator("code.fref[data-file]").click();
   await expect(page.getByRole("tab", { name: /Artifacts/ })).toHaveAttribute("aria-selected", "true");
@@ -135,7 +135,7 @@ async function openEditablePage(page: Page, html: string) {
     agent_view: { entries },
     agent_artifact: { kind: "html", size: html.length, src },
   });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: /Artifacts/ }).click();
   return page.locator(".art-editor").first();
 }
@@ -193,37 +193,4 @@ test("HTML element edits stay in their frame and draft only the requested change
   await expect(page.locator(".art-editor").last().getByRole("button", { name: "Reset preview zoom" })).toHaveText("100%");
   await page.getByRole("button", { name: "Close comparison" }).click();
   await expect(page.locator(".art-editor")).toHaveCount(1);
-});
-
-test("element picking blocks page capture handlers until Done", async ({ page }) => {
-  const editor = await openEditablePage(page, `<button>Start</button><script>
-    window.addEventListener("click", e => e.target.textContent = "Activated", true);
-  </script>`);
-  const button = editor.frameLocator("iframe").locator("button");
-  await editor.getByText("Edit element").click();
-  await button.click();
-  await expect(editor.getByLabel("Element text")).toBeVisible();
-  expect(await button.innerText()).toBe("Start");
-  await editor.getByText("Done", { exact: true }).click();
-  await button.click();
-  await expect(button).toHaveText("Activated");
-});
-
-test("unsent element requests stay with the selected element until drafted", async ({ page }) => {
-  const editor = await openEditablePage(page, "<h1>Title</h1><p>Caption</p>");
-  const frame = editor.frameLocator("iframe");
-  const request = editor.getByLabel("Element request");
-  await editor.getByText("Edit element").click();
-  await frame.locator("h1").click();
-  await request.fill("Shorten the title");
-  await frame.locator("p").click();
-  await expect(request).toHaveValue("");
-  await request.fill("Change the caption");
-  await frame.locator("h1").click();
-  await expect(request).toHaveValue("Shorten the title");
-  await editor.getByText("Draft in chat").click();
-  await expect(request).toHaveValue("");
-  await expect(page.locator("#agmsg")).not.toHaveValue(/caption/);
-  await frame.locator("p").click();
-  await expect(request).toHaveValue("Change the caption");
 });

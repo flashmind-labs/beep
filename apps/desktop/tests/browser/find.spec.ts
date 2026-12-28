@@ -1,13 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 test("Find overlays the conversation without moving messages", async ({ page }, info) => {
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex",
-    title: "First notification", cwd: "/srv/project", status: "working", doing: null,
-    started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page, { title: "First notification" });
   const body = page.locator("#agbody");
   await expect(page.locator("#agtitle")).toHaveText("First notification");
   await page.locator("#agtitle").click();

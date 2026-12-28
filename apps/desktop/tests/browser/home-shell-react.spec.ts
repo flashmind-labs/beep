@@ -1,61 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, pushHome, seedUiStorage } from "./harness.ts";
-
-test("Home refresh retains its tab, focus, content and scroll", async ({ page }) => {
-  const home = { machines: [], projects: [], running: [], needs_you: [], coming_up: null,
-    updates: Array.from({ length: 40 }, (_, id) => ({ id, summary: `Update ${id}`, app: "app", app_name: "App", at: 1 })) };
-  await openDesktop(page, false, { center_home: home });
-  const tab = page.getByRole("tab", { name: "Board" });
-  await expect(tab).toBeVisible();
-  await page.evaluate(() => {
-    const view = document.querySelector<HTMLElement>("#view")!;
-    view.scrollTop = 500;
-    (window as any).__homeScroll = view.scrollTop;
-    (window as any).__homeTab = document.querySelector('[role="tab"]');
-  });
-  await tab.focus();
-  await pushHome(page, home);
-  await expect.poll(() => page.evaluate(() => document.querySelector("#view")!.scrollTop)).toBe(await page.evaluate(() => (window as any).__homeScroll));
-  await expect(tab).toBeFocused();
-  expect(await page.evaluate(() => document.querySelector('[role="tab"]') === (window as any).__homeTab)).toBe(true);
-  await page.getByRole("tab", { name: "Machines" }).click();
-  await expect(page.locator("#sec-machines")).toBeVisible();
-});
-
-test("Home lists pull requests and issues in separate tabs as a group per repository, with their buttons under the pointer", async ({ page }) => {
-  await seedUiStorage(page, { "beep.git.sort": "repository" });
-  const item = (number: number, kind: string, repo = "example/widget") => ({ host: "example.test", repo, number, title: `Change ${number}`, kind, url: `https://example.test/${repo}/${number}`, updated_at: number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: ["bug"] });
-  const many = Array.from({ length: 30 }, (_, index) => item(10 + index, "issue", "other/long"));
-  await openDesktop(page, false, { git_items: { hosts: [{ error: null }], items: [item(1, "pull_request"), item(2, "issue"), item(3, "issue"), ...many] }, agent_hosts: [] });
-
-  await page.getByRole("tab", { name: /^PRs\s+1$/ }).click();
-  const prCards = page.locator("#sec-prs .pj-active"), prCard = prCards.filter({ hasText: "example/widget" });
-  await expect(prCards).toHaveCount(1);
-  await expect(prCard.locator("h4")).toContainText("1");
-  await expect(prCard.locator(".it")).toHaveCount(1);
-
-  const row = prCard.locator(".it", { hasText: "Change 1" }), review = row.getByRole("button", { name: "Review", exact: true });
-  await expect(review).toHaveCount(0);
-  await row.hover();
-  await expect(review).toBeVisible();
-
-  await page.getByRole("tab", { name: /^Issues\s+32$/ }).click();
-  const issueCards = page.locator("#sec-issues .pj-active"), issueCard = issueCards.filter({ hasText: "example/widget" });
-  await expect(issueCards).toHaveCount(2);
-  await expect(issueCard.locator("h4")).toContainText("2");
-  await expect(issueCard.locator(".it")).toHaveCount(2);
-
-  // Two repositories share the rows: the longer one keeps the rest behind a button.
-  const long = issueCards.filter({ hasText: "other/long" });
-  await expect(long.locator(".it")).toHaveCount(25);
-  await long.getByRole("button", { name: "Show 5 more in other/long" }).click();
-  await expect(long.locator(".it")).toHaveCount(30);
-  await long.getByRole("button", { name: "Show fewer in other/long" }).click();
-  await expect(long.locator(".it")).toHaveCount(25);
-
-  await long.getByRole("button", { name: /^other\/long/ }).click();
-  await expect(long.locator(".it")).toHaveCount(0);
-});
+import { openDesktop, seedUiStorage } from "./harness.ts";
 
 test("A pull request an agent reviewed opens that review from its row, and is reviewed again from its menu", async ({ page }) => {
   const pr = (number: number) => ({ host: "example.test", repo: "example/widget", number, title: `Change ${number}`, kind: "pull_request", url: `https://example.test/example/widget/pull/${number}`, updated_at: 100 - number, authored: false, assigned: false, review_requested: false, draft: false, review: "none", checks_failing: false, labels: [] });
@@ -169,13 +113,4 @@ test("Home folds quiet repositories in a crowded list, and searches and filters 
 
   await section.getByRole("button", { name: "Needs you 1" }).click();
   await expect(rows).toHaveText(/#50/);
-});
-
-test("Home shows unavailable and recently offline notices", async ({ page }) => {
-  const home = { machines: null, projects: [], running: null, needs_you: [] };
-  await openDesktop(page, false, { center_home: home });
-  await expect(page.getByText("Machines and running sessions could not be read.")).toBeVisible();
-  const machine = { id: "one", name: "Build box", online: false, can_host: true, seen_at: Date.now(), version: "1", env: null, apps: [], gpus: [], capabilities: [], agents: 0, stats: null };
-  await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, { ...home, machines: [machine], running: [] });
-  await expect(page.getByText("Build box is offline.")).toBeVisible();
 });

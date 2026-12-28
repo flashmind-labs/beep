@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { CenterTarget } from "../../src/stores/project/projectwindow.ts";
-import { openDesktop, projectName } from "./harness.ts";
+import { exampleSession, openDesktop, projectName } from "./harness.ts";
 
 const note = (id: string, at: number) => ({ id, at, kind: "finished", title: id, text: "", source: "build-box", read: false, done: false, target: null });
 test("notification keyboard focus survives updates and dismissals", async ({ page }) => {
@@ -43,7 +43,7 @@ test("approval buttons submit once and can retry an error", async ({ page }) => 
 
 test("project notifications hand off to an open project window and keep the current page", async ({ page, context }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
-  const agentTarget = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: null, cwd: "", status: "idle", doing: null, started_at: 0, last_activity: 0, external: false };
+  const agentTarget = exampleSession({ title: null, cwd: "", status: "idle", started_at: 0, last_activity: 0 });
   const sessionNote = { ...note("agent:1", 3), kind: "finished", title: `${projectName}: First notification`, target: { agent: agentTarget } };
   const conflictNote = { ...note(`conflict:${projectName}:build-box`, 2), kind: "conflict", title: `Sync conflict in ${projectName}` };
   const buildNote = { ...note("build:7", 1), kind: "run", title: "Build failed on main", target: { projects: { project: projectName, run: { id: 7, host: "example.test" } } } };

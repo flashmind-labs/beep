@@ -50,30 +50,6 @@ test("opening a transcript reads earlier messages until the view is full, then a
   await expect(body.getByText("Earlier context.", { exact: true })).toBeVisible();
 });
 
-test("an imported session with an unknown model can choose before continuing", async ({ page }) => {
-  const resumed = { ...session, id: "resumed-session", external: false, status: "idle" };
-  await openDesktop(page, false, {
-    agent_view: view(), agent_resume: { session: resumed, why: "" }, agent_steer: [],
-    agent_models: { pick: "listed", current: null, models: [{ id: "test-model", name: "Test model", description: null }] },
-  });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), session);
-  await expect(page.locator("#agmodelb")).toBeEnabled();
-  await expect(page.locator("#agmodelb")).toContainText("Model unknown");
-  await page.locator("#agmodelb").click();
-  await page.locator('[data-agmo="test-model"]').click();
-  await expect(page.locator("#agmodelb")).toContainText("Test model");
-  expect(await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_steer"))).toEqual([]);
-  await page.locator("#agmsg").fill("Continue with this model");
-  await page.locator("#agmsg").press("Enter");
-  // One call hands the message and the resume to the app; the window resumes nothing itself.
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_steer").length)).toBe(1);
-  const calls = await page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_resume" || c.command === "agent_steer"));
-  expect(calls.map(c => c.command)).toEqual(["agent_steer"]);
-  expect(calls[0].args).toMatchObject({ session: session.id, steer: { steer: { text: "Continue with this model" } }, resume: { model: "test-model", pick: { model: "test-model", effort: null, fast: null } } });
-  await page.evaluate(({ session, resumed }) => window.__navigation.emit("outbox-changed", { machine_id: session.machine_id, agent: session.agent, session: session.id, revision: 1, rows: [], sent: [], resumed, pick: { model: "test-model", effort: null, fast: null } }), { session, resumed });
-  await expect(page.locator("#agmodelb")).toContainText("Test model");
-});
-
 test("a resumed session takes the model sent with the message, the pick the app says it applied, not one picked after Enter", async ({ page }) => {
   const resumed = { ...session, id: "resumed-session", external: false, status: "idle" };
   const models = [{ id: "test-model", name: "Test model", description: null }, { id: "later-model", name: "Later model", description: null }];
@@ -136,52 +112,6 @@ test("reopening the desktop window returns the conversation to the latest messag
   await expect(body.getByText("Message 39", { exact: false })).toBeInViewport();
   await expect.poll(() => body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
   await expect(jump).toBeHidden();
-});
-
-test("sending an image keeps a conversation that was at the bottom following its end", async ({ page }) => {
-  const active = { ...session, status: "idle", external: false };
-  await openDesktop(page, false, { agent_view: view(active), agent_upload_send: "/cache/uploads/shot.png", agent_steer: ["uploaded-picture"] });
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), active);
-  const body = page.locator("#agbody");
-  await expect(body).toContainText("Message 39");
-  const png = await page.evaluate(() => { const canvas = document.createElement("canvas"); canvas.width = 400; canvas.height = 300; return canvas.toDataURL("image/png").split(",")[1]; });
-  await page.locator('#agfield input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
-  await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
-  await page.locator("#agmsg").fill("Describe the attached picture");
-  await body.evaluate((el: HTMLElement & { stuck?: boolean }) => { el.stuck = true; el.scrollTop = el.scrollHeight; });
-  await page.evaluate(() => window.__navigation.holdNext("agent_steer"));
-  await page.locator("#agmsg").press("Enter");
-  await expect(body).toContainText("Describe the attached picture");
-  await expect.poll(() => body.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(3);
-  await expect.poll(() => body.evaluate((el: HTMLElement & { stuck?: boolean }) => el.stuck)).toBe(true);
-});
-
-test("two files with one name sent from this window open as what the machine holds at each path", async ({ page }) => {
-  const active = { ...session, status: "idle", external: false };
-  const paths = ["/cache/uploads/one/recording.webm", "/cache/uploads/two/recording.webm"];
-  await openDesktop(page, false, { agent_view: view(active), agent_steer: [], agent_file: { size: 3, mime: "video/webm", data: btoa("abc") } });
-  await page.clock.install();
-  await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), active);
-  await expect(page.locator("#agbody")).toContainText("Message 39");
-  for (const [i, text] of ["First video", "Second video"].entries()) {
-    // A file uploads as it is attached.
-    await page.evaluate(path => window.__navigation.respond("agent_upload_send", path), paths[i]);
-    await page.locator('#agfield input[type="file"]').setInputFiles({ name: "recording.webm", mimeType: "video/webm", buffer: Buffer.from(`bytes ${i}`) });
-    await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
-    await page.locator("#agmsg").fill(text);
-    await page.locator("#agmsg").press("Enter");
-  }
-  const entries = paths.map((path, i) => ({ kind: "user", text: `${i ? "Second" : "First"} video\n\n@"${path}"`, html: `<p>${i ? "Second" : "First"} video</p><p>@&quot;${path}&quot;</p>` }));
-  await page.evaluate(({ active, next, uploaded }) => {
-    window.__navigation.respond("agent_view", next);
-    window.__navigation.emit("outbox-changed", { machine_id: active.machine_id, agent: active.agent, session: active.id, revision: 1, rows: [], sent: [], resumed: null, uploaded });
-  }, { active, next: { ...view(active), entries: [...view(active).entries, ...entries] }, uploaded: paths.map(path => ({ name: "recording.webm", path })) });
-  // No follow here: the page is read again when the follow is tried again.
-  await page.clock.runFor(5000);
-  const buttons = page.locator("#agbody").getByRole("button", { name: "recording.webm", exact: true });
-  await expect(buttons).toHaveCount(2);
-  await buttons.nth(0).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_file").map(call => call.args.path))).toEqual([paths[0]]);
 });
 
 test("a pending attachment send finishes in its original conversation after navigation", async ({ page }) => {

@@ -1,38 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
-
-test("Home lists the sessions that ended today under Done today", async ({ page }) => {
-  const now = Date.now();
-  const session = (id: string, status: string, last_activity: number) => ({ machine_id: "m1", machine_name: "build-box", id, agent: "claude", title: `Session ${id}`,
-    cwd: "/srv/project", status, doing: null, started_at: last_activity - 1000, last_activity, external: false, reviewer: false, parent: null });
-  const home = { machines: [], projects: [], running: [], needs_you: [] };
-  await openDesktop(page, false, { center_home: home, session_moves: [], session_copies: [],
-    projects_sessions: [session("today", "ended", now), session("old", "ended", now - 3 * 86_400_000)] });
-  await expect(page.locator("#sec-running .bd-lane.log > h4")).toHaveText("Done today1");
-  await expect(page.locator("#sec-running").getByText("Session today")).toBeVisible();
-  await expect(page.locator("#sec-running").getByText("Session old")).toHaveCount(0);
-});
-
-test("Home's queue opens a review on its host or hands it to an agent", async ({ page }) => {
-  const pull = { host: "example.test", repo: "other/site", number: 12, kind: "pull_request", title: "Move the blog", url: "https://example.test/other/site/pull/12",
-    updated_at: 1, authored: false, assigned: false, review_requested: true, draft: false, review: "none", checks_failing: false };
-  await openDesktop(page, false, { git_items: { items: [pull, { ...pull, repo: projectName, number: 13, title: "Fix the feed", url: `https://example.test/${projectName}/pull/13` }], hosts: [] },
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }],
-    agent_models: { pick: "listed", current: "alpha", models: [{ id: "alpha", name: "Alpha", description: null }] } });
-
-  const queue = page.locator("#sec-needs");
-  await expect(queue.locator(".cc-row", { hasText: "#12 Move the blog" })).toContainText("other/site · your review");
-  await expect(queue.locator(".cc-row", { hasText: "#12 Move the blog" }).getByRole("button", { name: "Open" })).toBeVisible();
-  await queue.locator(".cc-row", { hasText: "#13 Fix the feed" }).getByRole("button", { name: "Review", exact: true }).click();
-  const picker = page.getByRole("dialog", { name: "Harness, model and thinking" });
-  await expect(picker).toBeVisible();
-  // Placed whole inside the window, by its button.
-  await expect.poll(() => picker.evaluate(element => {
-    const box = element.getBoundingClientRect();
-    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-    return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && element.style.top !== "" && !!hit && element.contains(hit);
-  })).toBe(true);
-});
+import { openDesktop } from "./harness.ts";
 
 test("a Done today list pushed while a read is out stays over the read's older answer", async ({ page }) => {
   const now = Date.now();

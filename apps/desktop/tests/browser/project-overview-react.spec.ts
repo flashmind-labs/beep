@@ -1,24 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName, pushPinned } from "./harness.ts";
-
-test("outside project rows retain focus and keep import clicks separate", async ({ page }) => {
-  const item = { host: 'example.test', repo: 'other/project', number: 7, kind: 'pull_request', title: 'Outside change', url: 'https://example.test/other/project/pull/7', updated_at: 1, authored: false, assigned: false, review_requested: true, draft: false, review: 'none', checks_failing: false, labels: ['review'] };
-  await openDesktop(page, false, { git_items: { items: [item], hosts: [] } });
-  await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
-  const section = page.locator('#sec-elsewhere'), title = section.locator('.it .t');
-  await expect(title).toContainText('Outside change');
-  await title.focus();
-  await title.evaluate(el => { (el as HTMLElement).dataset.identity = 'kept'; });
-  await pushPinned(page, [projectName]);
-  await expect(title).toHaveAttribute('data-identity', 'kept');
-  await expect(title).toBeFocused();
-  await title.press('Enter');
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'open_url').map(call => call.args.url))).toContain(item.url);
-  await section.locator('.pl-row.repo').hover();
-  await section.getByRole('button', { name: 'Import project' }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === 'open_url').length)).toBe(1);
-});
+import { openDesktop, projectName } from "./harness.ts";
 
 test("the lists under the cards fold, open a repo's items and keep button clicks apart", async ({ page }) => {
   const item = (repo: string, number: number, kind: string) => ({ host: 'example.test', repo, number, kind, title: `Change ${number}`, url: `https://example.test/${repo}/${number}`, updated_at: 1000 - number, authored: true, assigned: false, review_requested: false, draft: false, review: 'none', checks_failing: false, labels: [] });

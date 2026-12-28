@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Photo models", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false };
+const session = exampleSession({ title: "Photo models", status: "idle" });
 const paths = Array.from({ length: 28 }, (_, i) => `/path/to/uploads/batch-${i}/files/photo-${i}.jpg`);
 
 test("large sent and pending batches stay compact on a phone", async ({ page }, info) => {

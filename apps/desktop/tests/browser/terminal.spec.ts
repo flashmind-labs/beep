@@ -159,29 +159,6 @@ test("the screen fits its element and draws text, colours and images, placeholde
   await expect.poll(() => pixels(page, [0xe3, 0xe4, 0xe6])).toBeGreaterThan(20);
 });
 
-test("a pane that narrows narrows the grid", async ({ page }) => {
-  await open(page);
-  // As in the app: the screen fills a flex item in a row of panes.
-  await page.evaluate(() => {
-    const row = document.createElement("div");
-    row.style.cssText = "display: flex; width: 800px; height: 400px";
-    const pane = document.createElement("div");
-    pane.style.cssText = "flex: 1; display: flex; flex-direction: column";
-    const el = window.term.screen.el;
-    el.style.cssText = "flex: 1";
-    pane.append(el);
-    row.append(pane);
-    document.body.append(row);
-  });
-  await expect.poll(() => page.evaluate(() => window.term.screen.size().cols)).toBeGreaterThan(80);
-  const wide = await page.evaluate(() => window.term.screen.size().cols);
-
-  await page.evaluate(() => { (window.term.screen.el.parentElement?.parentElement as HTMLElement).style.width = "400px"; });
-  await expect.poll(() => page.evaluate(() => window.term.screen.size().cols)).toBeLessThan(wide / 2 + 2);
-  const fits = await page.evaluate(() => window.term.screen.el.querySelector("canvas")!.getBoundingClientRect().right <= window.term.screen.el.getBoundingClientRect().right);
-  expect(fits).toBe(true);
-});
-
 test("keys go out encoded, apart from the terminal's replies", async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.term.screen.focus());

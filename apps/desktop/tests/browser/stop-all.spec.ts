@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const running = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "First notification", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
+const running = exampleSession({ title: "First notification" });
 const task = { id: "t1", name: "npm run dev", description: "Background command", state: "running", can_stop: true, output_file: null, summary: null, entry: null };
 
 const steers = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").map(call => call.args.steer));

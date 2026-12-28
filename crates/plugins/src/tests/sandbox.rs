@@ -63,54 +63,28 @@ fn with_composer(mut sandbox: Sandbox) -> Sandbox {
 }
 
 #[test]
-fn parent_paths_are_refused() {
-    let fixture = Fixture::new(
-        r#""ui.add""#,
-        r#"beep.place({ slot: "composer" }, () => beep.image({ src: "../outside.png", width: 1, height: 1 }));"#,
-    );
-    let mut sandbox = fixture.load(Instant::now()).unwrap();
-
-    let error = sandbox.render().unwrap_err();
-
-    assert!(
-        matches!(
-            error,
-            SandboxError::Image {
-                reason: ImageError::Outside,
-                ..
-            }
-        ),
-        "{error}"
-    );
-}
-
-#[test]
-fn absolute_and_non_image_paths_are_refused() {
-    let absolute = Fixture::new(
-        r#""ui.add""#,
-        r#"beep.place({ slot: "composer" }, () => beep.image({ src: "/etc/hosts", width: 1, height: 1 }));"#,
-    );
-    let error = absolute.load(Instant::now()).unwrap().render().unwrap_err();
-    assert!(matches!(
-        error,
-        SandboxError::Image {
-            reason: ImageError::Absolute,
-            ..
-        }
-    ));
-
-    let text = Fixture::new(
-        r#""ui.add""#,
-        r#"beep.place({ slot: "composer" }, () => beep.image({ src: "main.js", width: 1, height: 1 }));"#,
-    );
-    let error = text.load(Instant::now()).unwrap().render().unwrap_err();
-    assert!(matches!(
-        error,
-        SandboxError::Image {
-            reason: ImageError::NotImage,
-            ..
-        }
-    ));
+fn only_an_image_in_the_folder_is_shown() {
+    for (src, wanted) in [
+        ("../outside.png", ImageError::Outside),
+        ("/etc/hosts", ImageError::Absolute),
+        ("main.js", ImageError::NotImage),
+    ] {
+        let fixture = Fixture::new(
+            r#""ui.add""#,
+            &format!(
+                r#"beep.place({{ slot: "composer" }}, () => beep.image({{ src: "{src}", width: 1, height: 1 }}));"#
+            ),
+        );
+        let error = fixture.load(Instant::now()).unwrap().render().unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                SandboxError::Image { reason, .. }
+                    if std::mem::discriminant(reason) == std::mem::discriminant(&wanted)
+            ),
+            "{src}: {error}"
+        );
+    }
 }
 
 #[test]

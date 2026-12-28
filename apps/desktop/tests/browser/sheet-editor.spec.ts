@@ -1,25 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 import { cellKey, createXlsx, parseXlsx } from "../../src/stores/agentpane/xlsx-state.ts";
 
 function toBase64(bytes: Uint8Array) {
   return Buffer.from(bytes).toString("base64");
 }
 
-const SHEET_SESSION = {
-  kind: "agent" as const,
-  machine_id: "build-box",
-  machine_name: "build-box",
-  id: "sheet-session",
-  agent: "codex",
-  title: "Spreadsheet",
-  cwd: "/srv/project",
-  status: "working" as const,
-  doing: null,
-  started_at: 1,
-  last_activity: 1,
-  external: false,
-};
+const SHEET_SESSION = exampleSession({ id: "sheet-session", title: "Spreadsheet" });
 
 test("opens an Excel workbook, switches sheets, edits cells, searches and saves bytes", { tag: "@windows" }, async ({ page }) => {
   const initial = createXlsx([

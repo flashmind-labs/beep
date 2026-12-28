@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, sessionSettled, projectName } from "./harness.ts";
+import { openDesktop, openExample, openStartForm, projectName, sessionSettled } from "./harness.ts";
 
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex", "claude"], workspace: "/srv/project", home: "/path/to/work", capabilities: [] }];
 
@@ -70,7 +70,7 @@ test("holding Option on screen runs push-to-talk and stops on release, while tap
   // A project window has a second input beside the session: the filter over its sessions.
   await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null }, center_window_alone: { kind: "project", project: projectName } });
   await fakeDictation(page);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { title: "Example" });
   await sessionSettled(page);
 
   const input = page.locator("#agmsg");

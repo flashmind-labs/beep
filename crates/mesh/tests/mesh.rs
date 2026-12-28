@@ -362,31 +362,45 @@ async fn a_swap_cut_short_leaves_the_old_mesh_or_the_new_one() {
 }
 
 #[tokio::test]
-async fn only_the_issued_ticket_works_and_only_once() {
+async fn a_ticket_that_is_wrong_expired_or_used_is_refused() {
     let a = create("a").await;
     let ticket = a
         .mesh
         .invite(DeviceKind::Desktop, Duration::from_secs(3600))
         .await
         .expect("ticket");
+    let expired = a
+        .mesh
+        .invite(DeviceKind::Desktop, Duration::ZERO)
+        .await
+        .expect("ticket");
     let mut wrong = ticket.clone();
     wrong.secret = JoinSecret::generate();
-    match join_with(&wrong, "x").await {
-        Err(MeshError::Refused(message)) => assert_eq!(message, "ticket not valid"),
-        other => panic!("wrong secret must be refused, got {:?}", other.map(|_| ())),
-    }
+    refused(&wrong, "ticket not valid").await;
+    refused(&expired, "ticket expired").await;
     assert_eq!(a.mesh.devices().len(), 1);
 
     let _b = join_with(&ticket, "b").await.expect("first use works");
-    let before = a.mesh.devices().len();
-    let again = join_with(&ticket, "x").await;
+    refused(&ticket, "ticket not valid").await;
+    assert_eq!(a.mesh.devices().len(), 2);
 
-    match again {
-        Err(MeshError::Refused(message)) => assert_eq!(message, "ticket not valid"),
-        other => panic!("second use must be refused, got {:?}", other.map(|_| ())),
+    let (key, dir) = a.stop().await;
+    let a = reopen(key, dir).await;
+    // The restarted endpoint listens elsewhere, so point the old ticket at it.
+    let mut ticket = ticket;
+    ticket.addr = a.router.endpoint().addr();
+    assert!(matches!(
+        join_with(&ticket, "x").await,
+        Err(MeshError::Refused(_))
+    ));
+    assert_eq!(a.mesh.devices().len(), 2);
+}
+
+async fn refused(ticket: &JoinTicket, why: &str) {
+    match join_with(ticket, "x").await {
+        Err(MeshError::Refused(message)) => assert_eq!(message, why),
+        other => panic!("{why}: must be refused, got {:?}", other.map(|_| ())),
     }
-
-    assert_eq!(a.mesh.devices().len(), before);
 }
 
 #[tokio::test]
@@ -399,43 +413,6 @@ async fn two_joiners_racing_one_ticket_have_exactly_one_winner() {
         .expect("ticket");
     let (x, y) = tokio::join!(join_with(&ticket, "x"), join_with(&ticket, "y"));
     assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1);
-    assert_eq!(a.mesh.devices().len(), 2);
-}
-
-#[tokio::test]
-async fn an_expired_ticket_is_refused() {
-    let a = create("a").await;
-    let ticket = a
-        .mesh
-        .invite(DeviceKind::Desktop, Duration::ZERO)
-        .await
-        .expect("ticket");
-    match join_with(&ticket, "late").await {
-        Err(MeshError::Refused(message)) => assert_eq!(message, "ticket expired"),
-        other => panic!("expired must be refused, got {:?}", other.map(|_| ())),
-    }
-
-    assert_eq!(a.mesh.devices().len(), 1);
-}
-
-#[tokio::test]
-async fn a_used_ticket_stays_used_after_the_inviter_restarts() {
-    let a = create("a").await;
-    let ticket = a
-        .mesh
-        .invite(DeviceKind::Desktop, Duration::from_secs(3600))
-        .await
-        .expect("ticket");
-    let _b = join_with(&ticket, "b").await.expect("first use works");
-    let (key, dir) = a.stop().await;
-    let a = reopen(key, dir).await;
-    // The restarted endpoint listens elsewhere, so point the old ticket at it.
-    let mut ticket = ticket;
-    ticket.addr = a.router.endpoint().addr();
-    assert!(matches!(
-        join_with(&ticket, "x").await,
-        Err(MeshError::Refused(_))
-    ));
     assert_eq!(a.mesh.devices().len(), 2);
 }
 
@@ -474,7 +451,7 @@ async fn a_stranger_is_refused_on_the_peer_alpn() {
 }
 
 #[tokio::test]
-async fn a_node_cannot_mint_a_ticket() {
+async fn a_node_mints_no_ticket_and_takes_no_join() {
     let a = create("a").await;
     let n = join(&a, DeviceKind::Node, "n").await;
     let other = SecretKey::generate().public();
@@ -492,12 +469,7 @@ async fn a_node_cannot_mint_a_ticket() {
         n.mesh.set(project("p"), None).await,
         Err(MeshError::NotDesktop(_))
     ));
-}
 
-#[tokio::test]
-async fn a_node_refuses_a_join_on_the_join_alpn() {
-    let a = create("a").await;
-    let n = join(&a, DeviceKind::Node, "n").await;
     let caller = bind(&SecretKey::generate()).await;
     let connection = caller
         .connect(n.router.endpoint().addr(), JOIN_ALPN)

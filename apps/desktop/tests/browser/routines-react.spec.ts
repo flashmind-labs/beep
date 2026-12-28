@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
+const agent = exampleSession();
 const routine = (id: string, schedule: string, prompt: string, next: number) => ({ id, session: "notice-one", prompt, schedule, next, created_at: 1 });
 const push = (rows: unknown[]) => ({ Sessions: { Routines: { routines: rows } } });
 
@@ -13,15 +13,18 @@ const listed = (page: Page, rows: unknown[]) => expect(async () => {
 }).toPass();
 
 test("a session lists its routines above the field and cancels one", async ({ page }) => {
+  // Late in the evening the next run would be tomorrow, with its day.
+  const now = new Date(2026, 0, 5, 10, 0);
+  await page.clock.setFixedTime(now);
   await openDesktop(page, true);
   await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
-  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const soon = Math.floor(now.getTime() / 1000) + 3600;
   const rows = [routine("a1b2c3", "every 5h", "check logs and CI", soon), routine("d4e5f6", "cron 0 9 * * mon", "weekly summary", soon + 86400 * 3)];
   const lines = page.locator(".ag-routines");
   await listed(page, rows);
   await expect(lines.first()).toContainText("every 5h · check logs and CI · next ");
   await expect(lines.nth(1)).toContainText("cron 0 9 * * mon · weekly summary · next ");
-  await expect(lines.first()).toHaveText(/^every 5h · check logs and CI · next \d\d:\d\dCancel$/);
+  await expect(lines.first()).toHaveText(/^every 5h · check logs and CI · next 11:00Cancel$/);
 
   await lines.first().getByRole("button", { name: "Cancel" }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_cancel_routine")?.args)).toEqual({ machineId: "build-box", session: "notice-one", id: "a1b2c3" });

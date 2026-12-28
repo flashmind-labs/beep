@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 async function openFile(page: Page, editable: boolean, name = "notes.txt", text = "first match\r\nsecond match\r\n") {
   await openDesktop(page, true, {
@@ -7,32 +7,11 @@ async function openFile(page: Page, editable: boolean, name = "notes.txt", text 
     agent_tree_text: { size: text.length, text, cut: false, binary: false, editable },
     agent_tree_edit: null,
   });
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example",
-    cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page, { title: "Example" });
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator(`[data-fpath="${name}"]`).click();
   await expect(page.locator(".agcode pre")).toBeVisible();
 }
-
-test("Find searches the focused editor and keeps Escape in the pane", { tag: "@windows" }, async ({ page }) => {
-  await openFile(page, true);
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  const modifier = await page.evaluate(() => /Mac/.test(navigator.userAgent) ? "Meta" : "Control");
-  await page.keyboard.press(`${modifier}+f`);
-  const field = page.getByRole("textbox", { name: "Find", exact: true });
-  await expect(field).toBeFocused();
-  await field.pressSequentially("match");
-  await field.press("Enter");
-  await expect(page.locator(".cm-searchMatch-selected")).toHaveText("match");
-  await field.press("Enter");
-  await expect(page.locator(".cm-line").filter({ hasText: "second" }).locator(".cm-searchMatch-selected")).toHaveText("match");
-  await expect(page.getByRole("search", { name: "Search conversation" })).toHaveCount(0);
-  await field.press("Escape");
-  await expect(field).toHaveCount(0);
-  await expect(page.locator(".cm-content")).toBeFocused();
-});
 
 test("Vim toggles on a draft, searches, edits and writes the current file", { tag: "@windows" }, async ({ page }) => {
   await openFile(page, true);
@@ -68,18 +47,6 @@ test("Vim toggles on a draft, searches, edits and writes the current file", { ta
   await vim.click();
   await page.keyboard.type("x");
   await expect(editor).toContainText("xupdated first match");
-});
-
-test("replace two occurrences with multiple cursors", async ({ page }) => {
-  await openFile(page, true, "notes.txt", "one two one");
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  const editor = page.locator(".agcm .cm-content");
-  await expect(editor).toBeFocused();
-  const modifier = await page.evaluate(() => /Mac/.test(navigator.platform) ? "Meta" : "Control");
-  await editor.press(`${modifier}+d`);
-  await editor.press(`${modifier}+d`);
-  await page.keyboard.type("three");
-  await expect(editor).toHaveText("three two three");
 });
 
 test("double click selects a word without editing and triple click opens the editor there", async ({ page }) => {

@@ -1,10 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, seedUiStorage } from "./harness.ts";
+import { exampleSession, openDesktop, seedUiStorage } from "./harness.ts";
 
-const session = {
-  kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "cursor-one", agent: "codex", title: "Restyle the page", cwd: "/srv/project",
-  status: "working" as const, doing: "Planning next moves", started_at: 100, last_activity: 220, external: false, question: null, subagents: 1,
-};
+const session = exampleSession({ id: "cursor-one", title: "Restyle the page", doing: "Planning next moves", started_at: 100, last_activity: 220, question: null, subagents: 1 });
 const view = {
   session, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null,
   entries: [
@@ -30,7 +27,7 @@ const sweep = (page: import("@playwright/test").Page) => page.locator("#agbody .
   return { name: style.animationName, shown: style.display !== "none" };
 });
 
-test("the Cursor skin sweeps the live line, steps its dots and rests when the window blurs", async ({ page }) => {
+test("the Cursor skin sweeps the live line, steps its dots, rests when the window blurs and keeps still with reduced motion", async ({ page }) => {
   await open(page);
 
   expect(await sweep(page)).toEqual({ name: "live-sweep", shown: true });
@@ -45,11 +42,7 @@ test("the Cursor skin sweeps the live line, steps its dots and rests when the wi
 
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   expect((await sweep(page)).shown).toBe(false);
-});
 
-test("the Cursor skin keeps still with reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await open(page);
-
   expect((await sweep(page)).name).toBe("none");
 });

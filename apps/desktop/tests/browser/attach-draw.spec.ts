@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Sketches", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false };
+const session = exampleSession({ title: "Sketches", status: "idle" });
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const PHONES = { "a folded phone": { width: 390, height: 844 }, "an unfolded phone": { width: 750, height: 832 } };
 

@@ -31,11 +31,7 @@ fn a_permission_request_is_allowed_for_good_when_it_can_be() {
     // A request with no way to allow is still asked.
     let request = [option("reject", RejectOnce)];
     assert_eq!(allowed(&request), None);
-}
-
-#[test]
-fn plan_approval_keeps_the_context() {
-    use OptionKind::*;
+    // A plan approval keeps the context.
     // Claude Code's ExitPlanMode after a session in bypassPermissions.
     let request = [
         option("exit-plan-clear-bypass", AllowAlways),

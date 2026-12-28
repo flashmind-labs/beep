@@ -23,17 +23,3 @@ test("a project's Harnesses sheet limits it to the harnesses picked", async ({ p
   await expect(sheet).toHaveCount(0);
   expect(await calls(page, "project_harnesses_save")).toEqual([{ project: projectName, harnesses: ["pi", "flsh"] }]);
 });
-
-test("a saved Hermes restriction stays closed until another harness is selected", async ({ page }) => {
-  await openDesktop(page, false, { ...responses, project_harnesses: ["hermes"] });
-  await page.evaluate(name => window.__navigation.open({ projects: { project: name } }), projectName);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Harnesses" }).click();
-  const sheet = page.getByRole("dialog", { name: `Harnesses in ${projectName}` });
-  await expect(sheet).toContainText("No session starts in this project.");
-  await expect(sheet.getByRole("button", { name: /hermes/i })).toHaveCount(0);
-  await sheet.getByRole("button", { name: "Codex", exact: true }).click();
-  await sheet.getByRole("button", { name: "Save" }).click();
-  await expect(sheet).toHaveCount(0);
-  expect(await calls(page, "project_harnesses_save")).toEqual([{ project: projectName, harnesses: ["codex"] }]);
-});

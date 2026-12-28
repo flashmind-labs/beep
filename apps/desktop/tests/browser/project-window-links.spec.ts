@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Locator } from "@playwright/test";
-import { openDesktop, projectName, showSide } from "./harness.ts";
+import { exampleSession, openDesktop, projectName, showSide } from "./harness.ts";
 
 const opened = (page: Page) => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "center_open_window").map(call => call.args.alone));
 
@@ -151,7 +151,7 @@ test("items whose project already has a window open show an open-window icon and
 });
 
 test("Cmd+Shift+N detaches the current project conversation and opens it directly in the project window", { tag: "@windows" }, async ({ page, context }, info) => {
-  const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
+  const session = exampleSession();
   const mod = info.project.name === "Windows" ? "Control" : "Meta";
 
   await openDesktop(page);

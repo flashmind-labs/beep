@@ -42,7 +42,7 @@ fn manifest(text: &str) -> Manifest {
 }
 
 #[test]
-fn the_issue_names_no_machine_path_or_log() {
+fn the_issue_names_no_machine_path_log_or_secret() {
     let m = manifest("sync stalls\nsecond line cc @someone");
     let got = issue(&m, "R-1234").expect("redaction rules build");
     let sender = m.sender.to_string();
@@ -58,10 +58,7 @@ fn the_issue_names_no_machine_path_or_log() {
     for secret in ["build-box", "gpu-box", "old-box", "/path/to/work", &sender] {
         assert!(!got.body.contains(secret), "{secret} leaked");
     }
-}
 
-#[test]
-fn the_text_is_redacted_here() {
     let got =
         issue(&manifest("token=abcdef123456789012345678"), "R-1").expect("redaction rules build");
     assert!(!got.body.contains("abcdef123456789012345678"));

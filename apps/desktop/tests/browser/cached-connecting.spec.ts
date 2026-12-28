@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Fix the build script", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
+const agent = exampleSession({ title: "Fix the build script" });
 
 test("a session drawn from what was kept says it is connecting until the first live update", async ({ page }) => {
   await openDesktop(page);

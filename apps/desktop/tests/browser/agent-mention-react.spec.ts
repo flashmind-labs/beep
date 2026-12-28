@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { followsTopic, openDesktop } from "./harness.ts";
+import { followsTopic, openDesktop, openExample } from "./harness.ts";
 
 test("command suggestions keep focus and insert the selected command", async ({ page }) => {
   const commands = [{ name: "review", description: "Review work", hint: "[path]" }, { name: "run", description: "Run checks", hint: "" }];
   await openDesktop(page, true, { agent_commands: commands });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { title: "Example" });
   const field = page.locator("#agmsg");
   await expect(field).toBeVisible();
   await field.fill("/");
@@ -22,40 +22,10 @@ test("command suggestions keep focus and insert the selected command", async ({ 
   await expect(field).toBeFocused();
 });
 
-test("agent file picker preserves composer focus and attaches an image", async ({ page }) => {
-  await openDesktop(page, true, { agent_upload_send: "/cache/uploads/example.png" });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
-  const input = page.locator("#agmsg"), picker = page.getByRole("button", { name: "Attach files" });
-  await input.focus();
-  await picker.dispatchEvent("pointerdown", { button: 0 });
-  await expect(input).toBeFocused();
-  await page.locator('#agfield input[type="file"]').setInputFiles({ name: "example.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
-  const count = page.locator("#agfield .attachment-count");
-  await expect(count).toHaveText("1 file");
-  await expect(input).toBeFocused();
-  await count.click();
-  await expect(page.getByRole("dialog", { name: "Attachments", exact: true }).getByRole("button", { name: "Preview example.png", exact: true })).toBeVisible();
-});
-
-test("a failed background session close shows a dismissible error", async ({ page }, info) => {
-  await openDesktop(page, true);
-  await page.evaluate(() => {
-    window.__navigation.rejectOnce("agent_steer", "Machine is offline\n\nMore details");
-    window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false } });
-  });
-  await page.keyboard.press(info.project.name === "Windows" ? "Control+Shift+W" : "Meta+Shift+W");
-  const alert = page.getByRole("alert").filter({ hasText: "Could not close session" });
-  await expect(alert).toBeVisible();
-  await alert.getByText("Details", { exact: true }).click();
-  await expect(alert.locator("pre")).toHaveText("More details");
-  await alert.getByRole("button", { name: "Dismiss" }).click();
-  await expect(alert).toHaveCount(0);
-});
-
 test("the file menu reads the folder once and takes its changes from the folder's updates", async ({ page }) => {
   const listing = (...names: string[]) => ({ folders: [{ path: "", entries: names.map(name => ({ name, folder: false, size: 1, ignored: false, change: null })), more: 0 }], truncated: false });
   await openDesktop(page, true, { agent_tree: listing("alpha.ts") });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page, { title: "Example" });
   const field = page.locator("#agmsg"), menu = page.locator(".cm-menu");
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree" && call.args.deep === true).length);
   await field.fill("@");

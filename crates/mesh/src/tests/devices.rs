@@ -65,24 +65,24 @@ fn an_op_from_a_stranger_is_refused() {
 }
 
 #[test]
-fn an_op_with_a_bad_signature_is_refused() {
-    let (a, b, c) = (key(), key(), key());
-    let mut mine = genesis(&a);
-    let mut theirs = mine.clone();
-    let mut op = theirs.add(&a, device(&b, "b", DeviceKind::Node)).unwrap();
-    // Same op, but the device it names is swapped after signing.
-    let forged = theirs.add(&a, device(&c, "c", DeviceKind::Node)).unwrap();
-    op.body = forged.body;
-    let merged = mine.merge(&[op]);
-    assert!(matches!(
-        merged.rejected.as_slice(),
-        [MeshError::BadSignature]
-    ));
-    assert!(!mine.is_member(b.public()) && !mine.is_member(c.public()));
-}
+fn a_signature_is_good_for_its_own_op_and_mesh_alone() {
+    {
+        let (a, b, c) = (key(), key(), key());
+        let mut mine = genesis(&a);
+        let mut theirs = mine.clone();
+        let mut op = theirs.add(&a, device(&b, "b", DeviceKind::Node)).unwrap();
+        // Same op, but the device it names is swapped after signing.
+        let forged = theirs.add(&a, device(&c, "c", DeviceKind::Node)).unwrap();
+        op.body = forged.body;
+        let merged = mine.merge(&[op]);
+        assert!(matches!(
+            merged.rejected.as_slice(),
+            [MeshError::BadSignature]
+        ));
+        assert!(!mine.is_member(b.public()) && !mine.is_member(c.public()));
+    }
 
-#[test]
-fn a_remove_signed_for_one_mesh_does_not_replay_into_another() {
+    // A removal signed for one mesh does not replay into another.
     let (a, c, b, victim) = (key(), key(), key(), key());
     let mut x = genesis(&a);
     let mut y = genesis(&c);

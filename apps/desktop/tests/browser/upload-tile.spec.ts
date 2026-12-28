@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const row = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "tile-one", agent: "codex", title: "Tiles", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false };
+const row = exampleSession({ id: "tile-one", title: "Tiles", status: "idle" });
 
 /// A red picture, so a reveal that has not reached color reads as gray.
 const red = (page: Page) => page.evaluate(() => {

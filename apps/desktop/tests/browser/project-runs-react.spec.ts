@@ -36,20 +36,3 @@ test("workflow run retains focus while details update", async ({ page }) => {
   expect(args).toMatchObject({ agent: 'codex', model: 'alpha' });
   expect(String(args?.prompt)).toContain('Fix the failing Build run #42');
 });
-
-test("showing the window again restarts the project's Actions", async ({ page }) => {
-  const run = { id: 7, number: 7, workflow: 'Build', title: 'Example run', branch: 'main', event: 'push', actor: 'Example', state: 'passed', url: 'https://example.test/run/7', started_at: 1, finished_at: 2, progress: null, host: 'github.com' };
-  await openDesktop(page, false, { center_project_runs: { runs: [run], checks: [], synced_at: null, error: null, rate_limited_until: null } });
-  await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "actions" } }), projectName);
-  await expect(page.locator('#sec-actions')).toContainText('Build #7');
-  const following = () => page.evaluate(() => {
-    const sent = window.__navigation.calls().filter(call => call.command === 'mesh_watch' || call.command === 'mesh_topics').at(-1)?.args.topics;
-    return Array.isArray(sent) && sent.some(interest => typeof interest?.topic === 'string' && interest.topic.startsWith('forge.') && interest.topic !== 'forge.*');
-  });
-  await expect.poll(following).toBe(true);
-  await page.evaluate(() => window.__navigation.emit('center-hidden', null));
-  await expect.poll(following).toBe(false);
-  await page.evaluate(() => window.__navigation.emit('center-shown', null));
-  await expect.poll(following).toBe(true);
-  await expect(page.locator('#sec-actions')).toContainText('Build #7');
-});

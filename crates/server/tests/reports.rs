@@ -151,7 +151,7 @@ async fn a_signed_report_is_stored_and_gets_a_reference() {
 }
 
 #[tokio::test]
-async fn a_report_signed_six_minutes_ago_is_refused_with_the_clock_words() {
+async fn a_late_forged_large_or_borrowed_report_is_refused() {
     let server = serve(ReportsConfig::default()).await;
     let key = SecretKey::generate();
     let body = report(key.public(), None, "late");
@@ -167,12 +167,7 @@ async fn a_report_signed_six_minutes_ago_is_refused_with_the_clock_words() {
         "This computer's clock is off by 6 minutes; set it right and send again."
     );
     assert!(server.is_empty());
-}
 
-#[tokio::test]
-async fn a_report_with_a_wrong_signature_is_refused() {
-    let server = serve(ReportsConfig::default()).await;
-    let key = SecretKey::generate();
     let other = SecretKey::generate();
     let body = report(key.public(), None, "forged");
     let post = Post {
@@ -182,23 +177,13 @@ async fn a_report_with_a_wrong_signature_is_refused() {
     let (status, _) = post.send(&server.url, body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(server.is_empty());
-}
 
-#[tokio::test]
-async fn a_body_over_the_limit_is_refused() {
-    let server = serve(ReportsConfig::default()).await;
-    let key = SecretKey::generate();
     let (status, _) = Post::by(&key)
         .send(&server.url, vec![0; MAX_BODY + 1])
         .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(server.is_empty());
-}
 
-#[tokio::test]
-async fn a_manifest_naming_another_sender_is_refused() {
-    let server = serve(ReportsConfig::default()).await;
-    let key = SecretKey::generate();
     let body = report(SecretKey::generate().public(), None, "someone else");
     let got = send(&server.url, body, &key).await.expect_err("refused");
     assert_eq!(refused(got), "The report names another sender.");

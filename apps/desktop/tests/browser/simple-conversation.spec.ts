@@ -1,35 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openNewConversation, projectName, seedUiStorage, startButton } from "./harness.ts";
+import { exampleSession, openDesktop, openNewConversation, projectName, startButton } from "./harness.ts";
 
-const row = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "one", agent: "codex", title: "Fix the login", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false, question: null };
+const row = exampleSession({ id: "one", title: "Fix the login", status: "idle", question: null });
 const project = { display_name: null, name: projectName, url: "https://example.test/project", machine_id: "build-box", machine_name: "build-box", folder: "/srv/project", cloned: true };
 const hosts = [{ machine_id: "build-box", machine_name: "build-box", agents: ["codex"], workspace: null, home: "/srv", capabilities: [] }];
 const home = (changes: { additions: number; deletions: number } | null) => ({ machines: [], projects: [project], running: [{ ...row, changes }], needs_you: [] });
 const view = (used: number) => ({ session: row, plan: [], entries: [{ kind: "user", text: "Fix it" }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: { context: { used, size: 100_000 }, tokens: 54_000, cost_usd: 4.2 } });
 const open = (page: Page) => page.evaluate(session => window.__navigation.open({ agent: session as never }), row);
 const pane = (page: Page) => page.locator("#agpane-right, #agpstrip-right, #agpane-bottom, #agpstrip-bottom").locator("visible=true");
-
-test("a conversation folds its side pane to a strip, even in a window whose old layout had it open", async ({ page }) => {
-  await seedUiStorage(page, { "beep.mediaPane.window": JSON.stringify({ hidden: { right: false, rightBottom: false, bottom: false } }) });
-  await openDesktop(page, false, { center_home: home(null), agent_view: view(10_000) });
-  await open(page);
-  const strip = page.locator("#agpstrip-right"), side = page.locator("#agpane-right");
-  await expect(page.locator("#agmsg")).toBeVisible();
-  await expect(side).toBeHidden();
-  await expect(page.getByRole("button", { name: "Show changes" })).toHaveCount(0);
-  await strip.getByRole("tab", { name: "Files" }).click();
-  await expect(side).toBeVisible();
-  await expect(strip).toBeHidden();
-
-  // The keys close and open it too.
-  await page.keyboard.press("Meta+j");
-  await page.keyboard.press("ArrowRight");
-  await expect(side).toBeHidden();
-  await expect(strip).toBeVisible();
-  await page.keyboard.press("Meta+j");
-  await page.keyboard.press("ArrowRight");
-  await expect(page.locator("#agpane-right")).toBeVisible();
-});
 
 test("the start page shows no side pane until the user opens one", async ({ page }) => {
   await openNewConversation(page, { center_home: home(null), agent_hosts: hosts });

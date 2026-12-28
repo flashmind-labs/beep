@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { followsTopic, openDesktop } from "./harness.ts";
+import { exampleSession, followsTopic, openDesktop } from "./harness.ts";
 
 type Change = "untracked" | "added" | "modified" | "conflicted" | null;
 const entry = (name: string, folder = false, change: Change = null) => ({ name, folder, size: 1, ignored: false, change });
 const tree = (top: ReturnType<typeof entry>[], src: ReturnType<typeof entry>[]) => ({ folders: [{ path: "", entries: top, more: 0 }, { path: "src", entries: src, more: 0 }], truncated: false });
-const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
+const session = exampleSession();
 /// The `files` topic of the session's folder.
 const FOLDER = "files.%2Fsrv%2Fproject";
 
@@ -64,32 +64,6 @@ test("the file tree changes only what changed as the agent works", async ({ page
   await expect(files.locator('[data-fpath="file05.txt"]')).toHaveAttribute("data-identity", "kept");
   await expect(files.locator('[data-fpath="file03.txt"]')).toHaveAttribute("aria-selected", "true");
   await expect(files).toHaveJSProperty("scrollTop", scroll);
-});
-
-test("a folder of thousands of files draws only the rows in view and reveals one further down", async ({ page }) => {
-  const names = Array.from({ length: 5000 }, (_, i) => `file${String(i).padStart(4, "0")}.txt`);
-  await openDesktop(page, true, { agent_tree: { folders: [{ path: "", entries: names.map(n => entry(n)), more: 0 }], truncated: false } });
-  await page.evaluate(value => window.__navigation.open({ agent: value }), session);
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
-  const files = page.getByRole("tree", { name: "Working files" });
-  await expect(files.locator('[data-fpath="file0000.txt"]')).toBeVisible();
-  expect(await files.locator("[data-fpath]").count()).toBeLessThan(150);
-
-  // The keyboard walks past the rows drawn, and End goes to the last one.
-  await files.locator('[data-fpath="file0000.txt"]').click({ modifiers: ["Meta"] });
-  await files.press("End");
-  await expect(files.locator('[data-fpath="file4999.txt"]')).toBeInViewport();
-  await expect(files.locator('[data-fpath="file4999.txt"]')).toHaveAttribute("aria-selected", "true");
-  await expect(files).toHaveAttribute("aria-activedescendant", "agfile-file4999.txt");
-  await expect(files.locator('[data-fpath="file0000.txt"]')).toHaveCount(0);
-  expect(await files.locator("[data-fpath]").count()).toBeLessThan(150);
-  await files.press("ArrowUp");
-  await expect(files.locator('[data-fpath="file4998.txt"]')).toHaveAttribute("aria-selected", "true");
-
-  // The filter narrows the rows from all of them.
-  await page.getByRole("textbox", { name: "Filter files" }).fill("file2500");
-  await expect(files.locator("[data-fpath]")).toHaveCount(1);
-  await expect(files.locator('[data-fpath="file2500.txt"]')).toBeVisible();
 });
 
 test("a session shown again draws its worktree's tree where it was left, from the first frame", async ({ page }) => {

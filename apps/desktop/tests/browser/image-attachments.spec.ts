@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Image detail", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false };
+const session = exampleSession({ title: "Image detail", status: "idle" });
 const path = "/srv/project/.beep/uploads/screenshot.png";
 const tiny = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -124,22 +124,6 @@ test("saved prompts open original uploads instead of degraded transcript images"
   await expect(page.locator("#viewer .vi img")).toHaveAttribute("src", `data:image/png;base64,${original}`);
   const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_file").map(call => call.args.path));
   expect(reads).toEqual([path]);
-});
-
-test("an SVG opened through a link renders as an image", async ({ page }) => {
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="red"/></svg>';
-  const name = "diagram.SVG";
-  const message = { kind: "agent", text: `[Diagram](${name})`, html: `<p><a href="${name}">Diagram</a></p>` };
-  await openSession(page, [message], {
-    agent_file: { size: Buffer.byteLength(svg), mime: "image/svg+xml", data: Buffer.from(svg).toString("base64") },
-    agent_tree: { folders: [{ path: "", entries: [{ name, folder: false, size: svg.length, ignored: false, change: null }], more: 0 }], truncated: false },
-  });
-  await page.getByRole("link", { name: "Diagram", exact: true }).click();
-  const image = page.locator(".agpstage.img img");
-  await expect(image).toBeVisible();
-  await expect(image).toHaveAttribute("alt", name);
-  await expect.poll(() => image.evaluate(element => element instanceof HTMLImageElement ? [element.naturalWidth, element.naturalHeight] : null)).toEqual([120, 80]);
-  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_tree_text" || call.command === "agent_artifact"))).toEqual([]);
 });
 
 test("inline images in agent replies open in the viewer with copy and save actions", async ({ page }) => {

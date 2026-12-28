@@ -1,16 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 test("Open in Zed reports a launch failure in the Codex session", async ({ page }) => {
   await openDesktop(page, true, {
     editors: [{ id: "zed", name: "Zed" }],
     session_folder_here: "/srv/project",
   });
-  await page.evaluate(() => window.__navigation.open({ agent: {
-    kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex",
-    title: "First notification", cwd: "/srv/project", status: "working", doing: null,
-    started_at: 1, last_activity: 1, external: false,
-  } }));
+  await openExample(page, { title: "First notification" });
 
   await page.evaluate(() => window.__navigation.rejectOnce("open_in_editor", "Cannot launch application"));
 

@@ -96,7 +96,7 @@ fn cost(report: &SessionSpend) -> f64 {
 }
 
 #[test]
-fn a_pass_reports_every_agents_sessions_once_each() {
+fn every_session_is_reported_once_and_again_only_when_it_changed() {
     let fixture = fixture();
     let spend = Spend::at(fixture.roots.clone(), fixture.ledger.clone());
     let mut heard = Heard::default();
@@ -130,14 +130,6 @@ fn a_pass_reports_every_agents_sessions_once_each() {
     assert!((cost(sessions["p1"]) - 0.5).abs() < 1e-9);
     // The newest first.
     assert_eq!(reports[0].hours[0].hour, 1_793_692_800);
-}
-
-#[test]
-fn only_changed_sessions_go_again_and_a_restart_reads_nothing_twice() {
-    let fixture = fixture();
-    let spend = Spend::at(fixture.roots.clone(), fixture.ledger.clone());
-    let mut heard = Heard::default();
-    spend.pass(NOW, &mut heard);
 
     assert!(spend.pass(NOW, &mut heard).is_empty(), "nothing changed");
 

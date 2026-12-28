@@ -20,7 +20,7 @@
 
 import { EMPTY } from "../../src/stores/settings/flsh-state.ts";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop, openStartForm, projectName, seedUiStorage, showSide } from "./harness.ts";
+import { exampleSession, openDesktop, openStartForm, projectName, seedUiStorage, showSide } from "./harness.ts";
 import { audit, auditing } from "./ui-audit.ts";
 
 /// The frozen wall clock every state renders at.
@@ -49,7 +49,7 @@ const projects = [project(projectName), project("example/gadget"), project("tool
 const running = [agentRow("notice-one", "Fix the login redirect", "working", 30_000, "/srv/example/widget"), agentRow("notice-two", "Update the changelog", "idle", 600_000, "/srv/example/gadget")];
 const home = { machines: [machine("build-box", "build-box", true, 2), machine("test-box", "test-box", false, 0)], projects, running, needs_you: [] };
 
-const session = { kind: "agent", machine_id: machineId, machine_name: machineId, id: "notice-one", agent: "codex", title: "Fix the login redirect", cwd: folder, status: "working", doing: null, started_at: NOW - 7_200_000, last_activity: NOW - 30_000, external: false };
+const session = exampleSession({ machine_id: machineId, machine_name: machineId, title: "Fix the login redirect", cwd: folder, started_at: NOW - 7_200_000, last_activity: NOW - 30_000 });
 const transcript = [
   { kind: "user", text: "The login page redirects to a blank page after sign in. Find out why and fix it." },
   { kind: "tool", text: "Read: src/login.ts [completed]" },

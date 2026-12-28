@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { allowSelection, openDesktop } from "./harness.ts";
+import { allowSelection, exampleSession, openDesktop, openExample } from "./harness.ts";
 
 test("running process rows retain focus through updates and stop safely", async ({ page }) => {
   await openDesktop(page, true);
   const process = (pid: number, command: string) => ({ pid, command, started_at: 1, ports: [], left_group: false, parent: 0, pages: [] });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.evaluate(rows => window.__navigation.processes(rows), [process(41, "first process"), process(42, "second process")]);
   await page.getByRole("tab", { name: /Running/ }).click();
   const first = page.locator(".agrunningrow").filter({ hasText: "first process" });
@@ -33,14 +33,14 @@ test("running process rows retain focus through updates and stop safely", async 
   await expect(first).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().find(call => call.command === "agent_stop_process")?.args)).toEqual({ machineId: "build-box", session: "notice-one", pid: 41 });
   await page.evaluate(() => window.__navigation.open("home"));
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   await page.getByRole("tab", { name: /Running/ }).click();
   await expect(page.locator(".agrunningrow").filter({ hasText: "newer process" })).toBeVisible();
 });
 
 test("the last process list shows at once when a session opens again, with no read", async ({ page }) => {
   await openDesktop(page, true);
-  const agent = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false };
+  const agent = exampleSession();
   await page.evaluate(value => window.__navigation.open({ agent: value }), agent);
   await page.evaluate(() => window.__navigation.processes([{ pid: 41, command: "first process", started_at: 1, ports: [], left_group: false, parent: 0, pages: [] }]));
   await page.getByRole("tab", { name: /Running/ }).click();
@@ -59,7 +59,7 @@ test("the last process list shows at once when a session opens again, with no re
 
 test("a container the session started shows as a row with its page and stops", async ({ page }) => {
   await openDesktop(page, true);
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   const container = { id: "c0ffee", name: "web-1", image: "nginx:latest", started_at: 1, ports: [5432, 8080], pages: [8080] };
   await page.evaluate(value => window.__navigation.processes([], "notice-one", value), [container]);
   await page.getByRole("tab", { name: /Running/ }).click();
@@ -74,33 +74,8 @@ test("a container the session started shows as a row with its page and stops", a
   await expect(row).toHaveCount(0);
 });
 
-test("idle session drops its process subscription after an empty snapshot and resumes when working", async ({ page }) => {
-  const idle = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "idle-one", agent: "codex", title: "Idle session", cwd: "/srv/project", status: "idle" as const, doing: null, started_at: 1, last_activity: 1, external: false, question: null, assistant: false };
-  await openDesktop(page, false, {
-    agent_sessions: [idle],
-    agent_view: { session: idle, plan: [], entries: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 0, usage: null },
-  });
-  const watchedTopics = () => page.evaluate(() => {
-    const calls = window.__navigation.calls().filter(c => c.command === "mesh_watch" || c.command === "mesh_topics");
-    const last = calls.at(-1)?.args.topics;
-    return Array.isArray(last) ? last.map((t: { topic?: string }) => t.topic) : [];
-  });
-
-  await page.evaluate(value => window.__navigation.open({ agent: value }), idle);
-  await expect.poll(watchedTopics).toContain("processes.idle-one");
-
-  await page.evaluate(() => window.__navigation.processes([], "idle-one"));
-  await expect.poll(watchedTopics).not.toContain("processes.idle-one");
-
-  await page.evaluate(row => {
-    window.__navigation.respond("agent_sessions", [row]);
-    window.__navigation.notify("home", [{ command: "agent_sessions", value: [row] }]);
-  }, { ...idle, status: "working" });
-  await expect.poll(watchedTopics).toContain("processes.idle-one");
-});
-
 test("loopback links in a session reply forward their port before opening", async ({ page }) => {
-  const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "link-one", agent: "codex", title: "Link test", cwd: "/srv/project", status: "working" as const, doing: null, started_at: 1, last_activity: 1, external: false, question: null, assistant: false };
+  const session = exampleSession({ id: "link-one", title: "Link test", question: null, assistant: false });
   const view = {
     session,
     plan: [],

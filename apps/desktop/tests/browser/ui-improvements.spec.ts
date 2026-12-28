@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, showSide } from "./harness.ts";
+import { exampleSession, openDesktop, showSide } from "./harness.ts";
 
 const machineId = "build-box";
 const machine = { id: machineId, name: machineId, online: true, can_host: true, seen_at: 1_000, version: "0.9.0", env: null, apps: [], gpus: [], capabilities: [], agents: 2, stats: null };
@@ -42,12 +42,7 @@ test("Home Review deck expands inline wide, loads the full last reply, and colla
     reply_html: "Short preview snippet that cuts off", changes: { additions: 12, deletions: 4 },
     started_at: 1_000, last_activity: 3_000, external: false, question: null,
   };
-  const second = {
-    kind: "agent", machine_id: machineId, machine_name: machineId, id: "idle-two", agent: "claude",
-    title: "Tighten cache eviction", cwd: project.folder, status: "idle", doing: null,
-    reply_html: "Second short preview", changes: null,
-    started_at: 1_000, last_activity: 2_000, external: false, question: null,
-  };
+  const second = exampleSession({ machine_id: machineId, machine_name: machineId, id: "idle-two", agent: "claude", title: "Tighten cache eviction", cwd: project.folder, status: "idle", reply_html: "Second short preview", changes: null, started_at: 1_000, last_activity: 2_000, question: null });
   const viewOne = {
     session: first, plan: [], error: null, earlier: 0, queued: 0, queued_messages: [], turns: 1, usage: null,
     entries: [
@@ -104,7 +99,7 @@ test("Home Review deck expands inline wide, loads the full last reply, and colla
 
 test("Open beside mounts a second session in the right dock and sends messages", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const first = { kind: "agent", machine_id: machineId, machine_name: machineId, id: "sess-a", agent: "codex", title: "Primary session", cwd: project.folder, status: "idle", doing: null, started_at: 1_000, last_activity: Date.now(), external: false, question: null, assistant: false, persona: null };
+  const first = exampleSession({ machine_id: machineId, machine_name: machineId, id: "sess-a", title: "Primary session", cwd: project.folder, status: "idle", started_at: 1_000, last_activity: Date.now(), question: null, assistant: false, persona: null });
   const second = { ...first, id: "sess-b", title: "Secondary session", agent: "claude" };
   const viewA = { session: first, plan: [], entries: [{ kind: "agent", text: "Primary ready." }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };
   const viewB = { session: second, plan: [], entries: [{ kind: "agent", text: "Secondary output here." }], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };

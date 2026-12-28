@@ -37,6 +37,21 @@ export function pdfFixture() {
   return Buffer.from(pdf + `xref\n0 7\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`).toString("base64");
 }
 
+const running = {
+  kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session",
+  cwd: "/srv/project", status: "working" as const, doing: null, started_at: 1, last_activity: 1, external: false,
+};
+
+/// A running session as the window opens it, with `over` for what a test cares about.
+export function exampleSession(): typeof running;
+export function exampleSession<const T extends object>(over: T): Omit<typeof running, keyof T> & T;
+export function exampleSession(over: object = {}) {
+  return { ...running, ...over };
+}
+
+/// Opens the session `exampleSession` makes.
+export const openExample = (page: Page, over: object = {}) => page.evaluate(agent => window.__navigation.open({ agent }), exampleSession(over));
+
 /// Opens the page as the phone app does.
 export const asPhone = (page: Page) => page.addInitScript(() => { Reflect.set(window, "__BEEP_PHONE__", true); });
 
@@ -192,14 +207,6 @@ export async function pushHome(page: Page, home: { projects: unknown[] } = { ...
   const next = { ...home, projects: [...home.projects, { ...project, name: sentinel, folder: "/srv/sentinel" }] };
   await page.evaluate(value => { window.__navigation.respond("center_home", value); window.__navigation.notify("home"); }, next);
   await expect(page.locator("#side .cc-grp.projects").getByRole("button", { name: sentinel, exact: true })).toBeVisible();
-}
-
-/// Pushes the projects pinned to the top and waits until the sidebar lists them.
-export async function pushPinned(page: Page, names: string[]): Promise<void> {
-  await page.evaluate(value => { window.__navigation.respond("projects_on_top", value); window.__navigation.notify("projects"); }, names);
-  await page.evaluate(() => new Promise(drawn => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-  const listed = page.locator("#side .cc-grp.pinned .cc-chat .tt");
-  await expect.poll(async () => (await listed.allTextContents()).sort()).toEqual([...names].sort());
 }
 
 /// Collects the page's uncaught errors and console errors, without known browser warnings.

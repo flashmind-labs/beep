@@ -8,7 +8,7 @@ async function settings(page: Page, section: string) {
   return sheet;
 }
 
-test("Settings offers only what a browser can do", async ({ page }) => {
+test("Settings and a session offer only what a browser can do", async ({ page }) => {
   await openWeb(page, { settings: { name: "web-box", version: "0.1.0", autostart: false, agent_notices: true, forge_notices: true, save_folder: "/data/cache/downloads", node_auto_update: true } });
   const sheet = await settings(page, "General");
   await expect(sheet.getByRole("switch", { name: "Coding agent notifications" })).toBeVisible();
@@ -17,6 +17,11 @@ test("Settings offers only what a browser can do", async ({ page }) => {
   await expect(sheet.getByText("Beep web 0.1.0").first()).toBeVisible();
   await expect(sheet).not.toContainText(/syncthing|this computer|beep desktop/i);
   await expect(page.locator("#side").getByRole("button", { name: "Voice" })).toHaveCount(0);
+
+  await page.evaluate(agent => window.__navigation.open({ agent }), session);
+  await expect(page.locator("#agpane-right")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Dictate|^Voice$/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Open in/ })).toHaveCount(0);
   expect(await deskOnly(page)).toEqual([]);
 });
 
@@ -44,30 +49,23 @@ test("Settings lists the open logins and ends one, and logs out", async ({ page 
   expect(sent).toContain("DELETE /api/sessions/2");
 });
 
-test("a session has no dictation, voice or editor", async ({ page }) => {
+test("the browser's own shortcuts are left to it", async ({ page }) => {
   await openWeb(page);
   await page.evaluate(agent => window.__navigation.open({ agent }), session);
   await expect(page.locator("#agpane-right")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Dictate|^Voice$/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /^Open in/ })).toHaveCount(0);
-  expect(await deskOnly(page)).toEqual([]);
-});
+  await page.evaluate(() => window.addEventListener("keydown", e => { if (e.key !== "Meta") Reflect.set(window, "taken", e.defaultPrevented); }));
 
-for (const key of ["Meta+w", "Meta+t", "Meta+n", "Meta+2"]) {
-  test(`${key} is left to the browser`, async ({ page }) => {
-    await openWeb(page);
-    await page.evaluate(agent => window.__navigation.open({ agent }), session);
-    await expect(page.locator("#agpane-right")).toBeVisible();
-    await page.evaluate(() => window.addEventListener("keydown", e => { if (e.key !== "Meta") Reflect.set(window, "taken", e.defaultPrevented); }));
+  for (const key of ["Meta+w", "Meta+t", "Meta+n", "Meta+2"]) {
+    await page.evaluate(() => Reflect.set(window, "taken", null));
     const before = await page.evaluate(() => window.__navigation.calls().length);
     await page.keyboard.press(key);
-    expect(await page.evaluate(() => Reflect.get(window, "taken"))).not.toBe(true);
+    expect(await page.evaluate(() => Reflect.get(window, "taken")), key).not.toBe(true);
     const after = await page.evaluate(n => window.__navigation.calls().slice(n).map(call => call.command), before);
-    expect(after.filter(command => command === "terminal_open" || command === "center_close_window")).toEqual([]);
+    expect(after.filter(command => command === "terminal_open" || command === "center_close_window"), key).toEqual([]);
     await expect(page.locator("#agconv")).toBeVisible();
     await expect(page.locator(".agtab-key")).toHaveCount(0);
-  });
-}
+  }
+});
 
 test.describe("in a phone's browser", () => {
   test.use({ userAgent: PHONE_AGENT, viewport: { width: 390, height: 844 }, hasTouch: true });

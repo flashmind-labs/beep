@@ -216,34 +216,38 @@ mod agents {
         }
 
         #[test]
-        fn agent_images_over_the_limits_are_refused() {
+        fn agent_images_over_the_limits_or_of_other_types_are_refused() {
             let six: Vec<Upload> = (0..6)
                 .map(|_| image("a.png", "image/png", png(10)))
                 .collect();
             assert_eq!(check_agent_images(&six), Ok(()));
-
-            let big = [image("big.png", "image/png", png(MAX_AGENT_IMAGE + 1))];
-            let error = check_agent_images(&big).unwrap_err().to_string();
-            assert!(error.contains("big.png is over 5 MB"), "{error}");
             let at_limit = [image("ok.png", "image/png", png(MAX_AGENT_IMAGE))];
             assert_eq!(check_agent_images(&at_limit), Ok(()));
 
-            let two = [
-                image("a.png", "image/png", png(4 << 20)),
-                image("b.png", "image/png", png(4 << 20)),
-            ];
-            let error = check_agent_images(&two).unwrap_err().to_string();
-            assert!(error.contains("over 7 MB together"), "{error}");
-        }
-
-        #[test]
-        fn agent_images_of_other_types_are_refused() {
-            let svg = [image("a.svg", "image/svg+xml", b"<svg/>".to_vec())];
-            let error = check_agent_images(&svg).unwrap_err().to_string();
-            assert!(error.contains("a.svg is not a PNG"), "{error}");
-            let lying = [image("a.png", "image/png", vec![0xff, 0xd8, 0xff])];
-            let error = check_agent_images(&lying).unwrap_err().to_string();
-            assert!(error.contains("not the image/png it says"), "{error}");
+            for (images, why) in [
+                (
+                    vec![image("big.png", "image/png", png(MAX_AGENT_IMAGE + 1))],
+                    "big.png is over 5 MB",
+                ),
+                (
+                    vec![
+                        image("a.png", "image/png", png(4 << 20)),
+                        image("b.png", "image/png", png(4 << 20)),
+                    ],
+                    "over 7 MB together",
+                ),
+                (
+                    vec![image("a.svg", "image/svg+xml", b"<svg/>".to_vec())],
+                    "a.svg is not a PNG",
+                ),
+                (
+                    vec![image("a.png", "image/png", vec![0xff, 0xd8, 0xff])],
+                    "not the image/png it says",
+                ),
+            ] {
+                let error = check_agent_images(&images).unwrap_err().to_string();
+                assert!(error.contains(why), "{error}");
+            }
         }
     }
 }

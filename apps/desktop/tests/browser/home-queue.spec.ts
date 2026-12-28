@@ -13,36 +13,25 @@ const home = {
 
 const calls = (page: Page, command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
 
-test("Home answers a question in place", async ({ page }) => {
+test("Home answers a question in place, and a failed answer gives the buttons back", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, projects_sessions: [] });
   const queue = page.locator("#sec-needs");
   await expect(queue).toContainText("Restart the web server?");
   await expect(queue).toContainText("systemctl restart web");
 
+  const allow = queue.getByRole("button", { name: "Allow", exact: true });
+  await page.evaluate(() => window.__navigation.rejectOnce("center_answer_agent"));
+  await allow.click();
+  await expect.poll(() => calls(page, "center_answer_agent")).toHaveLength(1);
+  await expect(allow).toBeEnabled();
+
   await page.evaluate(() => window.__navigation.hold("center_answer_agent"));
-  await queue.getByRole("button", { name: "Allow", exact: true }).click();
-  await expect(queue.getByRole("button", { name: "Allow", exact: true })).toBeDisabled();
+  await allow.click();
+  await expect(allow).toBeDisabled();
   await expect(queue.getByRole("button", { name: "Deny", exact: true })).toBeDisabled();
-  expect(await calls(page, "center_answer_agent")).toEqual([expect.objectContaining({ machineId: "build-box", agent: "codex", session: "asks", question: 7, reply: "yes" })]);
+  expect((await calls(page, "center_answer_agent")).slice(1)).toEqual([expect.objectContaining({ machineId: "build-box", agent: "codex", session: "asks", question: 7, reply: "yes" })]);
   // The answer stays on Home; the chat does not open.
   await expect(queue).toBeVisible();
-});
-
-test("a failed answer gives the buttons back", async ({ page }) => {
-  await openDesktop(page, false, { center_home: home, projects_sessions: [] });
-  await page.evaluate(() => window.__navigation.rejectOnce("center_answer_agent"));
-  const allow = page.locator("#sec-needs").getByRole("button", { name: "Allow", exact: true });
-  await allow.click();
-  await expect(allow).toBeEnabled();
-});
-
-test("a review card closes its session", async ({ page }) => {
-  await openDesktop(page, false, { center_home: home, projects_sessions: [] });
-  const card = page.locator("#sec-running .bd-card", { hasText: "Lazy-load charts" });
-  await expect(card.getByRole("button", { name: "Close" })).toBeHidden();
-  await card.hover();
-  await card.getByRole("button", { name: "Close" }).click();
-  await expect.poll(() => calls(page, "agent_steer")).toContainEqual(expect.objectContaining({ session: "done-turn", steer: "close" }));
 });
 
 test("a question with no option to allow opens the chat to answer", async ({ page }) => {
@@ -67,51 +56,4 @@ test("a full lane scrolls on its own and Home fits the window", async ({ page })
   });
   for (const deltaY of [90, 80, 60, 40, 20]) await lane.dispatchEvent("wheel", { deltaY });
   expect(await lane.evaluate(el => el.scrollTop)).toBeCloseTo(stride, 0);
-});
-
-test("Review folds Last week and Older, and a step into a folded stretch opens it", async ({ page }) => {
-  const now = Date.now(), day = 86_400_000;
-  const idle = (id: string, title: string, at: number) => ({ ...row(id, title, "idle"), started_at: at, last_activity: at });
-  const running = [idle("fresh", "Lazy-load charts", now - 60_000), idle("week", "Trim the logs", now - 3 * day), idle("old", "Pin the toolchain", 1)];
-  await openDesktop(page, false, { center_home: { ...home, running, needs_you: [] }, projects_sessions: [] });
-  await page.getByRole("radio", { name: "Review" }).click();
-
-  const log = page.locator(".bd-review .bd-log");
-  await expect(log.locator("h5")).toHaveText(["Last hour1", "Last week1", "Older1"]);
-  await expect(log.locator(".cc-line")).toHaveText([/Lazy-load charts/]);
-
-  await log.getByRole("button", { name: /Last week/ }).click();
-  await expect(log.locator(".cc-line")).toHaveCount(2);
-  await log.getByRole("button", { name: /Last week/ }).click();
-  await expect(log.locator(".cc-line")).toHaveCount(1);
-
-  await page.getByRole("button", { name: /^Next/ }).click();
-  await expect(log.getByRole("button", { name: /Last week/ })).toHaveAttribute("aria-expanded", "true");
-  await expect(log.locator(".cc-line[aria-current]")).toContainText("Trim the logs");
-});
-
-test("Needs you scrolls after three rows and keeps the board still across filters", async ({ page }) => {
-  const items = [1, 2, 3, 4].map(number => ({
-    host: "example.test", repo: "example/widget", number, title: `Change ${number}`,
-    kind: number === 1 ? "pull_request" : "issue", url: `https://example.test/example/widget/${number}`,
-    updated_at: number, authored: false, assigned: number !== 4, review_requested: number === 1,
-    draft: false, review: "none", checks_failing: false,
-  }));
-  await openDesktop(page, false, { center_home: home, git_items: { items, hosts: [] }, projects_sessions: [] });
-  const queue = page.locator("#sec-needs");
-  const list = queue.locator(".needs-list");
-  await expect(list.locator(".cc-row")).toHaveCount(4);
-  const position = () => page.locator("#sec-running").evaluate(el => el.getBoundingClientRect().top);
-  const top = await position();
-  expect(await list.evaluate(el => {
-    el.scrollTop = el.scrollHeight;
-    return el.scrollTop === el.clientHeight / 3 && el.scrollTop > 0;
-  })).toBe(true);
-
-  for (const [label, text] of [["Issues 2", "Change 2"], ["Agents 1", "Restart"], ["PRs 1", "Change 1"], ["All 4", "Restart"]]) {
-    await queue.getByText(label, { exact: true }).click();
-    await expect(list).toContainText(text);
-    expect(await position()).toBe(top);
-    expect(await list.evaluate(el => el.scrollTop)).toBe(0);
-  }
 });

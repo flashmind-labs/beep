@@ -1,24 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
-const parent = {
-  kind: "agent" as const,
-  machine_id: "build-box",
-  machine_name: "build-box",
-  id: "parent-one",
-  agent: "agy",
-  title: "Parent session",
-  cwd: "/srv/project",
-  status: "working" as "working" | "idle",
-  doing: "Running subagents",
-  started_at: 10,
-  last_activity: 20,
-  external: false,
-  question: null,
-  subagents: 2,
-};
+const parent = exampleSession({ id: "parent-one", agent: "agy", title: "Parent session", status: "working" as "working" | "idle", doing: "Running subagents", started_at: 10, last_activity: 20, question: null, subagents: 2 });
 
 const childSession = {
   ...parent,

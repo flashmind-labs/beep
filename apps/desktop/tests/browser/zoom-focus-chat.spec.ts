@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { openDesktop, openExample } from "./harness.ts";
 
 // The script the app puts at the start of every HTML page it serves.
 const paneScript = readFileSync(new URL("../../../../crates/app/src/agents/preview-script.html", import.meta.url), "utf8");
@@ -15,8 +15,7 @@ async function openPreview(page: Page, html: string, replies: Record<string, unk
     body: paneScript + (route.request().url() === src ? html : "<p>Next page</p>"),
   }));
   await openDesktop(page, true, { agent_artifact: { kind: "html", size: html.length, src }, ...replies });
-  await page.evaluate(() => window.__navigation.open({ agent: { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex",
-    title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } }));
+  await openExample(page);
   const tab = page.getByRole("tab", { name: /^page.html Close/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".agartframe")).toBeVisible();

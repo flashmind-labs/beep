@@ -246,7 +246,7 @@ fn assert_sandboxed(headers: &HeaderMap) {
 }
 
 #[tokio::test]
-async fn a_preview_carries_the_sandbox_policy() {
+async fn a_preview_is_sandboxed_and_ends_with_its_session() {
     let mut web = Web::start().await;
     let src = web.artifact().await;
     assert!(src.starts_with("/preview/"), "{src}");
@@ -282,29 +282,9 @@ async fn a_preview_carries_the_sandbox_policy() {
         .send(reqwest::Method::GET, &src, &at, "", None)
         .await;
     assert_eq!(answer.status, 421, "{answer:?}");
-}
 
-#[tokio::test]
-async fn a_preview_ends_with_its_session() {
-    let mut web = Web::start().await;
-    let src = web.artifact().await;
-    assert_eq!(web.get(&src, "").await.status, 200);
-
-    let out = web
-        .browser
-        .post("/api/logout", &web.cookie, json!({}))
-        .await;
-    assert_eq!(out.status, 204, "{out:?}");
-
-    assert_eq!(web.get(&src, "").await.status, 404);
-}
-
-/// The app's policy runs any script of its host, so no page of the app's own gets a preview's
-/// files as one. The sandboxed page's requests are foreign, and keep working.
-#[tokio::test]
-async fn the_apps_own_pages_get_a_preview_in_a_frame_alone() {
-    let mut web = Web::start().await;
-    let src = web.artifact().await;
+    // The app's policy runs any script of its host, so no page of the app's own gets a
+    // preview's files as one. The sandboxed page's requests are foreign, and keep working.
     let at = web.browser.local();
 
     for (from, to, status) in [
@@ -326,10 +306,20 @@ async fn the_apps_own_pages_get_a_preview_in_a_frame_alone() {
         let answer = request.send().await.expect("an answer");
         assert_eq!(answer.status(), status, "{from:?} {to}");
     }
+
+    assert_eq!(web.get(&src, "").await.status, 200);
+
+    let out = web
+        .browser
+        .post("/api/logout", &web.cookie, json!({}))
+        .await;
+    assert_eq!(out.status, 204, "{out:?}");
+
+    assert_eq!(web.get(&src, "").await.status, 404);
 }
 
 #[tokio::test]
-async fn a_download_is_an_attachment() {
+async fn a_saved_file_goes_to_its_own_session_alone_as_an_attachment() {
     let mut web = Web::start().await;
     let url = web.saved("build \"é", "a line\n").await;
 
@@ -356,11 +346,8 @@ async fn a_download_is_an_attachment() {
     assert_eq!(header_of(&answer.headers, "content-length"), "7");
     let saves = web.root.path().join("data/cache/downloads");
     assert_eq!(std::fs::read_dir(saves).expect("the folder").count(), 0);
-}
 
-#[tokio::test]
-async fn another_session_cannot_use_it() {
-    let mut web = Web::start().await;
+    // Another session cannot use it.
     let url = web.saved("build-box", "a line").await;
     let other = web
         .browser
@@ -372,13 +359,9 @@ async fn another_session_cannot_use_it() {
     assert_eq!(web.get(&url, "").await.status, 401);
     // Neither spent it.
     assert_eq!(web.get(&url, &web.cookie).await.status, 200);
-}
 
-/// WebKit sends the session's cookie with what a sandboxed page of the same host asks for,
-/// and what such a request says of itself is all that tells it from the app's.
-#[tokio::test]
-async fn what_a_preview_asks_is_refused_with_the_cookie_too() {
-    let mut web = Web::start().await;
+    // WebKit sends the session's cookie with what a sandboxed page of the same host asks for,
+    // and what such a request says of itself is all that tells it from the app's.
     let url = web.saved("build-box", "a line").await;
     let at = web.browser.local();
 

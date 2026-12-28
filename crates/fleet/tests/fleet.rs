@@ -676,7 +676,7 @@ async fn github() -> String {
 }
 
 #[tokio::test]
-async fn a_saved_github_token_reaches_every_node_and_no_log() {
+async fn a_saved_github_token_reaches_every_node_and_no_log_and_a_removed_one_leaves_them() {
     let lines = logged();
     let f = fleet().await;
     let api = github().await;
@@ -726,6 +726,17 @@ async fn a_saved_github_token_reaches_every_node_and_no_log() {
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].default);
     assert_eq!(accounts[0].orgs, ["acme"]);
+
+    studio
+        .remove_credential(&saved.id)
+        .await
+        .expect("it is removed");
+    until(&f.build.mesh, |m| m.scan("credential/").is_empty()).await;
+    assert!(studio.credentials().is_empty());
+    studio
+        .remove_credential(&saved.id)
+        .await
+        .expect_err("it is gone");
 
     for line in lines.lock().expect("log").iter() {
         assert!(!line.contains(SECRET), "{line}");
@@ -1227,28 +1238,6 @@ async fn a_bad_key_does_not_stop_the_others_and_a_replaced_key_is_not_imported_b
         .await
         .expect("imports");
     assert_eq!(again, vec![(ApiKey::Mistral, Imported::Removed)]);
-}
-
-#[tokio::test]
-async fn a_removed_token_leaves_every_node() {
-    let f = fleet().await;
-    let api = github().await;
-    let studio = desk(&f.studio, &[]).await.github_api(&api);
-    let saved = studio
-        .save_credential(&Service::GitHub, &SecretText::new(SECRET))
-        .await
-        .expect("the token is saved");
-    until(&f.build.mesh, |m| m.scan("credential/").len() == 2).await;
-    studio
-        .remove_credential(&saved.id)
-        .await
-        .expect("it is removed");
-    until(&f.build.mesh, |m| m.scan("credential/").is_empty()).await;
-    assert!(studio.credentials().is_empty());
-    studio
-        .remove_credential(&saved.id)
-        .await
-        .expect_err("it is gone");
 }
 
 #[tokio::test]
@@ -2986,6 +2975,10 @@ async fn a_project_two_devices_sync_is_added_with_its_files() {
     f.synced(WIDGET).await;
     let desk = f.desk(&web_node()).await;
 
+    // One it had before is not added again.
+    let had = BTreeSet::from([WIDGET.to_owned()]);
+    assert!(desk.synced_elsewhere(&had).await.expect("read").is_empty());
+
     let candidates = desk.synced_elsewhere(&BTreeSet::new()).await.expect("read");
     let [candidate] = candidates.as_slice() else {
         panic!("{} candidates", candidates.len());
@@ -3024,17 +3017,6 @@ async fn a_folder_with_files_is_left_alone() {
         !ran.iter().any(|command| command.contains("mkdir")),
         "{ran:?}"
     );
-}
-
-#[tokio::test]
-async fn a_project_in_had_is_not_added() {
-    let f = adding().await;
-    f.synced(WIDGET).await;
-    let desk = f.desk(&web_node()).await;
-
-    let had = BTreeSet::from([WIDGET.to_owned()]);
-
-    assert!(desk.synced_elsewhere(&had).await.expect("read").is_empty());
 }
 
 #[tokio::test]

@@ -66,20 +66,6 @@ class ReleaseNotes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 freeze(path, "0.4.0")
 
-    def test_patch_requires_pending_notes_and_does_not_repeat_history(self):
-        published = "# Changelog\n\n## [0.2.1] - 2026-01-01\n\n### Fixed\n\n- App: previous fix.\n"
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = app_tree(Path(directory), published, {})
-            with self.assertRaises(ValueError):
-                freeze(path, "0.2.2")
-            self.assertEqual(path.read_text(), published)
-
-            pending = path.parent / "unreleased/app/fix.md"
-            pending.write_text("### Fixed\n\n- App: pending fix.\n")
-            freeze(path, "0.2.2")
-            self.assertEqual(notes(path.read_text(), "0.2.2"), "### Fixed\n\n- App: pending fix.")
-
     def test_minor_all_preflight_accepts_only_published_patch_notes(self):
         import release
 
@@ -127,11 +113,10 @@ class ReleaseNotes(unittest.TestCase):
                 freeze(path, "0.2.1")
             self.assertEqual(path.read_text(), released)
 
-    def test_first_release_goes_after_the_intro(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = app_tree(Path(directory), "# Changelog\n\nIntro.\n", {"x.md": "### Added\n\n- New.\n"})
-            freeze(path, "0.1.0")
-            self.assertEqual(notes(path.read_text(), "0.1.0"), "### Added\n\n- New.")
+            # A patch repeats no earlier notes.
+            (path.parent / "unreleased/app/fix.md").write_text("### Fixed\n\n- App: pending fix.\n")
+            freeze(path, "0.2.1")
+            self.assertEqual(notes(path.read_text(), "0.2.1"), "### Fixed\n\n- App: pending fix.")
 
     def test_releasing_one_app_preserves_other_apps_pending_entries(self):
         from release import APPS
@@ -143,39 +128,33 @@ class ReleaseNotes(unittest.TestCase):
             for app in APPS:
                 path = root / app.changelog
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("# Changelog\n")
+                path.write_text("# Changelog\n\nIntro.\n")
                 folder = root / "changelogs/unreleased" / path.stem
                 folder.mkdir(parents=True)
                 (folder / "x.md").write_text("### Added\n\n- New behavior.\n")
 
             freeze(root / APPS[0].changelog, "0.2.0")
+            released = (root / APPS[0].changelog).read_text()
+            self.assertTrue(released.startswith("# Changelog\n\nIntro.\n\n## [0.2.0] - "))
+            self.assertEqual(notes(released, "0.2.0"), "### Added\n\n- New behavior.")
 
             for app in APPS[1:]:
                 self.assertEqual(unreleased(root / app.changelog), "### Added\n\n- New behavior.")
 
     def test_rejects_bad_or_missing_entries_without_writing(self):
-        for entry in ["- No section.\n", "### Removed\n\n- Gone.\n", "### Added\n\nNo items.\n",
-                      "### Added\n\n- One.\n\n### Added\n\n- Two.\n", "Intro.\n\n### Added\n\n- One.\n"]:
-            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
-                path = app_tree(Path(directory), "# Changelog\n", {"x.md": entry})
+        new = {"x.md": "### Added\n\n- New.\n"}
+        cases = [("# Changelog\n", {"x.md": entry}) for entry in [
+            "- No section.\n", "### Removed\n\n- Gone.\n", "### Added\n\nNo items.\n",
+            "### Added\n\n- One.\n\n### Added\n\n- Two.\n", "Intro.\n\n### Added\n\n- One.\n"]]
+        cases += [("# Changelog\n", {}), ("# Changelog\n\n## [Unreleased]\n\n- Edited in place.\n", new)]
+
+        for text, entries in cases:
+            with self.subTest(text=text, entries=entries), tempfile.TemporaryDirectory() as directory:
+                path = app_tree(Path(directory), text, entries)
 
                 with self.assertRaises(ValueError):
                     freeze(path, "0.2.0")
-                self.assertEqual(path.read_text(), "# Changelog\n")
-
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(ValueError):
-                freeze(app_tree(Path(directory), "# Changelog\n", {}), "0.2.0")
-
-    def test_rejects_a_left_over_unreleased_section(self):
-        text = "# Changelog\n\n## [Unreleased]\n\n- Edited in place.\n"
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = app_tree(Path(directory), text, {"x.md": "### Added\n\n- New.\n"})
-
-            with self.assertRaises(ValueError):
-                freeze(path, "0.2.0")
-            self.assertEqual(path.read_text(), text)
+                self.assertEqual(path.read_text(), text)
 
     def test_rejects_missing_empty_and_duplicate_notes(self):
         for text in ["# Changelog", "## [0.1.0]\n\n### Added\n",

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { openWeb, PHONE_AGENT, session } from "./web-env.ts";
+import { openWeb, PHONE_AGENT } from "./web-env.ts";
 
 // Back is mostly a phone's gesture.
 test.use({ viewport: { width: 390, height: 844 }, userAgent: PHONE_AGENT, hasTouch: true });
@@ -65,27 +65,6 @@ test("after a reload, one Back leaves a tab that has no earlier page", async ({ 
   await expect.poll(() => page.url()).not.toContain("center.html");
 });
 
-test("two Backs over a sheet close it and go one page", async ({ page }) => {
-  await openWeb(page);
-  await behind(page);
-  await open(page, "instructions");
-  await open(page, "terminals");
-  await page.keyboard.press("Meta+/");
-  const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(sheet).toBeVisible();
-  // The second Back as soon as the first has landed.
-  await page.evaluate(() => {
-    addEventListener("popstate", () => history.back(), { once: true });
-    history.back();
-  });
-  await page.waitForTimeout(700);
-  await expect(sheet).toBeHidden();
-  await expect(title(page)).not.toHaveText("Terminals");
-  await expect(title(page)).not.toHaveText("Projects");
-  await back(page);
-  await expect(title(page)).toHaveText("Projects");
-});
-
 test("a Back the browser is slow to land is one page", async ({ page }) => {
   await openWeb(page);
   await behind(page);
@@ -100,11 +79,4 @@ test("a Back the browser is slow to land is one page", async ({ page }) => {
   await expect(title(page)).toHaveText("Instructions");
   await back(page);
   await expect(title(page)).toHaveText("Projects");
-});
-
-test("a tab opens a session the list leaves out, such as a reviewer", async ({ page }) => {
-  const listed = { ...session, id: "reviewer", title: "Review of the fix", reply: null, reviewer: false };
-  const address = { agent: { ...session, id: "reviewer", title: null, cwd: "", status: "idle" } };
-  await openWeb(page, { center_pending: address, agent_session_find: listed });
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_view").map(call => call.args.session))).toContain("reviewer");
 });

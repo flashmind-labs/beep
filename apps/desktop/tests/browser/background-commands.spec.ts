@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { exampleSession, openDesktop } from "./harness.ts";
 
-const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "notice-one", agent: "codex", title: "Example session", cwd: "/srv/project", status: "working", doing: null, started_at: 1, last_activity: 1, external: false } as const;
+const session = exampleSession();
 const task = (id: string, name: string) => ({ id, name, description: name, state: "running", can_stop: true, output_file: null, summary: null, entry: null });
 const three = [task("t1", "npm run dev"), task("t2", "cargo watch -x check"), task("t3", "tail -f node.log")];
 

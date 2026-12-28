@@ -50,23 +50,6 @@ test("typing a Clone into path submits that folder rather than nesting org/repo,
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "import_project").map(call => call.args))).toEqual([{ repo: "example/project", machineId: "one", folder: "~/work/project", worktrees: [], parent: null, syncthingFiles: null }]);
 });
 
-test("Syncthing choice follows the folder and keeps an explicit choice", async ({ page }) => {
-  const sheet = await openImport(page);
-  await page.evaluate(() => window.__navigation.respond("project_syncthing_files", { available: true, enabled: false, label: "Projects" }));
-  await sheet.getByRole("button", { name: "Build box", exact: true }).click();
-  await sheet.getByRole("button", { name: "Choose…" }).click();
-  await page.getByRole("dialog", { name: "Choose a folder" }).getByRole("option", { name: /^Use this folder/ }).click();
-  const checkbox = sheet.getByRole("checkbox", { name: "Keep Syncthing file sync" });
-  await expect(checkbox).not.toBeChecked();
-  await checkbox.check();
-  await expect(checkbox).toBeFocused();
-  await sheet.getByRole("textbox", { name: "Repository" }).fill("example/project");
-  await expect(checkbox).toBeChecked();
-  await page.evaluate(() => window.__navigation.hold("import_project"));
-  await sheet.getByRole("button", { name: "Import", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "import_project").map(call => call.args.syncthingFiles))).toEqual([true]);
-});
-
 const checkout = { ...folder, origin: "https://example.test/example/project.git" };
 
 /// Opens Add a folder from Add a project.

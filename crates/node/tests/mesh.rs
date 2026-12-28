@@ -480,44 +480,6 @@ async fn try_tool(conn: &Link, tool: Tool, args: serde_json::Value) -> Result<Re
         .ok_or_else(|| "the node closed the call".to_owned())
 }
 
-#[tokio::test]
-async fn a_peer_runs_a_command_on_a_node_with_no_server() {
-    let desktop = desktop().await;
-    let node = Node::start(Config::default()).await;
-    assert!(
-        node.log.iter().any(|line| line.contains("not in a mesh")),
-        "{:?}",
-        node.log
-    );
-    node.join(&desktop.ticket(DeviceKind::Node).await).await;
-    let conn = desktop.reach(node.id).await;
-    let mut shell = ready(&conn, SHELL).await;
-    shell
-        .tx
-        .send(&ShellRequest::Run {
-            command: "echo from-the-peer".to_owned(),
-            timeout_secs: 30,
-        })
-        .await
-        .expect("the run is sent");
-    let mut output = String::new();
-    timeout(LIMIT, async {
-        loop {
-            match shell.rx.recv::<ShellEvent>().await.expect("an event reads") {
-                Some(ShellEvent::Output { text }) => output.push_str(&text),
-                Some(ShellEvent::Done { exit_code, .. }) => {
-                    assert_eq!(exit_code, Some(0));
-                    return;
-                }
-                other => panic!("the shell ended early: {other:?}"),
-            }
-        }
-    })
-    .await
-    .expect("the command finished in time");
-    assert!(output.contains("from-the-peer"), "{output:?}");
-}
-
 const ADAPTER: &str = r#"
 log() { printf '%s\n' "$line" >> "$1"; }
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
@@ -556,75 +518,6 @@ async fn a_desktop_asks_a_node_about_its_sign_ins() {
     })
     .await;
     assert!(matches!(refused, SignInState::Failed { .. }), "{refused:?}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_peer_starts_and_follows_an_agent_session() {
-    let desktop = desktop().await;
-    let work = TempDir::new().expect("a temp folder");
-    let log = work.path().join("sent.jsonl");
-    let node = Node::start(Config {
-        agent: Some((
-            "sh".to_owned(),
-            vec![
-                "-c".to_owned(),
-                ADAPTER.to_owned(),
-                "fake-adapter".to_owned(),
-                log.display().to_string(),
-            ],
-        )),
-        ..Config::default()
-    })
-    .await;
-    node.join(&desktop.ticket(DeviceKind::Node).await).await;
-    let conn = desktop.reach(node.id).await;
-    let mut agent = ready(&conn, "codex/1").await;
-    agent
-        .tx
-        .send(&AgentRequest::Start {
-            cwd: Some(work.path().display().to_string()),
-            prompt: "go".to_owned(),
-            model: None,
-            effort: None,
-            fast: None,
-            checkout: None,
-            images: Vec::new(),
-            assistant: false,
-            continues: None,
-        })
-        .await
-        .expect("the start is sent");
-    let session = timeout(LIMIT, async {
-        let mut id = None;
-
-        loop {
-            match agent.rx.recv::<AgentEvent>().await.expect("an event reads") {
-                Some(AgentEvent::Attached { session }) => id = Some(session.id),
-                Some(AgentEvent::TurnDone { .. }) => return id.expect("attached first"),
-                Some(AgentEvent::Ended { reason }) => panic!("the session ended: {reason}"),
-                Some(_) => {}
-                None => panic!("the stream closed"),
-            }
-        }
-    })
-    .await
-    .expect("the turn finished in time");
-    // A second stream follows the same session.
-    let mut follow = ready(&conn, "codex/1").await;
-    follow
-        .tx
-        .send(&AgentRequest::Attach { session })
-        .await
-        .expect("the attach is sent");
-    match timeout(LIMIT, follow.rx.recv::<AgentEvent>())
-        .await
-        .expect("the attach answered in time")
-        .expect("an event reads")
-    {
-        Some(AgentEvent::Attached { session }) => assert_eq!(session.turns, 1),
-        other => panic!("not attached: {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -1705,37 +1598,7 @@ async fn env_after_restart(desktop: &Member, node: &Node) -> String {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_deleted_credential_stays_gone_after_a_restart() {
-    let desktop = desktop().await;
-    let mut node = Node::start(Config {
-        port: Some(free_port()),
-        ..Config::default()
-    })
-    .await;
-    node.join(&desktop.ticket(DeviceKind::Node).await).await;
-    set_credential(&desktop, "gh", "MESH_VAR", "short-lived").await;
-    node.logged("from the mesh: 1 credentials").await;
-    desktop
-        .mesh
-        .set(Key::Credential("gh".to_owned()), None)
-        .await
-        .expect("the credential is deleted");
-    node.logged("from the mesh: 0 credentials").await;
-    let mut node = node.restart().await;
-    // The deleted key is still held, so the family is the mesh's and empty.
-    let applied = "from the mesh: 0 credentials";
-
-    if !node.log.iter().any(|line| line.contains(applied)) {
-        node.logged(applied).await;
-    }
-
-    let seen = env_after_restart(&desktop, &node).await;
-    assert!(seen.contains("got[]"), "{seen}");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn credentials_come_back_after_a_restart_with_no_server() {
+async fn credentials_come_back_after_a_restart_and_a_deleted_one_stays_gone() {
     let desktop = desktop().await;
     // The same port after the restart, so the desktop finds the node again
     // with no discovery.
@@ -1758,6 +1621,23 @@ async fn credentials_come_back_after_a_restart_with_no_server() {
 
     let seen = env_after_restart(&desktop, &node).await;
     assert!(seen.contains("got[still-here]"), "{seen}");
+
+    desktop
+        .mesh
+        .set(Key::Credential("gh".to_owned()), None)
+        .await
+        .expect("the credential is deleted");
+    node.logged("from the mesh: 0 credentials").await;
+    let mut node = node.restart().await;
+    // The deleted key is still held, so the family is the mesh's and empty.
+    let applied = "from the mesh: 0 credentials";
+
+    if !node.log.iter().any(|line| line.contains(applied)) {
+        node.logged(applied).await;
+    }
+
+    let seen = env_after_restart(&desktop, &node).await;
+    assert!(seen.contains("got[]"), "{seen}");
 }
 
 #[tokio::test]

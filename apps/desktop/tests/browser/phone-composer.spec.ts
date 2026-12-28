@@ -54,7 +54,7 @@ test("a phone folds running commands and queued steers into a line each", async 
   await expect(list.locator(".ag-queue .it").first()).toBeHidden();
 });
 
-test("the field and its buttons stay above the phone keyboard", async ({ page }) => {
+test("the field and its buttons stay above the phone keyboard, and a tap on Send keeps the field", async ({ page }) => {
   await openBusy(page);
   const field = page.locator("#agmsg");
   await field.focus();
@@ -72,13 +72,8 @@ test("the field and its buttons stay above the phone keyboard", async ({ page })
   }
   await expect.poll(() => page.locator("#agbody").evaluate(log => log.scrollHeight - log.scrollTop - log.clientHeight < 40)).toBe(true);
   await page.screenshot({ path: "../../.artifacts/phone-composer-keyboard.png" });
-});
 
-test("a tap on Send with the keyboard up sends and keeps the field", async ({ page }) => {
-  await openBusy(page);
-  const field = page.locator("#agmsg");
   await field.fill("Ship it");
-  await field.focus();
   await page.locator("#agsend").click();
   await expect(field).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(c => c.command === "agent_steer"))).toBe(true);

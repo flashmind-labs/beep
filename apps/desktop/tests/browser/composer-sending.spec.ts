@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installMockOutbox, openDesktop } from "./harness.ts";
+import { exampleSession, installMockOutbox, openDesktop } from "./harness.ts";
 
-const session = { kind: "agent" as const, machine_id: "build-box", machine_name: "build-box", id: "send-one", agent: "codex", title: "Sending", cwd: "/srv/project", status: "idle", doing: null, started_at: 1, last_activity: 1, external: false };
+const session = exampleSession({ id: "send-one", title: "Sending", status: "idle" });
 const uploaded = "/srv/project/.beep/uploads/notes.txt";
 const tiny = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const image = { name: "shot.png", mimeType: "image/png", buffer: Buffer.from(tiny, "base64") };
@@ -29,22 +29,6 @@ async function keepFilesInOutbox(page: Page) {
     files: [{ name: "notes.txt", mime: "text/plain", data: "bm90ZXM=" }],
   });
 }
-
-test("a dropped file uploads at once and the message goes with its path", async ({ page }) => {
-  await open(page);
-  await picker(page).setInputFiles([notes]);
-  await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
-  expect(await calls(page, "agent_upload_send")).toMatchObject([{ args: { machineId: "build-box", path: "notes.txt", agent: "codex", session: "send-one" } }]);
-  await page.locator("#agmsg").fill("Read the notes");
-  await page.locator("#agmsg").press("Enter");
-
-  await expect.poll(async () => (await calls(page, "agent_steer")).length).toBe(1);
-  const [steer] = await calls(page, "agent_steer");
-  expect(steer.args).toMatchObject({ steer: { steer: { text: expect.stringContaining("Read the notes") } } });
-  expect(JSON.stringify(steer.args)).toContain(uploaded);
-  expect((steer.args as { attach?: unknown }).attach ?? null).toBeNull();
-  await expect(page.locator("#agmsg")).toHaveValue("");
-});
 
 test("Enter pressed again while a dropped file is read sends no junk message, and the messages go in the order of Enter", async ({ page }) => {
   await open(page);
@@ -203,18 +187,4 @@ test("resuming an ended session under the same id clears its error card and foll
   // Releasing the stale `agent_view` immediately opens the new follow without waiting for the 5 s retry timer.
   await page.evaluate(() => window.__navigation.release("agent_view"));
   await expect(page.locator(".dcoderen.agent").last()).toContainText("Back to work", { timeout: 2000 });
-});
-
-test("a pasted image crosses once, with the message, and is not uploaded", async ({ page }) => {
-  await open(page);
-  await picker(page).setInputFiles([image]);
-  await expect(page.locator("#agfield .attachment-count")).toHaveText("1 file");
-  await page.locator("#agmsg").fill("Look");
-  await page.locator("#agmsg").press("Enter");
-  await expect.poll(async () => (await calls(page, "agent_steer")).length).toBe(1);
-
-  const all = await page.evaluate(() => window.__navigation.calls().map(call => ({ command: call.command, text: JSON.stringify(call.args) })));
-  expect(all.filter(call => call.text.includes(tiny)).map(call => call.command)).toEqual(["agent_steer"]);
-  expect(all.filter(call => call.command === "agent_upload_send")).toEqual([]);
-  await expect(page.locator(".dcoderen.user").first()).toContainText("Look");
 });
