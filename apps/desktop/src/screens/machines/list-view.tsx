@@ -6,6 +6,7 @@ import { adapterLine } from "../../stores/machines/adapters-state.ts";
 import type { Asking, Machine } from "./machines.tsx";
 import { clockWarning } from "../../stores/machines/clock.ts";
 import { Button, onRowKey, SkeletonRows } from "../../ui/kit.tsx";
+import { onPhone } from "../../ui/platform.ts";
 
 interface ListProps {
   list: Machine[] | null;
@@ -34,7 +35,7 @@ export function MachineList(p: ListProps) {
   const say = summary || "Where Beep runs commands and coding agents";
   const columns = coderColumns(list.map(m => m.env?.tools ?? []));
   const style: ColumnStyle = { "--ag": columns.length };
-  const actions = <span className="dline"><Button look="quiet" id="mcLinkDesktop" onClick={p.link}>Link another desktop</Button><Button look="primary" id="mcAdd" onClick={p.add}>Add a machine</Button></span>;
+  const actions = <span className="dline"><Button look="quiet" id="mcLinkDesktop" onClick={p.link}>Link another desktop</Button><Button look={onPhone() ? "secondary" : "primary"} id="mcAdd" onClick={p.add}>Add a machine</Button></span>;
   return <>
     {p.hosted ? <div className="dmc-head"><span className="dmuted">{say}</span>{actions}</div> : <div className="dhead"><span className="tt"><b>Machines</b><small>{say}</small></span>{actions}</div>}
     {p.error && <div className="derr dpadx">{p.error}</div>}

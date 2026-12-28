@@ -1341,5 +1341,6 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .tline-host, .tline-div { display: none }
 
 #sec-needs .cc-sec { flex-wrap: wrap }
-.needs-list { --needs-row: 52px; max-height: calc(3 * var(--needs-row)); overflow-y: auto }
+.needs-list { --needs-row: 52px; height: calc(3 * var(--needs-row)); overflow-y: auto; scrollbar-gutter: stable }
+body:not(.mobile) .needs-list { height: auto; max-height: calc(3 * var(--needs-row)); scrollbar-gutter: auto }
 .needs-list .cc-row { height: var(--needs-row) }

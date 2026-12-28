@@ -154,9 +154,9 @@ export const projectsView: CenterView<"projects"> = {
       const phone = isMobile() || onPhone();
       const sub = rows?.length ? phone ? overviewSub(overviewGroups(rows, state.top, state.groups)) : plural(rows.length, "project", "projects") : "Repositories on your machines";
       // Group controls follow mesh support.
-      const tools = [state.groups ? <Button key="group" look="quiet" small className="pj-tool" aria-label="New group" onClick={() => editGroup()}><span style={{ display: "contents" }}><Icon name="folder" /></span> New group</Button> : null,
+      const tools = [state.groups ? <Button key="group" look={phone ? "secondary" : "quiet"} small className="pj-tool" aria-label="New group" onClick={() => editGroup()}><span style={{ display: "contents" }}><Icon name="folder" /></span> New group</Button> : null,
         !phone ? <Button key="join" look="quiet" small className="pj-tool" aria-label="Join team" onClick={() => openTeamJoin(null)}><span style={{ display: "contents" }}><Icon name="group" /></span> Join team</Button> : null,
-        <Button key="add" look="primary" small className="pj-tool fab" aria-label="Add a project" onClick={addProject}><span style={{ display: "contents" }}><Icon name="plus" /></span> Add a project</Button>];
+        <Button key="add" look={phone ? "secondary" : "primary"} small className="pj-tool fab" aria-label="Add a project" onClick={addProject}><span style={{ display: "contents" }}><Icon name="plus" /></span> Add a project</Button>];
       return { title: "Projects", sub, reactTools: tools };
     }
 
