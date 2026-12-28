@@ -5,11 +5,14 @@ use crate::config::is_loopback;
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use secrecy::{ExposeSecret, SecretSlice};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{
     collections::HashMap,
+    error::Error,
+    future::ready,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -216,6 +219,24 @@ struct Document {
     token_endpoint_auth_method: Option<String>,
 }
 
+/// Resolves one host to the addresses that were checked, and no other name at all.
+struct Pinned {
+    host: String,
+    addresses: Vec<SocketAddr>,
+}
+
+impl Resolve for Pinned {
+    fn resolve(&self, name: Name) -> Resolving {
+        let found: Result<Addrs, Box<dyn Error + Send + Sync>> = if name.as_str() == self.host {
+            Ok(Box::new(self.addresses.clone().into_iter()))
+        } else {
+            Err("a name that was not checked".into())
+        };
+
+        Box::pin(ready(found))
+    }
+}
+
 /// Fetches the document at `address` from an address that was checked, and from no other.
 async fn fetch(address: &str) -> Result<Client, &'static str> {
     let url = document_address(address)?;
@@ -228,6 +249,10 @@ async fn fetch(address: &str) -> Result<Client, &'static str> {
     client_document_allowed(address, &addresses)?;
 
     // No proxy: it would look the host up itself.
+    let pinned = Pinned {
+        host: host.to_owned(),
+        addresses: resolved,
+    };
     let client = beep_proto::https::client()
         .https_only(true)
         .no_proxy()
@@ -236,7 +261,7 @@ async fn fetch(address: &str) -> Result<Client, &'static str> {
         .no_brotli()
         .no_zstd()
         .no_deflate()
-        .resolve_to_addrs(host, &resolved)
+        .dns_resolver(pinned)
         .build()
         .map_err(|_| UNREADABLE)?;
     let mut response = client

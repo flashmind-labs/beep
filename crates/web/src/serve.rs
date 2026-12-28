@@ -14,7 +14,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
     time::Duration,
@@ -45,6 +45,8 @@ enum Phase {
 #[derive(Clone)]
 pub(crate) struct Peer {
     logged_in: Arc<AtomicBool>,
+    /// The assistant's calls running on it.
+    calls: Arc<AtomicUsize>,
     /// When a byte came last, in milliseconds after `opened`.
     read: Arc<AtomicU64>,
     /// When a byte went last, the same way.
@@ -57,6 +59,7 @@ impl Peer {
     fn new() -> Self {
         Self {
             logged_in: Arc::default(),
+            calls: Arc::default(),
             read: Arc::default(),
             written: Arc::default(),
             opened: Instant::now(),
@@ -67,6 +70,17 @@ impl Peer {
     /// A request on it showed a session: it is not dropped to make room.
     pub(crate) fn logged_in(&self) {
         self.logged_in.store(true, Ordering::Release);
+    }
+
+    /// An assistant's call runs on it: it is not dropped to make room while this is held.
+    pub(crate) fn calling(&self) -> Calling {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+
+        Calling(self.calls.clone())
+    }
+
+    fn kept(&self) -> bool {
+        self.logged_in.load(Ordering::Acquire) || self.calls.load(Ordering::Acquire) > 0
     }
 
     /// When a byte of this connection came last, part of a frame included.
@@ -125,6 +139,15 @@ impl Peer {
                 },
             }
         }
+    }
+}
+
+/// One running call of a connection.
+pub(crate) struct Calling(Arc<AtomicUsize>);
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -217,9 +240,7 @@ pub(crate) async fn serve(listener: TcpListener, router: Router, limits: &Limits
 
         held.retain(|connection| connection.open.strong_count() > 0);
         if held.len() >= limits.connections {
-            let stranger = held
-                .iter()
-                .position(|connection| !connection.peer.logged_in.load(Ordering::Acquire));
+            let stranger = held.iter().position(|connection| !connection.peer.kept());
             let Some(stranger) = stranger else {
                 log::warn!("every connection is logged in: a new one is refused");
                 continue;

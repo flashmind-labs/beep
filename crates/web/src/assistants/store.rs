@@ -2,7 +2,7 @@
 //! on the login's thread, so a code is spent and its grant written with nothing between.
 
 use super::Access;
-use crate::login::{Attempt, Login, Refusal, Store};
+use crate::login::{Attempt, Login, Refusal, SessionId, Store};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{OptionalExtension, params};
@@ -21,11 +21,12 @@ use tokio_util::sync::CancellationToken;
 pub(crate) const ACCESS_LIFE: Duration = Duration::from_secs(60 * 60);
 const REFRESH_LIFE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 const CODE_LIFE: u64 = 60;
-/// How long a lost answer to a refresh may be asked for again.
+/// How long a lost answer to a refresh may be asked for again, and how long a spent refresh
+/// token is refused without ending its grant.
 const AGAIN: u64 = 60;
 /// The least time between two writes of when a grant was last used.
 const NOTE_EVERY: u64 = 60;
-/// Calls one assistant may have at once.
+/// Calls of one kind one assistant may have at once.
 const CALLS: usize = 16;
 
 const TABLES: &str = "CREATE TABLE IF NOT EXISTS assistant (
@@ -124,7 +125,43 @@ pub(super) struct Proven {
     pub name: String,
     pub access: Access,
     pub revoked: CancellationToken,
-    pub calls: Arc<Semaphore>,
+    pub calls: Calls,
+}
+
+/// What a call does, as far as its limit goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Call {
+    Work,
+    /// Waits for something to happen.
+    Wait,
+}
+
+/// The calls a grant may have at once: of each kind, and of both, which is what can be
+/// refused before a call says its kind.
+#[derive(Clone)]
+pub(super) struct Calls {
+    pub all: Arc<Semaphore>,
+    work: Arc<Semaphore>,
+    wait: Arc<Semaphore>,
+}
+
+impl Calls {
+    fn new() -> Self {
+        let of = |calls| Arc::new(Semaphore::new(calls));
+
+        Self {
+            all: of(2 * CALLS),
+            work: of(CALLS),
+            wait: of(CALLS),
+        }
+    }
+
+    pub(super) fn of(&self, call: Call) -> Arc<Semaphore> {
+        match call {
+            Call::Work => self.work.clone(),
+            Call::Wait => self.wait.clone(),
+        }
+    }
 }
 
 enum Spent {
@@ -136,6 +173,8 @@ enum Spent {
 
 struct Code {
     approval: Approval,
+    /// The signing key at the approval: a `reset-login` drops it.
+    key: Vec<u8>,
     issued: u64,
     spent: Spent,
 }
@@ -143,7 +182,7 @@ struct Code {
 /// What a running grant's calls share.
 struct Live {
     revoked: CancellationToken,
-    calls: Arc<Semaphore>,
+    calls: Calls,
 }
 
 #[derive(Default)]
@@ -223,35 +262,23 @@ impl Grants {
 
     /// The key that signs registered clients, made at its first use.
     pub(super) async fn client_key(&self) -> Result<SecretSlice<u8>> {
-        self.job(|store, _| {
-            let fresh: SecretSlice<u8> = rand::random::<[u8; 32]>().to_vec().into();
-            store.db().execute(
-                "INSERT OR IGNORE INTO assistant_key (id, key) VALUES (1, ?1)",
-                [fresh.expose_secret()],
-            )?;
-            let key: Vec<u8> =
-                store
-                    .db()
-                    .query_row("SELECT key FROM assistant_key WHERE id = 1", [], |row| {
-                        row.get(0)
-                    })?;
-
-            Ok(key.into())
-        })
-        .await?
+        self.job(|store, _| signing_key(store).map(Into::<SecretSlice<u8>>::into))
+            .await?
     }
 
     /// Keeps `approval` and gives its code. With `attempt`, the password is checked first,
-    /// under the limits of a login.
+    /// under the limit of `session`.
     pub(super) async fn approve(
         &self,
         approval: Approval,
+        session: SessionId,
         attempt: Option<Attempt>,
     ) -> Result<Result<SecretString, Refusal>> {
         self.job(move |store, memory| {
             if let Some(attempt) = attempt {
-                store.confirm(&attempt)?;
+                store.confirm_approval(session, &attempt)?;
             }
+            let key = signing_key(store)?;
             let now = store.time();
             // A code that gave a grant stays while the first token lasts, to see a second use.
             memory.codes.retain(|_, code| {
@@ -266,6 +293,7 @@ impl Grants {
                 hashed(code.expose_secret()),
                 Code {
                     approval,
+                    key,
                     issued: now,
                     spent: Spent::No,
                 },
@@ -300,8 +328,9 @@ impl Grants {
             let challenge =
                 URL_SAFE_NO_PAD.encode(hashed(exchange.verifier.expose_secret()).as_slice());
             let proven = bool::from(challenge.as_bytes().ct_eq(approval.challenge.as_bytes()));
-            // With no password left, the login was reset since the owner approved.
-            let reset = store.state()?.0;
+            // With no password left, or another signing key, the login was reset since the
+            // owner approved.
+            let reset = store.state()?.0 || held_key(store)?.as_ref() != Some(&code.key);
             if !proven
                 || reset
                 || exchange.client != approval.client
@@ -347,7 +376,8 @@ impl Grants {
 
     /// Replaces both tokens of a grant. The refresh token before the last one is taken once
     /// more, soon after, while the pair that replaced it was never used. Any other use of an
-    /// old one ends the grant.
+    /// old one is refused while it is fresh, as when two processes refresh at once, and ends
+    /// the grant later.
     pub(super) async fn refresh(&self, asked: Refresh) -> Result<Result<Tokens, Denied>> {
         self.job(move |store, memory| {
             let now = store.time();
@@ -375,15 +405,21 @@ impl Grants {
                 let reused = store
                     .db()
                     .query_row(
-                        "SELECT assistant FROM assistant_spent WHERE hash = ?1",
+                        "SELECT assistant, at FROM assistant_spent WHERE hash = ?1",
                         [hash],
-                        |row| row.get(0),
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?.cast_unsigned())),
                     )
                     .optional()?;
-                if let Some(grant) = reused {
-                    remove(store, grant)?;
-                    memory.end(grant);
-                    log::warn!("an old token of an assistant was used: it is revoked");
+                match reused {
+                    Some((_, at)) if now < at + AGAIN => {
+                        log::warn!("a token of an assistant that was just replaced was used");
+                    }
+                    Some((grant, _)) => {
+                        remove(store, grant)?;
+                        memory.end(grant);
+                        log::warn!("an old token of an assistant was used: it is revoked");
+                    }
+                    None => {}
                 }
                 return Err(Denied::Grant);
             };
@@ -472,7 +508,7 @@ impl Grants {
             }
             let live = memory.live.entry(grant).or_insert_with(|| Live {
                 revoked: CancellationToken::new(),
-                calls: Arc::new(Semaphore::new(CALLS)),
+                calls: Calls::new(),
             });
 
             Ok(Some(Proven {
@@ -567,6 +603,32 @@ impl Memory {
             live.revoked.cancel();
         }
     }
+}
+
+/// The key that signs clients, `None` while there is none.
+fn held_key(store: &Store) -> Result<Option<Vec<u8>>> {
+    let key = store
+        .db()
+        .query_row("SELECT key FROM assistant_key WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+
+    Ok(key)
+}
+
+/// The key that signs clients, made when it is missing.
+fn signing_key(store: &Store) -> Result<Vec<u8>> {
+    if let Some(key) = held_key(store)? {
+        return Ok(key);
+    }
+    let fresh = rand::random::<[u8; 32]>().to_vec();
+    store.db().execute(
+        "INSERT INTO assistant_key (id, key) VALUES (1, ?1)",
+        [&fresh],
+    )?;
+
+    Ok(fresh)
 }
 
 fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {

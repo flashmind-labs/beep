@@ -2,7 +2,7 @@
 //! the bearer check of `/mcp`.
 
 use super::{
-    Access, Assistant,
+    Access, Assistant, Caller,
     client::{self, Client, Documents},
     mcp,
     store::{ACCESS_LIFE, Approval, Denied, Exchange, Grants, Refresh, Tokens},
@@ -16,7 +16,7 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -24,6 +24,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use beep_app::fleet::Fleet;
+use futures::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -151,7 +152,16 @@ async fn own_origin(Extension(site): Extension<Site>, request: Request, next: Ne
     next.run(request).await
 }
 
-/// Checks the token of `/mcp` before the body is read, and hands the assistant on.
+/// The 429 of an assistant that has its most calls.
+fn busy() -> Box<Response> {
+    let headers = [(header::RETRY_AFTER, "1")];
+    let why = "Too many calls run at once. Wait for one to end, then call again.";
+
+    Box::new((StatusCode::TOO_MANY_REQUESTS, headers, why).into_response())
+}
+
+/// Checks the token of `/mcp` before the body is read, and hands the assistant on. It and the
+/// permit of the call are held until the last byte of the answer is out.
 async fn authorize(
     State(web): State<Web>,
     Extension(site): Extension<Site>,
@@ -161,9 +171,14 @@ async fn authorize(
 ) -> Response {
     match authorized(&web, &site, request.headers()).await {
         Ok(assistant) => {
-            peer.logged_in();
-            request.extensions_mut().insert(Arc::new(assistant));
-            next.run(request).await
+            let caller = Arc::new(Caller::new(assistant, peer));
+            request.extensions_mut().insert(caller.clone());
+            let (parts, body) = next.run(request).await.into_parts();
+            let body = body.into_data_stream().inspect(move |_| {
+                let _held = &caller;
+            });
+
+            Response::from_parts(parts, Body::from_stream(body))
         }
         Err(response) => *response,
     }
@@ -204,16 +219,19 @@ async fn authorized(
         .await
         .map_err(|e| Box::new(internal(format!("{e:#}"))))?
         .ok_or_else(unproven)?;
-    let call = proven.calls.try_acquire_owned().map_err(|_| {
-        let why = "Too many calls run at once. Wait for one to end, then call again.";
-        Box::new((StatusCode::TOO_MANY_REQUESTS, why).into_response())
-    })?;
+    let call = proven
+        .calls
+        .all
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| busy())?;
 
     Ok(Assistant {
         name: proven.name,
         access: proven.access,
         revoked: proven.revoked,
         _call: call,
+        calls: proven.calls,
     })
 }
 
@@ -564,9 +582,10 @@ async fn answer(
     headers: HeaderMap,
     Json(choice): Json<Choice>,
 ) -> Response {
-    if let Err(response) = pages::logged_in(&web, &peer, &headers).await {
-        return *response;
-    }
+    let session = match pages::logged_in(&web, &peer, &headers).await {
+        Ok(session) => session,
+        Err(response) => return *response,
+    };
     let request = match checked(&web, &site, &choice.asked, Read::Shown).await {
         Ok(request) => request,
         Err(response) => return *response,
@@ -610,7 +629,8 @@ async fn answer(
         mesh,
     };
 
-    match web.assistants.grants.approve(approval, attempt).await {
+    let grants = &web.assistants.grants;
+    match grants.approve(approval, session, attempt).await {
         Ok(Ok(code)) => {
             web.companion.pair();
             location(

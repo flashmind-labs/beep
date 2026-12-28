@@ -101,9 +101,20 @@ pub struct Store {
     pending: Option<SecretSlice<u8>>,
     strangers: Limit,
     devices: HashMap<Hash, Limit>,
+    /// The wrong approvals of each session.
+    approvals: HashMap<SessionId, Limit>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     /// The wall clock and `clock` when `clock` was set.
     opened: (u64, Instant),
+}
+
+/// Whose wrong attempts are counted.
+#[derive(Clone, Copy)]
+enum Counter {
+    Strangers,
+    Browser(Hash),
+    /// A session that approves, apart from every login.
+    Approval(SessionId),
 }
 
 struct Account {
@@ -180,6 +191,7 @@ impl Store {
             pending: None,
             strangers: Limit::default(),
             devices: HashMap::new(),
+            approvals: HashMap::new(),
             clock: Arc::new(Instant::now),
             opened: (now(), Instant::now()),
         };
@@ -305,28 +317,40 @@ impl Store {
     }
 
     pub fn login(&mut self, attempt: Attempt) -> Result<Granted, Refusal> {
-        self.confirm(&attempt)?;
+        let counter = self
+            .known(attempt.device.as_ref())?
+            .map_or(Counter::Strangers, Counter::Browser);
+        self.confirm(&attempt, counter)?;
 
         Ok(self.grant(&attempt)?)
     }
 
-    /// Checks a password, and a code where a login takes one, under the limits of a login.
+    /// Checks what `session` gives to approve something, under a limit of its own. A code is
+    /// spent.
+    pub(crate) fn confirm_approval(
+        &mut self,
+        session: SessionId,
+        attempt: &Attempt,
+    ) -> Result<(), Refusal> {
+        self.confirm(attempt, Counter::Approval(session))
+    }
+
+    /// Checks a password, and a code where a login takes one, under the limit of `counter`.
     /// A code is spent. No session is made.
-    pub(crate) fn confirm(&mut self, attempt: &Attempt) -> Result<(), Refusal> {
+    fn confirm(&mut self, attempt: &Attempt, counter: Counter) -> Result<(), Refusal> {
         // With no password there is nothing to guess, so nothing to count.
         let Some(account) = self.account()? else {
             return Err(Refusal::Wrong);
         };
-        let known = self.known(attempt.device.as_ref())?;
         let now = (self.clock)();
-        let limit = self.limit(known);
+        let limit = self.limit(counter);
         if let Some(left) = limit.wait(now) {
             return Err(Refusal::Wait { left });
         }
 
         let password = attempt.password.expose_secret();
         if password.len() > MAX_PASSWORD_BYTES {
-            self.limit(known).failed(now);
+            self.limit(counter).failed(now);
             return Err(Refusal::Wrong);
         }
 
@@ -356,14 +380,14 @@ impl Store {
         };
 
         if !(right && code_right) {
-            self.limit(known).failed(now);
+            self.limit(counter).failed(now);
             return Err(Refusal::Wrong);
         }
 
         if let Some(step) = step {
             self.spend(step)?;
         }
-        *self.limit(known) = Limit::default();
+        *self.limit(counter) = Limit::default();
 
         Ok(())
     }
@@ -403,10 +427,11 @@ impl Store {
         Ok(())
     }
 
-    fn limit(&mut self, device: Option<Hash>) -> &mut Limit {
-        match device {
-            Some(device) => self.devices.entry(device).or_default(),
-            None => &mut self.strangers,
+    fn limit(&mut self, counter: Counter) -> &mut Limit {
+        match counter {
+            Counter::Strangers => &mut self.strangers,
+            Counter::Browser(device) => self.devices.entry(device).or_default(),
+            Counter::Approval(session) => self.approvals.entry(session).or_default(),
         }
     }
 
@@ -495,12 +520,14 @@ impl Store {
         Ok(changed > 0)
     }
 
-    fn expire(&self) -> Result<()> {
+    fn expire(&mut self) -> Result<()> {
         let oldest = now().saturating_sub(SESSION_LIFE.as_secs());
-        self.db.execute(
-            "DELETE FROM session WHERE used <= ?1",
-            [oldest.cast_signed()],
-        )?;
+        let mut over = self
+            .db
+            .prepare("DELETE FROM session WHERE used <= ?1 RETURNING id")?;
+        for id in over.query_map([oldest.cast_signed()], |row| row.get(0).map(SessionId))? {
+            self.approvals.remove(&id?);
+        }
 
         Ok(())
     }
@@ -525,6 +552,8 @@ impl Store {
     }
 
     pub fn end(&mut self, id: SessionId) -> Result<bool> {
+        self.approvals.remove(&id);
+
         Ok(self
             .db
             .execute("DELETE FROM session WHERE id = ?1", [id.0])?
@@ -543,6 +572,7 @@ impl Store {
         self.pending = None;
         self.strangers = Limit::default();
         self.devices.clear();
+        self.approvals.clear();
 
         Ok(ended)
     }

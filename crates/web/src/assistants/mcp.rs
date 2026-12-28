@@ -1,7 +1,7 @@
 //! `/mcp`: the Model Context Protocol over HTTP, without sessions. Each request proves its
 //! assistant, and a tool runs only when that assistant may call it.
 
-use super::{Access, Assistant};
+use super::{Access, Caller, store::Call};
 use crate::Web;
 use axum::http::request::Parts;
 use rmcp::{
@@ -76,6 +76,19 @@ fn needs(tool: &str, args: &Value) -> Option<Access> {
     beep_sdk::access(tool, args)
 }
 
+/// Which of the assistant's limits a call counts against.
+fn kind(tool: &str, args: &Value) -> Call {
+    match tool {
+        "wait_for_session" | "wait_for_event" => Call::Wait,
+        "send_to_agent" if args["wait"] == true => Call::Wait,
+        _ => Call::Work,
+    }
+}
+
+/// An assistant with its most calls hears it in the answer: the status is sent by then.
+const BUSY: &str = "This connection has its most calls of this kind running, so this one did \
+    not run. Wait for one of them to end, then call again.";
+
 fn refusal(why: String) -> Value {
     json!({ "content": [{ "type": "text", "text": why }], "isError": true })
 }
@@ -103,11 +116,11 @@ fn typed<T: DeserializeOwned>(value: Value) -> Result<T, ErrorData> {
     })
 }
 
-fn assistant(context: &RequestContext<RoleServer>) -> Result<Arc<Assistant>, ErrorData> {
+fn caller(context: &RequestContext<RoleServer>) -> Result<Arc<Caller>, ErrorData> {
     context
         .extensions
         .get::<Parts>()
-        .and_then(|parts| parts.extensions.get::<Arc<Assistant>>())
+        .and_then(|parts| parts.extensions.get::<Arc<Caller>>())
         .cloned()
         .ok_or_else(|| ErrorData::internal_error("Connect this server again.", None))
 }
@@ -118,7 +131,8 @@ pub(super) struct Server {
 
 impl Server {
     /// Where every tool runs: the assistant's permission is checked here.
-    async fn run(&self, assistant: &Assistant, name: &str, args: Value) -> Value {
+    async fn run(&self, caller: &Caller, name: &str, args: Value) -> Value {
+        let assistant = &caller.assistant;
         let Some(needs) = needs(name, &args) else {
             return refusal(format!(
                 "There is no tool `{name}`. List the tools with tools/list."
@@ -129,6 +143,9 @@ impl Server {
                 "This connection may only read, so {name} did not run. Ask the owner to \
                  connect this server again and allow Control."
             ));
+        }
+        if !caller.begin(kind(name, &args)) {
+            return refusal(BUSY.into());
         }
         if needs == Access::Control {
             log::info!("assistant {:?} calls {name}", assistant.name);
@@ -175,7 +192,7 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let access = assistant(&context)?.access;
+        let access = caller(&context)?.assistant.access;
         // A tool that reads with some arguments is listed for one that may only read.
         let reading = json!({ "action": "get" });
         let mut tools = catalog();
@@ -194,7 +211,8 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let assistant = assistant(&context)?;
+        let caller = caller(&context)?;
+        let assistant = &caller.assistant;
         let args = Value::Object(request.arguments.unwrap_or_default());
         // A revoked grant, a `notifications/cancelled` or a closed connection ends the call.
         let mut result = tokio::select! {
@@ -204,7 +222,7 @@ impl ServerHandler for Server {
                  and have its owner allow it.".into(),
             ),
             () = context.ct.cancelled() => refusal("The call was cancelled.".into()),
-            result = self.run(&assistant, &request.name, args) => result,
+            result = self.run(&caller, &request.name, args) => result,
         };
         if cut(&mut result["content"])
             && let Some(content) = result["content"].as_array_mut()
@@ -229,7 +247,11 @@ impl ServerHandler for Server {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let assistant = assistant(&context)?;
+        let caller = caller(&context)?;
+        let assistant = &caller.assistant;
+        if !caller.begin(Call::Work) {
+            return Err(ErrorData::internal_error(BUSY, None));
+        }
         let read = async {
             let lease = self
                 .web

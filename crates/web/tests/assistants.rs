@@ -193,6 +193,17 @@ async fn a_code_or_token_works_only_as_it_was_given() {
         test.call_mcp(&at, token_of(&again, "access_token")).await,
         200
     );
+    // A third use, as by another process at the same time, changes nothing while the token
+    // is fresh, and ends the grant after.
+    assert_eq!(
+        error(&test.refresh(&at, &client, old).await),
+        "invalid_grant"
+    );
+    assert_eq!(
+        test.call_mcp(&at, token_of(&again, "access_token")).await,
+        200
+    );
+    later(31);
     assert_eq!(
         error(&test.refresh(&at, &client, old).await),
         "invalid_grant"
@@ -216,7 +227,7 @@ async fn a_code_or_token_works_only_as_it_was_given() {
         401
     );
 
-    // And so does one whose replacement was used.
+    // And so does one whose replacement was used, which is not taken again even while fresh.
     let (client, first) = test.assistant(&at, &session).await;
     let old = token_of(&first, "refresh_token");
     let next = test.refresh(&at, &client, old).await;
@@ -224,6 +235,15 @@ async fn a_code_or_token_works_only_as_it_was_given() {
         test.call_mcp(&at, token_of(&next, "access_token")).await,
         200
     );
+    assert_eq!(
+        error(&test.refresh(&at, &client, old).await),
+        "invalid_grant"
+    );
+    assert_eq!(
+        test.call_mcp(&at, token_of(&next, "access_token")).await,
+        200
+    );
+    later(61);
     assert_eq!(
         error(&test.refresh(&at, &client, old).await),
         "invalid_grant"
@@ -289,7 +309,8 @@ async fn only_the_logged_in_owner_approves() {
 
 #[tokio::test]
 async fn control_needs_the_password() {
-    let test = server_with(Some(PUBLIC), false).await;
+    let (limits, ahead) = clocked();
+    let test = server_limited(Some(PUBLIC), false, limits).await;
     let (secret, time, done) = set_up_public(&test).await;
     let session = done.cookie("beep_session");
     let at = public();
@@ -315,6 +336,18 @@ async fn control_needs_the_password() {
         .await;
     assert_eq!(described.body["code"], true, "{described:?}");
 
+    // Strangers have the login wait, which holds up no approval.
+    let stranger = async || {
+        let body = json!({ "password": "not the password", "code": "000000" });
+        test.send(Method::POST, "/api/login", &public(), "", Some(body))
+            .await
+            .status
+    };
+    for _ in 0..5 {
+        assert_eq!(stranger().await, 401);
+    }
+    assert_eq!(stranger().await, 429);
+
     let bare = test.consent(&at, &session, &control).await;
     let wrong = with_login("not the password", time + 30).await;
     // The code the setup used is spent.
@@ -322,12 +355,24 @@ async fn control_needs_the_password() {
     for refused in [bare, wrong, spent] {
         assert_eq!(refused.status, 401, "{refused:?}");
     }
+    // Five wrong approvals make the session wait, whatever it then gives.
+    for _ in 0..2 {
+        let wrong = with_login("not the password", time + 30).await;
+        assert_eq!(wrong.status, 401, "{wrong:?}");
+    }
+    let held = with_login(PASSWORD, time + 30).await;
+    assert_eq!(held.status, 429, "{held:?}");
+    ahead.fetch_add(61_000, Ordering::SeqCst);
     let approved = with_login(PASSWORD, time + 30).await;
     let code = returned(&approved, "code").expect("a code");
     assert_eq!(with_login(PASSWORD, time + 30).await.status, 401);
 
     let tokens = test.exchange(&at, &client, &code).await;
     assert_eq!(tokens.body["scope"], "beep:read beep:control");
+
+    // The approval cleared no stranger's count: one more wrong login waits at once.
+    assert_eq!(stranger().await, 401);
+    assert_eq!(stranger().await, 429);
 }
 
 #[tokio::test]
