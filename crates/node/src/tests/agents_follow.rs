@@ -137,7 +137,8 @@ fn a_changed_token_count_sends_only_itself() {
 }
 
 /// An ACP adapter whose turn runs one command. It prints 100 KB once a line
-/// comes on the pipe `$1`, says a word on the next one and ends on a third.
+/// comes on the pipe `$1`, says a word on the next one, ends it and fails
+/// another on a third, and ends the turn on a fourth.
 const PRINTING: &str = r#"
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
@@ -156,6 +157,8 @@ while read -r line; do
       update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"still building"}}'
       read -r _ <&3
       output completed "final-mark"
+      update '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"make check","kind":"execute","status":"failed","content":[{"type":"content","content":{"type":"text","text":"fail-mark"}}]}'
+      read -r _ <&3
       reply '{"stopReason":"end_turn"}' ;;
     *'"id"'*) reply '{}' ;;
   esac
@@ -201,48 +204,75 @@ fn replaced(update: &SessionUpdate, at: u64) -> Option<&Entry> {
     })
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn closed_output_is_not_sent() {
-    let work = tempfile::tempdir().unwrap();
-    let gate = work.path().join("gate");
-    let made = std::process::Command::new("mkfifo").arg(&gate).status();
-    assert!(made.unwrap().success());
-    let kind = AgentKind {
-        name: "codex".into(),
-        program: "sh".into(),
-        args: vec![
-            "-c".into(),
-            PRINTING.into(),
-            "fake-adapter".into(),
-            gate.display().to_string(),
-        ],
-        env: BTreeMap::new(),
-        compact: None,
-        compact_models: Vec::new(),
-        default_model: None,
-        bridge: None,
-    };
-    let agents = Arc::new(Agents::new(Parts {
-        kinds: vec![kind],
-        ..Parts::default()
-    }));
-    let begin = Begin {
-        prompt: Some("go".into()),
-        ..Begin::default()
-    };
-    let session = agents
-        .starter
-        .start(
-            &agents.catalog.kinds()[0],
-            Some(work.path().to_str().unwrap()),
-            begin,
-        )
-        .await
-        .unwrap();
-    let id = session.id.clone();
-    let mut live = session.live.clone();
-    let mut holds = async |wanted: &str| {
+/// A session on `PRINTING` whose command has started, with the pipe that
+/// lets it go on.
+struct Printing {
+    work: tempfile::TempDir,
+    agents: Arc<Agents>,
+    session: Arc<crate::agents::Session>,
+}
+
+/// A follow of it over `serve_follow`.
+struct Following {
+    tx: LinkTx,
+    rx: LinkRx,
+    serving: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl Printing {
+    async fn start() -> Self {
+        let work = tempfile::tempdir().unwrap();
+        let gate = work.path().join("gate");
+        let made = std::process::Command::new("mkfifo").arg(&gate).status();
+        assert!(made.unwrap().success());
+        let kind = AgentKind {
+            name: "codex".into(),
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                PRINTING.into(),
+                "fake-adapter".into(),
+                gate.display().to_string(),
+            ],
+            env: BTreeMap::new(),
+            compact: None,
+            compact_models: Vec::new(),
+            default_model: None,
+            bridge: None,
+        };
+        let agents = Arc::new(Agents::new(Parts {
+            kinds: vec![kind],
+            ..Parts::default()
+        }));
+        let begin = Begin {
+            prompt: Some("go".into()),
+            ..Begin::default()
+        };
+        let session = agents
+            .starter
+            .start(
+                &agents.catalog.kinds()[0],
+                Some(work.path().to_str().unwrap()),
+                begin,
+            )
+            .await
+            .unwrap();
+        let printing = Self {
+            work,
+            agents,
+            session,
+        };
+        printing.holds("make big").await;
+        printing
+    }
+
+    async fn go(&self) {
+        go(&self.work.path().join("gate")).await;
+    }
+
+    /// Waits for an entry that holds `wanted`.
+    async fn holds(&self, wanted: &str) {
+        let mut live = self.session.live.clone();
         let held = watched::wait_for(&mut live, |live| {
             let entries = live.transcript(10).0;
             entries.iter().any(|entry| entry.text.contains(wanted))
@@ -251,39 +281,147 @@ async fn closed_output_is_not_sent() {
             .await
             .expect("the entry in time")
             .expect("the session lives");
-    };
-    holds("make big").await;
+    }
 
-    let link = local_link();
-    let (mut tx, mut rx) = link.caller;
-    let (node_tx, node_rx) = link.node;
-    let serving = tokio::spawn(serve_follow(node_tx, node_rx, agents.clone()));
-    tx.send(&FollowSession {
-        agent: "codex".into(),
-        session: id.clone(),
-        last: 40,
-        after: None,
-        patches: true,
-        shown: true,
-        detail: Detail::Turns,
-    })
-    .await
-    .unwrap();
-    let (update, mut bytes) = received(&mut rx).await;
+    /// Follows at `detail` from `after`, asking at once for `open`.
+    async fn follow(
+        &self,
+        detail: Detail,
+        after: Option<SessionCursor>,
+        open: &[u64],
+    ) -> Following {
+        let link = local_link();
+        let (mut tx, rx) = link.caller;
+        let (node_tx, node_rx) = link.node;
+        let serving = tokio::spawn(serve_follow(node_tx, node_rx, self.agents.clone()));
+        tx.send(&FollowSession {
+            agent: "codex".into(),
+            session: self.session.id.clone(),
+            last: 40,
+            after,
+            patches: true,
+            shown: true,
+            detail,
+        })
+        .await
+        .unwrap();
+
+        if !open.is_empty() {
+            tx.send(&FollowControl::Open(open.to_vec())).await.unwrap();
+        }
+
+        Following { tx, rx, serving }
+    }
+}
+
+/// The snapshot a follow starts with.
+async fn first(follow: &mut Following) -> (SessionSnapshot, usize) {
+    let (update, bytes) = received(&mut follow.rx).await;
     let SessionUpdate::Snapshot(snapshot) = update else {
         panic!("expected a snapshot: {update:?}")
     };
-    assert_eq!(snapshot.detail, Detail::Turns);
+    (*snapshot, bytes)
+}
+
+fn tool_at(snapshot: &SessionSnapshot) -> u64 {
     let tool = snapshot
         .entries
         .iter()
         .position(|entry| entry.kind == EntryKind::Tool)
-        .expect("the running call shows");
-    let at = snapshot.earlier + tool as u64;
+        .expect("the call shows");
+    snapshot.earlier + tool as u64
+}
 
-    go(&gate).await;
-    holds("head-mark").await;
-    go(&gate).await;
+/// A body is whole when nothing was left out of it.
+fn whole(entry: &Entry, mark: &str) -> bool {
+    entry.text.contains(mark) && !entry.tool.as_ref().is_some_and(|call| call.omitted)
+}
+
+/// The positions a reader holds are dense up to the cursor.
+fn assert_dense(snapshot: &SessionSnapshot, held: u64) {
+    let spans: u64 = snapshot
+        .entries
+        .iter()
+        .map(crate::agents::detail::span)
+        .sum();
+    assert!(
+        snapshot.earlier <= held,
+        "a gap before {}",
+        snapshot.earlier
+    );
+    assert_eq!(snapshot.earlier + spans, snapshot.cursor.next);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_reader_gets_what_it_opened() {
+    let printing = Printing::start().await;
+    let mut away = printing.follow(Detail::Turns, None, &[]).await;
+    let (before, _) = first(&mut away).await;
+    let at = tool_at(&before);
+
+    // It leaves while the closed call prints, and the call ends without it.
+    printing.go().await;
+    printing.holds("head-mark").await;
+    drop((away.tx, away.rx));
+    let _ = timeout(Duration::from_secs(4), away.serving).await.unwrap();
+    for _ in 0..3 {
+        printing.go().await;
+    }
+    let mut live = printing.session.live.clone();
+    let idle = watched::wait_for(&mut live, |live| live.status() == Status::Idle);
+    timeout(Duration::from_secs(4), idle)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut back = printing
+        .follow(Detail::Turns, Some(before.cursor.clone()), &[])
+        .await;
+    let (resumed, _) = first(&mut back).await;
+    assert!(resumed.resumed);
+    assert_dense(&resumed, before.cursor.next);
+    let row = &resumed.entries[usize::try_from(at - resumed.earlier).unwrap()];
+    assert!(
+        row.text.contains("[completed]") && !row.text.contains("final-mark"),
+        "{}",
+        row.text
+    );
+
+    // Nothing changed since, so the call it opened comes on its own.
+    let mut again = printing
+        .follow(Detail::Turns, Some(resumed.cursor.clone()), &[at])
+        .await;
+    let (snapshot, _) = first(&mut again).await;
+    assert!(snapshot.resumed);
+    assert_dense(&snapshot, resumed.cursor.next);
+    let (update, _) = received(&mut again.rx).await;
+    let entry = replaced(&update, at).expect("the opened call");
+    assert!(whole(entry, "final-mark"), "{}", entry.text);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closed_output_is_not_sent() {
+    let printing = Printing::start().await;
+    let (session, agents) = (&printing.session, &printing.agents);
+    let id = session.id.clone();
+    let mut full = printing.follow(Detail::Full, None, &[]).await;
+    let (snapshot, _) = first(&mut full).await;
+    assert_eq!(snapshot.detail, Detail::Full);
+    let mut reader = printing.follow(Detail::Turns, None, &[]).await;
+    let (snapshot, mut bytes) = first(&mut reader).await;
+    assert_eq!(snapshot.detail, Detail::Turns);
+    let at = tool_at(&snapshot);
+    let Following {
+        mut tx,
+        mut rx,
+        serving,
+    } = reader;
+
+    printing.go().await;
+    printing.holds("head-mark").await;
+    printing.go().await;
 
     // What it says next shows everything before it was weighed.
     loop {
@@ -302,15 +440,49 @@ async fn closed_output_is_not_sent() {
     let entry = replaced(&update, at).expect("the opened call");
     assert!(entry.text.contains("head-mark") && !entry.tool.as_ref().unwrap().omitted);
 
-    go(&gate).await;
-    loop {
+    printing.go().await;
+    let (mut ended, mut failed) = (false, false);
+
+    // The opened call ends whole, and the one that fails comes whole unasked.
+    while !(ended && failed) {
         let (update, _) = received(&mut rx).await;
 
         if let Some(entry) = replaced(&update, at)
             && entry.text.contains("[completed]")
         {
-            assert!(entry.text.contains("final-mark"), "{}", entry.text);
-            break;
+            assert!(whole(entry, "final-mark"), "{}", entry.text);
+            ended = true;
+        }
+
+        if let SessionUpdate::Patch(patch) = &update {
+            failed |= patch.ops.iter().any(
+                |op| matches!(op, EntryPatch::Replace { entry, .. } if whole(entry, "fail-mark")),
+            );
+        }
+    }
+    printing.go().await;
+
+    // A `Full` reader gets every entry whole, and the source whole.
+    let (mut printed, mut failed) = (false, false);
+
+    while !(printed && failed) {
+        let (update, _) = received(&mut full.rx).await;
+        let SessionUpdate::Patch(patch) = update else {
+            panic!("expected a patch: {update:?}")
+        };
+        assert_eq!(patch.fields, Vec::new());
+
+        for op in &patch.ops {
+            let text = match op {
+                EntryPatch::Replace { entry, .. } => {
+                    assert!(entry.fold.is_none() && whole(entry, ""));
+                    &entry.text
+                }
+                EntryPatch::AppendText { text, .. } => text,
+                EntryPatch::Truncate { .. } => continue,
+            };
+            printed |= text.contains("head-mark");
+            failed |= text.contains("fail-mark");
         }
     }
 
@@ -329,4 +501,5 @@ async fn closed_output_is_not_sent() {
     }
 
     serving.abort();
+    full.serving.abort();
 }

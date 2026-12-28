@@ -183,6 +183,11 @@ impl Transcripts {
         earlier: u64,
         detail: Detail,
     ) -> Vec<Entry> {
+        // Only folds depend on what follows.
+        if detail < Detail::Runs {
+            return project(&entries, End::Done, detail);
+        }
+
         let running = self
             .sessions
             .get(session)

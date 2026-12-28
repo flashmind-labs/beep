@@ -192,6 +192,33 @@ impl Sent {
         }
     }
 
+    /// The bodies due that `update`, a snapshot or a delta, left out: those
+    /// before what it carries, which the reader may hold slim, and those under
+    /// its folds.
+    pub(super) fn owed(
+        &mut self,
+        update: &SessionUpdate,
+        window: Kept<'_>,
+    ) -> Result<Option<SessionUpdate>> {
+        match update {
+            SessionUpdate::Snapshot(snapshot) | SessionUpdate::Delta(snapshot)
+                if snapshot.controls => {}
+            _ => return Ok(None),
+        }
+
+        let due: Vec<u64> = self.open.iter().copied().collect();
+        let failed = failed_step(window);
+        let due: Vec<u64> = due.into_iter().chain(failed).collect();
+        let patch = SessionPatch {
+            source: None,
+            cursor: window.cursor.clone(),
+            ops: Vec::new(),
+            fields: Vec::new(),
+        };
+
+        self.patch(patch, window, &due, failed)
+    }
+
     fn held(&self, at: u64) -> Option<Mark> {
         let index = usize::try_from(at.checked_sub(self.from)?).ok()?;
         self.marks.get(index).copied()
@@ -233,7 +260,8 @@ impl Sent {
 
     /// Fills `snapshot` with the entries from its `earlier` on, projected, and
     /// records what the reader then holds. Positions before them that it has
-    /// no mark for it holds from before, taken as slim.
+    /// no mark for it holds from before: slim for all this knows, or whole, so
+    /// nothing is appended to them.
     fn send(
         &mut self,
         snapshot: &mut SessionSnapshot,
@@ -243,11 +271,24 @@ impl Sent {
     ) -> Result<()> {
         let from = snapshot.earlier;
 
+        // Slim first: a body counts as sent only once it goes out below.
         for at in window.cursor.start..window.cursor.next {
-            if at >= from || self.held(at).is_none() {
-                let form = self.form(window, at, failed)?;
-                self.set(at, mark(&form)?)?;
+            let held = self.held(at);
+
+            if at < from && held.is_some() {
+                continue;
             }
+
+            let entry = window
+                .entry_at(at)
+                .context("an entry is not in the window")?;
+            let mut new = mark(&slim(entry))?;
+
+            if at < from {
+                new.text = None;
+            }
+
+            self.set(at, new)?;
         }
 
         self.marks.truncate(usize::try_from(
@@ -270,6 +311,7 @@ impl Sent {
                 }
             } else if self.open.contains(&at) || failed == Some(at) {
                 *entry = self.form(window, at, failed)?;
+                self.set(at, mark(entry)?)?;
             }
 
             at = next;
@@ -333,16 +375,22 @@ impl Sent {
 
         patch.source = None;
 
-        if let Some(old) = &self.source
-            && old != window.source
-        {
-            match fields::patches(old, window.source)? {
-                Some(changed) => patch.fields = changed,
-                None => patch.source = Some(window.source.clone()),
+        if self.source.as_ref() != Some(window.source) {
+            if let Some(old) = &self.source {
+                // What cannot be told field by field goes whole.
+                match fields::patches(old, window.source) {
+                    Ok(Some(changed)) => patch.fields = changed,
+                    Ok(None) => patch.source = Some(window.source.clone()),
+                    Err(error) => {
+                        log::debug!("session fields not compared: {error:#}");
+                        patch.source = Some(window.source.clone());
+                    }
+                }
             }
+
+            self.source = Some(window.source.clone());
         }
 
-        self.source = Some(window.source.clone());
         let quiet = patch.ops.is_empty() && patch.fields.is_empty() && patch.source.is_none();
 
         Ok((!quiet).then(|| SessionUpdate::Patch(Box::new(patch))))

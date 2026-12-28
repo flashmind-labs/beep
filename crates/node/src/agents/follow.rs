@@ -256,7 +256,7 @@ async fn follow(
         let requested = request.clone();
         let open = watched::read_and_update(&mut open_rx, |open| open.clone());
         let encoding = Instant::now();
-        let (window, update, state) = spawn_blocking(move || {
+        let (window, updates, state) = spawn_blocking(move || {
             if tail_only {
                 extend_from_cached(&mut snapshot, prior.as_ref(), RETAINED_ENTRIES);
             }
@@ -264,15 +264,23 @@ async fn follow(
                 .as_ref()
                 .map(|prior| (prior.cursor.clone(), prior.source.clone()));
             let (window, update) = next_update(snapshot, prior, &requested)?;
-            let update = match &mut sent {
-                Some(sent) => sent.rewrite(update, window.kept(), requested.detail, &open)?,
-                None => held
-                    .is_none_or(|(cursor, source)| {
+            let updates = match &mut sent {
+                Some(sent) => {
+                    let update = sent.rewrite(update, window.kept(), requested.detail, &open)?;
+                    let owed = match &update {
+                        Some(update) => sent.owed(update, window.kept())?,
+                        None => None,
+                    };
+                    update.into_iter().chain(owed).collect()
+                }
+                None => Vec::from_iter(
+                    held.is_none_or(|(cursor, source)| {
                         cursor != window.cursor || source != window.source
                     })
                     .then_some(update),
+                ),
             };
-            Ok::<_, anyhow::Error>((window, update, sent))
+            Ok::<_, anyhow::Error>((window, updates, sent))
         })
         .await
         .context("preparing transcript update")??;
@@ -286,7 +294,7 @@ async fn follow(
         held_next = Some(window.cursor.next);
         reader.keep(window);
 
-        if let Some(update) = update {
+        for update in updates {
             let sending = Instant::now();
             send(tx, &update).await?;
             transcript_stage("send", sending.into_std());
