@@ -2,6 +2,7 @@ import { closeChatFind, openChatFind, stepChatFind } from "../../parts/session/f
 import { loadOlder } from "../../parts/session/older.ts";
 import { closeFoundTurns, loadFolds, openFoundTurn } from "../../parts/session/logview.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
+import { opening } from "../../stores/agents/opened-state.ts";
 import { logSearchSources, revealLogUnit, rowSources, watchLogSearch } from "../../parts/session/logwindow.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
 import { commandKey, WINDOWS } from "../../ui/platform.ts";
@@ -35,6 +36,27 @@ function back() {
 /// In the window, whether the pane is the view on screen; Home takes the keys
 /// while it shows.
 let paneMounted = false;
+
+/// Reads every older entry and what the turn folds stand for, so that none is lost to Find. A chat
+/// read anew meanwhile, as rows of it moved, holds less again and is read once more.
+async function readAll() {
+  for (let round = 0; round < 2; round++) {
+    const anew = opening.anew();
+
+    try {
+      await loadOlder(true);
+      await loadFolds(AG.page?.entries.flatMap((en, i) => en.fold?.kind === "Turn" && AG.page ? [AG.page.earlier + i] : []) ?? []);
+    } catch (e) {
+      if (opening.anew() === anew) throw e;
+      continue;
+    }
+
+    if (opening.anew() === anew) return;
+  }
+
+  throw new Error("read anew again");
+}
+
 export function mountPane(on: boolean) { paneMounted = on; }
 document.addEventListener("keydown", e => {
   const cmd = commandKey(e) && !(WINDOWS && e.target instanceof Element && e.target.closest(".tm-term"));
@@ -72,7 +94,7 @@ document.addEventListener("keydown", e => {
         closed: closeFoundTurns,
         watch: changed => { const l = log(); return l ? watchLogSearch(l, changed) : () => {}; },
         // Folded messages are read too, so that none is lost to Find.
-        prepare: () => loadOlder(true).then(() => loadFolds(AG.page?.entries.flatMap((en, i) => en.fold?.kind === "Turn" && AG.page ? [AG.page.earlier + i] : []) ?? [])),
+        prepare: readAll,
       });
       return;
     }

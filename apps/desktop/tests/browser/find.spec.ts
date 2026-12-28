@@ -83,3 +83,26 @@ test("Find reads folded messages and opens the turn of a match", async ({ page }
   await expect(body.locator("mark.chat-match.current")).toHaveText("zebra");
   await expect(page.getByRole("button", { name: "Worked" })).toHaveAttribute("aria-expanded", "true");
 });
+
+test("Find reads the folds again when the chat was read anew meanwhile", async ({ page }, info) => {
+  const none = { calls: 0, files: 0, failed: 0 };
+  const chat = (messages: number) => ({ session: { status: "idle" }, entries: [{ kind: "user", text: "Check" }, { kind: "folded", text: "", fold: { kind: "Turn", len: 2, first: 0, commands: none, edits: none, reads: none, searches: none, web: none, beep: none, mcp: none, other: none, messages, thoughts: 1, thought_ms: 0, folders: [], edited: null, started_at: null, ended_at: null } }, { kind: "folded", text: "" }, { kind: "agent", text: "All good." }] });
+  await openDesktop(page, false, { agent_view: chat(1), agent_open: { at: 1, entries: [{ kind: "agent", text: "The zebra flag was stale." }, { kind: "thought", text: "Done" }] } });
+  await openExample(page, { status: "idle" });
+  await expect(page.locator("#agbody")).toContainText("All good.");
+  // The read of the fold says its rows moved, and the chat read anew holds another fold.
+  await page.evaluate(anew => {
+    const invoke = window.__TAURI__.core.invoke;
+    let moved = false;
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "agent_open" || moved) return invoke<T>(command, args);
+      moved = true;
+      window.__navigation.respond("agent_view", anew);
+      throw { kind: "moved" };
+    };
+  }, chat(2));
+  await page.keyboard.press(info.project.name === "Windows" ? "Control+f" : "Meta+f");
+  const bar = page.getByRole("search", { name: "Search conversation" });
+  await bar.getByRole("textbox").fill("zebra");
+  await expect(bar).toContainText("1 of 1");
+});
