@@ -4,25 +4,6 @@
 #[cfg(feature = "local-dictation")]
 pub(crate) use transcribe::{LocalEngine, run_local};
 
-/// Refuses a processor that lacks what the engine may be built with (the web image's
-/// Dockerfile): it would stop the whole program there.
-pub(crate) fn runs_here() -> Result<(), String> {
-    if cfg!(not(feature = "local-dictation")) {
-        return Err("This build has no on-device dictation.".into());
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    if !(is_x86_feature_detected!("avx") && is_x86_feature_detected!("f16c")) {
-        return Err(
-            "This processor is too old for on-device dictation. Pick a cloud provider in \
-             Settings, Voice."
-                .into(),
-        );
-    }
-
-    Ok(())
-}
-
 #[cfg(not(feature = "local-dictation"))]
 #[derive(Default)]
 pub(crate) struct LocalEngine {}
@@ -37,14 +18,14 @@ pub(crate) async fn run_local(
     _stats: &mut super::local_dictation::AudioStats,
     _emit: &mut (impl FnMut(super::local_dictation::DictationEvent) + Send),
 ) -> Result<bool, String> {
-    runs_here().map(|()| false)
+    super::local_dictation::runs_here().map(|()| false)
 }
 
 #[cfg(feature = "local-dictation")]
 mod transcribe {
     use crate::store::lock;
     use crate::voice::local_dictation::{
-        AudioCommand, AudioStats, DictationEvent, LocalModelId, next_audio,
+        AudioCommand, AudioStats, DictationEvent, LocalModelId, next_audio, runs_here,
     };
     use std::{
         path::{Path, PathBuf},
@@ -85,7 +66,7 @@ mod transcribe {
             id: LocalModelId,
             path: &Path,
         ) -> std::result::Result<(transcribe_cpp::Model, u64), String> {
-            super::runs_here()?;
+            runs_here()?;
             INIT_LOGGING.call_once(transcribe_cpp::init_logging);
 
             {

@@ -268,6 +268,25 @@ impl LocalDictation {
     }
 }
 
+/// Refuses a processor that lacks what the engine may be built with (the web image's
+/// Dockerfile): it would stop the whole program there.
+pub(crate) fn runs_here() -> Result<(), String> {
+    if cfg!(not(feature = "local-dictation")) {
+        return Err("This build has no on-device dictation.".into());
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if !(is_x86_feature_detected!("avx") && is_x86_feature_detected!("f16c")) {
+        return Err(
+            "This processor is too old for on-device dictation. Pick a cloud provider in \
+             Settings, Voice."
+                .into(),
+        );
+    }
+
+    Ok(())
+}
+
 pub(crate) async fn dictation_local_models(
     app: App,
     local: State<Arc<LocalDictation>>,
@@ -286,7 +305,7 @@ pub(crate) async fn dictation_model_download(
     on_event: Channel<LocalDownloadEvent>,
 ) -> Result<()> {
     let id = LocalModelId::from_str(&model)?;
-    super::local_engine::runs_here().map_err(DesktopError::BadRequest)?;
+    runs_here().map_err(DesktopError::BadRequest)?;
     let paths = ModelPaths::from_app(&app)?;
 
     let check_paths = paths.clone();

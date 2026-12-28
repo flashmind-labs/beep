@@ -605,7 +605,8 @@ function offer(url: string) {
   link.href = url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.textContent = `Open ${url}`;
+  // An address of the app itself says nothing to a person.
+  link.textContent = url.startsWith("/") ? "Open in a new tab" : `Open ${url}`;
   link.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit";
   link.addEventListener("click", gone);
   const dismiss = document.createElement("button");
