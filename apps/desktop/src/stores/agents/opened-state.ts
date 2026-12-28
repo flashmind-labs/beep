@@ -71,7 +71,7 @@ function joinOpened(page: AgentPage, at: number, entries: AgentEntry[], row: Ope
   const len = now.kind === "fold" ? now.fold.len : 1;
   if (entries.length < len) return page;
 
-  return { ...page, entries: [...page.entries.slice(0, i), ...shortenFolds(entries.slice(0, len), len), ...page.entries.slice(i + len)] };
+  return { ...page, entries: [...page.entries.slice(0, i), ...shortenFolds(entries, len), ...page.entries.slice(i + len)] };
 }
 
 function changed(key: string) {
@@ -135,6 +135,8 @@ async function run(id: string, load: Load) {
     else loads.delete(id);
   } catch (e) {
     const { kind } = viewError(e);
+    // A session left meanwhile asks afresh when its row is opened again.
+    if (openKey() !== key) loads.delete(id);
     load.state = { kind: "failed", text: kind === "lost" ? "This machine is offline." : kind === "moved" ? "Output not found." : "Could not load the output." };
   } finally {
     active--;

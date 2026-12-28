@@ -53,15 +53,11 @@ export const foldStart = (entries: readonly LogEntry[], at: number) => foldOver(
 /// The entries before `at`, a fold that reaches past it ended there.
 export function shortenFolds<E extends LogEntry>(entries: readonly E[], at: number): E[] {
   const kept = entries.slice(0, at), head = foldOver(entries, at);
-
+  const entry = head === null ? undefined : kept[head];
   // A new object: what was read of the old one is cached by identity.
-  if (head !== null) {
-    const entry = kept[head];
-    if (entry.fold) kept[head] = { ...entry, fold: { ...entry.fold, len: at - head } };
-  }
+  if (head !== null && entry?.fold) kept[head] = { ...entry, fold: { ...entry.fold, len: at - head } };
 
-  // A fold inside an outer one may reach past the end as well.
-  return head === null ? kept : [...kept.slice(0, head + 1), ...shortenFolds(kept.slice(head + 1), at - head - 1)];
+  return kept;
 }
 
 /// The held run with the newest read joined on. The newest read replaces
