@@ -83,7 +83,8 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
     return () => { shown = false; release(); };
   }, [key, hidden]);
 
-  useEffect(() => {
+  // Before the place is measured below.
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   }, [page]);

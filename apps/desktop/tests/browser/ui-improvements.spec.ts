@@ -121,6 +121,11 @@ test("a session beside folds its turn when it ends, unless the reader has scroll
       return new Promise<never>(() => {});
     };
   });
+  // Read once in the main view, its page is there as it opens beside: at its end.
+  await page.evaluate(target => window.__navigation.open({ agent: target }), second);
+  await page.waitForFunction(() => "push" in window);
+  await page.evaluate(entries => (Reflect.get(window, "push") as (status: string, entries: unknown[]) => void)("working", entries), one);
+  await expect(page.locator("#agbody")).toContainText("Looking first.");
   await page.evaluate(target => window.__navigation.open({ agent: target }), first);
   await expect(page.getByText("Primary ready.")).toBeVisible();
   await showSide(page);
@@ -130,7 +135,6 @@ test("a session beside folds its turn when it ends, unless the reader has scroll
   const split = page.locator("#agpane-right .agsplit"), body = split.locator(".agsplit-body"), turn = split.locator("[data-split-turn]");
   const push = async (status: string, entries: unknown[]) => { await page.waitForFunction(() => "push" in window); await page.evaluate(([status, entries]) => (Reflect.get(window, "push") as (status: unknown, entries: unknown) => void)(status, entries), [status, entries]); };
   const fromEnd = () => body.evaluate(el => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
-  await push("working", one);
   await expect(split).toContainText("Looking first.");
   await expect.poll(fromEnd).toBe(0);
 
