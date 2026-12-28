@@ -268,7 +268,7 @@ async fn follow(
                 Some(sent) => {
                     let update = sent.rewrite(update, window.kept(), requested.detail, &open)?;
                     let owed = match &update {
-                        Some(update) => sent.owed(update, window.kept())?,
+                        Some(update) => sent.owed(update, window.kept(), requested.detail)?,
                         None => None,
                     };
                     update.into_iter().chain(owed).collect()

@@ -43,6 +43,9 @@ pub(super) struct Sent {
     marks: Vec<Mark>,
     /// The calls it asked to have whole, among those in its window.
     open: BTreeSet<u64>,
+    /// The first position this stream has carried entries from. A resumed
+    /// reader starts past what it holds, and no patch can name those.
+    low: u64,
     source: Option<SessionSource>,
 }
 
@@ -154,6 +157,7 @@ impl Sent {
             SessionUpdate::Snapshot(mut snapshot) => {
                 self.marks.clear();
                 self.from = window.cursor.start;
+                self.low = u64::MAX;
                 self.send(&mut snapshot, window, detail, failed)?;
                 Ok(Some(SessionUpdate::Snapshot(snapshot)))
             }
@@ -187,7 +191,7 @@ impl Sent {
                 self.send(&mut delta, window, detail, failed)?;
                 Ok(Some(SessionUpdate::Delta(delta)))
             }
-            SessionUpdate::Patch(patch) => self.patch(*patch, window, &opened, failed),
+            SessionUpdate::Patch(patch) => self.patch(*patch, window, detail, &opened, failed),
             other => Ok(Some(other)),
         }
     }
@@ -199,6 +203,7 @@ impl Sent {
         &mut self,
         update: &SessionUpdate,
         window: Kept<'_>,
+        detail: Detail,
     ) -> Result<Option<SessionUpdate>> {
         match update {
             SessionUpdate::Snapshot(snapshot) | SessionUpdate::Delta(snapshot)
@@ -216,7 +221,7 @@ impl Sent {
             fields: Vec::new(),
         };
 
-        self.patch(patch, window, &due, failed)
+        self.patch(patch, window, detail, &due, failed)
     }
 
     fn held(&self, at: u64) -> Option<Mark> {
@@ -270,6 +275,7 @@ impl Sent {
         failed: Option<u64>,
     ) -> Result<()> {
         let from = snapshot.earlier;
+        self.low = self.low.min(from);
 
         // Slim first: a body counts as sent only once it goes out below.
         for at in window.cursor.start..window.cursor.next {
@@ -324,11 +330,13 @@ impl Sent {
     }
 
     /// The patch of the entries `patch` changed and those just opened, one a
-    /// position, never a fold.
+    /// position, never a fold. When one lies before what this stream carried,
+    /// a delta from there instead.
     fn patch(
         &mut self,
         mut patch: SessionPatch,
         window: Kept<'_>,
+        detail: Detail,
         opened: &[u64],
         failed: Option<u64>,
     ) -> Result<Option<SessionUpdate>> {
@@ -352,6 +360,22 @@ impl Sent {
 
             if held.is_some_and(|held| held.hash == new.hash) {
                 continue;
+            }
+
+            if at < self.low {
+                let mut delta = SessionSnapshot {
+                    source: window.source.clone(),
+                    entries: Vec::new(),
+                    earlier: at,
+                    cursor: patch.cursor,
+                    resumed: false,
+                    controls: true,
+                    detail,
+                };
+                // Slim folds nothing, so what was opened comes whole.
+                self.send(&mut delta, window, Detail::Slim, failed)?;
+                delta.detail = detail;
+                return Ok(Some(SessionUpdate::Delta(Box::new(delta))));
             }
 
             self.set(at, new)?;

@@ -400,8 +400,14 @@ async fn a_resumed_reader_gets_what_it_opened() {
     let (snapshot, _) = first(&mut again).await;
     assert!(snapshot.resumed);
     assert_dense(&snapshot, resumed.cursor.next);
+    // This stream carried nothing that far back, so it comes as a delta.
     let (update, _) = received(&mut again.rx).await;
-    let entry = replaced(&update, at).expect("the opened call");
+    let SessionUpdate::Delta(delta) = update else {
+        panic!("expected a delta: {update:?}")
+    };
+    assert_eq!(delta.earlier, at);
+    assert_dense(&delta, resumed.cursor.next);
+    let entry = &delta.entries[0];
     assert!(whole(entry, "final-mark"), "{}", entry.text);
 }
 

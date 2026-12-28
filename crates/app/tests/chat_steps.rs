@@ -30,6 +30,13 @@ while read -r line; do
   case "$line" in
     *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{}}' ;;
     *'"session/new"'*) reply '{"sessionId":"s"}' ;;
+    *'"session/prompt"'*retry-now*)
+      say retrying
+      call five in_progress
+      read -r _ < "$GATE"
+      call six failed
+      read -r _ < "$GATE"
+      reply '{"stopReason":"end_turn"}' ;;
     *'"session/prompt"'*)
       say looking
       call one completed
@@ -102,45 +109,61 @@ struct Followed {
     updates: mpsc::UnboundedReceiver<Body>,
     earlier: u64,
     entries: Vec<Value>,
+    cursor: Value,
 }
 
 impl Followed {
+    /// The next update, joined to the page.
+    async fn next(&mut self) -> Value {
+        let Ok(Some(Body::Json(update))) = timeout(LIMIT, self.updates.recv()).await else {
+            panic!("no update came: {:#?}", self.entries);
+        };
+        let update: Value = serde_json::from_str(update.get()).expect("JSON");
+        let page = &update["page"];
+        let earlier = page["earlier"].as_u64().expect("a position");
+        let entries = page["entries"].as_array().expect("entries");
+        let append = update["kind"] == "delta" || update["resumed"] == true;
+
+        if self.entries.is_empty() || !append {
+            self.earlier = earlier;
+            self.entries.clone_from(entries);
+        } else {
+            self.entries
+                .truncate(usize::try_from(earlier - self.earlier).expect("in the page"));
+            self.entries.extend(entries.iter().cloned());
+        }
+
+        self.cursor = update["cursor"].clone();
+        assert_eq!(
+            self.earlier + self.entries.len() as u64,
+            self.cursor["next"].as_u64().expect("an end"),
+            "one entry a position"
+        );
+
+        update
+    }
+
     async fn until(&mut self, what: &str, done: impl Fn(&[Value], &str) -> bool) {
         let waited = timeout(LIMIT, async {
             loop {
-                let Some(Body::Json(update)) = self.updates.recv().await else {
-                    panic!("the follow ended");
-                };
-                let update: Value = serde_json::from_str(update.get()).expect("JSON");
-                let page = &update["page"];
-                let earlier = page["earlier"].as_u64().expect("a position");
-                let entries = page["entries"].as_array().expect("entries");
+                let update = self.next().await;
+                let status = update["page"]["session"]["status"].as_str().unwrap_or("");
 
-                if self.entries.is_empty() || update["kind"] == "snapshot" {
-                    self.earlier = earlier;
-                    self.entries.clone_from(entries);
-                } else {
-                    self.entries
-                        .truncate(usize::try_from(earlier - self.earlier).expect("in the page"));
-                    self.entries.extend(entries.iter().cloned());
-                }
-
-                assert_eq!(
-                    self.earlier + self.entries.len() as u64,
-                    update["cursor"]["next"].as_u64().expect("an end"),
-                    "one entry a position"
-                );
-
-                if done(
-                    &self.entries,
-                    page["session"]["status"].as_str().unwrap_or(""),
-                ) {
+                if done(&self.entries, status) {
                     break;
                 }
             }
         })
         .await;
         assert!(waited.is_ok(), "{what} did not come: {:#?}", self.entries);
+    }
+
+    /// The position of the row that says `text`.
+    fn row(&self, what: &str) -> usize {
+        self.entries
+            .iter()
+            .position(|row| text(row).contains(what))
+            .unwrap_or_else(|| panic!("no {what}: {:#?}", self.entries))
     }
 }
 
@@ -268,6 +291,7 @@ fn a_chat_opens_turn_by_turn() {
                 updates,
                 earlier: 0,
                 entries: Vec::new(),
+                cursor: Value::Null,
             };
             (task, followed)
         };
@@ -311,9 +335,15 @@ fn a_chat_opens_turn_by_turn() {
             text(&rows[third]).contains("three-mark")
         })
         .await;
-        tokio::task::spawn_blocking(move || std::fs::write(gate, "go\n").expect("written"))
-            .await
-            .expect("the turn goes on");
+        let go = || {
+            let gate = gate.clone();
+            async move {
+                tokio::task::spawn_blocking(move || std::fs::write(gate, "go\n").expect("written"))
+                    .await
+                    .expect("the turn goes on");
+            }
+        };
+        go().await;
         live.until("the answer", |rows, status| {
             status == "idle" && rows.iter().any(|row| text(row).contains("finished"))
         })
@@ -422,12 +452,71 @@ fn a_chat_opens_turn_by_turn() {
             updates,
             earlier: 0,
             entries: Vec::new(),
+            cursor: Value::Null,
         };
         all.until("every entry", |rows, _| !rows.is_empty()).await;
         assert_eq!(all.earlier, 0);
         assert!(text(&all.entries[3]).contains("two-mark"));
         call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
         task.await.expect("the follow ends");
+
+        // A follow resumed after a running call, or a failed step, sends it
+        // from before where it starts.
+        let steer = args(json!({ "steer": { "prompt": { "text": "retry-now" } } }));
+        // The message can wait in the outbox first, which then sends it.
+        let _ = answer(&app, &view, &quiet, "agent_steer", steer).await;
+
+        for step in ["five", "six"] {
+            let id = Uuid::new_v4();
+            let (task, mut before) = follow(id);
+            before
+                .until("the step", |rows, _| {
+                    rows.iter()
+                        .any(|row| text(row).contains(&format!("make {step}")))
+                })
+                .await;
+            call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+            task.await.expect("the follow ends");
+
+            let at = before.row(&format!("make {step}"));
+            let id = Uuid::new_v4();
+            let (sent, updates) = mpsc::unbounded_channel();
+            let resume = args(json!({
+                "id": id, "last": 50, "after": before.cursor, "onEvent": "__CHANNEL__:1",
+            }));
+            let task = tokio::spawn({
+                let (app, view) = (app.clone(), view.clone());
+                async move { call(&app, &view, &sent, "agent_follow", resume).await }
+            });
+            let mut back = Followed { updates, ..before };
+            let first = back.next().await;
+            assert_eq!(first["resumed"], true);
+            assert!(first["page"]["earlier"].as_u64() > Some(back.earlier + at as u64));
+
+            // The failed step comes unasked, the running one once shown open.
+            if step == "five" {
+                let open = json!({ "id": id, "at": [back.earlier + at as u64] });
+                call(&app, &view, &quiet, "agent_open_running", open).await;
+            }
+
+            back.until("its output", |rows, _| {
+                text(&rows[at]).contains(&format!("{step}-mark"))
+            })
+            .await;
+            // A follow that failed would have ended by now.
+            call(
+                &app,
+                &view,
+                &quiet,
+                "agent_follow_show",
+                json!({ "id": id }),
+            )
+            .await;
+            call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+            task.await.expect("the follow ends");
+            go().await;
+        }
+
         running.stop(Duration::from_secs(5)).await;
     });
     runtime.shutdown_timeout(Duration::from_secs(1));
