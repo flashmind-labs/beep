@@ -5,6 +5,7 @@ import { exitCode, imageLines, parseTool, subagent } from "../../stores/agents/a
 import { BEEP_MARK } from "../../ui/icons.tsx";
 import { deviceCall, type DeviceVerb } from "../../stores/agentpane/device-state.ts";
 import { duration, plural } from "../../ui/format.ts";
+import type { Fold } from "../../stores/agents/agents-state.ts";
 
 /// The parts of an entry a turn needs.
 export interface LogEntry {
@@ -12,6 +13,8 @@ export interface LogEntry {
   text: string;
   /// How long a thought took, once it ended.
   ms?: number | null;
+  /// What a folded entry stands for.
+  fold?: Fold | null;
 }
 
 /// One turn, by the entries' places in the session.

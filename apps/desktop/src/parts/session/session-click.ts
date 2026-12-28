@@ -107,6 +107,8 @@ export function agentClick(e: MouseEvent) {
   }
 
   if (inLog("pre.out.all")) return;
+  // Retry answers for itself: the row around it stays open.
+  if (inLog(".call-pending")) return;
   // A file chip on a manager's line shows the changes.
   if (inLog("[data-diff]")) return showChanges();
   // A run of calls opens and folds where it is, like a thought.

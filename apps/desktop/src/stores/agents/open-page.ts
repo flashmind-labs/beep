@@ -101,6 +101,11 @@ export function refreshUnfollowedPage(s: AgentRow) {
   if (page) page = unfollowedPage(s, page);
 }
 
+/// Changes the open page in place of what it shows, as when a row's body came.
+export function changePage(change: (page: AgentPage) => AgentPage) {
+  if (page) page = change(page);
+}
+
 /// The older entries `run` read join the page.
 export function takeEarlier(run: Run) {
   if (page) page = { ...page, ...run };

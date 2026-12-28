@@ -185,7 +185,7 @@ function SplitEntry({ entry }: { entry: AgentEntry }) {
     const line = title.split("\n")[0];
     return <div className={`agsplit-tool${status === "failed" ? " bad" : ""}`}><span>{line}</span>{status && <small>{status === "in_progress" ? "running" : status}</small>}</div>;
   }
-  if (entry.kind === "thought") return null;
+  if (entry.kind === "thought" || entry.kind === "folded") return null;
   if (entry.kind === "other") return <div className="dmuted">{entry.text}</div>;
   return <SplitAgentReply entry={entry} />;
 }

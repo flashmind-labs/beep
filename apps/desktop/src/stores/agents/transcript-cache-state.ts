@@ -1,7 +1,7 @@
 import { conversationKey } from "./conversation-state.ts";
 import type { AgentModes, AgentPage, AgentTask, OpenAgent } from "./agents-state.ts";
 import { BACKGROUND_FOLLOWS } from "./agentfeed-state.ts";
-import { joinRuns, type Run } from "./older-state.ts";
+import { foldStart, joinRuns, type Run } from "./older-state.ts";
 
 /// A task that has not ended.
 export const runs = (t: AgentTask) => t.state === "running" || t.state === "paused";
@@ -101,6 +101,8 @@ export class TranscriptCache<T extends Run> {
     const held = this.sessions.get(key);
     if (!held) return;
     this.sessions.set(key, { ...held, page: change(held.page) });
+    // Counted again: the change may bring whole bodies.
+    this.sizes.delete(key);
     this.changed();
   }
 
@@ -156,7 +158,8 @@ export class TranscriptCache<T extends Run> {
       return null;
     }
 
-    const retainStart = Math.max(page.earlier, Math.min(cursor.start, cursor.next - this.minWindow));
+    const from = Math.max(page.earlier, Math.min(cursor.start, cursor.next - this.minWindow));
+    const retainStart = page.earlier + foldStart(page.entries, from - page.earlier);
     page = { ...page, earlier: retainStart, entries: page.entries.slice(retainStart - page.earlier) };
     const size = this.pageSize(key, append ? held ?? null : null, update.page.earlier, page);
     this.sessions.delete(key);

@@ -1,0 +1,184 @@
+// What the user opened of a row that came without its body: the reads of it, those that failed,
+// and the running calls shown open. The entries themselves join the page and the cache.
+import { AG, AGENT_READ_WAIT_MS, type AgentEntry, type AgentPage, type Fold, type OpenAgent, where } from "./agents-state.ts";
+import { changePage } from "./open-page.ts";
+import { shortenFolds } from "./older-state.ts";
+import { viewError } from "./reconnect-state.ts";
+import { transcriptKey, transcripts } from "./transcript-cache-state.ts";
+import { invoke } from "../../ui/tauri.ts";
+import { signal } from "../../ui/signal.ts";
+
+export type Loading = { kind: "loading" } | { kind: "failed"; text: string };
+
+/// A row that can be opened, as `agent_open` is told the window shows it.
+export type OpenedRow = { kind: "fold"; fold: Fold } | { kind: "call"; call: number };
+
+/// The answer to `agent_open`: one entry a position from `at`.
+interface OpenedPage { at: number; entries: AgentEntry[] }
+
+/// How many reads run at once.
+const AT_ONCE = 4;
+
+interface Load {
+  session: OpenAgent;
+  at: number;
+  row: OpenedRow;
+  state: Loading;
+  started: boolean;
+  done: Promise<void>;
+  finish: () => void;
+}
+
+/// By session and position, in the order they were asked for.
+const loads = new Map<string, Load>();
+let active = 0;
+let revision = 0;
+/// The running calls shown open, of one session.
+let running: { key: string; ats: Set<number> } = { key: "", ats: new Set() };
+/// The follow of each session, by key.
+const follows = new Map<string, string>();
+
+const slot = (key: string, at: number) => `${key}\n${at}`;
+const openKey = () => AG.open ? transcriptKey(AG.open) : "";
+
+/// A load of the session `key` changed.
+export const openedChanged = signal<string>();
+/// Entries came for the session `key`, for who holds a page not yet drawn.
+export const openedJoined = signal<{ key: string; join: (page: AgentPage) => AgentPage }>();
+
+export const opening = {
+  /// Null: loaded, or not asked for.
+  get: (at: number): Loading | null => loads.get(slot(openKey(), at))?.state ?? null,
+  /// Grows with every change, for rows kept from an earlier draw.
+  revision: () => revision,
+};
+
+export function openedRow(entry: AgentEntry | undefined): OpenedRow | null {
+  if (entry?.fold) return { kind: "fold", fold: entry.fold };
+  return entry?.kind === "tool" && entry.tool?.omitted ? { kind: "call", call: entry.tool.call } : null;
+}
+
+function sameRow(a: OpenedRow, b: OpenedRow | null) {
+  if (a.kind === "call") return b?.kind === "call" && a.call === b.call;
+  return b?.kind === "fold" && a.fold.kind === b.fold.kind && a.fold.first === b.fold.first;
+}
+
+/// `page` with what opening `row` at `at` gave, when it still shows that row.
+function joinOpened(page: AgentPage, at: number, entries: AgentEntry[], row: OpenedRow): AgentPage {
+  const i = at - page.earlier, now = openedRow(page.entries[i]);
+  if (!now || !sameRow(row, now)) return page;
+  // A fold may have been cut short since it was asked for.
+  const len = now.kind === "fold" ? now.fold.len : 1;
+  if (entries.length < len) return page;
+
+  return { ...page, entries: [...page.entries.slice(0, i), ...shortenFolds(entries.slice(0, len), len), ...page.entries.slice(i + len)] };
+}
+
+function changed(key: string) {
+  revision++;
+  openedChanged.notify(key);
+}
+
+/// Reads what the row at `at` of the open session stands for. One that failed is asked again.
+export function openAt(at: number): Promise<void> {
+  const session = AG.open, page = AG.page;
+  const row = page ? openedRow(page.entries[at - page.earlier]) : null;
+  if (!session || !row) return Promise.resolve();
+
+  const key = transcriptKey(session), id = slot(key, at), held = loads.get(id);
+  if (held?.state.kind === "loading") return held.done;
+
+  let finish = () => {};
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  loads.set(id, { session, at, row, state: { kind: "loading" }, started: false, done, finish });
+  // Only a retry has something on screen to replace: a first read is asked while the log draws.
+  if (held) changed(key);
+  pump();
+
+  return done;
+}
+
+/// Drops the reads of `ats` that have not begun.
+export function cancelOpen(ats: readonly number[]) {
+  const key = openKey();
+
+  for (const at of ats) {
+    const id = slot(key, at), load = loads.get(id);
+    if (!load || load.started) continue;
+    loads.delete(id);
+    load.finish();
+  }
+}
+
+function pump() {
+  for (const [id, load] of loads) {
+    if (active >= AT_ONCE) return;
+    if (!load.started && load.state.kind === "loading") void run(id, load);
+  }
+}
+
+async function run(id: string, load: Load) {
+  load.started = true;
+  active++;
+  const { session, at, row } = load, key = transcriptKey(session);
+
+  try {
+    const got = await invoke<OpenedPage>("agent_open", { ...where(session), at, row }, AGENT_READ_WAIT_MS);
+    const join = (page: AgentPage) => joinOpened(page, at, got.entries, row);
+    transcripts.amend(key, join);
+    if (openKey() === key) changePage(join);
+    openedJoined.notify({ key, join });
+
+    // An answer that leaves the row as it was is not asked for again by itself.
+    const page = openKey() === key ? AG.page : null;
+    if (page && sameRow(row, openedRow(page.entries[at - page.earlier]))) load.state = { kind: "failed", text: "Could not load the output." };
+    else loads.delete(id);
+  } catch (e) {
+    const { kind } = viewError(e);
+    load.state = { kind: "failed", text: kind === "lost" ? "This machine is offline." : kind === "moved" ? "Output not found." : "Could not load the output." };
+  } finally {
+    active--;
+    load.finish();
+    changed(key);
+    pump();
+  }
+}
+
+function tellRunning() {
+  const id = follows.get(running.key);
+  if (id) void invoke("agent_open_running", { id, at: [...running.ats] }).catch(e => console.warn("running calls:", e));
+}
+
+/// The running calls of the open session whose bodies its follow carries, in place of those before.
+export function openRunning(ats: number[]) {
+  running = { key: openKey(), ats: new Set(ats) };
+  tellRunning();
+}
+
+/// The call at `at` runs and shows open, or no longer does.
+export function watchRunning(at: number, on: boolean) {
+  const ats = running.key === openKey() ? running.ats : new Set<number>();
+  if (ats.has(at) === on) return;
+  openRunning(on ? [...ats, at] : [...ats].filter(held => held !== at));
+}
+
+/// The follow of session `key` answered as `id`: a new one is told the set again.
+export function followedAs(key: string, id: string) {
+  if (follows.get(key) === id) return;
+  follows.set(key, id);
+  if (running.key === key && running.ats.size) tellRunning();
+}
+
+/// The open session changes, and its rows come back closed.
+export function leaveOpened() {
+  if (running.ats.size) {
+    running = { key: running.key, ats: new Set() };
+    tellRunning();
+  }
+
+  for (const [id, load] of loads) {
+    if (load.started && load.state.kind === "loading") continue;
+    loads.delete(id);
+    load.finish();
+  }
+}

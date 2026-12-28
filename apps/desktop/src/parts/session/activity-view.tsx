@@ -4,10 +4,11 @@ import { Fragment, useSyncExternalStore } from "react";
 import { diffBlocks, thoughtLabel, withoutDiffs, KIND_ICONS, type RowParts, type ToolKind, type TurnState } from "./agentturns.ts";
 import { liveText } from "../../stores/agents/karaoke.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { SubagentsView, type SubagentRow } from "./subagents-view.tsx";
+import { Pending, SubagentsView, type SubagentRow } from "./subagents-view.tsx";
 import type { MadeFile, MadeFiles } from "../../stores/agentpane/artifacts-state.ts";
 import type { Answered } from "../../stores/agents/agentlog.ts";
 import type { ToolDetails } from "./tool-details.ts";
+import type { Loading } from "../../stores/agents/opened-state.ts";
 import { EntryTime, Since, StepMarkView, type StepMark } from "./turn-heading-view.tsx";
 import { waitedFor, type WaitLine } from "../../stores/agents/waiting-state.ts";
 import { onShownChange, paneShown } from "../../ui/active.ts";
@@ -21,7 +22,9 @@ export type ToolBody =
   | { kind: "beep"; detail: string | null; output: { text: string; whole: boolean } | null; more: string | null }
   /// A command, colored when it is a shell line, then its diffs and output.
   | { kind: "row"; command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null; output: string }
-  | { kind: "details"; details: ToolDetails };
+  | { kind: "details"; details: ToolDetails }
+  /// A call whose body was cut: its command when the head leaves it out, then the read of the rest.
+  | { kind: "pending"; command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null; state: Loading | null };
 
 /// The head of a call to the session's Beep tools: what it did, the machine,
 /// the first line of its command or prompt, and how it stands.
@@ -182,8 +185,14 @@ const ToolClock = ({ since }: { since: number }) => <Since start={since} title="
 
 function ToolBodyView({ body, at }: { body: ToolBody; at: number }) {
   if (body.kind === "details") return <Details details={body.details} />;
-  if (body.kind === "row") return <>{body.command && (body.command.kind === "shell" ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: body.command.html }} /> : <pre className="cmd">{body.command.text}</pre>)}<ToolOutput output={body.output} /></>;
+  if (body.kind === "row") return <><Command command={body.command} /><ToolOutput output={body.output} /></>;
+  if (body.kind === "pending") return <><Command command={body.command} /><Pending at={at} state={body.state} /></>;
   return <>{body.detail !== null && <pre className="cmd">{body.detail}</pre>}{body.output && <pre className={`out${body.output.whole ? " all" : ""}`}>{body.output.text}</pre>}{body.more !== null && <button className="more" data-all={at}>{body.more}</button>}</>;
+}
+
+function Command({ command }: { command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null }) {
+  if (!command) return null;
+  return command.kind === "shell" ? <pre className="cmd" dangerouslySetInnerHTML={{ __html: command.html }} /> : <pre className="cmd">{command.text}</pre>;
 }
 
 function Details({ details }: { details: ToolDetails }) {

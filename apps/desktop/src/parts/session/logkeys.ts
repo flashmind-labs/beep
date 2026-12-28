@@ -5,7 +5,8 @@ import { parseTool } from "../../stores/agents/agentlog.ts";
 import { splitTurns, stepOpen, turnSections } from "./agentturns.ts";
 import { allOpen, commandRows, thoughtRows } from "./logkeys-state.ts";
 import { AG } from "../../stores/agents/agents-state.ts";
-import { drawAgentBody, newestStep, rowInView, turnsOf } from "./logview.tsx";
+import { drawAgentBody, loadStep, newestStep, rowInView, turnsOf } from "./logview.tsx";
+import { cancelOpen, watchRunning } from "../../stores/agents/opened-state.ts";
 
 /// Whether the command at `at` shows open now.
 function commandOpen(at: number) {
@@ -24,6 +25,12 @@ export function toggleCommands() {
   const open = allOpen(ats.map(commandOpen));
   const keep = rowInView();
   for (const at of ats) AG.steps.set(at, open);
+  // Asked here in order: rows off screen are not drawn, so they would not ask.
+  if (open) for (const at of ats) loadStep(at);
+  else {
+    cancelOpen(ats);
+    for (const at of ats) watchRunning(at, false);
+  }
   drawAgentBody(keep);
   return true;
 }

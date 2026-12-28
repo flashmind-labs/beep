@@ -109,6 +109,37 @@ export interface AgentEntry {
   ms?: number | null;
   tool?: AgentToolCall | null;
   sent_at?: number | null;
+  /// On a `folded` entry, what it and the blank `folded` ones after it stand for.
+  fold?: Fold | null;
+}
+
+/// A fold's calls of one kind.
+export interface Calls { calls: number; files: number; failed: number }
+
+/// What one folded entry stands for.
+export interface Fold {
+  kind: "Turn" | "Run";
+  /// The positions it stands for, itself included.
+  len: number;
+  /// The hash of the first tool call in it, 0 for none.
+  first: number;
+  commands: Calls;
+  edits: Calls;
+  reads: Calls;
+  searches: Calls;
+  web: Calls;
+  beep: Calls;
+  mcp: Calls;
+  other: Calls;
+  messages: number;
+  thoughts: number;
+  thought_ms: number;
+  /// The last folders its calls named, oldest first; a relative one is in the session's folder.
+  folders: string[];
+  /// The last folder an edit in it touched.
+  edited: string | null;
+  started_at: number | null;
+  ended_at: number | null;
 }
 
 /// Structured details from the harness, separate from its display title.
@@ -118,6 +149,10 @@ export interface AgentToolCall {
   input_truncated: boolean;
   result: string | null;
   result_truncated: boolean;
+  /// The node cut something from the call, which `agent_open` reads.
+  omitted: boolean;
+  /// A hash of the agent's own id for the call, 0 when unknown.
+  call: number;
 }
 
 /// One session in full, as `agent_view` returns it.

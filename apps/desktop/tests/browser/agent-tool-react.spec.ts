@@ -72,3 +72,52 @@ test("each prompt has a copy button on its finished reply, clear of the timestam
   await expect(currentCopy).toHaveAttribute("aria-label", "Copied");
   await expect(currentCopy).toHaveAttribute("aria-label", "Copy");
 });
+
+test("a row sent without its body reads it once opened, and a running one is followed", async ({ page }) => {
+  const tool = (text: string, call: number, name: string) => ({ kind: "tool", text, tool: { name, input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call } });
+  const whole = (text: string, call: number, name: string) => ({ kind: "tool", text, tool: { name, input: '{"command":"cargo test"}', input_truncated: false, result: null, result_truncated: false, omitted: false, call } });
+  await openDesktop(page, false, { agent_open_running: null });
+  await page.evaluate(entries => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "agent_follow") return invoke<T>(command, args);
+      const channel = args.onEvent as { onmessage(value: unknown): void };
+      const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
+      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
+      return new Promise<never>(() => {});
+    };
+  }, [{ kind: "user", text: "Check" }, tool("Read notes.md [completed]", 7, "Read"), tool("cargo test [completed]", 9, "Bash"), tool("sleep 60 [in_progress]", 11, "Bash")]);
+  await openExample(page);
+  const calls = (command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
+  const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
+  await page.locator('.hd[data-turn="1"]').click();
+  await expect(row(1)).toHaveAttribute("aria-expanded", "false");
+  await expect(row(1).locator(".out")).toHaveCount(0);
+
+  await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 1, entries: [entry] }); window.__navigation.holdNext("agent_open"); }, whole("Read notes.md [completed]\nfirst line of notes", 7, "Read"));
+  await row(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(row(1).getByRole("img", { name: "Loading the output" })).toBeVisible();
+  await page.evaluate(() => window.__navigation.release("agent_open"));
+  await expect(row(1).locator(".out")).toContainText("first line of notes");
+  await expect(row(1)).toHaveAttribute("aria-expanded", "true");
+  expect(await calls("agent_open")).toEqual([expect.objectContaining({ session: "notice-one", at: 1, row: { kind: "call", call: 7 } })]);
+  await row(1).press("Enter");
+  await expect(row(1)).toHaveAttribute("aria-expanded", "false");
+  await row(1).press("Enter");
+  await expect(row(1).locator(".out")).toContainText("first line of notes");
+  expect(await calls("agent_open")).toHaveLength(1);
+
+  await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 2, entries: [entry] }); window.__navigation.rejectOnce("agent_open"); }, whole("cargo test [completed]\nall tests passed", 9, "Bash"));
+  await row(2).click();
+  await expect(row(2)).toContainText("Could not load the output.");
+  await row(2).getByRole("button", { name: "Retry" }).click();
+  await expect(row(2).locator(".call-details")).toContainText("all tests passed");
+  await expect(row(2)).toHaveAttribute("aria-expanded", "true");
+
+  await row(3).click();
+  await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3]]);
+  await row(3).locator(".vb").click();
+  await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3], []]);
+  expect(await calls("agent_open")).toHaveLength(3);
+});

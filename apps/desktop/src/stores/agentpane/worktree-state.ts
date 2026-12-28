@@ -2,7 +2,7 @@
 // gives, and the worktree the agent's tool calls work in, read from the text
 // of the log's entries. The same for every harness.
 
-import type { AgentToolCall } from "../agents/agents-state.ts";
+import type { AgentToolCall, Fold } from "../agents/agents-state.ts";
 import { parseTool } from "../agents/agentlog.ts";
 import { resolvePath } from "./media-state.ts";
 
@@ -22,6 +22,7 @@ export interface Entry {
   kind: string;
   text: string;
   tool?: AgentToolCall | null;
+  fold?: Fold | null;
 }
 
 /// What a worktree is called: its branch, else its commit.
@@ -168,6 +169,16 @@ export interface Followed {
 export function follow(entries: readonly Entry[], trees: readonly Tree[], cwd: string, last: string): Followed {
   const out: Followed = { last, hit: false, done: 0, kept: last, unknown: [] };
   let settled = true;
+  /// The agent named `path`, or changed something there when `editing`.
+  const take = (path: string, editing: boolean) => {
+    const nested = NESTED.exec(path)?.[1];
+    if (nested && !trees.some(t => bare(t.path) === nested)) out.unknown.push(nested);
+    const t = treeAt(trees, cwd, path);
+    // Reading in the launch checkout must not hide the active worktree.
+    if (t && trees.length > 1 && (!t.own || editing || out.last === bare(cwd))) {
+      out.last = rootOf(t, cwd); out.hit = true;
+    }
+  };
   entries.forEach((en, i) => {
     const parsed = parseTool(en.kind === "tool" ? en.text : "");
     const { title, status, output } = parsed;
@@ -194,16 +205,14 @@ export function follow(entries: readonly Entry[], trees: readonly Tree[], cwd: s
           || output.split("\n").some(line => DIFF.test(line));
         if (exit) { out.last = bare(cwd); out.hit = true; }
 
-        for (const path of found) {
-          const nested = NESTED.exec(path)?.[1];
-          if (nested && !trees.some(t => bare(t.path) === nested)) out.unknown.push(nested);
-          const t = treeAt(trees, cwd, path);
-          // Reading in the launch checkout must not hide the active worktree.
-          if (t && trees.length > 1 && (!t.own || editing || out.last === bare(cwd))) {
-            out.last = rootOf(t, cwd); out.hit = true;
-          }
-        }
+        for (const path of found) take(path, editing);
       }
+    }
+
+    // The calls under a fold are not here: it keeps the folders they named.
+    if (en.fold && trees.length) {
+      for (const folder of en.fold.folders) take(resolvePath(cwd, folder), false);
+      if (en.fold.edited) take(resolvePath(cwd, en.fold.edited), true);
     }
 
     if (running) settled = false;

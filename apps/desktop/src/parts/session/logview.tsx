@@ -58,6 +58,8 @@ import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
 import { sessionLog, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
+import { openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
+import { transcriptKey } from "../../stores/agents/transcript-cache-state.ts";
 import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
@@ -65,6 +67,7 @@ import { forgeLinks } from "../../stores/project/projects-state.ts";
 import { onPhone } from "../../ui/platform.ts";
 
 logStale.follow(() => drawAgentBody());
+openedChanged.follow(key => { if (AG.open && transcriptKey(AG.open) === key) drawAgentBody(rowInView()); });
 sessionsRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
 
 /// Draws the log again. `keep` finds the row the reader just opened or
@@ -288,6 +291,24 @@ const callRuns = (status: string, at: number) => UNFINISHED.has(status) && at >=
 // When this window first saw a call run, for nodes that do not date entries.
 const toolStarts = new Map<string, number>();
 
+/// A command in the background runs on after its turn ended.
+const callLive = (status: string, at: number) => status === "in_progress" && backgroundedEntry(at) || callRuns(status, at);
+
+/// The call at `at` shows open or not. Open and cut, its body is read; while it runs, the follow
+/// carries it instead. One that failed waits for Retry.
+function showsBody(en: AgentEntry, at: number, open: boolean, live: boolean) {
+  if (!open || !live) watchRunning(at, false);
+  if (!open || !en.tool?.omitted) return;
+  if (live) watchRunning(at, true);
+  else if (!opening.get(at)) void openAt(at);
+}
+
+/// Reads the body of the call at `at`, opened by a key rather than drawn.
+export function loadStep(at: number) {
+  const p = AG.page, en = p?.entries[at - p.earlier];
+  if (en) showsBody(en, at, true, callLive(parseTool(imageLines(en.text).text).status, at));
+}
+
 /// A tool entry as one line: its mark and a short label ("Ran cargo test").
 function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | null {
   const parsed = parseTool(imageLines(en.text).text), { title, status } = parsed;
@@ -295,9 +316,9 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   // A running file send names the bytes it has sent first.
   const { sent, output } = sentFiles(parsed.output);
   const failed = status === "failed", open = stepOpen(failed, at === newestStep, AG.steps.get(at));
-  // A command in the background runs on after its turn ended.
   const backgrounded = status === "in_progress" && backgroundedEntry(at);
-  const live = backgrounded || callRuns(status, at);
+  const live = callLive(status, at);
+  showsBody(en, at, open, live);
   // While the agent asks, the call it holds waits on the answer, not running.
   const waiting = live && !backgrounded && AG.page?.session.status === "asking";
   const label = stepLabel(en.text, live, open);
@@ -316,11 +337,13 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   }
   const since = !live || waiting ? null : en.sent_at != null ? en.sent_at * 1000 : toolStarts.get(key) ?? null;
   if (!live) toolStarts.delete(key);
+  // A call whose body was cut, or was read on opening it here, stays a row that opens.
+  const cut = !!en.tool?.omitted, slim = cut || !!en.tool?.call && AG.steps.has(at);
   // A command may be cut at any width, so it always opens.
-  const opens = inspected || !!output || long || (beep ? !!beep.detail : parts.kind === "command");
+  const opens = slim || inspected || !!output || long || (beep ? !!beep.detail : parts.kind === "command");
   const published = AG.page ? toolArtifacts(en.text, AG.page.session.cwd).files.find(f => f.published) : undefined;
   const state = failed ? (exit != null ? `exit ${exit}` : "Failed") : status === "completed" ? "Done" : waiting ? "Waiting for you" : live ? "Running" : "";
-  const keyboard = opens && (inspected || parts.kind === "command");
+  const keyboard = opens && (slim || inspected || parts.kind === "command");
   // A file the call names opens in the media pane, at most three of them.
   const media = mediaPaths(title).slice(0, 3);
   const common = { sentAt: en.sent_at ?? null, kind: "tool" as const, id: String(at), at, failed, open, artifact: published?.path ?? null, toggle: opens, keyboard, mark: waiting ? "waiting" : stepMark(status, live), media, pictures };
@@ -329,14 +352,18 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
     // A Beep call's row shows the first line of its command or prompt; opened, all of it.
     const tail = tailLines(output), whole = AG.all.has(at);
     const more = !tail.cut ? null : whole ? "Show less" : `Show all ${tail.total === 1 ? "of it" : `${tail.total} lines`}`;
-    const body: ToolBody | null = open ? { kind: "beep", detail: beep.detail || null, output: output ? { text: whole ? output : tail.shown, whole } : null, more } : null;
+    const body: ToolBody | null = !open ? null
+      : cut ? { kind: "pending", command: beep.detail ? { kind: "text", text: beep.detail } : null, state: opening.get(at) }
+      : { kind: "beep", detail: beep.detail || null, output: output ? { text: whole ? output : tail.shown, whole } : null, more };
     const head = { tip: beepLine(title) ?? title, label: live ? beep.doing : beep.done, machine: beep.machine, line: beep.detail && !open ? beep.detail.split("\n")[0] : null, status: [beep.files, live ? sent : null, state].filter(Boolean).join(" · "), since };
     return { ...common, body, layout: { kind: "beep", head } };
   }
 
   const wrapped = open && (parts.kind === "command" || long);
   const command = !wrapped ? null : parts.kind === "command" ? { kind: "shell" as const, html: cachedCommandHtml(parts.target) } : { kind: "text" as const, text: parts.target };
-  const body: ToolBody | null = !open ? null : inspected ? { kind: "details", details: toolDetails(en.tool, status, live, output) } : { kind: "row", command, output };
+  const body: ToolBody | null = !open ? null
+    : cut ? { kind: "pending", command: inspected ? null : command, state: opening.get(at) }
+    : inspected ? { kind: "details", details: toolDetails(en.tool, status, live, output) } : { kind: "row", command, output };
   const shown = { ...parts, target: inspected ? parts.target : wrapped ? "" : parts.target };
   return { ...common, body, layout: { kind: "standard", parts: shown, tip: commandOf(title), since } };
 }
@@ -401,7 +428,10 @@ function subData(at: number, inPane: boolean): SubagentRow {
     const model = x.sub.model && s ? modelLabel(knownModels(s.machine_id, s.agent), x.sub.model) : null;
     const meta = [model, st, x.ms != null ? duration(x.ms) : "", kid ? "" : plural(x.sub.count, "step", "steps"), ...spent].filter(Boolean).join(" · ");
     const expanded = !kid && !x.sub.session && !!AG.steps.get(at);
+    const p = AG.page!, entry = p.entries[at - p.earlier];
+    showsBody(entry, at, expanded, x.working);
     const result = !expanded ? null
+      : entry.tool?.omitted ? { kind: "pending" as const, at, state: opening.get(at) }
       : x.html ? { kind: "html" as const, html: prepareInlineImages(answerHtml(linkedReply(x.html))) }
       : { kind: "text" as const, text: x.sub.result || "The agent has not provided a readable conversation yet." };
     const kidRow = kid ? childRow(sessions, kid.id, kid.key) : undefined;
@@ -607,6 +637,8 @@ function thoughtRow(en: AgentEntry, at: number, live: boolean): ActivityRow {
 
 /// An entry's rows, by its kind.
 function entryRows(en: AgentEntry, at: number): TranscriptRow[] {
+  // Folded places draw nothing until a fold has a row of its own.
+  if (en.kind === "folded") return [];
   if (en.kind === "thought") return [thoughtRow(en, at, at === liveAt)];
   // Codex echoes answered questions as a message: show them as answered.
   const answers = en.kind === "user" ? answeredQuestions(en.text) : null;
@@ -811,7 +843,7 @@ function runRow(p: AgentPage, ats: number[]): ActivityRow {
 /// The rows of the finished turns last drawn, per session, and what they were
 /// drawn with; anything else changed and they are worked out again.
 interface KeptRows {
-  scope: { session: string; status: string; subagents: number; earlier: number; sessions: typeof sessions; toggles: string; manager: boolean; base: string | null; log: ActivityLog | null };
+  scope: { session: string; status: string; subagents: number; earlier: number; sessions: typeof sessions; toggles: string; opened: number; manager: boolean; base: string | null; log: ActivityLog | null };
   turns: Map<number, { entries: AgentEntry[]; texts: string[]; rows: readonly TranscriptRow[] }>;
 }
 const KEPT_ROWS = 2;
@@ -988,7 +1020,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   // A reader away from the end of a running manager turn stays in it: it does not fold when it ends.
   if (mlog && lastTurn && active && sessionBody()?.stuck === false) m.opened.add(lastTurn.key);
   const view: ManagerView | null = mlog ? { log: mlog, base, fresh: newLines(mlog, sessionId), runs: turnsOf(sessionId).runs } : null;
-  const scope = { session: sessionId, status: s.status, subagents, earlier: p.earlier, sessions, toggles: toggleSignature(m), manager, base, log: mlog };
+  const scope = { session: sessionId, status: s.status, subagents, earlier: p.earlier, sessions, toggles: toggleSignature(m), opened: opening.revision(), manager, base, log: mlog };
   const heldRows = keptRowsBySession.get(sessionId);
   const same = !!heldRows && (news || !scope.toggles || heldRows.scope.toggles === scope.toggles)
     && (Object.keys(scope) as (keyof typeof scope)[]).every(k => heldRows.scope[k] === scope[k]);

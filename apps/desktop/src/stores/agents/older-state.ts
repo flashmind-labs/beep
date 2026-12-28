@@ -36,13 +36,41 @@ export const newestRead = (held: Run | null, poll: number, height: number) => he
 /// entries, `gone` when it no longer has them.
 export type OlderStop = "" | "start" | "old" | "gone";
 
+/// Where the fold that covers both the entry before `at` and the one at it starts, if one does.
+function foldOver(entries: readonly LogEntry[], at: number) {
+  for (let head = Math.min(at, entries.length) - 1; head >= 0; head--) {
+    const { fold, kind } = entries[head];
+    if (fold) return head + fold.len > at ? head : null;
+    if (kind !== "folded") return null;
+  }
+
+  return null;
+}
+
+/// Where to cut instead of `at`, so that no fold is cut in two.
+export const foldStart = (entries: readonly LogEntry[], at: number) => foldOver(entries, at) ?? at;
+
+/// The entries before `at`, a fold that reaches past it ended there.
+export function shortenFolds<E extends LogEntry>(entries: readonly E[], at: number): E[] {
+  const kept = entries.slice(0, at), head = foldOver(entries, at);
+
+  // A new object: what was read of the old one is cached by identity.
+  if (head !== null) {
+    const entry = kept[head];
+    if (entry.fold) kept[head] = { ...entry, fold: { ...entry.fold, len: at - head } };
+  }
+
+  // A fold inside an outer one may reach past the end as well.
+  return head === null ? kept : [...kept.slice(0, head + 1), ...shortenFolds(kept.slice(head + 1), at - head - 1)];
+}
+
 /// The held run with the newest read joined on. The newest read replaces
 /// the held entries from its own place on; what is older stays. A newest
 /// read that starts before the held run, or leaves a gap after it (more
 /// came than one read holds), stands alone.
 export function joinRuns<T extends Run>(held: Run | null, fresh: T): T {
   if (!held || fresh.earlier < held.earlier || fresh.earlier > held.earlier + held.entries.length) return fresh;
-  const entries = [...held.entries.slice(0, fresh.earlier - held.earlier), ...fresh.entries];
+  const entries = [...shortenFolds(held.entries, fresh.earlier - held.earlier), ...fresh.entries];
   return { ...fresh, entries, earlier: held.earlier };
 }
 

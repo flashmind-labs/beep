@@ -60,6 +60,7 @@ import { openHeadMenu } from "./head-menu.ts";
 import { drawAgentHeading, headText, redrawAgentHints, agentHints } from "./session-head.tsx";
 import { agentClick, openParent, openSessionLink, toolKey } from "./session-click.ts";
 import { startLost } from "./session-follow.ts";
+import { leaveOpened } from "../../stores/agents/opened-state.ts";
 import { askContinueHere, keepContinuing } from "./continue-here.ts";
 
 /// Opens session `s` (a session row) and follows it while it is on screen. With `adopt`,
@@ -114,6 +115,7 @@ function showSession(s: AgentRow, { why = "", back: from, adopt = false }: { why
   const inPlace = adopt && (!!AG.draft || wasStart) && S.view === "agent" && !!$("#agshell");
   rememberMentionImages();
   leaveLog();
+  leaveOpened();
   setView("agent");
   AG.draft = null;
   const open: OpenAgent = openOf(s);

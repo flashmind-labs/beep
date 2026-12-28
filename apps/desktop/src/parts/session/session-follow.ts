@@ -13,6 +13,7 @@ import { invoke, listen, logError, logInfo, recordTiming } from "../../ui/tauri.
 import { joinRuns, newestRead, viewRead } from "../../stores/agents/older-state.ts";
 import { hasNews, LINKED, noteAfterRead, readFailed, RETRY_MS, viewError } from "../../stores/agents/reconnect-state.ts";
 import { endPage, mergePage, setPageQueued } from "../../stores/agents/open-page.ts";
+import { followedAs, openedJoined } from "../../stores/agents/opened-state.ts";
 import { followStale, followsOnly, forgetLog, isOpen, setNote, setReadNote, openSession, staleFrame, stoppingNow } from "./open-state.ts";
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { isNativeSession, nativeUpdate } from "../../stores/agents/native-session-state.ts";
@@ -43,7 +44,7 @@ const activityOf = (s: AgentRow): Activity =>
 
 /// What each follow asked for. A manager's chat is known only once the sessions and projects
 /// are read, so one followed before then holds folds.
-const followedAs = new Map<string, { o: OpenAgent; whole: boolean }>();
+const askedAs = new Map<string, { o: OpenAgent; whole: boolean }>();
 
 /// Follows the open session and, off screen, those that run or ask, so they
 /// show at once when opened again. Off screen an update only joins its model.
@@ -51,8 +52,11 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
   ...nativeFeed,
   open: (o, id, receive) => {
     const whole = readsWhole(o);
-    followedAs.set(transcriptKey(o), { o, whole });
-    return nativeFeed.openWith(o, id, receive, viewRead(window.innerHeight), whole);
+    const key = transcriptKey(o);
+    askedAs.set(key, { o, whole });
+    // The follow takes what runs open only once it answered.
+    const update = (got: FeedUpdate) => { followedAs(key, id); receive(got); };
+    return nativeFeed.openWith(o, id, update, viewRead(window.innerHeight), whole);
   },
   // What it said of its modes and tasks goes stale unless it is the open session, read again after a gap.
   unfollowed: o => { if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
@@ -175,15 +179,15 @@ function warmSessions(all: readonly AgentRow[]) {
 
 /// Follows again each session that is to be read at another detail than it was.
 function followAgain() {
-  for (const [key, { o, whole }] of followedAs) {
-    if (!feed.has(key)) followedAs.delete(key);
+  for (const [key, { o, whole }] of askedAs) {
     // A session not listed yet says nothing of what it is.
-    else if (sessions.some(s => s.machine_id === o.machine_id && s.id === o.session) && readsWhole(o) !== whole) {
-      // Nothing goes on from a page of the other detail.
+    if (sessions.some(s => s.machine_id === o.machine_id && s.id === o.session) && readsWhole(o) !== whole) {
+      // Nothing goes on from a page of the other detail, followed still or not.
       transcripts.delete(key);
       feed.drop(o);
+      askedAs.delete(key);
       if (isOpen(o)) void pollAgent(true);
-    }
+    } else if (!feed.has(key) && !transcripts.peek(key)) askedAs.delete(key);
   }
 }
 
@@ -218,6 +222,9 @@ export function forgetTranscript(o: OpenAgent) {
 /// Pushed updates held for the next frame, merged in the order they came.
 /// `read` numbers the newest, as a read before steers sent after it.
 let held: { open: OpenAgent; page: AgentPage; replace: boolean; read: number; frame: number } | null = null;
+
+// A held delta may bring again the row whose body just came.
+openedJoined.follow(({ key, join }) => { if (held && transcriptKey(held.open) === key) held.page = join(held.page); });
 
 /// Draws a burst of pushed updates once per frame: each delta joins the
 /// held page in order, and a snapshot replaces it. While the view is

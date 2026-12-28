@@ -6,7 +6,7 @@ import type { AgentPage } from "./agents-state.ts";
 import { reason } from "../../ui/format.ts";
 
 /// Why `agent_view` failed, as the app tells it.
-type ViewError = { kind: "lost" } | { kind: "gone" } | { kind: "failed"; message: string };
+type ViewError = { kind: "lost" } | { kind: "gone" } | { kind: "moved" } | { kind: "failed"; message: string };
 
 /// Reads lost in a row, and whether the session ended with its machine.
 export interface Link { lost: number; ended: boolean }
@@ -19,7 +19,7 @@ export const RETRY_MS = 5000;
 /// What a rejected `agent_view` said; anything else is a failure to show.
 export function viewError(e: unknown): ViewError {
   const kind = typeof e === "object" && e ? (e as { kind?: unknown }).kind : undefined;
-  if (kind === "lost" || kind === "gone") return { kind };
+  if (kind === "lost" || kind === "gone" || kind === "moved") return { kind };
   if (kind === "failed") return { kind, message: String((e as { message?: unknown }).message ?? "") };
   return { kind: "failed", message: String(e) };
 }
@@ -52,7 +52,7 @@ export function readFailed(link: Link, e: unknown, machine: string): { link: Lin
   if (v.kind === "lost") return { link: { lost: link.lost + 1, ended: false }, note: lostNote(machine) };
   if (v.kind === "gone" && (link.lost > 0 || link.ended)) return { link: { lost: 0, ended: true }, note: `This session ended when ${machine} restarted.` };
   if (v.kind === "gone") return { link: LINKED, note: "gone" };
-  return { link: LINKED, note: v.message };
+  return { link: LINKED, note: v.kind === "failed" ? v.message : "Output not found." };
 }
 
 /// The page once its session ended with its machine: no turn runs on.
