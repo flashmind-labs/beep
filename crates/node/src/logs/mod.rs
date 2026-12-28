@@ -5,6 +5,7 @@
 
 pub(crate) mod claude;
 pub(crate) mod claude_dir;
+pub(crate) mod codex_items;
 pub(crate) mod found;
 pub(crate) mod picture;
 pub(crate) mod prices;
@@ -12,6 +13,7 @@ pub(crate) mod processes;
 pub(crate) mod spend;
 pub(crate) mod subagent;
 pub(crate) mod tool_details;
+pub(crate) mod tool_output;
 pub(crate) mod window;
 
 /// Records how long `stage` of a transcript read took since `started`:

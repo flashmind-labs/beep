@@ -1,7 +1,8 @@
 //! What Codex's thread items show as ACP session updates, as Codex's adapter
 //! shows them: messages and reasoning as chunks; commands, file changes, MCP
 //! and dynamic tool calls, web searches, images and subagents as tool calls.
-//! A loaded session replays its turns' items through the same mapping.
+//! A loaded session replays its turns' items through the same mapping, and a
+//! rollout's saved items are read through it (`found::codex_calls`).
 
 use agent_client_protocol::v1::schema::SessionUpdate;
 use regex::Regex;
@@ -12,20 +13,20 @@ use std::sync::LazyLock;
 const EDITING: &str = "Editing files";
 
 /// The update `update` names, as JSON; `None`, logged, when it does not read.
-pub(super) fn update(update: Value) -> Option<SessionUpdate> {
+pub(crate) fn update(update: Value) -> Option<SessionUpdate> {
     serde_json::from_value(update)
         .inspect_err(|e| log::warn!("an update for Codex's item does not read: {e}"))
         .ok()
 }
 
 /// A text chunk of the kind `kind`, such as `agent_message_chunk`.
-pub(super) fn chunk(kind: &str, text: &str) -> Value {
+pub(crate) fn chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 }
 
 /// The tool call an item that started shows; `None` for an item that is
 /// no tool call.
-pub(super) fn started(item: &Value) -> Option<Value> {
+pub(crate) fn started(item: &Value) -> Option<Value> {
     let id = item["id"].as_str()?;
     let mut call = match item["type"].as_str()? {
         "commandExecution" => command(item),
@@ -97,7 +98,7 @@ pub(super) fn started(item: &Value) -> Option<Value> {
 
 /// The update an item that completed shows: the end of its tool call, or
 /// the text of a message or reasoning when `whole` (it did not stream).
-pub(super) fn completed(item: &Value, whole: bool) -> Option<Value> {
+pub(crate) fn completed(item: &Value, whole: bool) -> Option<Value> {
     let id = item["id"].as_str()?;
     let mut update = match item["type"].as_str()? {
         // A plan item is the plan Plan mode proposes, shown as its text.
@@ -171,7 +172,7 @@ pub(super) fn completed(item: &Value, whole: bool) -> Option<Value> {
 
 /// The updates the item `item` of a turn in the history replays, `prompt`
 /// being the text a user message shows.
-pub(super) fn replayed(item: &Value) -> Vec<Value> {
+pub(crate) fn replayed(item: &Value) -> Vec<Value> {
     match item["type"].as_str() {
         Some("userMessage") => {
             let inputs = item["content"].as_array().into_iter().flatten();
@@ -211,7 +212,7 @@ fn image(input: &Value) -> Option<Value> {
 }
 
 /// A plan update from `turn/plan/updated`.
-pub(super) fn plan(params: &Value) -> Value {
+pub(crate) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params["plan"]
         .as_array()
         .into_iter()
@@ -303,7 +304,7 @@ fn search_title(query: Option<&str>, path: Option<&str>) -> String {
 }
 
 /// `line` without the `bash -lc '…'` Codex wraps it in.
-pub(super) fn strip_shell(line: &str) -> String {
+pub(crate) fn strip_shell(line: &str) -> String {
     static SHELL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:/(?:[^\s/]+/)*)?(?:bash|zsh|sh)\s+(?:-[lc]+\s+)?")
             .expect("a valid pattern")

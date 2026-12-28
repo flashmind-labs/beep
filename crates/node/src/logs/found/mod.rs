@@ -24,6 +24,7 @@ pub(crate) use common::{
 pub(crate) use memo::wal_path;
 pub(crate) mod agy;
 pub(crate) mod codex;
+mod codex_calls;
 mod codex_run;
 mod delete;
 mod disk;

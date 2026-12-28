@@ -145,8 +145,6 @@ pub(crate) mod start;
 #[cfg(feature = "host")]
 pub(crate) mod timeline;
 #[cfg(feature = "host")]
-mod tool_diff;
-#[cfg(feature = "host")]
 pub(crate) mod transcripts;
 #[cfg(feature = "host")]
 pub(crate) mod uploads;

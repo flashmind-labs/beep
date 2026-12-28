@@ -135,6 +135,15 @@ pub(super) struct CodexTranscript {
     pub(super) head_hash: [u8; 32],
     pub(super) line_count: u64,
     pub(super) native: bool,
+    /// The rollout saves each call the chat showed as an item, the ones code
+    /// mode runs inside `exec` included.
+    pub(super) paginated: bool,
+    /// The session's folder, which a diff's path is shown from.
+    pub(super) cwd: PathBuf,
+    /// When each entry started, in Unix milliseconds.
+    pub(super) times: Arc<Vec<u64>>,
+    /// The subagent threads a call's card already shows.
+    pub(super) threads: Arc<HashSet<String>>,
     pub(super) skip: u64,
     pub(super) calls: Arc<HashMap<String, usize>>,
     pub(super) entries: Arc<Vec<beep_proto::node::agent::Entry>>,

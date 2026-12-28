@@ -2,19 +2,20 @@
 
 use super::{
     Live,
-    content::{cut, image_picture, parent_tool},
+    content::{cut, parent_tool},
     limits::{ARTIFACT_TOOL, EDIT_KINDS, MAX_ENTRY, MAX_FILES, MAX_LINE, MAX_STEPS, SKILL_TOOL},
     state::{BeepCall, Sent, ToolCall},
 };
-use crate::agents::{acp::wire_name, tool_diff::diff_text};
+use crate::agents::acp::wire_name;
 use crate::calls::Tool as BeepTool;
 use crate::logs::found::{agy::SPAWN_TOOL, folder_place::call_folder};
-use crate::logs::picture::{Picture, image_line, picture_of};
+use crate::logs::picture::{Picture, image_line};
 use crate::logs::subagent::{Activity, Conversation, Run, Subagent, flsh_resumed, flsh_spawned};
 use crate::logs::tool_details;
+use crate::logs::tool_output::output;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, EmbeddedResourceResource, ToolCall as AcpToolCall, ToolCallContent, ToolCallId,
-    ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind,
+    ToolCall as AcpToolCall, ToolCallContent, ToolCallId, ToolCallLocation, ToolCallStatus,
+    ToolCallUpdate, ToolKind,
 };
 use beep_proto::{
     AgentToolCall,
@@ -1010,63 +1011,6 @@ impl ToolCall {
         let mut text = cut(&text, MAX_ENTRY.saturating_sub(lines.len()));
         text.push_str(&lines);
         text
-    }
-}
-
-/// What a tool call's `content` shows.
-pub(super) struct Output {
-    /// Its text, cut to an entry's length.
-    pub(super) text: String,
-    /// The images among it.
-    pub(super) pictures: Vec<Picture>,
-    /// The files it links to.
-    pub(super) links: Vec<String>,
-}
-
-/// What a tool call's `content` shows: its text, images and links. An
-/// edit's diff shows its changed lines, its path relative to `cwd`.
-pub(super) fn output(content: &[ToolCallContent], cwd: &Path) -> Output {
-    let mut pictures = Vec::new();
-    let mut links = Vec::new();
-    let text = content
-        .iter()
-        .filter_map(|item| match item {
-            ToolCallContent::Content(content) => match &content.content {
-                ContentBlock::Text(text) => Some(text.text.clone()),
-                ContentBlock::Image(image) => {
-                    pictures.extend(image_picture(image));
-                    None
-                }
-                ContentBlock::Resource(resource) => {
-                    if let EmbeddedResourceResource::BlobResourceContents(blob) = &resource.resource
-                    {
-                        let mime = blob.mime_type.as_deref().unwrap_or("");
-                        pictures.extend(picture_of(mime, &blob.blob));
-                    }
-
-                    None
-                }
-                ContentBlock::ResourceLink(link) => {
-                    links.push(link.uri.clone());
-                    None
-                }
-                _ => None,
-            },
-            ToolCallContent::Diff(diff) => Some(diff_text(
-                cwd,
-                &diff.path,
-                diff.old_text.as_deref(),
-                &diff.new_text,
-            )),
-            ToolCallContent::Terminal(_) => Some("(ran in a terminal)".into()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Output {
-        text: cut(&text, MAX_ENTRY),
-        pictures,
-        links,
     }
 }
 

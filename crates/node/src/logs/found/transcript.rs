@@ -2,7 +2,7 @@
 //! the last entries as the node answers a transcript request with them.
 
 use super::common::{Agent, CodexTranscript, Launches, unix_millis};
-use super::{Stores, agy, codex_run};
+use super::{Stores, agy, codex_calls, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
 use crate::logs::subagent::{
@@ -128,8 +128,7 @@ impl Stores {
                 .map_or_else(|| id.clone(), Into::<SessionId>::into);
             let children = self.codex_children(&parent);
             if !children.is_empty() {
-                Arc::make_mut(&mut entries)
-                    .extend(children.iter().map(crate::logs::subagent::Run::entry));
+                codex_calls::show_children(Arc::make_mut(&mut entries), &children);
             }
         }
 
@@ -214,7 +213,7 @@ fn prefix_hash(head: &[u8], offset: u64) -> [u8; 32] {
 fn codex_relevant(line: &[u8]) -> bool {
     contains_bytes(line, b"response_item")
         || contains_bytes(line, b"user_message")
-        || contains_bytes(line, b"UserMessage")
+        || contains_bytes(line, b"item_completed")
         || contains_bytes(line, b"compacted")
 }
 
@@ -235,7 +234,8 @@ fn prompt_of(content: &Value) -> String {
 
 /// A Codex rollout: prompts from `user_message` events (the `response_item`
 /// ones also hold the context Codex adds), its replies, reasoning summaries
-/// and calls, named as a subagent's steps are (`codex_run::call_title`).
+/// and calls, named as a subagent's steps are (`codex_run::call_title`). A
+/// paginated rollout saves each call as an item instead (`codex_calls`).
 /// Incrementally advances from `prior` when the file grows by append.
 fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexTranscript> {
     let mut file = File::open(path)?;
@@ -255,8 +255,8 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
     file.seek(SeekFrom::Start(state.offset))?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut entries: Option<Vec<Entry>> = None;
     let mut calls: Option<HashMap<String, usize>> = None;
+    let mut log: Option<codex_calls::Log> = None;
 
     // Forked threads start with copied parent history. Count original lines,
     // including malformed ones, before parsing only the child's own entries.
@@ -292,6 +292,8 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
 
         if at == 0 && value["type"] == "session_meta" {
             state.native = value["payload"]["source"].is_object();
+            state.paginated = value["payload"]["history_mode"] == "paginated";
+            state.cwd = value["payload"]["cwd"].as_str().unwrap_or_default().into();
             state.skip = value["payload"]["subagent_history_start_ordinal"]
                 .as_u64()
                 .unwrap_or(0);
@@ -302,13 +304,19 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
             continue;
         }
 
-        let entries_mut = entries.get_or_insert_with(|| (*state.entries).clone());
+        let log = log.get_or_insert_with(|| codex_calls::Log::of(&state));
+
+        if state.paginated && log.item(&value, &state.cwd) {
+            continue;
+        }
+
         let calls_mut = calls.get_or_insert_with(|| (*state.calls).clone());
-        codex_line(&value, state.native, entries_mut, calls_mut);
+        codex_line(&value, state.native, &mut log.entries, calls_mut);
+        log.stamp(&value);
     }
 
-    if let Some(entries) = entries {
-        state.entries = Arc::new(entries);
+    if let Some(log) = log {
+        log.save(&mut state);
     }
     if let Some(calls) = calls {
         state.calls = Arc::new(calls);

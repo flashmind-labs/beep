@@ -17,8 +17,7 @@ pub(in crate::agents) fn keeps_history(agent: &str) -> bool {
 /// them: older ones are dropped, and read from the agent's own log.
 pub(in crate::agents) const TAIL_ENTRIES: usize = 200;
 pub(super) const TAIL_BYTES: usize = 256 * 1024;
-/// The longest entry kept.
-pub(super) const MAX_ENTRY: usize = 16 * 1024;
+pub(super) use crate::logs::tool_output::MAX_ENTRY;
 /// The longest last message sent to the caller.
 pub(super) const MAX_LAST_MESSAGE: usize = 4 * 1024;
 /// The most files and plan entries reported.

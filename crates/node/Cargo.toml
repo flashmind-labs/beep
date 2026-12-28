@@ -66,6 +66,7 @@ host = [
     "dep:serde_json",
     "dep:serde_yaml",
     "dep:sha2",
+    "dep:shlex",
     "dep:socket2",
     "dep:tokio-util",
     "dep:tracing",
@@ -168,6 +169,7 @@ serde_bytes = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # Custom agent frontmatter; the same version the server reads personas with.
 serde_yaml = { workspace = true, optional = true }
+shlex = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 socket2 = { workspace = true, optional = true }
 strum = { workspace = true, optional = true }

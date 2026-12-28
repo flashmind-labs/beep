@@ -310,6 +310,171 @@ fn read_from_files(root: &Path, id: &str) -> Vec<(&'static str, Option<u32>)> {
     read
 }
 
+/// A made-up Codex code mode turn: two messages with an `exec` call between
+/// them, and the items that call ran. The last command starts before the second
+/// message and ends after it. A paginated rollout is read as the chat showed
+/// it, any other by its `response_item` calls.
+fn read_code_mode(root: &Path) {
+    let at = |second: u64| format!("2026-01-01T00:00:{second:02}.000Z");
+    let ms = |second: u64| 1_767_225_600_000 + second * 1000;
+    let response = |second: u64, payload: Value| json!({"timestamp": at(second), "type": "response_item", "payload": payload});
+    let item = |started: u64, completed: u64, item: Value| {
+        json!({"timestamp": at(completed), "type": "event_msg", "payload": {"type": "item_completed",
+            "started_at_ms": ms(started), "completed_at_ms": ms(completed), "item": item}})
+    };
+    let said = |second: u64, text: &str| {
+        response(
+            second,
+            json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]}),
+        )
+    };
+    let command = |id: &str, script: &str, parsed: Value, output: &str, status: &str| {
+        json!({"type": "CommandExecution", "id": id, "command": ["/bin/bash", "-lc", script],
+            "cwd": "file:///srv/project", "parsed_cmd": [parsed], "status": status,
+            "exit_code": i32::from(status == "failed"), "aggregated_output": output})
+    };
+    let activity = |id: &str, kind: &str| {
+        json!({"type": "SubAgentActivity", "id": id, "kind": kind,
+            "agent_thread_id": "thread-1", "agent_path": "/root/check_docs"})
+    };
+    let shell = |cmd: &str| json!({"type": "unknown", "cmd": cmd});
+    let lines = [
+        item(
+            1,
+            1,
+            json!({"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "go"}]}),
+        ),
+        said(2, "first"),
+        response(
+            3,
+            json!({"type": "custom_tool_call", "name": "exec", "call_id": "call_1", "input": "run()"}),
+        ),
+        item(
+            4,
+            5,
+            command("exec-1", "ls", shell("ls"), "a.txt", "completed"),
+        ),
+        item(
+            6,
+            7,
+            command(
+                "exec-2",
+                "cat a.txt",
+                json!({"type": "read", "cmd": "cat a.txt",
+            "name": "a.txt", "path": "a.txt"}),
+                "no such file",
+                "failed",
+            ),
+        ),
+        item(
+            8,
+            9,
+            json!({"type": "McpToolCall", "id": "exec-3", "server": "beep", "tool": "list_machines",
+            "arguments": {}, "status": "completed", "result": {"content": [{"type": "text", "text": "none"}]}}),
+        ),
+        item(
+            9,
+            10,
+            json!({"type": "Extension", "id": "call_2", "kind": "clock.sleep"}),
+        ),
+        item(
+            11,
+            12,
+            json!({"type": "FileChange", "id": "exec-4", "status": "completed",
+            "changes": {"/srv/project/a.txt": {"type": "add", "content": "one"}}}),
+        ),
+        item(13, 13, activity("call_3", "started")),
+        item(14, 14, activity("call_4", "interacted")),
+        response(
+            17,
+            json!({"type": "custom_tool_call_output", "call_id": "call_1", "output": "done"}),
+        ),
+        said(18, "second"),
+        item(
+            15,
+            19,
+            command("exec-5", "sleep 3", shell("sleep 3"), "", "completed"),
+        ),
+        response(
+            20,
+            json!({"type": "function_call", "name": "wait", "call_id": "call_5", "arguments": "{}"}),
+        ),
+    ];
+    let hash = crate::logs::tool_details::call_hash;
+    let read = |paginated: bool| {
+        let folder = root.join(if paginated { "paginated" } else { "older" });
+        let stores = Stores::at(Some(&folder), None, None);
+        let (session, file) = write_history(Agent::Codex, &folder, root, &[]).unwrap();
+        let mut meta: Value = serde_json::from_str(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        if paginated {
+            meta["payload"]["history_mode"] = json!("paginated");
+        }
+        std::fs::write(&file, format!("{meta}\n")).unwrap();
+        // In two parts, as a rollout is read while it grows.
+        let mut entries = Vec::new();
+        for part in [&lines[..12], &lines[12..]] {
+            let mut out = std::fs::File::options().append(true).open(&file).unwrap();
+            for line in part {
+                writeln!(out, "{line}").unwrap();
+            }
+            entries = stores
+                .transcript(&session, 100, None)
+                .unwrap()
+                .unwrap()
+                .entries;
+        }
+        entries
+            .into_iter()
+            .map(|entry| (entry.kind, entry.text, entry.tool.map(|tool| tool.call)))
+            .collect::<Vec<_>>()
+    };
+    let text = |kind, text: &str| (kind, text.to_owned(), None);
+    let call = |text: &str, id: &str| (EntryKind::Tool, text.to_owned(), Some(hash(id)));
+
+    let session = "[session] subagent:codex:thread-1";
+    assert_eq!(
+        read(true),
+        [
+            text(EntryKind::User, "go"),
+            text(EntryKind::Agent, "first"),
+            call("ls [completed]\na.txt", "exec-1"),
+            call(
+                "Read file '/srv/project/a.txt' [failed]\nno such file",
+                "exec-2"
+            ),
+            call("Beep: List machines [completed]\nnone", "exec-3"),
+            call(
+                "Editing files [completed]\n[diff] /srv/project/a.txt +1 -0\n+one",
+                "exec-4"
+            ),
+            call(
+                &format!("check_docs [in_progress]\n[steps] 0\n{session}"),
+                "call_3"
+            ),
+            call("sleep 3 [completed]", "exec-5"),
+            text(EntryKind::Agent, "second"),
+        ]
+    );
+    assert_eq!(
+        read(false),
+        [
+            text(EntryKind::User, "go"),
+            text(EntryKind::Agent, "first"),
+            call("exec: run()", "call_1"),
+            text(EntryKind::Agent, "second"),
+            call("wait", "call_5"),
+        ]
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_steer_goes_after_one_tool_finishes_despite_a_background_server() {
@@ -360,6 +525,7 @@ async fn a_steer_goes_after_one_tool_finishes_despite_a_background_server() {
     for (harness, call) in read_from_files(&dir.join("stores"), "t1") {
         assert_eq!(call, Some(calls[1]), "{harness}");
     }
+    read_code_mode(&dir.join("code-mode"));
 
     // Nothing goes while the tool call runs.
     let methods = |log: &Path| -> Vec<String> {

@@ -3,8 +3,8 @@
 //! permissions, and a form for the questions Codex asks mid-turn or an MCP
 //! server's elicitation, with the options and schemas Codex's adapter uses.
 
-use super::items::strip_shell;
 use crate::agents::acp::bridge::{ClientReply, ClientRequest, choice_options, selected_option};
+use crate::logs::codex_items::strip_shell;
 use agent_client_protocol::v1::schema::{
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAction,
     RequestPermissionRequest, SessionId,

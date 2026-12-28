@@ -5,7 +5,6 @@
 
 mod ask;
 mod bridge;
-mod items;
 mod server;
 mod settings;
 

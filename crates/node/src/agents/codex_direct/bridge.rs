@@ -2,7 +2,7 @@
 //! the other. One session, one thread, per process, as the node runs them.
 
 use super::{
-    ask, items,
+    ask,
     server::{AppServer, Incoming, TooLong},
     settings::{INITIAL_MODE, Mode, Model, Settings, Started},
 };
@@ -14,6 +14,7 @@ use crate::agents::{
     launch::Cli,
 };
 use crate::known::CODEX_CONFIG;
+use crate::logs::codex_items as items;
 use crate::machine::wsl::DistroName;
 use agent_client_protocol::{
     Client, ConnectionTo, JsonRpcMessage, Responder, UntypedMessage,
