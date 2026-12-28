@@ -2,20 +2,16 @@
 
 #![cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 
+mod chat_app;
 #[path = "../src/tests/scratch_home.rs"]
 mod scratch_home;
 
-use beep_app::{
-    App, Body, Call, Capabilities, Channel, Dirs, HostFacts, Parts, Ran, Reply, Sink, View,
-    fleet::Fleet, run, start,
-};
-use beep_proto::node::desktop::Permissions;
-use serde_json::{Map, Value, json};
-use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use beep_app::Body;
+use chat_app::{Followed, LIMIT, answer, call, environment, started, text};
+use serde_json::{Value, json};
+use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
-
-const LIMIT: Duration = Duration::from_secs(4);
 
 /// An ACP adapter whose turn says a word, runs two commands, says another and
 /// runs two more around a third, which go on until a line comes on the pipe.
@@ -55,122 +51,6 @@ while read -r line; do
 done
 "#;
 
-/// Runs command `name` of `view`; its channel feeds `sent`.
-async fn answer(
-    app: &App,
-    view: &View,
-    sent: &mpsc::UnboundedSender<Body>,
-    name: &str,
-    args: Value,
-) -> Result<Value, String> {
-    let sent = sent.clone();
-    let call = Call {
-        app: app.clone(),
-        view: view.clone(),
-        args: match args {
-            Value::Object(args) => args,
-            _ => Map::new(),
-        },
-        channels: Arc::new(move |_| {
-            let sent = sent.clone();
-            Some(Channel::new(move |body| {
-                let _ = sent.send(body);
-                Ok(())
-            }))
-        }),
-    };
-    let reply = match run(name, call) {
-        Ran::Now(reply) => reply,
-        Ran::Later(reply) => reply.await,
-    };
-
-    match reply {
-        Ok(Reply::Json(json)) => Ok(serde_json::from_str(json.get()).expect("JSON")),
-        Ok(Reply::Raw(_)) => panic!("{name} answered bytes"),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// As `answer`, for a command that succeeds.
-async fn call(
-    app: &App,
-    view: &View,
-    sent: &mpsc::UnboundedSender<Body>,
-    name: &str,
-    args: Value,
-) -> Value {
-    answer(app, view, sent, name, args)
-        .await
-        .unwrap_or_else(|e| panic!("{name}: {e}"))
-}
-
-/// The page a follow holds, joined from its updates as the window joins them.
-struct Followed {
-    updates: mpsc::UnboundedReceiver<Body>,
-    earlier: u64,
-    entries: Vec<Value>,
-    cursor: Value,
-}
-
-impl Followed {
-    /// The next update, joined to the page.
-    async fn next(&mut self) -> Value {
-        let Ok(Some(Body::Json(update))) = timeout(LIMIT, self.updates.recv()).await else {
-            panic!("no update came: {:#?}", self.entries);
-        };
-        let update: Value = serde_json::from_str(update.get()).expect("JSON");
-        let page = &update["page"];
-        let earlier = page["earlier"].as_u64().expect("a position");
-        let entries = page["entries"].as_array().expect("entries");
-        let append = update["kind"] == "delta" || update["resumed"] == true;
-
-        if self.entries.is_empty() || !append {
-            self.earlier = earlier;
-            self.entries.clone_from(entries);
-        } else {
-            self.entries
-                .truncate(usize::try_from(earlier - self.earlier).expect("in the page"));
-            self.entries.extend(entries.iter().cloned());
-        }
-
-        self.cursor = update["cursor"].clone();
-        assert_eq!(
-            self.earlier + self.entries.len() as u64,
-            self.cursor["next"].as_u64().expect("an end"),
-            "one entry a position"
-        );
-
-        update
-    }
-
-    async fn until(&mut self, what: &str, done: impl Fn(&[Value], &str) -> bool) {
-        let waited = timeout(LIMIT, async {
-            loop {
-                let update = self.next().await;
-                let status = update["page"]["session"]["status"].as_str().unwrap_or("");
-
-                if done(&self.entries, status) {
-                    break;
-                }
-            }
-        })
-        .await;
-        assert!(waited.is_ok(), "{what} did not come: {:#?}", self.entries);
-    }
-
-    /// The position of the row that says `text`.
-    fn row(&self, what: &str) -> usize {
-        self.entries
-            .iter()
-            .position(|row| text(row).contains(what))
-            .unwrap_or_else(|| panic!("no {what}: {:#?}", self.entries))
-    }
-}
-
-fn text(row: &Value) -> &str {
-    row["text"].as_str().unwrap_or("")
-}
-
 fn kinds(rows: &[Value]) -> Vec<&str> {
     rows.iter()
         .map(|row| row["kind"].as_str().unwrap_or(""))
@@ -188,14 +68,9 @@ fn scripted(dir: &Path) -> std::path::PathBuf {
     std::fs::write(&agent, AGENT).expect("written");
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o700)).expect("runnable");
 
-    // SAFETY: the only test of its binary, before its runtime.
-    unsafe {
-        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-        std::env::set_var("GATE", &gate);
-        std::env::set_var("BEEP_TEST_BIND", "127.0.0.1:0");
-        std::env::set_var("BEEP_TEST_NO_INSTALLS", "1");
-        std::env::set_var("BEEP_NODE_TEST", "1");
-    }
+    environment(&format!("{}:/usr/bin:/bin", bin.display()));
+    // SAFETY: as in `environment`.
+    unsafe { std::env::set_var("GATE", &gate) };
 
     gate
 }
@@ -210,57 +85,7 @@ fn a_chat_opens_turn_by_turn() {
         .expect("a runtime");
 
     runtime.block_on(async {
-        let dirs = Dirs {
-            data: root.path().join("data"),
-            cache: root.path().join("cache"),
-            home: root.path().join("home"),
-        };
-        let facts = HostFacts {
-            version: "0.0.0".into(),
-            name: Arc::new(|| "build-box".to_owned()),
-            autostart: Box::new(|| false),
-            permissions: Permissions::default,
-            downloads: Box::new(|| None),
-            looking_at: Box::new(Vec::new),
-        };
-        let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
-        let parts = Parts {
-            version: "0.0.0",
-            capabilities: Capabilities {
-                local_host: true,
-                metrics_recording: false,
-                autostart: false,
-                image_clipboard: false,
-                desktop_control: false,
-                option_taps: false,
-                native_files: false,
-                syncthing: false,
-                plugins: false,
-                forwards: false,
-                app_window: false,
-                voice: false,
-                reports: false,
-                login_sessions: false,
-                auto_projects: false,
-            },
-            preview_origin: "https://beep.example.com/preview/".into(),
-            extra: Vec::new(),
-            always_lent: true,
-            logs: None,
-        };
-        let running = start(&app, parts).await.expect("the app starts");
-        let fleet = app.state::<Arc<Fleet>>();
-        timeout(LIMIT, fleet.ready())
-            .await
-            .expect("a mesh in time")
-            .expect("a mesh");
-        let view = app.open_view(
-            "a",
-            Sink {
-                emit: Box::new(|_, _| true),
-                visible: Box::new(|| true),
-            },
-        );
+        let (app, fleet, view, running) = started(root.path()).await;
         let quiet = mpsc::unbounded_channel().0;
         let machine = fleet.me.to_string();
         let started = call(
@@ -457,6 +282,17 @@ fn a_chat_opens_turn_by_turn() {
         all.until("every entry", |rows, _| !rows.is_empty()).await;
         assert_eq!(all.earlier, 0);
         assert!(text(&all.entries[3]).contains("two-mark"));
+        call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+        task.await.expect("the follow ends");
+
+        // A deleted chat forgets what was opened.
+        call(&app, &view, &quiet, "transcript_forget", at.clone()).await;
+        let id = Uuid::new_v4();
+        let (task, mut anew) = follow(id);
+        anew.until("the chat again", |rows, _| !rows.is_empty())
+            .await;
+        assert_eq!(anew.entries[1]["fold"]["kind"], "Turn");
+        assert_eq!(anew.entries[2]["kind"], "folded");
         call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
         task.await.expect("the follow ends");
 
