@@ -11,6 +11,7 @@ import { Button, GitChip, Group, IconButton, Picker, Spinner, Switch } from "../
 import { Icon } from "../../ui/icons.tsx";
 import { bytes, spoken } from "../../ui/format.ts";
 import { APPLE } from "../../ui/platform.ts";
+import { hostName } from "../../ui/tauri.ts";
 import { useDialogRef } from "../../ui/parts.tsx";
 import { SettingRow } from "./overview-view.tsx";
 import { dictationSettings, ensureMicWatch } from "../../parts/session/dictation.tsx";
@@ -70,7 +71,7 @@ function DictationModelPicker({ model, keys, localModels, disabled, onChange }: 
         </MenuItem>
         <Separator className="dict-sep" />
         <MenuSection className="dict-sec">
-          <Header className="dict-sec-hd">On this computer</Header>
+          <Header className="dict-sec-hd">On {hostName()}</Header>
           {LOCAL_MODELS.map(item => {
             const status = localModelStatus(item.id, localModels);
             const total = status?.bytes ?? item.bytes ?? 0;
@@ -174,7 +175,7 @@ function DictationPreference({ credentials }: { credentials(): void }) {
     {renderActions()}
   </span>;
   return <>
-    <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus)} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>
+    <SettingRow id="dictationSetting" title={title} note={dictationNote(saved, state.keys, state.localModels, state.micStatus, hostName())} extra={<>{controls}{state.error && <span className="derr" role="alert">{state.error}</span>}</>}><Switch label={title} on={saved.enabled} disabled={state.busy} flip={() => dictationSettings.setEnabled(!saved.enabled)} /></SettingRow>
     {saved.enabled && <SettingRow id="dictationLanguageSetting" title="Language" note={dictationLanguageNote(saved.language, langSupport)}>
       <Picker label="Dictation language" field placement="bottom end" disabled={state.busy || langSupport.fixed !== null} value={langValue} options={langOptions}
         onChange={id => dictationSettings.setLanguage(id === "auto" ? null : id)} />

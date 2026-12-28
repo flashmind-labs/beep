@@ -5,7 +5,10 @@ use beep_proto::watched;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::watch;
 
@@ -26,6 +29,7 @@ pub struct View {
     label: Arc<str>,
     sink: Arc<Sink>,
     closed: Closed,
+    connected: Arc<AtomicBool>,
 }
 
 /// Set once the window closed. A view opened again under its label shares it.
@@ -38,6 +42,7 @@ impl View {
             label: label.into(),
             sink: Arc::new(sink),
             closed,
+            connected: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -53,6 +58,21 @@ impl View {
     pub async fn closed(&self) {
         // The view holds the sender, so the wait cannot fail.
         let _ = watched::wait_for(&mut self.closed.0.subscribe(), |closed| *closed).await;
+    }
+
+    /// Whether someone is on the other end, to hear a paid stream or hold a microphone.
+    #[cfg(desktop)]
+    pub(crate) fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn disconnect(&self) {
+        self.connected.store(false, Ordering::Release);
+    }
+
+    /// The window has its connection again, after `left`.
+    pub fn reconnect(&self) {
+        self.connected.store(true, Ordering::Release);
     }
 
     pub fn label(&self) -> &str {

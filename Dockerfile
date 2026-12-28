@@ -199,8 +199,10 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends $packages; \
     rm -rf /var/lib/apt/lists/*
-# The image must run on CPUs older than the build machine's.
-ENV TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF
+# The image must run on CPUs older than the build machine's, so ggml is not built for this one.
+# On x86 it takes AVX and F16C and nothing newer (no AVX2, FMA or BMI2), as transcribe.cpp's own
+# macOS builds do. On ARM these say nothing and it takes plain ARMv8.
+ENV CMAKE_GENERATOR=Ninja TRANSCRIBE_CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_F16C=ON -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_BMI2=OFF -DGGML_AVX512=OFF"
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY patches patches

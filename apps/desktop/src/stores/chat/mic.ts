@@ -5,6 +5,11 @@ export const MAX_CHUNK_BYTES = 262_144;
 
 const DEFAULT_RATE = 16_000;
 
+export const MIC_NEEDS_HTTPS = "The microphone needs HTTPS or localhost.";
+
+/// A browser gives no microphone to a page on plain HTTP, unless it is on localhost.
+export const micNeedsHttps = () => window.isSecureContext === false;
+
 /// An open microphone. `level` feeds loudness meters; `close` releases the device.
 export interface Mic {
   level: AnalyserNode;

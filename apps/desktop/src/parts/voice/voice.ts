@@ -1,8 +1,8 @@
 // The window's voice session: connects the microphone and speaker to the app's voice
 // commands, and runs the model's direct Beep tools.
-import { Channel, invoke, logError } from "../../ui/tauri.ts";
+import { Channel, invoke, listen, logError } from "../../ui/tauri.ts";
 import { reason } from "../../ui/format.ts";
-import { openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
+import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
 import { Playback } from "../../stores/voice/playback.ts";
 import {
   afterTool, parseVoiceStarted, parseVoiceUpdate, resetsResponse, voiceReduce, VOICE_IDLE,
@@ -61,6 +61,12 @@ function sendPcm(r: Run, pcm: Int16Array) {
 
 async function open() {
   if (run) return;
+  // Before the provider is asked: a session with no microphone only costs.
+  if (micNeedsHttps()) {
+    show({ ...VOICE_IDLE, phase: { kind: "error", message: MIC_NEEDS_HTTPS }, muted: view.muted });
+    return;
+  }
+
   const r: Run = { id: null, mic: null, playback: null, sending: Promise.resolve(), closed: false, responseDone: false };
   run = r;
   show({ ...VOICE_IDLE, phase: { kind: "connecting" }, muted: view.muted });
@@ -174,6 +180,11 @@ async function runTool(r: Run, callId: string, name: string, args: unknown) {
   show(afterTool(view));
   await invoke("voice_tool_result", { id, callId, output }).catch((error: unknown) => logError(`voice tool result: ${String(error)}`));
 }
+
+// A browser tab that lost its server: the session is over.
+void listen("web-lost", () => {
+  if (run) fail(run, "Voice ended: the connection was lost.");
+});
 
 export const voice = {
   view: () => view,

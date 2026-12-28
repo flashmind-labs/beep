@@ -24,6 +24,15 @@ async function fakeDictation(page: Page) {
   });
 }
 
+test("on plain HTTP the mic button says what it needs", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, "isSecureContext", { value: false }));
+  await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null } });
+  await openStartForm(page);
+  await page.getByRole("button", { name: "Dictate prompt" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "The microphone needs HTTPS or localhost." })).toBeVisible();
+  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "dictation_start" || call.command === "dictation_mic_enter"))).toEqual([]);
+});
+
 test("the start composer writes what is said at the caret and stops on the mic", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null } });
   await fakeDictation(page);

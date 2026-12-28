@@ -55,8 +55,8 @@ done
 pub struct Folders {
     pub root: TempDir,
     pub udp: SocketAddr,
-    /// Where its problem reports go.
-    pub reports: Option<String>,
+    /// What the program gets besides what every test gives it.
+    pub env: Vec<(&'static str, String)>,
 }
 
 impl Folders {
@@ -81,11 +81,9 @@ impl Folders {
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("made");
         let udp = SocketAddr::from(([127, 0, 0, 1], 0));
 
-        Self {
-            root,
-            udp,
-            reports: None,
-        }
+        let env = Vec::new();
+
+        Self { root, udp, env }
     }
 
     /// On Linux longer than a Unix socket's address holds. Elsewhere such a folder is not
@@ -149,11 +147,9 @@ pub fn program(folders: &Folders, udp: SocketAddr) -> Command {
         .env("BEEP_TEST_NO_INSTALLS", "1")
         // Its node waits little and downloads nothing.
         .env("BEEP_NODE_TEST", "1")
+        .envs(folders.env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    if let Some(reports) = &folders.reports {
-        command.env("BEEP_REPORT_URL", reports);
-    }
 
     command
 }

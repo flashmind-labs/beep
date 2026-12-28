@@ -1,27 +1,26 @@
-//! Desktop voice dictation: streams 16 kHz mono PCM from the composer to an
+//! Voice dictation: streams 16 kHz mono PCM from the composer to an
 //! on-device `transcribe-cpp` model (`Parakeet Unified` or `Nemotron 3.5`) or a
 //! cloud realtime stream (`ElevenLabs` or `Mistral`) with the API keys saved in
 //! the mesh. Secrets never leave this process.
 
-use crate::chat::local_dictation::{
-    AudioCommand, AudioStats, DictationEvent, LocalDictation, LocalModelId, ModelPaths,
-    installed_model_path, next_audio, run_local,
+use super::local_dictation::{
+    AudioCommand, AudioStats, DictationEvent, LocalModelId, ModelPaths, installed_model_path,
+    next_audio,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use beep_app::store::lock;
-use beep_app::{
-    App,
-    voice_usage::{ELEVENLABS_BASE, VoiceUsage},
-};
-use beep_app::{
+use super::local_engine::{LocalEngine, run_local};
+use crate::{
+    App, Channel, State, View,
     error::{DesktopError, Result},
     fleet::projects::desk,
+    store::lock,
+    voice_usage::{ELEVENLABS_BASE, VoiceUsage},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use beep_proto::ApiKey;
 use bytes::Bytes;
 use flashmind_llm::{ElevenLabsProvider, MistralProvider, elevenlabs, mistral};
 use futures::StreamExt as _;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -33,12 +32,11 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager as _, State, Window, ipc::Channel};
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use url::Url;
 use uuid::Uuid;
 
-/// 16 kHz mono PCM16, the format the window sends.
+/// 16 kHz mono PCM16, the format the page sends.
 const PCM_BYTES_PER_SECOND: u64 = 32_000;
 const AUDIO_QUEUE: usize = 128;
 const MAX_CHUNK_BYTES: usize = 262_144;
@@ -73,90 +71,95 @@ pub(crate) enum Credential {
 }
 
 struct Running {
-    window: String,
-    audio: mpsc::Sender<AudioCommand>,
-    task: tauri::async_runtime::JoinHandle<()>,
+    view: String,
+    /// Gone once the dictation was told to stop: the task then only finishes its words.
+    audio: Option<mpsc::Sender<AudioCommand>>,
+    task: JoinHandle<()>,
 }
 
-/// Active dictation sessions across open windows, at most one per window.
+/// Active dictation sessions across views, at most one per view takes sound.
 #[derive(Default)]
-pub struct Dictations {
+pub(crate) struct Dictations {
     sessions: Mutex<HashMap<Uuid, Running>>,
 }
 
 impl Dictations {
-    /// Starts a session for `window`, stopping its others. `spawn` runs under
-    /// the lock, so a task that ends at once waits in `finish` for the entry.
-    pub(crate) fn start(
+    /// Starts a session for `view`, stopping the others that still take sound, unless the view
+    /// lost its connection. `spawn` runs under the lock, so a task that ends at once waits in
+    /// `finish` for the entry.
+    fn start(
         &self,
         id: Uuid,
-        window: String,
+        view: &View,
         audio: mpsc::Sender<AudioCommand>,
-        spawn: impl FnOnce() -> tauri::async_runtime::JoinHandle<()>,
-    ) {
+        spawn: impl FnOnce() -> JoinHandle<()>,
+    ) -> Result<()> {
         let mut sessions = lock(&self.sessions);
-        stop_window(&mut sessions, &window);
+        // Read under the lock that `clear` takes: a view that goes from here on is cleared.
+        if !view.is_connected() {
+            return Err(DesktopError::BadRequest("The window was closed.".into()));
+        }
+
+        abort(&mut sessions, |running| {
+            running.view == view.label() && running.audio.is_some()
+        });
         let task = spawn();
         sessions.insert(
             id,
             Running {
-                window,
-                audio,
+                view: view.label().to_owned(),
+                audio: Some(audio),
                 task,
             },
         );
+
+        Ok(())
     }
 
-    /// Stops every session owned by `window`.
-    pub fn clear(&self, window: &str) {
-        let mut sessions = lock(&self.sessions);
-        stop_window(&mut sessions, window);
+    /// Ends every session of view `label`, those that still finish too.
+    pub(crate) fn clear(&self, label: &str) {
+        abort(&mut lock(&self.sessions), |running| running.view == label);
     }
 
     fn sender(&self, id: Uuid) -> Option<mpsc::Sender<AudioCommand>> {
-        let sessions = lock(&self.sessions);
-        sessions.get(&id).map(|running| running.audio.clone())
+        lock(&self.sessions).get(&id)?.audio.clone()
     }
 
     fn take_sender(&self, id: Uuid) -> Option<mpsc::Sender<AudioCommand>> {
-        let mut sessions = lock(&self.sessions);
-        sessions.remove(&id).map(|running| running.audio)
+        lock(&self.sessions).get_mut(&id)?.audio.take()
     }
 
-    fn abort(&self, id: Uuid) {
-        let mut sessions = lock(&self.sessions);
-        if let Some(running) = sessions.remove(&id) {
-            log::info!("dictation cancelled id={id} window={}", running.window);
+    fn cancel(&self, id: Uuid) {
+        if let Some(running) = lock(&self.sessions).remove(&id) {
+            log::info!("dictation cancelled id={id} view={}", running.view);
             running.task.abort();
         }
     }
 
-    pub(crate) fn finish(&self, id: Uuid) {
-        let mut sessions = lock(&self.sessions);
-        sessions.remove(&id);
+    fn finish(&self, id: Uuid) {
+        lock(&self.sessions).remove(&id);
     }
 }
 
-fn stop_window(sessions: &mut HashMap<Uuid, Running>, window: &str) {
+fn abort(sessions: &mut HashMap<Uuid, Running>, ended: impl Fn(&Running) -> bool) {
     sessions.retain(|_, running| {
-        let owned = running.window == window;
-        if owned {
+        let ended = ended(running);
+        if ended {
             running.task.abort();
         }
-        !owned
+        !ended
     });
 }
 
-#[tauri::command]
-pub async fn dictation_start(
-    window: Window,
-    backend: State<'_, App>,
-    dictations: State<'_, Dictations>,
-    local: State<'_, Arc<LocalDictation>>,
+pub(crate) async fn dictation_start(
+    app: App,
+    view: View,
+    dictations: State<Dictations>,
+    engine: State<Arc<LocalEngine>>,
     model: Option<String>,
     on_event: Channel<DictationEvent>,
 ) -> Result<Uuid> {
-    let desk = desk(&backend.state()).await?;
+    let desk = desk(&app.state()).await?;
     let settings = desk.dictation();
     let chosen = model
         .map(|text| text.trim().to_owned())
@@ -166,7 +169,7 @@ pub async fn dictation_start(
         .language
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());
-    let paths = ModelPaths::from_app(window.app_handle())?;
+    let paths = ModelPaths::from_app(&app)?;
     let installed_paths: HashMap<LocalModelId, PathBuf> = tokio::task::spawn_blocking(move || {
         LocalModelId::ALL
             .into_iter()
@@ -183,21 +186,20 @@ pub async fn dictation_start(
     )
     .inspect_err(|e| {
         log::warn!(
-            "dictation start refused window={} model={chosen:?}: {e}",
-            window.label()
+            "dictation start refused view={} model={chosen:?}: {e}",
+            view.label()
         );
     })?;
 
     let id = Uuid::new_v4();
     let (audio_tx, audio_rx) = mpsc::channel(AUDIO_QUEUE);
-    let label = window.label().to_owned();
-    let app = window.app_handle().clone();
-    let local_state = Arc::clone(&local);
-    log::info!("dictation started id={id} window={label} target={target} language={language:?}");
+    let engine = engine.inner().clone();
+    let label = view.label();
+    log::info!("dictation started id={id} view={label} target={target} language={language:?}");
 
-    dictations.start(id, label, audio_tx, || {
+    dictations.start(id, &view, audio_tx, || {
         let billed = matches!(target, Target::ElevenLabs { .. });
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let sent = Arc::new(AtomicUsize::new(0));
             // Bills what was sent however the task ends, even when it is aborted.
             let _bill = billed.then(|| Billing {
@@ -209,7 +211,7 @@ pub async fn dictation_start(
                 target,
                 credential,
                 language,
-                local_state,
+                engine,
                 audio_rx,
                 move |event| {
                     let _ = on_event.send(event);
@@ -220,24 +222,14 @@ pub async fn dictation_start(
             .await;
             app.state::<Dictations>().finish(id);
         })
-    });
-
-    // Closed while the models were checked: nothing else would end the session.
-    if window
-        .app_handle()
-        .get_webview_window(window.label())
-        .is_none()
-    {
-        dictations.clear(window.label());
-        return Err(DesktopError::BadRequest("The window was closed.".into()));
-    }
+    })?;
 
     Ok(id)
 }
 
 /// Adds the audio sent to ElevenLabs to the usage when the dictation task ends or is dropped.
 struct Billing {
-    app: AppHandle,
+    app: App,
     sent: Arc<AtomicUsize>,
 }
 
@@ -247,17 +239,15 @@ impl Drop for Billing {
 
         if bytes > 0 {
             let ms = bytes.saturating_mul(1000) / PCM_BYTES_PER_SECOND;
-            let backend = self.app.state::<App>();
-            backend
+            self.app
                 .state::<Arc<VoiceUsage>>()
-                .dictated(&backend, Duration::from_millis(ms));
+                .dictated(&self.app, Duration::from_millis(ms));
         }
     }
 }
 
-#[tauri::command]
-pub async fn dictation_audio(
-    dictations: State<'_, Dictations>,
+pub(crate) async fn dictation_audio(
+    dictations: State<Dictations>,
     id: Uuid,
     pcm_base64: String,
 ) -> Result<()> {
@@ -272,7 +262,7 @@ pub async fn dictation_audio(
     Ok(())
 }
 
-/// A window's base64 audio chunk as 16-bit PCM; `None` when it is empty.
+/// A page's base64 audio chunk as 16-bit PCM; `None` when it is empty.
 pub(crate) fn decode_chunk(pcm_base64: &str) -> Result<Option<Bytes>> {
     let bytes = STANDARD
         .decode(pcm_base64.trim())
@@ -291,8 +281,7 @@ pub(crate) fn decode_chunk(pcm_base64: &str) -> Result<Option<Bytes>> {
     Ok(Some(Bytes::from(bytes)))
 }
 
-#[tauri::command]
-pub async fn dictation_stop(dictations: State<'_, Dictations>, id: Uuid) -> Result<()> {
+pub(crate) async fn dictation_stop(dictations: State<Dictations>, id: Uuid) -> Result<()> {
     if let Some(sender) = dictations.take_sender(id) {
         let _ = sender.send(AudioCommand::Stop).await;
     }
@@ -300,9 +289,8 @@ pub async fn dictation_stop(dictations: State<'_, Dictations>, id: Uuid) -> Resu
     Ok(())
 }
 
-#[tauri::command]
-pub fn dictation_cancel(dictations: State<'_, Dictations>, id: Uuid) {
-    dictations.abort(id);
+pub(crate) fn dictation_cancel(dictations: State<Dictations>, id: Uuid) {
+    dictations.cancel(id);
 }
 
 #[derive(Clone)]
@@ -313,11 +301,33 @@ pub(crate) struct Urls {
 
 impl Urls {
     fn production() -> Self {
-        Self {
+        let urls = Self {
             elevenlabs: Url::parse(ELEVENLABS_BASE).expect("static ElevenLabs URL is valid"),
             mistral: Url::parse(MISTRAL_BASE).expect("static Mistral URL is valid"),
+        };
+        // A test of a host's program answers for Mistral itself. A release is built without
+        // `test-support`.
+        #[cfg(feature = "test-support")]
+        if let Some(mistral) = std::env::var("BEEP_TEST_MISTRAL_URL")
+            .ok()
+            .and_then(|url| Url::parse(&url).ok())
+        {
+            return Self { mistral, ..urls };
         }
+
+        urls
     }
+}
+
+/// Error text without the key, which some providers carry in their URL.
+pub(super) fn scrub(text: &str, secret: &SecretString) -> String {
+    let key = secret.expose_secret();
+
+    if key.is_empty() {
+        return text.to_owned();
+    }
+
+    text.replace(key, "[key]")
 }
 
 pub(crate) fn resolve_model(
@@ -420,7 +430,7 @@ pub(crate) async fn run_dictation(
     target: Target,
     credential: Credential,
     language: Option<String>,
-    local: Arc<LocalDictation>,
+    engine: Arc<LocalEngine>,
     audio: mpsc::Receiver<AudioCommand>,
     mut emit: impl FnMut(DictationEvent) + Send,
     urls: Urls,
@@ -431,6 +441,10 @@ pub(crate) async fn run_dictation(
     let mut stats = AudioStats {
         sent,
         ..AudioStats::default()
+    };
+    let secret = match &credential {
+        Credential::ApiKey(secret) => Some(secret.clone()),
+        Credential::Local(_) => None,
     };
     let mut notify = |event: DictationEvent| {
         if matches!(event, DictationEvent::Ready) {
@@ -444,7 +458,16 @@ pub(crate) async fn run_dictation(
 
     let outcome = match (target, credential) {
         (Target::Local { model }, Credential::Local(path)) => {
-            run_local(local, model, path, language, audio, &mut stats, &mut notify).await
+            run_local(
+                engine,
+                model,
+                path,
+                language,
+                audio,
+                &mut stats,
+                &mut notify,
+            )
+            .await
         }
         (Target::ElevenLabs { model }, Credential::ApiKey(secret)) => {
             run_elevenlabs(
@@ -495,6 +518,10 @@ pub(crate) async fn run_dictation(
             }
         }
         Err(message) => {
+            let message = match &secret {
+                Some(secret) => scrub(&message, secret),
+                None => message,
+            };
             log::warn!(
                 "dictation failed id={id} target={target_label} chunks={} bytes={} peak={} elapsed_ms={elapsed_ms}: {message}",
                 stats.chunks,

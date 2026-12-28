@@ -75,7 +75,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     app_window: false,
     own_window: false,
     notices: false,
-    voice: false,
+    voice: true,
     reports: true,
     login_sessions: true,
     assistants: true,

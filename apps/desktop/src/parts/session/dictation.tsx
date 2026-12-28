@@ -15,7 +15,7 @@ import { Icon } from "../../ui/icons.tsx";
 import { openDialogs } from "../../ui/parts.tsx";
 import { CELL_W, drawMound, micEnergy, MOUND_COLS_MAX, themeColors } from "../../ui/mound.ts";
 import { applyTranscript, classifyMicError, createDictationSettings, elapsed, HOLD_OPTION_MS, IDLE, isBareOptionDown, MIC_AVAILABLE, micButtonNote, nextTurn, parseEvent, parseMicStatus, pausePlayingMedia, reanchorDraft, resumePausedMedia, startDraft, type DictationDraft, type MicStatus, type Turn } from "../../stores/chat/dictation-state.ts";
-import { openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
+import { MIC_NEEDS_HTTPS, micNeedsHttps, openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
 
 /// The shared setting, read once per window.
 export const dictationSettings = createDictationSettings(invoke, () => new Channel<unknown>());
@@ -186,6 +186,11 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     const node = field.current;
     if (!node) return;
 
+    if (micNeedsHttps()) {
+      setTurn({ phase: "error", error: MIC_NEEDS_HTTPS });
+      return;
+    }
+
     node.focus();
     lastScroll.current = null;
     const pausedEls = pausePlayingMedia(document.querySelectorAll<HTMLMediaElement>("audio, video"));
@@ -297,8 +302,19 @@ function Dictation({ field, host, shortcut }: Props & { shortcut: boolean }) {
     setTurn(IDLE);
   };
 
-  const handlers = useRef({ turn, start, stop, cancel });
-  handlers.current = { turn, start, stop, cancel };
+  const lost = () => {
+    const r = run.current;
+    if (r) fail(r, "Dictation ended: the connection was lost.");
+  };
+
+  const handlers = useRef({ turn, start, stop, cancel, lost });
+  handlers.current = { turn, start, stop, cancel, lost };
+
+  // A browser tab that lost its server: the dictation is over, and its words stay.
+  useEffect(() => {
+    const off = listen("web-lost", () => handlers.current.lost());
+    return () => { void off.then(stop => stop()); };
+  }, []);
 
   // Holding Option/Alt alone while a composer is on screen runs push-to-talk;
   // another key or click leaves Option shortcuts and character input alone.

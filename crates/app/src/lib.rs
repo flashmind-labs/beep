@@ -42,6 +42,8 @@ pub mod targets;
 pub mod test_mac;
 pub(crate) mod usage;
 pub(crate) mod views;
+#[cfg(desktop)]
+pub(crate) mod voice;
 pub mod voice_usage;
 
 pub use commands::{Ran, known, run, unmanaged};

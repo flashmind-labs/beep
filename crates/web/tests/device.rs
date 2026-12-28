@@ -536,7 +536,7 @@ async fn a_report_and_the_log_hold_no_login_secret() {
     let url = format!("http://{}", listener.local_addr().expect("an address"));
     tokio::spawn(async move { axum::serve(listener, receiver).await });
     let mut folders = Folders::new();
-    folders.reports = Some(url);
+    folders.env.push(("BEEP_REPORT_URL", url));
     let mut web = Web::start_in(folders).await;
     let token = web.assistant("read").await;
     let session = web.cookie.split_once('=').expect("a cookie").1.to_owned();

@@ -1,15 +1,16 @@
-//! Desktop live voice mode: a full-duplex speech session with OpenAI Realtime, Gemini Live
-//! or ElevenLabs. The window streams microphone PCM in and plays agent PCM out; the model
+//! Live voice mode: a full-duplex speech session with OpenAI Realtime, Gemini Live
+//! or ElevenLabs. The page streams microphone PCM in and plays agent PCM out; the model
 //! reaches Beep through direct mesh tools. Keys stay in this process.
 
-use crate::chat::dictation::{HANDSHAKE_TIMEOUT, decode_chunk};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use beep_app::store::lock;
-use beep_app::{App, voice_usage::ELEVENLABS_BASE};
-use beep_app::{
+use super::dictation::{HANDSHAKE_TIMEOUT, decode_chunk, scrub};
+use crate::{
+    App, Channel, State, View,
     error::{DesktopError, Result},
     fleet::projects::desk,
+    store::lock,
+    voice_usage::ELEVENLABS_BASE,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use beep_proto::{
     ApiKey,
     node::mesh_state::{VoiceProvider, VoiceSettings},
@@ -26,24 +27,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
-use tauri::{Manager as _, State, Window, ipc::Channel};
-use tokio::time::timeout;
+use tokio::{task::JoinHandle, time::timeout};
 use uuid::Uuid;
-
-/// Counts the voice windows built, so a start begun in one that closed is not taken for a start
-/// in the one that replaced it, which has the same label.
-static WINDOWS: AtomicU64 = AtomicU64::new(0);
-
-/// A voice window was built: starts begun before it are for a window that is gone.
-pub(crate) fn window_built() {
-    WINDOWS.fetch_add(1, Ordering::SeqCst);
-}
 
 const VOICE_INSTRUCTIONS: &str = "You are the voice of Beep, a tool for running coding agents across the user's machines and projects. Speak in short, plain sentences. Never read out code, paths, markdown or lists longer than three items.
 You know nothing about the user's machines, projects, sessions, PRs or issues yourself. Always look them up with your Beep tools before answering, and never invent results.
@@ -60,7 +48,7 @@ pub(crate) struct StartPlan {
     pub agent: Option<String>,
 }
 
-/// What the window hears of a voice session.
+/// What the page hears of a voice session.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VoiceUpdate {
@@ -133,88 +121,130 @@ pub struct VoiceStarted {
 }
 
 struct Running {
-    window: String,
-    sink: VoiceSink,
-    task: tauri::async_runtime::JoinHandle<()>,
+    view: String,
+    /// `None` while the provider connects.
+    live: Option<Live>,
 }
 
-/// Active voice sessions across open windows, at most one per window. The session's event
-/// task is the only thing that ends it besides `voice_stop` and a closing window.
+struct Live {
+    sink: VoiceSink,
+    task: JoinHandle<()>,
+}
+
+/// Voice sessions across views, at most one live per view. Besides `voice_stop` and a view
+/// that goes, only the session's event task ends it.
 #[derive(Default)]
-pub struct Voices {
+pub(crate) struct Voices {
     sessions: Mutex<HashMap<Uuid, Running>>,
 }
 
 impl Voices {
-    /// Starts a session for `window`, ending its others. `spawn` runs under the lock, so a task
-    /// that ends at once waits in `finish` for the entry.
+    /// Holds a place for a session of `view` while the provider connects. False when the view
+    /// lost its connection: nothing is to be started for it.
+    fn reserve(&self, id: Uuid, view: &View) -> bool {
+        let mut sessions = lock(&self.sessions);
+        // Read under the lock that `clear` takes: a view that goes from here on is cleared.
+        if !view.is_connected() {
+            return false;
+        }
+
+        let running = Running {
+            view: view.label().to_owned(),
+            live: None,
+        };
+        sessions.insert(id, running);
+        true
+    }
+
+    /// Makes the reserved session live, ending the other live ones of its view. Gives `sink`
+    /// back when the view went since `reserve`. `spawn` runs under the lock, so a task that
+    /// ends at once waits in `finish` for the entry.
     fn start(
         &self,
         id: Uuid,
-        window: String,
         sink: VoiceSink,
-        spawn: impl FnOnce() -> tauri::async_runtime::JoinHandle<()>,
-    ) {
+        spawn: impl FnOnce() -> JoinHandle<()>,
+    ) -> std::result::Result<(), VoiceSink> {
         let mut sessions = lock(&self.sessions);
-        let ended = stop_window(&mut sessions, &window);
-        let task = spawn();
-        sessions.insert(id, Running { window, sink, task });
+        let Some(view) = sessions.get(&id).map(|running| running.view.clone()) else {
+            return Err(sink);
+        };
+
+        let ended = take_of(&mut sessions, |running| {
+            running.view == view && running.live.is_some()
+        });
+        let live = Live {
+            sink,
+            task: spawn(),
+        };
+        sessions.insert(
+            id,
+            Running {
+                view,
+                live: Some(live),
+            },
+        );
         drop(sessions);
         end_all(ended);
+
+        Ok(())
     }
 
-    /// Ends every session owned by `window`.
-    pub fn clear(&self, window: &str) {
-        let ended = stop_window(&mut lock(&self.sessions), window);
+    /// Ends every session of view `label`, those that still connect too.
+    pub(crate) fn clear(&self, label: &str) {
+        let ended = take_of(&mut lock(&self.sessions), |running| running.view == label);
         end_all(ended);
     }
 
     fn sink(&self, id: Uuid) -> Option<VoiceSink> {
         let sessions = lock(&self.sessions);
-        sessions.get(&id).map(|running| running.sink.clone())
+        sessions
+            .get(&id)?
+            .live
+            .as_ref()
+            .map(|live| live.sink.clone())
     }
 
-    fn take(&self, id: Uuid) -> Option<Running> {
-        let mut sessions = lock(&self.sessions);
-        sessions.remove(&id)
+    fn take(&self, id: Uuid) -> Option<Live> {
+        lock(&self.sessions).remove(&id)?.live
     }
 
     fn finish(&self, id: Uuid) {
-        let mut sessions = lock(&self.sessions);
-        sessions.remove(&id);
+        lock(&self.sessions).remove(&id);
     }
 }
 
-/// Removes the sessions owned by `window`, for `end_all` to close once the lock is released.
-fn stop_window(sessions: &mut HashMap<Uuid, Running>, window: &str) -> Vec<Running> {
+/// Removes the sessions `ended` picks and returns the live ones, for `end_all` to close once
+/// the lock is released.
+fn take_of(sessions: &mut HashMap<Uuid, Running>, ended: impl Fn(&Running) -> bool) -> Vec<Live> {
     let ids: Vec<Uuid> = sessions
         .iter()
-        .filter(|(_, running)| running.window == window)
+        .filter(|(_, running)| ended(running))
         .map(|(id, _)| *id)
         .collect();
 
-    ids.iter().filter_map(|id| sessions.remove(id)).collect()
+    ids.iter()
+        .filter_map(|id| sessions.remove(id)?.live)
+        .collect()
 }
 
 /// Ends each session gracefully: its provider channel closes, and the task is aborted if that
 /// gets stuck.
-fn end_all(ended: Vec<Running>) {
-    for running in ended {
-        tauri::async_runtime::spawn(async move {
-            let _ = running.sink.close().await;
-            running.task.abort();
+fn end_all(ended: Vec<Live>) {
+    for live in ended {
+        tokio::spawn(async move {
+            let _ = live.sink.close().await;
+            live.task.abort();
         });
     }
 }
 
-#[tauri::command]
-pub async fn voice_settings_get(backend: State<'_, App>) -> Result<VoiceSettings> {
-    Ok(desk(&backend.state()).await?.voice())
+pub(crate) async fn voice_settings_get(app: App) -> Result<VoiceSettings> {
+    Ok(desk(&app.state()).await?.voice())
 }
 
-#[tauri::command]
-pub async fn voice_settings_save(backend: State<'_, App>, settings: VoiceSettings) -> Result<()> {
-    Ok(desk(&backend.state()).await?.save_voice(&settings).await?)
+pub(crate) async fn voice_settings_save(app: App, settings: VoiceSettings) -> Result<()> {
+    Ok(desk(&app.state()).await?.save_voice(&settings).await?)
 }
 
 /// A Gemini model that speaks live.
@@ -246,9 +276,8 @@ fn upstream(error: anyhow::Error, secret: &SecretString) -> DesktopError {
     DesktopError::Other(anyhow::anyhow!(failure_text(&error, secret)))
 }
 
-#[tauri::command]
-pub async fn voice_gemini_models(backend: State<'_, App>) -> Result<Vec<VoiceModel>> {
-    let desk = desk(&backend.state()).await?;
+pub(crate) async fn voice_gemini_models(app: App) -> Result<Vec<VoiceModel>> {
+    let desk = desk(&app.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::Gemini)?;
     let models = list_live_models(&secret)
         .await
@@ -263,9 +292,8 @@ pub async fn voice_gemini_models(backend: State<'_, App>) -> Result<Vec<VoiceMod
         .collect())
 }
 
-#[tauri::command]
-pub async fn voice_elevenlabs_voices(backend: State<'_, App>) -> Result<Vec<VoiceChoice>> {
-    let desk = desk(&backend.state()).await?;
+pub(crate) async fn voice_elevenlabs_voices(app: App) -> Result<Vec<VoiceChoice>> {
+    let desk = desk(&app.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::ElevenLabs)?;
     let voices = list_voices(&secret)
         .await
@@ -282,9 +310,8 @@ pub async fn voice_elevenlabs_voices(backend: State<'_, App>) -> Result<Vec<Voic
 }
 
 /// Creates the "Beep voice" agent in the user's ElevenLabs account and saves its id.
-#[tauri::command]
-pub async fn voice_create_agent(backend: State<'_, App>) -> Result<String> {
-    let desk = desk(&backend.state()).await?;
+pub(crate) async fn voice_create_agent(app: App) -> Result<String> {
+    let desk = desk(&app.state()).await?;
     let secret = key_or_refuse(&desk, VoiceProvider::ElevenLabs)?;
     let settings = desk.voice();
     if let Some(saved) = set(&settings.elevenlabs_agent) {
@@ -312,16 +339,13 @@ pub async fn voice_create_agent(backend: State<'_, App>) -> Result<String> {
     Ok(id)
 }
 
-#[tauri::command]
-pub async fn voice_start(
-    window: Window,
-    backend: State<'_, App>,
-    voices: State<'_, Voices>,
+pub(crate) async fn voice_start(
+    app: App,
+    view: View,
+    voices: State<Voices>,
     on_event: Channel<VoiceUpdate>,
 ) -> Result<VoiceStarted> {
-    // The voice window this start belongs to: a close and reopen while it connects is another.
-    let generation = WINDOWS.load(Ordering::SeqCst);
-    let desk = desk(&backend.state()).await?;
+    let desk = desk(&app.state()).await?;
     let settings = desk.voice();
     let has_key = |provider: VoiceProvider| desk.api_key_secret(api_key(provider)).is_some();
     let provider = resolve_provider(&settings, has_key).unwrap_or(VoiceProvider::OpenAi);
@@ -333,14 +357,14 @@ pub async fn voice_start(
             "Add your {} API key in Settings first.",
             provider_label(provider)
         );
-        log::warn!("voice start refused window={}: {message}", window.label());
+        log::warn!("voice start refused view={}: {message}", view.label());
         return Err(DesktopError::BadRequest(message));
     };
     let plan = plan_start(provider, &settings).map_err(|message| {
         let _ = on_event.send(VoiceUpdate::Error {
             message: message.to_owned(),
         });
-        log::warn!("voice start refused window={}: {message}", window.label());
+        log::warn!("voice start refused view={}: {message}", view.label());
         DesktopError::BadRequest(message.to_owned())
     })?;
 
@@ -350,37 +374,37 @@ pub async fn voice_start(
         instructions: VOICE_INSTRUCTIONS.to_owned(),
         tools: voice_tools(),
     };
+    let id = Uuid::new_v4();
+    let gone = || DesktopError::BadRequest("The window was closed.".into());
+    if !voices.reserve(id, &view) {
+        return Err(gone());
+    }
+
     let label_text = provider_label(provider);
     let session = timeout(HANDSHAKE_TIMEOUT, connect(&plan, &secret, config))
         .await
-        .map_err(|_| DesktopError::TimedOut(format!("Timed out waiting for {label_text}.")))?
-        .map_err(|e| {
-            DesktopError::Other(anyhow::anyhow!(
-                "Could not start voice: {}",
-                failure_text(&e, &secret)
-            ))
-        })?;
+        .map_err(|_| DesktopError::TimedOut(format!("Timed out waiting for {label_text}.")))
+        .and_then(|connected| {
+            connected.map_err(|e| {
+                DesktopError::Other(anyhow::anyhow!(
+                    "Could not start voice: {}",
+                    failure_text(&e, &secret)
+                ))
+            })
+        })
+        .inspect_err(|_| voices.finish(id))?;
 
-    let app = window.app_handle().clone();
-    let replaced = WINDOWS.load(Ordering::SeqCst) != generation;
-    if replaced || app.get_webview_window(window.label()).is_none() {
-        let (sink, _events) = session.split();
-        let _ = sink.close().await;
-        return Err(DesktopError::BadRequest("The window was closed.".into()));
-    }
-
-    let id = Uuid::new_v4();
     let started = VoiceStarted {
         id,
         input_rate: session.input_rate(),
         output_rate: session.output_rate(),
     };
     let (sink, mut events) = session.split();
-    let label = window.label().to_owned();
-    log::info!("voice started id={id} window={label} provider={provider}");
+    let label = view.label();
+    log::info!("voice started id={id} view={label} provider={provider}");
 
-    voices.start(id, label, sink, || {
-        tauri::async_runtime::spawn(async move {
+    let kept = voices.start(id, sink, || {
+        tokio::spawn(async move {
             let mut failed = false;
             while let Some(event) = events.next().await {
                 match event {
@@ -389,7 +413,7 @@ pub async fn voice_start(
                             continue;
                         };
                         if on_event.send(update).is_err() {
-                            log::info!("voice window gone id={id}");
+                            log::info!("voice page gone id={id}");
                             break;
                         }
                     }
@@ -409,12 +433,16 @@ pub async fn voice_start(
             app.state::<Voices>().finish(id);
         })
     });
+    // The view went while the provider connected.
+    if let Err(sink) = kept {
+        let _ = sink.close().await;
+        return Err(gone());
+    }
 
     Ok(started)
 }
 
-#[tauri::command]
-pub async fn voice_audio(voices: State<'_, Voices>, id: Uuid, pcm_base64: String) -> Result<()> {
+pub(crate) async fn voice_audio(voices: State<Voices>, id: Uuid, pcm_base64: String) -> Result<()> {
     let Some(bytes) = decode_chunk(&pcm_base64)? else {
         return Ok(());
     };
@@ -426,9 +454,8 @@ pub async fn voice_audio(voices: State<'_, Voices>, id: Uuid, pcm_base64: String
     Ok(())
 }
 
-#[tauri::command]
-pub async fn voice_tool_result(
-    voices: State<'_, Voices>,
+pub(crate) async fn voice_tool_result(
+    voices: State<Voices>,
     id: Uuid,
     call_id: String,
     output: String,
@@ -440,8 +467,11 @@ pub async fn voice_tool_result(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn voice_interrupted(voices: State<'_, Voices>, id: Uuid, played_ms: u32) -> Result<()> {
+pub(crate) async fn voice_interrupted(
+    voices: State<Voices>,
+    id: Uuid,
+    played_ms: u32,
+) -> Result<()> {
     if let Some(sink) = voices.sink(id) {
         let _ = sink.interrupted(played_ms).await;
     }
@@ -449,12 +479,11 @@ pub async fn voice_interrupted(voices: State<'_, Voices>, id: Uuid, played_ms: u
     Ok(())
 }
 
-#[tauri::command]
-pub async fn voice_stop(voices: State<'_, Voices>, id: Uuid) -> Result<()> {
-    if let Some(running) = voices.take(id) {
-        let _ = running.sink.close().await;
+pub(crate) async fn voice_stop(voices: State<Voices>, id: Uuid) -> Result<()> {
+    if let Some(live) = voices.take(id) {
+        let _ = live.sink.close().await;
         // The event task ends when the provider task closes the stream; abort covers a stuck close.
-        running.task.abort();
+        live.task.abort();
     }
 
     Ok(())
@@ -720,17 +749,6 @@ pub(crate) fn failure_text(error: &anyhow::Error, secret: &SecretString) -> Stri
     scrub(&format!("{error:#}"), secret)
 }
 
-/// Error text without the key, which some providers carry in their URL.
-fn scrub(text: &str, secret: &SecretString) -> String {
-    let key = secret.expose_secret();
-
-    if key.is_empty() {
-        return text.to_owned();
-    }
-
-    text.replace(key, "[key]")
-}
-
 fn api_key(provider: VoiceProvider) -> ApiKey {
     match provider {
         VoiceProvider::OpenAi => ApiKey::OpenAi,
@@ -899,5 +917,5 @@ pub(crate) fn voice_tools() -> Vec<VoiceTool> {
 }
 
 #[cfg(test)]
-#[path = "../tests/chat_voice.rs"]
+#[path = "../tests/voice_live.rs"]
 mod tests;

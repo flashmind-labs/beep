@@ -1,5 +1,7 @@
 //! The commands a window can call, by name.
 
+#[cfg(desktop)]
+use crate::voice;
 use crate::{
     agents,
     error::DesktopError,
@@ -233,6 +235,42 @@ commands! {
     settings::skill_sync::docker_containers_set(fleet, enabled) async,
     settings::skill_sync::tool_updates_get(fleet) async,
     settings::skill_sync::tool_updates_set(fleet, enabled) async,
+    #[cfg(desktop)]
+    voice::dictation::dictation_start(app, view, dictations, engine, model, on_event) async,
+    #[cfg(desktop)]
+    voice::dictation::dictation_audio(dictations, id, pcm_base64) async,
+    #[cfg(desktop)]
+    voice::dictation::dictation_stop(dictations, id) async,
+    #[cfg(desktop)]
+    voice::dictation::dictation_cancel(dictations, id),
+    #[cfg(desktop)]
+    voice::local_dictation::dictation_local_models(app, local) async,
+    #[cfg(desktop)]
+    voice::local_dictation::dictation_model_download(app, local, model, on_event) async,
+    #[cfg(desktop)]
+    voice::local_dictation::dictation_model_cancel_download(local, model),
+    #[cfg(desktop)]
+    voice::live::voice_settings_get(app) async,
+    #[cfg(desktop)]
+    voice::live::voice_settings_save(app, settings) async,
+    #[cfg(desktop)]
+    voice::live::voice_gemini_models(app) async,
+    #[cfg(desktop)]
+    voice::live::voice_elevenlabs_voices(app) async,
+    #[cfg(desktop)]
+    voice::live::voice_create_agent(app) async,
+    #[cfg(desktop)]
+    voice::live::voice_start(app, view, voices, on_event) async,
+    #[cfg(desktop)]
+    voice::live::voice_audio(voices, id, pcm_base64) async,
+    #[cfg(desktop)]
+    voice::live::voice_tool_result(voices, id, call_id, output) async,
+    #[cfg(desktop)]
+    voice::live::voice_interrupted(voices, id, played_ms) async,
+    #[cfg(desktop)]
+    voice::live::voice_stop(voices, id) async,
+    #[cfg(desktop)]
+    voice::tools::voice_tool_run(app, view, name, arguments) async,
     settings::app::mac_control(app, prefs, machine, fleet),
     settings::app::set_mac_control(app, prefs, machine, fleet, enabled),
     #[cfg(desktop)]

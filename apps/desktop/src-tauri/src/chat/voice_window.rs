@@ -2,13 +2,12 @@
 //! and owns the whole voice session (microphone, playback, provider channel and direct tools).
 //! The command center only asks it to open or close.
 
-use crate::chat::voice::{self, Voices};
 use beep_app::{beep::state::Prefs, error::Result};
 #[cfg(target_os = "macos")]
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition,
-    PhysicalSize, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
+    PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
 };
 
 pub(crate) const LABEL: &str = "voice";
@@ -148,7 +147,6 @@ pub(crate) fn open(app: &AppHandle) -> Result<()> {
     let builder = builder.background_throttling(BackgroundThrottlingPolicy::Disabled);
     let window = builder.build().map_err(crate::host::failed)?;
     crate::host::open_view(&app.state::<beep_app::App>(), &window);
-    voice::window_built();
 
     window.set_focusable(false).map_err(crate::host::failed)?;
     let wanted = app.state::<beep_app::App>().state::<Prefs>().voice_window();
@@ -287,11 +285,9 @@ pub fn voice_orb_open(app: AppHandle) -> Result<()> {
     open(&app)
 }
 
-/// Ends the voice session and closes the window.
+/// Closes the window, which ends its voice session.
 #[tauri::command]
-pub fn voice_orb_close(app: AppHandle, voices: State<'_, Voices>) -> Result<()> {
-    voices.clear(LABEL);
-
+pub fn voice_orb_close(app: AppHandle) -> Result<()> {
     if let Some(window) = app.get_webview_window(LABEL) {
         window.close().map_err(crate::host::failed)?;
     }

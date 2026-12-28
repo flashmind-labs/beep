@@ -8,6 +8,8 @@ description = "The backend of Beep's app, for any host: it does not know Tauri"
 publish.workspace = true
 
 [features]
+# The on-device dictation models, run through transcribe-cpp. A desktop only.
+local-dictation = ["dep:transcribe-cpp"]
 # The fixtures of this crate's tests, for a host's.
 test-support = []
 
@@ -62,6 +64,12 @@ which.workspace = true
 beep-mesh = { workspace = true, features = ["thumbs"] }
 beep-node = { workspace = true, features = ["host"] }
 beep-plugins.workspace = true
+# Dictation and live voice.
+dirs.workspace = true
+flashmind-llm.workspace = true
+hex.workspace = true
+sha2.workspace = true
+transcribe-cpp = { workspace = true, optional = true }
 
 # A phone says in a problem report what its transport counted.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]

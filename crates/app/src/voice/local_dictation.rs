@@ -1,13 +1,11 @@
 //! On-device real-time speech-to-text models (`Parakeet Unified` and
-//! `Nemotron 3.5`), downloaded on demand as quantized GGUF files and streamed
-//! through `transcribe-cpp`.
-
-use beep_app::beep::epoch_ms;
-use beep_app::store::lock;
-use beep_app::voice_usage::http_client;
-use beep_app::{
-    beep,
+//! `Nemotron 3.5`), downloaded on demand as quantized GGUF files.
+use crate::{
+    App, Channel, State,
+    beep::{self, epoch_ms},
     error::{DesktopError, Result},
+    store::lock,
+    voice_usage::http_client,
 };
 use bytes::Bytes;
 use serde::Serialize;
@@ -18,24 +16,18 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
     sync::{
-        Arc, Mutex, Once,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
-use tauri::{AppHandle, Manager as _, State, ipc::Channel};
-use tokio::{io::AsyncWriteExt as _, sync::mpsc};
+use tokio::io::AsyncWriteExt as _;
 
 /// Fifteen minutes of 16 kHz 16-bit mono audio.
 const MAX_SESSION_PCM_BYTES: usize = 32_000 * 60 * 15;
 
 const PROGRESS_STEP_BYTES: u64 = 512 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
-/// Coalesce up to one second of waiting 16 kHz mono 16-bit PCM (`32_000` bytes)
-/// per `feed` call if CPU compute briefly lags behind microphone capture.
-const MAX_COALESCED_PCM_BYTES: usize = 32_000;
-
-static INIT_LOGGING: Once = Once::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocalModelId {
@@ -105,6 +97,7 @@ impl LocalModelId {
     pub const fn sha256(self) -> &'static str {
         self.meta().5
     }
+    #[cfg_attr(not(feature = "local-dictation"), allow(dead_code))]
     pub const fn language(self) -> Option<&'static str> {
         self.meta().6
     }
@@ -129,7 +122,7 @@ impl FromStr for LocalModelId {
     }
 }
 
-/// Events streamed back to the composer over a Tauri channel.
+/// Events streamed back to the composer over its channel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DictationEvent {
@@ -218,10 +211,9 @@ pub(crate) struct ModelPaths {
 }
 
 impl ModelPaths {
-    pub fn from_app(app: &AppHandle) -> Result<Self> {
-        let own_dir =
-            beep::identity::data_dir(&app.state::<beep_app::App>())?.join("dictation-models");
-        let hex_dir = app.path().data_dir().ok().map(|dir| dir.join("hex/models"));
+    pub fn from_app(app: &App) -> Result<Self> {
+        let own_dir = beep::identity::data_dir(app)?.join("dictation-models");
+        let hex_dir = dirs::data_dir().map(|dir| dir.join("hex/models"));
         Ok(Self { own_dir, hex_dir })
     }
 }
@@ -232,22 +224,10 @@ struct ActiveDownload {
     subscribers: Mutex<Vec<Channel<LocalDownloadEvent>>>,
 }
 
-struct LoadedModel {
-    id: LocalModelId,
-    path: PathBuf,
-    model: transcribe_cpp::Model,
-}
-
-/// How long local dictation weights stay cached after a dictation session ends.
-const IDLE_UNLOAD: std::time::Duration = std::time::Duration::from_secs(120);
-
-/// Shared state for local dictation downloads and cached model weights.
+/// Shared state for local dictation downloads.
 #[derive(Default)]
-pub struct LocalDictation {
+pub(crate) struct LocalDictation {
     downloads: Mutex<HashMap<LocalModelId, Arc<ActiveDownload>>>,
-    loaded: Mutex<Option<LoadedModel>>,
-    generation: AtomicU64,
-    unload_task: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 impl LocalDictation {
@@ -286,83 +266,27 @@ impl LocalDictation {
             broadcast(&active.subscribers, LocalDownloadEvent::Cancelled);
         }
     }
-
-    fn load_or_cached(
-        &self,
-        id: LocalModelId,
-        path: &Path,
-    ) -> std::result::Result<(transcribe_cpp::Model, u64), String> {
-        INIT_LOGGING.call_once(transcribe_cpp::init_logging);
-
-        {
-            let loaded = lock(&self.loaded);
-            if let Some(entry) = loaded.as_ref()
-                && entry.id == id
-                && entry.path == path
-            {
-                let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Some(handle) = lock(&self.unload_task).take() {
-                    handle.abort();
-                }
-                return Ok((entry.model.clone(), generation));
-            }
-        }
-
-        let model = transcribe_cpp::Model::load(path)
-            .map_err(|e| format!("Could not load {}: {e}", id.display_name()))?;
-        let mut loaded = lock(&self.loaded);
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Some(handle) = lock(&self.unload_task).take() {
-            handle.abort();
-        }
-        *loaded = Some(LoadedModel {
-            id,
-            path: path.to_path_buf(),
-            model: model.clone(),
-        });
-        Ok((model, generation))
-    }
-
-    fn schedule_unload(self: &Arc<Self>, expected: u64) {
-        if self.generation.load(Ordering::Relaxed) != expected {
-            return;
-        }
-        let state = Arc::clone(self);
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(IDLE_UNLOAD).await;
-            if state.generation.load(Ordering::Relaxed) == expected {
-                let dropped = lock(&state.loaded).take();
-                drop(dropped);
-            }
-        })
-        .abort_handle();
-
-        if let Some(previous) = lock(&self.unload_task).replace(handle) {
-            previous.abort();
-        }
-    }
 }
 
-#[tauri::command]
-pub async fn dictation_local_models(
-    app: AppHandle,
-    local: State<'_, Arc<LocalDictation>>,
+pub(crate) async fn dictation_local_models(
+    app: App,
+    local: State<Arc<LocalDictation>>,
 ) -> Result<Vec<LocalModelStatus>> {
     let paths = ModelPaths::from_app(&app)?;
-    let state = Arc::clone(&local);
+    let state = local.inner().clone();
     tokio::task::spawn_blocking(move || state.statuses(&paths))
         .await
         .map_err(|e| DesktopError::Other(e.into()))
 }
 
-#[tauri::command]
-pub async fn dictation_model_download(
-    app: AppHandle,
-    local: State<'_, Arc<LocalDictation>>,
+pub(crate) async fn dictation_model_download(
+    app: App,
+    local: State<Arc<LocalDictation>>,
     model: String,
     on_event: Channel<LocalDownloadEvent>,
 ) -> Result<()> {
     let id = LocalModelId::from_str(&model)?;
+    super::local_engine::runs_here().map_err(DesktopError::BadRequest)?;
     let paths = ModelPaths::from_app(&app)?;
 
     let check_paths = paths.clone();
@@ -397,8 +321,8 @@ pub async fn dictation_model_download(
     };
 
     let client = http_client()?;
-    let state = Arc::clone(&local);
-    tauri::async_runtime::spawn(async move {
+    let state = local.inner().clone();
+    tokio::spawn(async move {
         let progress = Arc::clone(&active);
         let outcome = download_verified(
             &client,
@@ -451,9 +375,8 @@ pub async fn dictation_model_download(
     Ok(())
 }
 
-#[tauri::command]
-pub fn dictation_model_cancel_download(
-    local: State<'_, Arc<LocalDictation>>,
+pub(crate) fn dictation_model_cancel_download(
+    local: State<Arc<LocalDictation>>,
     model: String,
 ) -> Result<()> {
     let id = LocalModelId::from_str(&model)?;
@@ -707,232 +630,5 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
             return Ok(hex::encode(hasher.finalize()));
         }
         hasher.update(&buf[..read]);
-    }
-}
-
-pub(crate) async fn run_local(
-    local: Arc<LocalDictation>,
-    model_id: LocalModelId,
-    model_path: PathBuf,
-    language: Option<String>,
-    mut audio: mpsc::Receiver<AudioCommand>,
-    stats: &mut AudioStats,
-    emit: &mut (impl FnMut(DictationEvent) + Send),
-) -> std::result::Result<bool, String> {
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
-    let mut worker_stats = stats.clone();
-    let worker_local = Arc::clone(&local);
-    let worker = tokio::task::spawn_blocking(move || {
-        let (outcome, generation) = stream_blocking(
-            &worker_local,
-            model_id,
-            &model_path,
-            language.as_deref(),
-            &mut audio,
-            &mut worker_stats,
-            |event| {
-                let _ = event_tx.send(event);
-            },
-        );
-        (outcome, generation, worker_stats)
-    });
-
-    while let Some(event) = event_rx.recv().await {
-        emit(event);
-    }
-
-    let (outcome, generation, final_stats) = worker
-        .await
-        .map_err(|e| format!("Local dictation stopped unexpectedly: {e}"))?;
-    if let Some(generation) = generation {
-        local.schedule_unload(generation);
-    }
-    *stats = final_stats;
-    outcome
-}
-
-/// Resolves a saved language code against a local model's advertised GGUF locales.
-/// Single-language models always use their fixed language; unsupported codes fall back
-/// to automatic detection so switching models never breaks dictation.
-pub(crate) fn resolve_local_language(
-    model_id: LocalModelId,
-    requested: Option<&str>,
-    supported: &[String],
-) -> Option<String> {
-    if let Some(fixed) = model_id.language() {
-        return Some(fixed.to_owned());
-    }
-
-    let requested = requested.map(str::trim).filter(|code| !code.is_empty())?;
-    if supported.is_empty() {
-        return Some(requested.to_owned());
-    }
-
-    if let Some(exact) = supported
-        .iter()
-        .find(|locale| locale.eq_ignore_ascii_case(requested))
-    {
-        return Some(exact.clone());
-    }
-
-    let base = requested.split('-').next().unwrap_or(requested);
-    let alias = if base.eq_ignore_ascii_case("no") {
-        "nb"
-    } else {
-        base
-    };
-    if let Some(matched) = supported.iter().find(|locale| {
-        let locale_base = locale.split('-').next().unwrap_or(locale);
-        locale_base.eq_ignore_ascii_case(base) || locale_base.eq_ignore_ascii_case(alias)
-    }) {
-        return Some(matched.clone());
-    }
-
-    log::warn!(
-        "dictation language={requested} is not supported by {}; falling back to automatic",
-        model_id.display_name(),
-    );
-    None
-}
-
-fn stream_blocking(
-    local: &LocalDictation,
-    model_id: LocalModelId,
-    model_path: &Path,
-    language: Option<&str>,
-    audio: &mut mpsc::Receiver<AudioCommand>,
-    stats: &mut AudioStats,
-    mut emit: impl FnMut(DictationEvent),
-) -> (std::result::Result<bool, String>, Option<u64>) {
-    let (model, generation) = match local.load_or_cached(model_id, model_path) {
-        Ok(loaded) => loaded,
-        Err(error) => return (Err(error), None),
-    };
-    let outcome = stream_with_model(model, model_id, language, audio, stats, &mut emit);
-    (outcome, Some(generation))
-}
-
-fn stream_with_model(
-    model: transcribe_cpp::Model,
-    model_id: LocalModelId,
-    language: Option<&str>,
-    audio: &mut mpsc::Receiver<AudioCommand>,
-    stats: &mut AudioStats,
-    emit: &mut impl FnMut(DictationEvent),
-) -> std::result::Result<bool, String> {
-    let supported = model
-        .capabilities()
-        .map(|caps| caps.languages)
-        .unwrap_or_default();
-    let resolved_language = resolve_local_language(model_id, language, &supported);
-    let mut session = model
-        .session()
-        .map_err(|e| format!("Could not start {}: {e}", model_id.display_name()))?;
-    let run_options = transcribe_cpp::RunOptions {
-        language: resolved_language,
-        ..Default::default()
-    };
-    let mut stream = session
-        .stream(&run_options, &transcribe_cpp::StreamOptions::default())
-        .map_err(|e| format!("Could not start {}: {e}", model_id.display_name()))?;
-    emit(DictationEvent::Ready);
-
-    let mut samples = Vec::new();
-    let mut stopped = false;
-
-    while !stopped {
-        let Some(first) = next_audio(audio.blocking_recv(), stats) else {
-            break;
-        };
-
-        samples.clear();
-        pcm16_to_f32(&first, &mut samples);
-        let mut batch_bytes = first.len();
-
-        while batch_bytes < MAX_COALESCED_PCM_BYTES {
-            match audio.try_recv() {
-                Ok(command) => match next_audio(Some(command), stats) {
-                    Some(more) => {
-                        batch_bytes = batch_bytes.saturating_add(more.len());
-                        pcm16_to_f32(&more, &mut samples);
-                    }
-                    None => {
-                        stopped = true;
-                        break;
-                    }
-                },
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    stopped = true;
-                    break;
-                }
-            }
-        }
-
-        if samples.is_empty() {
-            continue;
-        }
-
-        let update = stream
-            .feed(&samples)
-            .map_err(|e| format!("Local transcription failed: {e}"))?;
-        if update.result_changed {
-            let text = stream.text();
-            let (committed, partial) = split_stream_words(&text.committed, &text.tentative);
-            emit(DictationEvent::Transcript { committed, partial });
-        }
-    }
-
-    emit(DictationEvent::Thinking);
-    stream
-        .finalize()
-        .map_err(|e| format!("Local transcription failed: {e}"))?;
-    let text = stream.text();
-    let combined = text.display();
-    let final_text = if combined.trim().is_empty() {
-        text.full.trim()
-    } else {
-        combined.trim()
-    };
-
-    if !final_text.is_empty() {
-        emit(DictationEvent::Transcript {
-            committed: final_text.to_owned(),
-            partial: String::new(),
-        });
-    }
-
-    Ok(final_text.is_empty())
-}
-
-pub(crate) fn pcm16_to_f32(pcm: &[u8], out: &mut Vec<f32>) {
-    out.reserve(pcm.len() / 2);
-    for pair in pcm.as_chunks::<2>().0 {
-        out.push(f32::from(i16::from_le_bytes(*pair)) / 32_768.0);
-    }
-}
-
-/// Splits `committed` and `tentative` on whole-word boundaries so subword
-/// commits never introduce spaces inside an unfinished word.
-pub(crate) fn split_stream_words(committed: &str, tentative: &str) -> (String, String) {
-    if tentative.is_empty() {
-        return (committed.trim().to_owned(), String::new());
-    }
-    if committed.is_empty() {
-        return (String::new(), tentative.trim().to_owned());
-    }
-    if committed.ends_with(char::is_whitespace) || tentative.starts_with(char::is_whitespace) {
-        return (committed.trim().to_owned(), tentative.trim().to_owned());
-    }
-
-    if let Some(split_at) = committed.rfind(char::is_whitespace) {
-        let head = committed[..split_at].trim().to_owned();
-        let tail = format!("{}{}", &committed[split_at..], tentative);
-        (head, tail.trim().to_owned())
-    } else {
-        (
-            String::new(),
-            format!("{committed}{tentative}").trim().to_owned(),
-        )
     }
 }

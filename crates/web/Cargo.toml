@@ -12,7 +12,7 @@ anyhow.workspace = true
 argon2.workspace = true
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
-beep-app.workspace = true
+beep-app = { workspace = true, features = ["local-dictation"] }
 beep-fleet.workspace = true
 beep-mesh.workspace = true
 # `cli` is on for a build of this crate alone and of the workspace alike: see `main`.

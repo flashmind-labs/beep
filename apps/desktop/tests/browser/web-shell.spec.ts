@@ -12,15 +12,14 @@ test("Settings and a session offer only what a browser can do", async ({ page })
   await openWeb(page, { settings: { name: "web-box", version: "0.1.0", autostart: false, agent_notices: true, forge_notices: true, save_folder: "/data/cache/downloads", node_auto_update: true } });
   const sheet = await settings(page, "General");
   await expect(sheet.getByRole("switch", { name: "Coding agent notifications" })).toBeVisible();
-  for (const name of ["Save files to", "Developer mode", "Report a problem", "Launch at login", "Open with Option twice"]) await expect(sheet.getByText(name, { exact: true })).toHaveCount(0);
-  for (const name of ["Voice", "This computer"]) await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0);
+  for (const name of ["Save files to", "Developer mode", "Launch at login", "Open with Option twice"]) await expect(sheet.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(sheet.getByText("Report a problem", { exact: true })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "This computer", exact: true })).toHaveCount(0);
   await expect(sheet.getByText("Beep web 0.1.0").first()).toBeVisible();
   await expect(sheet).not.toContainText(/syncthing|this computer|beep desktop/i);
-  await expect(page.locator("#side").getByRole("button", { name: "Voice" })).toHaveCount(0);
 
   await page.evaluate(agent => window.__navigation.open({ agent }), session);
   await expect(page.locator("#agpane-right")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Dictate|^Voice$/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Open in/ })).toHaveCount(0);
   expect(await deskOnly(page)).toEqual([]);
 });

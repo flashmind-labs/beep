@@ -371,8 +371,10 @@ export function dictationNote(
   keys: DictationKeys,
   localModels: LocalModels = {},
   micStatus: MicStatus = MIC_AVAILABLE,
+  /// Where on-device models run, as `hostName` says it.
+  host = "this computer",
 ): string {
-  if (!settings.enabled) return "Dictate prompts live on this computer or with ElevenLabs or Mistral";
+  if (!settings.enabled) return `Dictate prompts live on ${host} or with ElevenLabs or Mistral`;
   const unavailable = micSettingsNote(micStatus);
   const how = settings.shortcut ? "mic button or hold Option in composers" : "mic button in composers";
 
@@ -383,9 +385,9 @@ export function dictationNote(
       const status = localModelStatus(settings.model, localModels);
       const total = status?.bytes ?? entry?.bytes ?? 0;
       if (entry && status?.downloading) return `Downloading ${entry.name} · ${bytes(status.downloadedBytes)} of ${bytes(total)}`;
-      if (status?.installed) return unavailable ?? `Ready on this computer · ${how}`;
+      if (status?.installed) return unavailable ?? `Ready on ${host} · ${how}`;
       const lang = entry?.langNote ? ` ${entry.langNote}` : "";
-      return `Download once (${bytes(total)}) to dictate live${lang} on this computer`;
+      return `Download once (${bytes(total)}) to dictate live${lang} on ${host}`;
     }
     if (provider === "elevenlabs" || provider === "mistral") {
       if (keys[provider] !== undefined) return unavailable ?? `Live via ${PROVIDER_NAMES[provider]} · ${how}`;
@@ -395,7 +397,7 @@ export function dictationNote(
   }
 
   const ready = activeModel(null, keys, localModels);
-  if (ready?.provider === "local") return unavailable ?? `Ready on this computer · ${how}`;
+  if (ready?.provider === "local") return unavailable ?? `Ready on ${host} · ${how}`;
   if (ready) return unavailable ?? `Live via ${PROVIDER_NAMES[ready.provider]} · ${how}`;
   return "Download a local model or add an ElevenLabs or Mistral API key in Credentials to start dictating";
 }

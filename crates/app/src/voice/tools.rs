@@ -1,8 +1,8 @@
 //! Direct Beep tools for live voice sessions: fast reads and simple actions against
-//! the desktop's live mesh state (machines, projects, sessions, transcripts, PRs/issues).
+//! this device's live mesh state (machines, projects, sessions, transcripts, PRs/issues).
 
-use beep_app::App;
-use beep_app::{
+use crate::{
+    App, View,
     agents::{kept_transcripts::SessionKey, outbox, overlay::overlaid_rows, steering::Steer},
     error::Result,
     fleet::{
@@ -21,7 +21,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
-use tauri::{Manager, Window};
 
 const MAX_LIST_ROWS: usize = 30;
 const DEFAULT_TRANSCRIPT_LAST: u32 = 10;
@@ -31,10 +30,13 @@ const MAX_ENTRY_CHARS: usize = 400;
 const MAX_SNIPPET_CHARS: usize = 160;
 
 /// Runs one direct Beep voice tool and returns compact plain text for the voice model.
-#[tauri::command]
-pub async fn voice_tool_run(window: Window, name: String, arguments: Value) -> Result<String> {
-    let app = window.state::<App>();
-    let app = app.inner();
+pub(crate) async fn voice_tool_run(
+    app: App,
+    view: View,
+    name: String,
+    arguments: Value,
+) -> Result<String> {
+    let app = &app;
     let fleet = app.state::<Arc<Fleet>>();
     let projects = app.state::<Arc<beep_fleet::Session>>();
     let out = match name.as_str() {
@@ -43,8 +45,8 @@ pub async fn voice_tool_run(window: Window, name: String, arguments: Value) -> R
         "list_sessions" => list_sessions(app, fleet.inner(), projects.inner(), &arguments).await?,
         "read_session" => read_session(app, fleet.inner(), &arguments).await?,
         "list_project_threads" => list_project_threads(projects.inner(), &arguments).await?,
-        "send_to_session" => send_to_session(app, &window, fleet.inner(), &arguments).await?,
-        "answer_session" => answer_session(app, &window, fleet.inner(), &arguments).await?,
+        "send_to_session" => send_to_session(app, &view, fleet.inner(), &arguments).await?,
+        "answer_session" => answer_session(app, &view, fleet.inner(), &arguments).await?,
         _ => format!("Unknown tool {name}."),
     };
 
@@ -441,7 +443,7 @@ async fn list_project_threads(projects: &Arc<ProjectSession>, args: &Value) -> R
 
 async fn send_to_session(
     app: &App,
-    window: &Window,
+    view: &View,
     fleet: &Arc<Fleet>,
     args: &Value,
 ) -> Result<String> {
@@ -487,7 +489,7 @@ async fn send_to_session(
     AgentSteer::try_from(steer.clone())?;
     let _ = outbox::send(
         app,
-        window.label(),
+        view.label(),
         key,
         steer,
         None,
@@ -509,7 +511,7 @@ async fn send_to_session(
 
 async fn answer_session(
     app: &App,
-    window: &Window,
+    view: &View,
     fleet: &Arc<Fleet>,
     args: &Value,
 ) -> Result<String> {
@@ -540,7 +542,7 @@ async fn answer_session(
         question: Some(question.id),
         machine_name: row.machine_name.clone(),
     };
-    outbox::answer(app, fleet, window.label(), &notice_key, answer.to_owned()).await?;
+    outbox::answer(app, fleet, view.label(), &notice_key, answer.to_owned()).await?;
 
     Ok(format!(
         "Answered \"{}\" on {}.",

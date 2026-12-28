@@ -327,9 +327,7 @@ export function createBridge(browser: Browser) {
       if ((event === "ui-storage-changed" || event === "view-memory-changed") && typeof payload === "object" && payload && "key" in payload && "value" in payload) {
         note(event === "ui-storage-changed" ? "ui_storage" : "view_memory", payload.key, payload.value);
       }
-      const hearing = listeners.get(event);
-      if (!hearing) return;
-      for (const listener of [...hearing]) listener({ payload });
+      tell(event, payload);
     }
   }
 
@@ -338,6 +336,8 @@ export function createBridge(browser: Browser) {
     const wasAttached = attached;
     attached = false;
     still();
+    // The server ends what needs this connection, such as a dictation.
+    if (wasAttached) tell("web-lost", null);
     if (code === ENDED) {
       browser.toLogin();
       return;
@@ -409,8 +409,35 @@ export function createBridge(browser: Browser) {
 
   const inTab = windowCommands(browser.hash(), browser.open);
 
+  /// Hands `payload` to what listens to `event` in this page.
+  function tell(event: string, payload: unknown) {
+    for (const listener of [...listeners.get(event) ?? []]) listener({ payload });
+  }
+
+  /// Whether the voice panel is open: the page draws it itself, in place of the voice window.
+  let voiceOpen = false;
+  let leases = 0;
+
+  function voiceWindow(name: string): Promise<unknown> | undefined {
+    switch (name) {
+      case "voice_orb_shown": return Promise.resolve(voiceOpen);
+      case "voice_orb_open":
+      case "voice_orb_close":
+        voiceOpen = name === "voice_orb_open";
+        tell("voice-orb", voiceOpen);
+        return Promise.resolve(null);
+      // The panel takes its own height.
+      case "voice_orb_fit": return Promise.resolve(null);
+      // A browser pauses no other app's sound while the microphone is on.
+      case "dictation_mic_enter": return Promise.resolve(`mic-${++leases}`);
+      case "dictation_mic_leave": return Promise.resolve(true);
+      case "dictation_mic_status": return Promise.resolve(null);
+      default: return undefined;
+    }
+  }
+
   function invoke(name: string, args?: Record<string, unknown>): Promise<unknown> {
-    const tabbed = inTab(name, args);
+    const tabbed = inTab(name, args) ?? voiceWindow(name);
     if (tabbed) return tabbed;
     if (name === "copy_diagram_image") return browser.copyPicture(String(args?.png)).then(() => null);
     // The server says what it can do; the browser adds what it can.

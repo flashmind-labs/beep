@@ -94,11 +94,7 @@ pub fn run() {
     let recorder = std::thread::spawn(beep_node::link::diagnostics::install);
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
-    let builder = builder
-        .manage(chat::dictation::Dictations::default())
-        .manage(chat::voice::Voices::default())
-        .manage(Arc::new(chat::local_dictation::LocalDictation::default()))
-        .manage(chat::mic_media::system());
+    let builder = builder.manage(chat::mic_media::system());
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Err(e) = center::open(app) {
@@ -191,10 +187,6 @@ pub fn run() {
                 let label = window.label();
                 beep_app::closed(&app.state::<beep_app::App>(), label);
                 #[cfg(desktop)]
-                app.state::<chat::dictation::Dictations>().clear(label);
-                #[cfg(desktop)]
-                app.state::<chat::voice::Voices>().clear(label);
-                #[cfg(desktop)]
                 chat::mic_media::clear_window(&app.state::<chat::mic_media::SystemMic>(), label);
                 app.state::<center::Pending>().clear(label);
                 center::window::forget(app, label);
@@ -225,25 +217,11 @@ pub fn run() {
             bar::pasted_image::read_pasted_image,
             chat::clipboard::read_clipboard_image,
             #[cfg(desktop)]
-            chat::dictation::dictation_start,
-            #[cfg(desktop)]
-            chat::dictation::dictation_audio,
-            #[cfg(desktop)]
-            chat::dictation::dictation_stop,
-            #[cfg(desktop)]
-            chat::dictation::dictation_cancel,
-            #[cfg(desktop)]
             chat::mic_media::dictation_mic_status,
             #[cfg(desktop)]
             chat::mic_media::dictation_mic_enter,
             #[cfg(desktop)]
             chat::mic_media::dictation_mic_leave,
-            #[cfg(desktop)]
-            chat::local_dictation::dictation_local_models,
-            #[cfg(desktop)]
-            chat::local_dictation::dictation_model_download,
-            #[cfg(desktop)]
-            chat::local_dictation::dictation_model_cancel_download,
             bar::window::hide_bar,
             bar::window::resize_bar,
             bar::zoom::set_zoom_level,
@@ -268,28 +246,6 @@ pub fn run() {
             platform::metrics::desktop_timings,
             platform::metrics::desktop_trace_enabled,
             platform::metrics::desktop_ui_metrics,
-            #[cfg(desktop)]
-            chat::voice::voice_settings_get,
-            #[cfg(desktop)]
-            chat::voice::voice_settings_save,
-            #[cfg(desktop)]
-            chat::voice::voice_gemini_models,
-            #[cfg(desktop)]
-            chat::voice::voice_elevenlabs_voices,
-            #[cfg(desktop)]
-            chat::voice::voice_create_agent,
-            #[cfg(desktop)]
-            chat::voice::voice_start,
-            #[cfg(desktop)]
-            chat::voice::voice_audio,
-            #[cfg(desktop)]
-            chat::voice::voice_tool_result,
-            #[cfg(desktop)]
-            agents::voice_tools::voice_tool_run,
-            #[cfg(desktop)]
-            chat::voice::voice_interrupted,
-            #[cfg(desktop)]
-            chat::voice::voice_stop,
             #[cfg(desktop)]
             chat::voice_window::voice_orb_open,
             #[cfg(desktop)]

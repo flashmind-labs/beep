@@ -1,5 +1,5 @@
 // The voice card: the mound, what the session is doing, the last two lines of the talk and the
-// Mute and End buttons. It is the whole page of the voice window.
+// Mute and End buttons. It is the whole page of the voice window, and a panel in a browser tab.
 import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
 import { Button } from "../../ui/kit.tsx";
 import { Icon } from "../../ui/icons.tsx";
@@ -28,14 +28,14 @@ function status(phase: VoicePhase): string {
   }
 }
 
-function Body({ view }: { view: VoiceView }) {
+function Body({ view, openKeys }: { view: VoiceView; openKeys(): void }) {
   const { phase } = view;
 
   if (phase.kind === "missing_key") {
     return <>
       <p className="vo-note" role="status">{`Add an ${PROVIDER_NAMES[phase.provider]} key in Settings.`}</p>
       <div className="vo-row">
-        <Button look="primary" onClick={() => void invoke("voice_orb_keys")}>Open Keys</Button>
+        <Button look="primary" onClick={openKeys}>Open Keys</Button>
         <Button onClick={voice.close}>End</Button>
       </div>
     </>;
@@ -63,7 +63,7 @@ function Body({ view }: { view: VoiceView }) {
   </>;
 }
 
-export function VoiceCard() {
+export function VoiceCard({ openKeys }: { openKeys(): void }) {
   const view = useVoice();
   const box = useRef<HTMLDivElement>(null);
 
@@ -86,6 +86,6 @@ export function VoiceCard() {
 
   return <div className="vo" ref={box} role="dialog" aria-label="Voice" data-phase={view.phase.kind} onPointerDown={drag}>
     <Orb state={view.phase.kind} muted={view.muted} />
-    <Body view={view} />
+    <Body view={view} openKeys={openKeys} />
   </div>;
 }

@@ -1,8 +1,6 @@
 //! Building every shared state and task, in order, for both hosts, and stopping them.
 //! Entry points: `prepare`, `start`, `closed`.
 
-#[cfg(desktop)]
-use crate::plugins;
 use crate::{
     App, Capabilities, State, agents,
     beep::{
@@ -17,6 +15,8 @@ use crate::{
     views::{self, Views},
     voice_usage::{self, VoiceUsage},
 };
+#[cfg(desktop)]
+use crate::{plugins, voice};
 #[cfg(desktop)]
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
@@ -237,6 +237,14 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     // A phone app is suspended once the browser comes up, and a forward's listener with it.
     #[cfg(desktop)]
     app.manage(machines::forwards::Forwards::default());
+    // A phone has no dictation and no voice.
+    #[cfg(desktop)]
+    {
+        app.manage(voice::Dictations::default());
+        app.manage(voice::Voices::default());
+        app.manage(Arc::new(voice::LocalDictation::default()));
+        app.manage(Arc::new(voice::LocalEngine::default()));
+    }
     app.manage(agents::files_live::FilesLive::default());
 
     // The mirror of the sessions, and the views drawn of it.
@@ -381,7 +389,21 @@ pub fn closed(app: &App, label: &str) {
 /// microphone. The view may come back with all else it holds. The web calls it when a page's
 /// socket goes or the page says it unloads, and `closed` calls it on both hosts. It can run
 /// more than once for a view.
-pub fn left(_app: &App, _label: &str) {}
+pub fn left(app: &App, label: &str) {
+    // First: what starts from here on sees it, and what started before is cleared below.
+    if let Some(view) = app.view(label) {
+        view.disconnect();
+    }
+    #[cfg(desktop)]
+    {
+        if let Some(dictations) = app.try_state::<voice::Dictations>() {
+            dictations.clear(label);
+        }
+        if let Some(voices) = app.try_state::<voice::Voices>() {
+            voices.clear(label);
+        }
+    }
+}
 
 /// The page in window `label` started to load again, so what the page before it was still
 /// doing for the backend will not end. A desktop calls it at each load.

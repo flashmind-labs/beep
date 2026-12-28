@@ -173,6 +173,9 @@ impl Pages {
         }
         let page = self.pages.get_mut(&label)?;
         page.attach(conn, &label, was_there, received);
+        if let Some(view) = self.backend.app.view(&label) {
+            view.reconnect();
+        }
         self.note_use(&label);
         self.publish_looking();
 
