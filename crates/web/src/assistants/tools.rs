@@ -13,13 +13,13 @@ use beep_app::{
     App, State,
     fleet::{
         Fleet, agents::find_session, list_tree, read_diff, read_file, session_lists::past_sessions,
-        session_mirror::SessionMirror,
+        session_mirror::SessionMirror, shell_on,
     },
     project_commands as commands,
 };
 use beep_mesh::{Mesh, machine::sessions::Reading};
 use beep_node::agents::{local_diff, local_read, local_tree};
-use beep_projects::history::CommitId;
+use beep_projects::{Shell, history::CommitId, quote};
 use beep_proto::{
     AgentFileChunk, GitItemKind, ListWorkTree, ReadWorkFile, SessionId, ThreadDetail, WorkTree,
     node::agent::{DiffAsk, RelPath},
@@ -32,13 +32,15 @@ use std::{
     path::Path,
     str::FromStr,
     sync::{Arc, LazyLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// The most of a result, and of a file, one call gives.
 const CAP: u32 = 64 * 1024;
 /// The most levels of folders `list_files` reads at once.
 const MAX_DEPTH: u32 = 3;
+/// How long a machine gets to say whether a folder is a checkout.
+const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// Where a session's own checkout of a project is, under the project's folder.
 const WORKTREES: &str = ".worktrees";
 
@@ -441,14 +443,20 @@ fn worktree(folder: &str, cwd: &str) -> Option<String> {
 /// repository around it, whose history is not the project's.
 async fn checkout(fleet: &Fleet, mesh: &Mesh, project: &str, asked: Option<&str>) -> Result<Root> {
     let root = place(fleet, mesh, project, asked)?;
-    // `.git` is a folder with a `HEAD`, or in a linked worktree a file.
-    for path in [".git/HEAD", ".git"] {
-        if matches!(read(fleet, &root, path.to_owned(), 0, 1).await, Ok(Some(_))) {
-            return Ok(root);
-        }
-    }
+    // Asked of the machine's shell, as git is: its node reads files only in its workspace and
+    // where sessions work. `.git` is a folder, or in a linked worktree a file, never a link.
+    let git = quote(&format!("{}/.git", root.folder));
+    let script = format!("test -e {git} && ! test -L {git}");
+    let ran = shell_on(fleet, root.machine)
+        .await?
+        .run(&script, CHECK_LIMIT)
+        .await?;
+    ensure!(
+        ran.exit_code == Some(0),
+        "{project}'s folder is not a git checkout of its own."
+    );
 
-    bail!("{project}'s folder is not a git checkout of its own.")
+    Ok(root)
 }
 
 /// `path` as names inside a project: no absolute path, `..`, drive or backslash. Nor `.git`,
@@ -940,6 +948,6 @@ static TOOLS: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     ]
 });
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/assistants_tools.rs"]
 mod tests;

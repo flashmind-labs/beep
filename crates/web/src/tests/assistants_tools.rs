@@ -107,6 +107,8 @@ async fn files_and_changes_are_read_and_nothing_outside_the_project() {
         assert!(failed && text.contains("outside"), "{path}: {text}");
     }
 
+    let (text, failed) = asked(&app, "git_history", json!({ "project": project })).await;
+    assert!(!failed && text.contains("Notes"), "{text}");
     let (text, failed) = asked(&app, "work_diff", json!({ "project": project })).await;
     assert!(!failed && text.contains("+second line"), "{text}");
 
