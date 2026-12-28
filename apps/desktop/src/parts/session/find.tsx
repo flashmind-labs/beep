@@ -5,6 +5,7 @@ import { Icon } from "../../ui/icons.tsx";
 import { NO_AUTO } from "../../ui/kit.tsx";
 import { glide } from "../../ui/motion.ts";
 import { nextMatch, searchPattern, textMatches } from "../../stores/chat/find-state.ts";
+import { rowSources, type SearchSource } from "./logwindow.tsx";
 
 function FindView(p: {
   field: RefObject<HTMLInputElement | null>; error: string; status: string; regex: boolean; disabled: boolean;
@@ -16,15 +17,18 @@ function FindView(p: {
   }}><input ref={p.field} placeholder="Find in chat" aria-label="Find in chat" aria-describedby="chat-find-status" {...NO_AUTO} aria-invalid={p.error ? true : undefined} onInput={p.input} /><button type="button" className="chat-find-regex" title="Use regular expression" aria-label="Use regular expression" aria-pressed={p.regex} onClick={p.toggleRegex}>.*</button><output id="chat-find-status" aria-live="polite" title={p.error || undefined}>{p.status}</output><button type="button" aria-label="Previous match (Shift+Enter)" title="Previous match (Shift+Enter)" disabled={p.disabled} onClick={() => p.move(-1)}><Icon name="caretUp" /></button><button type="button" aria-label="Next match (Enter)" title="Next match (Enter)" disabled={p.disabled} onClick={() => p.move(1)}><Icon name="caretDown" /></button><button type="button" aria-label="Close search (Esc)" title="Close search (Esc)" onClick={p.close}><Icon name="cross" /></button></div>;
 }
 
-interface SearchSource { key: string; root: HTMLElement }
 interface ChatSearch {
   body: HTMLElement & { stuck?: boolean };
   sources: () => SearchSource[];
-  reveal: (key: string) => HTMLElement | null;
+  /// Shows the row `row` of the unit `key`.
+  reveal: (key: string, row: string) => void;
   prepare?: () => Promise<void>;
+  /// The bar closed with the match of unit `key` current.
+  closed?: (key: string | null) => void;
   watch?: (changed: () => void) => () => void;
 }
-interface Match { key: string; at: number }
+/// The `at`th match of a row, which stays the same as its turn opens or folds.
+interface Match { key: string; row: string; at: number }
 
 let active: { close: (focus?: boolean) => void; focus: () => void; move: (step: number) => void; shown: () => boolean } | null = null;
 
@@ -61,7 +65,7 @@ export function openChatFind(chat: ChatSearch) {
     move={move} close={() => close()} />));
   let input: HTMLInputElement;
   let matches: Match[] = [], current = -1, timer = 0, updateTimer = 0, loading = !!chat.prepare, closed = false;
-  let pattern: RegExp | null = null, error = "";
+  let pattern: RegExp | null = null, error = "", unread = false;
   let marks: HTMLElement[] = [];
   const observe = () => observer.observe(body, { childList: true, subtree: true, characterData: true });
   const changed = () => {
@@ -85,15 +89,15 @@ export function openChatFind(chat: ChatSearch) {
     clearMarks();
     const chosen = matches[current];
     const log = body.querySelector(".dcoderlog");
-    const roots = log ? [...log.querySelectorAll<HTMLElement>(":scope > .agturn")].map(root => ({ key: root.dataset.findKey!, root })) : [{ key: "chat", root: body }];
+    const roots = log ? [...log.querySelectorAll<HTMLElement>(":scope > .agturn")].flatMap(turn => rowSources(turn.dataset.findKey ?? "", turn)) : [{ key: "chat", row: "", root: body }];
     let selected: HTMLElement | undefined;
 
-    for (const { key, root } of roots) {
+    for (const { key, row, root } of roots) {
       const ranges = matchingRanges(root, pattern);
 
       // Wrap from the end so earlier offsets stay valid, including inline code.
       for (let at = ranges.length - 1; at >= 0; at--) {
-        const on = chosen?.key === key && chosen.at === at;
+        const on = chosen?.key === key && chosen.row === row && chosen.at === at;
 
         for (const range of ranges[at].slice().reverse()) {
           // Matches are marked inside the rendered messages, as the browser's own find does.
@@ -110,7 +114,7 @@ export function openChatFind(chat: ChatSearch) {
     return selected;
   }
   function count() {
-    statusText = error ? "Invalid regex" : loading ? "Loading history..." : !input.value ? "" : matches.length ? `${current + 1} of ${matches.length}` : "No matches";
+    statusText = error ? "Invalid regex" : loading ? "Loading history..." : !input.value ? "" : matches.length ? `${current + 1} of ${matches.length}` : unread ? "Could not load older messages" : "No matches";
     draw();
   }
   function refresh(jump: boolean) {
@@ -125,8 +129,8 @@ export function openChatFind(chat: ChatSearch) {
       error = e instanceof Error ? e.message : String(e);
     }
 
-    matches = pattern ? chat.sources().flatMap(({ key, root }) => matchingRanges(root, pattern).map((_, at) => ({ key, at }))) : [];
-    const kept = chosen ? matches.findIndex(m => m.key === chosen.key && m.at === chosen.at) : -1;
+    matches = pattern ? chat.sources().flatMap(({ key, row, root }) => matchingRanges(root, pattern).map((_, at) => ({ key, row, at }))) : [];
+    const kept = chosen ? matches.findIndex(m => m.key === chosen.key && m.row === chosen.row && m.at === chosen.at) : -1;
     current = matches.length ? jump ? 0 : kept >= 0 ? kept : Math.min(Math.max(0, current), matches.length - 1) : -1;
     count();
     if (jump) show(); else highlight();
@@ -139,7 +143,7 @@ export function openChatFind(chat: ChatSearch) {
       observer.disconnect();
       clearMarks();
       body.stuck = false;
-      chat.reveal(match.key);
+      chat.reveal(match.key, match.row);
     }
 
     const selected = highlight();
@@ -174,6 +178,7 @@ export function openChatFind(chat: ChatSearch) {
     observer.disconnect(); navigation.disconnect();
     unwatch?.();
     clearMarks(); root.unmount(); layer.remove();
+    chat.closed?.(matches[current]?.key ?? null);
     if (active?.close === close) active = null;
     if (focus && previous?.isConnected) previous.focus({ preventScroll: true });
   }
@@ -183,7 +188,7 @@ export function openChatFind(chat: ChatSearch) {
   active = { close, move, shown: () => layer.isConnected, focus: () => { input.focus(); input.select(); } };
   active.focus();
   observe(); count();
-  if (chat.prepare) void chat.prepare().then(() => { if (!closed) { loading = false; refresh(true); } }, () => { if (!closed) { loading = false; refresh(false); statusText = "Could not load older messages"; draw(); } });
+  if (chat.prepare) void chat.prepare().then(() => { if (!closed) { loading = false; refresh(true); } }, () => { if (!closed) { loading = false; unread = true; refresh(false); statusText = "Could not load older messages"; draw(); } });
 }
 
 const BLOCK = "p,pre,li,h1,h2,h3,h4,h5,h6,td,th,blockquote,summary,.dcoderen,.duser,.danswer,.dmsg";

@@ -57,8 +57,20 @@ test("Find reads folded messages and opens the turn of a match", async ({ page }
   const body = page.locator("#agbody");
   await expect(body).toContainText("All good.");
   await expect(body).not.toContainText("zebra");
-  await page.keyboard.press(info.project.name === "Windows" ? "Control+f" : "Meta+f");
+  const find = info.project.name === "Windows" ? "Control+f" : "Meta+f";
   const bar = page.getByRole("search", { name: "Search conversation" });
+  // Messages that could not be read are not called missing.
+  await page.evaluate(() => window.__navigation.rejectOnce("agent_open"));
+  await page.keyboard.press(find);
+  await bar.getByRole("textbox").fill("zebra");
+  await expect(bar).toContainText("Could not load older messages");
+  await page.keyboard.press("Escape");
+
+  // A match that already shows opens nothing.
+  await page.keyboard.press(find);
+  await bar.getByRole("textbox").fill("All good");
+  await expect(bar).toContainText("1 of 1");
+  await expect(page.getByRole("button", { name: "Worked" })).toHaveAttribute("aria-expanded", "false");
   await bar.getByRole("textbox").fill("zebra");
   await expect(bar).toContainText("1 of 1");
   await expect(body.locator("mark.chat-match.current")).toHaveText("zebra");

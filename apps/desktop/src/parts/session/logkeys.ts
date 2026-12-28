@@ -4,7 +4,7 @@
 import { parseTool } from "../../stores/agents/agentlog.ts";
 import { splitTurns, stepOpen, turnMark, turnSections } from "./agentturns.ts";
 import { commandRows, thoughtRows } from "./logkeys-state.ts";
-import { AG } from "../../stores/agents/agents-state.ts";
+import { AG, type AgentPage } from "../../stores/agents/agents-state.ts";
 import { drawAgentBody, loadStep, newestStep, rowInView, turnsOf } from "./logview.tsx";
 import { cancelOpen, openAt, opening, watchRunning } from "../../stores/agents/opened-state.ts";
 
@@ -22,16 +22,16 @@ let presses = 0;
 
 /// The loaded places of one kind of step: the rows held, and the folds that
 /// still have to be read for more of them.
-function steps(kind: StepKind) {
-  const p = AG.page!;
+function steps(p: AgentPage, kind: StepKind) {
   const rows = kind === "command" ? commandRows(p.entries, p.earlier) : thoughtRows(p.entries, p.earlier);
   const folds = p.entries.flatMap((en, i) => (kind === "command" ? en.fold?.commands.calls : en.fold?.thoughts) ? [p.earlier + i] : []);
   return { rows, folds };
 }
 
-/// The turns and the runs of tools that hold `ats`, as `opened` keeps them.
-function around(ats: number[]) {
-  const p = AG.page!, wanted = new Set(ats), marks: number[] = [], sections: number[] = [];
+/// The turns and the runs of tools that hold `ats`, as `opened` keeps them. A
+/// turn that works is open already, and its mark would move with each entry.
+function around(p: AgentPage, m: ReturnType<typeof turnsOf>, ats: number[]) {
+  const wanted = new Set(ats), marks: number[] = [], sections: number[] = [];
 
   for (const turn of splitTurns(p.entries, p.earlier)) {
     let holds = false;
@@ -42,7 +42,7 @@ function around(ats: number[]) {
       if (section.progress) sections.push(section.ats[0]);
     }
 
-    if (holds) marks.push(turnMark(p.entries, turn, p.earlier));
+    if (holds && !m.live.has(turn.key)) marks.push(turnMark(p.entries, turn, p.earlier));
   }
 
   return { marks, sections };
@@ -52,11 +52,11 @@ function around(ats: number[]) {
 /// read level by level, those still folded. A read that failed is asked again
 /// only by a new press.
 function openSteps(kind: StepKind, press: number, again: boolean) {
-  const o = AG.open;
-  if (!o || !AG.page || press !== presses) return;
+  const o = AG.open, p = AG.page;
+  if (!o || !p || press !== presses) return;
   const m = turnsOf(o.session);
-  const { rows, folds } = steps(kind);
-  const { marks, sections } = around([...rows, ...folds]);
+  const { rows, folds } = steps(p, kind);
+  const { marks, sections } = around(p, m, [...rows, ...folds]);
   const unread = folds.filter(at => again || opening.get(at)?.kind !== "failed");
   for (const at of [...marks, ...sections]) m.opened.add(at);
   for (const at of rows) {
@@ -66,7 +66,7 @@ function openSteps(kind: StepKind, press: number, again: boolean) {
 
   // Asked here in order: rows off screen are not drawn, so they would not ask.
   if (kind === "command") for (const at of rows) loadStep(at);
-  if (unread.length) void Promise.all(unread.map(openAt)).then(() => { if (AG.open === o) openSteps(kind, press, false); });
+  if (unread.length) void Promise.all(unread.map(at => openAt(at))).then(() => { if (AG.open === o) openSteps(kind, press, false); });
   drawAgentBody(rowInView());
 }
 
@@ -74,10 +74,10 @@ function openSteps(kind: StepKind, press: number, again: boolean) {
 function toggleSteps(kind: StepKind) {
   const p = AG.page, o = AG.open;
   if (!p || !o) return false;
-  const { rows, folds } = steps(kind);
+  const { rows, folds } = steps(p, kind);
   if (!rows.length && !folds.length) return false;
   const m = turnsOf(o.session);
-  const { marks, sections } = around([...rows, ...folds]);
+  const { marks, sections } = around(p, m, [...rows, ...folds]);
   const open = [...marks, ...sections].every(at => m.opened.has(at))
     && rows.every(at => kind === "thought" ? m.thoughts.has(at) : commandOpen(at))
     && folds.every(at => opening.get(at) !== null);
@@ -109,11 +109,12 @@ export const toggleThoughts = () => toggleSteps("thought");
 export function toggleLastCommand(press = ++presses): boolean {
   const p = AG.page, o = AG.open;
   if (!p || !o || press !== presses) return false;
-  const { rows, folds } = steps("command");
+  const { rows, folds } = steps(p, "command");
   const row = rows.at(-1), fold = folds.at(-1);
 
   if (fold !== undefined && fold > (row ?? -1)) {
-    if (opening.get(fold)?.kind !== "loading") void openAt(fold).then(() => { if (AG.open === o && opening.get(fold)?.kind !== "failed") toggleLastCommand(press); });
+    // One already on its way is waited for.
+    void openAt(fold).then(() => { if (AG.open === o && opening.get(fold)?.kind !== "failed") toggleLastCommand(press); });
     return true;
   }
 
@@ -122,7 +123,8 @@ export function toggleLastCommand(press = ++presses): boolean {
   const open = commandOpen(row);
 
   if (!open) {
-    const m = turnsOf(o.session), { marks, sections } = around([row]);
+    const m = turnsOf(o.session);
+    const { marks, sections } = around(p, m, [row]);
     for (const at of [...marks, ...sections]) m.opened.add(at);
   }
 

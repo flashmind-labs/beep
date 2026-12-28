@@ -27,6 +27,8 @@ interface Load {
   row: OpenedRow;
   state: Loading;
   started: boolean;
+  /// Asked for a session shown beside the open one, which leaving that one keeps.
+  aside: boolean;
   done: Promise<void>;
   finish: () => void;
 }
@@ -45,6 +47,11 @@ let telling = false;
 
 const slot = (key: string, at: number) => `${key}\n${at}`;
 const openKey = () => AG.open ? transcriptKey(AG.open) : "";
+/// What session `key` shows now, the open one or one held beside it.
+const pageOf = (key: string) => openKey() === key ? AG.page : transcripts.peek(key)?.page ?? null;
+
+/// A session whose rows are read, and the page that shows them.
+export interface Source { session: OpenAgent; page: AgentPage }
 
 /// A load of the session `key` changed.
 export const openedChanged = signal<string>();
@@ -53,12 +60,12 @@ export const openedJoined = signal<{ key: string; join: (page: AgentPage) => Age
 
 export const opening = {
   /// Null: loaded, or not asked for, a row that took its place included.
-  get: (at: number): Loading | null => {
-    const load = loads.get(slot(openKey(), at)), page = AG.page;
+  get: (at: number, key = openKey()): Loading | null => {
+    const load = loads.get(slot(key, at)), page = pageOf(key);
     return load && page && sameRow(load.row, openedRow(page.entries[at - page.earlier])) ? load.state : null;
   },
   /// Grows with every change of the open session, for rows kept from an earlier draw.
-  revision: () => revisions.get(openKey()) ?? 0,
+  revision: (key = openKey()) => revisions.get(key) ?? 0,
 };
 
 function openedRow(entry: AgentEntry | undefined): OpenedRow | null {
@@ -87,9 +94,10 @@ function changed(key: string) {
   openedChanged.notify(key);
 }
 
-/// Reads what the row at `at` of the open session stands for. One that failed is asked again.
-export function openAt(at: number): Promise<void> {
-  const session = AG.open, page = AG.page;
+/// Reads what the row at `at` stands for, of the open session or of `source`.
+/// One that failed is asked again.
+export function openAt(at: number, source?: Source): Promise<void> {
+  const session = source?.session ?? AG.open, page = source?.page ?? AG.page;
   const row = page ? openedRow(page.entries[at - page.earlier]) : null;
   if (!session || !row) return Promise.resolve();
 
@@ -98,7 +106,7 @@ export function openAt(at: number): Promise<void> {
 
   let finish = () => {};
   const done = new Promise<void>(resolve => { finish = resolve; });
-  loads.set(id, { session, at, row, state: { kind: "loading" }, started: false, done, finish });
+  loads.set(id, { session, at, row, state: { kind: "loading" }, started: false, aside: key !== openKey(), done, finish });
   // Only a retry has something on screen to replace: a first read is asked while the log draws.
   if (held && sameRow(held.row, row)) changed(key);
   pump();
@@ -138,13 +146,13 @@ async function run(id: string, load: Load) {
     openedJoined.notify({ key, join });
 
     // An answer that leaves the row as it was is not asked for again by itself.
-    const page = openKey() === key ? AG.page : null;
+    const page = pageOf(key);
     if (page && sameRow(row, openedRow(page.entries[at - page.earlier]))) load.state = { kind: "failed", text: "Could not load the output." };
     else loads.delete(id);
   } catch (e) {
     const { kind } = viewError(e);
     // A session left meanwhile asks afresh when its row is opened again.
-    if (openKey() !== key) loads.delete(id);
+    if (!load.aside && openKey() !== key) loads.delete(id);
     load.state = { kind: "failed", text: kind === "lost" ? OFFLINE : kind === "moved" ? "Output not found." : "Could not load the output." };
   } finally {
     active--;
@@ -203,7 +211,7 @@ export function leaveOpened() {
   }
 
   for (const [id, load] of loads) {
-    if (load.started && load.state.kind === "loading") continue;
+    if (load.aside || load.started && load.state.kind === "loading") continue;
     loads.delete(id);
     load.finish();
   }

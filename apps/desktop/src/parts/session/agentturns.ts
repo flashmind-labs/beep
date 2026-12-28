@@ -1,11 +1,12 @@
 // A coding agent's log in turns: each message from the user and what the agent
 // did after it, up to the next message.
 
-import { exitCode, imageLines, parseTool, subagent } from "../../stores/agents/agentlog.ts";
+import { exitCode, imageLines, parseTool, subagent, type Answered } from "../../stores/agents/agentlog.ts";
 import { BEEP_MARK } from "../../ui/icons.tsx";
 import { deviceCall, type DeviceVerb } from "../../stores/agentpane/device-state.ts";
 import { duration, plural } from "../../ui/format.ts";
-import type { Fold } from "../../stores/agents/agents-state.ts";
+import type { AgentToolCall, Fold } from "../../stores/agents/agents-state.ts";
+import { beepToolCall, resultText } from "../../stores/agents/tool-details-state.ts";
 
 /// The parts of an entry a turn needs.
 export interface LogEntry {
@@ -17,6 +18,8 @@ export interface LogEntry {
   fold?: Fold | null;
   /// When it was sent, in seconds.
   sent_at?: number | null;
+  /// The call of a tool entry.
+  tool?: AgentToolCall | null;
 }
 
 /// One turn, by the entries' places in the session.
@@ -318,7 +321,7 @@ export function toolRuns(entries: LogEntry[], ats: number[], offset = 0, pinned?
   const out: number[][] = [];
   const kindOf = (at: number): ToolKind | null => {
     const en = entries[at - offset];
-    if (en.kind !== "tool" || pinned?.has(at)) return null;
+    if (en.kind !== "tool" || pinned?.has(at) || asksUser(en)) return null;
     const { text, names } = imageLines(en.text);
     const { status, output } = parseTool(text);
     if (status !== "completed" || names.length || subagent(output)) return null;
@@ -494,13 +497,76 @@ export function stepOpen(failed: boolean, newest: boolean, chosen?: boolean) {
 /// An agent's own warning or error among its words.
 const WARNING = /^\s*(?:Warning: |API Error: |\u26a0\ufe0f?\s)/m;
 
+/// The tools that ask the user something, by their bare names.
+const ASKING = new Set(["AskUserQuestion", "request_user_input", "request_user_input_async", "ask_user", "ask_question", "question"]);
+
+/// The call asks the user something: by its tool's name, else by its title or
+/// by an input that wraps Beep's `ask_user`. The node's `asks_user` says the same.
+export function asksUser(en: LogEntry) {
+  if (en.kind !== "tool") return false;
+  const title = parseTool(imageLines(en.text).text).title.trim(), name = en.tool?.name;
+  if (name && ASKING.has(name)) return true;
+  if (/^Beep: Ask(?::|$)/.test(title) || beepToolCall(en.tool)?.tool === "ask_user") return true;
+  const head = title.split(":")[0].trim();
+  if (/^(?:Run )?mcp(?:__beep__|_beep_)ask_user$/.test(head)) return true;
+  if (/^beep[/.]ask_user$/.test(title.replace(/^Tool: /, "").split(":")[0].trim())) return true;
+  // A title names the tool only when the call has no name of its own.
+  return !name && ASKING.has(head);
+}
+
+/// The session's own question entry follows the call at `at` before anything
+/// else the agent did: the question shows there, so the call folds like any.
+export function askedShown(entries: LogEntry[], at: number, offset = 0) {
+  for (let i = at - offset + 1; i < entries.length; i++) {
+    const en = entries[i];
+    if (en.kind === "tool" || en.kind === "agent" || en.kind === "user") return false;
+    if (en.fold && (en.fold.messages || callsIn(tally(entries, [i + offset], offset)))) return false;
+    if (en.kind === "question" && /^(?:Asked|Answered): /.test(en.text)) return true;
+  }
+
+  return false;
+}
+
+/// The call at `at` asked the user and nothing else shows it.
+export function stillAsks(entries: LogEntry[], at: number, offset = 0) {
+  return asksUser(entries[at - offset]) && !askedShown(entries, at, offset);
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/// The questions of a finished call that asked and what was answered, or null
+/// when the call does not hold both.
+export function askedAnswers(en: LogEntry): Answered[] | null {
+  const { status, output, title } = parseTool(imageLines(en.text).text);
+  if (status !== "completed" || !asksUser(en)) return null;
+  let input: unknown = null;
+  try { input = JSON.parse(en.tool?.input ?? "null"); } catch { /* cut or plain text */ }
+  const args = record(input) ? input.arguments ?? input.Arguments ?? input : null;
+  const asked = record(args) && Array.isArray(args.questions) ? args.questions : [args];
+  const named = /^Beep: Ask: ([\s\S]+)$/.exec(title.trim())?.[1];
+  const questions = asked.flatMap(q => record(q) && typeof q.question === "string" ? [q.question] : []);
+  if (!questions.length && named) questions.push(named);
+  const said = (resultText(en.tool) || output).trim();
+  if (!questions.length || !said) return null;
+
+  // Claude words its answers as "question"="answer", Beep's tool as one line.
+  const pairs = new Map([...said.matchAll(/"([^"]*)"="([^"]*)"/g)].map(m => [m[1], m[2]]));
+  if (questions.every(q => pairs.has(q))) return questions.map(question => ({ question, answer: pairs.get(question) ?? "" }));
+  return [{ question: questions.join(" "), answer: said.replace(/^The user (?:picked|answered): /, "") }];
+}
+
+/// A call, words or a thought, or a fold of them: a step of a turn's work.
+export const isStep = (en: LogEntry) => !!en.fold || en.kind === "agent" || en.kind === "thought" || en.kind === "tool";
+
 /// The steps of a turn that stay in view when it folds: notes (a model switch,
 /// a compaction), subagents and the agent's own words that showed pictures or
-/// a warning.
+/// a warning, and calls that asked the user.
 export function keptSteps(entries: LogEntry[], t: Turn, offset = 0, pinned?: ReadonlySet<number>) {
   return t.steps.filter(at => {
     const en = entries[at - offset];
-    if (pinned?.has(at) && en.kind === "tool") return true;
+    if ((pinned?.has(at) && en.kind === "tool") || stillAsks(entries, at, offset)) return true;
     if (en.kind === "other") return true;
     if (en.kind !== "tool") return imageLines(en.text).names.length > 0 || (en.kind === "agent" && WARNING.test(en.text));
     return subagent(parseTool(imageLines(en.text).text).output) != null;
@@ -517,17 +583,20 @@ export function foldTurn(entries: LogEntry[], t: Turn, offset: number, pinned: R
   const called = steps.findLast(at => entries[at - offset].kind === "tool" || (!!entries[at - offset].fold && callsIn(tally(entries, [at], offset)) > 0));
   const failed = called != null && entries[called - offset].kind === "tool" && parseTool(imageLines(entries[called - offset].text).text).status === "failed";
   // Only words, thoughts, calls and folds of them fold, as on the node.
-  const folds = (en: LogEntry) => !!en.fold || en.kind === "agent" || en.kind === "thought" || en.kind === "tool";
-  const shows = (at: number) => !folds(entries[at - offset]) || kept.has(at) || at === message || (failed && at === called) || stays(at);
+  const shows = (at: number) => !isStep(entries[at - offset]) || kept.has(at) || at === message || (failed && at === called) || stays(at);
 
   return { shown: steps.filter(shows), hidden: steps.filter(at => !shows(at)) };
 }
 
+/// The place of a turn's last entry but for notes, which older entries do not move.
+export function turnEnd(entries: LogEntry[], t: Turn, offset = 0) {
+  return [...t.steps, ...t.answer].findLast(at => entries[at - offset].kind !== "other") ?? t.key;
+}
+
 /// What a finished turn's open or folded state is kept by, beside the steps'
-/// own places: its last entry but for notes, which older entries do not move.
+/// own places.
 export function turnMark(entries: LogEntry[], t: Turn, offset = 0) {
-  const last = [...t.steps, ...t.answer].findLast(at => entries[at - offset].kind !== "other");
-  return -1 - (last ?? t.key);
+  return -1 - turnEnd(entries, t, offset);
 }
 
 /// When a turn's first and last dated entries were sent, in milliseconds: what

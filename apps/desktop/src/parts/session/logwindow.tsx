@@ -9,7 +9,7 @@ import { createDocumentView, type DocumentView } from "../../ui/document-root.ts
 import type { TurnHeading } from "./turn-heading-view.tsx";
 import type { BlockedRow, ContextRow, PromptRow, ReplyRow } from "./reply-view.tsx";
 import type { ActivityRow } from "./activity-view.tsx";
-import { TurnRows } from "./log-shell-view.tsx";
+import { slotKeys, TurnRows } from "./log-shell-view.tsx";
 import { frameResize } from "../../ui/dom.ts";
 import { endOf, guess, shiftAbove, spacer, windowOf, type Resized } from "../../stores/agents/logwindow-state.ts";
 import { keptScrollTop, markPlace, pinWait } from "../../stores/agents/logscroll.ts";
@@ -28,6 +28,8 @@ export interface Unit {
   prompt: string | null;
 }
 
+/// A row Find searches: its turn's key, its own, and where its text is.
+export interface SearchSource { key: string; row: string; root: HTMLElement }
 /// A row as drawn and its key in the turn.
 export interface KeyedRow { key: string; row: TranscriptRow }
 /// A drawn turn. The same object stays while none of its rows changes.
@@ -56,7 +58,7 @@ export interface LogWindow {
   watch: ResizeObserver;
   view: LogView;
   listeners: Set<() => void>;
-  search: { sources: { key: string; root: HTMLElement }[]; view: DocumentView } | null;
+  search: { sources: SearchSource[]; view: DocumentView } | null;
   searchChanged: (() => void) | null;
   attach(el: HTMLDivElement | null): void;
   subscribe(listener: () => void): () => void;
@@ -276,11 +278,16 @@ export function logSearchSources(log: HTMLElement) {
   if (!w.search) {
     const host = document.createElement("div"), view = createDocumentView(host);
     flushSync(() => view.render(w.units.map(u => <div key={u.key}><TurnRows rows={keyedRows((u.find ?? u.rows)())} /></div>)));
-    const roots = [...host.children].filter((el): el is HTMLElement => el instanceof HTMLElement);
-    w.search = { view, sources: w.units.map((u, i) => ({ key: u.key, root: roots[i] ?? document.createElement("div") })) };
+    const turns = [...host.children];
+    w.search = { view, sources: w.units.flatMap((u, i) => rowSources(u.key, turns[i])) };
   }
 
   return w.search.sources;
+}
+
+/// The rows of the turn drawn in `el`, as Find searches them.
+export function rowSources(key: string, el: Element | undefined): SearchSource[] {
+  return [...el?.children ?? []].flatMap(root => root instanceof HTMLElement ? [{ key, row: slotKeys.get(root) ?? "", root }] : []);
 }
 
 /// Mounts the requested turn and scrolls it into the virtual window.

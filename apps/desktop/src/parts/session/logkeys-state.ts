@@ -1,13 +1,13 @@
 // What ⌘U, ⌘Y and ⇧⌘Y act on in a session's log, apart from the screen.
 import { imageLines, parseTool, subagent } from "../../stores/agents/agentlog.ts";
-import { type LogEntry, toolKind } from "./agentturns.ts";
+import { asksUser, type LogEntry, toolKind } from "./agentturns.ts";
 
 /// The places of the command calls in the log: the rows ⌘Y opens and folds.
 /// A subagent's call is a card of its own and is left out.
 export function commandRows(entries: LogEntry[], offset = 0) {
   const out: number[] = [];
   entries.forEach((en, i) => {
-    if (en.kind !== "tool" || toolKind(en.text) !== "command") return;
+    if (en.kind !== "tool" || toolKind(en.text) !== "command" || asksUser(en)) return;
     if (subagent(parseTool(imageLines(en.text).text).output)) return;
     out.push(offset + i);
   });

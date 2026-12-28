@@ -8,7 +8,9 @@ import type { AgentEntry, AgentPage, AgentQuestion, AgentRow } from "../../store
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { parseTool } from "../../stores/agents/agentlog.ts";
-import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts } from "./agentturns.ts";
+import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts, turnMark } from "./agentturns.ts";
+import { openAt, openedChanged, opening } from "../../stores/agents/opened-state.ts";
+import { Pending } from "./subagents-view.tsx";
 import type { replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
 import type { feed, keptTranscript } from "./session-follow.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
@@ -42,6 +44,9 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
   const [sending, setSending] = useState(false);
   const [sendErr, setSendErr] = useState("");
   const [answering, setAnswering] = useState<number | null>(null);
+  /// The finished turns opened, by `turnMark`.
+  const [opened, setOpened] = useState<ReadonlySet<number>>(new Set());
+  useSyncExternalStore(followOpened, () => opening.revision(key));
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   const page = held?.page ?? null;
@@ -61,12 +66,12 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
     };
 
     // A page read after the follow went live is older than what it pushed.
-    const read = () => invoke<AgentPage>("agent_view", { ...where(o), last: viewRead(window.innerHeight) }).then(page => { if (!links.feed.live(o)) keep(page); }, e => { if (shown) setError(reason(e)); });
+    const view = () => invoke<AgentPage>("agent_view", { ...where(o), last: viewRead(window.innerHeight) }).then(page => { if (!links.feed.live(o)) keep(page); }, e => { if (shown) setError(reason(e)); });
 
     // A follow that cannot open is read once; the feed opens it again every few seconds.
     const hold = () => {
       if (!shown) return;
-      release = feed.hold(o, () => void read());
+      release = feed.hold(o, () => void view());
     };
 
     // The page kept on disk draws at once, and the follow goes on from its cursor.
@@ -80,6 +85,27 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
     const el = scroller.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   }, [page]);
+
+  const rows = page ? splitRows(page, AGENT_ACTIVE.has(page.session.status), opened) : [];
+  const read = (at: number) => { if (page) void openAt(at, { session: openOf(session), page }); };
+
+  // The folds of an opened turn are read; one that failed waits for Retry.
+  useEffect(() => {
+    for (const row of rows) if (row.kind === "fold" && !opening.get(row.at, key)) read(row.at);
+  });
+
+  const toggle = (mark: number) => {
+    stuck.current = false;
+    setOpened(before => {
+      const next = new Set(before);
+      if (!next.delete(mark)) next.add(mark);
+      return next;
+    });
+  };
+  const retry = (at: number, mark: number) => {
+    read(at);
+    scroller.current?.querySelector<HTMLElement>(`[data-split-turn="${mark}"]`)?.focus({ preventScroll: true });
+  };
 
   const current = page?.session ?? null;
   const status = current?.status ?? session.status;
@@ -162,7 +188,14 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
       {!page && !error && <div className="dmuted"><Spinner /> Loading session…</div>}
       {error && <div className="derr">{error}</div>}
       {page && !page.entries.length && !question && <EmptyPanel text="No messages yet." />}
-      {page && <OpenUiActionsProvider onAction={writable ? sendAction : null}><div className="dagmain">{splitRows(page, active).map(row => row.kind === "entry" ? <SplitEntry key={row.at} entry={row.entry} /> : <div key={`steps:${row.at}`} className="agsplit-tool"><span>{row.line}</span></div>)}</div></OpenUiActionsProvider>}
+      {page && <OpenUiActionsProvider onAction={writable ? sendAction : null}><div className="dagmain">{rows.map(row => {
+        switch (row.kind) {
+          case "entry": return <SplitEntry key={row.at} entry={row.entry} />;
+          case "line": return <div key={`line:${row.at}`} className="agsplit-tool"><span>{row.line}</span></div>;
+          case "turn": return <div key={`turn:${row.mark}`} className="dcoderturn"><button type="button" className={`hd${row.open ? " open" : ""}`} data-split-turn={row.mark} aria-expanded={row.open} onClick={() => toggle(row.mark)}><span>{row.line}</span><Icon name="chev" /></button></div>;
+          case "fold": return <Pending key={`fold:${row.at}`} state={opening.get(row.at, key)} retry={() => retry(row.at, row.mark)} />;
+        }
+      })}</div></OpenUiActionsProvider>}
       {question && <SplitQuestion question={question} busy={answering === question.id} answer={reply => { void answer(question, reply); }} />}
       {page?.error && <div className="derr">{page.error}</div>}
     </div>
@@ -176,34 +209,43 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
   </div>;
 }
 
-type SplitRow = { kind: "entry"; at: number; entry: AgentEntry } | { kind: "steps"; at: number; line: string };
+type SplitRow =
+  | { kind: "entry"; at: number; entry: AgentEntry }
+  | { kind: "line"; at: number; line: string }
+  /// A finished turn's folded steps as one line, which opens them in place.
+  | { kind: "turn"; mark: number; line: string; open: boolean }
+  /// Folded messages of an opened turn, while they are read.
+  | { kind: "fold"; at: number; mark: number };
 
-/// The entries the tab draws. A finished turn's folded steps are one line, as
-/// is each fold in the running one. Nothing opens here.
-function splitRows(page: AgentPage, running: boolean): SplitRow[] {
+/// The entries the tab draws. A finished turn's steps are folded to one line
+/// until it is opened; a folded run of tools is always one line.
+function splitRows(page: AgentPage, running: boolean, opened: ReadonlySet<number>): SplitRow[] {
   const { entries, earlier } = page;
   const turns = splitTurns(entries, earlier), last = turns.at(-1);
   const entry = (at: number): SplitRow => ({ kind: "entry", at, entry: entries[at - earlier] });
 
   return turns.flatMap(t => {
     const user = t.user == null ? [] : [entry(t.user)];
-
-    if (running && t === last) {
-      return [...user, ...[...t.steps, ...t.answer].flatMap((at): SplitRow[] => {
-        const fold = entries[at - earlier].fold;
-        if (!fold) return [entry(at)];
-        return [{ kind: "steps", at, line: progressSummary(entries, { ...t, steps: [at] }, earlier) }];
-      })];
-    }
+    const mark = turnMark(entries, t, earlier);
+    const all = () => [...t.steps, ...t.answer].flatMap((at): SplitRow[] => {
+      const en = entries[at - earlier];
+      if (en.fold?.kind === "Turn") return [{ kind: "fold", at, mark }];
+      if (en.fold) return [{ kind: "line", at, line: progressSummary(entries, { ...t, steps: [at] }, earlier) }];
+      return en.kind === "folded" ? [] : [entry(at)];
+    });
+    if (running && t === last) return [...user, ...all()];
 
     const { shown, hidden } = foldTurn(entries, t, earlier, new Set(), () => false);
+    if (!hidden.length) return [...user, ...shown.map(entry), ...t.answer.map(entry)];
     const times = entryTimes(entries, t, earlier);
     const ms = times.start == null || times.end == null ? null : times.end - times.start;
+    const open = opened.has(mark);
     const line = [heading("done", ms), turnCounts(entries, t, earlier)].filter(Boolean).join(" · ");
-    const steps: SplitRow[] = hidden.length ? [{ kind: "steps", at: hidden[0], line }] : [];
-    return [...user, ...steps, ...shown.map(entry), ...t.answer.map(entry)];
+    return [...user, { kind: "turn", mark, line, open }, ...(open ? all() : [...shown.map(entry), ...t.answer.map(entry)])];
   });
 }
+
+const followOpened = (changed: () => void) => openedChanged.follow(changed);
 
 function SplitEntry({ entry }: { entry: AgentEntry }) {
   if (entry.kind === "user") {

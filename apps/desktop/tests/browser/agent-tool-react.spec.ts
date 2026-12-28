@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, openExample } from "./harness.ts";
+import { frames, openDesktop, openExample } from "./harness.ts";
 
 test("agent command row keeps focus while opening its details", async ({ page }) => {
   await openDesktop(page, false, {
@@ -133,6 +133,8 @@ const calls = (commands: number, edits = 0) => ({ commands: { calls: commands, f
 const blank = { kind: "folded", text: "" };
 const call = (text: string, id: number) => ({ kind: "tool", text, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call: id } });
 
+const asking = (name: string, text: string, input: object, result: string) => ({ kind: "tool", text, tool: { name, input: JSON.stringify(input), input_truncated: false, result, result_truncated: false, omitted: false, call: 21 } });
+
 test("a finished turn opens to its steps, and a run to its calls", async ({ page }) => {
   const fold = { kind: "Turn", len: 4, first: 7, ...calls(2, 1), messages: 1, thoughts: 0, thought_ms: 0, folders: [], edited: null, started_at: 1000, ended_at: 1240 };
   const run = { kind: "Run", len: 2, first: 7, ...calls(2), messages: 0, thoughts: 0, thought_ms: 0, folders: [], edited: null, started_at: 1000, ended_at: 1010 };
@@ -140,6 +142,8 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
     { kind: "user", text: "Fix the login bug" },
     { kind: "user", text: '<send_user_message_question_reply>[{"question":"Which login?","answer":"The web one"}]</send_user_message_question_reply>' },
     { kind: "folded", text: "", fold }, blank, blank, blank,
+    asking("AskUserQuestion", "Which database? [completed]", { questions: [{ question: "Which database?" }] }, 'User has answered your questions: "Which database?"="Postgres". You can now continue.'),
+    asking("mcp__beep__ask_user", "Beep: Ask: Which cache? [completed]", { question: "Which cache?" }, "The user picked: Redis"),
     { kind: "agent", text: "The login works now." },
   ];
   await openDesktop(page, false, { agent_view: { session: { status: "idle" }, entries } });
@@ -147,11 +151,13 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
   const body = page.locator("#agbody");
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_open").map(c => c.args.at));
   const head = page.locator(".dcoderturn button.hd", { hasText: "Worked for" });
-  await expect(head).toHaveText("Worked for 4m 0s· 2 commands, 1 edit");
+  await expect(head).toHaveText("Worked for 4m 0s· 3 commands, 1 edit, 1 other");
   await expect(head).toHaveAttribute("aria-expanded", "false");
   await expect(body).toContainText("The web one");
   await expect(body).toContainText("The login works now.");
   await expect(body).not.toContainText("The token check looks wrong.");
+  // A call that asked shows what was asked and answered, unopened.
+  await expect(body.locator(".dcoderen.qa")).toHaveText(["Which login?The web one", "Which database?Postgres", "Which cache?Redis"]);
   expect(await reads()).toEqual([]);
 
   // Read entries are dated as their fold was, so the length stays.
@@ -167,7 +173,7 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
   expect((await body.innerText()).indexOf("The token check looks wrong.")).toBeLessThan((await body.innerText()).indexOf("The login works now."));
 
   const line = page.locator('.hd[data-turn="3"]');
-  await expect(line).toContainText("Ran 2 commands, edited 1 file");
+  await expect(line).toContainText("Ran 3 commands, edited 1 file, performed 1 other action");
   await page.evaluate(entries => window.__navigation.respond("agent_open", { at: 3, entries }), [call("cargo check [completed]", 7), call("cargo test [completed]", 8)]);
   await line.click();
   await page.locator('button[data-run="3"]').click();
@@ -175,13 +181,15 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
   await expect(body.locator('.dcoderen.tool[data-at="5"]')).toContainText("auth.rs");
   expect(await reads()).toEqual([2, 2, 3]);
 
-  await expect(head).toHaveText("Worked for 4m 0s· 2 commands, 1 edit");
+  await expect(head).toHaveText("Worked for 4m 0s· 3 commands, 1 edit, 1 other");
 
   // Folding and opening again reads nothing.
   await head.click();
-  await expect(body).not.toContainText("cargo test");
+  await expect(body).not.toContainText("The token check looks wrong.");
+  // What the reader opened stays in view.
+  await expect(page.locator('button[data-run="3"]')).toHaveAttribute("aria-expanded", "true");
   await head.click();
-  await expect(body).toContainText("cargo test");
+  await expect(body).toContainText("The token check looks wrong.");
   expect(await reads()).toEqual([2, 2, 3]);
 });
 
@@ -216,10 +224,21 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
   await push("working", second);
   await expect(body).toContainText("Linting next.");
   await page.locator('.dcoderen.tool[data-at="6"]').click();
-  // A focused row holds back the redraw of its turn.
+  const linted = [...second.slice(0, -1), tool("make lint [completed]\nlint ok"), { kind: "agent", text: "Lint is clean." }];
+  await push("idle", linted);
+  // The focused row held that redraw back.
   await page.locator("#agmsg").focus();
-  await push("idle", [...second.slice(0, -1), tool("make lint [completed]\nlint ok"), { kind: "agent", text: "Lint is clean." }]);
   await expect(body).toContainText("Lint is clean.");
   await expect(body).toContainText("Linting next.");
   await expect(body).not.toContainText("Running the checks.");
+
+  // A selection holds the redraw back: the turn it is in does not fold once it goes.
+  const third = [...linted, { kind: "user", text: "Now format" }, { kind: "agent", text: "Formatting next." }, tool("make fmt [in_progress]")];
+  await push("working", third);
+  await body.getByText("Formatting next.").selectText();
+  await push("idle", [...third.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }]);
+  await frames(page, 3);
+  await page.evaluate(() => getSelection()!.removeAllRanges());
+  await expect(body).toContainText("Formatted.");
+  await expect(body).toContainText("Formatting next.");
 });

@@ -5,7 +5,7 @@ import { attachmentPictures, promptAttachments } from "../../stores/agents/promp
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
 import { toolDetails } from "./tool-details.ts";
 import { duration, esc, linkified, money, plural, tokenCount } from "../../ui/format.ts";
-import { beepCall, beepLine, commandOf, diffBlocks, entryTimes, foldTurn, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnCounts, turnMark, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
+import { askedAnswers, askedShown, isStep, turnEnd, beepCall, beepLine, commandOf, diffBlocks, entryTimes, foldTurn, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnCounts, turnMark, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
 import { cachedCommandHtml } from "../../stores/agents/command-state.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { drawPane } from "./media-draw.ts";
@@ -665,7 +665,11 @@ function entryRows(en: AgentEntry, at: number): TranscriptRow[] {
   if (answers) return [{ kind: "note", id: `answers:${at}`, at, value: { kind: "answers", items: answers } }];
   if (en.kind === "user") return userRows(en, at);
   if (en.kind === "agent") return agentReply(en, at);
-  if (en.kind === "tool") return toolRows(en, at);
+  if (en.kind === "tool") {
+    // A call that asked shows the question and the answer, unless the session's own entry does.
+    const p = AG.page, asked = p && !askedShown(p.entries, at, p.earlier) ? askedAnswers(en) : null;
+    return asked ? [{ kind: "note", id: `answers:${at}`, at, value: { kind: "answers", items: asked } }] : toolRows(en, at);
+  }
   const marker = "[conversation compacted]";
   if (en.kind === "other" && (en.text.trim() === marker || en.text.startsWith(marker + "\n"))) {
     return [{ kind: "note", id: `compacted:${at}`, at, value: { kind: "compacted", summary: en.text.slice(marker.length).trim() || null } }];
@@ -782,6 +786,20 @@ function noteTurns(session: string, turns: Turn[], prompt: (t: Turn) => string |
   return m;
 }
 
+/// A turn the reader opened that went on, without a user message, keeps its
+/// mark at its new end.
+function carryMarks(m: TurnMemory, entries: AgentEntry[], offset: number, turns: Turn[]) {
+  for (const t of turns) {
+    const first = t.user ?? t.key, mark = turnMark(entries, t, offset), end = turnEnd(entries, t, offset);
+
+    for (const old of m.opened) {
+      if (old >= 0 || old === mark || -1 - old < first || -1 - old > end) continue;
+      m.opened.delete(old);
+      m.opened.add(mark);
+    }
+  }
+}
+
 /// A turn that worked at the last draw and no longer does folds, unless the
 /// reader opened something in it or has scrolled up into it: then it stays open.
 function noteLive(m: TurnMemory, entries: AgentEntry[], offset: number, turns: Turn[], live: Set<number>) {
@@ -796,38 +814,64 @@ function noteLive(m: TurnMemory, entries: AgentEntry[], offset: number, turns: T
   m.live = live;
 }
 
-/// Whether the reader is away from the end with the turn `key` in view.
+/// Whether the reader is in the turn `key`: focus, a selection or a pressed
+/// pointer in it, which also holds its redraw back, or away from the end with
+/// it in view.
 function readerIn(key: number) {
   const b = sessionBody();
-  const el = b?.stuck === false ? b.querySelector<HTMLElement>(`.agturn[data-find-key="t${key}"]`) : null;
+  const el = b?.querySelector<HTMLElement>(`.agturn[data-find-key="t${key}"]`);
   if (!b || !el) return false;
+
+  const sel = getSelection();
+  const held = [document.activeElement, pressed, ...(sel && !sel.isCollapsed ? [sel.anchorNode, sel.focusNode] : [])];
+  if (held.some(node => node && el.contains(node))) return true;
+  if (b.stuck !== false) return false;
 
   const view = b.getBoundingClientRect(), turn = el.getBoundingClientRect();
   return turn.bottom > view.top && turn.top < view.bottom;
 }
 
 /// Reads what the folds of `ats` stand for, at most 4 at a time, and draws.
+/// Throws when one could not be read.
 export async function loadFolds(ats: number[]) {
   const session = AG.open;
-  await Promise.all(ats.map(openAt));
-  if (AG.open === session && ats.length) drawAgentBody(rowInView());
+  await Promise.all(ats.map(at => openAt(at)));
+  if (AG.open !== session || !ats.length) return;
+  drawAgentBody(rowInView());
+  if (ats.some(at => opening.get(at)?.kind === "failed")) throw new Error("folds not read");
 }
 
-/// Opens the turn of a match Find shows, when the turn folds messages.
+/// The turns Find opened, by their log units' keys, to fold when it closes.
+const foundTurns = new Map<string, { opened: Set<number>; mark: number }>();
+
+/// Opens the finished turn `key`, which holds a match its folded rows do not.
 export function openFoundTurn(key: string) {
   const p = AG.page, o = AG.open;
   if (!p || !o) return;
   const t = splitTurns(p.entries, p.earlier).find(t => `t${t.key}` === key), m = turnsOf(o.session);
-  // A turn that works shows its messages.
+  // A turn that works is open already.
   if (!t || m.live.has(t.key)) return;
 
   const { hidden } = foldTurn(p.entries, t, p.earlier, openedSteps(), () => false);
   const mark = turnMark(p.entries, t, p.earlier);
-  if (m.opened.has(mark) || !hidden.some(at => { const en = p.entries[at - p.earlier]; return en.kind === "agent" || en.fold?.kind === "Turn"; })) return;
+  if (!hidden.length || m.opened.has(mark)) return;
 
   const keep = rowInView();
   m.opened.add(mark);
+  foundTurns.set(key, { opened: m.opened, mark });
   drawAgentBody(keep);
+}
+
+/// Find closed: the turns it opened fold again, but the one of its current match.
+export function closeFoundTurns(current: string | null) {
+  let folded = false;
+
+  for (const [key, { opened, mark }] of foundTurns) {
+    if (key !== current) folded = opened.delete(mark) || folded;
+  }
+
+  foundTurns.clear();
+  if (folded) drawAgentBody(rowInView());
 }
 
 /// Where the calls that can still run start. A message sent while the agent
@@ -931,9 +975,13 @@ function runRow(p: AgentPage, ats: number[]): ActivityRow {
 
 /// The rows of the finished turns last drawn, per session, and what they were
 /// drawn with; anything else changed and they are worked out again.
+type KeptTurns = Map<number, { entries: AgentEntry[]; texts: string[]; rows: readonly TranscriptRow[] }>;
+
 interface KeptRows {
   scope: { session: string; status: string; subagents: number; earlier: number; sessions: typeof sessions; toggles: string; opened: number; manager: boolean; base: string | null; log: ActivityLog | null };
-  turns: Map<number, { entries: AgentEntry[]; texts: string[]; rows: readonly TranscriptRow[] }>;
+  turns: KeptTurns;
+  /// The same turns as Find searches them.
+  finds: KeptTurns;
 }
 const KEPT_ROWS = 2;
 const keptRowsBySession = new Map<string, KeptRows>();
@@ -1108,6 +1156,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   }));
   /// A turn that works is open: the running one, and one whose calls still run.
   const works = (t: Turn) => (active && t === lastTurn) || t.steps.some(at => unfinished.includes(at));
+  carryMarks(m, p.entries, p.earlier, turns.filter(t => !works(t)));
   noteLive(m, p.entries, p.earlier, turns, new Set(turns.filter(works).map(t => t.key)));
   // A reader away from the end of a running manager turn stays in it: it does not fold when it ends.
   if (mlog && lastTurn && active && sessionBody()?.stuck === false) m.opened.add(lastTurn.key);
@@ -1122,7 +1171,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     keptRowsBySession.delete(sessionId);
     keptRowsBySession.set(sessionId, kept);
   } else {
-    kept = { scope, turns: new Map() };
+    kept = { scope, turns: new Map(), finds: new Map() };
     keptRowsBySession.delete(sessionId);
     keptRowsBySession.set(sessionId, kept);
     for (const old of keptRowsBySession.keys()) {
@@ -1131,18 +1180,18 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     }
   }
   liveAt = lastTurn ? liveThought(p.entries, lastTurn, active, p.earlier) : null;
-  return turns.map(t => ({ key: `t${t.key}`, rows: t === lastTurn ? turnRows(t) : keptTurn(t, turnRows(t)), find: () => turnRows(t, true)(), prompt: prompt(t) }));
+  return turns.map(t => ({ key: `t${t.key}`, rows: t === lastTurn ? turnRows(t) : keptTurn(t, turnRows(t)), find: t === lastTurn ? () => turnRows(t, true)() : keptTurn(t, () => turnRows(t, true)(), kept.finds), prompt: prompt(t) }));
 
   /// The rows of a turn before the last: those it had while its entries stay, once none runs.
-  function keptTurn(t: Turn, rows: () => TranscriptRow[]): () => readonly TranscriptRow[] {
+  function keptTurn(t: Turn, rows: () => TranscriptRow[], drawn = kept.turns): () => readonly TranscriptRow[] {
     return () => {
       const entries = [...(t.user == null ? [] : [t.user]), ...t.steps, ...t.answer].map(entry);
-      const held = kept.turns.get(t.key);
+      const held = drawn.get(t.key);
       if (held && held.entries.length === entries.length && held.entries.every((en, i) => en === entries[i] && held.texts[i] === en.text)) return held.rows;
       const made = rows();
       // A call that runs, or a subagent, shows a clock or its state from outside its entry.
       const settled = entries.every(en => { const read = toolRead(en); return !read || (!read.sub && read.parts.status !== "in_progress" && read.parts.status !== "pending"); });
-      if (settled) kept.turns.set(t.key, { entries, texts: entries.map(en => en.text), rows: made });
+      if (settled) drawn.set(t.key, { entries, texts: entries.map(en => en.text), rows: made });
       return made;
     };
   }
@@ -1202,6 +1251,12 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     };
   }
 
+  /// The call at `at` runs, in its turn or in the background.
+  function stillRuns(at: number) {
+    const status = toolParts(entry(at))?.status;
+    return !!status && callLive(status, at);
+  }
+
   /// One line for a run of tools and thoughts, which opens to its calls. The
   /// call at `preview` stays in view under it, as those that still run do. With
   /// `flat`, a line that would only repeat itself inside shows its calls.
@@ -1210,7 +1265,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const group: Turn = { key, user: null, steps: ats, answer: [] };
     const kept = new Set(keptSteps(p.entries, group, p.earlier, openedSteps()));
     if (preview != null && ats.includes(preview)) kept.add(preview);
-    for (const at of ats) if (unfinished.includes(at)) kept.add(at);
+    for (const at of ats) if (unfinished.includes(at) || stillRuns(at)) kept.add(at);
     const folding = ats.filter(at => !kept.has(at));
     const stats = progressSummary(p.entries, group, p.earlier, ats.filter(at => !unfinished.includes(at)));
     const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
@@ -1227,15 +1282,17 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   /// always shows and the answer, or, opened, every step in order.
   function finishedRows(t: Turn, find: boolean, start: number | undefined, ms: number | null): TranscriptRow[] {
     const mark = turnMark(p.entries, t, p.earlier);
-    const { shown, hidden } = foldTurn(p.entries, t, p.earlier, openedSteps(), at => {
-      const status = toolParts(entry(at))?.status;
-      return !!status && callLive(status, at);
-    });
+    // What the reader opened stays: its thoughts and runs, each to its end.
+    const runs = toolRuns(p.entries, t.steps, p.earlier, openedSteps()).filter(group => m.runs.has(group[0]));
+    const thoughts = groupThoughts(p.entries, t.steps.map(at => [at]), p.earlier).filter(group => m.thoughts.has(group[0]));
+    const opens = new Set([...runs, ...thoughts].flat());
+    const { shown, hidden } = foldTurn(p.entries, t, p.earlier, openedSteps(), at => opens.has(at) || stillRuns(at));
     const opened = hidden.length > 0 && m.opened.has(mark);
     // A turn this window did not see is dated by what was folded or sent.
     const dated = ms == null && hidden.length ? entryTimes(p.entries, t, p.earlier) : {};
     const length = dated.start != null && dated.end != null ? dated.end - dated.start : ms;
-    const head = turnHeading({ state: "done", start: start ?? null, ms: length, stats: turnCounts(p.entries, t, p.earlier), turn: hidden.length ? mark : null, opened });
+    // A turn with only an answer has no summary line.
+    const head = t.steps.some(at => isStep(entry(at))) ? turnHeading({ state: "done", start: start ?? null, ms: length, stats: turnCounts(p.entries, t, p.earlier), turn: hidden.length ? mark : null, opened }) : null;
     let work: TranscriptRow[];
 
     if (opened || (find && hidden.length)) {

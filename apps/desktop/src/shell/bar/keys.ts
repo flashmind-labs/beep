@@ -1,8 +1,8 @@
 import { closeChatFind, openChatFind, stepChatFind } from "../../parts/session/find.tsx";
 import { loadOlder } from "../../parts/session/older.ts";
-import { loadFolds, openFoundTurn } from "../../parts/session/logview.tsx";
+import { closeFoundTurns, loadFolds, openFoundTurn } from "../../parts/session/logview.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
-import { logSearchSources, revealLogUnit, watchLogSearch } from "../../parts/session/logwindow.tsx";
+import { logSearchSources, revealLogUnit, rowSources, watchLogSearch } from "../../parts/session/logwindow.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
 import { commandKey, WINDOWS } from "../../ui/platform.ts";
 import { closeAgentNewMenus } from "../../parts/session/agentnew.tsx";
@@ -61,8 +61,15 @@ document.addEventListener("keydown", e => {
       const log = () => body.querySelector<HTMLElement>(".dcoderlog");
       openChatFind({
         body,
-        sources: () => { const l = log(); return l ? logSearchSources(l) : [{ key: "chat", root: body }]; },
-        reveal: key => { openFoundTurn(key); return revealLogUnit(body, key); },
+        sources: () => { const l = log(); return l ? logSearchSources(l) : [{ key: "chat", row: "", root: body }]; },
+        // A turn opens only for a row it does not draw.
+        reveal: (key, row) => {
+          const turn = revealLogUnit(body, key);
+          if (!turn || rowSources(key, turn).some(source => source.row === row)) return;
+          openFoundTurn(key);
+          revealLogUnit(body, key);
+        },
+        closed: closeFoundTurns,
         watch: changed => { const l = log(); return l ? watchLogSearch(l, changed) : () => {}; },
         // Folded messages are read too, so that none is lost to Find.
         prepare: () => loadOlder(true).then(() => loadFolds(AG.page?.entries.flatMap((en, i) => en.fold?.kind === "Turn" && AG.page ? [AG.page.earlier + i] : []) ?? [])),

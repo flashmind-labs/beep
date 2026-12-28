@@ -79,8 +79,12 @@ export function TurnRows({ rows }: { rows: readonly KeyedRow[] }) {
   return rows.map(row => <RowSlot key={row.key} row={row} />);
 }
 
+/// Each drawn row's key, by its element, which Find names a match's row by.
+export const slotKeys = new WeakMap<Element, string>();
+
 const RowSlot = memo(function RowSlot({ row }: { row: KeyedRow }) {
-  return <div style={{ display: "contents" }}><TranscriptRowView row={row.row} /></div>;
+  const ref = useCallback((el: HTMLDivElement | null) => { if (el) slotKeys.set(el, row.key); }, [row.key]);
+  return <div ref={ref} style={{ display: "contents" }}><TranscriptRowView row={row.row} /></div>;
 });
 
 function TranscriptRowView({ row }: { row: TranscriptRow }) {
