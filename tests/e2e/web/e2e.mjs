@@ -241,6 +241,9 @@ try {
     const text = await tool("read_file", { project, machine: name, path: "README.md" });
     const want = inside(container, `cat '${folder}/README.md'`);
     if (text.trim() !== want) throw new Error(`read_file on ${name} gave ${JSON.stringify(text)}, not ${JSON.stringify(want)}`);
+    const listed = await tool("list_files", { project, machine: name });
+    const diff = await tool("work_diff", { project, machine: name });
+    if (!listed.includes("README.md") || !diff.startsWith("against ")) throw new Error(`${name} lists ${listed} and diffs ${diff}`);
   }
   passed("an assistant read the project on both nodes over HTTPS");
 

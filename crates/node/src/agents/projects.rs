@@ -9,7 +9,10 @@ use beep_proto::node::{
 };
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// The folder `project` has on `machine`: from its `sync/<name>` record when
 /// that names the machine, else from the machine's place record. A project
@@ -22,6 +25,16 @@ pub(crate) fn project_folder(mesh: &Mesh, project: &str, machine: &EndpointId) -
             let bytes = mesh.get(&Key::Project(format!("{project}/{machine}")))?;
             Place::from_bytes(&bytes).ok().map(|place| place.folder)
         })
+}
+
+/// The folders the mesh records for its projects on `machine`.
+pub(crate) fn folders_on(mesh: &Mesh, machine: EndpointId) -> Vec<PathBuf> {
+    names(mesh)
+        .into_keys()
+        .filter_map(|name| project_folder(mesh, &name, &machine))
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .collect()
 }
 
 #[derive(Serialize)]

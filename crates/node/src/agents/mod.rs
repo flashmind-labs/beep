@@ -226,7 +226,7 @@ pub struct Agents {
     lsp: lsp::Pool,
     /// The CI runs this node tells, and how it reaches the hosts.
     pub(crate) ci: Arc<ci::Ci>,
-    /// What file requests may reach: the shared folders and the sessions'.
+    /// What file requests may reach: the shared folders, the sessions' and the projects'.
     pub(crate) reach: Arc<reach::Reach>,
     /// The reviews reviewers handed in, and the reviewers running.
     pub(crate) reviews: Arc<reviews::kept::Reviews>,
@@ -287,6 +287,8 @@ impl Agents {
             events.clone(),
         ));
         let sessions = Arc::new(sessions::Sessions::default());
+        let node_dir = parts.node_dir.clone();
+        let mesh = parts.mesh.clone();
         let catalog = Arc::new(catalog::Catalog::new(
             parts.kinds,
             parts.node_dir,
@@ -310,6 +312,8 @@ impl Agents {
             folders: parts.folders,
             sessions: sessions.clone(),
             occupancy: parts.occupancy.clone(),
+            mesh,
+            node_dir,
         });
 
         let listings = Arc::new(listings::Listings {

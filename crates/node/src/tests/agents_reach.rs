@@ -10,7 +10,7 @@ fn reads_reach_further_than_writes() {
         work: vec![work.path().to_owned()],
         read: vec![logs.path().to_owned()],
         no_write: Vec::new(),
-        sessions: Vec::new(),
+        ..Reached::default()
     };
     let in_logs = real(&logs.path().join("a.jsonl")).unwrap();
     assert!(reach.holds(&in_logs, Access::Read));
@@ -78,7 +78,7 @@ fn antigravity_brain_is_read_only_and_sibling_files_stay_refused() {
         work: vec![brain.clone()],
         read: vec![brain.clone()],
         no_write: vec![brain],
-        sessions: Vec::new(),
+        ..Reached::default()
     };
     assert!(check(&reach, &artifact, Access::Read).is_ok());
     assert!(check(&reach, &artifact, Access::Write).is_err());

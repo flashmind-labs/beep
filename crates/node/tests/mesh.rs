@@ -22,6 +22,7 @@ use beep_proto::node::{
         Request as AgentRequest, SESSION_FOLLOW_PROTOCOL, SESSIONS_PROTOCOL, SessionInfo,
         SessionUpdate, SessionsReply, SessionsRequest, Status,
     },
+    device::{Reply as DeviceReply, Request as DeviceRequest},
     link,
     process::{Reply as ProcessReply, Request as ProcessRequest},
     shell::{Event as ShellEvent, PROTOCOL as SHELL, Request as ShellRequest},
@@ -1052,6 +1053,53 @@ async fn until_status(conn: &Link, done: impl Fn(&beep_proto::node::sync::Projec
     .expect("the status came in time");
 }
 
+async fn asked(conn: &Link, request: SessionsRequest) -> SessionsReply {
+    let mut stream = ready(conn, SESSIONS_PROTOCOL).await;
+    stream.tx.send(&request).await.expect("sent");
+
+    timeout(LIMIT, stream.rx.recv::<SessionsReply>())
+        .await
+        .expect("the node answered in time")
+        .expect("the answer reads")
+        .expect("the node answered")
+}
+
+async fn read_in(conn: &Link, root: &str, path: &str) -> SessionsReply {
+    let read = SessionsRequest::ReadFile {
+        root: root.to_owned(),
+        path: path.to_owned(),
+        offset: 0,
+        len: 1024,
+    };
+    asked(conn, read).await
+}
+
+/// Writes or removes where `project` is on `machine`.
+async fn record(mesh: &Mesh, project: &str, machine: EndpointId, folder: Option<&Path>) {
+    let place = folder.map(|folder| {
+        let place = Place {
+            folder: folder.display().to_string(),
+            imported_ms: 1,
+            fork: None,
+        };
+        place.to_bytes().expect("encodes")
+    });
+    mesh.set(Key::Project(format!("{project}/{machine}")), place)
+        .await
+        .expect("the checkout is written");
+}
+
+/// Reads until the node gives the file, or refuses it: a record takes a moment to reach it.
+async fn until_read(conn: &Link, root: &str, path: &str, given: bool) {
+    timeout(LIMIT, async {
+        while matches!(read_in(conn, root, path).await, SessionsReply::File { .. }) != given {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{root}/{path} given: {}", !given))
+}
+
 #[tokio::test]
 async fn a_project_syncs_on_nodes_that_share_no_folders_and_after_a_restart() {
     let (a, root, folder) = bare_node().await;
@@ -1061,6 +1109,51 @@ async fn a_project_syncs_on_nodes_that_share_no_folders_and_after_a_restart() {
     has_text(&pair.b_folder.join("from-a.txt"), "made on a").await;
     fs::write(pair.b_folder.join("from-b.txt"), "made on b").expect("a file");
     has_text(&pair.a_folder.join("from-b.txt"), "made on b").await;
+
+    // A desktop reads a project's folder that the node neither shares nor works in, and
+    // writes nothing there. `device/1`, which other nodes open too, stays refused.
+    let conn = pair.desktop.reach(pair.a.id).await;
+    let inside = pair.a_folder.display().to_string();
+    let read = read_in(&conn, &inside, "from-b.txt").await;
+    assert!(matches!(read, SessionsReply::File { .. }), "{read:?}");
+    let write = SessionsRequest::WriteFile {
+        root: inside.clone(),
+        path: "from-desktop.txt".to_owned(),
+        offset: 0,
+        size: 1,
+        data: vec![b'x'],
+    };
+    let written = asked(&conn, write).await;
+    assert!(
+        matches!(written, SessionsReply::Error { .. }),
+        "{written:?}"
+    );
+    let mut device = ready(&conn, beep_proto::node::device::PROTOCOL).await;
+    let platforms = DeviceRequest::Platforms { root: inside };
+    device.tx.send(&platforms).await.expect("sent");
+    let answer = timeout(LIMIT, device.rx.recv::<DeviceReply>())
+        .await
+        .expect("the node answered in time")
+        .expect("the answer reads");
+    assert!(
+        matches!(answer, Some(DeviceReply::Failed { .. })),
+        "{answer:?}"
+    );
+
+    // A project counts as soon as the mesh names it and no longer once it is taken off. A
+    // record that names the home folder or the node's own opens neither.
+    let added = TempDir::new().expect("a temp folder");
+    fs::write(added.path().join("added.txt"), "added").expect("a file");
+    let own = [("home", pair.a.home.path()), ("node", pair.a.dir.path())];
+    for (project, folder) in own.into_iter().chain([("added", added.path())]) {
+        record(&pair.desktop.mesh, project, pair.a.id, Some(folder)).await;
+    }
+    let root = added.path().display().to_string();
+    until_read(&conn, &root, "added.txt", true).await;
+    let own = pair.a.dir.path().display().to_string();
+    until_read(&conn, &own, "node.toml", false).await;
+    record(&pair.desktop.mesh, "added", pair.a.id, None).await;
+    until_read(&conn, &root, "added.txt", false).await;
 
     // The saved list keeps to `files`; the mesh names the project again.
     pair.a = pair.a.restart().await;
