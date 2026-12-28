@@ -904,11 +904,17 @@ export function keepOpen(old: AgentPage) {
   return (next: AgentPage) => {
     if (!o || AG.open !== o) return;
     const place = movedPlaces(old, next), m = turnsOf(o.session);
+    const hash = (en: AgentEntry | undefined) => en?.fold?.first || (en?.kind === "tool" ? en.tool?.call : 0) || 0;
+    // The call at `at` is gone, and another entry is where it would have moved: nothing opens there.
+    const gone = (at: number) => {
+      const was = hash(old.entries[at - old.earlier]), now = next.entries[place(at) - next.earlier];
+      return !!was && !!now && !now.fold && now.kind !== "folded" && hash(now) !== was;
+    };
     // A finished turn is kept by `turnMark`, which is below zero.
     const moved = (key: number) => key < 0 ? -1 - place(-1 - key) : place(key);
     const steps = [...AG.steps];
     AG.steps.clear();
-    for (const [at, open] of steps) AG.steps.set(place(at), open);
+    for (const [at, open] of steps) if (!gone(at)) AG.steps.set(place(at), open);
 
     // A section or run is kept by its first call, which may not be the one that was first before.
     const first = (at: number) => {
@@ -918,7 +924,7 @@ export function keepOpen(old: AgentPage) {
     };
 
     for (const set of [AG.all, m.opened, m.runs, m.thoughts, m.made, m.live]) {
-      const held = [...set].map(moved);
+      const held = [...set].filter(key => key < 0 || !gone(key)).map(moved);
       set.clear();
       for (const key of held) set.add(key);
       if (set === m.opened || set === m.runs) for (const key of held) if (key >= 0) set.add(first(key));

@@ -130,9 +130,13 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await expect(row(3).locator(".call-details")).toContainText("still sleeping");
   await expect(row(3)).toBeFocused();
   await expect(row(3)).toHaveAttribute("data-identity", "kept");
+  // Also once the call ended.
+  await push(whole("sleep 60 [completed]\nslept well", 11, "Bash"), "ended");
+  await expect(row(3).locator(".call-details")).toContainText("slept well");
+  await expect(row(3)).toBeFocused();
   await push(tool("sleep 60 [in_progress]", 11, "Bash"), "cut");
   await row(3).locator(".vb").click();
-  await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3], []]);
+  await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at).at(-1)).toEqual([]);
   expect(await calls("agent_open")).toHaveLength(3);
 
   // A running call says so when its link drops, and the reconnect asks for it again by itself.
@@ -146,6 +150,8 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
   const tool = (name: string, call: number, by = "Bash") => ({ kind: "tool", text: by === "Read" ? `Read ${name}.md [completed]` : `make ${name} [completed]`, tool: { name: by, input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call } });
   const whole = (name: string, call: number) => ({ kind: "tool", text: `Read ${name}.md [completed]\nfirst line of ${name}`, tool: { name: "Read", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call } });
   const rows = [tool("one", 7, "Read"), tool("two", 9), tool("three", 3, "Read")];
+  // Opened, and not on the page read anew.
+  const gone = { ...tool("gone", 8, "Grep"), text: "Search gone [completed]" };
   // Longer than a follow reaches back.
   const long = { kind: "agent", text: Array.from({ length: 300 }, (_, i) => `Line ${i}`).join("\n\n") };
   await openDesktop(page, false, {});
@@ -158,7 +164,7 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
         const call = (args.row as { call: number }).call;
         opens.push([args.at, call]);
         // Position 1 holds another call once rows moved, and the node finds neither `two` nor `far`.
-        if (call === 3 || call === 7 && args.at === 4) return { at: args.at, entries: [bodies[call === 3 ? 1 : 0]] } as T;
+        if (call === 3 || call === 8 || call === 7 && args.at === 4) return { at: args.at, entries: [bodies[String(call)]] } as T;
         throw { kind: "moved" };
       }
       if (command !== "agent_follow") return invoke<T>(command, args);
@@ -170,16 +176,18 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
       return new Promise<never>(() => {});
     };
   }, {
-    before: [{ kind: "user", text: "Check" }, ...rows],
+    before: [{ kind: "user", text: "Check" }, rows[0], gone, rows[1], rows[2]],
     after: [{ kind: "user", text: "Check" }, tool("far", 4), long, tool("zero", 5), ...rows],
-    bodies: [whole("one", 7), whole("three", 3)],
+    bodies: { 3: whole("three", 3), 7: whole("one", 7), 8: { ...whole("gone", 8), text: "Search gone [completed]\nfirst line of gone" } } as Record<string, unknown>,
   });
   await openExample(page);
   const seen = (name: "follows" | "opens") => page.evaluate(name => Reflect.get(window, name) as unknown[], name);
   const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
   await page.locator('.hd[data-turn="1"]').click();
-  await row(3).click();
-  await expect(row(3)).toContainText("first line of three");
+  await row(4).click();
+  await expect(row(4)).toContainText("first line of three");
+  await row(2).click();
+  await expect(row(2)).toContainText("first line of gone");
   await row(1).click();
   // The chat comes anew with no cursor, and the rows the reader opened are open where they are now.
   await expect(page.locator("#agbody")).toContainText("make zero");
@@ -187,6 +195,8 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
   await expect(row(6)).toHaveAttribute("aria-expanded", "true");
   await expect(row(6)).toContainText("first line of three");
   await expect(row(3)).toHaveAttribute("aria-expanded", "false");
+  // The row that took the place of the one that is gone stays closed.
+  await expect(row(5)).toHaveAttribute("aria-expanded", "false");
   expect(await seen("follows")).toEqual([null, null]);
 
   // One that still does not match says so, and asking again reads nothing anew.
