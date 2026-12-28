@@ -46,13 +46,13 @@ done
 "#;
 
 /// Runs command `name` of `view`; its channel feeds `sent`.
-async fn call(
+async fn answer(
     app: &App,
     view: &View,
     sent: &mpsc::UnboundedSender<Body>,
     name: &str,
     args: Value,
-) -> Value {
+) -> Result<Value, String> {
     let sent = sent.clone();
     let call = Call {
         app: app.clone(),
@@ -74,10 +74,24 @@ async fn call(
         Ran::Later(reply) => reply.await,
     };
 
-    match reply.unwrap_or_else(|e| panic!("{name}: {e}")) {
-        Reply::Json(json) => serde_json::from_str(json.get()).expect("JSON"),
-        Reply::Raw(_) => panic!("{name} answered bytes"),
+    match reply {
+        Ok(Reply::Json(json)) => Ok(serde_json::from_str(json.get()).expect("JSON")),
+        Ok(Reply::Raw(_)) => panic!("{name} answered bytes"),
+        Err(e) => Err(e.to_string()),
     }
+}
+
+/// As `answer`, for a command that succeeds.
+async fn call(
+    app: &App,
+    view: &View,
+    sent: &mpsc::UnboundedSender<Body>,
+    name: &str,
+    args: Value,
+) -> Value {
+    answer(app, view, sent, name, args)
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 /// The page a follow holds, joined from its updates as the window joins them.
@@ -320,23 +334,40 @@ fn a_chat_opens_turn_by_turn() {
         assert_eq!(chat.entries[1]["fold"]["len"], 5);
         assert_eq!(chat.entries[2], json!({ "kind": "folded", "text": "" }));
 
-        let open = async |at: u64| {
-            let page = call(&app, &view, &quiet, "agent_open", args(json!({ "at": at }))).await;
+        // A row says what it shows, so the same row opens the same again.
+        let row = |shown: &Value| {
+            if shown["fold"].is_object() {
+                json!({ "kind": "fold", "fold": shown["fold"] })
+            } else {
+                json!({ "kind": "call", "call": shown["tool"]["call"] })
+            }
+        };
+        let open = async |at: u64, row: Value| {
+            let args = args(json!({ "at": at, "row": row }));
+            let page = call(&app, &view, &quiet, "agent_open", args).await;
             assert_eq!(page["at"], at);
             page["entries"].as_array().expect("entries").clone()
         };
-        let turn = open(1).await;
+        let folded = row(&chat.entries[1]);
+        let turn = open(1, folded.clone()).await;
         assert_eq!(kinds(&turn), ["agent", "folded", "folded", "agent", "tool"]);
         assert_eq!(turn[1]["fold"]["len"], 2);
         // The call shown open while it ran still is.
         assert!(text(&turn[4]).contains("three-mark"));
+        assert_eq!(open(1, folded).await, turn);
 
-        let steps = open(2).await;
+        let steps = open(2, row(&turn[1])).await;
         assert_eq!(kinds(&steps), ["tool", "tool"]);
         assert_eq!(steps[0]["tool"]["omitted"], true);
         assert!(!text(&steps[0]).contains("one-mark"));
 
-        let body = open(2).await;
+        // The node answers with the call that is there, which is another.
+        let other = steps[0]["tool"]["call"].as_u64().expect("a hash") ^ 1;
+        let moved = args(json!({ "at": 2, "row": { "kind": "call", "call": other } }));
+        let refused = answer(&app, &view, &quiet, "agent_open", moved).await;
+        assert!(refused.is_err_and(|e| e.contains("moved")));
+
+        let body = open(2, row(&steps[0])).await;
         assert_eq!(body.len(), 1);
         assert!(text(&body[0]).contains("one-mark"));
 
@@ -358,7 +389,29 @@ fn a_chat_opens_turn_by_turn() {
         .await
         .expect("kept in time");
         assert!(text(&kept["page"]["entries"][5]).contains("three-mark"));
+        assert_eq!(kept["whole"], false);
+        call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
+        task.await.expect("the follow ends");
 
+        // A reader of whole entries does not go on from a page that is not.
+        let id = Uuid::new_v4();
+        let (sent, updates) = mpsc::unbounded_channel();
+        let whole = args(json!({
+            "id": id, "last": 50, "after": kept["cursor"], "full": true,
+            "onEvent": "__CHANNEL__:1",
+        }));
+        let task = tokio::spawn({
+            let (app, view) = (app.clone(), view.clone());
+            async move { call(&app, &view, &sent, "agent_follow", whole).await }
+        });
+        let mut all = Followed {
+            updates,
+            earlier: 0,
+            entries: Vec::new(),
+        };
+        all.until("every entry", |rows, _| !rows.is_empty()).await;
+        assert_eq!(all.earlier, 0);
+        assert!(text(&all.entries[3]).contains("two-mark"));
         call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
         task.await.expect("the follow ends");
         running.stop(Duration::from_secs(5)).await;

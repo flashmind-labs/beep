@@ -126,9 +126,10 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     #[cfg(desktop)]
     app.manage(Arc::new(palette_store::copies::Copies::load(&dir)));
     app.manage(views.clone());
-    app.manage(Arc::new(agents::kept_transcripts::KeptTranscripts::new(
-        dir.join("transcripts"),
-    )));
+    // A folder of its own: an older app cannot draw the folds its pages hold.
+    let kept = agents::kept_transcripts::KeptTranscripts::new(dir.join("chat-pages"));
+    kept.remove_old(dir.join("transcripts"));
+    app.manage(Arc::new(kept));
     app.manage(Arc::new(agents::opened::Opened::default()));
     app.manage(Arc::new(agents::outbox::Outbox::load(
         dir.join("outbox"),

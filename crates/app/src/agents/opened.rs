@@ -3,13 +3,18 @@
 //! is kept and put back over later pages.
 
 use super::kept_transcripts::{MAX_SESSIONS, SessionKey};
-use crate::{error::Result, fleet::Fleet, store::lock};
+use crate::{
+    error::Result,
+    fleet::{Fleet, asked::READ_LIMIT},
+    store::lock,
+};
 use beep_mesh::{PeerClient, machine::sessions};
 use beep_proto::{
     AgentEntry, Fold, FoldKind, SessionId,
     node::agent::{Detail, Entry, EntryKind},
 };
 use iroh::EndpointId;
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -132,15 +137,46 @@ fn runs(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// How much of its positions an entry shows: blank, turn fold, run fold, slim,
-/// whole.
-fn rank(entry: &Entry) -> u8 {
-    match (&entry.fold, entry.kind) {
-        (Some(fold), _) if fold.kind == FoldKind::Turn => 1,
-        (Some(_), _) => 2,
-        (None, EntryKind::Folded) => 0,
-        (None, EntryKind::Tool) if entry.tool.as_ref().is_some_and(|call| call.omitted) => 3,
-        _ => 4,
+/// How much of a position an entry shows, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    /// Under a fold.
+    Blank,
+    Turn,
+    Run,
+    /// A call without its body.
+    Slim,
+    Whole,
+}
+
+impl Level {
+    fn of(entry: &Entry) -> Self {
+        match (&entry.fold, entry.kind) {
+            (Some(fold), _) => Self::opening(Some(fold)),
+            (None, EntryKind::Folded) => Self::Blank,
+            (None, EntryKind::Tool) if entry.tool.as_ref().is_some_and(|call| call.omitted) => {
+                Self::Slim
+            }
+            _ => Self::Whole,
+        }
+    }
+
+    /// The level of what is opened: `fold`, else a slim call.
+    fn opening(fold: Option<&Fold>) -> Self {
+        match fold {
+            Some(fold) if fold.kind == FoldKind::Turn => Self::Turn,
+            Some(_) => Self::Run,
+            None => Self::Slim,
+        }
+    }
+
+    /// The detail that reads what stands behind it.
+    fn behind(self) -> Detail {
+        match self {
+            Self::Turn => Detail::Runs,
+            Self::Run => Detail::Slim,
+            Self::Blank | Self::Slim | Self::Whole => Detail::Full,
+        }
     }
 }
 
@@ -183,74 +219,60 @@ fn first_call(entries: &[Entry]) -> u32 {
         .unwrap_or(0)
 }
 
-/// What a position shows that can be opened.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A row that can be opened, as the window says it shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 #[expect(
     clippy::large_enum_variant,
-    reason = "a page holds few of them, and one is read at a time"
+    reason = "one is held at a time, as a command's argument"
 )]
-pub(crate) enum Shown {
-    Fold(Fold),
+pub enum Row {
+    Fold {
+        fold: Fold,
+    },
     /// A call without its body, by its hash.
-    Call(u32),
+    Call {
+        call: u32,
+    },
 }
 
-impl Shown {
-    pub(crate) fn of(entry: &Entry) -> Option<Self> {
+impl Row {
+    fn of(entry: &Entry) -> Option<Self> {
         if let Some(fold) = &entry.fold {
-            return Some(Self::Fold(fold.clone()));
+            return Some(Self::Fold { fold: fold.clone() });
         }
 
         let call = entry.tool.as_ref().filter(|call| call.omitted)?;
-        (entry.kind == EntryKind::Tool).then_some(Self::Call(call.call))
-    }
-
-    /// What the row at `at` of a kept page shows.
-    pub(crate) fn in_page(page: &Value, at: u64) -> Option<Self> {
-        let index = usize::try_from(at.checked_sub(page.get("earlier")?.as_u64()?)?).ok()?;
-        let row = page.get("entries")?.get(index)?;
-
-        if let Some(fold) = row.get("fold") {
-            return serde_json::from_value(fold.clone()).ok().map(Self::Fold);
-        }
-
-        let tool = row.get("tool")?;
-        tool.get("omitted")?.as_bool()?.then_some(())?;
-        let call = u32::try_from(tool.get("call")?.as_u64()?).ok()?;
-        Some(Self::Call(call))
+        (entry.kind == EntryKind::Tool).then_some(Self::Call { call: call.call })
     }
 
     pub(crate) fn fold(&self) -> Option<&Fold> {
         match self {
-            Self::Fold(fold) => Some(fold),
-            Self::Call(_) => None,
+            Self::Fold { fold } => Some(fold),
+            Self::Call { .. } => None,
         }
     }
 
-    /// The positions it stands for, and how to read them.
-    fn read(&self) -> (u64, Detail) {
-        match self {
-            Self::Fold(fold) if fold.kind == FoldKind::Turn => (u64::from(fold.len), Detail::Runs),
-            Self::Fold(fold) => (u64::from(fold.len), Detail::Slim),
-            Self::Call(_) => (1, Detail::Full),
-        }
+    /// The positions it stands for.
+    fn len(&self) -> u64 {
+        self.fold().map_or(1, |fold| u64::from(fold.len))
     }
 
     /// Whether `entries`, one a position, are what stands behind it.
     pub(crate) fn answered_by(&self, entries: &[Entry]) -> bool {
-        if u64::try_from(entries.len()).ok() != Some(self.read().0) {
+        if u64::try_from(entries.len()).ok() != Some(self.len()) {
             return false;
         }
 
         match self {
-            Self::Call(call) => {
+            Self::Call { call } => {
                 *call != 0
                     && entries
                         .iter()
                         .all(|entry| entry.tool.as_ref().is_some_and(|got| got.call == *call))
             }
-            Self::Fold(fold) if fold.first != 0 => first_call(entries) == fold.first,
-            Self::Fold(fold) => {
+            Self::Fold { fold } if fold.first != 0 => first_call(entries) == fold.first,
+            Self::Fold { fold } => {
                 let count = |kind| entries.iter().filter(|entry| entry.kind == kind).count();
                 let inner = || entries.iter().filter_map(|entry| entry.fold.as_ref());
                 let messages = inner().map(|fold| u64::from(fold.messages)).sum::<u64>()
@@ -268,36 +290,21 @@ impl Shown {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Level {
-    Turn,
-    Run,
-    Call,
-}
-
-impl Level {
-    fn of(shown: &Shown) -> Self {
-        match shown {
-            Shown::Fold(fold) if fold.kind == FoldKind::Turn => Self::Turn,
-            Shown::Fold(_) => Self::Run,
-            Shown::Call(_) => Self::Call,
-        }
-    }
-}
-
 /// One thing the user opened: the fold it was, `None` for a call, and the
 /// entries it gave.
 #[derive(Debug, PartialEq)]
 struct Record {
     fold: Option<Fold>,
     entries: Vec<Entry>,
+    /// Later records have a higher one.
+    order: u64,
 }
 
 impl Record {
-    fn answers(&self, shown: &Shown) -> bool {
-        match (shown, &self.fold) {
-            (Shown::Fold(shown), Some(opened)) => same_fold(opened, shown),
-            (Shown::Call(call), None) => {
+    fn answers(&self, row: &Row) -> bool {
+        match (row, &self.fold) {
+            (Row::Fold { fold }, Some(opened)) => same_fold(opened, fold),
+            (Row::Call { call }, None) => {
                 *call != 0
                     && self
                         .entries
@@ -326,12 +333,44 @@ impl Record {
 #[derive(Default)]
 struct Session {
     records: BTreeMap<(u64, Level), Record>,
-    /// The folds and slim calls of the pages the window got.
-    shown: BTreeMap<u64, Shown>,
     bytes: usize,
+    /// The order of the next record.
+    next: u64,
 }
 
 impl Session {
+    fn keep(&mut self, fold: Option<Fold>, at: u64, entries: Vec<Entry>) {
+        let key = (at, Level::opening(fold.as_ref()));
+        let record = Record {
+            fold,
+            entries,
+            order: self.next,
+        };
+        self.next += 1;
+        self.bytes += record.bytes();
+
+        if let Some(old) = self.records.insert(key, record) {
+            self.bytes -= old.bytes();
+        }
+    }
+
+    fn drop_record(&mut self, key: (u64, Level)) {
+        if let Some(gone) = self.records.remove(&key) {
+            self.bytes -= gone.bytes();
+        }
+    }
+
+    /// Drops the oldest records until it holds no more than `bytes`.
+    fn trim(&mut self, bytes: usize) {
+        while self.bytes > bytes {
+            let oldest = self.records.iter().min_by_key(|(_, record)| record.order);
+            let Some(&key) = oldest.map(|(key, _)| key) else {
+                break;
+            };
+            self.drop_record(key);
+        }
+    }
+
     /// Puts the records back over less detailed `entries`, the first of them
     /// at `earlier`.
     fn raise(&mut self, earlier: u64, entries: &mut [Entry]) {
@@ -340,19 +379,17 @@ impl Session {
 
             // A fold opened can hold a run or a call opened too.
             while let Some(entry) = entries.get(index) {
-                let Some(shown) = Shown::of(entry) else {
+                let Some(row) = Row::of(entry) else {
                     break;
                 };
-                let key = (at, Level::of(&shown));
+                let before = Level::of(entry);
+                let key = (at, before);
                 let Some(record) = self.records.get(&key) else {
                     break;
                 };
 
-                if !record.answers(&shown) {
-                    if let Some(gone) = self.records.remove(&key) {
-                        self.bytes -= gone.bytes();
-                    }
-
+                if !record.answers(&row) {
+                    self.drop_record(key);
                     break;
                 }
 
@@ -362,8 +399,6 @@ impl Session {
                 if record.entries.len() < span {
                     break;
                 }
-
-                let before = rank(entry);
 
                 for (offset, (held, opened)) in entries[index..]
                     .iter_mut()
@@ -375,7 +410,7 @@ impl Session {
                     // changed under the outer one: it shows once that opens.
                     let covers = opened.fold.is_some() && held.fold.is_none();
 
-                    if rank(opened) > rank(held) || covers {
+                    if Level::of(opened) > Level::of(held) || covers {
                         *held = opened.clone();
 
                         if let Some(len) = held.fold_len() {
@@ -384,29 +419,12 @@ impl Session {
                     }
                 }
 
-                if entries.get(index).is_none_or(|now| rank(now) <= before) {
+                if entries
+                    .get(index)
+                    .is_none_or(|now| Level::of(now) <= before)
+                {
                     break;
                 }
-            }
-        }
-    }
-
-    /// Notes what the page of `entries` from `earlier` shows.
-    fn note(&mut self, earlier: u64, entries: &[Entry]) {
-        let end = earlier + entries.len() as u64;
-        self.shown.retain(|&at, _| at < earlier || at >= end);
-
-        for (&at, shown) in self.shown.range_mut(..earlier) {
-            if let Shown::Fold(fold) = shown
-                && at + u64::from(fold.len) > earlier
-            {
-                fold.len = u32::try_from(earlier - at).unwrap_or(u32::MAX);
-            }
-        }
-
-        for (offset, entry) in entries.iter().enumerate() {
-            if let Some(shown) = Shown::of(entry) {
-                self.shown.insert(earlier + offset as u64, shown);
             }
         }
     }
@@ -416,6 +434,8 @@ impl Session {
 #[derive(Debug)]
 pub(crate) struct Taken {
     pub(crate) key: SessionKey,
+    /// The window that asked, which has the answer.
+    pub(crate) window: String,
     pub(crate) at: u64,
     pub(crate) entries: Vec<Entry>,
 }
@@ -450,11 +470,16 @@ fn used<'a>(
 fn bound(sessions: &mut VecDeque<(SessionKey, Session)>) {
     let mut bytes: usize = sessions.iter().map(|(_, session)| session.bytes).sum();
 
-    while sessions.len() > MAX_SESSIONS || bytes > MAX_BYTES {
+    while sessions.len() > MAX_SESSIONS || (bytes > MAX_BYTES && sessions.len() > 1) {
         let Some((_, oldest)) = sessions.pop_front() else {
             break;
         };
         bytes -= oldest.bytes;
+    }
+
+    // The session in use alone is too much.
+    if let Some((_, session)) = sessions.back_mut() {
+        session.trim(MAX_BYTES);
     }
 }
 
@@ -462,12 +487,6 @@ impl Opened {
     /// Keeps `entries`, one a position from `at`, as what opening `fold`, or
     /// the call there, gave.
     pub(crate) fn take(&self, key: &SessionKey, fold: Option<Fold>, at: u64, entries: Vec<Entry>) {
-        let level = match &fold {
-            Some(fold) if fold.kind == FoldKind::Turn => Level::Turn,
-            Some(_) => Level::Run,
-            None => Level::Call,
-        };
-        let record = Record { fold, entries };
         let mut sessions = lock(&self.sessions);
 
         if used(&mut sessions, key).is_none() {
@@ -475,11 +494,7 @@ impl Opened {
         }
 
         if let Some((_, session)) = sessions.back_mut() {
-            session.bytes += record.bytes();
-
-            if let Some(old) = session.records.insert((at, level), record) {
-                session.bytes -= old.bytes();
-            }
+            session.keep(fold, at, entries);
         }
 
         bound(&mut sessions);
@@ -490,7 +505,7 @@ impl Opened {
         let kept = used(&mut lock(&self.sessions), key).is_some_and(|session| {
             session
                 .records
-                .get(&(at, Level::Call))
+                .get(&(at, Level::Slim))
                 .is_some_and(|record| record.entries.first() == Some(entry))
         });
 
@@ -499,25 +514,38 @@ impl Opened {
         }
     }
 
+    /// The entries `row` at `at` gave when it was opened before.
+    pub(crate) fn held(&self, key: &SessionKey, at: u64, row: &Row) -> Option<Vec<Entry>> {
+        let mut sessions = lock(&self.sessions);
+        let session = used(&mut sessions, key)?;
+        let record = session.records.get(&(at, Level::opening(row.fold())))?;
+        let len = usize::try_from(row.len()).ok()?;
+
+        if !record.answers(row) {
+            return None;
+        }
+
+        let mut entries = record.entries.get(..len)?.to_vec();
+
+        for (offset, entry) in entries.iter_mut().enumerate() {
+            if let Some(inner) = entry.fold_len() {
+                entry.set_fold_len(inner.min(len - offset));
+            }
+        }
+
+        Some(entries)
+    }
+
     /// Puts what was opened back over less detailed entries of a page, the
-    /// first of them at `earlier`, and notes what the page still folds.
+    /// first of them at `earlier`.
     pub(crate) fn apply(&self, key: &SessionKey, earlier: u64, entries: &mut [Entry]) {
         let mut sessions = lock(&self.sessions);
 
-        if used(&mut sessions, key).is_none() {
-            if entries.iter().all(|entry| Shown::of(entry).is_none()) {
-                return;
-            }
-
-            sessions.push_back((key.clone(), Session::default()));
-        }
-
-        if let Some((_, session)) = sessions.back_mut() {
+        if let Some(session) = used(&mut sessions, key)
+            && !session.records.is_empty()
+        {
             session.raise(earlier, entries);
-            session.note(earlier, entries);
         }
-
-        bound(&mut sessions);
     }
 
     /// A page as the node read it at `Detail::Turns`, one entry a position,
@@ -528,13 +556,7 @@ impl Opened {
         entries
     }
 
-    /// What the window was last shown at `at`.
-    pub(crate) fn shown(&self, key: &SessionKey, at: u64) -> Option<Shown> {
-        let mut sessions = lock(&self.sessions);
-        used(&mut sessions, key)?.shown.get(&at).cloned()
-    }
-
-    /// Tells the session's follows what was opened, so the disk copy has it.
+    /// Tells the session's follows what was opened.
     pub(crate) fn tell(&self, taken: Taken) {
         // With no follow there is no copy to keep.
         let _ = self.taken.send(Arc::new(taken));
@@ -550,24 +572,35 @@ impl Opened {
     }
 }
 
-/// Reads what `shown` at `at` stands for, one entry a position. A node that
-/// cannot answer for those positions gives none.
+/// Reads what `row` at `at` stands for, one entry a position, each page
+/// within its own time. A node that cannot answer for those positions gives
+/// none.
 pub(crate) async fn read(
     fleet: &Fleet,
     machine: EndpointId,
     session: &SessionId,
     at: u64,
-    shown: &Shown,
+    row: &Row,
 ) -> Result<Vec<Entry>> {
-    let client: PeerClient = fleet.client(machine).await?;
-    let (len, detail) = shown.read();
-    let mut before = at.saturating_add(len);
+    let step = "opening the steps";
+    let connect = fleet.client(machine);
+    let client: PeerClient = fleet
+        .asked(machine, session, step, READ_LIMIT, connect)
+        .await?;
+    let detail = Level::opening(row.fold()).behind();
+    let mut before = at.saturating_add(row.len());
     let mut pages = Vec::new();
 
     while before > at {
         let last = u32::try_from((before - at).min(PAGE)).unwrap_or(u32::MAX);
-        let page =
-            sessions::transcript_before(&client, session, last, true, Some(before), detail).await?;
+        let asked = async {
+            let page =
+                sessions::transcript_before(&client, session, last, true, Some(before), detail);
+            Ok(page.await?)
+        };
+        let page = fleet
+            .asked(machine, session, step, READ_LIMIT, asked)
+            .await?;
         let earlier = u64::from(page.earlier);
         let entries = unfold(page.entries);
 

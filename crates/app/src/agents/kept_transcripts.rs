@@ -43,6 +43,14 @@ pub struct KeptTranscript {
     /// Where the page ends, for `agent_follow`'s `after`; `None` for a page not read by
     /// following.
     pub(crate) cursor: Option<SessionCursor>,
+    /// Every entry of the page is whole, as in pages of apps from before
+    /// folds.
+    #[serde(default = "whole")]
+    pub(crate) whole: bool,
+}
+
+fn whole() -> bool {
+    true
 }
 
 /// One session, as the commands name it.
@@ -93,6 +101,15 @@ impl KeptTranscripts {
     /// The page and cursor kept for `key`, or `None`.
     pub async fn read(&self, key: SessionKey) -> Result<Option<KeptTranscript>> {
         self.ask(move |store| store.read(&key)).await
+    }
+
+    /// Removes `dir`, where an older app kept its pages.
+    pub(crate) fn remove_old(&self, dir: PathBuf) {
+        self.send(move |_| match fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => log::warn!("removing {}: {e}", dir.display()),
+        });
     }
 
     /// Drops what was kept of `key` for good.

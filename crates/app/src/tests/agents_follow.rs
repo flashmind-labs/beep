@@ -1,5 +1,5 @@
 use super::*;
-use crate::agents::{kept_transcripts::KeptTranscript, opened::Shown, sessions::EntryRow};
+use crate::agents::{kept_transcripts::KeptTranscript, sessions::EntryRow};
 use beep_proto::{AgentToolCall, Fold, FoldKind, node::agent::ExternalSession};
 use serde_json::{Value, json};
 
@@ -104,9 +104,7 @@ async fn what_was_opened_survives() {
     let page = unfold(folded());
     state.record_snapshot(&snapshot(page.clone(), 0, false), true, None);
 
-    let mut shown = page.clone();
-    opened.apply(&key, 0, &mut shown);
-    let turn = opened.shown(&key, 1).unwrap().fold().cloned();
+    let turn = folded().swap_remove(1).fold;
     let steps = unfold(vec![
         fold(FoldKind::Run, 2, 11),
         said(EntryKind::Agent, "halfway"),
@@ -156,12 +154,12 @@ async fn what_was_opened_survives() {
     let dir = tempfile::tempdir().unwrap();
     let kept = Arc::new(KeptTranscripts::new(dir.path().to_owned()));
     let folded_page = json!({ "earlier": 0, "entries": rows(&page) });
-    assert_eq!(Shown::in_page(&folded_page, 1), Shown::of(&folded()[1]));
     kept.keep(
         key.clone(),
         KeptTranscript {
             page: folded_page,
             cursor: Some(snapshot(page.clone(), 0, false).cursor),
+            whole: false,
         },
     );
     let mut keeper = Keeper::new(kept.clone(), key.clone());
@@ -182,18 +180,4 @@ async fn what_was_opened_survives() {
         opened.apply(&key, 2, &mut page);
         assert_eq!(page, [tool(now, None)]);
     }
-}
-
-#[test]
-fn opening_a_moved_call_is_refused() {
-    let call = Shown::Call(12);
-    assert!(call.answered_by(&[tool(12, Some("body"))]));
-    assert!(!call.answered_by(&[tool(99, Some("body"))]));
-    assert!(!call.answered_by(&[]));
-    assert!(!Shown::Call(0).answered_by(&[tool(0, Some("body"))]));
-
-    let run = Shown::Fold(fold(FoldKind::Run, 2, 11).fold.unwrap());
-    assert!(run.answered_by(&[tool(11, None), tool(12, None)]));
-    assert!(!run.answered_by(&[tool(99, None), tool(12, None)]));
-    assert!(!run.answered_by(&[tool(11, None)]));
 }

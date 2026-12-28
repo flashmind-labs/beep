@@ -441,7 +441,7 @@ commands! {
     agents::sessions::agent_delete(app, fleet, machine_id, agent, session) async,
     agents::sessions::agent_view(app, window, fleet, shown, machine_id, agent, session, opened, last, before, full) async,
     agents::sessions::agent_older(fleet, opened, machine_id, agent, session, last, before, full) async,
-    agents::sessions::agent_open(fleet, opened, kept, machine_id, agent, session, at) async,
+    agents::sessions::agent_open(window, fleet, opened, machine_id, agent, session, at, row) async,
     agents::sessions::session_folder_here(fleet, machine_id, cwd) async,
     agents::sessions::agent_device(fleet, machine_id, agent, session) async,
     agents::sessions::agent_modes(fleet, machine_id, agent, session) async,

@@ -25,6 +25,8 @@ const MIN_KEPT_ENTRIES: u64 = 1000;
 pub(super) struct Held {
     pub(super) page: Value,
     pub(super) cursor: SessionCursor,
+    /// Every entry of it is whole.
+    pub(super) whole: bool,
 }
 
 pub(super) struct Keeper {
@@ -51,7 +53,7 @@ impl Keeper {
     }
 
     /// Joins `pushed` to what changed and writes the page if due at `now`.
-    pub(super) async fn take(&mut self, pushed: &Pushed, now: Instant) {
+    pub(super) async fn take(&mut self, pushed: &Pushed, whole: bool, now: Instant) {
         let append = matches!(pushed.kind, UpdateKind::Delta) || pushed.resumed;
 
         // A follow going on from the webview's cursor joins the page kept before.
@@ -73,6 +75,7 @@ impl Keeper {
             append,
             page,
             &pushed.cursor,
+            whole,
             MIN_KEPT_ENTRIES,
         );
         self.dirty = self.held.is_some();
@@ -96,7 +99,12 @@ impl Keeper {
             Ok(Some(KeptTranscript {
                 page,
                 cursor: Some(cursor),
-            })) => Some(Held { page, cursor }),
+                whole,
+            })) => Some(Held {
+                page,
+                cursor,
+                whole,
+            }),
             Ok(_) => None,
             Err(e) => {
                 log::warn!("reading the kept transcript: {e}");
@@ -137,6 +145,7 @@ impl Keeper {
             KeptTranscript {
                 page: held.page.clone(),
                 cursor: Some(held.cursor.clone()),
+                whole: held.whole,
             },
         );
         self.written = Some(now);
@@ -178,6 +187,7 @@ pub(super) fn join_with_window(
     append: bool,
     mut page: Value,
     cursor: &SessionCursor,
+    whole: bool,
     min_window: u64,
 ) -> Option<Held> {
     let at = page.get("earlier")?.as_u64()?;
@@ -189,8 +199,11 @@ pub(super) fn join_with_window(
         return None;
     }
 
+    let mut whole = whole;
     let (mut entries, earlier) = if append {
-        let mut held = held?.page;
+        let held = held?;
+        whole &= held.whole;
+        let mut held = held.page;
         let from = held.get("earlier")?.as_u64()?;
         let Value::Array(mut entries) = held.get_mut("entries")?.take() else {
             return None;
@@ -232,5 +245,6 @@ pub(super) fn join_with_window(
     Some(Held {
         page,
         cursor: cursor.clone(),
+        whole,
     })
 }

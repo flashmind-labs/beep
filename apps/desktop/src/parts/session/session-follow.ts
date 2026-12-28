@@ -27,6 +27,7 @@ import { drawAgentHeading } from "./session-head.tsx";
 import { stopPending } from "../../stores/agents/agentqueue.ts";
 import { continueAfterTurn } from "./continue-here.ts";
 
+import { homeDataChanged } from "../../stores/center/state.ts";
 import { onShownChange, paneShown, visibilitySnapshot } from "../../ui/active.ts";
 import { onPhone } from "../../ui/platform.ts";
 import { publishTurn } from "../../stores/plugins/plugins-state.ts";
@@ -40,11 +41,19 @@ interface FeedUpdate extends TranscriptUpdate<AgentPage> {
 const activityOf = (s: AgentRow): Activity =>
   s.question || s.status === "asking" ? "asking" : AGENT_ACTIVE.has(s.status) ? "running" : "idle";
 
+/// What each follow asked for. A manager's chat is known only once the sessions and projects
+/// are read, so one followed before then holds folds.
+const followedAs = new Map<string, { o: OpenAgent; whole: boolean }>();
+
 /// Follows the open session and, off screen, those that run or ask, so they
 /// show at once when opened again. Off screen an update only joins its model.
 export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
   ...nativeFeed,
-  open: (o, id, receive) => nativeFeed.openWith(o, id, receive, viewRead(window.innerHeight), readsWhole(o)),
+  open: (o, id, receive) => {
+    const whole = readsWhole(o);
+    followedAs.set(transcriptKey(o), { o, whole });
+    return nativeFeed.openWith(o, id, receive, viewRead(window.innerHeight), whole);
+  },
   // What it said of its modes and tasks goes stale unless it is the open session, read again after a gap.
   unfollowed: o => { if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
   receive: (o, update) => {
@@ -164,6 +173,22 @@ function warmSessions(all: readonly AgentRow[]) {
   }
 }
 
+/// Follows again each session that is to be read at another detail than it was.
+function followAgain() {
+  for (const [key, { o, whole }] of followedAs) {
+    if (!feed.has(key)) followedAs.delete(key);
+    // A session not listed yet says nothing of what it is.
+    else if (sessions.some(s => s.machine_id === o.machine_id && s.id === o.session) && readsWhole(o) !== whole) {
+      // Nothing goes on from a page of the other detail.
+      transcripts.delete(key);
+      feed.drop(o);
+      if (isOpen(o)) void pollAgent(true);
+    }
+  }
+}
+
+sessionsRead.add(followAgain);
+homeDataChanged.follow(followAgain);
 sessionsRead.add(() => warmSessions(sessions));
 // A link that dropped closed the readers off screen: the next list warms them again.
 listen("reconnected", () => tried.clear());

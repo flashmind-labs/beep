@@ -7,7 +7,7 @@ use crate::{
     agents::{
         kept_folder::PastedImage,
         kept_transcripts::{AgentsShown, KeptTranscripts, SessionKey},
-        opened::{self, Opened, Shown, Taken},
+        opened::{self, Opened, Row, Taken},
         overlay::{overlaid, overlaid_rows},
         starts::{Start, Started, Starts, start_request},
         steering::DevicePick,
@@ -798,48 +798,51 @@ pub struct OpenedPage {
     entries: Vec<EntryRow>,
 }
 
-/// Loads what stands behind position `at`: a fold's entries or one call's
-/// body, and keeps it opened.
+/// Loads what stands behind the row the window shows at `at`: a fold's
+/// entries or one call's body, and keeps it opened.
+// The arguments are the fields of the window's `invoke` call.
+#[allow(clippy::too_many_arguments)]
 pub async fn agent_open(
+    window: View,
     fleet: State<Arc<Fleet>>,
     opened: State<Arc<Opened>>,
-    kept: State<Arc<KeptTranscripts>>,
     machine_id: String,
     agent: String,
     session: SessionId,
     at: u64,
+    row: Row,
 ) -> Result<OpenedPage, ViewError> {
     let key = SessionKey {
         machine_id,
         agent,
         session,
     };
-    // A page from before the app started is known by its disk copy.
-    let shown = match opened.shown(&key, at) {
-        Some(shown) => shown,
-        None => kept
-            .read(key.clone())
-            .await?
-            .and_then(|kept| Shown::in_page(&kept.page, at))
-            .ok_or(ViewError::Moved)?,
+    let mut entries = match opened.held(&key, at, &row) {
+        Some(entries) => entries,
+        None => {
+            let machine = fleet.machine(&key.machine_id)?;
+            let entries = opened::read(&fleet, machine, &key.session, at, &row).await?;
+
+            if !row.answered_by(&entries) {
+                return Err(ViewError::Moved);
+            }
+
+            opened.take(&key, row.fold().cloned(), at, entries.clone());
+            entries
+        }
     };
-    let machine = fleet.machine(&key.machine_id)?;
-    let read = opened::read(&fleet, machine, &key.session, at, &shown);
-    let mut entries = fleet
-        .asked(machine, &key.session, "opening the steps", READ_LIMIT, read)
-        .await?;
 
-    if !shown.answered_by(&entries) {
-        return Err(ViewError::Moved);
-    }
-
-    opened.take(&key, shown.fold().cloned(), at, entries.clone());
     opened.apply(&key, at, &mut entries);
     let rows = beep_mesh::machine::entries_for(entries.clone(), true)
         .into_iter()
         .map(EntryRow::from)
         .collect();
-    opened.tell(Taken { key, at, entries });
+    opened.tell(Taken {
+        key,
+        window: window.label().to_owned(),
+        at,
+        entries,
+    });
 
     Ok(OpenedPage { at, entries: rows })
 }

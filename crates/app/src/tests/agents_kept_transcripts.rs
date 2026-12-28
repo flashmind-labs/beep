@@ -15,6 +15,7 @@ fn key(session: &str) -> SessionKey {
 
 fn page(text: &str) -> KeptTranscript {
     KeptTranscript {
+        whole: true,
         page: json!({"entries": [{"kind": "user", "text": text}], "earlier": 0}),
         cursor: Some(SessionCursor {
             start: 0,

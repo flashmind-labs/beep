@@ -369,6 +369,21 @@ pub async fn agent_follow(
         // A hidden window hears nothing until it shows again.
         let mut window_shown = app.state::<OnScreen>().watch(window.label());
         let initial_shown = watched::read(&on_screen, |shown| *shown) && !hidden(&window_shown);
+        let followed = SessionKey {
+            machine_id: machine_id.clone(),
+            agent: agent.clone(),
+            session: session.clone(),
+        };
+        let kept = app.state::<Arc<KeptTranscripts>>().inner().clone();
+        // A reader of whole entries cannot go on from a page that is not: it
+        // reads anew.
+        let after = match after {
+            Some(after) if detail == Detail::Full => {
+                let page = kept.read(followed.clone()).await?;
+                page.is_none_or(|page| page.whole).then_some(after)
+            }
+            after => after,
+        };
         let request = FollowSession {
             agent: Into::<AgentSlug>::into(agent),
             session: Into::<SessionId>::into(session.clone()),
@@ -389,15 +404,7 @@ pub async fn agent_follow(
         let mut follow_state = FollowState::default();
         let mut node_controls = false;
         let mut sent_shown = initial_shown;
-        let followed = SessionKey {
-            machine_id: machine_id.clone(),
-            agent: request.agent.as_ref().to_owned(),
-            session: session.clone(),
-        };
-        let mut keeper = Keeper::new(
-            app.state::<Arc<KeptTranscripts>>().inner().clone(),
-            followed.clone(),
-        );
+        let mut keeper = Keeper::new(kept, followed.clone());
         let mut retried = false;
         let mut waiting_for_page = Some(started);
         let mut watching = true;
@@ -581,15 +588,23 @@ pub async fn agent_follow(
                 }
                 Woke::Told(taken) => {
                     // A reader of whole entries holds more than was opened.
-                    let Some(taken) =
-                        taken.filter(|taken| detail != Detail::Full && taken.key == followed)
-                    else {
+                    if detail == Detail::Full {
                         continue;
+                    }
+
+                    let from = match taken {
+                        Some(taken) if taken.key != followed => continue,
+                        // This window has the answer: only the disk copy is due.
+                        Some(taken) if taken.window == window.label() => {
+                            keeper.open(taken.at, &taken.entries, Instant::now()).await;
+                            continue;
+                        }
+                        // Every other window shows it open too.
+                        Some(taken) => taken.at,
+                        // Some were missed: all it holds goes again.
+                        None => follow_state.earlier,
                     };
-                    keeper.open(taken.at, &taken.entries, Instant::now()).await;
-                    // Every window that follows the session shows it open, so
-                    // none opens the fold it already replaced.
-                    let Some(snapshot) = follow_state.holding(taken.at) else {
+                    let Some(snapshot) = follow_state.holding(from) else {
                         continue;
                     };
 
@@ -756,7 +771,8 @@ pub async fn agent_follow(
                 tasks,
             };
 
-            keeper.take(&pushed, Instant::now()).await;
+            let whole = follow_state.detail == Detail::Full;
+            keeper.take(&pushed, whole, Instant::now()).await;
 
             for pushed in pace.push(pushed, shown, Instant::now()) {
                 on_event.send(pushed.into())?;
