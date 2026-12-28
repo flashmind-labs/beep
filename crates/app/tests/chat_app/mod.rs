@@ -58,6 +58,7 @@ pub async fn started(root: &Path) -> (App, Arc<Fleet>, View, Running) {
             voice: false,
             reports: false,
             login_sessions: false,
+            assistants: false,
             auto_projects: false,
         },
         preview_origin: "https://beep.example.com/preview/".into(),
