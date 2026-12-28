@@ -254,7 +254,21 @@ async fn one_session_cannot_be_taken_over_twice() {
 #[cfg(unix)]
 #[tokio::test]
 async fn resumed_claude_reads_native_history_before_a_partial_replay() {
-    use beep_proto::node::agent::EntryKind;
+    use crate::logs::claude::transcript::replay_start;
+    use crate::logs::window::of_call;
+    use beep_proto::node::agent::{Entry, EntryKind};
+
+    // A Codex, pi or flsh file keeps only the hash of a call, which gives
+    // the replay nothing to line up on.
+    let said = |kind, text: &str| Entry::new(kind, text.into());
+    let file = [
+        said(EntryKind::User, "Tidy the README"),
+        of_call(said(EntryKind::Tool, "read: README.md"), "c1"),
+        said(EntryKind::Agent, "It is tidy now"),
+    ];
+    let replay = [file[0].clone(), file[2].clone()];
+    let start = replay_start(&file, &replay);
+    assert_eq!((start.at, start.guessed), (0, false));
 
     for compacted in [false, true] {
         let root = tempfile::tempdir().unwrap();

@@ -3,13 +3,19 @@
 
 use super::orders::choose;
 use super::*;
+use crate::agents::continuation::write_history;
 use crate::agents::tests::script;
+use crate::logs::claude::transcript::Digest;
+use crate::logs::found::agy::{self, Call, Reply, ReplyStep};
+use crate::logs::found::{Agent, Memos, Stores};
 use beep_proto::ModelId;
 use beep_proto::Upload;
 use beep_proto::node::agent::AnswerOption;
-use beep_proto::node::agent::{OptionKind, TaskState};
+use beep_proto::node::agent::{Entry, OptionKind, TaskState};
 use beep_proto::watched;
-use serde_json::Value;
+use prost::Message;
+use serde_json::{Value, json};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -230,6 +236,79 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$promp
 while read -r line; do log "$1"; reply '{"stopReason":"end_turn"}'; done
 "#;
 
+/// The hash each harness's file reader gives a made-up call `id`, as each
+/// harness writes a call in its file.
+fn read_from_files(root: &Path, id: &str) -> Vec<(&'static str, Option<u32>)> {
+    let call = |entries: &[Entry]| {
+        entries
+            .iter()
+            .find_map(|entry| Some(entry.tool.as_ref()?.call))
+    };
+    let claude = json!({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "ls"}}]}});
+    let mut read = vec![("claude", call(&Digest::read(&claude.to_string()).entries))];
+
+    let lines = [
+        (
+            Agent::Codex,
+            json!({"type": "response_item", "payload": {"type": "function_call",
+                "name": "exec_command", "arguments": r#"{"cmd":"ls"}"#, "call_id": id}}),
+        ),
+        (
+            Agent::Pi,
+            json!({"type": "message", "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "id": id, "name": "bash", "arguments": {"command": "ls"}}]}}),
+        ),
+        (
+            Agent::Flsh,
+            json!({"type": "assistant", "message": {"content": "", "toolCalls": [
+                {"id": id, "name": "bash", "arguments": {"command": "ls"}}]}}),
+        ),
+    ];
+    let said = [Entry::new(EntryKind::User, "go".into())];
+    let [codex, pi, flsh] = ["codex", "pi", "flsh"].map(|name| root.join(name));
+    let stores = Stores::at(Some(&codex), Some(&pi), Some(&flsh));
+
+    for ((agent, line), folder) in lines.into_iter().zip([&codex, &pi, &flsh]) {
+        let (session, file) = write_history(agent, folder, root, &said).unwrap();
+        let mut out = std::fs::File::options().append(true).open(&file).unwrap();
+        writeln!(out, "{line}").unwrap();
+        let entries = stores
+            .transcript(&session, 10, None)
+            .unwrap()
+            .unwrap()
+            .entries;
+        read.push((agent.into(), call(&entries)));
+    }
+
+    let database = root.join("agy.db");
+    let step = ReplyStep {
+        reply: Some(Reply {
+            calls: vec![Call {
+                id: id.to_owned(),
+                name: "run_command".to_owned(),
+                args: r#"{"CommandLine":"ls"}"#.to_owned(),
+            }],
+            ..Reply::default()
+        }),
+    };
+    let conn = rusqlite::Connection::open(&database).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+         step_payload BLOB);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO steps VALUES (0, 15, 3, ?1)",
+        [step.encode_to_vec()],
+    )
+    .unwrap();
+    let log = agy::transcript(&database, &Memos::default()).unwrap();
+    read.push(("agy", call(&log.entries)));
+
+    read
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_steer_goes_after_one_tool_finishes_despite_a_background_server() {
@@ -276,6 +355,11 @@ async fn a_steer_goes_after_one_tool_finishes_despite_a_background_server() {
         calls,
         ["server", "t1"].map(crate::logs::tool_details::call_hash)
     );
+
+    for (harness, call) in read_from_files(&dir.join("stores"), "t1") {
+        assert_eq!(call, Some(calls[1]), "{harness}");
+    }
+
     // Nothing goes while the tool call runs.
     let methods = |log: &Path| -> Vec<String> {
         sent(log)

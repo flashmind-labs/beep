@@ -99,7 +99,7 @@ fn prompt_history(entries: &[Entry]) -> String {
     context
 }
 
-fn write_history(
+pub(super) fn write_history(
     agent: Agent,
     root: &Path,
     cwd: &Path,

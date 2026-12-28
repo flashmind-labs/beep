@@ -893,6 +893,7 @@ fn subsequence_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let mut native: Vec<(usize, Anchor)> = entries
         .iter()
         .enumerate()
+        .filter(|(_, entry)| !skipped(entry))
         .filter_map(|(at, entry)| {
             let item = anchor(entry)?;
             let hits = if item.is_fuzzy() {
@@ -965,6 +966,7 @@ fn short_tail_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let native: Vec<_> = entries
         .iter()
         .enumerate()
+        .filter(|(_, entry)| !skipped(entry))
         .filter_map(|(at, entry)| Some((at, anchor(entry)?)))
         .collect();
     let leading = leading_skipped(replay, skipped);
@@ -1012,6 +1014,7 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let native: Vec<_> = entries
         .iter()
         .enumerate()
+        .filter(|(_, entry)| !skipped(entry))
         .filter_map(|(at, entry)| Some((at, anchor(entry)?)))
         .collect();
 
@@ -1253,9 +1256,10 @@ fn anchor(entry: &Entry) -> Option<Anchor> {
                 truncated: entry.text.len() >= MAX_ENTRY,
             })
         }
-        EntryKind::Tool => {
-            detailed(entry).map(|tool| Anchor::Tool(tool.name.clone(), tool.input.clone()))
-        }
+        EntryKind::Tool => entry
+            .tool
+            .as_ref()
+            .map(|tool| Anchor::Tool(tool.name.clone(), tool.input.clone())),
         EntryKind::Compacted => Some(Anchor::Compacted(
             entry
                 .text

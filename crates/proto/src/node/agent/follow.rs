@@ -40,7 +40,9 @@ pub enum Detail {
     Slim,
     /// `Slim`, and each run of tools and thoughts is one fold.
     Runs,
-    /// `Runs`, and the steps of a finished turn are one fold.
+    /// `Runs`, and the steps of a finished turn are one fold. A level
+    /// from a newer app reads as this one.
+    #[serde(other)]
     Turns,
 }
 

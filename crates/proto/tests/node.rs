@@ -488,6 +488,21 @@ mod agent {
             });
             assert_eq!(got.entries, [old_entry(), old_entry()]);
             assert!(got.controls);
+            let got: SessionSnapshot = read(&SessionSnapshot {
+                source: source(),
+                entries: vec![entry()],
+                earlier: 4,
+                cursor: cursor(),
+                resumed: true,
+                controls: true,
+                detail: Detail::Runs,
+            });
+            assert_eq!((got.detail, got.entries), (Detail::Runs, vec![entry()]));
+            #[derive(Serialize)]
+            enum NewerDetail {
+                Outline,
+            }
+            assert_eq!(read::<Detail>(&NewerDetail::Outline), Detail::Turns);
             let got: OldPatch = read(&SessionPatch {
                 source: Some(source()),
                 cursor: cursor(),

@@ -210,7 +210,7 @@ impl AgyTranscript {
     }
 }
 
-pub(super) fn transcript(database: &Path, memos: &Memos) -> rusqlite::Result<Arc<AgyTranscript>> {
+pub(crate) fn transcript(database: &Path, memos: &Memos) -> rusqlite::Result<Arc<AgyTranscript>> {
     memos
         .agy_logs
         .read_database(database, || read_transcript(database).map(Arc::new))

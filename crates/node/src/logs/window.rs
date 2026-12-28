@@ -162,15 +162,14 @@ pub(crate) fn entry(kind: EntryKind, text: &str) -> Option<Entry> {
 }
 
 /// `entry` for the call the agent names `id`.
-pub(crate) fn of_call(entry: Entry, id: &str) -> Entry {
+pub(crate) fn of_call(mut entry: Entry, id: &str) -> Entry {
     let call = tool_details::call_hash(id);
-    Entry {
-        tool: (call != 0).then(|| AgentToolCall {
-            call,
-            ..AgentToolCall::default()
-        }),
-        ..entry
+
+    if call != 0 {
+        entry.tool.get_or_insert_with(AgentToolCall::default).call = call;
     }
+
+    entry
 }
 
 /// The prefix of a `start_agent` call's entry text.

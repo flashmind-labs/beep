@@ -377,8 +377,8 @@ pub(crate) struct Summaries {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct AgyTranscript {
-    pub(super) entries: Vec<beep_proto::node::agent::Entry>,
+pub(crate) struct AgyTranscript {
+    pub(crate) entries: Vec<beep_proto::node::agent::Entry>,
     pub(super) spawns: HashMap<String, AgySpawn>,
 }
 
