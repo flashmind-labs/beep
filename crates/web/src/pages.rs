@@ -50,13 +50,15 @@ const WRONG_HOST: &str = "<!doctype html><title>Beep</title><h1>This address is 
     <code>https://beep.example.com</code>. For plain HTTP on your own network, set \
     <code>BEEP_WEB_ALLOW_HTTP=1</code>.</p>";
 
-pub(crate) fn router(web: Web) -> Router {
+/// The pages' routes, with `more` of them inside the same guard.
+pub(crate) fn router(web: Web, more: Router<Web>) -> Router {
     let api = Router::new()
         .route("/api/setup", post(setup))
         .route("/api/login", get(login_state).post(login))
         .route("/api/logout", post(logout))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}", delete(end_session))
+        .merge(more)
         .layer(middleware::from_fn(whole_body));
 
     Router::new()
@@ -70,7 +72,7 @@ pub(crate) fn router(web: Web) -> Router {
 }
 
 /// The one value of header `name`.
-fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
+pub(crate) fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
 
@@ -105,8 +107,8 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
     let site = site(&web, request.headers());
 
     let secure = site.as_ref().is_some_and(|site| site.secure);
-    let mut response = match site {
-        None => (StatusCode::MISDIRECTED_REQUEST, Html(WRONG_HOST)).into_response(),
+    let response = match site {
+        None => wrong_host(),
         Some(site)
             if checked && single(request.headers(), header::ORIGIN) != Some(&*site.origin) =>
         {
@@ -121,6 +123,15 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
         }
     };
 
+    headed(response, secure, framed)
+}
+
+pub(crate) fn wrong_host() -> Response {
+    (StatusCode::MISDIRECTED_REQUEST, Html(WRONG_HOST)).into_response()
+}
+
+/// `response` with the headers every answer has, for one that came over HTTPS if `secure`.
+pub(crate) fn headed(mut response: Response, secure: bool, framed: bool) -> Response {
     // A browser that came over HTTPS stays on it.
     if secure {
         response.headers_mut().insert(
@@ -134,7 +145,7 @@ async fn guard(State(web): State<Web>, mut request: Request, next: Next) -> Resp
 
 /// Reads the body before the handler, so a stalled one does not hold its connection. The
 /// handler has no time limit: what it changed must still be answered.
-async fn whole_body(request: Request, next: Next) -> Response {
+pub(crate) async fn whole_body(request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     match timeout(BODY_WITHIN, to_bytes(body, API_LIMIT)).await {
         Ok(Ok(body)) => next.run(Request::from_parts(parts, Body::from(body))).await,
@@ -192,17 +203,17 @@ fn session_cookie(token: &SecretString, site: &Site) -> HeaderValue {
     set_cookie(SESSION, token.expose_secret(), "/", seconds, site)
 }
 
-fn refused(status: StatusCode, error: &str) -> Response {
+pub(crate) fn refused(status: StatusCode, error: &str) -> Response {
     let body = serde_json::json!({ "error": error });
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-fn internal(e: impl std::fmt::Display) -> Response {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Response {
     log::error!("login: {e}");
     refused(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.")
 }
 
-fn refusal(refusal: Refusal) -> Response {
+pub(crate) fn refusal(refusal: Refusal) -> Response {
     match refusal {
         Refusal::Wait { left, .. } => {
             let seconds = left.as_millis().div_ceil(1000);
@@ -273,7 +284,7 @@ pub(crate) async fn logged_in(
 }
 
 /// A page of the built files.
-async fn page(web: &Web, name: &str) -> Response {
+pub(crate) async fn page(web: &Web, name: &str) -> Response {
     match tokio::fs::read_to_string(web.config.assets.join(name)).await {
         Ok(html) => ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response(),
         Err(e) => internal(format!("reading {name}: {e}")),
@@ -461,7 +472,7 @@ type Noted = (Instant, u64);
 impl Refusals {
     /// Logs a refused attempt. A caller that keeps asking fills no log, and nothing it chose
     /// is in the line.
-    fn note(&self, what: &'static str, refusal: &Refusal, now: Instant) {
+    pub(crate) fn note(&self, what: &'static str, refusal: &Refusal, now: Instant) {
         if let Some(line) = self.line(what, refusal, now) {
             log::info!("{line}");
         }

@@ -195,7 +195,7 @@ fn assets(set: Option<String>, source: Option<PathBuf>) -> Result<PathBuf> {
         .context("set BEEP_WEB_ASSETS to the folder of the built pages")
 }
 
-fn is_loopback(host: &str) -> bool {
+pub(crate) fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host == "[::1]"
         || host

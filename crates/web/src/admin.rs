@@ -1,16 +1,21 @@
 //! `beep-web reset-login`: a second process tells the running server, over a socket in the
 //! data folder that only its owner reaches, so what is open closes at once.
 
-use crate::login::Store;
+use crate::{assistants::store as grants, login::Store};
 #[cfg(unix)]
-use crate::{login::Login, socket::Hub};
+use crate::{assistants::store::Grants, login::Login, socket::Hub};
 use anyhow::{Context, Result};
 use secrecy::SecretString;
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 #[cfg(unix)]
 use std::{fs::File, os::fd::AsRawFd};
 
 const DATABASE: &str = "login.sqlite";
+/// The folder of what the server keeps for its assistants.
+const ASSISTANTS: &str = "assistants";
 #[cfg(unix)]
 const SOCKET: &str = "admin.sock";
 #[cfg(unix)]
@@ -25,7 +30,25 @@ pub fn restored(data: &Path) -> Result<()> {
 
     let blobs = data.join("node").join("blobs");
 
-    beep_node::files::sync::mark_restored(&blobs, "BEEP_WEB_DATA")
+    beep_node::files::sync::mark_restored(&blobs, "BEEP_WEB_DATA")?;
+
+    // A backup holds grants that were revoked since.
+    if database(data).try_exists()? {
+        Store::open(&database(data), false)
+            .and_then(|store| grants::forget(&store))
+            .context("removing the assistants")?;
+    }
+    remove_assistants(data)
+}
+
+fn remove_assistants(data: &Path) -> Result<()> {
+    let folder = data.join(ASSISTANTS);
+    match fs::remove_dir_all(&folder) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", folder.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn database(data: &Path) -> PathBuf {
@@ -48,22 +71,33 @@ fn socket(data: &Path) -> std::io::Result<(PathBuf, Option<File>)> {
     Ok((path, Some(folder)))
 }
 
-/// Clears the login, and ends the sessions' pages.
+/// Clears the login and the assistants, and ends the sessions' pages.
 #[cfg(unix)]
-async fn reset_running(login: &Login, hub: &Hub) -> Result<SecretString> {
+async fn reset_running(
+    login: &Login,
+    hub: &Hub,
+    grants: Grants,
+    data: &Path,
+) -> Result<SecretString> {
     let (ended, code) = login
-        .with(|store| store.reset().map(|ended| (ended, store.setup_code())))
+        .with(move |store| {
+            let ended = store.reset()?;
+            grants.reset(store)?;
+
+            anyhow::Ok((ended, store.setup_code()))
+        })
         .await??;
     hub.end(ended);
+    remove_assistants(data)?;
 
     code.context("no setup code after a reset")
 }
 
 /// Answers `reset-login` while the server runs.
 #[cfg(unix)]
-pub(crate) fn listen(data: &Path, login: Login, hub: Hub) -> Result<()> {
+pub(crate) fn listen(data: &Path, login: Login, hub: Hub, grants: Grants) -> Result<()> {
     use secrecy::ExposeSecret;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::UnixListener,
@@ -75,6 +109,7 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub) -> Result<()> {
     let listener =
         UnixListener::bind(&path).with_context(|| format!("listening in {}", data.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let data = data.to_owned();
 
     tokio::spawn(async move {
         loop {
@@ -82,6 +117,7 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub) -> Result<()> {
                 return;
             };
             let (login, hub) = (login.clone(), hub.clone());
+            let (grants, data) = (grants.clone(), data.clone());
             tokio::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut asked = String::new();
@@ -94,7 +130,7 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub) -> Result<()> {
                     return;
                 }
 
-                match reset_running(&login, &hub).await {
+                match reset_running(&login, &hub, grants, &data).await {
                     Ok(code) => {
                         eprintln!("The login is reset. Setup code: {}", code.expose_secret());
                         let line = format!("{}\n", code.expose_secret());
@@ -137,8 +173,12 @@ pub async fn reset_login(data: &Path) -> Result<Option<SecretString>> {
     }
 
     Store::open(&database(data), false)
-        .and_then(|mut store| store.reset())
+        .and_then(|mut store| {
+            store.reset()?;
+            grants::forget(&store)
+        })
         .context("resetting the login")?;
+    remove_assistants(data)?;
 
     Ok(None)
 }

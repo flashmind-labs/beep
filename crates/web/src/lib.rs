@@ -3,6 +3,7 @@
 //! of its owner.
 
 mod admin;
+mod assistants;
 mod auto_add;
 pub mod config;
 mod host;
@@ -13,12 +14,14 @@ mod serve;
 mod socket;
 
 pub use admin::{reset_login, restored};
+pub use assistants::client_document_allowed;
 pub use auto_add::MIN_FREE;
 pub use config::Config;
 pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;
 
 use anyhow::{Context, Result, bail};
+use assistants::Assistants;
 use beep_app::{App, Running};
 use login::Login;
 use previews::Downloads;
@@ -46,6 +49,7 @@ pub(crate) struct Web {
     app: App,
     downloads: Downloads,
     refusals: Arc<pages::Refusals>,
+    assistants: Assistants,
 }
 
 /// Holds `data` for one server, for as long as the file is open: two would write one mesh.
@@ -134,7 +138,7 @@ impl Server {
         let held = hold(&config.data)?;
         let listener = bind(&config).await?;
         let (backend, running, asked) = host::start(&config).await?;
-        let mut server = Self::open(config, listener, backend, Some(running))?;
+        let mut server = Self::open(config, listener, backend, Some(running)).await?;
         server.held = Some(held);
         let web = &server.web;
         host::answer_events(
@@ -152,10 +156,10 @@ impl Server {
         let listener = bind(&config).await?;
         private_folder(&config.data)?;
 
-        Self::open(config, listener, backend, None)
+        Self::open(config, listener, backend, None).await
     }
 
-    fn open(
+    async fn open(
         config: Config,
         listener: TcpListener,
         backend: Backend,
@@ -166,12 +170,18 @@ impl Server {
             config.is_public(),
             config.limits.clock.clone(),
         )?;
+        let assistants = Assistants::open(login.clone()).await?;
         let app = backend.app.clone();
         let downloads = Downloads::new(host::saves(&config.data));
         let hub = socket::start(backend, login.clone());
         // Without it `reset-login` edits the database, which the server notices.
         #[cfg(unix)]
-        if let Err(e) = admin::listen(&config.data, login.clone(), hub.clone()) {
+        if let Err(e) = admin::listen(
+            &config.data,
+            login.clone(),
+            hub.clone(),
+            assistants.grants.clone(),
+        ) {
             log::warn!("`reset-login` cannot reach this server: {e:#}");
         }
 
@@ -185,6 +195,7 @@ impl Server {
                 app,
                 downloads,
                 refusals: Arc::default(),
+                assistants,
             },
             running,
             held: None,
@@ -207,8 +218,11 @@ impl Server {
         let limits = self.web.config.limits.clone();
         let hub = self.web.hub.clone();
         // Previews and downloads stand outside the pages' guard: their answers carry a
-        // sandbox in place of the app's policy.
-        let routes = pages::router(self.web.clone()).merge(previews::router(self.web));
+        // sandbox in place of the app's policy. So does what an assistant asks, which
+        // no browser sends.
+        let routes = pages::router(self.web.clone(), assistants::pages())
+            .merge(assistants::router(self.web.clone()))
+            .merge(previews::router(self.web));
         tokio::select! {
             () = serve::serve(self.listener, routes, &limits) => {}
             () = stop => {}

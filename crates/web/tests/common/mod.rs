@@ -3,6 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 mod clock;
+pub mod oauth;
 
 pub use clock::clocked;
 
@@ -27,9 +28,10 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::mpsc, sync::watch, time::timeout};
+use totp_rs::Secret;
 use yawc::{Frame, HttpRequest, OpCode, Options, TcpWebSocket, WebSocket, WebSocketError};
 
 pub const PASSWORD: &str = "correct horse battery";
@@ -224,6 +226,56 @@ pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits)
         app,
         noted,
     }
+}
+
+pub fn public() -> At {
+    At {
+        host: "beep.example.com".into(),
+        origin: PUBLIC.into(),
+    }
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs()
+}
+
+/// Sets up a public server, and returns the authenticator secret, the time of the code used
+/// and the answer.
+pub async fn set_up_public(test: &Test) -> (Vec<u8>, u64, Answer) {
+    let body = serde_json::json!({ "code": test.setup_code, "password": PASSWORD });
+    let enroll = test
+        .send(Method::POST, "/api/setup", &public(), "", Some(body))
+        .await;
+    assert_eq!(enroll.status, 200, "{enroll:?}");
+    let uri = enroll.body["uri"].as_str().expect("an address");
+    assert!(uri.starts_with("otpauth://totp/"), "{uri}");
+    assert!(
+        enroll.body["svg"]
+            .as_str()
+            .expect("a picture")
+            .contains("<svg")
+    );
+    let secret = uri
+        .split(['?', '&'])
+        .find_map(|pair| pair.strip_prefix("secret="))
+        .expect("a secret");
+    let secret = Secret::try_from_base32(secret)
+        .expect("base 32")
+        .as_bytes()
+        .to_vec();
+
+    let time = now();
+    let code = beep_web::login::code_at(&secret, time).expect("a code");
+    let body = serde_json::json!({ "code": test.setup_code, "password": PASSWORD, "totp": code });
+    let done = test
+        .send(Method::POST, "/api/setup", &public(), "", Some(body))
+        .await;
+    assert_eq!(done.status, 200, "{done:?}");
+
+    (secret, time, done)
 }
 
 /// What a browser sends: the address it asks, and that address's origin.

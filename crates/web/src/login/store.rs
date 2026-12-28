@@ -102,6 +102,8 @@ pub struct Store {
     strangers: Limit,
     devices: HashMap<Hash, Limit>,
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    /// The wall clock and `clock` when `clock` was set.
+    opened: (u64, Instant),
 }
 
 struct Account {
@@ -179,6 +181,7 @@ impl Store {
             strangers: Limit::default(),
             devices: HashMap::new(),
             clock: Arc::new(Instant::now),
+            opened: (now(), Instant::now()),
         };
 
         if store.account()?.is_none() {
@@ -190,6 +193,7 @@ impl Store {
 
     /// Counts the waits after wrong attempts by `clock`.
     pub(super) fn count_time_by(&mut self, clock: Arc<dyn Fn() -> Instant + Send + Sync>) {
+        self.opened = (now(), clock());
         self.clock = clock;
     }
 
@@ -301,6 +305,14 @@ impl Store {
     }
 
     pub fn login(&mut self, attempt: Attempt) -> Result<Granted, Refusal> {
+        self.confirm(&attempt)?;
+
+        Ok(self.grant(&attempt)?)
+    }
+
+    /// Checks a password, and a code where a login takes one, under the limits of a login.
+    /// A code is spent. No session is made.
+    pub(crate) fn confirm(&mut self, attempt: &Attempt) -> Result<(), Refusal> {
         // With no password there is nothing to guess, so nothing to count.
         let Some(account) = self.account()? else {
             return Err(Refusal::Wrong);
@@ -353,7 +365,18 @@ impl Store {
         }
         *self.limit(known) = Limit::default();
 
-        Ok(self.grant(&attempt)?)
+        Ok(())
+    }
+
+    pub(crate) fn db(&self) -> &Connection {
+        &self.db
+    }
+
+    /// The seconds since 1970, moved on by the clock a test moves.
+    pub(crate) fn time(&self) -> u64 {
+        let (at, since) = self.opened;
+
+        at + (self.clock)().saturating_duration_since(since).as_secs()
     }
 
     fn spent(&self, step: u64) -> Result<bool> {

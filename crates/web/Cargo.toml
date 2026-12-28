@@ -11,20 +11,23 @@ publish.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+base64.workspace = true
 beep-app.workspace = true
 beep-fleet.workspace = true
 # `cli` is on for a build of this crate alone and of the workspace alike: see `main`.
 beep-node = { workspace = true, features = ["cli"] }
-beep-proto = { workspace = true, features = ["logging"] }
+beep-proto = { workspace = true, features = ["https", "logging"] }
 bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
+hmac.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 log.workspace = true
 percent-encoding.workspace = true
 qrcode = { workspace = true, features = ["svg"] }
 rand.workspace = true
+reqwest.workspace = true
 rmp.workspace = true
 rusqlite.workspace = true
 secrecy = { workspace = true, features = ["serde"] }

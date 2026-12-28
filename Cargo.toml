@@ -85,6 +85,7 @@ gix = { version = "0.90", default-features = false }
 gix-revision = { version = "0.52", default-features = false, features = ["merge_base"] }
 heck = "0.5"
 hex = "0.4"
+hmac = "0.13"
 humantime = "2"
 http = "1"
 http-body-util = "0.1"

@@ -1,68 +1,14 @@
 mod common;
 
-use common::*;
+use common::{oauth::*, *};
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::{
-    sync::atomic::Ordering,
-    time::{SystemTime, UNIX_EPOCH},
-};
-use totp_rs::Secret;
-
-fn public() -> At {
-    At {
-        host: "beep.example.com".into(),
-        origin: PUBLIC.into(),
-    }
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after 1970")
-        .as_secs()
-}
+use std::sync::atomic::Ordering;
 
 async fn state(test: &Test, at: &At) -> Value {
     test.send(Method::GET, "/api/login", at, "", None)
         .await
         .body
-}
-
-/// Sets up a public server, and returns the authenticator secret, the time of the code used
-/// and the answer.
-async fn set_up_public(test: &Test) -> (Vec<u8>, u64, Answer) {
-    let body = json!({ "code": test.setup_code, "password": PASSWORD });
-    let enroll = test
-        .send(Method::POST, "/api/setup", &public(), "", Some(body))
-        .await;
-    assert_eq!(enroll.status, 200, "{enroll:?}");
-    let uri = enroll.body["uri"].as_str().expect("an address");
-    assert!(uri.starts_with("otpauth://totp/"), "{uri}");
-    assert!(
-        enroll.body["svg"]
-            .as_str()
-            .expect("a picture")
-            .contains("<svg")
-    );
-    let secret = uri
-        .split(['?', '&'])
-        .find_map(|pair| pair.strip_prefix("secret="))
-        .expect("a secret");
-    let secret = Secret::try_from_base32(secret)
-        .expect("base 32")
-        .as_bytes()
-        .to_vec();
-
-    let time = now();
-    let code = beep_web::login::code_at(&secret, time).expect("a code");
-    let body = json!({ "code": test.setup_code, "password": PASSWORD, "totp": code });
-    let done = test
-        .send(Method::POST, "/api/setup", &public(), "", Some(body))
-        .await;
-    assert_eq!(done.status, 200, "{done:?}");
-
-    (secret, time, done)
 }
 
 #[tokio::test]
@@ -363,7 +309,12 @@ async fn an_ended_session_closes_its_socket() {
     assert!(out.set_cookie("beep_session").contains("Max-Age=0"));
     assert_eq!(close_code(&mut two.socket).await, Some(4001));
 
-    // Reset from a second process.
+    // Reset from a second process. It ends every assistant too.
+    let (client, tokens) = test.assistant(&test.local(), &third).await;
+    let access = token_of(&tokens, "access_token");
+    assert_eq!(test.call_mcp(&test.local(), access).await, 501);
+    let kept = test.dir.path().join("data/assistants");
+    std::fs::create_dir(&kept).expect("made");
     let code = beep_web::reset_login(&test.dir.path().join("data"))
         .await
         .expect("reset")
@@ -372,12 +323,24 @@ async fn an_ended_session_closes_its_socket() {
     assert_eq!(test.connect(&test.local(), &third).await.err(), Some(401));
     assert_eq!(state(&test, &test.local()).await["setup"], true);
     assert_ne!(secrecy::ExposeSecret::expose_secret(&code), test.setup_code);
+    assert_eq!(test.call_mcp(&test.local(), access).await, 401);
+    let refreshed = test
+        .refresh(&test.local(), &client, token_of(&tokens, "refresh_token"))
+        .await;
+    assert_eq!(refreshed.body["error"], "invalid_grant");
+    assert!(!kept.exists());
 
     // Each page ended at once, without its minute.
     until(|| test.noted.closed.lock().expect("noted").len() == 3).await;
     for label in [&one.label, &two.label, &three.label] {
         assert!(test.app.view(label).is_none());
     }
+
+    // The client is gone with the key that signed it.
+    let code = secrecy::ExposeSecret::expose_secret(&code);
+    let session = test.set_up_with(code).await.cookie("beep_session");
+    let unknown = test.post("/api/authorize", &session, asking(&client)).await;
+    assert_eq!(unknown.status, 400, "{unknown:?}");
 }
 
 #[cfg(unix)]
