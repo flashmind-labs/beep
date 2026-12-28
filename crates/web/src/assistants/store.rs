@@ -123,6 +123,8 @@ pub(super) struct Listed {
 /// The grant an access token proves.
 pub(super) struct Proven {
     pub name: String,
+    /// The mesh the grant was given in.
+    pub mesh: String,
     pub access: Access,
     pub revoked: CancellationToken,
     pub calls: Calls,
@@ -487,7 +489,7 @@ impl Grants {
             let found = store
                 .db()
                 .query_row(
-                    "SELECT id, name, control, used, unused FROM assistant
+                    "SELECT id, name, control, used, unused, mesh FROM assistant
                      WHERE access_hash = ?1 AND access_until > ?2 AND resource = ?3",
                     params![hashed(token.expose_secret()), seconds(now), resource],
                     |row| {
@@ -497,11 +499,12 @@ impl Grants {
                             row.get::<_, bool>(2)?,
                             row.get::<_, i64>(3)?.cast_unsigned(),
                             row.get::<_, bool>(4)?,
+                            row.get::<_, String>(5)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((grant, name, control, used, unused)) = found else {
+            let Some((grant, name, control, used, unused, mesh)) = found else {
                 return Ok(None);
             };
             if unused || now >= used + NOTE_EVERY {
@@ -517,6 +520,7 @@ impl Grants {
 
             Ok(Some(Proven {
                 name,
+                mesh,
                 access: access_of(control),
                 revoked: live.revoked.clone(),
                 calls: live.calls.clone(),

@@ -21,6 +21,8 @@ use tokio_util::sync::CancellationToken;
 /// An assistant that proved itself, for one call.
 pub(crate) struct Assistant {
     pub name: String,
+    /// The mesh it was allowed in.
+    pub mesh: String,
     pub access: Access,
     /// Cancelled when the grant is revoked: the call ends then.
     pub revoked: CancellationToken,

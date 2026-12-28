@@ -46,11 +46,11 @@ export function WebAssistants() {
       <SettingRow title="Claude Code" note={<code className="dwrap">{command}</code>}><CopyButton text={command} /></SettingRow>
       {LOOPBACK.includes(location.hostname) && <div className="dlead">This address works on this computer only. A cloud assistant needs a public address.</div>}
     </Group>
-    <Group title="Connected">
+    {(rows.length > 0 || error) && <Group title="Connected">
       {rows.map(row => <SettingRow key={row.id} title={<bdi className="dwrap">{row.name}</bdi>} note={`${PERMISSION[row.access]} · Last used ${formatAgo(row.used * 1000, "since")}`}>
         <Button aria-label={`Revoke ${row.name}`} onClick={() => revoke(row.id)}>Revoke</Button>
       </SettingRow>)}
       {error && <div className="derr" role="alert">{error}</div>}
-    </Group>
+    </Group>}
   </>;
 }

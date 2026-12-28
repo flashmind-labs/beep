@@ -443,4 +443,26 @@ async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
     web.said("the Assistants device was removed from the mesh")
         .await;
     assert_eq!(web.browser.call_mcp(&at, &control).await, 401);
+
+    // `reset-login` with the server stopped cannot reach the mesh: the next start takes the
+    // companion out.
+    let last = web.assistant("read").await;
+    let (failed, machines) = tool(&web.browser, &last, "list_machines", json!({})).await;
+    assert!(!failed, "{machines}");
+    let assistants = |mesh: &Mesh| {
+        mesh.devices()
+            .iter()
+            .any(|status| status.device.name == "Assistants")
+    };
+    until(&desktop.mesh, assistants).await;
+    web.stop().await;
+    let mut reset = tokio::process::Command::from(program(&web.folders, web.folders.udp));
+    reset.arg("reset-login").kill_on_drop(true);
+    let reset = timeout(LIMIT, reset.output())
+        .await
+        .expect("in time")
+        .expect("it ran");
+    assert!(reset.status.success(), "{reset:?}");
+    web.spawn().await;
+    until(&desktop.mesh, |mesh| !assistants(mesh)).await;
 }

@@ -14,7 +14,7 @@ export function Field(props: { label: string; name: string; type?: string; autoC
 }
 
 const PERMISSIONS: readonly { access: Access; title: string; says: string }[] = [
-  { access: "read", title: "Read", says: "It can see your files, transcripts and logs, which can hold secrets." },
+  { access: "read", title: "Read", says: "It can see your files, git history, transcripts, logs, pull requests, issues and CI logs, which can hold secrets." },
   { access: "control", title: "Control", says: "The same as your login: it runs commands on every machine, this server included." },
 ];
 
@@ -77,7 +77,10 @@ export function Consent({ check }: { check(): void }) {
           ))}
         </fieldset>
         {access === "control" && <Field label="Password" name="password" type="password" autoComplete="current-password" />}
-        {access === "control" && asked.code && <Field label="Code from the authenticator app" name="code" autoComplete="one-time-code" />}
+        {access === "control" && asked.code && <>
+          <Field label="Code from the authenticator app" name="code" autoComplete="one-time-code" />
+          <p>Use a new code, not the one you logged in with.</p>
+        </>}
         {error && <p className="error" role="alert">{error}</p>}
         <button type="submit" disabled={busy}>Allow</button>
         <button type="button" className="secondary" disabled={busy} onClick={() => void answer(false, {})}>Deny</button>

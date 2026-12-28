@@ -29,6 +29,9 @@ use tokio_util::{
 const NAME: &str = "Assistants";
 /// The file in its folder that keeps its mesh and its id, a line each.
 const KEPT: &str = "kept";
+/// The file beside its folder that keeps the id of every companion that may be in a mesh, a
+/// line each. `reset-login` and `restored` remove the folder, and cannot reach the mesh.
+const MADE: &str = "assistants-companions";
 const TICKET_LIFE: Duration = Duration::from_secs(60);
 const JOIN_WITHIN: Duration = Duration::from_secs(30);
 /// How long a new connection waits to see a machine online.
@@ -37,8 +40,6 @@ const ONLINE_WITHIN: Duration = Duration::from_secs(5);
 const CLOSE_WITHIN: Duration = Duration::from_secs(5);
 /// A wait of a transport is 50 s: an answer comes before it.
 const ASK_WITHIN: Duration = Duration::from_secs(45);
-/// A call waits no longer than this for its tools.
-const LONGEST_WAIT: Duration = Duration::from_secs(50);
 
 /// The tools for one call. The companion closes once every one is dropped.
 pub(super) struct Lease {
@@ -149,7 +150,7 @@ struct Paired {
 impl Paired {
     fn new(companion: Companion) -> Self {
         Self {
-            tools: Tools::new(companion.clone()).with_longest_wait(LONGEST_WAIT),
+            tools: Tools::new(companion.clone()),
             companion,
             closing: CancellationToken::new(),
             lent: TaskTracker::new(),
@@ -194,6 +195,25 @@ fn kept(dir: &Path) -> Option<(String, EndpointId)> {
     let (mesh, id) = kept.split_once('\n')?;
 
     Some((mesh.to_owned(), id.trim().parse().ok()?))
+}
+
+/// The ids of the companions kept beside `dir`.
+fn made(dir: &Path) -> Vec<EndpointId> {
+    fs::read_to_string(dir.with_file_name(MADE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.parse().ok())
+        .collect()
+}
+
+/// Keeps `ids` as the companions beside `dir`, whole or not at all.
+fn keep_made(dir: &Path, ids: &[EndpointId]) -> Result<()> {
+    let file = dir.with_file_name(MADE);
+    let next = file.with_extension("next");
+    let lines: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    fs::write(&next, lines)
+        .and_then(|()| fs::rename(&next, &file))
+        .context("keeping the ids of the companions")
 }
 
 struct Owner {
@@ -272,7 +292,10 @@ impl Owner {
                 log::error!("removing the companion of the assistants: {e:#}");
             }
             log::info!("{why}: every assistant is revoked");
-        } else if !self.opened && kept.is_some() && !grants.is_empty() {
+            return;
+        }
+        self.sweep().await;
+        if !self.opened && kept.is_some() && !grants.is_empty() {
             self.opened = true;
             if let Err(e) = self.pair().await {
                 log::warn!("opening the companion of the assistants: {e}");
@@ -288,7 +311,15 @@ impl Owner {
                     Ok(grants) if grants.is_empty() => Err("This assistant is revoked. Connect \
                         this server again and have its owner allow it."
                         .into()),
-                    _ => self.pair().await.map(Paired::lend),
+                    Ok(_) => self.pair().await.map(Paired::lend),
+                    Err(e) => {
+                        log::error!("reading the assistants: {e:#}");
+                        Err(
+                            "Beep web cannot read its assistants. Call again; if it fails \
+                            again, ask the owner to read the log of beep-web."
+                                .into(),
+                        )
+                    }
                 };
                 // A call that gave up hears nothing.
                 let _ = reply.send(lent);
@@ -362,6 +393,11 @@ impl Owner {
             .mesh()
             .filter(|mesh| mesh.is_member(mesh.me()))
             .context("this server is in no mesh")?;
+        // Its id is on disk before a ticket can make it a device of the mesh.
+        let id = Companion::identity(&self.dir)?;
+        let mut ids = made(&self.dir);
+        ids.push(id);
+        keep_made(&self.dir, &ids)?;
         let current = mesh.id().to_string();
         let ticket = mesh.invite_companion(TICKET_LIFE).await?.encode_string();
         drop(mesh);
@@ -377,27 +413,55 @@ impl Owner {
         Ok(companion)
     }
 
-    /// Closes the companion, takes it out of the mesh and removes its folder.
+    /// Closes the companion, removes its folder and takes it out of the mesh.
     async fn unpair(&mut self) -> Result<()> {
-        let kept = kept(&self.dir);
         if let Some(paired) = self.paired.take() {
             paired.close().await;
         }
-        // Only a member of this mesh can be taken out of it.
-        if let Some((_, id)) = kept
-            && let Some(mesh) = self.mesh()
-            && mesh.is_member(mesh.me())
-            && mesh.is_member(id)
-            && let Err(e) = mesh.remove(id).await
-        {
-            log::warn!("taking the Assistants device out of the mesh: {e}");
-        }
 
-        match fs::remove_dir_all(&self.dir) {
+        let removed = match fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != ErrorKind::NotFound => {
                 Err(e).with_context(|| format!("removing {}", self.dir.display()))
             }
             _ => Ok(()),
+        };
+        self.sweep().await;
+
+        removed
+    }
+
+    /// Takes every companion but the one in use out of the mesh. An id is forgotten only once
+    /// its device is out; one of another mesh, or of a join still to come, stays.
+    async fn sweep(&self) {
+        let mut ids = made(&self.dir);
+        if ids.is_empty() {
+            return;
+        }
+        let Some(mesh) = self.mesh().filter(|mesh| mesh.is_member(mesh.me())) else {
+            return;
+        };
+        let used = kept(&self.dir).map(|(_, id)| id);
+        let before = ids.len();
+        for id in ids.clone() {
+            if Some(id) == used {
+                continue;
+            }
+            if !mesh.is_removed(id) {
+                if !mesh.is_member(id) {
+                    continue;
+                }
+                if let Err(e) = mesh.remove(id).await {
+                    log::warn!("taking an Assistants device out of the mesh: {e}");
+                    continue;
+                }
+            }
+            ids.retain(|other| *other != id);
+        }
+
+        if ids.len() < before
+            && let Err(e) = keep_made(&self.dir, &ids)
+        {
+            log::warn!("{e:#}");
         }
     }
 }

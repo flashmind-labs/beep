@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use beep_app::{
-    App, State,
+    App, Dirs, State,
     fleet::{
         Fleet, agents::find_session, list_tree, read_diff, read_file, session_lists::past_sessions,
         session_mirror::SessionMirror, shell_on,
@@ -18,7 +18,8 @@ use beep_mesh::{Mesh, machine::sessions::Reading};
 use beep_node::agents::{local_diff, local_read, local_tree};
 use beep_projects::{Shell, history::CommitId, quote};
 use beep_proto::{
-    AgentFileChunk, GitItemKind, ListWorkTree, ReadWorkFile, SessionId, ThreadDetail, WorkTree,
+    AgentFileChunk, GitItemKind, ListWorkTree, ReadWorkFile, SessionId, ThreadDetail, WorkDiff,
+    WorkTree,
     node::agent::{DiffAsk, RelPath},
 };
 use beep_sdk::Access;
@@ -38,6 +39,8 @@ const CAP: u32 = 64 * 1024;
 const MAX_DEPTH: u32 = 3;
 /// How long a machine gets to say whether a folder is a checkout.
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
+/// What the node says of `@` where there is no commit.
+const NO_HEAD: &str = "git knows no branch @";
 /// Where a session's own checkout of a project is, under the project's folder.
 const WORKTREES: &str = ".worktrees";
 
@@ -201,18 +204,26 @@ async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
             };
             // Here the folder is the project's own, so no node asks whether a session works in
             // it. Elsewhere the node does.
-            let diff = if root.machine == fleet.id() {
-                tokio::task::spawn_blocking(move || local_diff(Path::new(&ask.root), &ask))
-                    .await??
-            } else {
-                read_diff(&fleet, root.machine, ask).await?
+            let (diff, note) = match diff(&fleet, root.machine, ask.clone()).await {
+                // With no commit git has no HEAD: against nothing, every file is new.
+                Err(e) if args.uncommitted && format!("{e:#}").contains(NO_HEAD) => {
+                    let ask = DiffAsk {
+                        base: String::new(),
+                        ..ask
+                    };
+                    let note = "The project has no commit yet: every file shows as new.\n";
+                    (diff(&fleet, root.machine, ask).await?, note)
+                }
+                read => (read?, ""),
             };
+            let shown = patch(&serde_json::to_value(commands::diff_view(diff))?);
 
-            Ok(patch(&serde_json::to_value(commands::diff_view(diff))?))
+            Ok(format!("{note}{shown}"))
         }
         Tool::GitHistory => {
             let revision = args.revision.as_deref().map(commit_id).transpose()?;
-            let root = checkout(&fleet, &mesh, &project, args.machine.as_deref()).await?;
+            let root =
+                checkout(app.dirs(), &fleet, &mesh, &project, args.machine.as_deref()).await?;
             let history = commands::project_git_history(
                 fleet,
                 project,
@@ -235,7 +246,8 @@ async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
         Tool::CommitDiff => {
             let files = relative_all(&args.files)?;
             let commit = commit_id(args.commit.as_deref().context("Give the commit.")?)?;
-            let root = checkout(&fleet, &mesh, &project, args.machine.as_deref()).await?;
+            let root =
+                checkout(app.dirs(), &fleet, &mesh, &project, args.machine.as_deref()).await?;
             let diff = commands::project_git_diff(
                 fleet,
                 project,
@@ -310,7 +322,7 @@ async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
             let nearest = online_places(&fleet, &mesh, &project)
                 .first()
                 .map(|(machine, _)| machine.to_string());
-            checkout(&fleet, &mesh, &project, nearest.as_deref()).await?;
+            checkout(app.dirs(), &fleet, &mesh, &project, nearest.as_deref()).await?;
             let branches = commands::project_branches(fleet, project).await?;
 
             compact(&serde_json::to_value(branches)?)
@@ -366,8 +378,66 @@ fn is_named(fleet: &Fleet, machine: EndpointId, asked: &str) -> bool {
     machine.to_string() == asked || fleet.name_of(machine).eq_ignore_ascii_case(asked)
 }
 
+/// The diff `ask` names on `machine`.
+async fn diff(fleet: &Fleet, machine: EndpointId, ask: DiffAsk) -> Result<WorkDiff> {
+    // Here the folder is the project's own, so no node asks whether a session works in it.
+    // Elsewhere the node does.
+    if machine == fleet.id() {
+        return tokio::task::spawn_blocking(move || local_diff(Path::new(&ask.root), &ask)).await?;
+    }
+
+    Ok(read_diff(fleet, machine, ask).await?)
+}
+
+/// Refuses a folder of this server as a project's when it would show what is not a project's:
+/// the mesh records any folder a device gives.
+fn bounded(dirs: &Dirs, folder: &str) -> Result<()> {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let folder_real = real(Path::new(folder));
+    let (home, data) = (real(&dirs.home), real(&dirs.data));
+    // `/` holds home, so it is refused with it.
+    ensure!(
+        !home.starts_with(&folder_real)
+            && !data.starts_with(&folder_real)
+            && !folder_real.starts_with(&data),
+        "{folder} on this server is not read as a project: it holds the server's home or data, \
+         or is inside its data. Ask the owner to give the project a folder of its own."
+    );
+
+    Ok(())
+}
+
+/// Refuses what links resolve to inside git's own folder, which `relative` cannot see in a
+/// name. Only for this server: another machine resolves its paths itself, so there only the
+/// names are checked, and a link in a project to its `.git` is followed.
+fn not_gits(folder: &Path, path: &str) -> Result<()> {
+    // What is not there is for the read to say.
+    let (Ok(root), Ok(full)) = (
+        std::fs::canonicalize(folder),
+        std::fs::canonicalize(folder.join(path)),
+    ) else {
+        return Ok(());
+    };
+    if let Ok(inside) = full.strip_prefix(root) {
+        ensure!(
+            !inside
+                .components()
+                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git")),
+            "{path} leads into git's own folder, which is not read."
+        );
+    }
+
+    Ok(())
+}
+
 /// The project's folder on the machine `asked`, or on the one online machine that has it.
-fn place(fleet: &Fleet, mesh: &Mesh, project: &str, asked: Option<&str>) -> Result<Root> {
+fn place(
+    dirs: &Dirs,
+    fleet: &Fleet,
+    mesh: &Mesh,
+    project: &str,
+    asked: Option<&str>,
+) -> Result<Root> {
     let mut places = online_places(fleet, mesh, project);
     if let Some(asked) = asked {
         places.retain(|(machine, _)| is_named(fleet, *machine, asked));
@@ -376,11 +446,17 @@ fn place(fleet: &Fleet, mesh: &Mesh, project: &str, asked: Option<&str>) -> Resu
     let mut places = places.into_iter();
 
     match (places.next(), places.next()) {
-        (Some((machine, folder)), None) => Ok(Root {
-            machine,
-            folder,
-            worktree: String::new(),
-        }),
+        (Some((machine, folder)), None) => {
+            if machine == fleet.id() {
+                bounded(dirs, &folder)?;
+            }
+
+            Ok(Root {
+                machine,
+                folder,
+                worktree: String::new(),
+            })
+        }
         (None, _) => match asked {
             Some(asked) => bail!("No online machine {asked} has {project}."),
             None => bail!("No machine with {project} is online."),
@@ -391,7 +467,7 @@ fn place(fleet: &Fleet, mesh: &Mesh, project: &str, asked: Option<&str>) -> Resu
 
 /// `place`, moved into a session's worktree when the call names a session.
 async fn root(app: &App, fleet: &Fleet, mesh: &Mesh, project: &str, args: &Args) -> Result<Root> {
-    let mut root = place(fleet, mesh, project, args.machine.as_deref())?;
+    let mut root = place(app.dirs(), fleet, mesh, project, args.machine.as_deref())?;
     let Some(session) = &args.session else {
         return Ok(root);
     };
@@ -438,8 +514,14 @@ fn worktree(folder: &str, cwd: &str) -> Option<String> {
 
 /// The project's folder, once it is a checkout of its own. Git would otherwise answer from a
 /// repository around it, whose history is not the project's.
-async fn checkout(fleet: &Fleet, mesh: &Mesh, project: &str, asked: Option<&str>) -> Result<Root> {
-    let root = place(fleet, mesh, project, asked)?;
+async fn checkout(
+    dirs: &Dirs,
+    fleet: &Fleet,
+    mesh: &Mesh,
+    project: &str,
+    asked: Option<&str>,
+) -> Result<Root> {
+    let root = place(dirs, fleet, mesh, project, asked)?;
     // Asked of the machine's shell, as git is: its node reads files only in its workspace and
     // where sessions work. `.git` is a folder, or in a linked worktree a file, never a link.
     let git = quote(&format!("{}/.git", root.folder));
@@ -497,6 +579,7 @@ async fn read(
     if root.machine == fleet.id() {
         let folder = root.folder.clone();
         return tokio::task::spawn_blocking(move || {
+            not_gits(Path::new(&folder), &path)?;
             local_read(Path::new(&folder), &path, offset, len)
         })
         .await?;
@@ -523,6 +606,7 @@ async fn tree(
     if root.machine == fleet.id() {
         let folder = root.folder.clone();
         return tokio::task::spawn_blocking(move || {
+            not_gits(Path::new(&folder), &path)?;
             local_tree(Path::new(&folder), &path, ignored, depth)
         })
         .await?;

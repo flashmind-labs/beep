@@ -228,6 +228,7 @@ async fn authorized(
 
     Ok(Assistant {
         name: proven.name,
+        mesh: proven.mesh,
         access: proven.access,
         revoked: proven.revoked,
         _call: call,
@@ -612,7 +613,8 @@ async fn answer(
         Some(fleet) => match fleet.mesh().filter(|mesh| mesh.is_member(mesh.me())) {
             Some(mesh) => mesh.id().to_string(),
             None => {
-                let why = "This server is in no mesh now. Try again in a moment, or join one.";
+                let why = "This server is in no mesh now. Try again in a moment, or join one. \
+                    If you removed this server on a desktop, remove Assistants there too.";
                 return refused(StatusCode::SERVICE_UNAVAILABLE, why);
             }
         },

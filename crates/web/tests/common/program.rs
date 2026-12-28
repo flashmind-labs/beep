@@ -226,8 +226,8 @@ impl Web {
         }
     }
 
-    /// SIGTERM, then the same folders again.
-    pub async fn restart(&mut self) {
+    /// SIGTERM, and waits for the program to end.
+    pub async fn stop(&mut self) {
         let pid = self.child.id().expect("it runs").to_string();
         let asked = Command::new("kill")
             .args(["-TERM", &pid])
@@ -239,10 +239,20 @@ impl Web {
             .expect("it stops")
             .expect("waited");
         assert!(ended.success(), "{ended}");
+    }
 
+    /// The program again on the same folders, after `stop`; its address.
+    pub async fn spawn(&mut self) -> SocketAddr {
         let (child, address, _, log) = run(&mut self.folders).await;
         self.child = child;
         self.log = log;
+        address
+    }
+
+    /// `stop`, then the same folders again.
+    pub async fn restart(&mut self) {
+        self.stop().await;
+        let address = self.spawn().await;
         self.browser = Browser::new(address);
         self.page = self.browser.page(&self.cookie).await;
         self.calls = 0;

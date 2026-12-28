@@ -94,6 +94,13 @@ impl Companion {
         Ok(Self::from_runtime(runtime))
     }
 
+    /// The endpoint id a companion in `dir` joins with, made at the first ask: for a host
+    /// that records it before [`Companion::join`] spends a ticket.
+    pub fn identity(dir: impl Into<PathBuf>) -> Result<EndpointId> {
+        let paths = CompanionPaths::new(dir.into());
+        Ok(identity::load_or_create_key(&paths.key_file())?.public())
+    }
+
     /// Opens an already-paired companion state directory and reconnects to the mesh.
     pub async fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let paths = CompanionPaths::new(dir.into());

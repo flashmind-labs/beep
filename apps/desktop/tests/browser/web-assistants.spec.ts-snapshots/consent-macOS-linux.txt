@@ -5,8 +5,8 @@
   - paragraph: This address is on your own computer. Allow it only if you started this yourself.
   - group "Permission (it asks for Control)":
     - text: Permission (it asks for Control)
-    - radio "Read It can see your files, transcripts and logs, which can hold secrets." [checked]
-    - text: Read It can see your files, transcripts and logs, which can hold secrets.
+    - radio "Read It can see your files, git history, transcripts, logs, pull requests, issues and CI logs, which can hold secrets." [checked]
+    - text: Read It can see your files, git history, transcripts, logs, pull requests, issues and CI logs, which can hold secrets.
     - 'radio "Control The same as your login: it runs commands on every machine, this server included."'
     - text: "Control The same as your login: it runs commands on every machine, this server included."
   - button "Allow"

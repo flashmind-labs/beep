@@ -2316,7 +2316,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "projects_create",
             Class::Control,
-            "Create a project on machines in Beep Desktop, optionally creating a new repository on a host and owner from projects_hosts.",
+            "Create a project on machines in Beep Desktop, optionally creating a new repository on a host and owner from projects_hosts. The name takes letters, digits, '-', '_' and '.', and no '/': the owner is added.",
             json!({
                 "type": "object",
                 "required": ["name"],
