@@ -242,7 +242,8 @@ const frame = (page: Page, src: string) => page.evaluate(src => {
   frame.focus();
 }, src);
 
-test.describe.configure({ mode: "serial" });
+// Chrome drops every request when the machine's network changes, such as when a container starts.
+test.describe.configure({ mode: "serial", retries: 2 });
 test.skip(!existsSync(binary), "beep-web is not built");
 test.use({ ignoreHTTPSErrors: true });
 test.setTimeout(90_000);
