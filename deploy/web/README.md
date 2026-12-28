@@ -109,6 +109,44 @@ in there too: Beep gives you a link, and you paste the code back. The agents and
 their sign-ins stay on the volume. Claude Code and Codex together use about
 1.5 GB.
 
+## Assistants
+
+An assistant such as Claude can use your machines through MCP. Its address is
+your address with `/mcp` at the end, for example `https://beep.example.com/mcp`.
+**Settings, Assistants** shows it.
+
+- **Claude Code.** Run this, then run `/mcp` in Claude Code and sign in:
+
+  ```sh
+  claude mcp add --transport http beep https://beep.example.com/mcp
+  ```
+
+- **A cloud assistant.** Add the address as a custom connector (a remote MCP
+  server). Then sign in.
+
+To sign in, the assistant opens a page of Beep in your browser. Log in and
+choose what it may do:
+
+- **Read.** It sees your machines, projects, files, transcripts and logs. These
+  can hold secrets.
+- **Control.** As strong as your login: it runs commands on every machine, this
+  server included. You must enter your password again, and with a public address
+  a code from the authenticator app.
+
+Which address works:
+
+| Address | Assistants that can use it |
+| --- | --- |
+| `http://localhost:47130` | Programs on that computer |
+| Public `https://` address | All |
+| `http://` address with `BEEP_WEB_ALLOW_HTTP=1` | None at that address |
+
+Several processes of one agent may share a sign-in. **Settings, Assistants,
+Revoke** ends one at once, and 90 days without use end it too. All of them end
+after `reset-login` or a restore, when this server joins another mesh or is
+removed from it, and when you remove the `Assistants` device. Beep adds that
+device to your mesh for them.
+
 ## SSH keys and Git
 
 The GitHub and Forgejo tokens, API keys and agent accounts in **Settings,
@@ -224,7 +262,8 @@ they are one device to the mesh. Where Caddy runs, add `--profile https` after
    ```
 
 5. Say that its data is from a backup. Without this, changes made here to synced
-   files may not reach your other machines.
+   files may not reach your other machines. It also ends every assistant: connect
+   them again.
 
    ```sh
    docker compose -f deploy/web/compose.yaml run --rm --no-deps beep restored
@@ -252,12 +291,13 @@ on a desktop.
 docker compose -f deploy/web/compose.yaml exec beep beep-web reset-login
 ```
 
-It ends every login and prints a new setup code.
+It ends every login and every assistant, and prints a new setup code.
 
 ## A lost or stolen container
 
 1. On a desktop, open **Settings**, **Machines**, select the container and
-   choose **Remove this machine**. This cuts its key off.
+   choose **Remove this machine**. This cuts its key off. If the list shows an
+   `Assistants` device, remove it too: the container holds its key.
 2. Replace the tokens and API keys in **Settings, Credentials**.
 3. Remove its SSH key where you added it, and sign out its coding agents in
    their accounts.
