@@ -6,6 +6,7 @@
 const SETTINGS_PAGES = [
   ["general", "General", "name updates version"],
   ["appearance", "Appearance", "skin theme colors paintings motion dark light system layout panel pane dock right bottom"],
+  ["usage", "Usage", "tokens spend cost limits plan credits stats statistics"],
   ["mac", "This computer", "control screen recording accessibility"],
   ["machines", "Machines", "nodes devices"],
   ["agents", "Agents", "accounts login sign in models coding agents"],
@@ -27,6 +28,7 @@ export function pageGroup(page: SettingsPage): SettingsGroup {
   switch (page) {
     case "general":
     case "appearance":
+    case "usage":
       return "App";
     case "mac":
     case "machines":

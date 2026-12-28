@@ -23,7 +23,7 @@ use beep_proto::{
     },
     watched,
 };
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use futures::{StreamExt, future::join_all};
 use iroh::EndpointId;
 use std::{
@@ -211,16 +211,16 @@ impl Desk {
     fn report_from_said(&self, said: &Said) -> SpendReport {
         let imports = self.import_rows();
         let (today, week, month) = periods();
-        let rows = |from: i64| rows_since(said, &imports, from);
+        let rows = |from: NaiveDate| rows_since(said, &imports, start(from));
         SpendReport {
             limits: freshest(
                 said.plans
                     .iter()
                     .filter_map(|(machine, plan)| plan_limits(machine, plan)),
             ),
-            today: bill(&rows(today)),
-            week: bill(&rows(week)),
-            month: bill(&rows(month)),
+            today: bill(&rows(today), Buckets::Hours),
+            week: bill(&rows(week), Buckets::DaysFrom(week)),
+            month: bill(&rows(month), Buckets::DaysFrom(month)),
             historical: historical_rows(said, &imports),
         }
     }
@@ -348,12 +348,12 @@ async fn stream_machine(
     }
 }
 
-/// The starts of today, this week (Monday) and this month, in Unix seconds, in local time.
-fn periods() -> (i64, i64, i64) {
+/// The first days of today, this week (Monday) and this month, in local time.
+fn periods() -> (NaiveDate, NaiveDate, NaiveDate) {
     let today = Local::now().date_naive();
     let monday = today - chrono::Days::new(u64::from(today.weekday().num_days_from_monday()));
     let first = today.with_day(1).unwrap_or(today);
-    (start(today), start(monday), start(first))
+    (today, monday, first)
 }
 
 fn start(day: NaiveDate) -> i64 {
@@ -384,9 +384,31 @@ fn rows_since<'a>(said: &'a Said, imports: &[ImportRow], from: i64) -> Vec<Row<'
         .collect()
 }
 
+fn local_time(at: u64) -> Option<DateTime<Local>> {
+    DateTime::from_timestamp(i64::try_from(at).ok()?, 0).map(|time| time.with_timezone(&Local))
+}
+
 fn local_date(at: u64) -> Option<NaiveDate> {
-    DateTime::from_timestamp(i64::try_from(at).ok()?, 0)
-        .map(|time| time.with_timezone(&Local).date_naive())
+    local_time(at).map(|time| time.date_naive())
+}
+
+/// How a period splits into the points of a cell's series.
+#[derive(Clone, Copy)]
+enum Buckets {
+    Hours,
+    /// By day, from the period's first.
+    DaysFrom(NaiveDate),
+}
+
+impl Buckets {
+    /// The point the hour at `at` counts in.
+    fn index(self, at: u64) -> Option<usize> {
+        let time = local_time(at)?;
+        match self {
+            Self::Hours => usize::try_from(time.hour()).ok(),
+            Self::DaysFrom(first) => usize::try_from((time.date_naive() - first).num_days()).ok(),
+        }
+    }
 }
 
 fn historical_rows(said: &Said, imports: &[ImportRow]) -> Vec<UsageTableRow> {
@@ -531,7 +553,7 @@ fn metered(row: &Row<'_>) -> bool {
     !row.hour.billing.on_subscription(row.agent)
 }
 
-fn bill(rows: &[Row<'_>]) -> SpendPeriod {
+fn bill(rows: &[Row<'_>], buckets: Buckets) -> SpendPeriod {
     let paid = |rows: &[&Row<'_>]| -> f64 {
         rows.iter()
             .filter(|row| metered(row))
@@ -615,7 +637,7 @@ fn bill(rows: &[Row<'_>]) -> SpendPeriod {
         projects,
         harnesses,
         daily: daily_rows(rows),
-        cells: cells(rows),
+        cells: cells(rows, buckets),
     }
 }
 
@@ -628,42 +650,43 @@ struct CellKey<'r> {
     subscription: bool,
 }
 
-fn cells(rows: &[Row<'_>]) -> Vec<SpendCell> {
-    let mut grouped: BTreeMap<CellKey<'_>, (f64, u64)> = BTreeMap::new();
+fn cells(rows: &[Row<'_>], buckets: Buckets) -> Vec<SpendCell> {
+    let mut grouped: BTreeMap<CellKey<'_>, SpendCell> = BTreeMap::new();
 
     for row in rows {
+        let subscription = !metered(row);
         let key = CellKey {
             project: &row.project,
             agent: row.agent,
             model: &row.hour.model,
-            subscription: !metered(row),
+            subscription,
         };
-        let entry = grouped.entry(key).or_default();
-        entry.0 += row.hour.cost_usd;
-        entry.1 = entry.1.saturating_add(row.hour.tokens());
+        let cell = grouped.entry(key).or_insert_with(|| SpendCell {
+            project: row.project.clone(),
+            agent: row.agent.clone(),
+            model: row.hour.model.clone(),
+            subscription,
+            cost_usd: 0.0,
+            tokens: 0,
+            series: Vec::new(),
+        });
+        let tokens = row.hour.tokens();
+        cell.cost_usd += row.hour.cost_usd;
+        cell.tokens = cell.tokens.saturating_add(tokens);
+
+        if tokens > 0
+            && let Some(index) = buckets.index(row.hour.hour)
+        {
+            if cell.series.len() <= index {
+                cell.series.resize(index + 1, 0);
+            }
+            cell.series[index] = cell.series[index].saturating_add(tokens);
+        }
     }
 
     let mut cells: Vec<SpendCell> = grouped
-        .into_iter()
-        .filter(|(_, (cost_usd, tokens))| *cost_usd > 0.0 || *tokens > 0)
-        .map(
-            |(
-                CellKey {
-                    project,
-                    agent,
-                    model,
-                    subscription,
-                },
-                (cost_usd, tokens),
-            )| SpendCell {
-                project: project.clone(),
-                agent: agent.clone(),
-                model: model.clone(),
-                subscription,
-                cost_usd,
-                tokens,
-            },
-        )
+        .into_values()
+        .filter(|cell| cell.cost_usd > 0.0 || cell.tokens > 0)
         .collect();
     // A subscription's estimate is in no total, so it ranks as nothing paid.
     let paid = |cell: &SpendCell| {

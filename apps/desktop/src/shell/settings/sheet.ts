@@ -33,7 +33,7 @@ const settingsTiming = new PageTiming(() => performance.now(), callback => { req
 
 export function openSettings(section?: string | null) {
   // A project window has no Settings of its own: the main window opens them.
-  if (windowAlone) return toMain("settings");
+  if (windowAlone) return toMain(section === "usage" ? section : "settings");
   // Already open: show page `section`, such as "machines".
   if (settingsOpen) {
     if (section) void ensureSettingsMod().then(m => m.showSettingsPage(section));

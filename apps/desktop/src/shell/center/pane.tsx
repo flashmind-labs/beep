@@ -95,10 +95,10 @@ export function showPending(target: CenterTarget | null, fallback: "home" | null
     return void import("../../screens/report/report.tsx").then(m => m.openReport(document.body, debugWithAgent));
   }
 
-  // A beep-node update's notification: Machines in Settings.
-  if (target === "machines") {
+  // A beep-node update's notification, or a project window's usage button: a page of Settings.
+  if (target === "machines" || target === "usage") {
     if (!currentLocation()) go("home");
-    return openSettings("machines");
+    return openSettings(target);
   }
 
   if (typeof target === "object" && "projects" in target) return go("projects", target.projects);

@@ -860,6 +860,13 @@ async fn usage_sums_every_machine() {
     assert_eq!(bill.today.metered_tokens, 150);
     assert_eq!(bill.today.daily.len(), 1);
     assert_eq!(bill.today.daily[0].cost_usd, 3.5);
+    // Every period says when its tokens were used, from its start to now.
+    for period in [&bill.today, &bill.week, &bill.month] {
+        assert_eq!(period.cells.len(), 1);
+        let (last, before) = period.cells[0].series.split_last().expect("a point");
+        assert_eq!(*last, 150);
+        assert!(before.iter().all(|tokens| *tokens == 0));
+    }
     assert_eq!(bill.historical.len(), 2);
     assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     assert_eq!(bill.week.cost_usd, 3.5);

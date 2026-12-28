@@ -145,7 +145,7 @@ body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agen
 /* Beside a narrow session (an unfolded phone), the pill keeps one reading a plan and any near its limit; its popover has the rest. */
 @container (max-width: 620px) {
   body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) .us-pill { gap: 8px; padding-inline: 8px }
-  body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) :is(.us-reading:not(:first-child, :has(.warn)), .us-plan.scoped:not(:has(.warn)), .us-pill.plans .us-x) { display: none }
+  body:not(.mobile) .cc-main:has(> #pane-box:not([hidden]) > .dbar[data-view="agent"]) :is(.us-reading:not(:first-child, :has(.warn)), .us-plan.scoped:not(:has(.warn))) { display: none }
 }
 body:not(.mobile) .nt-bell { border: 0 }
 body:not(.mobile) .dhead.ag-head { grid-area: 1 / 2; min-width: 0; height: 42px; padding: 0 6px; gap: 8px; border-bottom: 0 }
@@ -524,6 +524,7 @@ body:not(.mobile) .cc-mstrip > .m { height: var(--ctl-h); padding: 0 9px; border
 body:not(.mobile) .cc-mstrip > .m > span, body:not(.mobile) :is(.bd-card .sub, .bd-card .ft, .pj-card .f, .pj-card .h .run, .pj-org h3 small, .pj-li.nav .c, .pj-list .note, .tl-it small, .tl-m h5, .tl-empty, .tl-m > p, .bd-tag, .bd-deck > .meta, .bd-who, .tm-owners, .tm-note, .tm-step) { font-family: var(--chrome); font-size: 11px }
 body:not(.mobile) .bd-lane > h4 { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
 body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine, .mcard, .bd-deck, .pl), body:not(.mobile) :is(.cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel) { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card) }
+body:not(.mobile) .us-pop .us-card { border: 1px solid var(--line); background: none; box-shadow: none }
 body:not(.mobile) :is(.bd-card, .bd-deck:not(.expanded)):focus-visible { border-color: var(--accent); background: var(--card-fill) }
 body:not(.mobile) .bd-card.theirs:not(:focus-visible) { background: none }
 @media (hover: hover) and (pointer: fine) {

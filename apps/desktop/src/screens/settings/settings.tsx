@@ -41,6 +41,9 @@ const FRONT_PAGES: readonly { page: FrontPage; name: string; note: string }[] = 
 const LayoutSegmented = lazy(() => import("../../ui/aria-kit.tsx").then(({ Segmented }) => ({ default: Segmented<FrontLayout> })));
 const PaneLayoutSegmented = lazy(() => import("../../ui/aria-kit.tsx").then(({ Segmented }) => ({ default: Segmented<PaneDockDefault> })));
 
+const UsagePage = lazy(() => import("../center/usage-page.tsx").then(({ UsagePage }) => ({ default: UsagePage })));
+const UsageTabs = lazy(() => import("../center/usage-page.tsx").then(({ UsageTabs }) => ({ default: UsageTabs })));
+
 function LayoutPick({ page, name, note }: { page: FrontPage; name: string; note: string }) {
   const [layout, setLayout] = useState(() => frontLayout(page));
   return <SettingRow title={name} note={note}>
@@ -347,6 +350,8 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
   return [
     ["general", sec("general", "General")],
     ["appearance", sec("appearance", "Appearance")],
+    // A phone reads all of it in the usage pill's popover, and the bar has no room for a chart.
+    ...(sheet && !onPhone() ? [["usage", sec("usage", "Usage")] as [SettingsPage, ReactElement]] : []),
     // A server is always lent, so it has no section to turn that off.
     ...(mac && !mac.always_on && !onPhone() ? [["mac", sec("mac", "This computer")] as [SettingsPage, ReactElement]] : []),
     ["machines", sheet ? host("machines") : sec("machines", "Machines")],
@@ -406,7 +411,7 @@ const generalPending = new Set<string>();
 const macPending = new Set<string>();
 
 /// What a Settings section shows, drawn fresh from the module state on each render.
-type LocalView = "general" | "appearance" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "assistants" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
+type LocalView = "general" | "appearance" | "usage" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "assistants" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
 function localView(kind: LocalView): ReactNode {
   const local = SET.local;
   switch (kind) {
@@ -422,6 +427,7 @@ function localView(kind: LocalView): ReactNode {
       useDownloads={() => void change(generalPending, "saves", "use_downloads", {})}
       shortcuts={() => PANE ? windowRequests.notify({ kind: "shortcuts" }) : toggleShortcuts()}
       report={() => PANE ? windowRequests.notify({ kind: "report" }) : toWindow("report")} /> : null;
+    case "usage": return <Suspense fallback={null}><UsageTabs /><UsagePage /></Suspense>;
     case "appearance": return <AppearanceView />;
     case "routines": return <AllRoutines />;
     case "voice": return <VoiceView phone={onPhone()} credentials={() => goTo(selectPage("creds"))} />;

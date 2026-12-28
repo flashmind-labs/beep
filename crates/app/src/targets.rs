@@ -29,6 +29,8 @@ pub enum CenterTarget {
     Timeline,
     /// Machines in Settings, as a beep-node update's notification asks.
     Machines,
+    /// Usage in Settings, as a project window's usage button asks.
+    Usage,
     /// The Report a problem sheet, over the page on screen.
     Report,
     /// A pull request or issue on its git host, in the browser.

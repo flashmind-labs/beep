@@ -9,7 +9,7 @@ import { asOf, breakdown, charactersLeft, charactersUsed, filterOptions, FIVE_HO
 
 function Bar({ used }: { used: number }) { return <span className="bar"><i className={used > WARN_USED ? "warn" : ""} style={{ width: `${used}%` }} /></span>; }
 /// A harness's mark, else its short name: never a letter tile.
-function Mark({ agent }: { agent: string }) {
+export function Mark({ agent }: { agent: string }) {
   const mark = harnessMark(agent);
   return mark ? <span className="us-mk">{mark}</span> : <span>{shortName(agent)}</span>;
 }
@@ -33,6 +33,13 @@ function Voice({ voice, now }: { voice: VoiceUsage; now: number }) {
     {dictated && <><div className="us-row"><span>Dictated today</span><span>{duration(voice.dictated_today_ms)}</span></div><div className="us-row"><span>Dictated this month</span><span>{duration(voice.dictated_month_ms)}</span></div><div className="us-note">Counted on this device</div></>}
   </section>;
 }
+/// Every plan, balance and voice account, a card each.
+export function PlanCards({ view, now }: { view: UsageView; now: number }) {
+  return <>{view.limits.filter(plan => plan.windows.length || plan.credits?.length).map((plan, i) => <Limits key={i} plan={plan} now={now} />)}{view.voice && <Voice voice={view.voice} now={now} />}</>;
+}
+
+export function DollarNote() { return <div className="us-note">Dollars are API spend. ~ is what plan use would cost on the API, not in the total.</div>; }
+
 const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
 function sessionDates(row: UsageTableRow) {
@@ -43,7 +50,7 @@ function sessionDates(row: UsageTableRow) {
   return "Unknown";
 }
 
-function ProjectTable({ rows, historical = false, expanded, toggle }: {
+export function ProjectTable({ rows, historical = false, expanded, toggle }: {
   rows: UsageTableRow[]; historical?: boolean; expanded: boolean; toggle(): void;
 }) {
   const shown = expanded ? rows : rows.slice(0, 5);
@@ -124,7 +131,7 @@ function Period({ view, periodKey, allProjects, filter, narrow, pick, more }: {
     {historical.length > 0 && <ProjectTable rows={historical} historical expanded={showHistory} toggle={() => setShowHistory(!showHistory)} />}
   </section>;
 }
-export function UsageWidget({ view, open, period, allProjects, filter, narrow, toggle, pick, more }: { view: UsageView; open: boolean; period: PeriodKey; allProjects: boolean; filter: UsageFilter; narrow(filter: UsageFilter): void; toggle(): void; pick(key: PeriodKey): void; more(): void }) {
+export function UsageWidget({ view, open, period, allProjects, filter, narrow, toggle, pick, more, openPage }: { view: UsageView; open: boolean; period: PeriodKey; allProjects: boolean; filter: UsageFilter; narrow(filter: UsageFilter): void; toggle(): void; pick(key: PeriodKey): void; more(): void; openPage: (() => void) | null }) {
   const pop = useRef<HTMLDivElement>(null), dialog = useDialogRef(pop), shown = view[period] ?? view.today;
   const plans = pillPlans(view.limits).map(plan => {
     const name = [agentLabel(plan.agent), plan.account, plan.model].filter(Boolean).join(" ");
@@ -143,7 +150,7 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
     if (shift !== place.shift || maxHeight !== place.maxHeight) setPlace({ shift, maxHeight });
   }, [view, open, period, allProjects, filter, place]);
   return <>
-    <Button look="plain" className={`us-pill${plans.length ? " plans" : ""}`} title="Plan usage and cost" aria-label={label} aria-expanded={open} onClick={toggle}><span className="us-track">
+    <Button look="plain" className="us-pill" title="Plan usage and cost" aria-label={label} aria-expanded={open} onClick={toggle}><span className="us-track">
       {plans.map(plan => <span className={`us-plan${plan.model ? " scoped" : ""}`} key={`${plan.agent}:${plan.account ?? ""}:${plan.model ?? ""}`} title={plan.label}>
         {plan.model ?? <Mark agent={plan.agent} />}{plan.account && !plan.model && <small>{plan.account}</small>}
         <span className="us-readings">{plan.windows.map(window => {
@@ -154,10 +161,18 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
           </span>;
         })}</span>
       </span>)}
-      {view.limits.flatMap(plan => plan.credits ?? []).map((credit, n) => credit.remaining != null && <span className="us-x" key={n} title={`${providerName(credit.provider)}: ${credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining`}><Provider provider={credit.provider} /><span><b>{credit.remaining_short ?? creditAmount(credit, credit.remaining)}</b> left</span></span>)}
-      {view.voice?.characters && <span className="us-x" title={voiceTitle(view.voice.provider, view.voice.characters, Date.now())}><Provider provider={view.voice.provider} /><span><b>{charactersLeft(view.voice.characters)}</b> left</span></span>}
-      {(!plans.length || view.today.total.cost_usd > 0) && <span className="us-x"><span><b>{todayLine(view.today)}</b> today</span></span>}
+      {/* Without a plan there is no share used to show: the balances and today's spend stand in. */}
+      {!plans.length && <>
+        {view.limits.flatMap(plan => plan.credits ?? []).map((credit, n) => credit.remaining != null && <span className="us-x" key={n} title={`${providerName(credit.provider)}: ${credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining`}><Provider provider={credit.provider} /><span><b>{credit.remaining_short ?? creditAmount(credit, credit.remaining)}</b> left</span></span>)}
+        {view.voice?.characters && <span className="us-x" title={voiceTitle(view.voice.provider, view.voice.characters, Date.now())}><Provider provider={view.voice.provider} /><span><b>{charactersLeft(view.voice.characters)}</b> left</span></span>}
+        <span className="us-x"><span><b>{todayLine(view.today)}</b> today</span></span>
+      </>}
     </span></Button>
-    {open && <div ref={dialog} className="us-pop" style={{ transform: place.shift ? `translateX(${place.shift}px)` : undefined, maxHeight: place.maxHeight || undefined }} role="dialog" aria-label="Plan usage and cost">{view.limits.filter(plan => plan.windows.length || plan.credits?.length).map((plan, i) => <Limits key={i} plan={plan} now={Date.now()} />)}{view.voice && <Voice voice={view.voice} now={Date.now()} />}<Period view={view} periodKey={period} allProjects={allProjects} filter={filter} narrow={narrow} pick={pick} more={more} />{showsDollars(shown) && <div className="us-note">Dollars are API spend. ~ is what plan use would cost on the API, not in the total.</div>}</div>}
+    {open && <div ref={dialog} className="us-pop" style={{ transform: place.shift ? `translateX(${place.shift}px)` : undefined, maxHeight: place.maxHeight || undefined }} role="dialog" aria-label="Plan usage and cost">
+      <PlanCards view={view} now={Date.now()} />
+      {openPage
+        ? <Button small className="us-visit" onClick={openPage}>Open usage</Button>
+        : <><Period view={view} periodKey={period} allProjects={allProjects} filter={filter} narrow={narrow} pick={pick} more={more} />{showsDollars(shown) && <DollarNote />}</>}
+    </div>}
   </>;
 }

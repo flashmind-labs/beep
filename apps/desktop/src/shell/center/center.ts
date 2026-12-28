@@ -26,7 +26,6 @@ import type { AgentSession } from "../../stores/agents/agents-state.ts";
 import { ensureSessions, nextSessions } from "../../stores/agents/sessions.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
 import { mountUsage } from "../../screens/center/usage.tsx";
-import type { UsageView } from "../../stores/center/usage-state.ts";
 import { mountNotices } from "../../screens/center/notices.tsx";
 import { pairing } from "../../screens/center/pairing.tsx";
 import { windowCommand } from "../../ui/windowkeys.ts";
@@ -106,7 +105,7 @@ if (useBuildCapabilities.getState().app_window) {
     if (type === "mouseup" && !dialogOpen()) goHistory(e.button === 4);
   }, true);
 } else followTab();
-mountUsage(refresh => invoke<UsageView | null>("usage_get", { refresh }));
+mountUsage(onPhone() ? null : () => openSettings("usage"));
 
 function paletteScope(): ProjectPaletteScope<AgentRow> | null {
   const project = aloneProject();

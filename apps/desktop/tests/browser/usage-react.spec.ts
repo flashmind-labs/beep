@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop } from "./harness.ts";
+import { asPhone, openDesktop } from "./harness.ts";
 
-test("usage updates retain the open popover and selected period", async ({ page }) => {
+test("usage updates retain the open popover", async ({ page }) => {
   const spend = { cost_usd: 2 };
   const period = { total: spend, tokens: 0, projects: [spend], harnesses: [] };
   const usage = { limits: [{ agent: "codex", account: null, plan: "pro", machine_name: "Build box", as_of: 0, windows: [{ minutes: 300, used_percent: 20, resets_at: null, scope: null }] }], today: period, week: period, month: period };
@@ -10,13 +10,11 @@ test("usage updates retain the open popover and selected period", async ({ page 
   await button.click();
   const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
   await expect(pop).toBeVisible();
-  await pop.getByRole("button", { name: "This week" }).click();
   await pop.evaluate(element => { element.dataset.identity = "kept"; });
   const next = { ...usage, limits: [{ ...usage.limits[0], windows: [{ ...usage.limits[0].windows[0], used_percent: 35 }] }] };
   await page.evaluate(value => { window.__navigation.respond("usage_get", value); window.__navigation.notify("usage"); }, next);
   await expect(pop.getByText("35% used")).toBeVisible();
   await expect(pop).toHaveAttribute("data-identity", "kept");
-  await expect(pop.getByRole("button", { name: "This week" })).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
   await expect(pop).toHaveCount(0);
 });
@@ -68,24 +66,52 @@ test("the desktop pill leads with longer-window usage and labels the five-hour r
   await expect(pop.getByText("5 hours, Gemini Models", { exact: true })).toBeVisible();
   await expect(pop.getByText("5 hours, Claude and GPT models", { exact: true })).toBeVisible();
   await expect(pop.getByText("This week, Gemini Models", { exact: true })).toBeVisible();
-  await expect(pop.getByRole("row").filter({ hasText: "acme/widget" }).getByText("38M")).toBeVisible();
-  await expect(pop.getByRole("row").filter({ hasText: "Claude Code, subscription" }).getByText("39.3M")).toBeVisible();
-  await expect(pop.getByRole("row").filter({ hasText: "claude-sonnet" }).getByText("39.3M")).toBeVisible();
-  await expect(pop.getByRole("row").filter({ hasText: "Total" }).getByText("39.3M")).toBeVisible();
-  const history = pop.getByRole("table", { name: "Historical spend (daily split unknown)" });
-  await expect(history.getByRole("cell", { name: "$3.25" })).toBeVisible();
-  await expect(history.getByRole("columnheader")).toHaveText(["Session dates", "Project", "Harness", "Spend", "Tokens"]);
-  const daily = pop.getByRole("table", { name: "Daily usage" });
-  await expect(daily.getByRole("columnheader")).toHaveText(["Date", "Project", "Spend", "Tokens"]);
+  await expect(pop.getByRole("table")).toHaveCount(0);
+  expect(await pop.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("the Usage page splits a period by project, harness or model, and keeps the history and the limits", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 2, 6, 15));
+  const cell = (project: string, agent: string, model: string, cost_usd: number, subscription: boolean, series: number[]) => ({ project, agent, model, subscription, cost_usd, tokens: series.reduce((sum, tokens) => sum + tokens, 0), series });
+  const cells = [cell("acme/widget", "claude", "claude-opus", 15, true, [0, 20_000_000, 10_000_000]), cell("acme/relay", "claude", "claude-opus", 6, true, [0, 0, 8_000_000]), cell("acme/relay", "flsh", "claude-sonnet", 2.5, false, [2_000_000])];
+  const period = { ...subscribed.week, cells };
+  await openDesktop(page, false, { settings: { name: "build-box", version: "0.9.0" }, list_machines: [], usage_get: { ...subscribed, today: period, week: period, month: period } });
+  await page.getByRole("button", { name: /^Plan usage:/ }).click();
+  await page.getByRole("dialog", { name: "Plan usage and cost" }).getByRole("button", { name: "Open usage" }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const chosen = (group: string) => settings.getByRole("radiogroup", { name: group }).getByRole("radio", { checked: true });
+  await expect(chosen("Period")).toHaveText("This week");
+
+  const projects = settings.getByRole("table", { name: "By project" });
+  await expect(projects.getByRole("row")).toHaveText(["ProjectShareSpendTokens", "acme/widget75%~$1530M", "acme/relay25%$2.50~$610M", "Total$2.5040M"]);
+
+  const chart = settings.getByRole("group", { name: "Tokens a day, by project" });
+  await chart.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(chart.getByRole("status")).toHaveText("Wedacme/widget10Macme/relay8M");
+
+  await settings.getByRole("radio", { name: "Harness" }).click();
+  await expect(settings.getByRole("table", { name: "By harness" }).getByRole("row")).toHaveText(["HarnessShareSpendTokens", "Claude Code95%~$2138M", "flsh5%$2.502M", "Total$2.5040M"]);
+  await settings.getByRole("button", { name: /^Project/ }).click();
+  await page.getByRole("menuitemradio", { name: "acme/widget" }).click();
+  await expect(settings.getByRole("table", { name: "By harness" }).getByRole("row", { name: /flsh/ })).toHaveCount(0);
+  await expect(settings.getByRole("table", { name: "Daily usage" }).getByRole("row", { name: /acme\/relay/ })).toHaveCount(0);
+  await settings.getByRole("button", { name: /^Project/ }).click();
+  await page.getByRole("menuitemradio", { name: "All projects" }).click();
+
+  const daily = settings.getByRole("table", { name: "Daily usage" }), history = settings.getByRole("table", { name: "Historical spend (daily split unknown)" });
   await expect(daily.getByText("acme/legacy")).toHaveCount(0);
   expect(await daily.ariaSnapshot()).toMatchSnapshot("daily-spend-table.txt");
   expect(await history.ariaSnapshot()).toMatchSnapshot("historical-spend-table.txt");
-  expect(await pop.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await expect(pop.locator(".us-note")).toHaveCount(0);
-  await page.screenshot({ path: `../../.artifacts/usage-desktop.png` });
+
+  await settings.getByRole("radio", { name: "Limits" }).click();
+  await expect(settings.getByText("76% used")).toBeVisible();
 });
 
-test("the usage popup narrows spend to a harness or a project", async ({ page }) => {
+test("a phone's usage popup narrows spend to a harness or a project", async ({ page }) => {
+  await asPhone(page);
   const cell = (project: string | null, agent: string, model: string, cost_usd: number, tokens: number, subscription = false) => ({ project, agent, model, subscription, cost_usd, tokens });
   const row = (project: string, cost_usd: number, tokens: number) => ({ first: "2026-03-06", last: "2026-03-06", project, agent: null, cost_usd, tokens });
   const cells = [
@@ -101,7 +127,7 @@ test("the usage popup narrows spend to a harness or a project", async ({ page })
       { agent: "claude", subscription: true, cost_usd: 4, tokens: 40_000, models: [{ name: "claude-sonnet", tokens: 40_000 }] },
     ],
   };
-  await openDesktop(page, false, { usage_get: { limits: [], today: period, week: period, month: period } });
+  await openDesktop(page, false, { mobile_paired: true, usage_get: { limits: [], today: period, week: period, month: period } });
   await page.getByRole("button", { name: "Cost today: $10.00" }).click();
   const pop = page.getByRole("dialog", { name: "Plan usage and cost" });
   const harness = pop.getByRole("group", { name: "Harness" }), project = pop.getByRole("group", { name: "Project" });

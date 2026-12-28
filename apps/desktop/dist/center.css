@@ -1344,3 +1344,58 @@ html[data-move=next]::view-transition-new(page) { animation: var(--dur-move) var
 .needs-list { --needs-row: 52px; height: calc(3 * var(--needs-row)); overflow-y: auto; scrollbar-gutter: stable }
 body:not(.mobile) .needs-list { height: auto; max-height: calc(3 * var(--needs-row)); scrollbar-gutter: auto }
 .needs-list .cc-row { height: var(--needs-row) }
+
+/* Usage page */
+.us-page { display: grid; gap: 28px; grid-template-columns: minmax(0, 1fr); --chart-1: #cf6a48; --chart-2: #3f86d6; --chart-3: #33946c; --chart-4: #9b74cc; --chart-5: #a98022 }
+.us-page h5 { margin: 0 0 10px; font: 500 var(--label-size) var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
+.us-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+.us-picks { display: inline-flex; gap: 2px; margin-left: auto }
+.us-tiles { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--line, var(--border)); border-radius: var(--radius); background: var(--card, var(--card-fill)) }
+.us-tiles > div { display: grid; gap: 3px; min-width: 0; padding: 14px 18px }
+.us-tiles > div + div { border-left: 1px solid var(--line, var(--border)) }
+.us-tiles small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted) }
+.us-tiles strong { font: 400 24px/32px var(--mono); font-variant-numeric: tabular-nums; color: var(--fg) }
+.us-tiles strong.warn { color: var(--warn) }
+.us-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted) }
+.us-legend span { display: inline-flex; align-items: center; gap: 7px }
+.us-legend i { width: 12px; height: 2px; border-radius: 1px }
+.us-plot { position: relative; height: 270px; outline: none; border-radius: var(--radius-sm) }
+.us-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px }
+.us-plot svg { display: block }
+.us-plot text { fill: var(--muted); font: 11.5px var(--mono); font-variant-numeric: tabular-nums }
+.us-plot :is(.us-grid, .us-hair) { stroke: var(--fg); stroke-opacity: .1; stroke-dasharray: 2 4; shape-rendering: crispEdges }
+.us-plot .us-grid.base { stroke-opacity: .2; stroke-dasharray: none }
+.us-plot .us-hair { stroke-opacity: .35; stroke-dasharray: none }
+.us-plot .us-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+.us-plot .us-dot { stroke: var(--ink); stroke-width: 2 }
+.us-tip { position: absolute; top: 12px; z-index: 1; display: grid; gap: 4px; min-width: 170px; max-width: 280px; padding: 9px 12px; border: 1px solid var(--border-hi); border-radius: var(--radius-sm); background: var(--elev); font-size: 12px; color: var(--muted); pointer-events: none }
+.us-tip b { font-weight: 500; color: var(--fg) }
+.us-tip div { display: flex; align-items: center; gap: 7px; min-width: 0 }
+.us-tip i { flex: none; width: 8px; height: 2px; border-radius: 1px }
+.us-tip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.us-tip em { margin-left: auto; padding-left: 12px; font: 11.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--fg) }
+.us-page .us-table { font: 12.5px var(--body); font-variant-numeric: tabular-nums }
+.us-page .us-table :is(th, td) { padding: 8px 12px 8px 0; vertical-align: middle }
+.us-page .us-table :is(th, td):last-child { padding-right: 0 }
+.us-page .us-table td.num { font: 12px var(--mono) }
+.us-page .us-table caption { margin-bottom: 6px; font-size: var(--label-size) }
+.us-page .us-shares :is(td, th).num { width: 84px }
+.us-page .us-shares td small { margin-left: 8px; font: inherit; color: var(--muted) }
+.us-page .us-note { margin-top: 10px; font-size: 12px }
+.us-share { display: flex; align-items: center; gap: 11px; min-width: 0 }
+.us-tile { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--line, var(--border)); border-radius: var(--radius-sm) }
+.us-tile > i { width: 8px; height: 8px; border-radius: 3px }
+.us-tile svg { width: 14px; height: 14px }
+.us-of { flex: 1; display: grid; gap: 5px; min-width: 0; max-width: 460px }
+.us-of b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 13px; color: var(--fg) }
+.us-of i { height: 2px; min-width: 2px; border-radius: 1px }
+.us-page > .us-card { padding: 14px 18px; border: 1px solid var(--line, var(--border)); border-radius: var(--radius); background: var(--card, var(--card-fill)); box-shadow: none }
+.us-page > .us-card + .us-card { margin-top: -16px }
+.us-page > .us-card h5 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; font: 500 13.5px var(--body); letter-spacing: 0; text-transform: none; color: var(--fg) }
+.us-page > .us-card h5 .us-mk { margin-right: 9px; vertical-align: -2px }
+.us-page > .us-card h5 > :last-child:not(:first-child) { flex: none; font: 400 12px var(--chrome); color: var(--dim) }
+.us-page .us-lim { grid-template-columns: 210px minmax(0, 1fr) 190px; align-items: center; padding: 6px 0; font-size: 13px; color: var(--muted) }
+.us-page .us-row { padding: 5px 0; font-size: 13px }
+.us-page .us-lim > .bar { grid-column: 2; grid-row: 1 }
+.us-page .us-lim > small { grid-column: 3; text-align: right; font: 12px var(--chrome) }
+.us-visit { justify-self: end }

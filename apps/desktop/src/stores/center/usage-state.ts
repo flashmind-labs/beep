@@ -57,6 +57,9 @@ export interface SpendCell {
   subscription: boolean;
   cost_usd: number;
   tokens: number;
+  /// The tokens of each hour of today, or of each day of a longer period, to the last that used
+  /// any; missing in a report an older version kept.
+  series?: number[];
 }
 
 /// What was spent in one period, by project and by harness.
@@ -355,4 +358,94 @@ export function breakdown(cells: SpendCell[], filter: UsageFilter): Breakdown {
     projects: [...projects.values()].sort((a, b) => b.cost_usd - a.cost_usd || b.tokens - a.tokens),
     total,
   };
+}
+
+/// What the Usage page splits a period by.
+export type UsageSplit = "project" | "harness" | "model";
+
+/// The use of one project, harness or model over a period.
+export interface UsageShare {
+  key: string;
+  name: string;
+  tokens: number;
+  /// Metered dollars.
+  cost_usd: number;
+  /// What the use a plan covered would cost on the API, in no total.
+  estimate_usd: number;
+  /// The tokens of each point of the period, as `SpendCell.series`.
+  points: number[];
+}
+
+/// The key of the use outside every listed project.
+export const NO_PROJECT = "";
+
+function shareOf(cell: SpendCell, by: UsageSplit): Pick<UsageShare, "key" | "name"> {
+  switch (by) {
+    case "project": return { key: cell.project ?? NO_PROJECT, name: cell.project ?? "Other projects" };
+    case "harness": return { key: cell.agent, name: agentLabel(cell.agent) };
+    case "model": return { key: cell.model, name: cell.model };
+  }
+}
+
+function addPoints(into: number[], points: readonly number[]) {
+  points.forEach((tokens, at) => { into[at] = (into[at] ?? 0) + tokens; });
+}
+
+/// The cells that pass `filter`, added up by project, harness or model, the most tokens first.
+export function shares(cells: SpendCell[], by: UsageSplit, filter: UsageFilter): UsageShare[] {
+  const found = new Map<string, UsageShare>();
+
+  for (const cell of cells) {
+    if (!passes(cell, filter)) continue;
+
+    const { key, name } = shareOf(cell, by);
+    const share = found.get(key) ?? { key, name, tokens: 0, cost_usd: 0, estimate_usd: 0, points: [] };
+    share.tokens += cell.tokens;
+    if (cell.subscription) share.estimate_usd += cell.cost_usd;
+    else share.cost_usd += cell.cost_usd;
+    addPoints(share.points, cell.series ?? []);
+    found.set(key, share);
+  }
+
+  return [...found.values()].sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name));
+}
+
+/// How many shares the chart draws on their own; the rest are one line.
+export const CHART_LINES = 5;
+export const REST = "rest";
+
+/// The lines of the chart: the largest shares, and the rest as one.
+export function chartLines(all: UsageShare[]): UsageShare[] {
+  if (all.length <= CHART_LINES + 1) return all;
+
+  const rest = all.slice(CHART_LINES), points: number[] = [];
+  for (const share of rest) addPoints(points, share.points);
+  const sum = (of: (share: UsageShare) => number) => rest.reduce((total, share) => total + of(share), 0);
+  return [...all.slice(0, CHART_LINES), { key: REST, name: `${rest.length} more`, points, tokens: sum(s => s.tokens), cost_usd: sum(s => s.cost_usd), estimate_usd: sum(s => s.estimate_usd) }];
+}
+
+/// The points along a period: a label for each, and the one now is in.
+export interface Points { labels: string[]; now: number }
+
+/// The hours of today, the days of this week from Monday, or the days of this month.
+export function periodPoints(period: PeriodKey, at: Date): Points {
+  const label = (options: Intl.DateTimeFormatOptions, count: number, date: (i: number) => Date) => {
+    const format = new Intl.DateTimeFormat(undefined, options);
+    return Array.from({ length: count }, (_, i) => format.format(date(i)));
+  };
+  const year = at.getFullYear(), month = at.getMonth(), day = at.getDate();
+  switch (period) {
+    case "today": return { labels: label({ hour: "numeric" }, 24, i => new Date(year, month, day, i)), now: at.getHours() };
+    case "week": {
+      const now = (at.getDay() + 6) % 7;
+      return { labels: label({ weekday: "short" }, 7, i => new Date(year, month, day - now + i)), now };
+    }
+    case "month": return { labels: label({ month: "short", day: "numeric" }, new Date(year, month + 1, 0).getDate(), i => new Date(year, month, i + 1)), now: day - 1 };
+  }
+}
+
+/// The plan window closest to its limit, of every plan.
+export function tightest(limits: PlanLimits[]): { plan: PlanLimits; window: UsageWindow } | null {
+  return limits.flatMap(plan => plan.windows.map(window => ({ plan, window })))
+    .reduce<{ plan: PlanLimits; window: UsageWindow } | null>((top, one) => !top || windowUsed(one.window) > windowUsed(top.window) ? one : top, null);
 }

@@ -98,6 +98,10 @@ wire_structs! {
         pub subscription: bool,
         pub cost_usd: f64,
         pub tokens: u64,
+        /// The tokens of each hour of today, or of each day of a longer period, from its start in
+        /// local time to the last that used any.
+        #[serde(default)]
+        pub series: Vec<u64>,
     }
 
     /// A daily project total or an undated session balance with known local dates.

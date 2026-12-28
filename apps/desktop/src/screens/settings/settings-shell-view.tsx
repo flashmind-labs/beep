@@ -10,6 +10,7 @@ import { navEntries, pageGroup, searchEntries, subKey, type NavEntry, type Setti
 const PAGE_ICONS: Record<SettingsPage, IconName> = {
   general: "gear",
   appearance: "sliders",
+  usage: "gauge",
   mac: "laptop",
   machines: "tabMachines",
   agents: "user",
