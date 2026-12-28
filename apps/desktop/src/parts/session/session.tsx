@@ -115,7 +115,6 @@ function showSession(s: AgentRow, { why = "", back: from, adopt = false }: { why
   const inPlace = adopt && (!!AG.draft || wasStart) && S.view === "agent" && !!$("#agshell");
   rememberMentionImages();
   leaveLog();
-  leaveOpened();
   setView("agent");
   AG.draft = null;
   const open: OpenAgent = openOf(s);
@@ -294,6 +293,7 @@ sessionsRead.add(() => {
 export function leaveLog() {
   const log = AG.open && keptLogs.get(sessionKey({ machine_id: AG.open.machine_id, id: AG.open.session }));
   if (log && AG.page) log.page = AG.page;
+  leaveOpened();
   forgetUnfollowedExtras(AG.open);
 }
 

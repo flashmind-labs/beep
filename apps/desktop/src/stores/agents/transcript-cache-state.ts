@@ -103,6 +103,7 @@ export class TranscriptCache<T extends Run> {
     this.sessions.set(key, { ...held, page: change(held.page) });
     // Counted again: the change may bring whole bodies.
     this.sizes.delete(key);
+    this.evict();
     this.changed();
   }
 

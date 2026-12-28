@@ -24,7 +24,7 @@ export type ToolBody =
   | { kind: "row"; command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null; output: string }
   | { kind: "details"; details: ToolDetails }
   /// A call whose body was cut: its command when the head leaves it out, then the read of the rest.
-  | { kind: "pending"; command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null; state: Loading | null };
+  | { kind: "pending"; command: { kind: "shell"; html: string } | { kind: "text"; text: string } | null; state: Loading | null; retry: (() => void) | null };
 
 /// The head of a call to the session's Beep tools: what it did, the machine,
 /// the first line of its command or prompt, and how it stands.
@@ -186,7 +186,7 @@ const ToolClock = ({ since }: { since: number }) => <Since start={since} title="
 function ToolBodyView({ body, at }: { body: ToolBody; at: number }) {
   if (body.kind === "details") return <Details details={body.details} />;
   if (body.kind === "row") return <><Command command={body.command} /><ToolOutput output={body.output} /></>;
-  if (body.kind === "pending") return <><Command command={body.command} /><Pending at={at} state={body.state} /></>;
+  if (body.kind === "pending") return <><Command command={body.command} /><Pending state={body.state} retry={body.retry} /></>;
   return <>{body.detail !== null && <pre className="cmd">{body.detail}</pre>}{body.output && <pre className={`out${body.output.whole ? " all" : ""}`}>{body.output.text}</pre>}{body.more !== null && <button className="more" data-all={at}>{body.more}</button>}</>;
 }
 

@@ -84,7 +84,7 @@ test("a row sent without its body reads it once opened, and a running one is fol
       const channel = args.onEvent as { onmessage(value: unknown): void };
       const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
       channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
-      return new Promise<never>(() => {});
+      return new Promise<never>((_, reject) => { Reflect.set(window, "dropFollow", () => reject(new Error("link dropped"))); });
     };
   }, [{ kind: "user", text: "Check" }, tool("Read notes.md [completed]", 7, "Read"), tool("cargo test [completed]", 9, "Bash"), tool("sleep 60 [in_progress]", 11, "Bash")]);
   await openExample(page);
@@ -114,10 +114,17 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await row(2).getByRole("button", { name: "Retry" }).click();
   await expect(row(2).locator(".call-details")).toContainText("all tests passed");
   await expect(row(2)).toHaveAttribute("aria-expanded", "true");
+  await expect(row(2)).toBeFocused();
 
   await row(3).click();
   await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3]]);
   await row(3).locator(".vb").click();
   await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3], []]);
   expect(await calls("agent_open")).toHaveLength(3);
+
+  // A running call says so when its link drops, and the reconnect asks for it again by itself.
+  await row(3).locator(".vb").click();
+  await page.evaluate(() => { window.__navigation.hold("agent_view"); (Reflect.get(window, "dropFollow") as () => void)(); });
+  await expect(row(3)).toContainText("This machine is offline.");
+  await expect(row(3).getByRole("button", { name: "Retry" })).toHaveCount(0);
 });

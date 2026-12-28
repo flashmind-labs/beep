@@ -24,6 +24,7 @@ import { Icon } from "../../ui/icons.tsx";
 import { Spinner } from "../../ui/kit.tsx";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { connectingNote } from "../../stores/agents/reconnect-state.ts";
+import type { Loading } from "../../stores/agents/opened-state.ts";
 import { fillLog, pinEnd, type Unit, type TranscriptRow } from "./logwindow.tsx";
 import { answerHtml, blockedReply } from "./turnrows.ts";
 import { stepMark, tickClocks, turnHeading } from "./turn-heading-view.tsx";
@@ -58,7 +59,7 @@ import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
 import { sessionLog, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
-import { openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
+import { followsOpen, OFFLINE, openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
 import { transcriptKey } from "../../stores/agents/transcript-cache-state.ts";
 import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
@@ -67,7 +68,16 @@ import { forgeLinks } from "../../stores/project/projects-state.ts";
 import { onPhone } from "../../ui/platform.ts";
 
 logStale.follow(() => drawAgentBody());
-openedChanged.follow(key => { if (AG.open && transcriptKey(AG.open) === key) drawAgentBody(rowInView()); });
+// Reads that end together draw once a frame.
+let openedFrame = 0;
+openedChanged.follow(key => {
+  if (openedFrame || !AG.open || transcriptKey(AG.open) !== key) return;
+  openedFrame = requestAnimationFrame(() => {
+    openedFrame = 0;
+    // A reader at the bottom stays there; any other keeps the row in view.
+    drawAgentBody(sessionBody()?.stuck === false ? rowInView() : undefined);
+  });
+});
 sessionsRead.add(() => { if (AG.page) drawPane(paneSubs(AG.page)); });
 
 /// Draws the log again. `keep` finds the row the reader just opened or
@@ -295,12 +305,22 @@ const toolStarts = new Map<string, number>();
 const callLive = (status: string, at: number) => status === "in_progress" && backgroundedEntry(at) || callRuns(status, at);
 
 /// The call at `at` shows open or not. Open and cut, its body is read; while it runs, the follow
-/// carries it instead. One that failed waits for Retry.
+/// carries it instead, and a polled session reads what there is. One that failed waits for Retry.
 function showsBody(en: AgentEntry, at: number, open: boolean, live: boolean) {
   if (!open || !live) watchRunning(at, false);
   if (!open || !en.tool?.omitted) return;
-  if (live) watchRunning(at, true);
-  else if (!opening.get(at)) void openAt(at);
+  if (live) {
+    watchRunning(at, true);
+    // The set is sent again once a lost link is back.
+    if (AG.link.lost || followsOpen()) return;
+  }
+  if (!opening.get(at)) void openAt(at);
+}
+
+/// What a cut body says meanwhile, and how to ask again. A running call's comes back with the link.
+function pendingBody(at: number, live: boolean): { state: Loading | null; retry: (() => void) | null } {
+  if (live && AG.link.lost) return { state: { kind: "failed", text: OFFLINE }, retry: null };
+  return { state: opening.get(at), retry: () => void openAt(at) };
 }
 
 /// Reads the body of the call at `at`, opened by a key rather than drawn.
@@ -353,7 +373,7 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
     const tail = tailLines(output), whole = AG.all.has(at);
     const more = !tail.cut ? null : whole ? "Show less" : `Show all ${tail.total === 1 ? "of it" : `${tail.total} lines`}`;
     const body: ToolBody | null = !open ? null
-      : cut ? { kind: "pending", command: beep.detail ? { kind: "text", text: beep.detail } : null, state: opening.get(at) }
+      : cut ? { kind: "pending", command: beep.detail ? { kind: "text", text: beep.detail } : null, ...pendingBody(at, live) }
       : { kind: "beep", detail: beep.detail || null, output: output ? { text: whole ? output : tail.shown, whole } : null, more };
     const head = { tip: beepLine(title) ?? title, label: live ? beep.doing : beep.done, machine: beep.machine, line: beep.detail && !open ? beep.detail.split("\n")[0] : null, status: [beep.files, live ? sent : null, state].filter(Boolean).join(" · "), since };
     return { ...common, body, layout: { kind: "beep", head } };
@@ -362,7 +382,7 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   const wrapped = open && (parts.kind === "command" || long);
   const command = !wrapped ? null : parts.kind === "command" ? { kind: "shell" as const, html: cachedCommandHtml(parts.target) } : { kind: "text" as const, text: parts.target };
   const body: ToolBody | null = !open ? null
-    : cut ? { kind: "pending", command: inspected ? null : command, state: opening.get(at) }
+    : cut ? { kind: "pending", command: inspected ? null : command, ...pendingBody(at, live) }
     : inspected ? { kind: "details", details: toolDetails(en.tool, status, live, output) } : { kind: "row", command, output };
   const shown = { ...parts, target: inspected ? parts.target : wrapped ? "" : parts.target };
   return { ...common, body, layout: { kind: "standard", parts: shown, tip: commandOf(title), since } };
@@ -428,10 +448,10 @@ function subData(at: number, inPane: boolean): SubagentRow {
     const model = x.sub.model && s ? modelLabel(knownModels(s.machine_id, s.agent), x.sub.model) : null;
     const meta = [model, st, x.ms != null ? duration(x.ms) : "", kid ? "" : plural(x.sub.count, "step", "steps"), ...spent].filter(Boolean).join(" · ");
     const expanded = !kid && !x.sub.session && !!AG.steps.get(at);
-    const p = AG.page!, entry = p.entries[at - p.earlier];
-    showsBody(entry, at, expanded, x.working);
+    const p = AG.page, entry = p?.entries[at - p.earlier];
+    if (entry) showsBody(entry, at, expanded, x.working);
     const result = !expanded ? null
-      : entry.tool?.omitted ? { kind: "pending" as const, at, state: opening.get(at) }
+      : entry?.tool?.omitted ? { kind: "pending" as const, ...pendingBody(at, x.working) }
       : x.html ? { kind: "html" as const, html: prepareInlineImages(answerHtml(linkedReply(x.html))) }
       : { kind: "text" as const, text: x.sub.result || "The agent has not provided a readable conversation yet." };
     const kidRow = kid ? childRow(sessions, kid.id, kid.key) : undefined;

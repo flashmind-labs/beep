@@ -13,7 +13,7 @@ import { invoke, listen, logError, logInfo, recordTiming } from "../../ui/tauri.
 import { joinRuns, newestRead, viewRead } from "../../stores/agents/older-state.ts";
 import { hasNews, LINKED, noteAfterRead, readFailed, RETRY_MS, viewError } from "../../stores/agents/reconnect-state.ts";
 import { endPage, mergePage, setPageQueued } from "../../stores/agents/open-page.ts";
-import { followedAs, openedJoined } from "../../stores/agents/opened-state.ts";
+import { followedAs, followEnded, followOpening, openedJoined } from "../../stores/agents/opened-state.ts";
 import { followStale, followsOnly, forgetLog, isOpen, setNote, setReadNote, openSession, staleFrame, stoppingNow } from "./open-state.ts";
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { isNativeSession, nativeUpdate } from "../../stores/agents/native-session-state.ts";
@@ -54,12 +54,13 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     const whole = readsWhole(o);
     const key = transcriptKey(o);
     askedAs.set(key, { o, whole });
+    followOpening(key);
     // The follow takes what runs open only once it answered.
     const update = (got: FeedUpdate) => { followedAs(key, id); receive(got); };
     return nativeFeed.openWith(o, id, update, viewRead(window.innerHeight), whole);
   },
   // What it said of its modes and tasks goes stale unless it is the open session, read again after a gap.
-  unfollowed: o => { if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
+  unfollowed: o => { followEnded(transcriptKey(o)); if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
   receive: (o, update) => {
     const key = transcriptKey(o);
     const page = transcripts.receive(key, update);
@@ -97,6 +98,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     queueDraw(open, fresh, replace);
   },
   disconnected: (o, error) => {
+    followEnded(transcriptKey(o));
     if (!isOpen(o) || !paneShown()) return;
     console.warn("session stream disconnected:", error);
     const failed = readFailed(AG.link, { kind: "lost" }, AG.page?.session.machine_name || "the machine");
@@ -106,7 +108,10 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     void pollAgent(false);
   },
   // A node without the follow, or one that failed to open it: the shown session is read instead.
-  failed: o => { if (isOpen(o) && paneShown()) void pollAgent(false); },
+  failed: o => {
+    followEnded(transcriptKey(o));
+    if (isOpen(o) && paneShown()) void pollAgent(false);
+  },
 });
 
 transcripts.onEviction({
