@@ -21,7 +21,9 @@ const call = (text: string, name: string | null | undefined, input: object): Log
 
 /// What a closed row and the views that scan the log read from a call.
 function read(entry: LogEntry, name: string | null) {
-  const cwd = "/srv/project", trees = [{ path: cwd, branch: "main", own: true }, { path: `${cwd}/.worktrees/one`, branch: "one", own: false }];
+  const cwd = "/srv/project";
+  const tree = (path: string, own: boolean) => ({ path, branch: null, head: "", own, created: false });
+  const trees = [tree(cwd, true), tree(`${cwd}/.worktrees/one`, false)];
   const lines = imageLines(entry.text), { title, status, output } = parseTool(lines.text);
   const sent = sentFiles(output), card = subagent(sent.output);
   return {
