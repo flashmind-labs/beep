@@ -141,17 +141,18 @@ id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$1"; }
 output() { update '{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"'"$1"'","content":[{"type":"content","content":{"type":"text","text":"'"$2"'"}}]}'; }
+exec 3<>"$1"
 while read -r line; do
   case "$line" in
     *'"initialize"'*) reply '{"protocolVersion":1,"agentCapabilities":{}}' ;;
     *'"session/new"'*) reply '{"sessionId":"s"}' ;;
     *'"session/prompt"'*)
       update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"make big","kind":"execute","status":"in_progress","rawInput":{"command":"make big"}}'
-      read -r _ < "$1"
+      read -r _ <&3
       output in_progress "head-mark $(head -c 100000 /dev/zero | tr '\0' x)"
-      read -r _ < "$1"
+      read -r _ <&3
       update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"still building"}}'
-      read -r _ < "$1"
+      read -r _ <&3
       output completed "final-mark"
       reply '{"stopReason":"end_turn"}' ;;
     *'"id"'*) reply '{}' ;;
