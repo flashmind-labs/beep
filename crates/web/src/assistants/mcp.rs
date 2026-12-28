@@ -1,7 +1,7 @@
 //! `/mcp`: the Model Context Protocol over HTTP, without sessions. Each request proves its
 //! assistant, and a tool runs only when that assistant may call it.
 
-use super::{Access, Caller, store::Call};
+use super::{Access, Caller, store::Call, tools};
 use crate::Web;
 use axum::http::request::Parts;
 use rmcp::{
@@ -34,7 +34,8 @@ Start with list_machines, then list_projects (where each project is) and list_se
 To have work done: start_agent {machine, project or cwd, harness, prompt} (harness_info \
 lists a harness's models), then wait_for_session {machine, session}, then \
 read_session_transcript {machine, session, assistant_only: true, last: 1} for the answer. \
-send_to_agent with wait: true continues a session. You cannot answer an agent's permission \
+send_to_agent with wait: true continues a session. To look at a project yourself: \
+project_status, list_files, read_file, work_diff and git_history. You cannot answer an agent's permission \
 question: ask the owner to answer it in Beep.\n\
 This is Beep web, a server of the owner's: send_files sends files of that server, not of \
 your computer. A wait ends after 50 s and its result says how to go on. A connection allowed \
@@ -58,22 +59,22 @@ pub(super) fn service(web: Web) -> StreamableHttpService<Server, NeverSessionMan
     )
 }
 
-/// Every tool there is here. The project tools join the companion's here, in [`needs`] and
-/// in [`Server::run`].
+/// Every tool there is here: the companion's and the project tools.
 fn catalog() -> Vec<Value> {
-    let mut tools = beep_sdk::tool_catalog();
-    for tool in &mut tools {
+    let mut all = beep_sdk::tool_catalog();
+    for tool in &mut all {
         if tool["name"] == "send_files" {
             tool["description"] = SEND_FILES.into();
         }
     }
+    all.extend(tools::catalog());
 
-    tools
+    all
 }
 
 /// What `tool` needs when called with `args`. None for a tool there is not.
 fn needs(tool: &str, args: &Value) -> Option<Access> {
-    beep_sdk::access(tool, args)
+    beep_sdk::access(tool, args).or_else(|| tools::access(tool))
 }
 
 /// Which of the assistant's limits a call counts against.
@@ -151,15 +152,27 @@ impl Server {
             log::info!("assistant {:?} calls {name}", assistant.name);
         }
 
-        let lease = match self.web.companion.lend().await {
-            Ok(lease) => lease,
-            Err(why) => return refusal(why),
-        };
-        let mut result = tokio::select! {
-            result = lease.tools.call(name, args) => result,
-            () = lease.closing.cancelled() => refusal(
-                "Beep web left its mesh while this ran. Connect this server again.".into(),
-            ),
+        let mut result = if tools::access(name).is_some() {
+            // It cuts its own results, and says how to get the rest of each.
+            tools::call(&self.web.app, name, args).await
+        } else {
+            let lease = match self.web.companion.lend().await {
+                Ok(lease) => lease,
+                Err(why) => return refusal(why),
+            };
+            let mut result = tokio::select! {
+                result = lease.tools.call(name, args) => result,
+                () = lease.closing.cancelled() => return refusal(
+                    "Beep web left its mesh while this ran. Connect this server again.".into(),
+                ),
+            };
+            if cut(&mut result["content"])
+                && let Some(content) = result["content"].as_array_mut()
+            {
+                content.push(json!({ "type": "text", "text": CUT }));
+            }
+
+            result
         };
         // An agent has nobody to ask.
         if result["isError"] == true
@@ -215,7 +228,7 @@ impl ServerHandler for Server {
         let assistant = &caller.assistant;
         let args = Value::Object(request.arguments.unwrap_or_default());
         // A revoked grant, a `notifications/cancelled` or a closed connection ends the call.
-        let mut result = tokio::select! {
+        let result = tokio::select! {
             biased;
             () = assistant.revoked.cancelled() => refusal(
                 "This assistant was revoked while the call ran. Connect this server again \
@@ -224,11 +237,6 @@ impl ServerHandler for Server {
             () = context.ct.cancelled() => refusal("The call was cancelled.".into()),
             result = self.run(&caller, &request.name, args) => result,
         };
-        if cut(&mut result["content"])
-            && let Some(content) = result["content"].as_array_mut()
-        {
-            content.push(json!({ "type": "text", "text": CUT }));
-        }
         let result: CallToolResult = typed(result)?;
 
         Ok(result.into())

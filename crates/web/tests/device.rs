@@ -391,6 +391,13 @@ async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
     assert!(!names.contains(&"remote_run") && !names.contains(&"start_agent"));
     let (failed, machines) = tool(&web.browser, &read, "list_machines", json!({})).await;
     assert!(!failed && machines.contains(DESKTOP), "{machines}");
+    let create = json!({ "name": "notes", "repository": null, "machineIds": [id.to_string()] });
+    let created = web.call("create_project", create).await.expect("created");
+    let checkout = web.folders.root.path().join("home/notes");
+    std::fs::write(checkout.join("notes.txt"), "first line\n").expect("written");
+    let file = json!({ "project": created["project"], "path": "notes.txt" });
+    let (failed, text) = tool(&web.browser, &read, "read_file", file).await;
+    assert!(!failed && text == "first line\n", "{text}");
     let run = json!({ "machine": NAME, "command": "true" });
     let (failed, why) = tool(&web.browser, &read, "remote_run", run).await;
     assert!(failed && why.contains("allow Control"), "{why}");

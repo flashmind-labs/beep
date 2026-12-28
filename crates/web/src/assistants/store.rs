@@ -1,10 +1,10 @@
 //! The grants in `login.sqlite`, and the codes that become them. Every change runs as one job
 //! on the login's thread, so a code is spent and its grant written with nothing between.
 
-use super::Access;
 use crate::login::{Attempt, Login, Refusal, SessionId, Store};
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use beep_sdk::Access;
 use rusqlite::{OptionalExtension, params};
 use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use serde::Serialize;

@@ -5,9 +5,6 @@
 //! folder the mesh records for that project. `relative` refuses a path that names a way out, and
 //! the node's `WorkRoot` refuses a link that leads out.
 
-// Until `/mcp` calls this.
-#![allow(dead_code)]
-
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use beep_app::{
     App, State,
