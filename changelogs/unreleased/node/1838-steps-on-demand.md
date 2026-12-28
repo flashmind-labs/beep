@@ -1,6 +1,6 @@
 ### Performance
 
-- Node: the node sends updated chats only what a chat shows, and sends the rest when the chat is opened.
+- Node: an updated Beep app gets only what a chat shows. The node sends steps and command output when you open them.
 
 ### Fixed
 
