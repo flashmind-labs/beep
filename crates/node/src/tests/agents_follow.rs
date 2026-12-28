@@ -118,7 +118,9 @@ fn a_changed_token_count_sends_only_itself() {
         ]
     );
 
-    // Text that grows goes as what it grew by.
+    // Text that grows goes as what it grew by, also once the cache left.
+    let mut window = window;
+    window.evict();
     after.entries[0].text = "one more".into();
     let (window, update) = next_update(after, Some(window), &request).unwrap();
     let update = sent

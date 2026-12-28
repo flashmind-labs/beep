@@ -3,11 +3,11 @@
 //! `Window` keeps the full entries; this rewrites the updates made from them.
 
 use super::fields;
-use crate::agents::detail::{End, project, slim, span};
+use crate::agents::detail::{End, failed, project, slim, span, turn_runs};
 use anyhow::{Context, Result};
 use beep_proto::node::agent::{
     Detail, Entry, EntryKind, EntryPatch, Presence, SessionCursor, SessionPatch, SessionSnapshot,
-    SessionSource, SessionUpdate, Status,
+    SessionSource, SessionUpdate,
 };
 use std::collections::BTreeSet;
 
@@ -66,9 +66,7 @@ fn mark(entry: &Entry) -> Result<Mark> {
 /// its process tells of counts as running, which folds less.
 fn running(source: &SessionSource) -> bool {
     match source {
-        SessionSource::Owned(info) => {
-            matches!(info.state.status, Status::Working | Status::Asking)
-        }
+        SessionSource::Owned(info) => turn_runs(&info.state),
         SessionSource::External(session) => matches!(
             session.presence,
             Presence::Working | Presence::Waiting | Presence::Running
@@ -97,13 +95,7 @@ fn failed_step(window: Kept<'_>) -> Option<u64> {
         .rev()
         .take_while(|(_, entry)| entry.kind != EntryKind::User)
         .find(|(_, entry)| matches!(entry.kind, EntryKind::Tool | EntryKind::Thought))?;
-    let failed = entry.kind == EntryKind::Tool
-        && slim(entry)
-            .text
-            .lines()
-            .any(|line| line.ends_with(" [failed]") || line.ends_with(" (failed)"));
-
-    failed.then(|| window.earlier + at as u64)
+    failed(entry).then(|| window.earlier + at as u64)
 }
 
 /// The position to open at, so the entries from it show about two screens:

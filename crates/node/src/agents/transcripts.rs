@@ -2,7 +2,7 @@
 
 use super::{
     Session, child_reach,
-    detail::{End, project},
+    detail::{End, project, turn_runs},
     family::Family,
     found_sessions::TranscriptPage,
     limits::MAX_TRANSCRIPT,
@@ -11,7 +11,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{Detail, Entry, EntryKind, Status};
+use beep_proto::node::agent::{Detail, Entry, EntryKind};
 use beep_proto::watched;
 use std::sync::Arc;
 
@@ -183,11 +183,10 @@ impl Transcripts {
         earlier: u64,
         detail: Detail,
     ) -> Vec<Entry> {
-        let running = self.sessions.get(session).is_some_and(|found| {
-            watched::read(&found.live, |live| {
-                matches!(live.status(), Status::Working | Status::Asking)
-            })
-        });
+        let running = self
+            .sessions
+            .get(session)
+            .is_some_and(|found| watched::read(&found.live, |live| turn_runs(&live.info.state)));
         let at = earlier.saturating_add(entries.len() as u64);
         let rest = self.following(session, at).await;
         let turn = rest

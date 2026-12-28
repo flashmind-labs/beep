@@ -7,7 +7,7 @@
 use crate::text::cut_str;
 use beep_proto::{
     AgentToolCall, Fold, FoldKind,
-    node::agent::{Detail, Entry, EntryKind},
+    node::agent::{Detail, Entry, EntryKind, State, Status},
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -563,6 +563,20 @@ pub(crate) fn slim(entry: &Entry) -> Entry {
         sent_at: entry.sent_at,
         fold: entry.fold.clone(),
     }
+}
+
+/// Whether the tool entry `entry` failed.
+pub(crate) fn failed(entry: &Entry) -> bool {
+    entry.kind == EntryKind::Tool && Tool::read(&entry.text).failed()
+}
+
+/// Whether the newest turn of a session in `state` runs, as the apps say it:
+/// an idle one with subagents at work still does.
+pub(crate) fn turn_runs(state: &State) -> bool {
+    matches!(
+        state.status,
+        Status::Starting | Status::Working | Status::Asking
+    ) || (state.status == Status::Idle && state.subagents > 0)
 }
 
 /// Positions `entry` stands for: `fold.len`, else 1.
