@@ -10,9 +10,9 @@
 // - `preserveAspectRatio="none"` on the root stretches it to the canvas instead of cropping it.
 // A scene lands pixel by pixel once after the app opens. From then on it stays alive while it
 // is on screen: at each beat its rows of pixels sway, most on water and open ground, and a
-// few short runs of them take a new light, and each has its own life too: the sun's path glitters, its glow breathes, fog
-// drifts, flowers breathe on the pond and a bird crosses now and then. A project board's horizon is
-// pixel art in `scenes/` that lands pixel by pixel, then its lights flicker, its water ripples,
+// few short runs of them take a new light, and each has its own life too: the sun's path
+// glitters, its glow breathes, fog drifts, flowers breathe on the pond and a bird crosses now
+// and then. A project board's horizon is pixel art in `scenes/` that lands pixel by pixel, then its lights flicker, its water ripples,
 // its mist drifts, its stars twinkle and its red signal lights blink. The dawn haze lies behind
 // lists and stays still, and with Reduce motion on every scene is drawn finished and still.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
