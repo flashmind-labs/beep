@@ -145,6 +145,8 @@ pub(super) struct CodexTranscript {
     /// The subagent sessions a call's card already shows, each with the
     /// hash of that call (0 for none of its own).
     pub(super) cards: Arc<HashMap<String, u32>>,
+    /// The calls of a paginated rollout with no output yet, by id.
+    pub(super) running: Vec<(String, beep_proto::node::agent::Entry)>,
     pub(super) skip: u64,
     pub(super) calls: Arc<HashMap<String, usize>>,
     pub(super) entries: Arc<Vec<beep_proto::node::agent::Entry>>,

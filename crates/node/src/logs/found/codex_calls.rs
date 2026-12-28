@@ -3,13 +3,14 @@
 //! also for the calls code mode runs inside `exec`, whose `response_item` lines
 //! name only the `exec`.
 
+use super::codex_run::call_title;
 use super::common::{CodexTranscript, unix_millis};
 use crate::calls::Tool as BeepTool;
 use crate::logs::codex_items;
 use crate::logs::subagent::{Activity, Conversation, Run, Subagent};
 use crate::logs::tool_details;
 use crate::logs::tool_output::{MAX_CALL_ENTRY, output};
-use crate::logs::window::{of_call, window};
+use crate::logs::window::{content_text, entry, of_call, window};
 use crate::text::cut;
 use agent_client_protocol::v1::schema::ToolCallContent;
 use beep_proto::node::agent::{Entry, EntryKind};
@@ -34,6 +35,8 @@ pub(super) struct Log {
     /// When each entry started, in Unix milliseconds.
     times: Arc<Vec<u64>>,
     cards: Arc<HashMap<String, u32>>,
+    /// The calls with no output yet, by id.
+    running: Vec<(String, Entry)>,
 }
 
 impl Log {
@@ -43,6 +46,7 @@ impl Log {
             entries: take(&mut state.entries),
             times: take(&mut state.times),
             cards: take(&mut state.cards),
+            running: take(&mut state.running),
         }
     }
 
@@ -50,6 +54,7 @@ impl Log {
         state.entries = self.entries;
         state.times = self.times;
         state.cards = self.cards;
+        state.running = self.running;
     }
 
     /// Gives the entries `line` added its time.
@@ -63,20 +68,28 @@ impl Log {
     }
 
     /// Takes a line about a call: a saved item's entry is added, and the
-    /// `response_item` lines of calls are left out. False for any other line.
+    /// `response_item` lines of calls only say which one runs. False for any
+    /// other line.
     pub(super) fn item(&mut self, line: &Value, cwd: &Path) -> bool {
         let payload = &line["payload"];
 
         match (line["type"].as_str(), payload["type"].as_str()) {
-            (
-                Some("response_item"),
-                Some(
-                    "function_call"
-                    | "custom_tool_call"
-                    | "function_call_output"
-                    | "custom_tool_call_output",
-                ),
-            ) => true,
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                let id = payload["call_id"].as_str().unwrap_or_default();
+                if let Some(title) = call_title(payload) {
+                    let text = format!("{} [in_progress]", redacted(&title));
+                    let call = of_call(Entry::new(EntryKind::Tool, text), id);
+                    self.running.push((id.to_owned(), call));
+                }
+
+                true
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                self.running
+                    .retain(|(id, _)| payload["call_id"] != id.as_str());
+
+                true
+            }
             (Some("event_msg"), Some("item_completed"))
                 if payload["item"]["type"] != "UserMessage" =>
             {
@@ -121,6 +134,11 @@ impl Log {
         // The rollout's `compacted` line stands for a compaction.
         if item["type"] == "ContextCompaction" {
             return None;
+        }
+        // What a call told or asked the user while the turn went on. The other
+        // messages are lines of their own.
+        if item["type"] == "AgentMessage" && !item["delivery"].is_null() {
+            return entry(EntryKind::Agent, &content_text(&item["content"])?);
         }
 
         let item = thread_item(item)?;
@@ -188,12 +206,14 @@ fn session_of(thread: &str) -> String {
 }
 
 /// The entries `window` picks, with each subagent's work on the card its call
-/// left (`cards`, by session) and a card at the end for one no call shows, and
-/// how many come earlier. Only the picked entries are copied.
+/// left (`cards`, by session), and how many come earlier. The calls still
+/// `running` and a card for each subagent no call shows are at the end. Only
+/// the picked entries are copied.
 pub(super) fn page(
     entries: &[Entry],
     cards: &HashMap<String, u32>,
     children: &[Run],
+    running: &[(String, Entry)],
     last: usize,
     before: Option<u64>,
 ) -> (usize, Vec<Entry>) {
@@ -204,15 +224,13 @@ pub(super) fn page(
             .copied()
             .filter(|&call| call != 0)
     };
-    let added: Vec<&Run> = children.iter().filter(|run| card(run).is_none()).collect();
+    let running = running.iter().map(|(_, call)| call.clone());
+    let unshown = children.iter().filter(|run| card(run).is_none());
+    let added: Vec<Entry> = running.chain(unshown.map(Run::entry)).collect();
     let len = entries.len();
     let range = window(0, len + added.len(), last, before);
     let mut page = entries[range.start.min(len)..range.end.min(len)].to_vec();
-    page.extend(
-        added[range.start.saturating_sub(len)..range.end.saturating_sub(len)]
-            .iter()
-            .map(|run| run.entry()),
-    );
+    page.extend_from_slice(&added[range.start.saturating_sub(len)..range.end.saturating_sub(len)]);
 
     for run in children {
         let Some(call) = card(run) else {

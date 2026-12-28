@@ -313,7 +313,8 @@ fn read_from_files(root: &Path, id: &str) -> Vec<(&'static str, Option<u32>)> {
 /// A made-up Codex code mode turn: two messages with an `exec` call between
 /// them, and the items that call ran. The last command starts before the second
 /// message and ends after it. A paginated rollout is read as the chat showed
-/// it, any other by its `response_item` calls.
+/// it, with what a call told the user and the call that still runs, any other
+/// by its `response_item` calls.
 fn read_code_mode(root: &Path) {
     let at = |second: u64| format!("2026-01-01T00:00:{second:02}.000Z");
     let ms = |second: u64| 1_767_225_600_000 + second * 1000;
@@ -406,6 +407,21 @@ fn read_code_mode(root: &Path) {
             json!({"type": "function_call", "name": "wait", "call_id": "call_5", "arguments": "{}"}),
         ),
     ];
+    let told = [
+        item(
+            20,
+            20,
+            json!({"type": "AgentMessage", "id": "call_6", "delivery": "async",
+            "content": [{"type": "Text", "text": "Which branch?"}]}),
+        ),
+        // Saved as a message of its own as well.
+        item(
+            20,
+            20,
+            json!({"type": "AgentMessage", "id": "m1", "delivery": null,
+            "content": [{"type": "Text", "text": "second"}]}),
+        ),
+    ];
     // Nine calls start after `slow` does, one too many to move when it ends.
     let mut late: Vec<Value> = (21..30)
         .map(|at| {
@@ -458,7 +474,7 @@ fn read_code_mode(root: &Path) {
         // In two parts, as a rollout is read while it grows.
         let mut entries: Vec<Entry> = Vec::new();
         let parts: &[&[Value]] = if paginated {
-            &[&lines[..12], &lines[12..], &late]
+            &[&lines[..12], &lines[12..], &told, &late]
         } else {
             &[&lines[..12], &lines[12..]]
         };
@@ -501,6 +517,7 @@ fn read_code_mode(root: &Path) {
         call("sleep 3 [completed]", "exec-5"),
         text(EntryKind::Compacted, "[conversation compacted]"),
         text(EntryKind::Agent, "second"),
+        text(EntryKind::Agent, "Which branch?"),
     ];
     expected.extend((21..30).map(|at| call("pwd [completed]", &format!("exec-{at}"))));
     expected.push(call(
@@ -508,6 +525,8 @@ fn read_code_mode(root: &Path) {
         "exec-slow",
     ));
     expected.push(call("id [completed]", "exec-after"));
+    // Its output is not there yet; the `exec` before it has ended.
+    expected.push(call("wait [in_progress]", "call_5"));
     assert_eq!(read(true), expected);
     assert_eq!(
         read(false),

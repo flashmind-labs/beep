@@ -102,8 +102,14 @@ impl Stores {
         }
 
         let kept = self.kept(id, &seen)?;
-        let (start, entries) =
-            codex_calls::page(&kept.entries, &kept.cards, &kept.children, last, before);
+        let (start, entries) = codex_calls::page(
+            &kept.entries,
+            &kept.cards,
+            &kept.children,
+            &kept.running,
+            last,
+            before,
+        );
         Ok(Some(Excerpt {
             earlier: start as u64,
             entries,
@@ -131,15 +137,20 @@ impl Stores {
             mut entries,
             cards,
             children,
+            running,
         } = self.kept(id, &seen)?;
-        let added: Vec<Entry> = children
+        let unshown = children
             .iter()
             .filter(|run| {
                 run.session
                     .as_ref()
                     .is_none_or(|session| cards.get(session.as_ref()).is_none_or(|&call| call == 0))
             })
-            .map(SubagentRun::entry)
+            .map(SubagentRun::entry);
+        let added: Vec<Entry> = running
+            .into_iter()
+            .map(|(_, call)| call)
+            .chain(unshown)
             .collect();
         if !added.is_empty() {
             Arc::make_mut(&mut entries).extend(added);
@@ -152,6 +163,7 @@ impl Stores {
     /// Codex session's subagents add.
     fn kept(&self, id: &SessionId, seen: &Seen) -> Result<Kept> {
         let mut cards = Arc::default();
+        let mut running = Vec::new();
         let entries = match (seen.agent, &seen.file) {
             (Agent::Codex, Some(file)) => {
                 let read = self
@@ -159,6 +171,7 @@ impl Stores {
                     .codex_transcripts
                     .update(file, |reading| codex_since(file, reading))?;
                 cards = read.cards;
+                running = read.running;
                 read.entries
             }
             (Agent::Pi, Some(file)) => self
@@ -188,6 +201,7 @@ impl Stores {
             entries,
             cards,
             children,
+            running,
         })
     }
 }
@@ -197,6 +211,8 @@ struct Kept {
     entries: Arc<Vec<Entry>>,
     cards: Arc<HashMap<String, u32>>,
     children: Vec<SubagentRun>,
+    /// The calls with no output yet, by id.
+    running: Vec<(String, Entry)>,
 }
 
 impl Stores {
