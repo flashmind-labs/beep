@@ -528,8 +528,7 @@ fn slim_call(call: &AgentToolCall) -> (AgentToolCall, bool) {
 
 /// The call asks the user something: by its tool's name, else by its title
 /// or by an input that wraps Beep's `ask_user`.
-fn asks_user(name: Option<&str>, title: &str, input: Option<&Map<String, Value>>) -> bool {
-    let wrapped = input.map(|input| Value::Object(input.clone()));
+fn asks_user(name: Option<&str>, title: &str, input: Option<&Value>) -> bool {
     // A title names the tool only when the call has no name of its own.
     let titled = || {
         let head = title.split_once(':').map_or(title, |(head, _)| head);
@@ -537,8 +536,8 @@ fn asks_user(name: Option<&str>, title: &str, input: Option<&Map<String, Value>>
     };
 
     name.is_some_and(|name| ASKING.contains(&name))
-        || BeepTool::of_call(name, title, None, wrapped.as_ref()) == Some(BeepTool::AskUser)
         || BEEP_ASK.is_match(title)
+        || BeepTool::of_call(name, title, None, input) == Some(BeepTool::AskUser)
         || titled()
 }
 
@@ -547,7 +546,13 @@ fn asking(entry: &Entry, tool: &Tool<'_>) -> bool {
     let call = entry.tool.as_ref();
     let name = call.and_then(|call| call.name.as_deref());
 
-    asks_user(name, &tool.title, input(call).as_ref())
+    // The input is parsed only when it can wrap the tool.
+    asks_user(name, &tool.title, None)
+        || call
+            .and_then(|call| call.input.as_deref())
+            .filter(|input| input.contains("ask_user"))
+            .and_then(|input| serde_json::from_str(input).ok())
+            .is_some_and(|input| asks_user(name, &tool.title, Some(&input)))
 }
 
 /// `entry` without the body of its call, and with only what a closed row reads.
