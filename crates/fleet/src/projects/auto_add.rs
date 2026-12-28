@@ -388,7 +388,22 @@ impl Desk {
         Ok(self.seen_one(me).await.ok_or(ImportError::NoSuchMachine)?)
     }
 
-    /// Where `project` goes on this device by default.
+    /// Where `project` goes on `machine` by default, for a caller that was given no folder.
+    pub async fn default_folder_on(&self, project: &str, machine: EndpointId) -> Result<String> {
+        let stored = find_project(&self.mesh, project).ok_or(FleetError::NotFound)?;
+        if !safe_name(&stored.name) {
+            return Err(ImportError::BadFolder.into());
+        }
+
+        let seen = self
+            .seen_one(machine)
+            .await
+            .ok_or(ImportError::NoSuchMachine)?;
+
+        self.default_folder(&seen, &stored.name).await
+    }
+
+    /// Where `project` goes on a machine by default.
     async fn default_folder(&self, seen: &Seen, project: &str) -> Result<String> {
         let mut machines = [seen.machine.clone()];
         self.learn_projects_in(&mut machines, None).await;
@@ -399,7 +414,7 @@ impl Desk {
             .is_some()
             .then(|| project_folder(machines[0].folders(), &parts))
             .flatten()
-            .ok_or_else(|| FleetError::refused("This device did not say where its projects go."))?;
+            .ok_or_else(|| FleetError::refused("The machine did not say where its projects go."))?;
 
         // Refused here: a relative path, or one that leads up.
         match FolderPath::parse(&folder)? {

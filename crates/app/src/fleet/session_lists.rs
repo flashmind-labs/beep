@@ -21,6 +21,7 @@ use beep_proto::{
     },
     watched,
 };
+use futures::future::join_all;
 use iroh::EndpointId;
 use serde::Serialize;
 use std::{
@@ -461,18 +462,68 @@ fn top_page(
 /// not answer in time.
 async fn ask_machine(fleet: Arc<Fleet>, asks: mpsc::UnboundedSender<Ask>, asked: Asked) {
     let (machine, folders) = asked.key.clone();
-    let limit = u32::try_from(PROJECT_HISTORY_PAGE).unwrap_or(u32::MAX);
-    let page = if machine == fleet.id() || fleet.online().contains(&machine) {
-        let read = async {
-            let client = fleet.client(machine).await.ok()?;
-            listing::project_history_page(&client, &fleet.host_of(machine), folders, limit, None)
-                .await
-        };
-        timeout(ANSWER_LIMIT, read).await.ok().flatten()
-    } else {
-        None
-    };
+    let page = newest_page(&fleet, machine, folders).await;
     let _ = asks.send(Ask::Answered { asked, page });
+}
+
+/// The newest page of past sessions in `folders` on `machine`; `None` when it is offline, failed
+/// or did not answer in time.
+async fn newest_page(
+    fleet: &Fleet,
+    machine: EndpointId,
+    folders: Vec<String>,
+) -> Option<HistoryPage> {
+    if machine != fleet.id() && !fleet.online().contains(&machine) {
+        return None;
+    }
+
+    let limit = u32::try_from(PROJECT_HISTORY_PAGE).unwrap_or(u32::MAX);
+    let read = async {
+        let client = fleet.client(machine).await.ok()?;
+        listing::project_history_page(&client, &fleet.host_of(machine), folders, limit, None).await
+    };
+
+    timeout(ANSWER_LIMIT, read).await.ok().flatten()
+}
+
+/// The newest past sessions in `folders`, each machine asked once, for a caller with no window:
+/// no list is kept and nothing is followed. With them, the names of the machines that did not
+/// answer.
+pub async fn past_sessions(
+    fleet: &Fleet,
+    folders: Vec<(EndpointId, String)>,
+) -> (Vec<SessionRow>, Vec<String>) {
+    let places: Vec<Place> = folders
+        .into_iter()
+        .map(|(machine, folder)| Place { machine, folder })
+        .collect();
+    let answers = join_all(
+        keys(&places)
+            .into_iter()
+            .map(|(machine, folders)| async move {
+                (machine, newest_page(fleet, machine, folders).await)
+            }),
+    )
+    .await;
+    let mesh = fleet.mesh();
+    let mut sessions = Vec::new();
+    let mut unanswered = Vec::new();
+
+    for (machine, page) in answers {
+        match page {
+            Some(page) => sessions.extend(page.rows),
+            None => unanswered.push(fleet.name_of(machine)),
+        }
+    }
+
+    sessions.sort_by_key(|session| Reverse(session.last_activity));
+    if let Some(mesh) = mesh {
+        for session in &mut sessions {
+            beep_fleet::session_titles::apply(&mesh, session);
+        }
+    }
+
+    (session_rows(sessions), unanswered)
 }
 
 /// One machine's next older page of sessions after `asked.before`.

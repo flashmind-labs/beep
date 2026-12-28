@@ -44,6 +44,7 @@ use beep_node::files::Folders;
 use beep_node::{link::Bound, link::peers::Peers};
 use beep_proto::{node::agent::UPLOAD_ALPN, watched};
 use copies::Copies;
+pub use files::{read as read_file, tree as list_tree, work_diff as read_diff};
 use iroh::{
     Endpoint, EndpointId, SecretKey,
     protocol::{AcceptError, DynProtocolHandler, ProtocolHandler, Router, RouterBuilder},

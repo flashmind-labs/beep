@@ -4,6 +4,8 @@
 
 mod work_diff;
 
+#[cfg(feature = "host")]
+pub use work_diff::local_diff;
 pub use work_diff::parse_git_patch;
 
 #[cfg(feature = "host")]

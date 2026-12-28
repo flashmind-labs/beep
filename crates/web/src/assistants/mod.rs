@@ -6,6 +6,7 @@ mod companion;
 mod mcp;
 mod oauth;
 pub(crate) mod store;
+mod tools;
 
 pub(crate) use beep_sdk::Access;
 pub use client::client_document_allowed;

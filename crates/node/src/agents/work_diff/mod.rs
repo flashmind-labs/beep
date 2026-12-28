@@ -14,6 +14,15 @@ use parse::{Caps, DiffParser, Keep};
 #[cfg(feature = "host")]
 pub(super) use read::read;
 
+/// The diff `ask` names in the folder `root` on this machine, for a caller that names the
+/// folder itself: no node's reach is checked. Blocks on git and the file system.
+#[cfg(feature = "host")]
+pub fn local_diff(root: &std::path::Path, ask: &DiffAsk) -> anyhow::Result<WorkDiff> {
+    let real = crate::fs::paths::canonicalize(root)
+        .map_err(|e| anyhow::anyhow!("the folder {} is not there: {e}", root.display()))?;
+    read(&real, ask)
+}
+
 /// The lines git shows around each change for `ask`.
 #[cfg(feature = "host")]
 pub(super) fn context(ask: &DiffAsk) -> u32 {

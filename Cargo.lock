@@ -1053,6 +1053,7 @@ dependencies = [
  "beep-fleet",
  "beep-mesh",
  "beep-node",
+ "beep-projects",
  "beep-proto",
  "beep-sdk",
  "bytes",
