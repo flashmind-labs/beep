@@ -219,74 +219,80 @@ body.cbody
             div.dsec.flat.top "General"
             div#set-general style(display)
               div.dset-h "Startup"
-              div.dtoggle
-                span
-                  b "Launch at login"
-                  small "Keep Beep in the tray after a restart"
-                button#autostart.dswitch [aria-checked="false" aria-label="Launch at login" role="switch" type="button"]
-              div.dtoggle
-                span
-                  b "Open with Option twice"
-                  small "Open the quick agent from the tray menu"
-                button#optionTaps.dswitch [aria-label="Open with Option twice" role="switch" type="button"]
+              div.dset-group
+                div.dtoggle
+                  span
+                    b "Launch at login"
+                    small "Keep Beep in the tray after a restart"
+                  button#autostart.dswitch [aria-checked="false" aria-label="Launch at login" role="switch" type="button"]
+                div.dtoggle
+                  span
+                    b "Open with Option twice"
+                    small "Open the quick agent from the tray menu"
+                  button#optionTaps.dswitch [aria-label="Open with Option twice" role="switch" type="button"]
               div.dset-h "Notifications"
-              div.dtoggle
-                span
-                  b "Coding agent notifications"
-                  small "Coding agents only show under Waiting"
-                button#agentNotices.dswitch [aria-checked="false" aria-label="Coding agent notifications" role="switch" type="button"]
-              div.dtoggle
-                span
-                  b "Pull request notifications"
-                  small "Review requests and assignments only show on Home"
-                button#forgeNotices.dswitch [aria-checked="false" aria-label="Pull request notifications" role="switch" type="button"]
+              div.dset-group
+                div.dtoggle
+                  span
+                    b "Coding agent notifications"
+                    small "Coding agents only show under Waiting"
+                  button#agentNotices.dswitch [aria-checked="false" aria-label="Coding agent notifications" role="switch" type="button"]
+                div.dtoggle
+                  span
+                    b "Pull request notifications"
+                    small "Review requests and assignments only show on Home"
+                  button#forgeNotices.dswitch [aria-checked="false" aria-label="Pull request notifications" role="switch" type="button"]
               div.dset-h "Sessions"
-              div#dockerContainersSetting.dtoggle
-                span
-                  b "Docker containers in Running"
-                  small "Sessions list the containers their agent starts, with their ports. Applies to new sessions."
-                button.dswitch [aria-checked="true" aria-label="Docker containers in Running" role="switch" type="button"]
-              div#skillSyncSetting.dtoggle
-                span
-                  b "Sync coding agent skills"
-                  small "Keep your coding agent skills in sync across your machines."
-                button.dswitch [aria-checked="true" aria-label="Sync coding agent skills" role="switch" type="button"]
+              div.dset-group
+                div#dockerContainersSetting.dtoggle
+                  span
+                    b "Docker containers in Running"
+                    small "Sessions list the containers their agent starts, with their ports. Applies to new sessions."
+                  button.dswitch [aria-checked="true" aria-label="Docker containers in Running" role="switch" type="button"]
+                div#skillSyncSetting.dtoggle
+                  span
+                    b "Sync coding agent skills"
+                    small "Keep your coding agent skills in sync across your machines."
+                  button.dswitch [aria-checked="true" aria-label="Sync coding agent skills" role="switch" type="button"]
               div.dset-h "Files"
-              div#projectSyncSetting.dtoggle
-                span
-                  b "Project sync"
-                  small "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place."
-                button.dswitch [aria-checked="true" aria-label="Project sync" role="switch" type="button"]
-              div.dtoggle
-                span
-                  b "Save files to"
-                  small "No folder"
-                span
-                  button#chooseSaves.dbtn [type="button"] "Choose…"
+              div.dset-group
+                div#projectSyncSetting.dtoggle
+                  span
+                    b "Project sync"
+                    small "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place."
+                  button.dswitch [aria-checked="true" aria-label="Project sync" role="switch" type="button"]
+                div.dtoggle
+                  span
+                    b "Save files to"
+                    small "No folder"
+                  span
+                    button#chooseSaves.dbtn [type="button"] "Choose…"
               div.dset-h "Updates"
-              div#toolUpdatesSetting.dtoggle
-                span
-                  b "Update tools automatically"
-                  small "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines."
-                button.dswitch [aria-checked="true" aria-label="Update tools automatically" role="switch" type="button"]
-              div.dtoggle
-                span
-                  b "Update machines automatically"
-                  small "A notification says when a machine is behind"
-                button#nodeAutoUpdate.dswitch [aria-label="Update machines automatically" role="switch" type="button"]
-              div.dtoggle
-                span
-                  b "Developer mode"
-                  small "Updates to minor releases only"
-                button#developerMode.dswitch [aria-checked="false" aria-label="Developer mode" role="switch" type="button"]
+              div.dset-group
+                div#toolUpdatesSetting.dtoggle
+                  span
+                    b "Update tools automatically"
+                    small "Each machine installs patch releases of gh, teacli, flsh and its coding agents once its agents are idle. Minor and major releases wait for you on Machines."
+                  button.dswitch [aria-checked="true" aria-label="Update tools automatically" role="switch" type="button"]
+                div.dtoggle
+                  span
+                    b "Update machines automatically"
+                    small "A notification says when a machine is behind"
+                  button#nodeAutoUpdate.dswitch [aria-label="Update machines automatically" role="switch" type="button"]
+                div.dtoggle
+                  span
+                    b "Developer mode"
+                    small "Updates to minor releases only"
+                  button#developerMode.dswitch [aria-checked="false" aria-label="Developer mode" role="switch" type="button"]
               div.dset-h "Help"
-              div.dtoggle
-                span
-                  b "Keyboard shortcuts"
-                  small "Every shortcut, by where it works"
-                button#openShortcuts.dbtn [type="button"] "Show…"
-              div.dtoggle
-                span
-                  b "Report a problem"
-                  small "Collect logs from your machines and send them to us"
-                button#openReport.dbtn [type="button"] "Report…"
+              div.dset-group
+                div.dtoggle
+                  span
+                    b "Keyboard shortcuts"
+                    small "Every shortcut, by where it works"
+                  button#openShortcuts.dbtn [type="button"] "Show…"
+                div.dtoggle
+                  span
+                    b "Report a problem"
+                    small "Collect logs from your machines and send them to us"
+                  button#openReport.dbtn [type="button"] "Report…"

@@ -32,15 +32,15 @@ body.cbody
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
               span.tt
                 b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
-                small.aglocation [title="/srv/project"]
+                small.aglocation.placed [title="/srv/project"]
                   span.agfolder
                     button#agproj.agproj [type="button"] "example/widget"
                     span#agbranch
                   span "@"
-                  span#aghere
-                    button#agmoveb.mvb [aria-expanded="false" aria-haspopup="menu" title="Move this session to another machine"] "build-box"
+                  span#aghere.aghere
+                    button.mvb [aria-expanded="false" aria-haspopup="menu" title="Move this session to another machine"] "build-box"
                       svg [fill="none" height="10" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
-              small#aguse.aguse [title="Context used / capacity · session tokens · session spend / remaining credits"]
+              small#aguse.aguse.placed [title="Context used / capacity · session tokens · session spend / remaining credits"]
                 span.ctx
                   i style(--pct)
                   b "25 %"
@@ -127,6 +127,17 @@ body.cbody
                       svg [fill="none" height="16" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="16"]
                     div [data-agent-menu-slot="true"] style(display)
                   div#agpickm
+                  div.agplace
+                    span.on
+                      svg [aria-hidden="true" fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                      span.aghere
+                        button.mvb [aria-expanded="false" aria-haspopup="menu" title="Move this session to another machine"] "build-box"
+                          svg [fill="none" height="10" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                    span.aguse [title="Context used"]
+                      span.ctx
+                        i style(--pct)
+                        b "25 %"
+                        em "of 1M"
                   div.agkeys
                     span.prompt-stash-slot [data-stash-project="example/widget"]
               div#agdiv-right.agdiv [aria-orientation="vertical" data-dock="right" role="separator" tabindex="0" title="Drag to resize, double-click to reset"]

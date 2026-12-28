@@ -330,13 +330,13 @@ export function CopyButton({ text, label = "Copy", look = "secondary", small = f
   return <Button look={look} small={small} id={id} className={className} onClick={onClick}>{copied ? "Copied" : label}</Button>;
 }
 
-/// A titled run of settings rows. Falsy children are dropped, and a group with no rows draws no heading.
-export function Group({ title, children }: { title: ReactNode; children: ReactNode }) {
+/// A run of settings rows in one card, under its title when it has one. Falsy children are dropped, and a group with no rows draws no heading.
+export function Group({ title = null, children }: { title?: ReactNode; children: ReactNode }) {
   const rows = Children.toArray(children);
   if (rows.length === 0) return null;
   return <>
-    <div className="dset-h">{title}</div>
-    {rows}
+    {title && <div className="dset-h">{title}</div>}
+    <div className="dset-group">{rows}</div>
   </>;
 }
 

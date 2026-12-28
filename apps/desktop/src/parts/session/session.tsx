@@ -57,7 +57,7 @@ import { takeStartedSession } from "../../stores/center/homeedit.ts";
 import { showChanges } from "./changes.ts";
 import { closeMenu } from "../../ui/menu.tsx";
 import { openHeadMenu } from "./head-menu.ts";
-import { drawAgentHeading, headText, redrawAgentHints, agentHints } from "./session-head.tsx";
+import { checkoutName, drawAgentHeading, headText, redrawAgentHints, agentHints } from "./session-head.tsx";
 import { agentClick, openParent, openSessionLink, toolKey } from "./session-click.ts";
 import { startLost } from "./session-follow.ts";
 import { leaveOpened } from "../../stores/agents/opened-state.ts";
@@ -198,11 +198,12 @@ export function drawAgentFrame(inPlace = false, kept: ChatBody | null = null) {
     await invoke("agent_title_save", { ...where(openOf(s)), title });
     await retitleOpen({ ...openOf(s), title: title || null });
   };
-  const head = <SessionHead agent={s.agent} {...headText(s)} openProject={project?.open ?? null} windowProps={project ? projectWindowProps(project.name) : null} cwd={s.cwd} machine={s.machine_name} machineId={s.machine_id} session={s.id} usage={page.usage ? sessionUsage(page.usage) : null} moveKey={agentKey(s)} saveTitle={starting ? null : saveTitle}
+  const usage = page.usage ? sessionUsage(page.usage) : null, placed = mode === "writable" || mode === "native";
+  const head = <SessionHead agent={s.agent} {...headText(s)} openProject={project?.open ?? null} windowProps={project ? projectWindowProps(project.name) : null} cwd={s.cwd} machine={s.machine_name} machineId={s.machine_id} session={s.id} usage={usage} placed={placed} moveKey={agentKey(s)} saveTitle={starting ? null : saveTitle}
     showChanges={() => showChanges(false)} menu={event => openHeadMenu(event.nativeEvent, AG.page?.session ?? s)} />;
   const field = <SessionField mode={mode} name={isManagerChat(s, state.home?.projects ?? []) ? "the manager" : k.name} banner={banner} moveKey={agentKey(s)} machine={s.machine_id} session={s.id} continueHere={continueHere} attach={agentDrop} draft={conversationKey(s)} removeLast={removeLastAttachment} send={submitAgentMessage} stop={() => void interruptAgent()} openParent={openParent} retry={starting && s.status !== "starting" ? () => void retryStart() : null} cancel={() => void closeOpenSession()} />;
   keepLog(sessionKey(s), b, page);
-  showSessionFrame({ head, field, body: b, hints: agentHints() }, inPlace, disposeQueue);
+  showSessionFrame({ head, field, place: placed ? { moveKey: agentKey(s), machine: s.machine_name, branch: checkoutName(s), usage } : null, body: b, hints: agentHints() }, inPlace, disposeQueue);
   clearTransientComposerUi();
   activateMentions(s);
   drawAgentHeading();

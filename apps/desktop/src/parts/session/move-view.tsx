@@ -11,9 +11,9 @@ type StatusProps = Parameters<typeof MoveStatus>[0];
 export const moveViews = createStore<{ key: string; menu: MenuProps | null; status: StatusProps | null }>(() => ({ key: "", menu: null, status: null }));
 
 /// The machine in the session head: a menu to move the session when it can move.
-export function MoveHere({ moveKey, machine }: { moveKey: string; machine: string }) {
+export function MoveHere({ moveKey, machine, id }: { moveKey: string; machine: string; id?: string }) {
   const { key, menu } = useStore(moveViews);
-  return <span id="aghere">{key === moveKey && menu ? <MoveMenu {...menu} /> : machine}</span>;
+  return <span id={id} className="aghere">{key === moveKey && menu ? <MoveMenu {...menu} /> : machine}</span>;
 }
 
 /// The move above the composer: waiting, its steps, or why it failed.
@@ -38,6 +38,6 @@ export function MoveStatus({ view, cancel, stop }: { view: MoveView; cancel(): v
 }
 
 function MoveMenu(p: { machine: string; moving: boolean; open: boolean; loading: boolean; targets: { id: string; name: string; note: string; enabled: boolean }[]; toggle(): void; pick(id: string): void }) {
-  return <><button className="mvb" id="agmoveb" disabled={p.moving} aria-haspopup="menu" aria-expanded={p.open} title={p.moving ? "Moving" : "Move this session to another machine"} onClick={event => { event.stopPropagation(); p.toggle(); }}>{p.machine}{!p.moving && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>}</button>
+  return <><button className="mvb" disabled={p.moving} aria-haspopup="menu" aria-expanded={p.open} title={p.moving ? "Moving" : "Move this session to another machine"} onClick={event => { event.stopPropagation(); p.toggle(); }}>{p.machine}{!p.moving && <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>}</button>
     {p.open && <div className="agwtm mvm" role="menu"><div className="mvh">Move to</div>{p.loading && <div className="mvh">Checking machines…</div>}{p.targets.map((target, index) => <button key={target.id} role="menuitem" data-mv={index} disabled={!target.enabled} onClick={() => p.pick(target.id)}><b>{target.name}</b><small>{target.note}</small></button>)}</div>}</>;
 }

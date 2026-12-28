@@ -4,9 +4,12 @@ import { createStore, type StoreApi } from "zustand";
 import { flushSync } from "react-dom";
 import { type BarPageSlot, openBarPage } from "../bar/bar-page.ts";
 import type { ChatBody } from "../../ui/turn.ts";
+import type { SessionUsage } from "./agents-state.ts";
 
 export interface AgentHintsModel { value: HintViewModel; project: string | null }
-export interface Frame { head: ReactNode; field: ReactNode; body: ChatBody; hints: AgentHintsModel }
+/// Where the open session works and the context it has used, shown under its message field.
+export interface FieldPlace { moveKey: string; machine: string; branch: string; usage: SessionUsage | null }
+export interface Frame { head: ReactNode; field: ReactNode; place: FieldPlace | null; body: ChatBody; hints: AgentHintsModel }
 /// What the session page draws: the frame.
 export interface FrameState { frame: Frame }
 export interface Owner { page: BarPageSlot; store: StoreApi<FrameState>; frame: Frame; release(): void }
@@ -59,6 +62,16 @@ export function showSessionFrame(frame: Frame, _inPlace: boolean, release: () =>
   if (previous !== release) previous();
   owner.frame = frame;
   draw(owner);
+}
+
+/// Updates the place under the field while the frame shows one.
+export function updateFieldPlace(change: Omit<FieldPlace, "moveKey">) {
+  const shown = current?.frame.place;
+  if (!current || !shown) return;
+  const place = { ...shown, ...change };
+  if (JSON.stringify(place) === JSON.stringify(shown)) return;
+  current.frame = { ...current.frame, place };
+  draw(current);
 }
 
 const sameHints = (a: AgentHintsModel, b: AgentHintsModel) => a.project === b.project

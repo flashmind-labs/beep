@@ -14,7 +14,7 @@ import { PluginsView } from "./plugins-settings-view.tsx";
 import { pluginsSettings } from "./plugins-settings.ts";
 import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
 import { conversationAppearance, setConversationAppearance } from "../../ui/conversation-appearance.ts";
-import { Button, Switch } from "../../ui/kit.tsx";
+import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
 import { SKINS, frontLayout, paneDockPreference, pluginSkinId, setDefaultPaneDock, setFrontLayout, setSkin, setSystemSkin, skinPlugins, skinPreference, type FrontLayout, type FrontPage, type PaneDockDefault } from "../../ui/skin.ts";
 import { agentAccountsContent, credentialsContent, renderCreds, CRED, ensureAgentAccounts, loadCreds } from "./accounts.tsx";
@@ -65,13 +65,19 @@ function AppearanceView() {
   const themeNote = pref.system ? `Switches between ${darkName} and ${lightName} with the system appearance` : "Switch between dark and light skins with the system appearance";
   const pressed = (kind: "dark" | "light" | "plugin", id: string) => pref.system ? (kind === "dark" ? id === pref.dark : kind === "light" ? id === pref.light : false) : id === pref.active;
   return <>
-    <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
+    <Group>
+      <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
+    </Group>
     {groups.map(group => <div className="dskins" key={group.label}><small>{group.label}</small><div>{group.skins.map(skin => <button className="dskin" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)} onClick={() => setSkin(skin.id)}><i style={{ background: skin.swatch }} />{skin.name}</button>)}</div></div>)}
-    {FRONT_PAGES.map(front => <LayoutPick key={front.page} {...front}/>)}
-    {!onPhone() && <PaneLayoutPick />}
-    {!onPhone() && <SettingRow title="Hide sidebar in conversations" note="A conversation you open gets the whole window"><Switch label="Hide sidebar in conversations" on={appearance.hideSidebar} flip={() => setConversationAppearance("hideSidebar", !appearance.hideSidebar)} /></SettingRow>}
-    <SettingRow title="Conversation scrollbar" note="Show the scrollbar beside agent conversations"><Switch label="Conversation scrollbar" on={appearance.scrollbar} flip={() => setConversationAppearance("scrollbar", !appearance.scrollbar)} /></SettingRow>
-    <SettingRow title="Prompt marks" note="Mark your messages in the conversation scrollbar"><Switch label="Prompt marks" on={appearance.promptMarks} flip={() => setConversationAppearance("promptMarks", !appearance.promptMarks)} /></SettingRow>
+    <Group title="Layout">
+      {FRONT_PAGES.map(front => <LayoutPick key={front.page} {...front}/>)}
+      {!onPhone() && <PaneLayoutPick />}
+      {!onPhone() && <SettingRow title="Hide sidebar in conversations" note="A conversation you open gets the whole window"><Switch label="Hide sidebar in conversations" on={appearance.hideSidebar} flip={() => setConversationAppearance("hideSidebar", !appearance.hideSidebar)} /></SettingRow>}
+    </Group>
+    <Group title="Conversations">
+      <SettingRow title="Conversation scrollbar" note="Show the scrollbar beside agent conversations"><Switch label="Conversation scrollbar" on={appearance.scrollbar} flip={() => setConversationAppearance("scrollbar", !appearance.scrollbar)} /></SettingRow>
+      <SettingRow title="Prompt marks" note="Mark your messages in the conversation scrollbar"><Switch label="Prompt marks" on={appearance.promptMarks} flip={() => setConversationAppearance("promptMarks", !appearance.promptMarks)} /></SettingRow>
+    </Group>
   </>;
 }
 
@@ -82,9 +88,9 @@ function ComputerView({ mac, busy, setEnabled, allow }: { mac: MacControl; busy:
   const sub = !mac.enabled ? desktopControl ? "Beep can see the screen, click, type and run commands here when you ask" : "Beep can run commands and coding agents here when you ask"
     : mac.status === "failed" ? `Couldn't connect: ${mac.error || "unknown error"}` : mac.status === "connected" ? !desktopControl || p.screen_recording && p.accessibility ? "Connected" : "Connected. Allow both below" : "Connecting…";
   const permission = (key: "ScreenRecording" | "Accessibility", name: string, why: string, ok: boolean) => <SettingRow key={key} title={name} note={why}>{ok ? <span className="dtag ok">Allowed</span> : <Button data-allow={key} onClick={() => allow(key)}>Allow…</Button>}</SettingRow>;
-  return <><SettingRow title="Let Beep use this computer" note={sub}><Switch label="Let Beep use this computer" on={mac.enabled} id="usemac" disabled={busy} flip={() => setEnabled(!mac.enabled)} /></SettingRow>
+  return <Group><SettingRow title="Let Beep use this computer" note={sub}><Switch label="Let Beep use this computer" on={mac.enabled} id="usemac" disabled={busy} flip={() => setEnabled(!mac.enabled)} /></SettingRow>
     {mac.enabled && desktopControl && <>{permission("ScreenRecording", "Screen Recording", "To see the screen", p.screen_recording)}{permission("Accessibility", "Accessibility", "To click, type and read app controls", p.accessibility)}</>}
-  </>;
+  </Group>;
 }
 
 /// This Mac's own settings (`settings`).

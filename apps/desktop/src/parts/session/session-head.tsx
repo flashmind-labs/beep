@@ -2,7 +2,7 @@
 // editors that open its folder.
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { homeDataChanged, state } from "../../stores/center/state.ts";
-import { agentMessage, setSessionEditors, updateSessionHints } from "../../stores/agents/session-frame-state.ts";
+import { agentMessage, setSessionEditors, updateFieldPlace, updateSessionHints } from "../../stores/agents/session-frame-state.ts";
 import { updateSessionHead } from "./session-frame.tsx";
 import { sessionProject } from "../project/sessionproject.ts";
 import { hintModel, type Hint } from "../../stores/bar/hints.ts";
@@ -84,10 +84,17 @@ export function drawAgentHeading() {
   const s = page.session;
   const usage = page.usage ? sessionUsage(page.usage) : null;
   if (!updateSessionHead({ ...headText(s), machine: s.machine_name, usage })) return;
+  updateFieldPlace({ machine: s.machine_name, branch: checkoutName(s), usage });
   void drawEditors(s.machine_id, s.cwd, () => !!AG.page && agentKey(AG.page.session) === agentKey(s));
 }
 onPlaces(drawAgentHeading);
 homeDataChanged.follow(drawAgentHeading);
+
+/// What the session's checkout is called; empty until its machine says.
+export function checkoutName(s: AgentRow) {
+  const place = placeOf(s);
+  return place ? placeName(place) : "";
+}
 
 /// The head's title, the folder and worktree the session works in, the lines changed there, and
 /// the custom agent it runs as.

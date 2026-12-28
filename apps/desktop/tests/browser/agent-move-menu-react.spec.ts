@@ -3,20 +3,22 @@ import { exampleSession, openDesktop, openExample } from "./harness.ts";
 
 const machines = [{ id: "build-box", name: "Build box", online: true, folder: "/srv/project", checking: false, checked_at: 1 }, { id: "other", name: "Other box", online: true, folder: "/srv/project", checking: false, checked_at: 1 }];
 const hosts = [{ machine_id: "other", machine_name: "Other box", agents: ["codex"], workspace: "/srv/project", home: "/srv", capabilities: [] }];
+/// The machine under the message field, which opens the move menu.
+const moveButton = (page: import("@playwright/test").Page) => page.locator(".agplace").getByRole("button");
 async function openAgent(page: import("@playwright/test").Page) {
   await openDesktop(page, true, { project_machines: machines, agent_hosts: hosts, session_move_probe: true });
   await openExample(page, { machine_name: "Build box", title: "Example" });
-  await expect(page.locator("#agmoveb")).toBeVisible();
+  await expect(moveButton(page)).toBeVisible();
 }
 
 test("move menu keeps its button through target discovery and sends the chosen machine", async ({ page }) => {
   await openAgent(page);
   await page.evaluate(() => window.__navigation.hold("project_machines"));
-  const button = page.locator("#agmoveb");
+  const button = moveButton(page);
   await button.focus();
   await button.evaluate(el => Reflect.set(window, "moveButton", el));
   await button.click();
-  await expect(page.getByText("Checking machines…")).toBeVisible();
+  await expect(page.locator(".agplace").getByText("Checking machines…")).toBeVisible();
   await page.evaluate(() => window.__navigation.release("project_machines"));
   const target = page.getByRole("menuitem", { name: /Other box/ });
   await expect(target).toBeEnabled();

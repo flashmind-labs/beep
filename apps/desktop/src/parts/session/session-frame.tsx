@@ -7,7 +7,7 @@ import { useStore, type StoreApi } from "zustand";
 import { SessionTitle } from "./title-view.tsx";
 import { fixedTitle } from "../../stores/project/projectbar.ts";
 import { createPortal } from "react-dom";
-import { agentMessage, draw, frameOwner, sessionBody, sessionEditors } from "../../stores/agents/session-frame-state.ts";
+import { agentMessage, draw, type FieldPlace, frameOwner, sessionBody, sessionEditors } from "../../stores/agents/session-frame-state.ts";
 import { selectedText } from "../../stores/agents/copy-markdown.ts";
 
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
@@ -45,6 +45,8 @@ interface SessionHeadProps {
   menu(event: MouseEvent): void;
   /// The session's machine id and its id, for plugins.
   machineId: string; session: string;
+  /// The strip under the message field names the machine, branch and context; a desktop's header leaves them out.
+  placed: boolean;
   /// The session's machine, harness and id, which the move views follow.
   moveKey: string;
   /// Opens the session's project from its folder name; null outside a project.
@@ -54,16 +56,29 @@ interface SessionHeadProps {
   saveTitle: ((value: string) => Promise<void>) | null;
 }
 
-export function SessionHead({ agent, title, folder, branch, persona, openProject, windowProps = null, cwd, machine, usage, moveKey, saveTitle, machineId, session, changes, showChanges, menu }: SessionHeadProps) {
-  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt"><SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} /><small className="aglocation" title={cwd}><span className="agfolder">{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small></span><SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className="aguse" title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small>{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span><Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button></>;
+export function SessionHead({ agent, title, folder, branch, persona, openProject, windowProps = null, cwd, machine, usage, placed, moveKey, saveTitle, machineId, session, changes, showChanges, menu }: SessionHeadProps) {
+  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt"><SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} /><small className={placed ? "aglocation placed" : "aglocation"} title={cwd}><span className="agfolder">{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere id="aghere" moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small></span><SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className={placed ? "aguse placed" : "aguse"} title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small>{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span><Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button></>;
 }
 
 /// A session's usage in its header: a meter of the context, then the tokens and the spend. A
 /// desktop shows the meter alone, once the context runs full: its menu has the rest.
 function UsageBits({ usage }: { usage: SessionUsage }) {
   const { context, tokens, spend } = usage;
-  const fill: CSSProperties & { "--pct": string } = { "--pct": `${Math.min(100, context?.percent ?? 0)}%` };
-  return <>{context && <span className="ctx" data-level={context.percent >= 90 ? "full" : context.percent >= 70 ? "high" : undefined}><i style={fill} /><b>{context.percent}%</b><em>of {context.size}</em></span>}{tokens && <span><b>{tokens}</b><em>tokens</em></span>}{spend && <span><b>{spend}</b></span>}</>;
+  return <>{context && <ContextMeter context={context} />}{tokens && <span><b>{tokens}</b><em>tokens</em></span>}{spend && <span><b>{spend}</b></span>}</>;
+}
+
+function ContextMeter({ context }: { context: NonNullable<SessionUsage["context"]> }) {
+  const fill: CSSProperties & { "--pct": string } = { "--pct": `${Math.min(100, context.percent)}%` };
+  return <span className="ctx" data-level={context.percent >= 90 ? "full" : context.percent >= 70 ? "high" : undefined}><i style={fill} /><b>{context.percent}%</b><em>of {context.size}</em></span>;
+}
+
+/// Under the message field on a desktop: the machine, which opens the move menu, the branch and the context used.
+export function FieldPlaceStrip({ moveKey, machine, branch, usage }: FieldPlace) {
+  return <div className="agplace">
+    <span className="on"><Icon name="tabMachines" size={13} /><MoveHere moveKey={moveKey} machine={machine} /></span>
+    {branch && <span className="br" title={branch}><Icon name="branch" size={13} /><span>{branch}</span></span>}
+    {usage?.context && <span className="aguse" title="Context used"><ContextMeter context={usage.context} /></span>}
+  </div>;
 }
 
 /// Redraws the session head with `change`; false when the frame shows no session head.

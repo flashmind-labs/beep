@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { HintView } from "../bar/hints-view.tsx";
+import { FieldPlaceStrip } from "./session-frame.tsx";
 import { StashIndicator } from "./stash-hints.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
 import { conversationAppearance } from "../../ui/conversation-appearance.ts";
@@ -36,7 +37,12 @@ const SessionHeadSlot = memo(function SessionHeadSlot({ store }: { store: StoreA
 const SessionConversation = memo(function SessionConversation({ store }: { store: StoreApi<FrameState> }) {
   const body = useStore(store, state => state.frame.body);
   const field = useStore(store, state => state.frame.field);
-  return <div className="agconv" id="agconv"><BodySlot body={body} />{field}<SessionHintsSlot store={store} /></div>;
+  return <div className="agconv" id="agconv"><BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
+});
+
+const FieldPlaceSlot = memo(function FieldPlaceSlot({ store }: { store: StoreApi<FrameState> }) {
+  const place = useStore(store, state => state.frame.place);
+  return place && <FieldPlaceStrip {...place} />;
 });
 
 const SessionHintsSlot = memo(function SessionHintsSlot({ store }: { store: StoreApi<FrameState> }) {

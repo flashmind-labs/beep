@@ -33,15 +33,28 @@ body:not(.mobile) .dcoderen.user > b time { padding: 1px 5px; border-radius: var
 /* Words the agent said on the way read quieter than its answer. */
 body:not(.mobile) .dcoderen.agent:has(+ .dcoderturn) { color: var(--muted) }
 
-/* ----- Message field: one line in a box set into the column, dragged taller from its top edge -----
+/* ----- Message field: the words over a row of choices, in a box set into the column and dragged taller from its top edge -----
    The doubled id outranks the pane's own field rule in center.css. */
-body:not(.mobile) #agfield#agfield.dinput.small { position: relative; isolation: isolate; align-items: flex-end; flex-wrap: wrap; width: calc(100% - 40px); max-width: 900px; margin: 0 auto 6px 20px; padding: 5px 6px; gap: 4px; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--radius); background: var(--lit); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent) inset; font-size: 13.5px }
+body:not(.mobile) #agfield#agfield.dinput.small { position: relative; isolation: isolate; align-items: flex-end; flex-wrap: wrap; width: calc(100% - 40px); max-width: 900px; margin: 0 auto 0 20px; padding: 10px 8px 6px; gap: 4px; border: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); border-radius: calc(var(--radius) + 2px); background: var(--lit); box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--shade) 70%, transparent), 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent) inset; font-size: 13.5px }
 /* No padding above or below the words: the field's height is measured from them, and engines disagree on whether that counts padding. */
-body:not(.mobile) #agfield.dinput.small > textarea { min-height: max(1.25em, var(--field-h, 0px)); margin-block: calc(var(--ctl-h) / 2 - .625em); padding: 0 4px; line-height: 1.25 }
+body:not(.mobile) #agfield.dinput.small > textarea { order: -1; flex: 1 1 100%; min-height: max(1.25em, var(--field-h, 0px)); margin: 0 0 8px; padding: 0 8px; line-height: 1.25 }
+body:not(.mobile) #agfield > #agmodel { margin-right: auto }
 body:not(.mobile) #agfield button[aria-label="Attach files"] { width: var(--ctl-h); height: var(--ctl-h); min-height: 0; margin: 0; color: var(--muted) }
 body:not(.mobile) #agfield :is(#agstop, #agnativeparent) { min-height: var(--ctl-h); padding: 0 10px; font-size: 12px }
 body:not(.mobile) :is(#agmodel, #agmode) .agc-pill { box-sizing: border-box; height: var(--ctl-h); padding: 0 6px; font-size: 12px; gap: 6px }
 body:not(.mobile) #agmodel .cc-ag { width: 16px; height: 16px; border: 0; background: none }
+/* The strip under the field: where the session works and the context it has used. The field lies over its top edge. */
+.agplace { display: none }
+body:not(.mobile) .agplace { display: flex; align-items: center; gap: 16px; width: calc(100% - 60px); max-width: 880px; min-height: 26px; margin: 0 0 8px 30px; padding: 0 10px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); font: 11.5px var(--chrome); color: var(--muted) }
+body:not(.mobile) .agplace > .on, body:not(.mobile) .agplace > .br { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap }
+body:not(.mobile) .agplace > .on { position: relative; flex: none }
+body:not(.mobile) .agplace > .br > span { overflow: hidden; text-overflow: ellipsis }
+body:not(.mobile) .agplace svg { flex: none }
+body:not(.mobile) .agplace > .aguse { flex: none; margin-left: auto; font-variant-numeric: tabular-nums }
+body:not(.mobile) .agplace .mvb { margin-left: 0; padding: 0 3px }
+body:not(.mobile) .agplace .mvm { border-color: var(--border-hi); left: 0; right: auto; top: auto; bottom: calc(100% + 6px); max-width: none }
+/* The header leaves out what the strip says. */
+body:not(.mobile) .aglocation.placed > :not(.agfolder, .th-persona), body:not(.mobile) .aglocation.placed #agbranch, body:not(.mobile) .dhead .aguse.placed { display: none }
 .agfield-grip { display: none }
 body:not(.mobile) .agfield-grip { display: block; position: absolute; inset: -4px 0 auto; height: 8px; cursor: row-resize; z-index: 1 }
 body:not(.mobile) .agfield-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 28px; height: 2px; margin-left: -14px; border-radius: 1px; background: var(--muted); opacity: 0; transition: opacity var(--dur-press) var(--ease-out) }
@@ -281,50 +294,51 @@ body:not(.mobile) .htl-pop-meta { font-family: var(--chrome); font-size: 10.5px;
 body:not(.mobile) .htl-pop-steer { font-family: var(--chrome); font-size: 10.5px; color: var(--accent); margin-bottom: 4px }
 body:not(.mobile) .htl-pop-reply { font-size: 11.5px; color: color-mix(in srgb, var(--fg) 85%, transparent); line-height: 1.4 }
 
-/* ----- Controls: one family. A button is a quiet fill with no border, in one height and one
-   text size; the main action alone takes the accent; a chosen state is a stronger fill. ----- */
-body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); --ctl-fill-hi: color-mix(in srgb, var(--fg) 13%, transparent); --radius: 10px; --radius-sm: 6px; --chrome: var(--body); --glow: transparent; --lit: linear-gradient(transparent, transparent) }
+/* ----- Controls: one family. A button is a thin line with no fill, in one height and one
+   text size; the main action alone takes the accent; a chosen state is a quiet fill. ----- */
+body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); --ctl-fill-hi: color-mix(in srgb, var(--fg) 13%, transparent); --line: color-mix(in srgb, var(--fg) 9%, transparent); --ctl-line: color-mix(in srgb, var(--fg) 14%, transparent); --card: color-mix(in srgb, var(--fg) 1.6%, transparent); --radius: 10px; --radius-sm: 6px; --chrome: var(--body); --glow: transparent; --lit: linear-gradient(transparent, transparent) }
+/* On a light skin a card is the brighter surface. */
+:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) { --card: var(--surface); --line: var(--border) }
 /* Every skin but Calm: nearly square, small capitals in the mono face, a lit top edge. */
 html[data-skin] body:not(.mobile) { --radius: 4px; --radius-sm: 3px; --chrome: var(--mono); --glow: var(--accent); --label-size: 10.5px; --label-track: .08em; --label-case: uppercase; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
-body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-sm); background: var(--ctl-fill); color: var(--fg); font-size: 12.5px; font-weight: 500 }
+body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none; color: var(--fg); font-size: 12.5px; font-weight: 500 }
 body:not(.mobile) .dbtn.small { min-height: 22px; padding: 0 8px; font-size: 12px }
-body:not(.mobile) .dbtn.pri { background: var(--accent); color: var(--on-accent); font-weight: 600 }
+body:not(.mobile) .dbtn.pri { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600 }
 body:not(.mobile) .dbtn.warn { color: var(--err) }
 body:not(.mobile) :is(.dbtn.ibtn, .dbtn.dico) { justify-content: center; width: var(--ctl-h); padding: 0 }
 /* A quiet control has no fill until the pointer is on it. */
 body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle) { border-color: transparent; background: none; color: var(--muted) }
 body:not(.mobile) .dbtn.quiet.warn { color: var(--err) }
 @media (hover: hover) and (pointer: fine) {
-  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin):hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill-hi) }
-  body:not(.mobile) .dbtn.pri:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--fg)) }
+  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin):hover:not(:disabled) { border-color: var(--ctl-line); background: var(--ctl-fill) }
+  body:not(.mobile) .dbtn.pri:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--accent) 86%, var(--fg)) }
   body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle):hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill); color: var(--fg) }
   body:not(.mobile) .cc-tabs button:hover { background: var(--ctl-fill) }
   body:not(.mobile) .dv-btn.icon:hover:not(:disabled) { background: var(--ctl-fill); color: var(--fg) }
 }
 /* Chosen. */
-body:not(.mobile) :is(.dchip, .dskin)[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: transparent; background: var(--ctl-fill-hi); color: var(--fg); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 30%, transparent) }
+body:not(.mobile) :is(.dchip, .dskin)[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: color-mix(in srgb, var(--fg) 30%, transparent); background: var(--ctl-fill-hi); color: var(--fg) }
 body:not(.mobile) .dchip { border-radius: var(--radius-sm) }
 body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin, .agpbtn, .nt-bell, .mvb, .agtab):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 
-/* Tabs: words in a row, the open one filled, wherever they are. */
-body:not(.mobile) .cc-tabs { gap: 2px; padding-block: 6px; border-bottom: 0 }
-body:not(.mobile) .cc-tabbar { position: sticky; top: -14px; z-index: 2; display: flex; align-items: center; margin: 0 -16px; padding-right: 16px; background: var(--ink) }
+/* Tabs and switches: words in a row inside one thin line, the open one filled, wherever they are. */
+body:not(.mobile) :is(.cc-tabs, .hv-seg, .cc-set .dset-tabs) { gap: 2px; padding: 2px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none }
+body:not(.mobile) .cc-tabs { width: fit-content; max-width: 100% }
+body:not(.mobile) .cc-tabbar { position: sticky; top: -14px; z-index: 2; display: flex; align-items: center; margin: 0 -16px; padding: 6px 16px; background: var(--ink) }
 body:not(.mobile) .cc-tabbar > .cc-tabs { position: static; margin: 0 }
-body:not(.mobile) .cc-tabs button { height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--radius-sm); font-weight: 500 }
-body:not(.mobile) .cc-tabs button[aria-selected="true"] { background: var(--ctl-fill-hi); font-weight: 500 }
+body:not(.mobile) :is(.cc-tabs, .hv-seg, .cc-set .dset-tabs) button { height: calc(var(--ctl-h) - 6px); padding: 0 10px; border: 0; border-radius: calc(var(--radius-sm) - 2px); line-height: calc(var(--ctl-h) - 6px); font-weight: 500 }
+body:not(.mobile) :is(.cc-tabs, .cc-set .dset-tabs) button[aria-selected="true"], body:not(.mobile) .hv-seg button:is([aria-pressed="true"], [data-selected]) { background: var(--ctl-fill-hi); box-shadow: none; font-weight: 500 }
 body:not(.mobile) .agtab { height: var(--ctl-h); padding-block: 0; box-sizing: border-box }
 body:not(.mobile) .agtab.on { background: var(--ctl-fill-hi) }
-body:not(.mobile) .hv-seg { padding: 0; gap: 0; border: 0; background: var(--ctl-fill) }
-body:not(.mobile) .hv-seg button { height: var(--ctl-h); line-height: var(--ctl-h) }
-body:not(.mobile) .hv-seg button:is([aria-pressed="true"], [data-selected]) { background: var(--ctl-fill-hi); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 30%, transparent) }
 
-/* Fields: a quiet fill too, with the accent only while typing. */
-body:not(.mobile) :is(.dfield :is(input, textarea, .f), .dropdown-trigger.field) { min-height: 28px; border-color: transparent; background: color-mix(in srgb, var(--fg) 5%, transparent); font-size: 13px }
+/* Fields: the same line, with the accent only while typing. */
+body:not(.mobile) :is(.dfield :is(input, textarea, .f), .dropdown-trigger.field) { min-height: 28px; border-color: var(--ctl-line); background: none; font-size: 13px }
 body:not(.mobile) :is(.dfield :is(input, textarea):focus, .dropdown-trigger.field:is([data-pressed], [data-focus-visible])), body:not(.mobile) .dfield.on .f { border-color: color-mix(in srgb, var(--accent) 60%, transparent) }
 body:not(.mobile) .dfield.err :is(input, textarea, .f) { border-color: var(--err) }
 
 /* Keys: one small tile. */
 body:not(.mobile) kbd { padding: 0 4px; border: 0; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--fg) 9%, transparent); color: var(--muted); font: 500 10.5px/16px var(--chrome) }
+body:not(.mobile) :is(.cc-side, .cc-pal) kbd { background: none; color: var(--dim) }
 body:not(.mobile) .dbtn.pri kbd { background: color-mix(in srgb, var(--on-accent) 18%, transparent); color: var(--on-accent) }
 /* An icon alone is a quiet control, and keeps its own width. */
 body:not(.mobile) .dv-btn.icon { width: var(--ctl-h); padding: 0; background: none; color: var(--muted) }
@@ -456,11 +470,13 @@ body:not(.mobile) .cc-set .dset-pages .cc-si.sub { font-family: var(--chrome); f
 body:not(.mobile) .cc-set .dset-top { border-bottom: 0; padding-bottom: 6px }
 body:not(.mobile) .cc-set :is(.dset-ver, .dset-top kbd, .dmc-head .dmuted, .dmt .l1 .spec, .dmt .l1 .seen, .dsec) { font-family: var(--chrome); font-size: 11px }
 body:not(.mobile) .cc-set :is(.dsec, .dskins > small) { font-family: var(--chrome); color: var(--dim); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
-body:not(.mobile) .cc-set :is(.dset-box, .dbox) { border: 0; border-radius: var(--radius); background: var(--lit), color-mix(in srgb, var(--fg) 3.5%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent) }
+body:not(.mobile) .cc-set :is(.dset-box, .dbox, .dset-group) { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card) }
+body:not(.mobile) .cc-set .dset-group { margin-bottom: 10px }
+body:not(.mobile) .cc-set .dset-group > .dtoggle { min-height: 58px; margin: 0; padding: 10px 16px }
+body:not(.mobile) .cc-set .dset-group > * + * { border-top: 1px solid var(--line) }
+body:not(.mobile) .cc-set .dset-group > .dtoggle.pointed { border-radius: 0; box-shadow: none }
 body:not(.mobile) .cc-set .dbox { padding: 14px 16px }
-body:not(.mobile) .cc-set .dset-tabs { border-color: color-mix(in srgb, var(--fg) 7%, transparent); background: var(--ctl-fill) }
-body:not(.mobile) .cc-set .dset-tabs button { height: calc(var(--ctl-h) - 2px); padding: 0 11px; font-family: var(--chrome); font-size: 11.5px }
-body:not(.mobile) .cc-set .dset-tabs button[aria-selected="true"] { background: var(--ctl-fill-hi) }
+body:not(.mobile) .cc-set .dset-tabs button { font-family: var(--chrome); font-size: 11.5px }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) :is(.mcp-servers, .cc-routines) .cc-line:not(:hover, :focus-within) .r, body:not(.mobile) .dnamed:not(:hover, :focus-within) .dbtn, body:not(.mobile) .pm-machine:has(> .pm-body):not(:hover, :focus-within) .pm-head > .pm-actions, body:not(.mobile) .ap-sheet :is(.ap-row:not(:hover, :focus-within, :focus-visible) .acts, .ap-rm:not(:hover, :focus-within, :focus-visible)) .dbtn, body:not(.mobile) .mcard:not(:hover, :focus-within) .act:not(.keep) { opacity: 0 }
   body:not(.mobile) .dmt > .dmach:hover { background: color-mix(in srgb, var(--fg) 3%, transparent) }
@@ -472,7 +488,7 @@ body:not(.mobile) .dmt-t { border-radius: var(--radius-sm); background: none; bo
 /* ----- The end of the header: the lines changed, the context once it runs full, and a menu with the rest ----- */
 body:not(.mobile) :is(.aghead-diff, .aghead-more) { display: inline-flex; flex: none; font-family: var(--chrome) }
 body:not(.mobile) .aghead-more { width: 26px; padding: 0; justify-content: center; color: var(--muted) }
-body:not(.mobile) .aguse > span:not(.ctx[data-level]) { display: none }
+body:not(.mobile) .dhead .aguse > span:not(.ctx[data-level]) { display: none }
 /* The start page's heading names the project, so its header stays empty. */
 body:not(.mobile) .ag-head :is(.tt.agdraft-at, .agdraft-at ~ .agedit) { display: none }
 body:not(.mobile) .aghead-diff .rail-diff { display: inline-flex; gap: 6px }
@@ -499,18 +515,17 @@ body:not(.mobile) .agtab { gap: 4px; padding-inline: 6px 5px; font-size: 9.5px; 
 body:not(.mobile) .agtab > svg { width: 12px; height: 12px }
 body:not(.mobile) .agpstrip[data-dock="right"] .agtab { width: var(--ctl-h); height: auto; padding: 8px 0 }
 
-/* ----- Boards, the projects page and lists: lit cards without rules, mono labels and details ----- */
+/* ----- Boards, the projects page and lists: cards in a thin line, quiet labels and details ----- */
 body:not(.mobile) .cc-mstrip { gap: 4px; border: 0; background: none; overflow: visible }
-body:not(.mobile) .cc-mstrip > .m { height: var(--ctl-h); padding: 0 9px; border: 0; border-radius: var(--radius-sm); background: var(--ctl-fill) }
+body:not(.mobile) .cc-mstrip > .m { height: var(--ctl-h); padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: none }
 body:not(.mobile) .cc-mstrip > .m > span, body:not(.mobile) :is(.bd-card .sub, .bd-card .ft, .pj-card .f, .pj-card .h .run, .pj-org h3 small, .pj-li.nav .c, .pj-list .note, .tl-it small, .tl-m h5, .tl-empty, .tl-m > p, .bd-tag, .bd-deck > .meta, .bd-who, .tm-owners, .tm-note, .tm-step) { font-family: var(--chrome); font-size: 11px }
 body:not(.mobile) .bd-lane > h4 { font-family: var(--chrome); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
-body:not(.mobile) :is(.bd-card, .pj-card) { border-color: transparent }
-body:not(.mobile) :is(.bd-card, .pj-card, .pm-machine, .mcard), body:not(.mobile) :is(.cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel) { background: var(--lit), var(--card-fill) }
-body:not(.mobile) :is(.bd-card, .bd-deck:not(.expanded)):focus-visible { border-color: transparent; background: var(--lit), var(--card-fill-hi) }
-body:not(.mobile) .bd-card.theirs:not(:focus-visible) { background: var(--lit), color-mix(in srgb, var(--fg) 2.5%, transparent) }
+body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine, .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel) { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card) }
+body:not(.mobile) :is(.bd-card, .bd-deck:not(.expanded)):focus-visible { background: var(--card-fill) }
+body:not(.mobile) .bd-card.theirs:not(:focus-visible) { background: none }
 @media (hover: hover) and (pointer: fine) {
   body:not(.mobile) .cc-mstrip > button.m:hover { background: var(--ctl-fill-hi) }
-  body:not(.mobile) :is(.bd-card, .pj-card, .bd-deck:not(.expanded)):hover { border-color: transparent; background: var(--lit), var(--card-fill-hi) }
+  body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .bd-deck:not(.expanded)):hover { border-color: var(--ctl-line); background: var(--card-fill) }
 }
 body:not(.mobile) :is(.pj-list, .tl-list) { border-right-color: color-mix(in srgb, var(--fg) 6%, transparent) }
 body:not(.mobile) .pj-list hr { border-top-color: color-mix(in srgb, var(--fg) 6%, transparent) }
@@ -520,8 +535,7 @@ body:not(.mobile) .tl-it[aria-current="true"] { box-shadow: inset 2px 0 var(--ac
 /* ----- A project's machines: a lit card for each machine that has it, a plain line for one that does not;
    folder and remove wait for the pointer, and words about sync are mono details ----- */
 body:not(.mobile) .pm-list { gap: 6px }
-body:not(.mobile) .pm-machine { border: 0; border-radius: var(--radius) }
-body:not(.mobile) .pm-machine:not(:has(> .pm-body)) { background: none }
+body:not(.mobile) .pm-machine:not(:has(> .pm-body)) { border-color: transparent; background: none }
 body:not(.mobile) .pm-machine:not(:has(> .pm-body)) .pm-head { min-height: 30px; padding-block: 2px }
 body:not(.mobile) .pm-machine:not(:has(> .pm-body)) .pm-head > b { font-weight: 500; color: var(--muted) }
 body:not(.mobile) .pm-head { gap: 10px; min-height: 36px; padding: 6px 10px 6px 12px; font-size: 13.5px }
@@ -535,7 +549,8 @@ body:not(.mobile) .pm-head > .pm-actions .dbtn:not(.pri) { border-color: transpa
 body:not(.mobile) .pm-body { padding: 0 12px 10px 30px }
 body:not(.mobile) .pm-body .pm-sync { gap: 5px }
 body:not(.mobile) .pm-body hr { margin: 8px 0; background: color-mix(in srgb, var(--fg) 6%, transparent) }
-body:not(.mobile) :is(.cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel) { border: 0; border-radius: var(--radius) }
+/* What waits on the user is the one card with a warm line. */
+body:not(.mobile) #sec-needs .cc-panel { border-color: color-mix(in srgb, var(--hot) 32%, transparent) }
 /* Home's rows: no rules between them, and a harness mark without its tile. */
 body:not(.mobile) :is(.bd-projects, #sec-needs) .cc-row + .cc-row { border-top: 0 }
 body:not(.mobile) :is(.bd-projects, .bd-review) .cc-ag { border: 0; background: none }
@@ -550,13 +565,11 @@ body:not(.mobile) .bd-review { grid-template-columns: 400px minmax(0, 1fr); gap:
 body:not(.mobile) .bd-review.expanded { grid-template-columns: minmax(0, 1fr) }
 body:not(.mobile) .bd-side { position: sticky; top: 38px; max-height: calc(100vh - 120px); overflow-y: auto; scrollbar-width: none }
 body:not(.mobile) .bd-review.expanded > .bd-side { position: static; max-height: none; overflow: visible }
-body:not(.mobile) .bd-deck { border: 0; background: var(--lit), var(--card-fill) }
 @media (max-width: 1040px) {
   body:not(.mobile) .bd-review { grid-template-columns: minmax(0, 1fr) }
   body:not(.mobile) .bd-side { position: static; max-height: none }
 }
-body:not(.mobile) .pl { border: 0; border-radius: var(--radius); background: var(--lit), var(--card-fill) }
-:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) :is(.bd-card, .pj-card, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set .dset-box, .cc-set .dbox) { box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 5%, transparent), inset 0 0 0 1px var(--border) }
+:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set :is(.dset-box, .dbox, .dset-group)) { box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 5%, transparent) }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .cwin::after { opacity: .45 }
 body:not(.mobile) .pl-row.it .t .pj-tag { flex: none }
 body:not(.mobile) .pl-row.it .t { overflow: hidden }
@@ -576,7 +589,7 @@ body:not(.mobile) .painted-empty > .cc-empty > :is(.dbtn, .pri) { margin-top: 6p
 /* ----- Add a project: the three ways as tiles, then what the machines found as plain rows whose
    action shows when pointed at ----- */
 body:not(.mobile) .ap-ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px }
-body:not(.mobile) .ap-ways .dbtn { display: grid; justify-items: start; gap: 2px; height: auto; min-height: 0; padding: 10px 12px; border: 0; text-align: left; white-space: normal }
+body:not(.mobile) .ap-ways .dbtn { display: grid; justify-items: start; gap: 2px; height: auto; min-height: 0; padding: 10px 12px; text-align: left; white-space: normal }
 body:not(.mobile) .ap-ways .dbtn b { font-family: var(--body); font-size: 13px; font-weight: 600 }
 body:not(.mobile) .ap-ways .dbtn span { display: block; font-size: 11px; font-weight: 400; color: var(--dim) }
 body:not(.mobile) .ap-sheet .am-label { margin: 18px 0 6px; font-family: var(--chrome); font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
@@ -619,7 +632,7 @@ body:not(.mobile) .horizon-art::after { content: ""; position: absolute; inset: 
 /* Sparse project board: omit empty lanes, keep Done today pinned right, and soften card corners. */
 body:not(.mobile) .pj-board .bd-lane.empty { display: none }
 body:not(.mobile) .pj-board .bd-lane.log { margin-left: auto }
-body:not(.mobile) .pj-board .bd-card { border-radius: calc(var(--radius) + 2px); border-color: color-mix(in srgb, var(--fg) 10%, var(--border)); background: var(--lit), color-mix(in srgb, var(--surface) max(78%, var(--glass-solid)), transparent) }
+body:not(.mobile) .pj-board .bd-card { border-radius: calc(var(--radius) + 2px); background: color-mix(in srgb, var(--surface) max(78%, var(--glass-solid)), transparent) }
 body:not(.mobile) .pj-board .bd-log { gap: 4px }
 body:not(.mobile) .pj-board .bd-log .cc-row { padding: 6px 9px; border: 1px solid color-mix(in srgb, var(--fg) 5%, transparent); border-radius: calc(var(--radius-sm) + 2px); background: color-mix(in srgb, var(--ink) 48%, transparent) }
 body:not(.mobile) .pj-board .tm-filter .dchip { border-radius: calc(var(--radius-sm) + 2px) }
@@ -795,7 +808,7 @@ html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"],
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set::before { background: var(--lit), color-mix(in srgb, var(--ink) max(78%, var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-pal, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop) { background: var(--lit), color-mix(in srgb, var(--elev) max(64%, var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent), 0 24px 64px -12px color-mix(in srgb, var(--shade) 55%, transparent) }
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell :is(.agconv, .agpane), .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 12%, transparent) }
-html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set .dset-box, .cc-set .dbox) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent) }
+html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set .dset-box, .cc-set .dbox) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent) }
 
 /* Project manager: the Agent | Manager switch, the bar above the composer, and the card tag. */
 body:not(.mobile) .pm-kids { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px }

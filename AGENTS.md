@@ -186,7 +186,9 @@ can differ from the browser baseline.
   mono face and small capitals. Use `--mono` for code, paths and diffs and
   `--body` for titles and reading text. Reserve the accent for the primary
   action, current item or running state.
-- Give cards a faint fill and a lit top edge (`var(--lit)`). Separate rows
+- Draw desktop cards, controls and fields in a thin line (`--line`, `--ctl-line`)
+  with no gray fill. Give one button per group the primary look and make the
+  others outlined or quiet. Put settings rows in a `Group`. Separate rows
   and cards with space. Keep rows to one line where possible, show details
   below in mono and reveal secondary actions on hover or focus.
 - Use glass on floating layers. Put blur on a `::before` layer so it
