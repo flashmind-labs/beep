@@ -1,4 +1,4 @@
-use super::{End, ToolKind, project, slim, span};
+use super::{End, Tool, ToolKind, asks_user, project, slim, span};
 use beep_proto::{
     AgentToolCall, Calls, FoldKind,
     node::agent::{Detail, Entry, EntryKind},
@@ -109,6 +109,14 @@ fn closed_rows_keep_what_they_show() {
     );
     let call = slim(&paths).tool.unwrap();
     assert_eq!(call.input, Some(json!({ "cwd": deep }).to_string()));
+
+    // A question and its answer read without opening the row.
+    let asked = tool(
+        "Which login? [completed]\nUser has answered: the web one",
+        Some("AskUserQuestion"),
+        json!({ "questions": [{ "question": "Which login? ".repeat(40) }] }),
+    );
+    assert_eq!(slim(&asked), asked);
 }
 
 fn said(kind: EntryKind, text: &str) -> Entry {
@@ -313,6 +321,38 @@ fn a_finished_turn_folds_around_what_stays() {
         ]
     );
 
+    // A call that asks the user stays, by its name, its title or its input.
+    let asked = |title: &str, name: Option<&str>, input: Value| {
+        tool(&format!("{title} [completed]\nyes"), name, input)
+    };
+    let questions = [
+        said(User, "go"),
+        asked("Which one?", Some("AskUserQuestion"), json!({})),
+        asked("Beep: Ask: Which one?", None, json!({})),
+        asked(
+            "mcp__beep__ask_user",
+            Some("mcp__beep__ask_user"),
+            json!({}),
+        ),
+        asked(
+            "call_mcp_tool",
+            Some("call_mcp_tool"),
+            json!({ "ServerName": "beep", "ToolName": "ask_user" }),
+        ),
+        asked("request_user_input_async", None, json!({})),
+        call("a"),
+        call("b"),
+        said(Agent, "done"),
+    ];
+    for (detail, fold) in [(Detail::Runs, "Run2"), (Detail::Turns, "Run2")] {
+        assert_eq!(
+            shape(&project(&questions, End::Done, detail)),
+            [
+                "user", "tool", "tool", "tool", "tool", "tool", fold, "agent"
+            ]
+        );
+    }
+
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
         let cut = End::Cut {
             call: false,
@@ -330,6 +370,9 @@ fn tool_kinds_match_the_app() {
     #[derive(serde::Deserialize)]
     struct Case {
         text: String,
+        name: Option<String>,
+        #[serde(default)]
+        asks: bool,
         kind: String,
     }
 
@@ -339,6 +382,9 @@ fn tool_kinds_match_the_app() {
     .unwrap();
 
     for case in cases {
+        let title = Tool::read(&case.text).title;
+        let asks = asks_user(case.name.as_deref(), &title, None);
+        assert_eq!(asks, case.asks, "{:?}", case.text);
         assert_eq!(
             ToolKind::of(&case.text).to_string(),
             case.kind,

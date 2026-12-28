@@ -4,7 +4,7 @@
 //! their own rules (`agentlog.ts`, `agentturns.ts`, `artifacts-state.ts`,
 //! `worktree-state.ts`), so the rules here follow those.
 
-use crate::text::cut_str;
+use crate::{calls::Tool as BeepTool, text::cut_str};
 use beep_proto::{
     AgentToolCall, Fold, FoldKind,
     node::agent::{Detail, Entry, EntryKind, State, Status},
@@ -17,6 +17,16 @@ use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
 const MAX_VALUE: usize = 200;
 /// The longest folder a slim call keeps, whole: a cut path names another one.
 const MAX_FOLDER: usize = 4096;
+/// The tools harnesses ask the user with: Claude Code's, Codex's two,
+/// pi's and flsh's `ask_user`, Antigravity's and OpenCode's.
+const ASKING: [&str; 6] = [
+    "AskUserQuestion",
+    "request_user_input",
+    "request_user_input_async",
+    "ask_user",
+    "ask_question",
+    "question",
+];
 /// The most folders a fold names.
 const MAX_FOLDERS: usize = 8;
 /// The input keys that name the folder a call works in.
@@ -41,6 +51,7 @@ macro_rules! pattern {
     };
 }
 
+pattern!(BEEP_ASK, r"^Beep: Ask(?::|$)");
 pattern!(IMAGE, r"^\[image: .+\]$");
 pattern!(STATUS, r" \[(pending|in_progress|completed|failed)\](\n|$)");
 pattern!(
@@ -515,6 +526,30 @@ fn slim_call(call: &AgentToolCall) -> (AgentToolCall, bool) {
     (slim, went)
 }
 
+/// The call asks the user something: by its tool's name, else by its title
+/// or by an input that wraps Beep's `ask_user`.
+fn asks_user(name: Option<&str>, title: &str, input: Option<&Map<String, Value>>) -> bool {
+    let wrapped = input.map(|input| Value::Object(input.clone()));
+    // A title names the tool only when the call has no name of its own.
+    let titled = || {
+        let head = title.split_once(':').map_or(title, |(head, _)| head);
+        name.is_none() && ASKING.contains(&head.trim())
+    };
+
+    name.is_some_and(|name| ASKING.contains(&name))
+        || BeepTool::of_call(name, title, None, wrapped.as_ref()) == Some(BeepTool::AskUser)
+        || BEEP_ASK.is_match(title)
+        || titled()
+}
+
+/// Whether the tool entry `entry`, read as `tool`, asks the user.
+fn asking(entry: &Entry, tool: &Tool<'_>) -> bool {
+    let call = entry.tool.as_ref();
+    let name = call.and_then(|call| call.name.as_deref());
+
+    asks_user(name, &tool.title, input(call).as_ref())
+}
+
 /// `entry` without the body of its call, and with only what a closed row reads.
 pub(crate) fn slim(entry: &Entry) -> Entry {
     if entry.kind != EntryKind::Tool {
@@ -522,6 +557,14 @@ pub(crate) fn slim(entry: &Entry) -> Entry {
     }
 
     let tool = Tool::read(&entry.text);
+
+    // The question and its answer read without opening the call. A file may
+    // hold the answer only in the result, and a long question only in the
+    // input, so all of it stays.
+    if asking(entry, &tool) {
+        return entry.clone();
+    }
+
     let kept = tool.kept();
     let (mut call, mut omitted) = match entry.tool.as_ref().map(slim_call) {
         Some((call, went)) => (Some(call), went),
@@ -595,6 +638,7 @@ fn stays(entry: &Entry) -> bool {
     let call = entry.tool.as_ref();
 
     tool.running()
+        || asking(entry, &tool)
         || tool.moves()
         || tool.images
         || tool.subagent()

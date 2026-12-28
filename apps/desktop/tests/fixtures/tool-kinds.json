@@ -16,5 +16,17 @@
   { "text": "`ls` -la", "kind": "command" },
   { "text": "Skill", "kind": "command" },
   { "text": "Artifact /srv/project/report.html [completed]", "kind": "command" },
-  { "text": "  Read src/main.rs\nsecond line [completed]", "kind": "read" }
+  { "text": "  Read src/main.rs\nsecond line [completed]", "kind": "read" },
+  { "text": "Beep: Ask: Which login? [in_progress]", "kind": "beep", "asks": true },
+  { "text": "Beep: Ask", "kind": "beep", "asks": true },
+  { "text": "Beep: Ask teammate: which login?", "kind": "beep" },
+  { "text": "mcp__beep__ask_user [completed]", "kind": "mcp", "asks": true },
+  { "text": "Which login? [completed]", "name": "AskUserQuestion", "kind": "command", "asks": true },
+  { "text": "AskUserQuestion: Which login? [completed]", "kind": "other", "asks": true },
+  { "text": "request_user_input [completed]", "kind": "command", "asks": true },
+  { "text": "request_user_input_async", "kind": "command", "asks": true },
+  { "text": "ask_user: Which login?", "kind": "command", "asks": true },
+  { "text": "question [completed]", "kind": "command", "asks": true },
+  { "text": "ask_question", "kind": "command", "asks": true },
+  { "text": "question [completed]", "name": "Bash", "kind": "command" }
 ]
