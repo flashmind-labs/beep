@@ -15,6 +15,8 @@ use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 /// The longest input string a slim call keeps, in bytes.
 const MAX_VALUE: usize = 200;
+/// The longest folder a slim call keeps, whole: a cut path names another one.
+const MAX_FOLDER: usize = 4096;
 /// The most folders a fold names.
 const MAX_FOLDERS: usize = 8;
 /// The input keys that name the folder a call works in.
@@ -80,6 +82,7 @@ pattern!(
     r"^worktree(?:: Worktree (?:create|switch|list|status))?$"
 );
 pattern!(MOVES, r"^(?:Enter|Exit)Worktree\b");
+pattern!(WORKTREE_WORD, r"(?i-u)\bworktree\b");
 pattern!(WORD, r#"[^\s"'`;|&()<>=,]+"#);
 
 /// The kind of call an entry's title names, as `toolKind` in the apps.
@@ -179,6 +182,15 @@ impl<'a> Tool<'a> {
 
     fn running(&self) -> bool {
         matches!(self.status, "pending" | "in_progress")
+    }
+
+    /// A call the apps read the chat's worktree from.
+    fn moves(&self) -> bool {
+        let title = self.title.as_ref();
+
+        WORKTREE.is_match(title)
+            || MOVES.is_match(title)
+            || (ToolKind::of_title(title) == ToolKind::Command && WORKTREE_WORD.is_match(title))
     }
 
     fn subagent(&self) -> bool {
@@ -414,7 +426,17 @@ fn row_keys(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
             let key = key.as_str();
             ROW_KEYS.contains(&key) || FOLDER_KEYS.contains(&key) || (command && key == "command")
         })
-        .filter_map(|(key, value)| Some((key.clone(), short(value)?)))
+        .filter_map(|(key, value)| {
+            let kept = if FOLDER_KEYS.contains(&key.as_str()) {
+                value
+                    .as_str()
+                    .filter(|folder| folder.len() <= MAX_FOLDER)
+                    .map(Value::from)
+            } else {
+                short(value)
+            };
+            Some((key.clone(), kept?))
+        })
         .collect()
 }
 
@@ -512,6 +534,7 @@ fn stays(entry: &Entry) -> bool {
     let call = entry.tool.as_ref();
 
     tool.running()
+        || tool.moves()
         || tool.images
         || tool.subagent()
         || DEVICE_CALL.is_match(&tool.title)
@@ -519,28 +542,34 @@ fn stays(entry: &Entry) -> bool {
         || runs_in_background(call)
 }
 
-/// Which entries of one turn fold at `level`. `newest` is true for the last
-/// turn, and `running` while it runs.
-fn foldable(turn: &[Entry], level: Detail, newest: bool, running: bool) -> Vec<bool> {
+/// Which entries of one turn fold at `level`, where the turn ends as `end`.
+fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     // The answer is the agent text the turn ends with, before its last notes,
-    // as `splitTurns` in the apps.
-    let end = turn
+    // as `splitTurns` in the apps. A cut turn has none yet.
+    let after = turn
         .iter()
         .rposition(|entry| !is_note(entry))
         .map_or(0, |at| at + 1);
-    let answer = turn[..end]
-        .iter()
-        .rposition(|entry| entry.kind != EntryKind::Agent)
-        .map_or(0, |at| at + 1);
-    let last_message = (answer == end)
+    let answer = if end == End::Cut {
+        after
+    } else {
+        turn[..after]
+            .iter()
+            .rposition(|entry| entry.kind != EntryKind::Agent)
+            .map_or(0, |at| at + 1)
+    };
+    let last_message = (end != End::Cut && answer == after)
         .then(|| {
             turn.iter()
                 .rposition(|entry| entry.kind == EntryKind::Agent)
         })
         .flatten();
-    let last_call = newest
+    // The call in progress while the turn runs, and after it the error it
+    // ended on.
+    let last_call = (end != End::Cut)
         .then(|| turn.iter().rposition(|entry| entry.kind == EntryKind::Tool))
-        .flatten();
+        .flatten()
+        .filter(|&at| end == End::Running || Tool::read(&turn[at].text).failed());
 
     turn.iter()
         .enumerate()
@@ -548,12 +577,12 @@ fn foldable(turn: &[Entry], level: Detail, newest: bool, running: bool) -> Vec<b
             EntryKind::Tool => Some(at) != last_call && !stays(entry),
             // The thought still arriving is the last entry, with no length.
             EntryKind::Thought => {
-                let live = running && at + 1 == turn.len() && entry.ms.is_none();
+                let live = end == End::Running && at + 1 == turn.len() && entry.ms.is_none();
                 !live && !entry.text.lines().any(is_image)
             }
             EntryKind::Agent => {
                 level == Detail::Turns
-                    && !(answer..end).contains(&at)
+                    && !(answer..after).contains(&at)
                     && Some(at) != last_message
                     && !entry.text.lines().any(is_image)
             }
@@ -562,8 +591,10 @@ fn foldable(turn: &[Entry], level: Detail, newest: bool, running: bool) -> Vec<b
         .collect()
 }
 
-/// The absolute folders a call names: its working directory, those its title
-/// moves to, and those of the files it edits.
+/// The folders a call names, as `places` and `workingDirectory` in the apps
+/// find them: the absolute paths in its title, the folders of its diffs, its
+/// working directory and the folder of the file it edits. A relative one is in
+/// the session's folder.
 fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
     let mut found = Vec::new();
 
@@ -573,10 +604,21 @@ fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
 
     let mut add = |folder: &str| {
         let folder = folder.trim_end_matches('/');
-        if folder.starts_with('/') {
+        if !folder.is_empty() {
             found.push(folder.to_owned());
         }
     };
+
+    for word in WORD.find_iter(&tool.title).map(|word| word.as_str()) {
+        if word.starts_with('/') {
+            add(word);
+        }
+    }
+
+    for diff in tool.output.iter().filter_map(|line| DIFF.captures(line)) {
+        add(parent(&diff[1]));
+    }
+
     let input = input(entry.tool.as_ref());
 
     // A Beep tool naming a machine works in that machine's folder.
@@ -595,40 +637,29 @@ fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
         add(folder);
     }
 
-    let mut before = "";
-    for word in WORD.find_iter(&tool.title).map(|word| word.as_str()) {
-        if matches!(before, "cd" | "pushd" | "-C") {
-            add(word);
-        }
-        before = word;
-    }
-
-    let mut edited = |file: &str| {
-        if let Some((folder, _)) = file.rsplit_once('/') {
-            add(folder);
-        }
-    };
-
-    for diff in tool.output.iter().filter_map(|line| DIFF.captures(line)) {
-        edited(&diff[1]);
-    }
-
     if kind == ToolKind::Edit {
         let file = input.as_ref().and_then(|input| {
             ["file_path", "path", "notebook_path"]
                 .iter()
                 .find_map(|key| input.get(*key)?.as_str())
         });
-        match file {
-            Some(file) => edited(file),
-            None => {
-                let first = tool.title.lines().next().unwrap_or_default();
-                edited(&TARGET_NAME.replace(first, ""));
+        if let Some(file) = file.filter(|file| file.starts_with('/')) {
+            add(parent(file));
+        } else {
+            let first = tool.title.lines().next().unwrap_or_default();
+            let target = TARGET_NAME.replace(first, "");
+            if target.starts_with('/') {
+                add(parent(&target));
             }
         }
     }
 
     found
+}
+
+/// The folder of `file`, `.` for a bare name.
+fn parent(file: &str) -> &str {
+    file.rsplit_once('/').map_or(".", |(folder, _)| folder)
 }
 
 /// The one entry that stands for `entries`.
@@ -700,15 +731,21 @@ fn fold(entries: &[Entry], kind: FoldKind) -> Entry {
     entry
 }
 
+/// How the entries given to `project` end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    /// The newest turn runs.
+    Running,
+    /// The last turn is finished.
+    Done,
+    /// More entries of the last turn follow these.
+    Cut,
+}
+
 /// `entries` at `detail`. `_earlier` is the position of the first; folds keep
-/// their places by their lengths, so nothing needs it. `running` is true while
-/// the newest turn runs. Folds never start or end inside another.
-pub(crate) fn project(
-    entries: &[Entry],
-    _earlier: u64,
-    running: bool,
-    detail: Detail,
-) -> Vec<Entry> {
+/// their places by their lengths, so nothing needs it. Folds never start or
+/// end inside another.
+pub(crate) fn project(entries: &[Entry], _earlier: u64, end: End, detail: Detail) -> Vec<Entry> {
     match detail {
         Detail::Full => return entries.to_vec(),
         Detail::Slim => return entries.iter().map(slim).collect(),
@@ -720,14 +757,17 @@ pub(crate) fn project(
 
     for turn in entries.chunk_by(|_, next| next.kind != EntryKind::User) {
         at += turn.len();
-        let newest = at == entries.len();
-        let running = newest && running;
-        let level = if running { Detail::Runs } else { detail };
+        let end = if at == entries.len() { end } else { End::Done };
+        let level = if end == End::Running {
+            Detail::Runs
+        } else {
+            detail
+        };
         let kind = match level {
             Detail::Turns => FoldKind::Turn,
             _ => FoldKind::Run,
         };
-        let folds = foldable(turn, level, newest, running);
+        let folds = foldable(turn, level, end);
         let mut start = 0;
 
         for stretch in folds.chunk_by(|a, b| a == b) {

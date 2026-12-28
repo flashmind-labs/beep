@@ -246,7 +246,8 @@ wire_structs! {
         pub messages: u32,
         pub thoughts: u32,
         pub thought_ms: u64,
-        /// The last folders its calls named, at most 8, oldest first.
+        /// The last folders its calls named, at most 8, oldest first. A
+        /// relative one is in the session's folder.
         pub folders: Vec<String>,
         pub started_at: Option<u64>,
         pub ended_at: Option<u64>,

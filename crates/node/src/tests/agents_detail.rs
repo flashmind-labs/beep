@@ -1,4 +1,4 @@
-use super::{ToolKind, project, slim, span};
+use super::{End, ToolKind, project, slim, span};
 use beep_proto::{
     AgentToolCall, FoldKind,
     node::agent::{Detail, Entry, EntryKind},
@@ -76,6 +76,16 @@ fn closed_rows_keep_what_they_show() {
         })
     );
     assert!(call.omitted);
+
+    // A cut path would name another folder.
+    let deep = format!("/{}", "d".repeat(300));
+    let paths = tool(
+        "ls [completed]",
+        Some("Bash"),
+        json!({ "cwd": deep, "workdir": format!("/{}", "d".repeat(4096)) }),
+    );
+    let call = slim(&paths).tool.unwrap();
+    assert_eq!(call.input, Some(json!({ "cwd": deep }).to_string()));
 }
 
 fn said(kind: EntryKind, text: &str) -> Entry {
@@ -109,7 +119,7 @@ fn a_finished_turn_folds_around_what_stays() {
         said(User, "go"),
         said(Agent, "looking"),
         tool(
-            "Edit /srv/project/src/a.rs [completed]",
+            "Edit /srv/project/src/a.rs [completed]\n[diff] .worktrees/x/b.rs +1 -0",
             Some("Edit"),
             json!({ "file_path": "/srv/project/src/a.rs" }),
         ),
@@ -127,15 +137,14 @@ fn a_finished_turn_folds_around_what_stays() {
         ),
         call("make b"),
         said(Agent, "done"),
-        said(User, "and then"),
     ];
     entries[1].sent_at = Some(10);
     entries[4].sent_at = Some(20);
 
-    let turns = project(&entries, 0, false, Detail::Turns);
+    let turns = project(&entries, 0, End::Done, Detail::Turns);
     assert_eq!(
         shape(&turns),
-        ["user", "Turn4", "question", "Turn2", "agent", "user"]
+        ["user", "Turn4", "question", "Turn2", "agent"]
     );
     let fold = turns[1].fold.as_ref().unwrap();
     assert_eq!(
@@ -151,10 +160,37 @@ fn a_finished_turn_folds_around_what_stays() {
         (fold.first, fold.started_at, fold.ended_at),
         (7, Some(10), Some(20))
     );
-    assert_eq!(fold.folders, ["/srv/project/src", "/srv/project/web"]);
+    assert_eq!(
+        fold.folders,
+        [
+            "/srv/project/src/a.rs",
+            ".worktrees/x",
+            "/srv/project/src",
+            "/srv/project/web"
+        ]
+    );
     assert_eq!(turns[3].fold.as_ref().unwrap().folders, ["/srv/project"]);
-    let runs = project(&entries, 0, false, Detail::Runs);
+    let runs = project(&entries, 0, End::Done, Detail::Runs);
     assert_eq!(runs[2].fold.as_ref().unwrap().kind, FoldKind::Run);
+
+    // A page that ends inside the turn shows what the whole turn shows.
+    let by_position = |shown: Vec<Entry>| -> Vec<String> {
+        shown
+            .iter()
+            .flat_map(|entry| match &entry.fold {
+                Some(fold) => vec![String::new(); fold.len as usize],
+                None => vec![entry.text.clone()],
+            })
+            .collect()
+    };
+    let mut cut = by_position(project(&entries[..3], 0, End::Cut, Detail::Turns));
+    cut.extend(by_position(project(
+        &entries[3..],
+        3,
+        End::Done,
+        Detail::Turns,
+    )));
+    assert_eq!(cut, by_position(turns));
 
     let stopped = [
         said(User, "go"),
@@ -165,17 +201,42 @@ fn a_finished_turn_folds_around_what_stays() {
         said(Other, "Stopped by you"),
     ];
     assert_eq!(
-        shape(&project(&stopped, 0, false, Detail::Turns)),
+        shape(&project(&stopped, 0, End::Done, Detail::Turns)),
         ["user", "Turn2", "agent", "tool", "other"]
     );
     assert_eq!(
-        shape(&project(&stopped[..5], 0, true, Detail::Turns)),
+        shape(&project(&stopped[..5], 0, End::Running, Detail::Turns)),
         ["user", "Run2", "agent", "tool"]
     );
 
+    let failed = [
+        said(User, "go"),
+        said(Agent, "trying"),
+        call("a"),
+        tool("b [failed]\nexit 1", Some("Bash"), json!({})),
+    ];
+    assert_eq!(
+        shape(&project(&failed, 0, End::Done, Detail::Turns)),
+        ["user", "agent", "tool", "tool"]
+    );
+
+    let moved = [
+        said(User, "go"),
+        call("EnterWorktree"),
+        call("worktree: Worktree switch"),
+        call("git worktree list"),
+        call("a"),
+        call("b"),
+        said(Agent, "done"),
+    ];
+    assert_eq!(
+        shape(&project(&moved, 0, End::Done, Detail::Turns)),
+        ["user", "tool", "tool", "tool", "Turn2", "agent"]
+    );
+
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
-        for running in [false, true] {
-            let spans: u64 = project(&entries, 0, running, detail).iter().map(span).sum();
+        for end in [End::Running, End::Done, End::Cut] {
+            let spans: u64 = project(&entries, 0, end, detail).iter().map(span).sum();
             assert_eq!(spans, entries.len() as u64);
         }
     }
