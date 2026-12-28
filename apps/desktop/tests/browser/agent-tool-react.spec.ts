@@ -293,3 +293,74 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
   await expect(body).toContainText("Formatted.");
   await expect(body).toContainText("Formatting next.");
 });
+
+test("the view does not jump when a turn opens or ends, or a body arrives, and a turn being read stays open", async ({ page }) => {
+  const fold = { kind: "Turn", len: 2, first: 7, ...calls(1), messages: 1, thoughts: 0, thought_ms: 0, folders: [], edited: null, started_at: 1000, ended_at: 1010 };
+  const answer = Array.from({ length: 40 }, (_, i) => `Line ${i} of the answer`);
+  const tool = (text: string) => ({ kind: "tool", text });
+  const history = [{ kind: "user", text: "Check" }, { kind: "folded", text: "", fold }, blank, { kind: "agent", text: answer.join("\n\n"), html: answer.map(line => `<p>${line}</p>`).join("") }];
+  await openDesktop(page, false, { agent_open_running: null });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "agent_follow") return invoke<T>(command, args);
+      const channel = args.onEvent as { onmessage(value: unknown): void };
+      const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
+      Reflect.set(window, "push", (status: string, entries: unknown[]) => channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: `${status}${entries.length}` }, page: { ...base, session: { ...(base.session as object), status }, entries, earlier: 0 }, modes: null, tasks: [] }));
+      return new Promise<never>(() => {});
+    };
+  });
+  await openExample(page);
+  const push = (status: string, entries: unknown[]) => page.evaluate(([status, entries]) => (Reflect.get(window, "push") as (status: unknown, entries: unknown) => void)(status, entries), [status, entries]);
+  const body = page.locator("#agbody");
+  const fromBottom = () => body.evaluate(node => Math.round(node.scrollHeight - node.clientHeight - node.scrollTop));
+  const top = async (selector: string) => Math.round((await page.locator(selector).first().boundingBox())?.y ?? -1);
+  const scroll = async (by: number) => { await body.hover(); await page.mouse.wheel(0, by); await frames(page, 3); };
+
+  const running = [...history, { kind: "user", text: "Now lint" }, { kind: "agent", text: "Linting next." }, tool("make lint [in_progress]")];
+  await push("working", running);
+  await expect(body).toContainText("make lint");
+
+  // Opening a turn leaves its heading where it was.
+  await scroll(-20000);
+  const heading = ".dcoderturn button.hd";
+  await expect(page.locator(heading).first()).toBeInViewport();
+  const before = await top(heading);
+  await page.evaluate(entries => window.__navigation.respond("agent_open", { at: 1, entries }), [{ kind: "agent", text: "The zebra flag was stale." }, call("make zebra [completed]", 7)]);
+  await page.locator(heading).first().click();
+  await expect(body).toContainText("The zebra flag was stale.");
+  expect(await top(heading)).toBe(before);
+
+  // A turn that ends out of sight folds and moves nothing.
+  const ended = [...running.slice(0, -1), tool("make lint [completed]"), { kind: "agent", text: "Lint is clean." }];
+  await push("idle", ended);
+  await frames(page, 3);
+  expect(await top(heading)).toBe(before);
+  await scroll(20000);
+  await expect(body).toContainText("Lint is clean.");
+  await expect(body).not.toContainText("Linting next.");
+
+  // One the reader has scrolled up into stays open, and stays put.
+  const again = [...ended, { kind: "user", text: "Now format" }, { kind: "agent", text: "Formatting next." }, tool("make fmt [in_progress]")];
+  await push("working", again);
+  await expect(body).toContainText("Formatting next.");
+  await scroll(-80);
+  expect(await fromBottom()).toBeGreaterThan(0);
+  const read = await top('[data-at="8"]');
+  await push("idle", [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }]);
+  await expect(body).toContainText("Formatted.");
+  await expect(body).toContainText("Formatting next.");
+  expect(await top('[data-at="8"]')).toBe(read);
+
+  // A body that arrives while the reader is at the bottom keeps them there.
+  const last = [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }, { kind: "user", text: "Now test" }, call("make test [completed]", 9)];
+  await push("working", last);
+  await scroll(20000);
+  await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 13, entries: [entry] }); window.__navigation.holdNext("agent_open"); }, { kind: "tool", text: `make test [completed]\n${answer.join("\n")}`, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call: 9 } });
+  await page.locator('.dcoderen.tool[data-at="13"]').click();
+  await scroll(20000);
+  await expect.poll(fromBottom).toBe(0);
+  await page.evaluate(() => window.__navigation.release("agent_open"));
+  await expect(page.locator('.dcoderen.tool[data-at="13"]')).toContainText("Line 39");
+  await expect.poll(fromBottom).toBe(0);
+});
