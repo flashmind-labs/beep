@@ -317,7 +317,7 @@ body:not(.mobile) .dbtn.quiet.warn { color: var(--err) }
   body:not(.mobile) .dv-btn.icon:hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill); color: var(--fg) }
 }
 /* Chosen. */
-body:not(.mobile) :is.dchip[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: color-mix(in srgb, var(--fg) 30%, transparent); background: var(--ctl-fill-hi); color: var(--fg) }
+body:not(.mobile) .dchip[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: color-mix(in srgb, var(--fg) 30%, transparent); background: var(--ctl-fill-hi); color: var(--fg) }
 body:not(.mobile) .dchip { border-radius: var(--radius-sm) }
 body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .agpbtn, .nt-bell, .mvb, .agtab):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 
@@ -492,7 +492,7 @@ body:not(.mobile) .cc-set [data-sec="agents"] .dbox .dline.dsm.dpy { margin-inli
 /* One column in the middle; a page with a table or an editor takes more. */
 body:not(.mobile) .cc-set .dset-page { padding: 28px 32px 48px }
 body:not(.mobile) .cc-set .dset-page > * { flex: none; box-sizing: border-box; width: 100%; max-width: 720px; margin-inline: auto }
-body:not(.mobile) .cc-set .dset-page > section[data-sec="machines"] { max-width: 820px }
+body:not(.mobile) .cc-set .dset-page > section:is([data-sec="machines"], [data-sec="usage"]) { max-width: 860px }
 body:not(.mobile) .cc-set .dset-page > section:has(> .dset-host):not([data-sec="machines"]) { max-width: 960px }
 body:not(.mobile) .cc-set .dset-page .dset-h { margin: 32px 0 10px; font-size: calc(var(--label-size) + 1px); line-height: 18px }
 /* The title that opens a page has the page's own space over it. */
@@ -698,6 +698,7 @@ body:not(.mobile) .bd-answers .dbtn.quiet.warn:focus-visible { color: var(--err)
 body:not(.mobile) .bd-answers .dbtn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 /* Home's lanes share the width by their columns of one width; an empty lane keeps to its title. */
 body:not(.mobile) .bd-lanes.spread { gap: 16px }
+body:not(.mobile) #sec-needs { margin: 6px 0 14px }
 body:not(.mobile) .bd-lanes.spread > .bd-lane { flex: 1 1 0; max-width: none }
 @media (min-width: 1200px) {
   body:not(.mobile) .bd-lanes.spread > .bd-lane.long { flex-grow: 2 }

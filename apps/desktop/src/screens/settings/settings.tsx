@@ -238,6 +238,7 @@ function pageTools(path: SettingsPath): ReactNode {
   switch (path.page) {
     // A phone keeps the tabs in the page.
     case "agents": return path.sub || onPhone() ? null : <AgentsTabs tab={SET.agentsTab} onTab={pickAgentsTab} />;
+    case "usage": return <Suspense fallback={null}><UsageTabs /></Suspense>;
     default: return null;
   }
 }
@@ -446,7 +447,7 @@ function localView(kind: LocalView): ReactNode {
       useDownloads={() => void change(generalPending, "saves", "use_downloads", {})}
       shortcuts={() => PANE ? windowRequests.notify({ kind: "shortcuts" }) : toggleShortcuts()}
       report={() => PANE ? windowRequests.notify({ kind: "report" }) : toWindow("report")} /> : null;
-    case "usage": return <Suspense fallback={null}><UsageTabs /><UsagePage /></Suspense>;
+    case "usage": return <Suspense fallback={null}><UsagePage /></Suspense>;
     case "appearance": return <AppearanceView />;
     case "routines": return <AllRoutines />;
     case "voice": return <VoiceView phone={onPhone()} credentials={() => goTo(selectPage("creds"))} />;

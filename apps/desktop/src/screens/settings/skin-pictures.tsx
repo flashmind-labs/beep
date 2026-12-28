@@ -51,7 +51,7 @@ function Modes({ note }: { note: string }) {
       <span className="dskin-frame">{id !== "light" && <Drawing id={pref.dark} />}{id !== "dark" && <Drawing id={pref.light} />}</span>
       <span>{label}</span>
     </label>)}</div>
-    <p className="dskin-note">{note}</p>
+    {pref.system && <p className="dskin-note">{note}</p>}
   </div>;
 }
 
