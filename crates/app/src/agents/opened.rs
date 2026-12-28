@@ -121,20 +121,26 @@ pub(crate) fn unfold(entries: Vec<Entry>) -> Vec<Entry> {
     all
 }
 
-/// Whether a tool entry's text says the call still runs.
-fn runs(text: &str) -> bool {
-    text.lines()
-        .find_map(|line| {
-            let running = [" [pending]", " [in_progress]"]
-                .iter()
-                .any(|status| line.ends_with(status));
-            let ended = [" [completed]", " [failed]"]
-                .iter()
-                .any(|status| line.ends_with(status));
+/// Whether the call of a tool entry is over: its status says so, or it has a
+/// result, as in logs that mark only failures. A body from before that can be
+/// part of one.
+fn ended(entry: &Entry) -> bool {
+    let status = entry.text.lines().find_map(|line| {
+        let ends = |statuses: [&str; 2]| statuses.iter().any(|status| line.ends_with(status));
 
-            (running || ended).then_some(running)
-        })
-        .unwrap_or(false)
+        if ends([" [pending]", " [in_progress]"]) {
+            Some(false)
+        } else {
+            ends([" [completed]", " [failed]"]).then_some(true)
+        }
+    });
+
+    status.unwrap_or_else(|| {
+        entry
+            .tool
+            .as_ref()
+            .is_some_and(|call| call.result.is_some())
+    })
 }
 
 /// How much of a position an entry shows, the least first.
@@ -253,6 +259,14 @@ impl Row {
         }
     }
 
+    /// The hash of the call it is, or of its first one; 0 for none.
+    fn call(&self) -> u32 {
+        match self {
+            Self::Fold { fold } => fold.first,
+            Self::Call { call } => *call,
+        }
+    }
+
     /// The positions it stands for.
     fn len(&self) -> u64 {
         self.fold().map_or(1, |fold| u64::from(fold.len))
@@ -271,20 +285,27 @@ impl Row {
                         .iter()
                         .all(|entry| entry.tool.as_ref().is_some_and(|got| got.call == *call))
             }
-            Self::Fold { fold } if fold.first != 0 => first_call(entries) == fold.first,
             Self::Fold { fold } => {
-                let count = |kind| entries.iter().filter(|entry| entry.kind == kind).count();
+                let count = |kind| entries.iter().filter(|entry| entry.kind == kind).count() as u64;
                 let inner = || entries.iter().filter_map(|entry| entry.fold.as_ref());
-                let messages = inner().map(|fold| u64::from(fold.messages)).sum::<u64>()
-                    + count(EntryKind::Agent) as u64;
-                let thoughts = inner().map(|fold| u64::from(fold.thoughts)).sum::<u64>()
-                    + count(EntryKind::Thought) as u64;
+                let called = count(EntryKind::Tool) + inner().map(calls).sum::<u64>();
+                let messages = count(EntryKind::Agent)
+                    + inner().map(|fold| u64::from(fold.messages)).sum::<u64>();
+                let thoughts = count(EntryKind::Thought)
+                    + inner().map(|fold| u64::from(fold.thoughts)).sum::<u64>();
+                let first = match fold.first {
+                    0 => calls(fold) == 0,
+                    first => first_call(entries) == first,
+                };
 
-                calls(fold) == 0
-                    && count(EntryKind::Tool) == 0
-                    && inner().all(|fold| calls(fold) == 0)
-                    && messages == u64::from(fold.messages)
-                    && thoughts == u64::from(fold.thoughts)
+                // Every position of a fold is one of these, so a whole fold
+                // has exactly its counts. One cut short keeps them, so no
+                // count may be over.
+                first
+                    && called + messages + thoughts == self.len()
+                    && called <= calls(fold)
+                    && messages <= u64::from(fold.messages)
+                    && thoughts <= u64::from(fold.thoughts)
             }
         }
     }
@@ -485,8 +506,19 @@ fn bound(sessions: &mut VecDeque<(SessionKey, Session)>) {
 
 impl Opened {
     /// Keeps `entries`, one a position from `at`, as what opening `fold`, or
-    /// the call there, gave.
-    pub(crate) fn take(&self, key: &SessionKey, fold: Option<Fold>, at: u64, entries: Vec<Entry>) {
+    /// the call there, gave. A call that is not over is not kept; says whether
+    /// it did.
+    pub(crate) fn take(
+        &self,
+        key: &SessionKey,
+        fold: Option<Fold>,
+        at: u64,
+        entries: Vec<Entry>,
+    ) -> bool {
+        if fold.is_none() && !entries.iter().all(ended) {
+            return false;
+        }
+
         let mut sessions = lock(&self.sessions);
 
         if used(&mut sessions, key).is_none() {
@@ -498,6 +530,7 @@ impl Opened {
         }
 
         bound(&mut sessions);
+        true
     }
 
     /// Keeps the body of the call at `at` that the stream brought.
@@ -509,7 +542,7 @@ impl Opened {
                 .is_some_and(|record| record.entries.first() == Some(entry))
         });
 
-        if !kept && !runs(&entry.text) {
+        if !kept {
             self.take(key, None, at, vec![entry.clone()]);
         }
     }
@@ -572,9 +605,33 @@ impl Opened {
     }
 }
 
-/// Reads what `row` at `at` stands for, one entry a position, each page
-/// within its own time. A node that cannot answer for those positions gives
-/// none.
+/// One page of a session before `before`, one entry a position, within its
+/// own time; with the position of its first one.
+async fn read_page(
+    fleet: &Fleet,
+    machine: EndpointId,
+    client: &PeerClient,
+    session: &SessionId,
+    ask: (u32, u64, Detail, u32),
+) -> Result<(u64, Vec<Entry>)> {
+    let (last, before, detail, call) = ask;
+    let asked = async {
+        let page =
+            sessions::transcript_before(client, session, last, true, Some(before), detail, call);
+        Ok(page.await?)
+    };
+    let page = fleet
+        .asked(machine, session, "opening the steps", READ_LIMIT, asked)
+        .await?;
+
+    Ok((u64::from(page.earlier), unfold(page.entries)))
+}
+
+/// Reads what `row` at `at` stands for, one entry a position. A node that
+/// cannot answer for those positions gives none.
+///
+/// The row's hash goes with the read, so a node whose entries moved finds
+/// them. It numbers what it found as asked, so only one page can be moved.
 pub(crate) async fn read(
     fleet: &Fleet,
     machine: EndpointId,
@@ -582,38 +639,58 @@ pub(crate) async fn read(
     at: u64,
     row: &Row,
 ) -> Result<Vec<Entry>> {
-    let step = "opening the steps";
     let connect = fleet.client(machine);
     let client: PeerClient = fleet
-        .asked(machine, session, step, READ_LIMIT, connect)
+        .asked(machine, session, "opening the steps", READ_LIMIT, connect)
         .await?;
     let detail = Level::opening(row.fold()).behind();
+    let call = row.call();
+    let one = row.len() <= PAGE;
     let mut before = at.saturating_add(row.len());
-    let mut pages = Vec::new();
+    let mut pages: Vec<(u64, Vec<Entry>)> = Vec::new();
 
     while before > at {
         let last = u32::try_from((before - at).min(PAGE)).unwrap_or(u32::MAX);
-        let asked = async {
-            let page =
-                sessions::transcript_before(&client, session, last, true, Some(before), detail);
-            Ok(page.await?)
-        };
-        let page = fleet
-            .asked(machine, session, step, READ_LIMIT, asked)
-            .await?;
-        let earlier = u64::from(page.earlier);
-        let entries = unfold(page.entries);
+        let ask = (last, before, detail, if one { call } else { 0 });
+        let (earlier, entries) = read_page(fleet, machine, &client, session, ask).await?;
 
         // It must end where asked and reach back: a session it numbers anew
-        // or a node that cannot read back does not.
-        if earlier >= before || earlier + entries.len() as u64 != before {
+        // or a node that cannot read back does not. A page found by its hash
+        // must be the whole range, as the rest of it did not move.
+        if earlier >= before
+            || earlier + entries.len() as u64 != before
+            || (one && call != 0 && earlier > at)
+        {
             return Ok(Vec::new());
         }
 
         before = earlier;
-        pages.push(entries);
+        pages.push((earlier, entries));
+    }
+
+    // Of several pages, the one with the first call is asked again by its
+    // hash: another answer says that the range moved.
+    if !one
+        && call != 0
+        && let Some((earlier, entries)) = pages
+            .iter()
+            .rev()
+            .find(|(_, entries)| first_call(entries) != 0)
+    {
+        let last = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+        let ask = (last, earlier + u64::from(last), detail, call);
+        let (found, again) = read_page(fleet, machine, &client, session, ask).await?;
+
+        if found != *earlier || again != *entries {
+            return Ok(Vec::new());
+        }
     }
 
     let extra = usize::try_from(at - before).unwrap_or(usize::MAX);
-    Ok(pages.into_iter().rev().flatten().skip(extra).collect())
+    Ok(pages
+        .into_iter()
+        .rev()
+        .flat_map(|(_, entries)| entries)
+        .skip(extra)
+        .collect())
 }

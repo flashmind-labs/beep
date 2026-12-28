@@ -18,7 +18,7 @@ use uuid::Uuid;
 const LIMIT: Duration = Duration::from_secs(4);
 
 /// An ACP adapter whose turn says a word, runs two commands, says another and
-/// runs a third, which goes on until a line comes on the pipe.
+/// runs two more around a third, which go on until a line comes on the pipe.
 const AGENT: &str = r#"#!/bin/sh
 [ "$1" = acp ] || exit 0
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
@@ -36,8 +36,11 @@ while read -r line; do
       call two completed
       say halfway
       call three in_progress
+      say and
+      call four in_progress
       read -r _ < "$GATE"
       update '{"sessionUpdate":"tool_call_update","toolCallId":"three","status":"completed"}'
+      update '{"sessionUpdate":"tool_call_update","toolCallId":"four","status":"completed"}'
       say finished
       reply '{"stopReason":"end_turn"}' ;;
     *'"id"'*) reply '{}' ;;
@@ -272,8 +275,8 @@ fn a_chat_opens_turn_by_turn() {
         // While it runs, the command shown open gets its output.
         let id = Uuid::new_v4();
         let (task, mut live) = follow(id);
-        live.until("the running command", |rows, _| {
-            rows.iter().any(|row| text(row).contains("make three"))
+        live.until("the running commands", |rows, _| {
+            rows.iter().any(|row| text(row).contains("make four"))
         })
         .await;
         call(
@@ -290,6 +293,12 @@ fn a_chat_opens_turn_by_turn() {
             .position(|row| text(row).contains("make three"))
             .expect("the command");
         assert!(!text(&live.entries[third]).contains("three-mark"));
+        // Opened while it runs, a call shows what it has so far; it is not kept.
+        let fourth = live.entries.len() - 1;
+        let running_row = json!({ "kind": "call", "call": live.entries[fourth]["tool"]["call"] });
+        let opening = args(json!({ "at": fourth, "row": running_row }));
+        let so_far = call(&app, &view, &quiet, "agent_open", opening).await;
+        assert!(text(&so_far["entries"][0]).contains("four-mark"));
         call(
             &app,
             &view,
@@ -324,14 +333,11 @@ fn a_chat_opens_turn_by_turn() {
             json!({ "id": id }),
         )
         .await;
-        assert_eq!(
-            kinds(&chat.entries),
-            [
-                "user", "folded", "folded", "folded", "folded", "folded", "agent"
-            ]
-        );
+        let mut expected = vec!["folded"; 9];
+        (expected[0], expected[8]) = ("user", "agent");
+        assert_eq!(kinds(&chat.entries), expected);
         assert_eq!(chat.entries[1]["fold"]["kind"], "Turn");
-        assert_eq!(chat.entries[1]["fold"]["len"], 5);
+        assert_eq!(chat.entries[1]["fold"]["len"], 7);
         assert_eq!(chat.entries[2], json!({ "kind": "folded", "text": "" }));
 
         // A row says what it shows, so the same row opens the same again.
@@ -350,10 +356,18 @@ fn a_chat_opens_turn_by_turn() {
         };
         let folded = row(&chat.entries[1]);
         let turn = open(1, folded.clone()).await;
-        assert_eq!(kinds(&turn), ["agent", "folded", "folded", "agent", "tool"]);
+        assert_eq!(
+            kinds(&turn),
+            [
+                "agent", "folded", "folded", "agent", "tool", "agent", "tool"
+            ]
+        );
         assert_eq!(turn[1]["fold"]["len"], 2);
         // The call shown open while it ran still is.
         assert!(text(&turn[4]).contains("three-mark"));
+        // The body from while the last one ran was not kept.
+        assert_eq!(turn[6]["tool"]["omitted"], true);
+        assert!(!text(&turn[6]).contains("four-mark"));
         assert_eq!(open(1, folded).await, turn);
 
         let steps = open(2, row(&turn[1])).await;

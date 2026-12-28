@@ -1,6 +1,6 @@
 use super::*;
-use crate::agents::{kept_transcripts::KeptTranscript, sessions::EntryRow};
-use beep_proto::{AgentToolCall, Fold, FoldKind, node::agent::ExternalSession};
+use crate::agents::{kept_transcripts::KeptTranscript, opened::Row, sessions::EntryRow};
+use beep_proto::{AgentToolCall, Calls, Fold, FoldKind, node::agent::ExternalSession};
 use serde_json::{Value, json};
 
 fn key() -> SessionKey {
@@ -172,6 +172,21 @@ async fn what_was_opened_survives() {
     // A frame that starts inside a held fold ends it there.
     state.record_snapshot(&snapshot(vec![tool(13, None)], 4, true), false, None);
     assert_eq!(state.entries[1].fold.as_ref().unwrap().len, 3);
+
+    // A range that moved starts with the same call and holds other steps.
+    let mut two = fold(FoldKind::Run, 2, 11).fold.unwrap();
+    two.commands = Calls {
+        calls: 2,
+        files: 2,
+        failed: 0,
+    };
+    let row = Row::Fold { fold: two.clone() };
+    let thought = said(EntryKind::Thought, "hm");
+    assert!(row.answered_by(&[tool(11, None), tool(12, None)]));
+    assert!(!row.answered_by(&[thought, tool(11, None)]));
+    // One cut short keeps the counts of the whole.
+    two.len = 1;
+    assert!(Row::Fold { fold: two }.answered_by(&[tool(11, None)]));
 
     // Another call where one was opened, or a call with no hash, shows slim.
     for (opened_call, now) in [(12, 99), (0, 0)] {

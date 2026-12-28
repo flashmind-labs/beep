@@ -378,10 +378,13 @@ pub async fn agent_follow(
         // A reader of whole entries cannot go on from a page that is not: it
         // reads anew.
         let after = match after {
-            Some(after) if detail == Detail::Full => {
-                let page = kept.read(followed.clone()).await?;
-                page.is_none_or(|page| page.whole).then_some(after)
-            }
+            Some(after) if detail == Detail::Full => match kept.read(followed.clone()).await {
+                Ok(page) => page.is_none_or(|page| page.whole).then_some(after),
+                Err(error) => {
+                    log::warn!("reading the kept transcript: {error}");
+                    None
+                }
+            },
             after => after,
         };
         let request = FollowSession {

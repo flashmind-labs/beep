@@ -817,6 +817,8 @@ pub async fn agent_open(
         agent,
         session,
     };
+    // The body of a call that still runs goes to the window and no further.
+    let mut kept = true;
     let mut entries = match opened.held(&key, at, &row) {
         Some(entries) => entries,
         None => {
@@ -827,7 +829,7 @@ pub async fn agent_open(
                 return Err(ViewError::Moved);
             }
 
-            opened.take(&key, row.fold().cloned(), at, entries.clone());
+            kept = opened.take(&key, row.fold().cloned(), at, entries.clone());
             entries
         }
     };
@@ -837,12 +839,15 @@ pub async fn agent_open(
         .into_iter()
         .map(EntryRow::from)
         .collect();
-    opened.tell(Taken {
-        key,
-        window: window.label().to_owned(),
-        at,
-        entries,
-    });
+
+    if kept {
+        opened.tell(Taken {
+            key,
+            window: window.label().to_owned(),
+            at,
+            entries,
+        });
+    }
 
     Ok(OpenedPage { at, entries: rows })
 }

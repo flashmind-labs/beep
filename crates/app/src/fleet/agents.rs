@@ -510,7 +510,8 @@ pub async fn session(
             last,
             true,
             get.before,
-            detail(unfold)
+            detail(unfold),
+            0,
         ),
     );
     let mut view = match listed?
@@ -588,6 +589,7 @@ pub async fn older(
         true,
         get.before,
         detail(unfold),
+        0,
     ))
     .await?;
     Ok((
