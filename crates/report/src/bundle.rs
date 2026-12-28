@@ -24,7 +24,7 @@ pub struct Manifest {
     pub version: u32,
     pub sender: EndpointId,
     pub mesh: Option<EndpointId>,
-    /// "desktop" or "node".
+    /// "desktop", "node" or "web".
     pub app: String,
     pub app_version: String,
     pub text: String,

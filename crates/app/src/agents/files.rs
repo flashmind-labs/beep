@@ -479,7 +479,8 @@ pub async fn agent_tree_save_many(
                 ));
             }
 
-            for child in &folder.entries {
+            // A link out of the folder is left out: its machine refuses to read it.
+            for child in folder.entries.iter().filter(|child| !child.outside) {
                 if !valid(&child.name) || child.name.contains('/') {
                     return Err(DesktopError::BadRequest("Invalid file name".into()));
                 }

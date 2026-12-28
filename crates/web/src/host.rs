@@ -12,11 +12,19 @@ use beep_app::{
     App, Call, Capabilities, Dirs, HostEvent, HostFacts, OpenTarget, Parts, Ran, Reply, Running,
     error::{DesktopError, Result as Answered},
 };
-use beep_node::link::state::{self, Search};
+use beep_node::{
+    link::state::{self, Search},
+    machine::service::logs::Logs,
+};
 use beep_proto::watched;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
 use std::{
-    env, fs,
+    env,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -26,23 +34,31 @@ use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
 };
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 pub const UNAVAILABLE: &str = "This is not available on the web.";
 
 /// Where pages agents made are served from, on the host of the page that shows them.
 const PREVIEW_ORIGIN: &str = "/preview/";
 /// The commands that write a file to the saves folder and answer with its path.
-const SAVES: [&str; 4] = [
+const SAVES: [&str; 5] = [
     "agent_file_save",
     "agent_preview_export",
     "agent_tree_save",
+    "agent_tree_save_many",
     "save_machine_log",
 ];
 const SAVE_NAME: &str = "Downloads";
 /// How long a folder that holds nothing is left to the save it was made for.
 const UNUSED: Duration = Duration::from_secs(60 * 60);
-const NO_FOLDERS: &str = "Folders, and several files at once, do not download on the web. \
-    Download one file at a time.";
+/// The log's folder, in the data folder.
+pub(crate) const LOGS: &str = "logs";
+
+tokio::task_local! {
+    /// The folder the save that runs writes to, picked before it so that one that fails can
+    /// be taken away whole.
+    static SAVE: PathBuf;
+}
 
 const CAPABILITIES: Capabilities = Capabilities {
     local_host: true,
@@ -59,7 +75,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     own_window: false,
     notices: false,
     voice: false,
-    reports: false,
+    reports: true,
     login_sessions: true,
     assistants: true,
     auto_projects: true,
@@ -138,6 +154,9 @@ pub fn run(name: &str, call: Call) -> Ran {
     if name == "mesh_join" {
         return join(call);
     }
+    if name == "open_log" {
+        return open_log(call);
+    }
     if let Some(ran) = crate::auto_add::run(name, &call) {
         return ran;
     }
@@ -152,7 +171,6 @@ pub fn run(name: &str, call: Call) -> Ran {
         "machine_forward_port" if !CAPABILITIES.forwards => refused(UNAVAILABLE),
         // Saves are downloads: no folder of the server is one to pick.
         "set_save_folder" => refused(UNAVAILABLE),
-        "agent_tree_save_many" => refused(NO_FOLDERS),
         name if SAVES.contains(&name) => download(name, call),
         name => beep_app::run(name, call),
     }
@@ -178,36 +196,161 @@ fn join(call: Call) -> Ran {
     }))
 }
 
-/// Runs a command that saves a file, then offers the file to the page that asked.
+/// Runs a command that saves a file, then offers the file to the page that asked. A folder
+/// is offered as a zip of it.
 fn download(name: &str, call: Call) -> Ran {
     let (app, view) = (call.app.clone(), call.view.label().to_owned());
-    sweep(&saves(&app.dirs().data));
-    let saved = beep_app::run(name, call);
+    let save = Save::new(&app);
+    let saved = SAVE.sync_scope(save.folder.clone(), || beep_app::run(name, call));
 
     Ran::Later(Box::pin(async move {
         let reply = match saved {
             Ran::Now(reply) => reply,
-            Ran::Later(reply) => reply.await,
+            Ran::Later(reply) => SAVE.scope(save.folder.clone(), reply).await,
         }?;
-        let text = |e: &dyn std::fmt::Display| Value::String(e.to_string());
         let Reply::Json(path) = &reply else {
             return Err(Value::String("the save named no file".into()));
         };
-        let path: PathBuf = serde_json::from_str(path.get()).map_err(|e| text(&e))?;
+        let path: PathBuf = serde_json::from_str(path.get()).map_err(text)?;
+        let path = tokio::task::spawn_blocking(move || zipped(path))
+            .await
+            .map_err(text)?
+            .map_err(|e| text(format!("{e:#}")))?;
+        let reply = to_raw_value(&path).map_err(text)?;
+        offer(app, view, path).await?;
+        save.offered();
 
-        tokio::task::spawn_blocking(move || {
-            app.ask(|answer| HostEvent::Open {
-                view: Some(view),
-                target: OpenTarget::File(path),
-                answer,
-            })
+        Ok(Reply::Json(reply))
+    }))
+}
+
+/// Offers a copy of the log to the page that asked: the log itself stays.
+fn open_log(call: Call) -> Ran {
+    let (app, view) = (call.app.clone(), call.view.label().to_owned());
+
+    Ran::Later(Box::pin(async move {
+        let save = Save::new(&app);
+        let logs = Logs::in_directory(app.dirs().data.join(LOGS));
+        let path = save.folder.join("beep-web.log");
+        let copy = path.clone();
+        let folder = save.folder.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let log = logs.window(0, usize::MAX)?;
+            fs::create_dir_all(folder)?;
+            fs::write(copy, log).context("copying the log")
         })
         .await
-        .map_err(|e| text(&e))?
-        .map_err(|e| text(&e))?;
+        .map_err(text)?
+        .map_err(|e| text(format!("{e:#}")))?;
+        offer(app, view, path).await?;
+        save.offered();
 
-        Ok(reply)
+        Ok(Reply::Json(RawValue::NULL.to_owned()))
     }))
+}
+
+fn text(e: impl ToString) -> Value {
+    Value::String(e.to_string())
+}
+
+/// Hands the saved file at `path` to page `view`.
+async fn offer(app: App, view: String, path: PathBuf) -> Result<(), Value> {
+    tokio::task::spawn_blocking(move || {
+        app.ask(|answer| HostEvent::Open {
+            view: Some(view),
+            target: OpenTarget::File(path),
+            answer,
+        })
+    })
+    .await
+    .map_err(text)?
+    .map_err(text)
+}
+
+/// The folder of one save. Dropped before its file was offered, it goes with all in it.
+struct Save {
+    folder: PathBuf,
+    kept: bool,
+}
+
+impl Save {
+    fn new(app: &App) -> Self {
+        let saves = saves(&app.dirs().data);
+        sweep(&saves);
+
+        Self {
+            folder: save_folder(&saves),
+            kept: false,
+        }
+    }
+
+    /// The download takes the folder away from now on.
+    fn offered(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        // The folder and the one of this save around it.
+        if !self.kept
+            && let Some(save) = self.folder.parent()
+            && let Err(e) = fs::remove_dir_all(save)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            log::warn!("removing a failed save: {e}");
+        }
+    }
+}
+
+/// `path` as it downloads: a folder becomes a zip beside it and goes.
+fn zipped(path: PathBuf) -> Result<PathBuf> {
+    if !path.is_dir() {
+        return Ok(path);
+    }
+    let mut name = path
+        .file_name()
+        .context("the folder has no name")?
+        .to_owned();
+    name.push(".zip");
+    let to = path.with_file_name(name);
+    zip_folder(&path, &to).context("zipping the folder")?;
+    fs::remove_dir_all(&path).context("removing the zipped folder")?;
+
+    Ok(to)
+}
+
+/// Writes what is in `folder` to the zip at `to`, one file at a time. A link is neither
+/// followed nor kept.
+fn zip_folder(folder: &Path, to: &Path) -> Result<()> {
+    let mut zip = ZipWriter::new(File::create_new(to)?);
+    let options = SimpleFileOptions::default();
+    let mut folders = vec![(folder.to_owned(), String::new())];
+
+    while let Some((folder, within)) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            // Some readers take `\` for a folder, and `..\` would then leave the zip's own.
+            let name = name
+                .to_str()
+                .filter(|name| !name.contains('\\'))
+                .with_context(|| format!("{name:?} is not a name a zip can hold"))?;
+            let name = format!("{within}{name}");
+            let kind = entry.file_type()?;
+
+            if kind.is_dir() {
+                zip.add_directory(name.as_str(), options)?;
+                folders.push((entry.path(), format!("{name}/")));
+            } else if kind.is_file() {
+                zip.start_file(name, options)?;
+                io::copy(&mut File::open(entry.path())?, &mut zip)?;
+            }
+        }
+    }
+    zip.finish()?;
+
+    Ok(())
 }
 
 /// Where saved files wait to be downloaded.
@@ -269,7 +412,11 @@ pub(crate) async fn start(
         },
         autostart: Box::new(|| false),
         permissions: Default::default,
-        downloads: Box::new(move || Some(save_folder(&saves))),
+        // A save that runs under `download` has its folder already.
+        downloads: Box::new(move || {
+            let picked = SAVE.try_with(Clone::clone);
+            Some(picked.unwrap_or_else(|_| save_folder(&saves)))
+        }),
         looking_at: Box::new(move || watched::read(&looked_at, Clone::clone)),
     };
     let dirs = Dirs {
@@ -279,13 +426,15 @@ pub(crate) async fn start(
     };
     let app = App::new(dirs, facts, events);
 
+    let log_dir = app.dirs().data.join(LOGS);
     let parts = Parts {
+        name: "web",
         version: env!("CARGO_PKG_VERSION"),
         capabilities: CAPABILITIES,
         preview_origin: PREVIEW_ORIGIN.into(),
         extra: Vec::new(),
         always_lent: true,
-        logs: None,
+        log_dir: Some(log_dir),
     };
     let running = beep_app::start(&app, parts).await?;
     crate::auto_add::start(&app, &config.data);

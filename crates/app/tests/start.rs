@@ -29,6 +29,7 @@ static ONE: LazyLock<Mutex<()>> = LazyLock::new(|| {
 
 fn parts() -> Parts {
     Parts {
+        name: "desktop",
         version: "0.0.0",
         capabilities: Capabilities {
             local_host: true,
@@ -53,7 +54,7 @@ fn parts() -> Parts {
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),
         always_lent: false,
-        logs: None,
+        log_dir: None,
     }
 }
 

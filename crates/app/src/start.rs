@@ -8,7 +8,7 @@ use crate::{
         state::{Prefs, StateFile},
     },
     fleet::{self, Fleet},
-    machines, notes, notices, palette, palette_store, projects, settings,
+    machines, notes, notices, palette, palette_store, projects, report, settings,
     store::{
         on_screen::OnScreen, ui_storage::UiStorage, view_cache::ViewCache, view_memory::ViewMemory,
     },
@@ -19,7 +19,7 @@ use crate::{
 use beep_node::{link::Protocol, machine::service::logs::Logs};
 use beep_proto::port::bind_endpoint;
 use iroh::{Endpoint, SecretKey};
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{runtime::Handle, time::timeout};
 
 pub fn build_capabilities(capabilities: State<Capabilities>) -> Capabilities {
@@ -28,6 +28,8 @@ pub fn build_capabilities(capabilities: State<Capabilities>) -> Capabilities {
 
 /// What `start` takes from its host.
 pub struct Parts {
+    /// What a problem report calls the app, such as `desktop`.
+    pub name: &'static str,
     pub version: &'static str,
     pub capabilities: Capabilities,
     /// Where the host serves the previews of agents' pages from.
@@ -39,9 +41,9 @@ pub struct Parts {
     /// turn that off: serving the mesh is what the host is for.
     #[cfg(desktop)]
     pub always_lent: bool,
-    /// The host's own log, which the embedded node logs to.
-    #[cfg(desktop)]
-    pub logs: Option<Logs>,
+    /// The folder of the host's own log, which the embedded node logs to and a problem
+    /// report reads.
+    pub log_dir: Option<PathBuf>,
 }
 
 /// The shared part of the app while it runs.
@@ -155,7 +157,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         (app.facts().name)(),
         Some(projects::agent::tools(app)),
         parts.extra,
-        parts.logs,
+        parts.log_dir.clone().map(Logs::in_directory),
     )
     .lent_always(parts.always_lent);
     #[cfg(desktop)]
@@ -178,6 +180,11 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         let mesh = dir.join("workspace").join(endpoint.id().to_string());
         Arc::new(Fleet::observer(endpoint.clone(), &mesh).with_uploads(upload_server))
     };
+    app.manage(report::Origin {
+        app: parts.name,
+        version: parts.version,
+        log_dir: parts.log_dir,
+    });
     app.manage(fleet.clone());
     app.manage(fleet::session_lists::SessionLists::start(
         app.clone(),

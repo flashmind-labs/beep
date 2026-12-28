@@ -2,13 +2,14 @@
 //! and open the GitHub issue with the user's own `gh`. Sending signs with
 //! the device key.
 
-use anyhow::Context;
-use beep_app::{
+use crate::{
     error::{DesktopError, Result},
     fleet::Fleet,
+    host::State,
     machines::this_mac::Machine,
     settings::cli_login::find_tool,
 };
+use anyhow::Context;
 #[cfg(mobile)]
 use beep_mesh::ways;
 use beep_mesh::{Device, DeviceKind, PeerClient};
@@ -28,15 +29,23 @@ use serde::Serialize;
 #[cfg(mobile)]
 use std::io;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tauri::{State, async_runtime::spawn_blocking};
-use tokio::time::timeout;
+use tokio::{task::spawn_blocking, time::timeout};
 
 /// How long a machine has to be reached before it is listed offline.
 const REACH_LIMIT: Duration = Duration::from_secs(3);
 
+/// What a report says of the app that sends it, as its host gave it to `start`.
+pub(crate) struct Origin {
+    pub(crate) app: &'static str,
+    pub(crate) version: &'static str,
+    /// The host's log folder, which a phone reads its own share from.
+    #[cfg_attr(desktop, expect(dead_code))]
+    pub(crate) log_dir: Option<PathBuf>,
+}
+
 /// A sent report, as the sheet reads it.
 #[derive(Debug, Serialize)]
-pub(crate) struct Sent {
+pub struct Sent {
     reference: String,
     /// Whether `gh` is here and signed in, so the sheet offers the issue.
     gh: bool,
@@ -44,10 +53,12 @@ pub(crate) struct Sent {
 
 /// Every machine's share of the report for `period`, redacted, with no text
 /// yet: the text is added at send time.
-#[tauri::command]
-pub async fn report_collect(backend: State<'_, beep_app::App>, period: Period) -> Result<Draft> {
-    let fleet = backend.state::<Arc<Fleet>>();
-    let machine = backend.state::<Machine>();
+pub async fn report_collect(
+    fleet: State<Arc<Fleet>>,
+    machine: State<Machine>,
+    origin: State<Origin>,
+    period: Period,
+) -> Result<Draft> {
     let since = period.since_now();
     let me = fleet.id();
     let mut devices: Vec<Device> = fleet
@@ -84,26 +95,26 @@ pub async fn report_collect(backend: State<'_, beep_app::App>, period: Period) -
     #[cfg(mobile)]
     shares.insert(
         0,
-        phone_share(fleet, machine.name().to_owned(), since).await,
+        phone_share(fleet, &origin, machine.name().to_owned(), since).await,
     );
     let sender = Sender {
         id: me,
         mesh: fleet.mesh().map(|mesh| mesh.id()),
-        app: "desktop",
-        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        app: origin.app,
+        app_version: origin.version.to_owned(),
     };
     // Redaction runs regexes over every share's log: off the async workers.
     let draft = spawn_blocking(move || draft("", period, since, sender, shares))
         .await
-        .map_err(crate::host::failed)?;
+        .map_err(anyhow::Error::from)?;
     Ok(draft.map_err(anyhow::Error::from)?)
 }
 
 /// The phone's own part of a report: its app log from `since` on, so a phone
 /// that reaches no machine can still say why.
 #[cfg(mobile)]
-async fn phone_share(fleet: &Fleet, name: String, since: i64) -> Share {
-    let log = match crate::platform::logfile::dir() {
+async fn phone_share(fleet: &Fleet, origin: &Origin, name: String, since: i64) -> Share {
+    let log = match origin.log_dir.clone() {
         Some(dir) => spawn_blocking(move || local_log(&dir, since))
             .await
             .map_err(io::Error::other)
@@ -119,7 +130,7 @@ async fn phone_share(fleet: &Fleet, name: String, since: i64) -> Share {
         answer: Answer::Answered,
         log,
         status: phone_status(fleet).await,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: origin.version.to_owned(),
         os: std::env::consts::OS.to_owned(),
         os_version: String::new(),
     }
@@ -194,13 +205,7 @@ async fn reach(fleet: &Fleet, id: EndpointId, name: &str) -> Result<PeerClient, 
 
 /// Sends `draft` with `text`, signed by this Mac's key, straight to the
 /// report endpoint.
-#[tauri::command]
-pub async fn report_send(
-    backend: State<'_, beep_app::App>,
-    draft: Draft,
-    text: String,
-) -> Result<Sent> {
-    let fleet = backend.state::<Arc<Fleet>>();
+pub async fn report_send(fleet: State<Arc<Fleet>>, draft: Draft, text: String) -> Result<Sent> {
     // Redacting every file again and deflating them is CPU work: off the async workers.
     let body = spawn_blocking(move || -> Result<Vec<u8>, BundleError> {
         let mut draft = draft;
@@ -208,7 +213,7 @@ pub async fn report_send(
         zip(&draft)
     })
     .await
-    .map_err(crate::host::failed)?
+    .map_err(anyhow::Error::from)?
     .map_err(anyhow::Error::from)?;
     let url = server_url().map_err(anyhow::Error::from)?;
     let receipt = send(&url, body, &fleet.secret_key())
@@ -221,7 +226,6 @@ pub async fn report_send(
 }
 
 /// Opens the public issue for a sent report and returns its URL.
-#[tauri::command]
 pub async fn report_issue(manifest: Manifest, reference: String) -> Result<String> {
     let gh = gh().ok_or_else(|| DesktopError::BadRequest("gh is not installed".into()))?;
     let issue = issue(&manifest, &reference).map_err(anyhow::Error::from)?;
@@ -231,7 +235,6 @@ pub async fn report_issue(manifest: Manifest, reference: String) -> Result<Strin
 }
 
 /// The issue's title and body, as `report_issue` would open it.
-#[tauri::command]
 pub fn report_issue_text(manifest: Manifest, reference: String) -> Result<String> {
     let issue = issue(&manifest, &reference).map_err(anyhow::Error::from)?;
     Ok(format!("{}\n\n{}", issue.title, issue.body))

@@ -608,6 +608,7 @@ dependencies = [
  "beep-node",
  "beep-projects",
  "beep-proto",
+ "beep-report",
  "bytes",
  "chrono",
  "ctor",
@@ -620,6 +621,7 @@ dependencies = [
  "hyper-util",
  "iroh",
  "iroh-blobs",
+ "iroh-metrics",
  "iroh-tickets",
  "log",
  "metrics",
@@ -664,7 +666,6 @@ dependencies = [
  "beep-node",
  "beep-plugins",
  "beep-proto",
- "beep-report",
  "block2",
  "bytes",
  "cc",
@@ -678,7 +679,6 @@ dependencies = [
  "hex",
  "image",
  "iroh",
- "iroh-metrics",
  "libc",
  "log",
  "mac-notification-sys",
@@ -1089,6 +1089,7 @@ dependencies = [
  "tower-http 0.7.1",
  "url",
  "yawc",
+ "zip",
 ]
 
 [[package]]

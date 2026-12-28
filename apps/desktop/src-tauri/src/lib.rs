@@ -11,7 +11,6 @@ mod navigation;
 mod platform;
 mod plugins;
 mod quit;
-mod report;
 #[cfg(test)]
 #[path = "../../../../crates/app/src/tests/scratch_home.rs"]
 mod scratch_home;
@@ -20,8 +19,6 @@ mod tray;
 mod web_only;
 
 use agents::artifacts;
-#[cfg(desktop)]
-use beep_node::machine::service::logs::Logs;
 #[cfg(desktop)]
 use metrics_exporter_prometheus::PrometheusHandle;
 use std::sync::Arc;
@@ -302,10 +299,6 @@ pub fn run() {
             plugins::manage::plugins_cancel,
             #[cfg(desktop)]
             plugins::manage::plugins_open_folder,
-            report::report_collect,
-            report::report_issue,
-            report::report_issue_text,
-            report::report_send,
             #[cfg(desktop)]
             chat::voice::voice_settings_get,
             #[cfg(desktop)]
@@ -460,6 +453,7 @@ fn setup(
     let as_login_item = false;
 
     let parts = beep_app::Parts {
+        name: "desktop",
         version: env!("CARGO_PKG_VERSION"),
         capabilities: bar::app::capabilities(),
         preview_origin: navigation::preview_origin!().to_owned(),
@@ -471,8 +465,7 @@ fn setup(
         #[cfg(desktop)]
         always_lent: false,
         // The embedded node logs to the app's own file.
-        #[cfg(desktop)]
-        logs: platform::logfile::dir().map(Logs::in_directory),
+        log_dir: platform::logfile::dir(),
     };
     // The page may ask for these as soon as its window is made.
     beep_app::prepare(&backend, &parts)?;

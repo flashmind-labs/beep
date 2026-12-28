@@ -20,9 +20,14 @@ pub use config::Config;
 pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;
 
+/// The log files kept besides the one that is written, and the most bytes of each.
+const LOG_FILES: usize = 4;
+const LOG_BYTES: u64 = 5 * 1024 * 1024;
+
 use anyhow::{Context, Result, bail};
 use assistants::{Assistants, CompanionHandle};
 use beep_app::{App, Running};
+use beep_proto::logging::RollingFile;
 use login::Login;
 use previews::Downloads;
 use secrecy::{ExposeSecret, SecretString};
@@ -83,6 +88,14 @@ pub struct Server {
     running: Option<Running>,
     /// The hold on the data folder, for a server with a backend of its own.
     held: Option<File>,
+}
+
+/// The log in the data folder, which the node shares and a page downloads. The terminal
+/// keeps what must not be in it, such as the setup code.
+pub fn log_file(data: &Path) -> Result<RollingFile> {
+    let file = data.join(host::LOGS).join("beep.log");
+
+    Ok(RollingFile::new(&file, LOG_FILES)?.max_bytes(LOG_BYTES))
 }
 
 /// `hold`, for a command that needs the server stopped. It makes nothing in a folder no

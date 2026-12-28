@@ -601,8 +601,7 @@ function menu(path: string, folder: boolean, x: number, y: number) {
     ...(clip && canPasteFiles(clip, current.key, dir) ? [["paste", `Paste ${clip.paths.length} items into ${dir || "working folder"}`]] as [string, string][] : []),
     ...(single ? [["rename", "Rename..."]] as [string, string][] : []),
     ["-", ""], ["newfile", "New file..."], ["newfolder", "New folder..."], ["refresh", "Refresh"],
-    // A browser downloads one file at a time: no folder, no several.
-    ...(n ? [["-", ""], ...(nativeFiles() || n === 1 && !folder ? [["save", `Save ${n > 1 ? `${n} items ` : ""}to this computer`]] as [string, string][] : []), ["delete", `Delete ${n > 1 ? `${n} items ` : ""}permanently...`]] as [string, string][] : []),
+    ...(n ? [["-", ""], ["save", `Save ${n > 1 ? `${n} items ` : ""}to this computer`], ["delete", `Delete ${n > 1 ? `${n} items ` : ""}permanently...`]] as [string, string][] : []),
   ];
   const selected: FilesMenuProps = { items, local: [], x, y, close: closeFilesMenu, action: act => {
     closeFilesMenu();
@@ -729,6 +728,8 @@ async function saveItems() {
     const to = await invoke<string>("agent_tree_save_many", { machineId: at.machineId, root: at.root, paths });
     if (current.key === at.key) note(`Saved to ${savedIn(to)}.`);
     if (nativeFiles()) await invoke("reveal_file", { path: to });
-  } catch (e) { if (current.key === at.key) note(`Download stopped: ${e}. The save folder may contain incomplete files.`); }
+  } catch (e) {
+    if (current.key === at.key) note(nativeFiles() ? `Download stopped: ${e}. The save folder may contain incomplete files.` : `Download stopped: ${e}.`);
+  }
   finally { if (current.key === at.key) { setModel({ busy: false }); draw(); } }
 }

@@ -310,6 +310,7 @@ The container keeps its copy of your projects.
 - One owner: one password, no other users.
 - The web version has no plugins, Syncthing, port forwarding, desktop control or
   autostart.
-- A saved file is a download. Folders and several files at once do not download.
+- A saved file is a download. A folder, or several files at once, downloads as one
+  zip.
 - No mesh port is published. Connections that cannot go direct use iroh's
   relays.

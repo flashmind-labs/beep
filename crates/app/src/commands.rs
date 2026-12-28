@@ -5,7 +5,7 @@ use crate::{
     error::DesktopError,
     fleet, home,
     host::{App, Call, FromCall, Reply},
-    machines, notes, palette, projects, settings, start, store, usage,
+    machines, notes, palette, projects, report, settings, start, store, usage,
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -472,4 +472,8 @@ commands! {
     palette::lists::center_palette_refresh(app) async,
     usage::usage_get(fleet, voice, refresh) async,
     start::build_capabilities(capabilities),
+    report::report_collect(fleet, machine, origin, period) async,
+    report::report_send(fleet, draft, text) async,
+    report::report_issue(manifest, reference) async,
+    report::report_issue_text(manifest, reference),
 }

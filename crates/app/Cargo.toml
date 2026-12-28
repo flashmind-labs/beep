@@ -20,6 +20,7 @@ beep-mesh.workspace = true
 beep-node.workspace = true
 beep-projects.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
+beep-report.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 dpi.workspace = true
@@ -60,6 +61,10 @@ which.workspace = true
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 beep-mesh = { workspace = true, features = ["thumbs"] }
 beep-node = { workspace = true, features = ["host"] }
+
+# A phone says in a problem report what its transport counted.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+iroh-metrics.workspace = true
 
 # The iPhone keeps its key in the Keychain.
 [target.'cfg(target_os = "ios")'.dependencies]

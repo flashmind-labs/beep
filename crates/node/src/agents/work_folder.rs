@@ -154,7 +154,7 @@ pub(super) fn list(
     let dir = open_folder(root, path)?;
     let status = status_in(root, &dir, kept);
     let changes = status.as_ref().map(|s| changes_in(&s.out, &s.prefix));
-    read_folder(&dir, root.relative(&dir), ignored, changes.as_ref())
+    read_folder(root, &dir, root.relative(&dir), ignored, changes.as_ref())
 }
 
 /// The folder `path` inside `root` and those under it, `depth` levels in
@@ -213,7 +213,8 @@ fn tree_with_home(
             _ => status.as_ref(),
         };
         let changes = status.map(|s| changes_in(&s.out, &format!("{}{}", s.prefix, slashed(&sub))));
-        let folder = match read_folder(&dir, joined(&top_rel, &sub), ignored, changes.as_ref()) {
+        let path = joined(&top_rel, &sub);
+        let folder = match read_folder(root, &dir, path, ignored, changes.as_ref()) {
             Ok(folder) => folder,
             // A folder under the top that cannot be read is left unread;
             // opening it says why.
@@ -275,6 +276,7 @@ pub(super) fn open_folder(root: &WorkRoot, path: &str) -> Result<PathBuf> {
 
 /// The folder `dir`, called `path`, with what git sees changed in it.
 fn read_folder(
+    root: &WorkRoot,
     dir: &Path,
     path: String,
     ignored: bool,
@@ -307,12 +309,15 @@ fn read_folder(
                 .with_context(|| format!("could not read {name} in {path}"))?,
         };
         let folder = meta.is_dir();
+        let outside = item.file_type().is_ok_and(|kind| kind.is_symlink())
+            && !paths::canonicalize(item.path()).is_ok_and(|real| real.starts_with(&root.root));
         entries.push(WorkEntry {
             name: name.to_owned(),
             folder,
             size: if folder { 0 } else { meta.len() },
             ignored: is_ignored,
             change: changes.and_then(|c| c.get(name).copied()),
+            outside,
         });
     }
 

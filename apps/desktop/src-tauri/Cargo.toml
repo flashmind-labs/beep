@@ -28,10 +28,8 @@ beep-fleet.workspace = true
 beep-mesh.workspace = true
 beep-node.workspace = true
 beep-proto = { workspace = true, features = ["https"] }
-beep-report.workspace = true
 futures.workspace = true
 iroh.workspace = true
-iroh-metrics.workspace = true
 log.workspace = true
 metrics.workspace = true
 # Renders the metrics a phone keeps itself; a desktop's embedded node uses it too.

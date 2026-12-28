@@ -1,7 +1,11 @@
 use anyhow::{Result, bail};
+use beep_proto::logging;
 use beep_web::Config;
 use secrecy::ExposeSecret;
 use std::{env, time::Duration};
+
+/// rmcp says at each request who asks.
+const LOG_FILTER: &str = "info,iroh=warn,rmcp=warn";
 
 /// `beep-web` serves Beep to a browser. `beep-web reset-login` clears the password and every
 /// session. `beep-web restored` says its data was put back from a backup.
@@ -12,8 +16,6 @@ fn main() -> Result<()> {
     }
 
     let arguments: Vec<String> = env::args().skip(1).collect();
-    // rmcp says at each request who asks.
-    beep_proto::logging::start("info,iroh=warn,rmcp=warn", true, None)?;
     // With beep-node's `cli` feature, which this crate turns on so that no build differs from
     // another, the node keeps its terminals in a process of their own: this program again.
     #[cfg(unix)]
@@ -21,10 +23,24 @@ fn main() -> Result<()> {
         && command == "pty-host"
         && flag == "--dir"
     {
+        logging::start(LOG_FILTER, true, None)?;
         return tokio::runtime::Runtime::new()?
             .block_on(beep_node::run_terminal_host(dir.as_ref()));
     }
     let config = Config::from_env()?;
+    // The other commands say what they did to who ran them.
+    let file = match arguments
+        .is_empty()
+        .then(|| beep_web::log_file(&config.data))
+    {
+        Some(Ok(file)) => Some(file),
+        Some(Err(e)) => {
+            eprintln!("no log file: {e:#}");
+            None
+        }
+        None => None,
+    };
+    logging::start(LOG_FILTER, true, file)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

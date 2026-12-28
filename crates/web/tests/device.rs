@@ -13,15 +13,24 @@ mod scratch_home;
 use beep_mesh::{DeviceKind, JOIN_ALPN, JoinTicket, Mesh, PEER_ALPN, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Event as AgentEvent, Request as AgentRequest};
-use common::Browser;
+use beep_proto::report::Receipt;
+use common::{Browser, PASSWORD};
 use iroh::{EndpointId, protocol::Router};
 use iroh_tickets::Ticket;
-use program::{LIMIT, NAME, Web, bind, program, until};
+use program::{Folders, LIMIT, NAME, Web, bind, program, until};
 use serde_json::{Value, json};
-use std::{net::SocketAddr, process::Stdio, sync::Mutex, time::Duration};
+use std::{
+    io::{Cursor, Read},
+    net::SocketAddr,
+    os::unix::fs::symlink,
+    process::Stdio,
+    sync::Mutex,
+    time::Duration,
+};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt},
+    sync::mpsc,
     time::timeout,
 };
 
@@ -491,4 +500,126 @@ async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
     assert!(reset.status.success(), "{reset:?}");
     web.spawn().await;
     until(&desktop.mesh, |mesh| !assistants(mesh)).await;
+}
+
+/// The files of a zip, by name.
+fn unzipped(bytes: Vec<u8>) -> Vec<(String, String)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("a zip");
+
+    (0..zip.len())
+        .map(|at| {
+            let mut file = zip.by_index(at).expect("an entry");
+            let mut text = String::new();
+            file.read_to_string(&mut text).expect("text");
+
+            (file.name().expect("a name").into_owned(), text)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_report_and_the_log_hold_no_login_secret() {
+    let (sent, mut received) = mpsc::unbounded_channel();
+    let receiver = axum::Router::new().route(
+        "/v1/reports",
+        axum::routing::post(move |body: bytes::Bytes| async move {
+            sent.send(body.to_vec()).expect("the test waits");
+            rmp_serde::to_vec(&Receipt {
+                reference: "R-TEST".into(),
+            })
+            .expect("a receipt")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let url = format!("http://{}", listener.local_addr().expect("an address"));
+    tokio::spawn(async move { axum::serve(listener, receiver).await });
+    let mut folders = Folders::new();
+    folders.reports = Some(url);
+    let mut web = Web::start_in(folders).await;
+    let token = web.assistant("read").await;
+    let session = web.cookie.split_once('=').expect("a cookie").1.to_owned();
+    let secrets = [
+        PASSWORD,
+        session.as_str(),
+        token.as_str(),
+        "setup code",
+        "Setup code",
+    ];
+
+    let draft = web
+        .call("report_collect", json!({ "period": "today" }))
+        .await
+        .expect("collected");
+    assert_eq!(draft["manifest"]["app"], "web", "{draft}");
+    let answer = web
+        .call("report_send", json!({ "draft": draft, "text": "it broke" }))
+        .await
+        .expect("sent");
+    assert_eq!(answer["reference"], "R-TEST");
+
+    let report = unzipped(received.recv().await.expect("received"));
+    let (name, log) = web.download("open_log", json!({})).await;
+    assert_eq!(name, "beep-web.log");
+    let log = String::from_utf8(log).expect("text");
+    let logged = report
+        .iter()
+        .find(|(name, _)| name.ends_with("/log.txt"))
+        .expect("its log");
+
+    for text in [&log, &logged.1] {
+        assert!(text.contains("Beep web listens on"), "{text}");
+    }
+    for (name, text) in report.iter().chain([&(name, log.clone())]) {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{name} holds {secret}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_downloads_as_a_zip_with_nothing_from_outside_it() {
+    let desktop = Desktop::new().await;
+    let mut web = Web::start().await;
+    let id = desktop.pair(&mut web).await;
+    let root = web.folders.root.path().join("home/work");
+    let outside = web.folders.root.path().join("tmp/outside");
+    std::fs::create_dir_all(root.join("top/nested")).expect("made");
+    std::fs::create_dir_all(&outside).expect("made");
+    std::fs::write(root.join("top/nested/file.txt"), "inside").expect("written");
+    std::fs::write(outside.join("secret.txt"), "outside").expect("written");
+    symlink(outside.join("secret.txt"), root.join("top/link.txt")).expect("linked");
+    symlink(&outside, root.join("top/nested/folder")).expect("linked");
+    // The node reads a folder a session works in.
+    started(&desktop, id, &root).await;
+
+    // Asked for by name, the machine refuses to read through the link.
+    let link = json!({ "machineId": id, "root": root, "path": "top/link.txt" });
+    let refused = web
+        .call("agent_tree_save", link)
+        .await
+        .expect_err("refused");
+    assert!(refused.contains("leads outside"), "{refused}");
+    // A save that stops halfway leaves nothing.
+    let half = json!({ "machineId": id, "root": root, "paths": ["top", "missing"] });
+    web.call("agent_tree_save_many", half)
+        .await
+        .expect_err("no such file");
+    let save = json!({ "machineId": id, "root": root, "paths": ["top"] });
+    let (name, bytes) = web.download("agent_tree_save_many", save).await;
+
+    assert_eq!(name, "Files.zip");
+    let mut files = unzipped(bytes);
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            ("top/".to_owned(), String::new()),
+            ("top/nested/".to_owned(), String::new()),
+            ("top/nested/file.txt".to_owned(), "inside".to_owned()),
+        ]
+    );
+    let saves = web.folders.data().join("cache/downloads");
+    assert_eq!(std::fs::read_dir(&saves).expect("saves").count(), 0);
 }

@@ -55,6 +55,8 @@ done
 pub struct Folders {
     pub root: TempDir,
     pub udp: SocketAddr,
+    /// Where its problem reports go.
+    pub reports: Option<String>,
 }
 
 impl Folders {
@@ -79,7 +81,11 @@ impl Folders {
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("made");
         let udp = SocketAddr::from(([127, 0, 0, 1], 0));
 
-        Self { root, udp }
+        Self {
+            root,
+            udp,
+            reports: None,
+        }
     }
 
     /// On Linux longer than a Unix socket's address holds. Elsewhere such a folder is not
@@ -143,6 +149,9 @@ pub fn program(folders: &Folders, udp: SocketAddr) -> Command {
         .env("BEEP_NODE_TEST", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    if let Some(reports) = &folders.reports {
+        command.env("BEEP_REPORT_URL", reports);
+    }
 
     command
 }
@@ -270,6 +279,44 @@ impl Web {
         } else {
             Err(value.json().to_string())
         }
+    }
+
+    /// The page runs a command that saves, and downloads the file it is offered.
+    pub async fn download(&mut self, name: &str, args: Value) -> (String, Vec<u8>) {
+        self.calls += 1;
+        self.page.call(self.calls, name, args).await;
+        let mut offered = None;
+        loop {
+            let frame = self.page.next().await;
+            match frame[0].number() {
+                4 if frame[2].text() == "web-download" => offered = Some(frame[3].json()),
+                kind @ (0 | 1) if frame[2].number() == self.calls => {
+                    assert_eq!(kind, 0, "{frame:?}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let offered = offered.expect("a download is offered");
+        let path = offered["url"].as_str().expect("an address");
+        let bytes = self
+            .browser
+            .client
+            .get(format!("http://{}{path}", self.browser.address))
+            .header("cookie", &self.cookie)
+            .send()
+            .await
+            .expect("an answer")
+            .error_for_status()
+            .expect("the file")
+            .bytes()
+            .await
+            .expect("whole");
+
+        (
+            offered["name"].as_str().expect("a name").to_owned(),
+            bytes.to_vec(),
+        )
     }
 
     /// The machines the page lists, once `ready` holds of them: listed again each time the

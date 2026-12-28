@@ -17,6 +17,7 @@ pub(crate) mod palette;
 pub mod palette_store;
 pub mod platform;
 pub(crate) mod projects;
+mod report;
 /// The commands on projects and their checkouts, for a host's own callers that have no window.
 pub mod project_commands {
     pub use crate::projects::{

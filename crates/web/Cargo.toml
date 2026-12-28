@@ -46,6 +46,7 @@ tokio-util = { workspace = true, features = ["io", "rt"] }
 totp-rs = { workspace = true, features = ["alloc", "otpauth"] }
 tower-http = { workspace = true, features = ["fs"] }
 url.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 beep-proto = { workspace = true, features = ["https"] }
