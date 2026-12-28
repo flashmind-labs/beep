@@ -113,6 +113,7 @@ pub(crate) enum ToolKind {
 
 impl ToolKind {
     /// The kind of the tool entry `text`.
+    #[cfg(test)]
     fn of(text: &str) -> Self {
         Self::of_title(&Tool::read(text).title)
     }
@@ -591,8 +592,8 @@ fn stays(entry: &Entry) -> bool {
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.
 fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     // The answer is the agent text the turn ends with, before its last notes,
-    // as `splitTurns` in the apps. A cut turn has it only when the rest holds
-    // neither a call nor a message.
+    // as `splitTurns` in the apps. A cut turn has it when the rest holds no
+    // call: its last messages may be the answer's start.
     let (more_calls, more_messages) = match end {
         End::Cut { call, message } => (call, message),
         End::Running | End::Done => (false, false),
@@ -601,7 +602,7 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
         .iter()
         .rposition(|entry| !is_note(entry))
         .map_or(0, |at| at + 1);
-    let answer = if more_calls || more_messages {
+    let answer = if more_calls {
         after
     } else {
         turn[..after]

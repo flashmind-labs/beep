@@ -1,12 +1,17 @@
 //! A session's transcript as the apps and the search index read it.
 
 use super::{
-    Session, child_reach, family::Family, found_sessions::TranscriptPage, limits::MAX_TRANSCRIPT,
-    listings::Listings, sessions::Sessions,
+    Session, child_reach,
+    detail::{End, project},
+    family::Family,
+    found_sessions::TranscriptPage,
+    limits::MAX_TRANSCRIPT,
+    listings::Listings,
+    sessions::Sessions,
 };
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{Entry, EntryKind};
+use beep_proto::node::agent::{Detail, Entry, EntryKind, Status};
 use beep_proto::watched;
 use std::sync::Arc;
 
@@ -167,6 +172,76 @@ impl Transcripts {
         self.listings
             .found_transcript(session, last, before, followed, false)
             .await
+    }
+
+    /// `entries`, a page from position `earlier`, at `detail`, projected with
+    /// what comes after it in its last turn.
+    pub(super) async fn projected(
+        &self,
+        session: &SessionId,
+        entries: Vec<Entry>,
+        earlier: u64,
+        detail: Detail,
+    ) -> Vec<Entry> {
+        let running = self.sessions.get(session).is_some_and(|found| {
+            watched::read(&found.live, |live| {
+                matches!(live.status(), Status::Working | Status::Asking)
+            })
+        });
+        let at = earlier.saturating_add(entries.len() as u64);
+        let rest = self.following(session, at).await;
+        let turn = rest
+            .iter()
+            .position(|entry| entry.kind == EntryKind::User)
+            .unwrap_or(rest.len());
+        let ends = turn < rest.len();
+        let (end, newest) = if turn == 0 {
+            // Nothing follows, or the next turn does.
+            let newest = running && rest.is_empty();
+            (if newest { End::Running } else { End::Done }, newest)
+        } else {
+            let turn = &rest[..turn];
+            let cut = End::Cut {
+                call: turn.iter().any(|entry| entry.kind == EntryKind::Tool),
+                message: turn.iter().any(|entry| entry.kind == EntryKind::Agent),
+            };
+            (cut, running && !ends)
+        };
+
+        match end {
+            // The running turn keeps its messages, so it folds on its own.
+            End::Cut { .. } if newest => {
+                let last = entries
+                    .iter()
+                    .rposition(|entry| entry.kind == EntryKind::User)
+                    .unwrap_or(0);
+                let (before, turn) = entries.split_at(last);
+                let mut shown = project(before, End::Done, detail);
+                shown.extend(project(turn, end, detail.min(Detail::Runs)));
+                shown
+            }
+            _ => project(&entries, end, detail),
+        }
+    }
+
+    /// The entries from position `at` on, at most a page of them.
+    async fn following(&self, session: &SessionId, at: u64) -> Vec<Entry> {
+        let page = u64::from(MAX_TRANSCRIPT);
+        let mut read = self.read_transcript(session, MAX_TRANSCRIPT, None).await;
+
+        // The tail starts past `at`, so a page from `at` ends within it.
+        if matches!(&read, Ok(Some(tail)) if tail.earlier > at) {
+            read = self
+                .read_transcript(session, MAX_TRANSCRIPT, Some(at + page))
+                .await;
+        }
+
+        let Ok(Some(mut read)) = read else {
+            return Vec::new();
+        };
+        let skip = usize::try_from(at.saturating_sub(read.earlier)).unwrap_or(usize::MAX);
+        read.entries.drain(..skip.min(read.entries.len()));
+        read.entries
     }
 
     /// The visible conversation in chronological order for a different agent.

@@ -136,7 +136,8 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
                 &SessionId::from(CLAUDE_ID),
                 10,
                 true,
-                None
+                None,
+                agent::Detail::Full
             )
             .await
         ),
@@ -153,7 +154,8 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
                 &SessionId::from(CLAUDE_ID),
                 10,
                 false,
-                None
+                None,
+                agent::Detail::Full
             )
             .await
         )
@@ -191,7 +193,17 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
     .await
     .expect("the turn ends")
     .expect("the session is still there");
-    let read = kinds(transcript_reply(&agents.transcripts, &session.id, 10, true, None).await);
+    let read = kinds(
+        transcript_reply(
+            &agents.transcripts,
+            &session.id,
+            10,
+            true,
+            None,
+            agent::Detail::Full,
+        )
+        .await,
+    );
     let shown: Vec<(agent::EntryKind, &str)> = read
         .iter()
         .map(|(kind, text, _)| (*kind, text.as_str()))
@@ -208,7 +220,17 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
         ]
     );
     assert!(read[1].2.is_some(), "a live thought says how long it took");
-    let without = kinds(transcript_reply(&agents.transcripts, &session.id, 10, false, None).await);
+    let without = kinds(
+        transcript_reply(
+            &agents.transcripts,
+            &session.id,
+            10,
+            false,
+            None,
+            agent::Detail::Full,
+        )
+        .await,
+    );
     assert!(
         without
             .iter()

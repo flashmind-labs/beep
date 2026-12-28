@@ -95,6 +95,7 @@ async fn read(node: &Node, args: &Args) -> Result<SessionsReply> {
         args.last,
         false,
         args.before,
+        Detail::Full,
     )
     .await)
 }

@@ -16,7 +16,7 @@ use beep_proto::SessionId;
 use beep_proto::media_mime;
 use beep_proto::node::{
     LinkRx, LinkTx,
-    agent::{self, DiffAsk, SessionsReply, SessionsRequest},
+    agent::{self, Detail, DiffAsk, SessionsReply, SessionsRequest},
 };
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
@@ -50,7 +50,8 @@ pub(crate) async fn serve_transcripts(
             && session.as_ref().len() <= 512
             && (1..=50).contains(&last) =>
         {
-            transcript_reply(&agents.transcripts, &session, last, false, before).await
+            let detail = Detail::Full;
+            transcript_reply(&agents.transcripts, &session, last, false, before, detail).await
         }
         _ => SessionsReply::Error {
             message: "Only bounded transcript reads are accepted.".into(),
@@ -89,12 +90,20 @@ pub(crate) async fn transcript_reply(
     last: u32,
     thoughts: bool,
     before: Option<u64>,
+    detail: Detail,
 ) -> SessionsReply {
     let read = transcripts.read_transcript(session, last, before).await;
 
     match read {
         Ok(Some(page)) => SessionsReply::Transcript {
-            entries: shown_entries(page.entries, thoughts),
+            // Below `Full` every position is answered for, thoughts too.
+            entries: if detail == Detail::Full {
+                shown_entries(page.entries, thoughts)
+            } else {
+                transcripts
+                    .projected(session, page.entries, page.earlier, detail)
+                    .await
+            },
             earlier: u32::try_from(page.earlier).unwrap_or(u32::MAX),
             at_start: page.at_start,
         },
@@ -203,8 +212,18 @@ pub async fn serve_sessions(
             last,
             thoughts,
             before,
-            ..
-        } => transcript_reply(&agents.transcripts, &session, last, thoughts, before).await,
+            detail,
+        } => {
+            transcript_reply(
+                &agents.transcripts,
+                &session,
+                last,
+                thoughts,
+                before,
+                detail,
+            )
+            .await
+        }
         SessionsRequest::External {
             agent,
             limit,

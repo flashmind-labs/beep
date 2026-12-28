@@ -256,6 +256,16 @@ fn a_finished_turn_folds_around_what_stays() {
     ];
     assert_eq!(first(&done, 4), ["user", "Run2", "agent"]);
 
+    // An answer that goes on past the cut shows both parts.
+    let split = [
+        said(User, "go"),
+        call("a"),
+        call("b"),
+        said(Agent, "part one"),
+        said(Agent, "part two"),
+    ];
+    assert_eq!(first(&split, 4), ["user", "Run2", "agent"]);
+
     let stopped = [
         said(User, "go"),
         call("a"),
