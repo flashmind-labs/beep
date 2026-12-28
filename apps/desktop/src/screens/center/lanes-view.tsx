@@ -98,12 +98,15 @@ function dot(card: BoardCard) {
   return card.color === null ? null : <span className="cc-pdot" style={{ background: card.color }}/>;
 }
 
+/// A question's command and its answers share a line up to this many letters, so neither is cut.
+const INLINE_ASK = 48;
+
 /// A card as a row of a list section. A session's row opens with the page move.
 export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
   const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
   return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu, ...(card.chat ? sessionDrag(card.chat) : null) }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
-    right={<>{card.command && <code className="need-cmd" title={card.command}>{card.command}</code>}{action ? <ActionButton action={action} title={card.title}/> : card.foot}</>}/>;
+    right={<>{card.command && <code className={card.command.length + (action?.kind === "answer" ? action.question.options.reduce((sum, option) => sum + option.name.length, 0) : 0) > INLINE_ASK ? "need-cmd long" : "need-cmd"} title={card.command}>{card.command}</code>}{action ? <ActionButton action={action} title={card.title}/> : card.foot}</>}/>;
 }
 
 /// `more` makes a lane's title open the full list behind it, and `lanes`

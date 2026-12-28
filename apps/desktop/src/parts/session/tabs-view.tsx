@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type MouseEvent, type PointerEvent, type Ref } from "react";
 import { Icon, type IconName } from "../../ui/icons.tsx";
+import { markFade, useEdgeFade } from "../../ui/kit.tsx";
 
 export interface PaneTabItem { id: string; name: string; icon: IconName; count: number | null; closeIcon: IconName | null; shortcut?: string | null }
 
@@ -16,14 +17,6 @@ export interface PaneTabActions {
 }
 
 const FADE_EDGE = 18;
-
-function syncTabFade(strip: HTMLElement) {
-  const left = strip.scrollLeft > 1;
-  const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
-  const fade = left && right ? "both" : left ? "left" : right ? "right" : null;
-  if (fade) strip.dataset.fade = fade;
-  else delete strip.dataset.fade;
-}
 
 /// Scrollable header tab strip: keeps the selected tab clear of clipped edges
 /// and marks overflowing edges for CSS fading.
@@ -42,22 +35,11 @@ export function PaneTabStrip({ tabs, selected, dragging, actions }: { tabs: read
         else if (rect.right > area.right - FADE_EDGE) strip.scrollLeft += rect.right - area.right + FADE_EDGE;
       }
     }
-    syncTabFade(strip);
+    markFade(strip);
   }, [selected]);
+  useEdgeFade(ref, tabs);
 
-  useLayoutEffect(() => {
-    if (ref.current) syncTabFade(ref.current);
-  }, [tabs]);
-
-  useLayoutEffect(() => {
-    const strip = ref.current;
-    if (!strip || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => syncTabFade(strip));
-    observer.observe(strip);
-    return () => observer.disconnect();
-  }, []);
-
-  return <div ref={ref} className="agtabs" role="tablist" onScroll={event => syncTabFade(event.currentTarget)}>
+  return <div ref={ref} className="agtabs" role="tablist" onScroll={event => markFade(event.currentTarget)}>
     <PaneTabs tabs={tabs} selected={selected} dragging={dragging} actions={actions} />
   </div>;
 }

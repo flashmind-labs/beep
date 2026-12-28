@@ -58,6 +58,8 @@ function PaneLayoutPick() {
 }
 
 function AppearanceView() {
+  // A phone and the bar are too narrow for the drawings.
+  const chips = onPhone() || !SET.root;
   const pref = useStore(skinPreference), appearance = useStore(conversationAppearance), plugins = useStore(skinPlugins, state => state.skins);
   const groups: SkinGroup[] = [
     { kind: "dark" as const, label: "Dark", skins: SKINS.filter(skin => !skin.light) },
@@ -69,7 +71,7 @@ function AppearanceView() {
   const themeNote = pref.system ? `Switches between ${darkName} and ${lightName} with the system appearance` : "Switch between dark and light skins with the system appearance";
   const pressed = (kind: SkinGroup["kind"], id: string) => pref.system ? (kind === "dark" ? id === pref.dark : kind === "light" ? id === pref.light : false) : id === pref.active;
   return <>
-    {onPhone() ? <>
+    {chips ? <>
       <Group>
         <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
       </Group>

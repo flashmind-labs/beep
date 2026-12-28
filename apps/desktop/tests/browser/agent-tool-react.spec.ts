@@ -261,7 +261,7 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
   expect((await body.innerText()).indexOf("The token check looks wrong.")).toBeLessThan((await body.innerText()).indexOf("The login works now."));
 
   const line = page.locator('.hd[data-turn="3"]');
-  await expect(line).toContainText("Ran 3 commands, edited 1 file, performed 1 other action");
+  await expect(line).toContainText("Edited 1 file, ran 3 commands, performed 1 other action");
   await page.evaluate(entries => window.__navigation.respond("agent_open", { at: 3, entries }), [call("cargo check [completed]", 7), call("cargo test [completed]", 8)]);
   await line.click();
   await page.locator('button[data-run="3"]').click();

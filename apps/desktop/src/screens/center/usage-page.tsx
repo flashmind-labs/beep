@@ -27,10 +27,10 @@ export function UsageTabs() {
 }
 
 export function UsagePage() {
-  const { view, loaded } = useStore(usageReport), tab = useStore(usagePage, page => page.tab);
+  const { view, loaded, error } = useStore(usageReport), tab = useStore(usagePage, page => page.tab);
   useEffect(() => { void readUsage(true); }, []);
 
-  if (!hasUsage(view)) return <EmptyPanel spin={!loaded} text={loaded ? "Nothing used yet. What your coding agents use shows here." : "Reading usage…"} />;
+  if (!hasUsage(view)) return <EmptyPanel spin={!loaded && !error} error={!!error} text={error ? `Could not read the usage: ${error}` : loaded ? "Nothing used yet. What your coding agents use shows here." : "Reading usage…"} />;
   return <div className="us-page">{tab === "limits"
     ? <LimitsTab view={view} />
     : <UsageTabView view={view} />}</div>;
@@ -66,7 +66,7 @@ function UsageTabView({ view }: { view: UsageView }) {
   const period = view[key], cells = useMemo(() => period.cells ?? [], [period]);
   const filter = settleFilter(cells, wanted), { agents, projects } = filterOptions(cells, filter), narrowed = filter.agent !== null || filter.project !== null;
   const all = shares(cells, split, filter), lines = chartLines(all), order = shares(view.month.cells ?? [], split, NO_FILTER).map(share => share.key);
-  const colorOf = lineColors(lines, split, order), points = periodPoints(key, new Date());
+  const colorOf = lineColors(lines, split, order), points = periodPoints(key, view.clock);
   const tokens = all.reduce((sum, share) => sum + share.tokens, 0), spend = all.reduce((sum, share) => sum + share.cost_usd, 0), estimate = all.reduce((sum, share) => sum + share.estimate_usd, 0);
   const ofFilter = (row: { project: string | null; agent: string | null }) => (filter.agent === null || row.agent === filter.agent) && (filter.project === null || row.project === filter.project);
   const days = (period.daily ?? []).filter(ofFilter), past = (view.historical ?? []).filter(ofFilter);

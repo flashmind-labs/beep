@@ -64,7 +64,7 @@ import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } f
 import { state } from "../../stores/center/state.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
 import { forgeLinks } from "../../stores/project/projects-state.ts";
-import { onPhone } from "../../ui/platform.ts";
+import { isMobile, onPhone } from "../../ui/platform.ts";
 
 logStale.follow(() => drawAgentBody());
 // Reads that end together draw once a frame.
@@ -1304,7 +1304,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
       // A desktop's running step at the end of the log says by itself that the agent works.
       const end = work.findLast(row => !(row.kind === "note" && row.value.kind === "collapse"));
-      const stepShown = !onPhone() && state === "working" && !thinking && !liveDoing && end?.kind === "tool" && end.mark === "running";
+      const stepShown = !isMobile() && state === "working" && !thinking && !liveDoing && end?.kind === "tool" && end.mark === "running";
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : stepShown ? null : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
       return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
@@ -1328,7 +1328,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const folding = ats.filter(at => !kept.has(at));
     const over = ats.filter(at => !unfinished.includes(at));
     const stats = progressSummary(p.entries, group, p.earlier, over);
-    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, line: onPhone() ? null : stepsLine(p.entries, p.earlier, over), turn: key, opened });
+    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, line: isMobile() ? null : stepsLine(p.entries, p.earlier, over), turn: key, opened });
     const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
     const pictures = seen.map(n => entryPic(n)).join("");
     const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;

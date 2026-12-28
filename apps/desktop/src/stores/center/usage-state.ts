@@ -95,6 +95,8 @@ export interface UsageView {
   week: Period;
   month: Period;
   voice?: VoiceUsage | null;
+  /// The day, such as "2026-01-15", and hour where the periods were split, which can be in another time zone.
+  clock: { day: string; hour: number };
 }
 
 export type PeriodKey = "today" | "week" | "month";
@@ -428,16 +430,16 @@ export function chartLines(all: UsageShare[]): UsageShare[] {
 export interface Points { labels: string[]; now: number }
 
 /// The hours of today, the days of this week from Monday, or the days of this month.
-export function periodPoints(period: PeriodKey, at: Date): Points {
+export function periodPoints(period: PeriodKey, clock: UsageView["clock"]): Points {
   const label = (options: Intl.DateTimeFormatOptions, count: number, date: (i: number) => Date) => {
     const format = new Intl.DateTimeFormat(undefined, options);
     return Array.from({ length: count }, (_, i) => format.format(date(i)));
   };
-  const year = at.getFullYear(), month = at.getMonth(), day = at.getDate();
+  const [year, monthOfYear, day] = clock.day.split("-").map(Number), month = monthOfYear - 1;
   switch (period) {
-    case "today": return { labels: label({ hour: "numeric" }, 24, i => new Date(year, month, day, i)), now: at.getHours() };
+    case "today": return { labels: label({ hour: "numeric" }, 24, i => new Date(year, month, day, i)), now: clock.hour };
     case "week": {
-      const now = (at.getDay() + 6) % 7;
+      const now = (new Date(year, month, day).getDay() + 6) % 7;
       return { labels: label({ weekday: "short" }, 7, i => new Date(year, month, day - now + i)), now };
     }
     case "month": return { labels: label({ month: "short", day: "numeric" }, new Date(year, month + 1, 0).getDate(), i => new Date(year, month, i + 1)), now: day - 1 };

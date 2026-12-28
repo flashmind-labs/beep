@@ -17,11 +17,10 @@ import { MoveBar, MoveBox, MoveHere } from "./move-view.tsx";
 import { FieldAttachments, FieldControl, FieldMenu, FieldQueue, modelPickHost, StopButton, useFieldDrop, WorkLine } from "./composer-ui.tsx";
 import { cancelContinue, continuing } from "./continue-here.ts";
 import { ComposerPresence, PluginSlot, SessionHeaderSlot } from "../plugins/slot-view.tsx";
-import { Button, LineCounts, Spinner } from "../../ui/kit.tsx";
+import { Button, LineCounts, Spinner, useMobileLayout } from "../../ui/kit.tsx";
 import type { ProjectWindowProps } from "../../stores/project/projectwindow.ts";
 import type { Persona, SessionUsage } from "../../stores/agents/agents-state.ts";
 import { PersonaTag } from "../project/customagents-view.tsx";
-import { onPhone } from "../../ui/platform.ts";
 
 function SessionEditors() {
   return useStore(sessionEditors);
@@ -62,7 +61,7 @@ interface SessionHeadProps {
 export function SessionHead({ agent, title, folder, color, branch, persona, openProject, windowProps = null, cwd, machine, usage, placed, moveKey, saveTitle, machineId, session, changes, showChanges, menu }: SessionHeadProps) {
   // A desktop reads project / title on one line, with the menu after the title.
   // A phone's stylesheet lays these out itself.
-  const phone = onPhone();
+  const phone = useMobileLayout();
   const place = <small className={placed ? "aglocation placed" : "aglocation"} title={cwd}><span className="agfolder">{!phone && color && <span className="cc-pdot" style={{ background: color }} />}{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere id="aghere" moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small>;
   const more = <Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button>;
   return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt">{!phone && <>{place}<span className="agsep" aria-hidden="true">/</span></>}<SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} />{phone && place}</span>{!phone && more}<SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className={placed ? "aguse placed" : "aguse"} title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small>{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span>{phone && more}</>;

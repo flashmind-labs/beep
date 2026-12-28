@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { plural } from "../../ui/format.ts";
 import { machineDisk, machineDot, type MachineCard, type MacRow } from "../../parts/machines/machine-state.ts";
-import { Button, useMobileLayout } from "../../ui/kit.tsx";
+import { Button, markFade, useEdgeFade, useMobileLayout } from "../../ui/kit.tsx";
 import { HazeArt } from "../../ui/painted-art.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
@@ -26,15 +26,22 @@ interface HomeShellProps {
   tools: ReactNode;
 }
 
+/// The machines, in one line that fades where it hides more.
+function MachineStrip({ content, children }: { content: unknown; children: ReactNode }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useEdgeFade(strip, content);
+  return <div ref={strip} className="cc-mstrip" onScroll={event => markFade(event.currentTarget)}>{children}</div>;
+}
+
 export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailable, offline, lowDisk, content, tabs, selected, open, tools }: HomeShellProps) {
   const capabilities = useBuildCapabilities();
   const mobile = useMobileLayout();
-  const strip = machines && <div className="cc-mstrip">{machines.map(machine => {
+  const strip = machines && <MachineStrip content={machines}>{machines.map(machine => {
       const disk = machineDisk(machine).text;
       const now = machine.online ? (machine.companion ? "companion" : machine.can_host === false ? "controller" : machine.agents ? plural(machine.agents, "agent", "agents") : "idle") : machine.connecting ? "connecting" : "offline";
       const dot = machineDot(machine);
       return <button key={machine.id} type="button" className={`m${machine.online ? "" : " off"}`} onClick={() => jump(`m-${machine.id}`)} onContextMenu={event => menu(machine, event.nativeEvent)}><span className={dot.className} title={dot.title} /><b>{machine.name}</b><span>{disk === "–" || machine.connecting ? now : `${now} · ${disk}`}</span></button>;
-    })}{capabilities.local_host && mac && <div className="m off" title={`${mac.name}: ${mac.title}`}><span className="ddot off" /><b>{mac.name}</b><span className={mac.bad ? "bad" : ""}>{mac.state}</span>{mac.action && <Button look="quiet" small onClick={event => { event.stopPropagation(); useMac(); }}>{mac.action}</Button>}</div>}</div>;
+    })}{capabilities.local_host && mac && <div className="m off" title={`${mac.name}: ${mac.title}`}><span className="ddot off" /><b>{mac.name}</b><span className={mac.bad ? "bad" : ""}>{mac.state}</span>{mac.action && <Button look="quiet" small onClick={event => { event.stopPropagation(); useMac(); }}>{mac.action}</Button>}</div>}</MachineStrip>;
 
   return <>
     <HazeArt />

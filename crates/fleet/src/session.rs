@@ -931,7 +931,11 @@ fn same_limits(a: &[PlanLimits], b: &[PlanLimits]) -> bool {
 
 /// Whether two spend reports carry the same spend totals and history (limits are checked via `same_limits`).
 fn same_spend(a: &SpendReport, b: &SpendReport) -> bool {
-    a.today == b.today && a.week == b.week && a.month == b.month && a.historical == b.historical
+    a.day == b.day
+        && a.today == b.today
+        && a.week == b.week
+        && a.month == b.month
+        && a.historical == b.historical
 }
 
 /// Whether the host's rate limit is low at `now`, by what a read said.

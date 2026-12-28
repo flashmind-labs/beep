@@ -8,11 +8,12 @@ use crate::{
     host::State,
     voice_usage::{VoiceRow, VoiceUsage},
 };
-use beep_fleet::Session;
+use beep_fleet::{Session, current_spend};
 use beep_proto::{
     AccountName, AgentSlug, CreditUnit, HarnessBill, PlanLimits, PlanWindow, ProviderCredits,
     SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
+use chrono::{Local, Timelike};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::{str::FromStr, sync::Arc};
@@ -26,8 +27,16 @@ pub struct UsageRow {
     week: PeriodRow,
     month: PeriodRow,
     historical: Vec<UsageTableRow>,
+    clock: Clock,
     /// The ElevenLabs account, when its key is saved or dictation used it.
     voice: Option<VoiceRow>,
+}
+
+/// The local day and hour of the app that split the periods, which a browser elsewhere cannot tell.
+#[derive(Debug, Serialize)]
+pub struct Clock {
+    day: String,
+    hour: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -227,13 +236,18 @@ pub async fn usage_get(
     voice: State<Arc<VoiceUsage>>,
     refresh: bool,
 ) -> Result<Option<UsageRow>> {
-    let r: SpendReport = fleet.spend(refresh).await?;
+    let r: SpendReport = current_spend(fleet.spend(refresh).await?);
+    let now = Local::now();
     Ok(Some(UsageRow {
         limits: r.limits.into_iter().map(Into::into).collect(),
         today: r.today.into(),
         week: r.week.into(),
         month: r.month.into(),
         historical: r.historical,
+        clock: Clock {
+            day: now.date_naive().to_string(),
+            hour: now.hour(),
+        },
         voice: voice.row(),
     }))
 }

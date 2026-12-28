@@ -10,6 +10,7 @@ const dom = new JSDOM("<!doctype html><html><body><div id='bar'></div></body></h
 const view = dom.window;
 Object.defineProperty(view.document, "hasFocus", { value: () => false });
 Object.defineProperty(view, "addEventListener", { value() {} });
+Object.defineProperty(view, "matchMedia", { value: () => ({ matches: false }) });
 export const bar = view.document.getElementById("bar")!;
 Object.assign(globalThis, {
   window: view, document: view.document, HTMLElement: view.HTMLElement, HTMLTextAreaElement: view.HTMLTextAreaElement,

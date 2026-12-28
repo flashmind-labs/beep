@@ -210,7 +210,7 @@ impl Desk {
 
     fn report_from_said(&self, said: &Said) -> SpendReport {
         let imports = self.import_rows();
-        let (today, week, month) = periods();
+        let (today, week, month) = periods(Local::now().date_naive());
         let rows = |from: NaiveDate| rows_since(said, &imports, start(from));
         SpendReport {
             limits: freshest(
@@ -222,6 +222,7 @@ impl Desk {
             week: bill(&rows(week), Buckets::DaysFrom(week)),
             month: bill(&rows(month), Buckets::DaysFrom(month)),
             historical: historical_rows(said, &imports),
+            day: Some(today.to_string()),
         }
     }
 }
@@ -348,9 +349,29 @@ async fn stream_machine(
     }
 }
 
-/// The first days of today, this week (Monday) and this month, in local time.
-fn periods() -> (NaiveDate, NaiveDate, NaiveDate) {
-    let today = Local::now().date_naive();
+/// `report` without the periods that ended since it was made: one held over midnight, or from the
+/// last run, would show yesterday's use as today's.
+pub fn current_spend(mut report: SpendReport) -> SpendReport {
+    let Some(made) = report.day.as_deref().and_then(|day| day.parse().ok()) else {
+        return report;
+    };
+    let (then, now) = (periods(made), periods(Local::now().date_naive()));
+
+    if then.0 != now.0 {
+        report.today = SpendPeriod::default();
+    }
+    if then.1 != now.1 {
+        report.week = SpendPeriod::default();
+    }
+    if then.2 != now.2 {
+        report.month = SpendPeriod::default();
+    }
+
+    report
+}
+
+/// The first days of `today`, its week (Monday) and its month.
+fn periods(today: NaiveDate) -> (NaiveDate, NaiveDate, NaiveDate) {
     let monday = today - chrono::Days::new(u64::from(today.weekday().num_days_from_monday()));
     let first = today.with_day(1).unwrap_or(today);
     (today, monday, first)

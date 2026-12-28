@@ -13,7 +13,7 @@ use beep_mesh::{
 use beep_proto::SessionId;
 use beep_proto::watched;
 use beep_proto::{
-    SecretText, Service, SyncStatus, WorkDiff,
+    SecretText, Service, SpendPeriod, SpendReport, SyncStatus, WorkDiff,
     node::{
         EnvReport, LinkRx, LinkTx, Open, Opened, SyncthingFolder, ToolInfo,
         agent::{DiffAsk, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
@@ -871,6 +871,17 @@ async fn usage_sums_every_machine() {
     assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     assert_eq!(bill.week.cost_usd, 3.5);
     assert_eq!(bill.today.harnesses.len(), 1);
+    // A report held since last month shows none of its use as today's, this week's or this month's.
+    let held = beep_fleet::current_spend(SpendReport {
+        day: Some("2020-01-15".into()),
+        ..bill.clone()
+    });
+    assert!(
+        [held.today, held.week, held.month]
+            .iter()
+            .all(|period| *period == SpendPeriod::default())
+    );
+    assert_eq!(beep_fleet::current_spend(bill.clone()), bill);
     // The freshest plan reading of an agent wins, and names the machine that read it.
     assert_eq!(bill.limits.len(), 1);
     assert_eq!(bill.limits[0].machine_name, "mac-box");

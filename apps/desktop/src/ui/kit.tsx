@@ -1,7 +1,7 @@
 // Shared command-center building blocks. Each one draws the exact markup the
 // views wrote by hand (`cc-sec`, `cc-panel cc-empty`, `cc-line`, `chip`,
 // `dspin`), so a view can switch to it without a visible change.
-import { Children, cloneElement, createContext, isValidElement, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
+import { Children, cloneElement, createContext, isValidElement, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type RefObject, type SyntheticEvent } from "react";
 import parse from "html-react-parser";
 import { copy } from "./clipboard.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -102,6 +102,30 @@ export function SheetHead({ title, children }: { title: ReactNode; children?: Re
 /// Grey bars while a list loads, one per width in percent.
 export function SkeletonRows({ widths }: { widths: readonly number[] }) {
   return <div className="dskel-rows">{widths.map(width => <div className="dskel" key={width} style={{ width: `${width}%` }} />)}</div>;
+}
+
+/// Says in `data-fade` which ends of a strip that scrolls sideways hide more, for its stylesheet.
+export function markFade(strip: HTMLElement) {
+  const left = strip.scrollLeft > 1;
+  const right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+  const fade = left && right ? "both" : left ? "left" : right ? "right" : null;
+  if (fade) strip.dataset.fade = fade;
+  else delete strip.dataset.fade;
+}
+
+/// Keeps `markFade` right as the strip's `content` or width changes; its `onScroll` calls it too.
+export function useEdgeFade(ref: RefObject<HTMLElement | null>, content: unknown) {
+  useLayoutEffect(() => {
+    if (ref.current) markFade(ref.current);
+  }, [content]);
+
+  useLayoutEffect(() => {
+    const strip = ref.current;
+    if (!strip || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => markFade(strip));
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, []);
 }
 
 const onResize = (changed: () => void) => {

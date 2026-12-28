@@ -8,15 +8,15 @@ import { NO_FILTER, type PeriodKey, type UsageFilter, type UsageSplit, type Usag
 
 export type UsageTab = "usage" | "limits";
 
-export const usageReport = create<{ view: UsageView | null; loaded: boolean }>(() => ({ view: null, loaded: false }));
+export const usageReport = create<{ view: UsageView | null; loaded: boolean; /** Why the last read failed. */ error: string | null }>(() => ({ view: null, loaded: false, error: null }));
 
 /// What the Usage page shows, kept while the app runs.
 export const usagePage = create<{ tab: UsageTab; period: PeriodKey; split: UsageSplit; filter: UsageFilter }>(() => ({ tab: "usage", period: "week", split: "project", filter: NO_FILTER }));
 
 function take(view: UsageView | null) {
   const held = usageReport.getState();
-  if (held.loaded && JSON.stringify(view) === JSON.stringify(held.view)) return;
-  usageReport.setState({ view, loaded: true });
+  if (held.loaded && !held.error && JSON.stringify(view) === JSON.stringify(held.view)) return;
+  usageReport.setState({ view, loaded: true, error: null });
 }
 
 /// Reads the report; `refresh` has every machine read its plans again first.
@@ -25,6 +25,7 @@ export async function readUsage(refresh: boolean) {
     take(await invoke<UsageView | null>("usage_get", { refresh }));
   } catch (e) {
     console.warn("reading usage:", e);
+    usageReport.setState({ error: String(e) });
   }
 }
 

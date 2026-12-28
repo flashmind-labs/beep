@@ -62,6 +62,9 @@ wire_structs! {
         pub month: SpendPeriod,
         #[serde(default)]
         pub historical: Vec<UsageTableRow>,
+        /// The local day it was made on, such as `2026-01-15`; `None` from an older version.
+        #[serde(default)]
+        pub day: Option<String>,
     }
 
     /// What coding agents spent over one period, metered use apart from use a

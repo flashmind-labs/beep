@@ -71,11 +71,10 @@ test("the desktop pill leads with longer-window usage and labels the five-hour r
 });
 
 test("the Usage page splits a period by project, harness or model, and keeps the history and the limits", async ({ page }) => {
-  await page.clock.setFixedTime(new Date(2026, 2, 6, 15));
   const cell = (project: string, agent: string, model: string, cost_usd: number, subscription: boolean, series: number[]) => ({ project, agent, model, subscription, cost_usd, tokens: series.reduce((sum, tokens) => sum + tokens, 0), series });
   const cells = [cell("acme/widget", "claude", "claude-opus", 15, true, [0, 20_000_000, 10_000_000]), cell("acme/relay", "claude", "claude-opus", 6, true, [0, 0, 8_000_000]), cell("acme/relay", "flsh", "claude-sonnet", 2.5, false, [2_000_000])];
   const period = { ...subscribed.week, cells };
-  await openDesktop(page, false, { settings: { name: "build-box", version: "0.9.0" }, list_machines: [], usage_get: { ...subscribed, today: period, week: period, month: period } });
+  await openDesktop(page, false, { settings: { name: "build-box", version: "0.9.0" }, list_machines: [], usage_get: { ...subscribed, today: period, week: period, month: period, clock: { day: "2026-03-06", hour: 15 } } });
   await page.getByRole("button", { name: /^Plan usage:/ }).click();
   await page.getByRole("dialog", { name: "Plan usage and cost" }).getByRole("button", { name: "Open usage" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });

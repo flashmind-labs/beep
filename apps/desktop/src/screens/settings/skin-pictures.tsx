@@ -56,7 +56,7 @@ function Modes({ note }: { note: string }) {
 }
 
 /// The skin tiles. Pointing at one shows the window in it until the pointer leaves.
-function Skins({ groups, pressed }: { groups: readonly SkinGroup[]; pressed(kind: SkinGroup["kind"], id: string): boolean }) {
+function Skins({ groups, pressed, pick }: { groups: readonly SkinGroup[]; pressed(kind: SkinGroup["kind"], id: string): boolean; pick(id: string): void }) {
   const shown = useRef<string | null>(null);
   const preview = (id: string | null) => {
     if (shown.current === id) return;
@@ -75,7 +75,7 @@ function Skins({ groups, pressed }: { groups: readonly SkinGroup[]; pressed(kind
     <SectionTitle key={index}>{TITLES[group.kind]}</SectionTitle>
     {index === 0 && <p className="dskin-note">Point at a skin to see this window in it.</p>}
     <div className="dskin-grid">{group.skins.map(skin => <button type="button" className="dskin-tile" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)}
-      onClick={() => setSkin(skin.id)} onPointerMove={e => { if (e.pointerType === "mouse") preview(skin.id); }} onPointerLeave={() => preview(null)} onBlur={() => preview(null)}>
+      onClick={() => pick(skin.id)} onPointerMove={e => { if (e.pointerType === "mouse") preview(skin.id); }} onPointerLeave={() => preview(null)} onBlur={() => preview(null)}>
       <span className="dskin-frame"><Drawing id={skin.id} /></span>
       <span>{skin.name}</span>
     </button>)}</div>
@@ -87,10 +87,12 @@ export function SkinPictures({ groups, pressed, note }: { groups: readonly SkinG
   const lightFirst = !system && active === light;
   const ordered = lightFirst ? [...groups].sort((a, b) => Number(b.kind === "light") - Number(a.kind === "light")) : groups;
 
-  // A pick that moves its group keeps the picked tile in view.
+  // A pick that moves its group keeps the picked tile in view. WebKit does not focus a clicked button.
+  const picked = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (document.activeElement instanceof HTMLElement && document.activeElement.matches("button.dskin-tile")) document.activeElement.scrollIntoView({ block: "nearest" });
-  }, [lightFirst]);
+    if (picked.current === active) document.querySelector(`[data-skin-pick="${CSS.escape(active)}"]`)?.scrollIntoView({ block: "nearest" });
+    picked.current = null;
+  }, [lightFirst, active]);
 
-  return <><Modes note={note} /><Skins groups={ordered} pressed={pressed} /></>;
+  return <><Modes note={note} /><Skins groups={ordered} pressed={pressed} pick={id => { picked.current = id; setSkin(id); }} /></>;
 }

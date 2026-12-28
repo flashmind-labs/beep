@@ -55,5 +55,6 @@ pub use projects::{
 };
 pub use session::{Options, Session};
 pub use settings::PiImported;
+pub use usage::current_spend;
 
 pub(crate) type AsyncMutex<T> = tokio::sync::Mutex<T>;
