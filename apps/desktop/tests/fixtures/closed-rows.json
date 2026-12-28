@@ -1,0 +1,314 @@
+{
+ "rows": [
+  {
+   "name": "Edit",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Edit /srv/project/src/a.rs [completed]\n[diff] src/a.rs +1 -1\n-old\n+new",
+   "slim": "Edit /srv/project/src/a.rs [completed]\n[diff] src/a.rs +1 -1"
+  },
+  {
+   "name": "Bash",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Read shot.png [completed]\nbytes\n[image: image-ab]",
+   "slim": "Read shot.png [completed]\n[image: image-ab]"
+  },
+  {
+   "name": "Bash",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Explore [completed]\n[steps] 2\n[step completed] Read a\n[agent] Explore\n[session] subagent:claude:a:b\n[model] haiku\nThe answer\nexit 1",
+   "slim": "Explore [completed]\n[steps] 2\n[step completed] Read a\n[agent] Explore\n[session] subagent:claude:a:b\n[model] haiku"
+  },
+  {
+   "name": "Bash",
+   "input": {
+    "command": "x",
+    "description": "d",
+    "cwd": "/srv/project/.worktrees/one"
+   },
+   "slim_input": {
+    "description": "d",
+    "cwd": "/srv/project/.worktrees/one"
+   },
+   "full": "cargo test [failed]\nexit code: 2\nnoise\nerror, exited with code 101\nmore",
+   "slim": "cargo test [failed]\nexit code: 2\nerror, exited with code 101"
+  },
+  {
+   "name": "Bash",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Beep: Send 1 file to build-box [in_progress]\n[sent] 1 9\nlog",
+   "slim": "Beep: Send 1 file to build-box [in_progress]\n[sent] 1 9"
+  },
+  {
+   "name": "Write",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Write report.md [completed]\nwrote it\n(changed out/table.csv)",
+   "slim": "Write report.md [completed]\n(changed out/table.csv)"
+  },
+  {
+   "name": "Artifact",
+   "input": {
+    "command": "x",
+    "description": "d"
+   },
+   "slim_input": {
+    "description": "d"
+   },
+   "full": "Artifact: page.html [completed]\nPublished https://claude.ai/artifact/example\nnoise",
+   "slim": "Artifact: page.html [completed]\nPublished https://claude.ai/artifact/example"
+  },
+  {
+   "name": null,
+   "input": {
+    "server": "beep",
+    "tool": "agent_status",
+    "arguments": {
+     "id": "a1",
+     "machine": "build-box",
+     "prompt": "long"
+    }
+   },
+   "slim_input": {
+    "server": "beep",
+    "tool": "agent_status",
+    "arguments": {
+     "id": "a1",
+     "machine": "build-box"
+    }
+   },
+   "full": "mcp__beep__agent_status [completed]",
+   "slim": "mcp__beep__agent_status [completed]"
+  }
+ ],
+ "steps": [
+  {
+   "kind": "agent",
+   "text": "Looking at it.",
+   "stays": false,
+   "kept": false
+  },
+  {
+   "kind": "agent",
+   "text": "Warning: the disk is nearly full.",
+   "stays": true,
+   "kept": true
+  },
+  {
+   "kind": "agent",
+   "text": "Checking.\nAPI Error: 500 overloaded",
+   "stays": true,
+   "kept": true
+  },
+  {
+   "kind": "agent",
+   "text": "⚠️ The tests are skipped.",
+   "stays": true,
+   "kept": true
+  },
+  {
+   "kind": "agent",
+   "text": "No Warning: here, in the middle of a line.",
+   "stays": false,
+   "kept": false
+  },
+  {
+   "kind": "agent",
+   "text": "Here it is.\n[image: image-ab]",
+   "stays": true,
+   "kept": true
+  },
+  {
+   "kind": "other",
+   "text": "Model: example",
+   "stays": true,
+   "kept": true
+  },
+  {
+   "kind": "tool",
+   "text": "make [completed]\nout",
+   "stays": false,
+   "kept": false,
+   "name": "Bash"
+  },
+  {
+   "kind": "tool",
+   "text": "Explore [completed]\n[steps] 1\n[step completed] Read a",
+   "stays": true,
+   "kept": true,
+   "name": "Task"
+  },
+  {
+   "kind": "tool",
+   "text": "Read shot.png [completed]\n[image: image-ab]",
+   "stays": true,
+   "kept": false,
+   "name": "Read"
+  },
+  {
+   "kind": "tool",
+   "text": "Beep: Tap (1, 2) on pixel-7 [completed]",
+   "stays": true,
+   "kept": false,
+   "name": "mcp__beep__device_tap"
+  },
+  {
+   "kind": "tool",
+   "text": "EnterWorktree [completed]",
+   "stays": true,
+   "kept": false,
+   "name": "EnterWorktree"
+  },
+  {
+   "kind": "tool",
+   "text": "make serve [in_progress]",
+   "stays": true,
+   "kept": false,
+   "name": "Bash"
+  },
+  {
+   "kind": "tool",
+   "text": "Write report.md [completed]",
+   "stays": true,
+   "kept": false,
+   "name": "Write"
+  }
+ ],
+ "asked": [
+  {
+   "name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "question": "Which one?"
+     }
+    ]
+   },
+   "next": [
+    "Asked: Which one?"
+   ],
+   "folds": true
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "question": "Which one?"
+     }
+    ]
+   },
+   "next": [
+    "Asked: Run the question tool (AskUserQuestion)"
+   ],
+   "folds": false
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "question": "Which one?"
+     }
+    ]
+   },
+   "next": [
+    "Answered: the first"
+   ],
+   "folds": false
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "question": "Which one?"
+     },
+     {
+      "question": "Which two?"
+     }
+    ]
+   },
+   "next": [
+    "Asked: Which one?",
+    "Answered: the first"
+   ],
+   "folds": false
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "question": "Which one?"
+     },
+     {
+      "question": "Which two?"
+     }
+    ]
+   },
+   "next": [
+    "Asked: Which one?",
+    "Answered: the first",
+    "Asked: Which two?"
+   ],
+   "folds": true
+  },
+  {
+   "name": "mcp__beep__ask_user",
+   "input": {
+    "arguments": {
+     "question": "Which one? "
+    }
+   },
+   "next": [
+    "Asked: Which one? (two are left)"
+   ],
+   "folds": true
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {},
+   "next": [
+    "Answered: the first"
+   ],
+   "folds": true
+  },
+  {
+   "name": "AskUserQuestion",
+   "input": {},
+   "next": [
+    "Allowed: rm"
+   ],
+   "folds": false
+  }
+ ]
+}

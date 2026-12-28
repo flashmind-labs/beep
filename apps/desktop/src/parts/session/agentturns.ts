@@ -514,14 +514,32 @@ export function asksUser(en: LogEntry) {
   return !name && ASKING.has(head);
 }
 
+/// The questions the input of an asking call holds, as the node's `asked_questions` reads them.
+function askedQuestions(en: LogEntry) {
+  let input: unknown = null;
+  try { input = JSON.parse(en.tool?.input ?? "null"); } catch { /* cut or plain text */ }
+  const args = record(input) ? input.arguments ?? input.Arguments ?? input : null;
+  const asked = record(args) && Array.isArray(args.questions) ? args.questions : [args];
+
+  return asked.flatMap(q => record(q) && typeof q.question === "string" ? [q.question.trim()] : []);
+}
+
 /// The session's own question entry follows the call at `at` before anything
 /// else the agent did: the question shows there, so the call folds like any.
+/// A call whose input holds its questions needs those, not a permission prompt.
 export function askedShown(entries: LogEntry[], at: number, offset = 0) {
+  const call = entries[at - offset];
+  let missing = askedQuestions(call);
+  const named = missing.length > 0;
+
   for (let i = at - offset + 1; i < entries.length; i++) {
     const en = entries[i];
     if (en.kind === "tool" || en.kind === "agent" || en.kind === "user") return false;
     if (en.fold && (en.fold.messages || callsIn(tally(entries, [i + offset], offset)))) return false;
-    if (en.kind === "question" && /^(?:Asked|Answered): /.test(en.text)) return true;
+    if (en.kind !== "question") continue;
+    if (!named && /^(?:Asked|Answered): /.test(en.text)) return true;
+    if (named && en.text.startsWith("Asked: ")) missing = missing.filter(q => !en.text.includes(q));
+    if (named && !missing.length) return true;
   }
 
   return false;
@@ -541,12 +559,8 @@ function record(value: unknown): value is Record<string, unknown> {
 export function askedAnswers(en: LogEntry): Answered[] | null {
   const { status, output, title } = parseTool(imageLines(en.text).text);
   if (status !== "completed" || !asksUser(en)) return null;
-  let input: unknown = null;
-  try { input = JSON.parse(en.tool?.input ?? "null"); } catch { /* cut or plain text */ }
-  const args = record(input) ? input.arguments ?? input.Arguments ?? input : null;
-  const asked = record(args) && Array.isArray(args.questions) ? args.questions : [args];
   const named = /^Beep: Ask: ([\s\S]+)$/.exec(title.trim())?.[1];
-  const questions = asked.flatMap(q => record(q) && typeof q.question === "string" ? [q.question] : []);
+  const questions = askedQuestions(en);
   if (!questions.length && named) questions.push(named);
   const said = (resultText(en.tool) || output).trim();
   if (!questions.length || !said) return null;

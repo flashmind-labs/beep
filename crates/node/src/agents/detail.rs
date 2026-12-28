@@ -651,20 +651,62 @@ fn stays(entry: &Entry) -> bool {
         || runs_in_background(call)
 }
 
+/// The questions the input of the asking call `entry` holds, as the apps'
+/// `askedQuestions` reads them.
+fn asked_questions(entry: &Entry) -> Vec<String> {
+    let Some(input) = input(entry.tool.as_ref()) else {
+        return Vec::new();
+    };
+    let wrapped = input
+        .get("arguments")
+        .or_else(|| input.get("Arguments"))
+        .and_then(Value::as_object);
+    let args = wrapped.unwrap_or(&input);
+    let question = |asked: &Value| Some(asked.get("question")?.as_str()?.trim().to_owned());
+
+    match args.get("questions").and_then(Value::as_array) {
+        Some(asked) => asked.iter().filter_map(question).collect(),
+        None => args
+            .get("question")
+            .and_then(Value::as_str)
+            .map(|asked| asked.trim().to_owned())
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// `turn[at]` asks the user, and no question entry of the session shows what
-/// it asked before the next call or message. Past the end of `turn` nothing
-/// is known, so the call stays: twice is better than never.
+/// it asked before the next call or message: its own questions when its input
+/// holds them, so that a permission prompt does not stand in for them. Past
+/// the end of `turn` nothing is known, so the call stays: twice is better
+/// than never.
 fn only_asks(turn: &[Entry], at: usize) -> bool {
     let entry = &turn[at];
 
-    asking(entry, &Tool::read(&entry.text))
-        && !turn[at + 1..]
-            .iter()
-            .take_while(|next| !matches!(next.kind, EntryKind::Tool | EntryKind::Agent))
-            .any(|next| {
-                next.kind == EntryKind::Question
-                    && (next.text.starts_with("Asked: ") || next.text.starts_with("Answered: "))
-            })
+    if !asking(entry, &Tool::read(&entry.text)) {
+        return false;
+    }
+
+    let mut missing = asked_questions(entry);
+    let named = !missing.is_empty();
+    let mut following = turn[at + 1..]
+        .iter()
+        .take_while(|next| !matches!(next.kind, EntryKind::Tool | EntryKind::Agent))
+        .filter(|next| next.kind == EntryKind::Question);
+
+    !following.any(|next| {
+        let asked = next.text.starts_with("Asked: ");
+
+        if !named {
+            return asked || next.text.starts_with("Answered: ");
+        }
+
+        if asked {
+            missing.retain(|question| !next.text.contains(question.as_str()));
+        }
+
+        missing.is_empty()
+    })
 }
 
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.

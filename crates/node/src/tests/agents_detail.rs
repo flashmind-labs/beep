@@ -17,65 +17,71 @@ fn tool(text: &str, name: Option<&str>, input: Value) -> Entry {
     entry
 }
 
+/// The cases the app reads too.
+#[derive(serde::Deserialize)]
+struct Shared {
+    rows: Vec<Row>,
+    steps: Vec<Step>,
+    asked: Vec<Asked>,
+}
+
+#[derive(serde::Deserialize)]
+struct Row {
+    name: Option<String>,
+    input: Value,
+    slim_input: Value,
+    full: String,
+    slim: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Step {
+    /// As the app names it.
+    kind: String,
+    text: String,
+    name: Option<String>,
+    #[serde(default)]
+    input: Value,
+    /// The node sends it outside a fold.
+    stays: bool,
+    /// The app shows it in a folded turn.
+    kept: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct Asked {
+    name: String,
+    input: Value,
+    next: Vec<String>,
+    folds: bool,
+}
+
+fn shared() -> Shared {
+    serde_json::from_str(include_str!(
+        "../../../../apps/desktop/tests/fixtures/closed-rows.json"
+    ))
+    .unwrap()
+}
+
 #[test]
 fn closed_rows_keep_what_they_show() {
-    let rows = [
-        (
-            "Edit src/a.rs [completed]\n[diff] src/a.rs +1 -1\n-old\n+new",
-            "Edit src/a.rs [completed]\n[diff] src/a.rs +1 -1",
-        ),
-        (
-            "Read shot.png [completed]\nbytes\n[image: image-ab]",
-            "Read shot.png [completed]\n[image: image-ab]",
-        ),
-        (
-            "Explore [completed]\n[steps] 2\n[step completed] Read a\n[agent] Explore\n\
-             [session] subagent:claude:a:b\n[model] haiku\nThe answer\nexit 1",
-            "Explore [completed]\n[steps] 2\n[step completed] Read a\n[agent] Explore\n\
-             [session] subagent:claude:a:b\n[model] haiku",
-        ),
-        (
-            "cargo test [failed]\nexit code: 2\nnoise\nerror, exited with code 101\nmore",
-            "cargo test [failed]\nexit code: 2\nerror, exited with code 101",
-        ),
-        (
-            "Beep: Send 1 file to build-box [in_progress]\n[sent] 1 9\nlog",
-            "Beep: Send 1 file to build-box [in_progress]\n[sent] 1 9",
-        ),
-    ];
-
-    for (full, kept) in rows {
-        let entry = slim(&tool(
-            full,
-            Some("Bash"),
-            json!({ "command": "x", "description": "d" }),
-        ));
+    for row in shared().rows {
+        let entry = slim(&tool(&row.full, row.name.as_deref(), row.input));
         let call = entry.tool.unwrap();
-        assert_eq!(entry.text, kept);
-        assert_eq!(call.input.as_deref(), Some(r#"{"description":"d"}"#));
+        assert_eq!(entry.text, row.slim);
+        let input: Value = serde_json::from_str(call.input.as_deref().unwrap()).unwrap();
+        assert_eq!(input, row.slim_input, "{}", row.full);
         assert_eq!((call.result, call.omitted, call.call), (None, true, 7));
     }
 
     let wrapped = tool(
         "mcp__beep__agent_status [completed]",
         None,
-        json!({
-            "server": "beep",
-            "tool": "agent_status",
-            "arguments": { "id": "é".repeat(150), "machine": "build-box", "prompt": "long" },
-        }),
+        json!({ "server": "beep", "tool": "agent_status", "arguments": { "id": "é".repeat(150) } }),
     );
     let call = slim(&wrapped).tool.unwrap();
     let input: Value = serde_json::from_str(call.input.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        input,
-        json!({
-            "server": "beep",
-            "tool": "agent_status",
-            "arguments": { "id": "é".repeat(100), "machine": "build-box" },
-        })
-    );
-    assert!(call.omitted);
+    assert_eq!(input["arguments"]["id"], "é".repeat(100));
 
     let long = tool(
         "x [completed]",
@@ -353,37 +359,28 @@ fn a_finished_turn_folds_around_what_stays() {
         );
     }
 
-    // With the session's own question after it, the call folds: once is enough.
-    let shown = |line: &str, end: End| {
-        let turn = [
+    // With its own question after it, the call folds: once is enough.
+    for case in shared().asked {
+        let mut turn = vec![
             said(User, "go"),
             said(Agent, "one thing"),
-            asked("Which one?", Some("AskUserQuestion"), json!({})),
-            said(Question, line),
-            said(Agent, "done"),
+            tool("Ask [completed]\nyes", Some(&case.name), case.input.clone()),
         ];
-        let turn = match end {
-            End::Cut { .. } => &turn[..3],
-            End::Running | End::Done => &turn[..],
+        turn.extend(case.next.iter().map(|line| said(Question, line)));
+        turn.push(said(Agent, "done"));
+        let folded = project(&turn, End::Done, Detail::Turns)[1].fold.is_some();
+        assert_eq!(folded, case.folds, "{} {:?}", case.input, case.next);
+
+        // The entries past a cut page are unknown, so the call stays.
+        let cut = End::Cut {
+            call: true,
+            message: true,
         };
-        shape(&project(turn, end, Detail::Turns))
-    };
-    for line in ["Asked: Which one?", "Answered: the first"] {
         assert_eq!(
-            shown(line, End::Done),
-            ["user", "Turn2", "question", "agent"]
+            shape(&project(&turn[..3], cut, Detail::Turns)),
+            ["user", "agent", "tool"]
         );
     }
-    assert_eq!(
-        shown("Allowed: rm", End::Done),
-        ["user", "agent", "tool", "question", "agent"]
-    );
-    // The entries past a cut page are unknown, so the call stays.
-    let cut = End::Cut {
-        call: true,
-        message: true,
-    };
-    assert_eq!(shown("Asked: Which one?", cut), ["user", "agent", "tool"]);
 
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
         let cut = End::Cut {
@@ -393,6 +390,35 @@ fn a_finished_turn_folds_around_what_stays() {
         for end in [End::Running, End::Done, cut] {
             let spans: u64 = project(&entries, end, detail).iter().map(span).sum();
             assert_eq!(spans, entries.len() as u64);
+        }
+    }
+}
+
+/// What the app keeps in a folded turn, the node never folds.
+#[test]
+fn steps_that_stay_match_the_app() {
+    for step in shared().steps {
+        assert!(step.stays || !step.kept, "{:?}", step.text);
+        let case = match step.kind.as_str() {
+            "tool" => tool(&step.text, step.name.as_deref(), step.input),
+            "agent" => said(EntryKind::Agent, &step.text),
+            "other" => said(EntryKind::Other, &step.text),
+            kind => panic!("unknown kind: {kind}"),
+        };
+        let turn = [
+            said(EntryKind::User, "go"),
+            call("a"),
+            call("b"),
+            case,
+            call("c"),
+            call("d"),
+            said(EntryKind::Agent, "done"),
+        ];
+        let folds = step.stays.then(|| ["user", "Run2"]);
+        let shown = shape(&project(&turn, End::Done, Detail::Turns));
+        match folds {
+            Some(start) => assert_eq!(shown[..2], start, "{:?}", step.text),
+            None => assert_eq!(shown.len(), 3, "{:?} {shown:?}", step.text),
         }
     }
 }
