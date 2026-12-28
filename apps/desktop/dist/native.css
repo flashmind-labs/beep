@@ -151,16 +151,27 @@ body:not(.mobile) .nt-bell { border: 0 }
 body:not(.mobile) .dhead.ag-head { grid-area: 1 / 2; min-width: 0; height: 42px; padding: 0 6px; gap: 8px; border-bottom: 0 }
 body:not(.mobile) .cc-main:not([data-timeline]):has(> #pane-box:not([hidden], .pj-split) > .dbar[data-view="agent"]) .agshell { grid-area: 2 / 1 / 3 / 4; align-self: stretch; min-height: 0 }
 body:not(.mobile) :is(.ag-head, .dchat) .dcoderav { width: 18px; height: 18px; border: 0; background: none }
-/* The title, with where the session runs on a line of its own under it, so neither is cut short. */
-body:not(.mobile) .ag-head .tt { display: grid; min-width: 10em; line-height: 16px }
-body:not(.mobile) .ag-head .tt b { font-size: 13px }
-body:not(.mobile) .ag-head .tt small { min-width: 0; line-height: 14px }
+/* One line: the project, the title and the menu, then the rest at the right. The project is cut
+   short well before the title. */
+body:not(.mobile) .ag-head .tt { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 10em; line-height: 20px }
+body:not(.mobile) .ag-head .tt:has(.agtitle-input) { flex-grow: 1 }
+body:not(.mobile) .ag-head .tt b { flex: 0 1 auto; min-width: 0; font-size: 13.5px; font-weight: 500 }
+body:not(.mobile) .ag-head .tt b:has(.agtitle-input) { flex: 1 }
+/* A rename takes the project's room. */
+body:not(.mobile) .ag-head .tt:has(.agtitle-input) > :is(.aglocation, .agsep) { display: none }
+body:not(.mobile) .dhead.ag-head .tt .aglocation { flex: 0 100 auto; align-items: center; min-width: 4em; overflow: hidden; font-size: 13.5px; white-space: nowrap }
+body:not(.mobile) .ag-head .aglocation .agfolder { display: flex; align-items: center; gap: 8px }
+body:not(.mobile) .ag-head .aglocation .agfolder > :is(#agproj, #agbranch) { overflow: hidden; text-overflow: ellipsis }
+body:not(.mobile) .ag-head .aglocation .agfolder > #agbranch:empty { display: none }
+body:not(.mobile) .ag-head .agsep { flex: none; color: var(--dim) }
+body:not(.mobile) .ag-head .aghead-more { margin-right: auto }
+body:not(.mobile) .ag-head #agstate { display: flex }
 body:not(.mobile) :is(.ag-head, .dchat) .dstate { padding: 0; border: 0; background: none; font-size: 10.5px; font-weight: 500 }
 body:not(.mobile) :is(.ag-head, .dchat) .dstate::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: 1px }
 
 /* ----- Session screen: no rules between the parts, a narrower column, one text size ----- */
 body:not(.mobile) .dcoderturn { padding-bottom: 0; border-bottom: 0 }
-body:not(.mobile) .agphead, body:not(.mobile) .agfbar { border-bottom: 0 }
+body:not(.mobile) .agphead { border-bottom: 0 }
 body:not(.mobile) button.pv-row + button.pv-row, body:not(.mobile) .agpacts { border-top: 0 }
 /* The log is one 900px column on the left, lined up with the message field; wide tables and code run on to the pane's edge. */
 body:not(.mobile) .dagmain { gap: 14px; padding-top: 10px; --agcol: 900px }
@@ -169,18 +180,29 @@ body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > table:not(.oui-tabl
 body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > pre.dcode, body:not(.mobile) #agbody .dcoderen.agent.md .oui-table-wrap { width: fit-content; min-width: 100%; max-width: 100cqw }
 body:not(.mobile) #agbody .oui-table { width: max-content; min-width: 100% }
 body:not(.mobile) .dcoderen.agent { font-size: 14px; line-height: 23px; color: var(--fg) }
+/* A reply's table sits in one thin rounded outline, which scrolls with it. */
+body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) { width: fit-content; margin: 6px 0 14px; border: 1px solid var(--line); border-radius: var(--radius); border-collapse: separate; border-spacing: 0 }
+body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) :is(th, td) { padding: 8px 16px; border-bottom-color: var(--line) }
+body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) > :last-child > tr:last-child > * { border-bottom: 0 }
+body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) th { font: 400 13px/20px var(--body); letter-spacing: 0; text-transform: none; color: var(--muted) }
+/* A group of steps: its icon, then its words, edited files in mono with their counts. */
+body:not(.mobile) .agshell .dcoderturn.steps .hd { gap: 10px; font-size: 13px; line-height: 20px }
+body:not(.mobile) .dcoderturn .ki { display: grid; flex: none; place-items: center; color: var(--dim) }
+body:not(.mobile) .dcoderturn .sl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+body:not(.mobile) .dcoderturn .sl code { padding: 0; border: 0; background: none; font: 12px var(--mono); color: inherit }
+body:not(.mobile) .dcoderturn .sl .sl-add { font: 12px var(--mono); color: var(--ok) }
+body:not(.mobile) .dcoderturn .sl .sl-del { font: 12px var(--mono); color: var(--err) }
+/* A running step leads with its spinner, where its icon was. */
+:root:not([data-skin="cursor"]) body:not(.mobile) .dcoderen.tool.row.running .ki { display: none }
+:root:not([data-skin="cursor"]) body:not(.mobile) .dcoderen.tool.row.running .mk { grid-area: 1 / 1; justify-self: center }
 body:not(.mobile) .dcard.dcoder:has(> .q:last-child) { padding-bottom: 0 }
 
 /* ----- Session screen: the title row lies on the window, and the conversation and the dock panes
-   are cards set into it with 6px dividers in the gaps between them ----- */
-body:not(.mobile) .agshell :is(.agconv, .agpane) { border: 1px solid var(--border); border-radius: var(--radius); background: var(--ink); overflow: hidden }
+   share one card below it, parted by their dividers' thin lines ----- */
+body:not(.mobile) .agshell { border: 1px solid var(--border); border-radius: var(--radius); background: var(--ink) }
+body:not(.mobile) .agshell :is(.agconv, .agpane) { background: none; overflow: hidden }
 body:not(.mobile) .agpane.zoomed { overflow: visible }
-body:not(.mobile) .agright.zoomed { background: var(--deep) }
-body:not(.mobile) .agshell > .agdiv { width: 6px; margin: 0 }
-body:not(.mobile) .agshell > .agdiv::after { inset: 20% 2px; border-radius: 1px; background: transparent }
-body:not(.mobile) :is(.agmain, .agright) > .agdiv { height: 6px; margin: 0 }
-body:not(.mobile) :is(.agmain, .agright) > .agdiv::after { inset: 2px 20%; border-radius: 1px; background: transparent }
-body:not(.mobile) :is(.agmain, .agright) > .agpstrip { margin-top: 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--lit), var(--ink) }
+body:not(.mobile) .agright.zoomed { background: var(--ink) }
 body:not(.mobile) .agshell :is(.agdiv:focus-visible, .agdiv.active)::after { background: var(--accent) }
 @media (hover: hover) and (pointer: fine) { body:not(.mobile) .agshell .agdiv:hover::after { background: var(--accent) } }
 
@@ -383,7 +405,7 @@ html[data-skin] body:not(.mobile) .ag-head .dstate.run::before { box-shadow: 0 0
 html[data-skin] body:not(.mobile) :is(.cc-si[aria-current="true"], .cc-org[aria-current="true"], .cc-chat:has(.open[aria-current="true"])) { box-shadow: inset 2px 0 0 var(--accent) }
 
 /* Cards have a lit top edge. */
-body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), body:not(.mobile) .agshell :is(.agconv, .agpane), body:not(.mobile) .tl-view > .tl > *, body:not(.mobile) .htl-card { background: var(--lit), var(--ink) }
+body:not(.mobile) .cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), body:not(.mobile) .agshell, body:not(.mobile) .tl-view > .tl > *, body:not(.mobile) .htl-card { background: var(--lit), var(--ink) }
 
 
 /* Glass: only layers that float. */
@@ -439,7 +461,16 @@ body:not(.mobile) #pane-box#pane-box > .dbar:has(.cc-pjc.centered) { width: 100%
 /* The bar's words are not selectable. */
 
 /* ----- Pane headers: the tab row and a tab's own toolbar are compact, 22px controls ----- */
-body:not(.mobile) .agphead { padding: 4px 6px }
+body:not(.mobile) .agphead { padding: 6px }
+/* The tabs are one outlined switch, unless they scroll, where an outline would fade at its ends. */
+body:not(.mobile) .agphead .agtabs { flex: 0 1 auto; margin-right: auto; padding: 2px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm) }
+body:not(.mobile) .agphead .agtabs:is([data-fade], :empty) { border-color: transparent }
+body:not(.mobile) .agphead .agtab { height: calc(var(--ctl-h) - 6px); border-radius: calc(var(--radius-sm) - 2px) }
+/* The filter, its search icon, "Show ignored" and refresh are one outlined field. */
+body:not(.mobile) .agfbar { flex-wrap: nowrap; gap: 8px; height: 30px; box-sizing: border-box; margin: 0 8px 6px; padding: 0 3px 0 9px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm) }
+body:not(.mobile) .agfbar:has(.agffind:focus) { border-color: color-mix(in srgb, var(--accent) 60%, transparent) }
+body:not(.mobile) .agfbar > svg { flex: none; color: var(--dim) }
+body:not(.mobile) .agffind { padding: 0; border: 0; background: none }
 body:not(.mobile) .agpbtn { height: var(--ctl-h) }
 body:not(.mobile) .agpbtn:not(.agwt) { width: var(--ctl-h) }
 @container (max-width: 440px) {
@@ -545,7 +576,8 @@ body.mobile .aguse > span + span { margin-left: 10px }
 .aguse .ctx[data-level="full"] i { background: linear-gradient(90deg, var(--err) var(--pct), color-mix(in srgb, var(--fg) 12%, transparent) 0) }
 
 /* Pane tabs, a step smaller. */
-body:not(.mobile) :is(.agphead, .agdevhead, .agpstrip) { --ctl-h: 20px }
+body:not(.mobile) :is(.agdevhead, .agpstrip) { --ctl-h: 20px }
+body:not(.mobile) .agphead { --ctl-h: 26px }
 body:not(.mobile) .agtab { gap: 4px; padding-inline: 6px 5px; font-size: 9.5px; letter-spacing: .05em }
 body:not(.mobile) .agtab > svg { width: 12px; height: 12px }
 body:not(.mobile) .agpstrip[data-dock="right"] .agtab { width: var(--ctl-h); height: auto; padding: 8px 0 }
@@ -891,13 +923,13 @@ html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"],
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cwin::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(172deg, color-mix(in srgb, #fff 11%, transparent) 0%, color-mix(in srgb, #fff 2.5%, transparent) 26%, transparent 54%) }
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) .cwin::before { background: linear-gradient(172deg, color-mix(in srgb, #fff 42%, transparent) 0%, color-mix(in srgb, #fff 8%, transparent) 28%, transparent 54%) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cwin .dlive { background: transparent }
-html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell :is(.agconv, .agpane), .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 14%, transparent); background: var(--lit), color-mix(in srgb, var(--ink) var(--glass-pane), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent) }
+html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell, .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 14%, transparent); background: var(--lit), color-mix(in srgb, var(--ink) var(--glass-pane), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(#agfield#agfield.dinput.small::before, .cc-pjc .box::before) { background: color-mix(in srgb, var(--elev) max(var(--glass-card), var(--glass-solid)), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .pj-board .bd-card { background: var(--lit), color-mix(in srgb, var(--surface) max(var(--glass-card), var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .7), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set { background: color-mix(in srgb, var(--deep) var(--glass-win), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set .dset-body { background: color-mix(in srgb, var(--ink) max(78%, var(--glass-solid)), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-pal, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop) { background: var(--lit), color-mix(in srgb, var(--elev) max(64%, var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent), 0 24px 64px -12px color-mix(in srgb, var(--shade) 55%, transparent) }
-html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell :is(.agconv, .agpane), .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 12%, transparent) }
+html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell, .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 12%, transparent) }
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set :is(.dset-box, .dbox, .dset-group)) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent) }
 
 /* Project manager: the Agent | Manager switch, the bar above the composer, and the card tag. */

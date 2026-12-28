@@ -456,3 +456,17 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
     await expect.poll(fromBottom).toBe(0);
   }
 });
+
+test("a group of steps names the file it edited, and a running step stands for the working line", async ({ page }) => {
+  const entries = [
+    { kind: "user", text: "Fix it" },
+    { kind: "tool", text: "Edit: src/login.ts [completed]\n[diff] src/login.ts +2 -1\n-a\n+b\n+c" },
+    { kind: "tool", text: "Bash: npm test [completed]" },
+    { kind: "tool", text: "Bash: npm run lint [in_progress]" },
+  ];
+  await openDesktop(page, false, { agent_view: { session: { status: "working" }, entries } });
+  await openExample(page, { status: "working" });
+  await expect(page.locator(".dcoderturn.steps")).toContainText("Edited src/login.ts +2 -1, ran 1 command");
+  await expect(page.locator(".dcoderen.tool.running")).toContainText("npm run lint");
+  await expect(page.locator(".dlive")).toHaveCount(0);
+});

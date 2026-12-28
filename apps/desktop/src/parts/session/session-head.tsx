@@ -10,7 +10,8 @@ import { type AgentRow, AG, openModes, sessionUsage } from "../../stores/agents/
 import { agentKind, folderName } from "../../stores/agents/agent-kind.ts";
 import { editorsFor, openInEditor } from "../project/editors.ts";
 import { ProjectEditors } from "../project/header-view.tsx";
-import { ICON } from "../../ui/icons.tsx";
+import { ICON, PROJECT_COLORS } from "../../ui/icons.tsx";
+import { projectRows } from "../../stores/project/projectrows.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { onPlaces, placeOf } from "../../stores/agents/place.ts";
 import { placeName, placeRepo } from "../../stores/agents/place-state.ts";
@@ -96,12 +97,14 @@ export function checkoutName(s: AgentRow) {
   return place ? placeName(place) : "";
 }
 
-/// The head's title, the folder and worktree the session works in, the lines changed there, and
-/// the custom agent it runs as.
+/// The head's title, the folder and worktree the session works in with its project's colour, the
+/// lines changed there, and the custom agent it runs as.
 export function headText(s: AgentRow) {
   const project = sessionProject(s), place = placeOf(s), name = agentKind(s.agent).name;
+  const at = project ? projectRows()?.findIndex(row => row.name === project.name) ?? -1 : -1;
   return {
     title: s.title || name,
+    color: at < 0 ? null : PROJECT_COLORS[at % PROJECT_COLORS.length],
     folder: project?.label || (place ? placeRepo(place) : shortCwd(s.cwd)) || name,
     branch: place?.linked ? placeName(place) : "",
     persona: s.persona ?? null,

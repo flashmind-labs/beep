@@ -401,11 +401,9 @@ const callsIn = (counts: Record<ToolKind, Count>) => KINDS.reduce((n, kind) => n
 
 const withFailed = (text: string, failed: number) => failed ? `${text} (${failed} failed)` : text;
 
-/// A turn's steps as one line, naming at most two kinds, commands and edits
-/// first, and counting the rest: "Ran 3 commands (1 failed), edited 2 files,
-/// performed 4 other actions".
-export function summary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
-  const counts = tally(entries, steps, offset);
+/// The kinds a steps line names, at most two, each with its words: commands and
+/// edits first, or edits first where the line names the files edited.
+function stepKinds(counts: Record<ToolKind, Count>, editsFirst: boolean) {
   const { command, edit, read, search, web, beep, other } = counts;
   const kinds: { kind: ToolKind; text: string | 0 }[] = [
     { kind: "command", text: command.calls && `ran ${plural(command.calls, "command", "commands")}` },
@@ -416,15 +414,62 @@ export function summary(entries: LogEntry[], t: Turn, offset = 0, steps = t.step
     { kind: "beep", text: beep.calls && `used Beep ${beep.calls === 1 ? "once" : `${beep.calls} times`}` },
     { kind: "other", text: other.calls && `used ${plural(other.calls, "other tool", "other tools")}` },
   ];
-  const named = kinds.filter(k => k.text).slice(0, 2);
+  if (editsFirst) kinds.sort((a, b) => Number(b.kind === "edit") - Number(a.kind === "edit"));
+  return kinds.filter(k => k.text).slice(0, 2);
+}
+
+/// The words for the named kinds, the pictures looked at and the other calls.
+function stepWords(entries: LogEntry[], offset: number, steps: number[], counts: Record<ToolKind, Count>, named: { kind: ToolKind; text: string | 0 }[]) {
   const rest = KINDS.filter(kind => !named.some(k => k.kind === kind));
   const restCalls = rest.reduce((n, kind) => n + counts[kind].calls, 0);
   // Pictures the agent looked at fold away with the steps, counted.
   const images = steps.reduce((n, at) => n + (entries[at - offset].kind === "tool" ? imageLines(entries[at - offset].text).names.length : 0), 0);
-  const parts = [...named.map(k => withFailed(String(k.text), counts[k.kind].failed)), images && `viewed ${plural(images, "image", "images")}`,
-    restCalls && withFailed(`performed ${plural(restCalls, "other action", "other actions")}`, rest.reduce((n, kind) => n + counts[kind].failed, 0))].filter(Boolean).join(", ");
-  const line = parts || plural(steps.length, "step", "steps");
-  return line[0].toUpperCase() + line.slice(1);
+  return [...named.map(k => withFailed(String(k.text), counts[k.kind].failed)), images && `viewed ${plural(images, "image", "images")}`,
+    restCalls && withFailed(`performed ${plural(restCalls, "other action", "other actions")}`, rest.reduce((n, kind) => n + counts[kind].failed, 0))].filter(Boolean);
+}
+
+const capital = (line: string) => line.slice(0, 1).toUpperCase() + line.slice(1);
+
+/// A turn's steps as one line, naming at most two kinds, commands and edits
+/// first, and counting the rest: "Ran 3 commands (1 failed), edited 2 files,
+/// performed 4 other actions".
+export function summary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
+  const counts = tally(entries, steps, offset);
+  return capital(stepWords(entries, offset, steps, counts, stepKinds(counts, false)).join(", ") || plural(steps.length, "step", "steps"));
+}
+
+/// The files a group edited: the one file's path, or null for several and for
+/// folded edits, which only count. The lines added and removed are null unless
+/// every edit that ran shows its diff.
+export interface Edits {
+  path: string | null;
+  files: number;
+  lines: { added: number; removed: number } | null;
+  failed: number;
+}
+
+function editsOf(entries: LogEntry[], offset: number, steps: number[], count: Count): Edits | null {
+  if (!count.calls) return null;
+  const held = steps.map(at => entries[at - offset]).filter(en => en.kind === "tool" && toolKind(en.text) === "edit");
+  if (held.length < count.calls) return { path: null, files: count.files, lines: null, failed: count.failed };
+
+  const calls = held.map(en => {
+    const { status, output } = parseTool(imageLines(en.text).text);
+    return { text: en.text, failed: status === "failed", diffs: diffBlocks(output) };
+  });
+  // A diff names its file from the session's folder; a call without one may
+  // name the same file by its whole path.
+  const paths = new Set(calls.flatMap(call => call.diffs.map(diff => diff.path)));
+  for (const call of calls) {
+    if (call.diffs.length) continue;
+    const named = target(call.text);
+    if (![...paths].some(path => named === path || named.endsWith(`/${path}`))) paths.add(named);
+  }
+  const ran = calls.filter(call => !call.failed);
+  const diffs = ran.flatMap(call => call.diffs);
+  const lines = ran.length && ran.every(call => call.diffs.length)
+    ? { added: diffs.reduce((n, diff) => n + diff.added, 0), removed: diffs.reduce((n, diff) => n + diff.removed, 0) } : null;
+  return { path: paths.size === 1 ? [...paths][0] : null, files: paths.size, lines, failed: count.failed };
 }
 
 const TURN_WORDS: [ToolKind, string, string][] = [
@@ -446,6 +491,12 @@ export function turnCounts(entries: LogEntry[], t: Turn, offset = 0) {
 
 /// The activity group's thought time and tool summary, using only known durations.
 export function progressSummary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
+  const called = steps.some(at => entries[at - offset].kind === "tool") || callsIn(tally(entries, steps, offset)) > 0;
+  return [thoughtTime(entries, offset, steps), called ? summary(entries, t, offset, steps) : ""].filter(Boolean).join(" · ");
+}
+
+/// The thought time a group of steps starts with; empty without a thought.
+function thoughtTime(entries: LogEntry[], offset: number, steps: number[]) {
   let thoughts = 0, ms = 0;
 
   for (const at of steps) {
@@ -454,9 +505,25 @@ export function progressSummary(entries: LogEntry[], t: Turn, offset = 0, steps 
     ms += en.fold?.thought_ms ?? (en.kind === "thought" ? en.ms ?? 0 : 0);
   }
 
-  const thought = thoughts ? thoughtLabel(ms > 0 ? ms : null) : "";
-  const called = steps.some(at => entries[at - offset].kind === "tool") || callsIn(tally(entries, steps, offset)) > 0;
-  return [thought, called ? summary(entries, t, offset, steps) : ""].filter(Boolean).join(" · ");
+  return thoughts ? thoughtLabel(ms > 0 ? ms : null) : "";
+}
+
+/// A desktop's steps line: the same as `progressSummary`, with an icon, and with
+/// the edits apart and first. `rest` is what follows them, or the whole line.
+export interface StepsLine {
+  icon: ToolKind | null;
+  thought: string;
+  edits: Edits | null;
+  rest: string;
+}
+
+export function stepsLine(entries: LogEntry[], offset: number, steps: number[]): StepsLine {
+  const counts = tally(entries, steps, offset), edits = editsOf(entries, offset, steps, counts.edit);
+  const named = stepKinds(counts, true);
+  const words = stepWords(entries, offset, steps, counts, named);
+  // The edits are written from `edits`, so their words leave the list.
+  const rest = (edits ? words.slice(1) : words).join(", ");
+  return { icon: edits ? "edit" : named[0]?.kind ?? (callsIn(counts) ? "other" : null), thought: thoughtTime(entries, offset, steps), edits, rest: edits ? rest : capital(rest) };
 }
 
 /// A step as one short line: "Ran cargo test", "Read src/x.rs", "Running cargo

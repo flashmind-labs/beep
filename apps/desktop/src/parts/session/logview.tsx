@@ -5,7 +5,7 @@ import { attachmentPictures, promptAttachments } from "../../stores/agents/promp
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
 import { toolDetails } from "./tool-details.ts";
 import { duration, esc, linkified, money, plural, tokenCount } from "../../ui/format.ts";
-import { askedAnswers, askedShown, isStep, turnEnd, beepCall, beepLine, commandOf, diffBlocks, entryTimes, foldTurn, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnCounts, turnMark, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
+import { askedAnswers, askedShown, isStep, turnEnd, beepCall, beepLine, commandOf, diffBlocks, entryTimes, foldTurn, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, stepsLine, toolKind, toolRuns, turnCounts, turnMark, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
 import { cachedCommandHtml } from "../../stores/agents/command-state.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { drawPane } from "./media-draw.ts";
@@ -1295,14 +1295,17 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const reply = work.findLast(row => row.kind === "reply" && row.text);
       if (reply?.kind === "reply") reply.copy = true;
 
-      const head = log?.foldable && !open ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: open && !running ? "working" : state, start: start ?? null, ms, stats: "", turn: null, opened: false });
+      const head = log?.foldable && !open ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, line: null, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: open && !running ? "working" : state, start: start ?? null, ms, stats: "", line: null, turn: null, opened: false });
       const shown = newest != null ? [newest, ...unfinished] : unfinished;
       const said = shown.some(at => { const title = toolParts(entry(at))?.title.trim(); return !!title && (title.includes(doing) || doing.includes(title)); });
       const liveDoing = state === "working" && doing !== "Thinking" && !said ? doing : "";
       // Replied, but subagents or commands in the background hold the turn open.
       // A compaction the node started after the reply says so instead.
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
-      const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
+      // A desktop's running step says by itself that the agent works.
+      const stepShown = !onPhone() && state === "working" && !thinking && !liveDoing
+        && work.some(row => row.kind === "tool" && row.mark === "running");
+      const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : stepShown ? null : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
       return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
   }
@@ -1323,8 +1326,9 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     if (preview != null && ats.includes(preview)) kept.add(preview);
     for (const at of ats) if (unfinished.includes(at) || stillRuns(at)) kept.add(at);
     const folding = ats.filter(at => !kept.has(at));
-    const stats = progressSummary(p.entries, group, p.earlier, ats.filter(at => !unfinished.includes(at)));
-    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
+    const over = ats.filter(at => !unfinished.includes(at));
+    const stats = progressSummary(p.entries, group, p.earlier, over);
+    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, line: onPhone() ? null : stepsLine(p.entries, p.earlier, over), turn: key, opened });
     const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
     const pictures = seen.map(n => entryPic(n)).join("");
     const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;
@@ -1348,7 +1352,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const dated = ms == null && hidden.length ? entryTimes(p.entries, t, p.earlier) : {};
     const length = dated.start != null && dated.end != null ? dated.end - dated.start : ms;
     // A turn with only an answer has no summary line.
-    const head = t.steps.some(at => isStep(entry(at))) ? turnHeading({ state: "done", start: start ?? null, ms: length, stats: turnCounts(p.entries, t, p.earlier), turn: hidden.length ? mark : null, opened }) : null;
+    const head = t.steps.some(at => isStep(entry(at))) ? turnHeading({ state: "done", start: start ?? null, ms: length, stats: turnCounts(p.entries, t, p.earlier), line: null, turn: hidden.length ? mark : null, opened }) : null;
     let work: TranscriptRow[];
 
     if (opened || (find && hidden.length)) {

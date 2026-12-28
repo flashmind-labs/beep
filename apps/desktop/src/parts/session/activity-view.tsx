@@ -161,7 +161,7 @@ onShownChange(shown => { tickMinutes(); if (shown) nextMinute(); }, true);
 /// A tool call as one row: its mark, icon, verb, its target in mono, the
 /// right side (an edit's +2 -1, an exit code) and, opened, what it did.
 function Tool({ row }: { row: ToolActivity }) {
-  const cls = `dcoderen tool ${row.layout.kind === "beep" ? "beep" : "row"}${row.failed ? " failed" : ""}${row.open ? " open" : ""}${row.artifact ? " artifact" : ""}`;
+  const cls = `dcoderen tool ${row.layout.kind === "beep" ? "beep" : "row"}${row.failed ? " failed" : ""}${row.open ? " open" : ""}${row.artifact ? " artifact" : ""}${row.mark === "running" ? " running" : ""}`;
   const mark = <span className="mk"><StepMarkView mark={row.mark} /></span>;
   return <div className={cls} data-row={row.at} data-at={row.toggle ? row.at : undefined} tabIndex={row.keyboard ? 0 : undefined} role={row.keyboard ? "button" : undefined} aria-expanded={row.keyboard ? row.open : undefined} data-artifact={row.artifact ?? undefined} title={row.artifact ? "Open in the Artifacts tab" : undefined}>
     {row.layout.kind === "beep" ? <>{mark}<BeepHeadView head={row.layout.head} /></> : <ToolHead parts={row.layout.parts} tip={row.layout.tip} since={row.layout.since} mark={mark} />}

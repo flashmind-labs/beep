@@ -1,9 +1,8 @@
 // Parts a turn's rows share in a coding agent's log: the heading, a step's
 // mark and a running clock.
 import { memo, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { heading, type TurnState } from "./agentturns.ts";
-import { duration } from "../../ui/format.ts";
-import { clock } from "../../ui/format.ts";
+import { heading, KIND_ICONS, type Edits, type StepsLine, type TurnState } from "./agentturns.ts";
+import { clock, duration, plural } from "../../ui/format.ts";
 import { Icon } from "../../ui/icons.tsx";
 import { Spinner } from "../../ui/kit.tsx";
 import { onFocusChange, onShownChange, paneShown, windowFocused } from "../../ui/active.ts";
@@ -15,6 +14,8 @@ export interface TurnHeading {
   start: number | null;
   ms: number | null;
   stats: string;
+  /// `stats` in parts, as a desktop draws a group of steps.
+  line: StepsLine | null;
   turn: string | number | null;
   opened: boolean;
 }
@@ -30,9 +31,19 @@ export function turnHeading(value: Omit<TurnHeading, "kind" | "id">): TurnHeadin
 
 export const AgentTurnHeading = memo(function AgentTurnHeading({ value }: { value: TurnHeading }) {
   const done = value.state === "done";
-  const label = done ? <><span>{heading(value.state, value.ms)}</span>{value.stats && <span className="stats">· {value.stats}</span>}</> : <span>{value.stats || "Steps"}</span>;
-  return <div className="dcoderturn">{value.turn === null ? <span className="hd">{label}</span> : <button className={`hd${value.opened ? " open" : ""}`} data-turn={value.turn} aria-expanded={value.opened} title={value.opened ? "Fold the steps" : "Show the steps"}>{label}<Icon name="chev" /></button>}{value.start !== null && <span className="when">{clock(value.start)}</span>}</div>;
+  const label = done ? <><span>{heading(value.state, value.ms)}</span>{value.stats && <span className="stats">· {value.stats}</span>}</>
+    : value.line ? <StepsLineView line={value.line} />
+    : <span>{value.stats || "Steps"}</span>;
+  return <div className={value.line ? "dcoderturn steps" : "dcoderturn"}>{value.turn === null ? <span className="hd">{label}</span> : <button className={`hd${value.opened ? " open" : ""}`} data-turn={value.turn} aria-expanded={value.opened} title={value.opened ? "Fold the steps" : "Show the steps"}>{label}<Icon name="chev" /></button>}{value.start !== null && <span className="when">{clock(value.start)}</span>}</div>;
 });
+
+function StepsLineView({ line }: { line: StepsLine }) {
+  return <>{line.icon && <span className="ki" aria-hidden="true" dangerouslySetInnerHTML={{ __html: KIND_ICONS[line.icon] }} />}<span className="sl">{line.thought && `${line.thought}${line.edits || line.rest ? " · " : ""}`}{line.edits && <EditsView edits={line.edits} />}{line.edits && line.rest && ", "}{line.rest}</span></>;
+}
+
+function EditsView({ edits }: { edits: Edits }) {
+  return <>Edited {edits.path === null ? plural(edits.files, "file", "files") : <code title={edits.path}>{edits.path}</code>}{edits.lines && <> <span className="sl-add">+{edits.lines.added}</span> <span className="sl-del">-{edits.lines.removed}</span></>}{!!edits.failed && ` (${edits.failed} failed)`}</>;
+}
 
 /// How a step stands: done, failed, running, waiting on the user or did not finish.
 export type StepMark = "done" | "failed" | "running" | "waiting" | "stopped" | "none";
