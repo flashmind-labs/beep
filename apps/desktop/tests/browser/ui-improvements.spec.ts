@@ -97,6 +97,69 @@ test("Home Review deck expands inline wide, loads the full last reply, and colla
   await expect(deck).not.toHaveClass(/expanded/);
 });
 
+test("a session beside folds its turn when it ends, unless the reader has scrolled up, and follows on after a turn is closed", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const first = exampleSession({ machine_id: machineId, machine_name: machineId, id: "sess-a", title: "Primary session", cwd: project.folder, status: "idle", started_at: 1_000, last_activity: Date.now(), question: null, assistant: false, persona: null });
+  const second = { ...first, id: "sess-b", title: "Secondary session", status: "working" };
+  const view = (session: unknown, entries: unknown[]) => ({ session, plan: [], entries, earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null });
+  const long = Array.from({ length: 60 }, (_, i) => `Line ${i}`).join("\n\n");
+  const agent = (text: string) => ({ kind: "agent", text, html: text.split("\n\n").map(line => `<p>${line}</p>`).join("") });
+  const one = [{ kind: "user", text: "Check" }, agent(`Looking first.\n\n${long}`), { kind: "tool", text: "make check [completed]" }];
+  await openDesktop(page, false, {
+    center_home: { machines: [machine], projects: [project], running: [first, second], needs_you: [] },
+    agent_sessions: [first, second],
+    project_sessions: [first, second],
+    agent_views: { "sess-a": view(first, [agent("Primary ready.")]), "sess-b": view(second, one) },
+  });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "agent_follow" || args.session !== "sess-b") return invoke<T>(command, args);
+      const channel = args.onEvent as { onmessage(value: unknown): void };
+      const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
+      Reflect.set(window, "push", (status: string, entries: unknown[]) => channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: `${status}${entries.length}` }, page: { ...base, session: { ...(base.session as object), status }, entries, earlier: 0 }, modes: null, tasks: [] }));
+      return new Promise<never>(() => {});
+    };
+  });
+  await page.evaluate(target => window.__navigation.open({ agent: target }), first);
+  await expect(page.getByText("Primary ready.")).toBeVisible();
+  await showSide(page);
+  await page.locator("#rail .pj-li").filter({ hasText: "Secondary session" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open beside" }).click();
+
+  const split = page.locator("#agpane-right .agsplit"), body = split.locator(".agsplit-body"), turn = split.locator("[data-split-turn]");
+  const push = async (status: string, entries: unknown[]) => { await page.waitForFunction(() => "push" in window); await page.evaluate(([status, entries]) => (Reflect.get(window, "push") as (status: unknown, entries: unknown) => void)(status, entries), [status, entries]); };
+  const fromEnd = () => body.evaluate(el => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+  await push("working", one);
+  await expect(split).toContainText("Looking first.");
+  await expect.poll(fromEnd).toBe(0);
+
+  // The reader is up in the turn as it ends: it stays open under them.
+  await body.hover();
+  await page.mouse.wheel(0, -400);
+  await expect.poll(fromEnd).toBeGreaterThan(100);
+  const done = [...one, agent("The check passes.")];
+  await push("idle", done);
+  await expect(turn).toHaveAttribute("aria-expanded", "true");
+  await expect(split).toContainText("Looking first.");
+
+  // Closed, and opened and closed again at the end, it lets new messages show.
+  await turn.click();
+  await expect(split).not.toContainText("Looking first.");
+  await turn.click();
+  await expect(split).toContainText("Looking first.");
+  await turn.click();
+  await expect(split).not.toContainText("Looking first.");
+  await push("working", [...done, { kind: "user", text: "Go on" }, agent(long)]);
+  await expect(split).toContainText("Line 59");
+  await expect.poll(fromEnd).toBe(0);
+
+  // At the end, a turn that ends folds.
+  await push("idle", [...done, { kind: "user", text: "Go on" }, agent(long), { kind: "tool", text: "make all [completed]" }, agent("All done.")]);
+  await expect(split).toContainText("All done.");
+  await expect(split).not.toContainText("Line 59");
+});
+
 test("Open beside mounts a second session in the right dock and sends messages", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const first = exampleSession({ machine_id: machineId, machine_name: machineId, id: "sess-a", title: "Primary session", cwd: project.folder, status: "idle", started_at: 1_000, last_activity: Date.now(), question: null, assistant: false, persona: null });

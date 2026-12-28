@@ -414,6 +414,22 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await frames(page, 3);
   await expect.poll(fromBottom).toBe(0);
 
+  // Retry at the end leaves the row where it is as well.
+  const retried = [...last, call("make cover [completed]", 10)];
+  await push("working", retried);
+  await toEnd();
+  const cover = '.dcoderen.tool[data-at="14"]';
+  const row = page.locator(cover);
+  await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 14, entries: [entry] }); window.__navigation.rejectOnce("agent_open"); }, { kind: "tool", text: `make cover [completed]\n${answer.join("\n")}`, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call: 10 } });
+  await row.click();
+  await expect(row).toContainText("Could not load the output.");
+  await toEnd();
+  const failed = await top(cover);
+  await row.getByRole("button", { name: "Retry" }).click();
+  await expect(row).toContainText("Line 39");
+  await frames(page, 3);
+  expect(await top(cover)).toBe(failed);
+
   // A running call opened in a chat that fits the window gets its body from the
   // follow, which leaves the reader at the end: new messages still show.
   const shipping = [{ kind: "user", text: "Now ship" }, call("make ship [in_progress]", 5)];

@@ -332,7 +332,15 @@ function showsBody(en: AgentEntry, at: number, open: boolean, live: boolean) {
 /// What a cut body says meanwhile, and how to ask again. A running call's comes back with the link.
 function pendingBody(at: number, live: boolean): { state: Loading | null; retry: (() => void) | null } {
   if (live && AG.link.lost) return { state: { kind: "failed", text: OFFLINE }, retry: null };
-  return { state: opening.get(at), retry: () => void openAt(at) };
+  return { state: opening.get(at), retry: () => readAgain(at) };
+}
+
+/// Reads the body at `at` once more. The row the reader pressed stays where it is, as when
+/// it opened.
+function readAgain(at: number) {
+  const b = sessionBody();
+  if (b) { b.stuck = false; b.awaiting = true; }
+  void openAt(at);
 }
 
 /// Reads the body of the call at `at`, opened by a key rather than drawn.
@@ -952,7 +960,7 @@ const turnStarts = new Map<number, number>();
 function foldRow(at: number, head: number): ActivityRow {
   if (!opening.get(at)) void openAt(at);
   return { kind: "steps", id: `fold:${at}`, at, state: opening.get(at), retry: () => {
-    void openAt(at);
+    readAgain(at);
     sessionBody()?.querySelector<HTMLElement>(`.hd[data-turn="${head}"]`)?.focus({ preventScroll: true });
   } };
 }

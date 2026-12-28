@@ -3,12 +3,12 @@
 // its pushed updates while shown, renders its entries and open question, and lets
 // the user steer, answer or promote it.
 import { openSession } from "./open-state.ts";
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import type { AgentEntry, AgentPage, AgentQuestion, AgentRow } from "../../stores/agents/agents-state.ts";
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { parseTool } from "../../stores/agents/agentlog.ts";
-import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts, turnMark } from "./agentturns.ts";
+import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts, turnMark, type Turn } from "./agentturns.ts";
 import { openAt, openedChanged, opening } from "../../stores/agents/opened-state.ts";
 import { Pending } from "./subagents-view.tsx";
 import type { replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
@@ -49,6 +49,8 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
   useSyncExternalStore(followOpened, () => opening.revision(key));
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
+  /// The turn that worked at the last draw, by its key.
+  const [worked, setWorked] = useState<number | null>(null);
   const page = held?.page ?? null;
 
   useEffect(() => {
@@ -86,7 +88,24 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   }, [page]);
 
-  const rows = page ? splitRows(page, AGENT_ACTIVE.has(page.session.status), opened) : [];
+  // A turn that ends folds, unless the reader has scrolled up: then it stays open.
+  const turns = page ? splitTurns(page.entries, page.earlier) : [];
+  const working = page && AGENT_ACTIVE.has(page.session.status) ? turns.at(-1)?.key ?? null : null;
+  if (working !== worked) {
+    setWorked(working);
+    const ended = turns.find(t => t.key === worked);
+    if (page && ended && !stuck.current) setOpened(new Set(opened).add(turnMark(page.entries, ended, page.earlier)));
+  }
+
+  const rows = page ? splitRows(page, turns, working, opened) : [];
+  const loading = rows.some(row => row.kind === "fold");
+
+  // A turn opened at the end stays where it is, also while its steps are on the way.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el) stuck.current = atEnd(el) && !loading;
+  }, [opened, loading]);
+
   const read = (at: number) => { if (page) void openAt(at, { session: openOf(session), page }); };
 
   // The folds of an opened turn are read; one that failed waits for Retry.
@@ -95,7 +114,6 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
   });
 
   const toggle = (mark: number) => {
-    stuck.current = false;
     setOpened(before => {
       const next = new Set(before);
       if (!next.delete(mark)) next.add(mark);
@@ -182,8 +200,7 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
       <Button look="quiet" small onClick={promote} title="Move this session to the main pane">Open main</Button>
     </div>
     <div className="dbody agsplit-body" ref={scroller} onScroll={event => {
-      const el = event.currentTarget;
-      stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+      stuck.current = atEnd(event.currentTarget);
     }}>
       {!page && !error && <div className="dmuted"><Spinner /> Loading session…</div>}
       {error && <div className="derr">{error}</div>}
@@ -217,11 +234,12 @@ type SplitRow =
   /// Folded messages of an opened turn, while they are read.
   | { kind: "fold"; at: number; mark: number };
 
-/// The entries the tab draws. A finished turn's steps are folded to one line
+const atEnd = (el: HTMLElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+
+/// The entries the tab draws. The turn `working` shows all of them. A finished turn's steps are folded to one line
 /// until it is opened; a folded run of tools is always one line.
-function splitRows(page: AgentPage, running: boolean, opened: ReadonlySet<number>): SplitRow[] {
+function splitRows(page: AgentPage, turns: Turn[], working: number | null, opened: ReadonlySet<number>): SplitRow[] {
   const { entries, earlier } = page;
-  const turns = splitTurns(entries, earlier), last = turns.at(-1);
   const entry = (at: number): SplitRow => ({ kind: "entry", at, entry: entries[at - earlier] });
 
   return turns.flatMap(t => {
@@ -233,7 +251,7 @@ function splitRows(page: AgentPage, running: boolean, opened: ReadonlySet<number
       if (en.fold) return [{ kind: "line", at, line: progressSummary(entries, { ...t, steps: [at] }, earlier) }];
       return en.kind === "folded" ? [] : [entry(at)];
     });
-    if (running && t === last) return [...user, ...all()];
+    if (t.key === working) return [...user, ...all()];
 
     const { shown, hidden } = foldTurn(entries, t, earlier, new Set(), () => false);
     if (!hidden.length) return [...user, ...shown.map(entry), ...t.answer.map(entry)];
