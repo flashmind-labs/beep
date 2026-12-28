@@ -1,12 +1,12 @@
 //! The `agents/1` requests: one answer each, or a stream the caller follows.
 
 use super::{
-    transcripts::{ending_at, holds},
     Agents, AlertHub,
     limits::{MAX_IMAGE, PLAN_EVERY, PLAN_REFRESH_GAP},
     media_file, reach,
     spend::Reports,
     transcripts::Transcripts,
+    transcripts::ending_at,
     uploads, work_folder, worktrees,
 };
 use super::{follow::sources::EventBridge, search::Opener, usage::Usage};
@@ -46,15 +46,23 @@ pub(crate) async fn serve_transcripts(
             session,
             last,
             before,
-            call,
             ..
         }) if !session.as_ref().trim().is_empty()
             && session.as_ref().len() <= 512
             && (1..=50).contains(&last) =>
         {
             let detail = Detail::Full;
-            let transcripts = &agents.transcripts;
-            transcript_reply(transcripts, &session, last, false, before, detail, call).await
+            // No search for a call here: these reads stay bounded.
+            transcript_reply(
+                &agents.transcripts,
+                &session,
+                last,
+                false,
+                before,
+                detail,
+                0,
+            )
+            .await
         }
         _ => SessionsReply::Error {
             message: "Only bounded transcript reads are accepted.".into(),
@@ -102,9 +110,8 @@ pub(crate) async fn transcript_reply(
 
     if call != 0
         && let Ok(Some(page)) = &read
-        && !page.entries.iter().any(|entry| holds(entry, call))
         && let Some(found) = transcripts
-            .page_of_call(session, call, last, before, detail)
+            .page_of_call(session, page, call, last, before, detail)
             .await
     {
         read = Ok(Some(found));

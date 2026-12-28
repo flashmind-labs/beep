@@ -130,9 +130,9 @@ impl Stores {
         let added: Vec<Entry> = children
             .iter()
             .filter(|run| {
-                run.session.as_ref().is_none_or(|session| {
-                    cards.get(session.as_ref()).is_none_or(|&call| call == 0)
-                })
+                run.session
+                    .as_ref()
+                    .is_none_or(|session| cards.get(session.as_ref()).is_none_or(|&call| call == 0))
             })
             .map(SubagentRun::entry)
             .collect();

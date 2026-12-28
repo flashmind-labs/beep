@@ -746,8 +746,7 @@ impl Listings {
                         .whole_transcript(&found)?
                         .context("native transcript not found")?;
                     Ok::<_, anyhow::Error>(crate::logs::claude::transcript::replay_start(
-                        &all,
-                        &replay,
+                        &all, &replay,
                     ))
                 })
                 .await??;

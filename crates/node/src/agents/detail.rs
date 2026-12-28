@@ -11,7 +11,7 @@ use beep_proto::{
 };
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
 
 /// The longest input string a slim call keeps, in bytes.
 const MAX_VALUE: usize = 200;
@@ -603,9 +603,9 @@ fn stays(entry: &Entry) -> bool {
         || runs_in_background(call)
 }
 
-/// Where the stretch `project` folds at `level` with `turn[at]` starts; `at`
-/// when it stays on its own.
-pub(super) fn fold_start(turn: &[Entry], at: usize, level: Detail, end: End) -> usize {
+/// The entries `project` folds at `level` with `turn[at]`; that one alone when
+/// it stays on its own.
+pub(super) fn stretch(turn: &[Entry], at: usize, level: Detail, end: End) -> Range<usize> {
     let level = if end == End::Running {
         Detail::Runs
     } else {
@@ -614,13 +614,14 @@ pub(super) fn fold_start(turn: &[Entry], at: usize, level: Detail, end: End) -> 
     let folds = foldable(turn, level, end);
 
     if folds.get(at) != Some(&true) {
-        return at;
+        return at..at + 1;
     }
 
-    folds[..at]
-        .iter()
-        .rposition(|&folds| !folds)
-        .map_or(0, |before| before + 1)
+    let stays = |&folds: &bool| !folds;
+    let start = folds[..at].iter().rposition(stays);
+    let end = folds[at..].iter().position(stays);
+
+    start.map_or(0, |before| before + 1)..end.map_or(folds.len(), |after| at + after)
 }
 
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.

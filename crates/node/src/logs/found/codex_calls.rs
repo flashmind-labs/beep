@@ -244,9 +244,6 @@ fn thread_item(item: &Value) -> Option<Value> {
 
     match kind {
         "CommandExecution" => {
-            let argv = item["command"].as_array().into_iter().flatten();
-            let command = shlex::try_join(argv.filter_map(Value::as_str))
-                .unwrap_or_else(|_| "<command included NUL byte>".to_owned());
             let cwd = local_path(item["cwd"].as_str().unwrap_or_default());
             let actions: Vec<Value> = item["parsed_cmd"]
                 .as_array()
@@ -255,7 +252,11 @@ fn thread_item(item: &Value) -> Option<Value> {
                 .map(|parsed| action(parsed, &cwd))
                 .collect();
 
-            item["command"] = json!(redacted(&command));
+            // The joined command names a call only when it has not one action.
+            item["command"] = match actions.len() {
+                1 => Value::Null,
+                _ => json!(redacted(&joined(&item["command"]))),
+            };
             item["commandActions"] = json!(actions);
             item["aggregatedOutput"] = item["aggregated_output"].take();
             item["exitCode"] = item["exit_code"].take();
@@ -303,6 +304,13 @@ fn thread_item(item: &Value) -> Option<Value> {
 
     item["type"] = json!(name);
     Some(item)
+}
+
+/// A command's arguments as the one line Codex shows.
+fn joined(argv: &Value) -> String {
+    let argv = argv.as_array().into_iter().flatten();
+    shlex::try_join(argv.filter_map(Value::as_str))
+        .unwrap_or_else(|_| "<command included NUL byte>".to_owned())
 }
 
 /// One of a command's parsed actions, a read file's path made whole.

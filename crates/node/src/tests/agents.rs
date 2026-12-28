@@ -183,8 +183,8 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
     ];
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
     std::fs::write(projects.join(format!("{moved}.jsonl")), text).expect("a transcript");
-    let asked = |last, before, detail| {
-        let call = crate::logs::tool_details::call_hash("one");
+    let asked_for = |call: &str, last, before, detail| {
+        let call = crate::logs::tool_details::call_hash(call);
         let (transcripts, id) = (&agents.transcripts, SessionId::from(moved));
         async move {
             match transcript_reply(transcripts, &id, last, true, before, detail, call).await {
@@ -198,6 +198,7 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
             }
         }
     };
+    let asked = |last, before, detail| asked_for("one", last, before, detail);
     use agent::EntryKind::{Agent, Folded, Thought, Tool};
     // The row asked for holds the next call.
     assert_eq!(
@@ -212,6 +213,23 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
     assert_eq!(
         asked(4, Some(3), agent::Detail::Runs).await,
         (vec![Agent, Folded], 0)
+    );
+    // Rows that moved leave a page that holds the call and is not its fold.
+    for before in [4, 6] {
+        assert_eq!(
+            asked(3, Some(before), agent::Detail::Slim).await,
+            (vec![Thought, Tool, Tool], before as u32 - 3)
+        );
+    }
+    // A fold that begins at a later call of a run does not take the earlier.
+    assert_eq!(
+        asked_for("two", 1, Some(3), agent::Detail::Slim).await,
+        (vec![Tool], 2)
+    );
+    // A fold cut where a page began starts at its first call, and stays.
+    assert_eq!(
+        asked(2, Some(5), agent::Detail::Slim).await,
+        (vec![Tool, Tool], 3)
     );
 
     // A session this node runs, read from what it kept of the turn.
