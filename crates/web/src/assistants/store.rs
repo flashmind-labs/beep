@@ -254,9 +254,14 @@ impl Grants {
                 store.confirm(&attempt)?;
             }
             let now = store.time();
-            memory
-                .codes
-                .retain(|_, code| now <= code.issued + CODE_LIFE);
+            // A code that gave a grant stays while the first token lasts, to see a second use.
+            memory.codes.retain(|_, code| {
+                let life = match code.spent {
+                    Spent::Gave(_) => ACCESS_LIFE.as_secs(),
+                    Spent::No | Spent::Burnt => CODE_LIFE,
+                };
+                now <= code.issued + life
+            });
             let code = new_token();
             memory.codes.insert(
                 hashed(code.expose_secret()),
@@ -278,9 +283,6 @@ impl Grants {
             let now = store.time();
             let hash = hashed(exchange.code.expose_secret());
             let code = memory.codes.get_mut(&hash).ok_or(Denied::Grant)?;
-            if now > code.issued + CODE_LIFE {
-                return Err(Denied::Grant);
-            }
             match std::mem::replace(&mut code.spent, Spent::Burnt) {
                 Spent::No => {}
                 Spent::Burnt => return Err(Denied::Grant),
@@ -290,6 +292,9 @@ impl Grants {
                     log::warn!("a code of an assistant was used twice: it is revoked");
                     return Err(Denied::Grant);
                 }
+            }
+            if now > code.issued + CODE_LIFE {
+                return Err(Denied::Grant);
             }
 
             let approval = &code.approval;

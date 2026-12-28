@@ -278,15 +278,17 @@ async fn fetch(address: &str) -> Result<Client, &'static str> {
 pub(super) struct Documents(Arc<Mutex<HashMap<String, (Instant, Client)>>>);
 
 impl Documents {
+    /// The document at `address`, if it was fetched of late.
+    pub(super) fn kept(&self, address: &str, now: Instant) -> Option<Client> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, client) = kept.get(address)?;
+
+        (now.saturating_duration_since(*at) < KEPT_FOR).then(|| client.clone())
+    }
+
     pub(super) async fn get(&self, address: &str, now: Instant) -> Result<Client, &'static str> {
-        let fresh = |at: Instant| now.saturating_duration_since(at) < KEPT_FOR;
-        {
-            let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((at, client)) = kept.get(address)
-                && fresh(*at)
-            {
-                return Ok(client.clone());
-            }
+        if let Some(client) = self.kept(address, now) {
+            return Ok(client);
         }
 
         let client = timeout(FETCH_WITHIN, fetch(address))
@@ -294,7 +296,7 @@ impl Documents {
             .map_err(|_| UNREADABLE)??;
 
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|_, (at, _)| fresh(*at));
+        kept.retain(|_, (at, _)| now.saturating_duration_since(*at) < KEPT_FOR);
         if kept.len() >= KEPT {
             kept.clear();
         }

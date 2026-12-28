@@ -417,8 +417,22 @@ struct Asked {
     challenge: String,
 }
 
+/// Which of a client's documents a request is checked against.
+#[derive(Clone, Copy)]
+enum Read {
+    /// Fetched when none is kept: for the page that shows it.
+    Fetch,
+    /// The one the page showed, and no other: for the owner's answer.
+    Shown,
+}
+
 /// Checks a request. Every refusal is shown on the page, and none sends the browser away.
-async fn checked(web: &Web, site: &Site, asked: &Parameters) -> Result<Asked, Box<Response>> {
+async fn checked(
+    web: &Web,
+    site: &Site,
+    asked: &Parameters,
+    read: Read,
+) -> Result<Asked, Box<Response>> {
     let no = |error: &str| Box::new(refused(StatusCode::BAD_REQUEST, error));
     let client_id = asked
         .client_id
@@ -426,11 +440,13 @@ async fn checked(web: &Web, site: &Site, asked: &Parameters) -> Result<Asked, Bo
         .ok_or_else(|| no("The request names no client."))?;
     let client = if client_id.starts_with("https://") {
         let now = (web.config.limits.clock)();
-        web.assistants
-            .documents
-            .get(&client_id, now)
-            .await
-            .map_err(no)?
+        let documents = &web.assistants.documents;
+        match read {
+            Read::Fetch => documents.get(&client_id, now).await.map_err(no)?,
+            Read::Shown => documents
+                .kept(&client_id, now)
+                .ok_or_else(|| no("This request is old. Reload the page."))?,
+        }
     } else {
         let key = web
             .assistants
@@ -501,7 +517,7 @@ async fn describe(
     if let Err(response) = pages::logged_in(&web, &peer, &headers).await {
         return *response;
     }
-    let request = match checked(&web, &site, &asked).await {
+    let request = match checked(&web, &site, &asked, Read::Fetch).await {
         Ok(request) => request,
         Err(response) => return *response,
     };
@@ -544,7 +560,7 @@ async fn answer(
     if let Err(response) = pages::logged_in(&web, &peer, &headers).await {
         return *response;
     }
-    let request = match checked(&web, &site, &choice.asked).await {
+    let request = match checked(&web, &site, &choice.asked, Read::Shown).await {
         Ok(request) => request,
         Err(response) => return *response,
     };
