@@ -4,4 +4,4 @@
 
 ### Changed
 
-- Desktop: the paintings on empty screens and the start screen appear pixel by pixel in 2.6 seconds, like a project board's scene, instead of filling slowly from the top down.
+- Desktop: every painting now appears pixel by pixel, like a project board's scene, instead of filling slowly from the top down: in about half a second behind a new conversation and in 2.6 seconds on empty screens. The sunrise no longer takes nine seconds.

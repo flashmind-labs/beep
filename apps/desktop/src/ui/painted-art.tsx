@@ -4,15 +4,13 @@
 // drawn in any vector editor; the strokes take their colours from it. In a scene's file:
 // - `class="glint"`: shown only in the strokes that catch the light.
 // - `class="ink"`, on a child of the root: drawn sharp over the strokes once the painting lands.
-// - `class="rise"`, on a child of the root: climbs `data-rise` of the height into the place
-//   drawn as the painting fills in, shown only above `data-level`.
+// - `class="above"`, on a child of the root: shown only above `data-level`.
 // - `data-level` on the root: where water or open ground begins, down the height (0 to 1).
 //   Strokes lie level below it and rows sway widest there.
 // - `preserveAspectRatio="none"` on the root stretches it to the canvas instead of cropping it.
-// A scene lands pixel by pixel once after the app opens; one with something rising climbs into
-// place instead. From then on it stays alive while it is on screen: at each beat its
-// rows of pixels sway, most on water and open ground, and a few short runs of them take
-// a new light, and each has its own life too: the sun's path glitters, its glow breathes, fog
+// A scene lands pixel by pixel once after the app opens. From then on it stays alive while it
+// is on screen: at each beat its rows of pixels sway, most on water and open ground, and a
+// few short runs of them take a new light, and each has its own life too: the sun's path glitters, its glow breathes, fog
 // drifts, flowers breathe on the pond and a bird crosses now and then. A project board's horizon is
 // pixel art in `scenes/` that lands pixel by pixel, then its lights flicker, its water ripples,
 // its mist drifts, its stars twinkle and its red signal lights blink. The dawn haze lies behind
@@ -25,7 +23,7 @@ import lilies from "./scenes/lilies.svg";
 import parliament from "./scenes/parliament.svg";
 import sunrise from "./scenes/sunrise.svg";
 
-/// The sunrise: it rises once after the app opens, wherever it shows first.
+/// The sunrise, behind the first run.
 export function SunriseArt() {
   return <PaintedArt scene="sunrise" />;
 }
@@ -36,10 +34,11 @@ export function HazeArt() {
 }
 
 /// The day's painting: the sunrise, the haystacks, the lily pond and Parliament take a day each.
-/// The day is read when the screen opens, so a painting on show never changes.
-export function DailyArt() {
+/// The day is read when the screen opens, so a painting on show never changes. `quick` lands
+/// it in a blink, for a screen opened to type in.
+export function DailyArt({ quick = false }: { quick?: boolean }) {
   const [scene] = useState(() => DAILY[Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000) % DAILY.length]);
-  return <PaintedArt scene={scene} />;
+  return <PaintedArt scene={scene} quick={quick} />;
 }
 
 /// An empty screen: the day's painting, with what to do next on a card over its quiet side.
@@ -166,7 +165,7 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 /// screen or after a resize, goes on from there instead of starting over.
 const began = new Map<Scene, number>();
 
-function PaintedArt({ scene }: { scene: Scene }) {
+function PaintedArt({ scene, quick = false }: { scene: Scene; quick?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const target = canvas.current;
@@ -183,7 +182,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
     const loop = sceneLoop(target, now => {
       if (!picture) return "rest";
       if (!began.has(scene)) began.set(scene, now);
-      const done = still ? 1 : Math.min(1, (now - (began.get(scene) ?? now)) / PLAY_MS[scene]);
+      const done = still ? 1 : Math.min(1, (now - (began.get(scene) ?? now)) / (quick ? QUICK_LAND_MS : LAND_MS));
 
       if (glLife) {
         beatGl(glLife, now);
@@ -196,8 +195,8 @@ function PaintedArt({ scene }: { scene: Scene }) {
       if (done === 1 || now - last >= FRAME_MS) {
         last = now;
         if (!landing) {
-          draw(stage, strokes, picture.rise ? done : 1, picture, target.clientWidth, target.clientHeight);
-          if (!picture.rise) landing = holdLanding(stage);
+          draw(stage, strokes, picture, target.clientWidth, target.clientHeight);
+          landing = holdLanding(stage);
         }
         if (landing) land(stage, landing, done);
         if (done === 1) landing = null;
@@ -239,7 +238,7 @@ function PaintedArt({ scene }: { scene: Scene }) {
       loop.dispose();
       glView?.dispose();
     };
-  }, [scene]);
+  }, [scene, quick]);
 
   return <canvas ref={canvas} className={`painted-art ${scene}`} aria-hidden="true" />;
 }
@@ -311,8 +310,8 @@ function sceneLoop(target: HTMLCanvasElement, step: (now: number) => Next) {
   };
 }
 
-/// How long each scene takes to paint itself, and the time between two painted frames.
-const LAND_MS = 2600, PLAY_MS: Record<Scene, number> = { sunrise: 9000, haze: LAND_MS, haystacks: LAND_MS, lilies: LAND_MS, parliament: LAND_MS }, FRAME_MS = 33;
+/// How long a scene takes to land, how long behind a new conversation, and the time between two painted frames.
+const LAND_MS = 2600, QUICK_LAND_MS = 600, FRAME_MS = 33;
 /// A living painting: the time between two beats, the share of its pixels that take a new light at
 /// each, the longest run that changes together and how far its light moves either way.
 const BEAT_MS = 1000, METEOR_FRAME_MS = 100, BEAT_SHARE = 0.03, RUN = 4, SWING = 0.13;
@@ -330,11 +329,11 @@ type Rgb = readonly [number, number, number];
 /// shift its colour (`tint`) and decide whether it catches the light (`glint`).
 interface Stroke { x: number; y: number; length: number; width: number; tilt: number; tint: number; glint: number }
 
-/// A scene's file decoded once in each of its layers: with its glints and without, what rises
-/// and what is drawn sharp, and the root's settings.
-interface Layers { lit: HTMLImageElement; plain: HTMLImageElement; rise: HTMLImageElement | null; ink: HTMLImageElement | null; stretch: boolean; level: number; climb: number }
+/// A scene's file decoded once in each of its layers: with its glints and without, what shows
+/// only above the level and what is drawn sharp, and the root's settings.
+interface Layers { lit: HTMLImageElement; plain: HTMLImageElement; above: HTMLImageElement | null; ink: HTMLImageElement | null; stretch: boolean; level: number }
 /// The layers drawn at a canvas's size.
-interface Picture { lit: ImageData; plain: ImageData; rise: ImageData | null; ink: HTMLCanvasElement | null; level: number; climb: number }
+interface Picture { lit: ImageData; plain: ImageData; above: ImageData | null; ink: HTMLCanvasElement | null; level: number }
 
 const loaded = new Map<Scene, Promise<Layers | null>>();
 
@@ -350,13 +349,13 @@ function load(scene: Scene): Promise<Layers | null> {
 
 async function decode(svg: string): Promise<Layers> {
   const root = svgRoot(svg);
-  const [lit, plain, rise, ink] = await Promise.all([
-    variant(root, ".ink, .rise { display: none }"),
-    variant(root, ".ink, .rise, .glint { display: none }"),
-    only(root, "rise"),
+  const [lit, plain, above, ink] = await Promise.all([
+    variant(root, ".ink, .above { display: none }"),
+    variant(root, ".ink, .above, .glint { display: none }"),
+    only(root, "above"),
     only(root, "ink"),
   ]);
-  return { lit, plain, rise, ink, stretch: root.getAttribute("preserveAspectRatio") === "none", level: numberOf(root, "data-level", 1), climb: numberOf(root, "data-rise", 0) };
+  return { lit, plain, above, ink, stretch: root.getAttribute("preserveAspectRatio") === "none", level: numberOf(root, "data-level", 1) };
 }
 
 function svgRoot(svg: string) {
@@ -404,10 +403,9 @@ function rasterize(layers: Layers, width: number, height: number): Picture {
   return {
     lit: pixels(layers.lit),
     plain: pixels(layers.plain),
-    rise: layers.rise && pixels(layers.rise),
+    above: layers.above && pixels(layers.above),
     ink: layers.ink && canvasOf(layers.ink),
     level: layers.level,
-    climb: layers.climb,
   };
 }
 
@@ -437,14 +435,13 @@ function layStrokes(width: number, height: number, scene: Scene, picture: Pictur
   return strokes;
 }
 
-/// The colour of a picture at a point (both from 0 to 1), with what rises `lift` of the height
-/// below its place.
-function colourAt(picture: Picture, u: number, v: number, glint: number, lift: number): Rgb {
+/// The colour of a picture at a point (both from 0 to 1).
+function colourAt(picture: Picture, u: number, v: number, glint: number): Rgb {
   const base = glint > 0.5 ? picture.lit : picture.plain, i = at(base, u, v);
   const colour: Rgb = [base.data[i], base.data[i + 1], base.data[i + 2]];
-  if (!picture.rise || v >= picture.level) return colour;
+  if (!picture.above || v >= picture.level) return colour;
 
-  const j = at(picture.rise, u, v - lift), over = picture.rise.data, a = over[j + 3] / 255;
+  const j = at(picture.above, u, v), over = picture.above.data, a = over[j + 3] / 255;
   return [colour[0] + (over[j] - colour[0]) * a, colour[1] + (over[j + 1] - colour[1]) * a, colour[2] + (over[j + 2] - colour[2]) * a];
 }
 
@@ -454,7 +451,7 @@ function at(data: ImageData, u: number, v: number): number {
   return (y * data.width + x) * 4;
 }
 
-function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, picture: Picture, width = target.clientWidth, height = target.clientHeight) {
+function draw(target: HTMLCanvasElement, strokes: Stroke[], picture: Picture, width: number, height: number) {
   const context = target.getContext("2d");
   if (!context || !width || !height) return;
 
@@ -466,19 +463,18 @@ function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, pictur
   context.setTransform(scale, 0, 0, scale, 0, 0);
   context.lineCap = "round";
 
-  // What rises slows as it climbs and the light comes up with it; other scenes are lit evenly.
-  const rise = 1 - (1 - done) ** 3, light = picture.rise ? 0.5 + 0.5 * rise : 0.95, lift = picture.climb * (1 - rise);
+  const light = picture.above ? 1 : 0.95;
   const paint = (colour: Rgb, shade: number) => `rgb(${Math.round(colour[0] * shade)},${Math.round(colour[1] * shade)},${Math.round(colour[2] * shade)})`;
 
   // An underpainting, so no gap between strokes shows the page.
   for (let y = 0; y < height; y += 6) {
-    context.fillStyle = paint(colourAt(picture, 0.05, y / height, 0, lift), light * 0.8);
+    context.fillStyle = paint(colourAt(picture, 0.05, y / height, 0), light * 0.8);
     context.fillRect(0, y, width, 6);
   }
 
   for (const s of strokes) {
     const dx = Math.cos(s.tilt) * s.length / 2, dy = Math.sin(s.tilt) * s.length / 2;
-    context.strokeStyle = paint(colourAt(picture, s.x / width, s.y / height, s.glint, lift), light * (0.86 + s.tint * 0.28));
+    context.strokeStyle = paint(colourAt(picture, s.x / width, s.y / height, s.glint), light * (0.86 + s.tint * 0.28));
     context.lineWidth = s.width;
     context.beginPath();
     context.moveTo(s.x - dx, s.y - dy);
@@ -486,11 +482,7 @@ function draw(target: HTMLCanvasElement, strokes: Stroke[], done: number, pictur
     context.stroke();
   }
 
-  if (picture.ink) {
-    context.globalAlpha = done;
-    context.drawImage(picture.ink, 0, 0, width, height);
-    context.globalAlpha = 1;
-  }
+  if (picture.ink) context.drawImage(picture.ink, 0, 0, width, height);
 }
 
 /// How much of a scene has landed when `done` of its time has passed: slow, then fast, then slow.

@@ -121,7 +121,7 @@ export function StartComposerView({ nodes, choices, externalChoices, ids, title,
   // A composer that can change its project offers the others on its name.
   const { pickProject } = actions;
   const project = state.project && (pickProject ? <button type="button" className="agc-project" title={state.project} aria-haspopup="menu" onClick={event => pickProject(event.nativeEvent)}><b>{state.project}</b><Icon name="chev" size={12} /></button> : <b>{state.project}</b>);
-  return <>{state.centered && <section className="agc-intro"><DailyArt /><IntroHeading text={heading} /><p className="agc-where">{project}{machine}</p></section>}
+  return <>{state.centered && <section className="agc-intro"><DailyArt quick /><IntroHeading text={heading} /><p className="agc-where">{project}{machine}</p></section>}
     {state.above}
     <div className={`box${state.invalid ? " err" : ""}${state.dropping ? " dropping" : ""}`} id={id("agbox")} ref={refs.box}>
       <div className="ag-att" hidden={!state.attachmentView} ref={refs.att}>{state.attachmentView}</div>

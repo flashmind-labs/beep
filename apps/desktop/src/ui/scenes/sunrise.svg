@@ -1,7 +1,6 @@
 <!-- A sunrise over a harbour, after Monet's "Impression, Sunrise".
-     `class="rise"`: the sun and its glow. They climb `data-rise` of the height into the place
-     drawn here as the painting fills in, and show only above `data-level`. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="900" viewBox="-400 0 2400 900" data-level="0.58" data-rise="0.3">
+     `class="above"`: the sun and its glow, which show only above `data-level`. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="900" viewBox="-400 0 2400 900" data-level="0.58">
   <defs>
     <linearGradient id="sky" x1="0" y1="0" x2="0" y2="522" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#32405c" />
@@ -29,7 +28,7 @@
   <rect x="-400" y="522" width="2400" height="378" fill="url(#hazeOnWater)" />
   <path class="glint" fill="#f4642e" opacity="0.9" d="M897 525 L927 525 L981 843 L843 843 Z" />
 
-  <g class="rise">
+  <g class="above">
     <rect x="-400" width="2400" height="900" fill="url(#glow)" />
     <circle cx="912" cy="306" r="38" fill="#f4642e" />
   </g>
