@@ -21,7 +21,7 @@ export function ProjectsList({ sections: all, chats, sync, editing }: { sections
 
   return <>
     <HazeArt />
-    <div className="pj-toolbar"><FindField label="Search projects" value={query} onChange={search}/></div>
+    <div className="pj-toolbar"><FindField label="Search projects" value={query} onChange={search} glass/></div>
     {searching && !sections.length && <EmptyPanel text="No projects match."/>}
     {sections.map(({ key, label, group, cards }) => <GroupSection key={key} box={null} group={group} label={label} note={String(cards.length)} empty={!cards.length} editing={group && editing?.id === group.id ? editing : null}
       folded={!searching && shut.has(key)} fold={() => fold(key)}>
@@ -46,7 +46,10 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
   return <article className="pj-box" aria-label={box.repo} {...links.menu}>
     <header>
       <span className="pj-swatch" style={{ "--c": PROJECT_COLORS[box.index % PROJECT_COLORS.length] } as CSSProperties}/>
-      <button type="button" className="open" title={[name, box.everywhere, box.sync].filter(Boolean).join("\n")} aria-label={box.repo} {...links.clicks} onClick={() => openFromMain({ view: "projects", arg: { project: name } }, name)}><span>{box.repo.slice(0, cut)}</span><b>{box.repo.slice(cut)}</b>{otherWindow && <WindowMark/>}</button>
+      <div className="id">
+        <button type="button" className="open" title={[name, box.everywhere, box.sync].filter(Boolean).join("\n")} aria-label={box.repo} {...links.clicks} onClick={() => openFromMain({ view: "projects", arg: { project: name } }, name)}><span>{box.repo.slice(0, cut)}</span><b>{box.repo.slice(cut)}</b>{otherWindow && <WindowMark/>}</button>
+        <small>{[box.where, box.ago].filter(Boolean).join(", ")}</small>
+      </div>
       <button type="button" className="pa" title="New conversation" aria-label={`New conversation in ${box.repo}`} onClick={() => go("pane", { draft: { project: name, machine: null } })}><Icon name="plus"/></button>
       <button type="button" className={`pa${box.pinned ? " on" : ""}`} title={box.pinned ? "Unpin" : "Pin to top"} aria-label={`${box.pinned ? "Unpin" : "Pin"} ${box.repo}`} ref={button => { if (button && refocus === name) { refocus = null; button.focus(); } }}
         onClick={event => { refocus = event.detail === 0 && document.activeElement === event.currentTarget ? name : null; void setProjectOnTop(name, !box.pinned); }}><Icon name="pin"/></button>
@@ -56,6 +59,5 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
       {more > 0 && <button type="button" className="cc-si more" aria-label={`${more} more in ${box.repo}`} onClick={() => openFromMain({ view: "projects", arg: { project: name, tile: "agents" } }, name)}>{more} more</button>}
     </div>}
     <WebSync project={name} places={box.places}/>
-    <footer><span className="at">{box.where}</span><span className="ago">{box.ago}</span></footer>
   </article>;
 }

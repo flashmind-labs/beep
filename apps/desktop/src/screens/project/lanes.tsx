@@ -15,7 +15,7 @@ import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { conflictList, conflictSub } from "../../parts/project/filesync.ts";
 import type { SessionRow } from "../../stores/project/projects-state.ts";
 import { fsync } from "../../parts/project/sections.ts";
-import { RunningStatus } from "./split-view.tsx";
+import { runningDoing, RunningStatus } from "./split-view.tsx";
 import { teamBoard, threadOpener } from "./team-view.tsx";
 import { RoutineMark } from "../../parts/session/routine-mark.tsx";
 
@@ -34,7 +34,7 @@ export function projectCards({ project, url, places, running, past, openTile }: 
     if (managers.has(runningKey(row))) continue;
     const lane = laneOf(row.status), open = () => go("pane", { agent: row }), line = runningLineAt(row, projects);
     cards.push({ key: runningKey(row), lane, project, color: null, session: true, chat: row, mark: <><RoutineMark machine={row.machine_id} session={row.id}/>{managed.has(runningKey(row)) && <span className="pm-tag">manager</span>}</>, lead: <HarnessIcon agent={row.agent}/>, title: line.title, sub: withoutProject(line.sub, project),
-      foot: <RunningStatus row={row} doing/>,
+      foot: <RunningStatus row={row} doing/>, end: <RunningStatus row={row} compact/>, doing: runningDoing(row),
       action: lane === "needs" ? { kind: "run", label: "Answer", primary: true, run: open } : null, dim: false, theirs: false, hint: null, open,
       menu: event => { void sessionMenu(event, row, session => go("pane", { agent: session }), true); } });
   }

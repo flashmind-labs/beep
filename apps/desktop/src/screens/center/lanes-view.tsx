@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { flushSync } from "react-dom";
 import { Icon } from "../../ui/icons.tsx";
 import { AgentButton, type AgentButtonItem } from "../../parts/review/feedback-view.tsx";
-import { Button, IconButton, LineRow, onRowKey, WindowMark } from "../../ui/kit.tsx";
+import { Button, IconButton, LineRow, onRowKey, useMobileLayout, WindowMark } from "../../ui/kit.tsx";
 import { openMenu, type MenuAction } from "../../ui/menu.tsx";
 import { EASE_IN_OUT, heroCard, motionAllowed, movePlaying, setHeroCard, withMove } from "../../ui/motion.ts";
 import { isMobile, onPhone } from "../../ui/platform.ts";
@@ -30,6 +30,11 @@ export interface BoardCard {
   title: string;
   sub: ReactNode;
   foot: ReactNode;
+  /// On a computer's card: what its head ends with, in place of `foot`, and what it does now.
+  end?: ReactNode;
+  doing?: string | null;
+  /// On a computer's Needs you row: the command asked about, apart from the muted line.
+  command?: string | null;
   /// The one button of a card that waits on the user.
   action: CardAction | null;
   /// True for a session, whose card grows into the session's head.
@@ -84,7 +89,7 @@ function Answers({ question, answer }: { question: AgentQuestion; answer(reply: 
     });
   };
 
-  return <span className="bd-answers">{question.options.map((option, index) => <Button key={option.id} small title={option.name} disabled={sending} look={index === allow ? "primary" : "secondary"} danger={!option.allow}
+  return <span className="bd-answers">{question.options.map((option, index) => <Button key={option.id} small title={option.name} disabled={sending} look={index === allow ? "primary" : option.allow ? "secondary" : "quiet"} danger={!option.allow}
     onClick={event => { event.stopPropagation(); pick(option.id); }}><span>{option.name}</span></Button>)}</span>;
 }
 
@@ -98,17 +103,18 @@ export function CardRow({ card }: { card: BoardCard }) {
   const action = card.action;
   const open = card.session ? () => { setHeroCard(null); withMove("open", card.open); } : card.open;
   return <LineRow events={{ ...card.windowProps?.clicks, ...card.windowProps?.menu, ...(card.chat ? sessionDrag(card.chat) : null) }} lead={card.lead} title={card.title} mark={card.mark} sub={<>{dot(card)}{card.sub}</>} dim={card.dim} otherWindow={card.otherWindow} rowTitle={card.hint ?? undefined} onOpen={open} onContext={card.menu ?? undefined}
-    right={action ? <ActionButton action={action} title={card.title}/> : card.foot}/>;
+    right={<>{card.command && <code className="need-cmd" title={card.command}>{card.command}</code>}{action ? <ActionButton action={action} title={card.title}/> : card.foot}</>}/>;
 }
 
 /// `more` makes a lane's title open the full list behind it, and `lanes`
-/// picks the lanes drawn. Ended sessions are a short list. With `spread`, each lane lays its
-/// cards out in its `COLUMNS` of one width, fewer when it has fewer cards, and an
-/// empty lane keeps to its title. Lanes stay put; only the cards move.
+/// picks the lanes drawn. Ended sessions are a short list, but cards on a computer's `spread`. With `spread`, the lanes have one
+/// width and an empty one says so; a phone lays each out in its `PHONE_COLUMNS`. Lanes stay
+/// put; only the cards move.
 export function Board({ cards, more, lanes: drawn = LANES, spread = false }: { cards: readonly BoardCard[]; more: Partial<Record<Lane, () => void>>; lanes?: typeof LANES; spread?: boolean }) {
   const lanes = byLane(cards);
   const box = useTravel(cards);
   const [, redraw] = useState(0);
+  const mobile = useMobileLayout();
 
   const open = (card: BoardCard) => {
     if (!card.session) return card.open();
@@ -120,40 +126,53 @@ export function Board({ cards, more, lanes: drawn = LANES, spread = false }: { c
 
   const heading = (lane: Lane, title: string) => <h4>{more[lane] ? <button type="button" onClick={more[lane]}>{title}</button> : title}<span>{lanes[lane].length || ""}</span></h4>;
 
-  // A spread lane's columns, which are also its share of the width.
-  const columns = (lane: Lane) => spread ? Math.min(COLUMNS[lane], lanes[lane].length) : null;
-  const share = (lane: Lane) => spread ? { flexGrow: columns(lane) ?? 0 } : undefined;
+  const columns = (lane: Lane) => spread && mobile ? Math.min(PHONE_COLUMNS[lane], lanes[lane].length) : null;
+  const share = (lane: Lane) => spread && mobile ? { flexGrow: columns(lane) ?? 0 } : undefined;
   const named = (name: string, lane: Lane) => !lanes[lane].length ? `${name} empty` : name;
+  const none = (lane: Lane) => spread && !mobile && !lanes[lane].length && <p className="bd-none">{NONE[lane]}</p>;
+  // Ready to review takes two columns once one would run far below the other lanes.
+  const long = spread && lanes.review.length > 6 && lanes.review.length > 2 * Math.max(lanes.working.length, Math.min(lanes.done.length, DONE_SHOWN));
 
-  return <div className={spread ? "bd-lanes spread" : "bd-lanes"} ref={box}>{drawn.map(({ lane, title }) => lane === "done"
+  return <div className={spread ? "bd-lanes spread" : "bd-lanes"} ref={box}>{drawn.map(({ lane, title }) => lane === "done" && (mobile || !spread)
     ? <div className={named("bd-lane log", lane)} key={lane} style={share(lane)}>
       {heading(lane, title)}
       <div className="bd-log">{lanes.done.slice(0, DONE_SHOWN).map(card => <CardRow key={card.key} card={{ ...card, sub: "", color: null }}/>)}</div>
       {lanes.done.length > DONE_SHOWN && more.done && <Button look="quiet" small onClick={more.done}>All {lanes.done.length}</Button>}
     </div>
-    : <div className={named("bd-lane", lane)} key={lane} style={share(lane)}>
+    : <div className={named(lane === "review" && long ? "bd-lane long" : "bd-lane", lane)} key={lane} style={share(lane)}>
       {heading(lane, title)}
-      <Cell columns={columns(lane)}>{lanes[lane].map(card => <Card key={card.key} card={card} open={() => open(card)}/>)}</Cell>
+      <Cell columns={columns(lane)}>{lanes[lane].map(card => <Card key={card.key} card={card} mobile={mobile} open={() => open(card)}/>)}</Cell>
+      {none(lane)}
     </div>)}</div>;
 }
 
 /// How many ended sessions the done log lists before its "All" button.
 const DONE_SHOWN = 10;
-/// The columns of a spread lane: Working one wide column, Ready to review two, and
+/// The columns of a spread lane on a phone: Working one wide column, Ready to review two, and
 /// Done today its rows.
-const COLUMNS: Record<Lane, number> = { needs: 1, working: 1, review: 2, done: 1 };
+const PHONE_COLUMNS: Record<Lane, number> = { needs: 1, working: 1, review: 2, done: 1 };
+/// What an empty spread lane says on a computer.
+const NONE: Record<Lane, string> = { needs: "Nothing needs you", working: "Nothing working", review: "Nothing to review", done: "Nothing done yet" };
 
-export function Card({ card, open }: { card: BoardCard; open(): void }) {
+export function Card({ card, mobile, open }: { card: BoardCard; mobile: boolean; open(): void }) {
   const style = { opacity: card.dim ? .55 : undefined, viewTransitionName: heroCard() === card.key ? "board-hero" : undefined };
   const action = card.action;
+  const title = <b>{card.title}{card.mark}</b>, line = <span className="sub">{mobile && card.lead}{dot(card)}<span>{card.sub}</span></span>;
+  // A computer's card has Close in its head; any other button has its own line.
+  const inHead = !mobile && action?.kind === "close";
 
   return <div {...card.windowProps?.clicks} {...card.windowProps?.menu} className={card.theirs ? "bd-card theirs" : "bd-card"} data-card={card.key} role="button" tabIndex={0} title={card.hint ?? undefined} style={style} {...(card.chat ? sessionDrag(card.chat) : null)}
     onClick={open} onKeyDown={onRowKey(open)} onContextMenu={card.menu ? event => card.menu?.(event.nativeEvent) : card.windowProps?.menu.onContextMenu}>
-    {card.otherWindow ? <em className="cc-win-t"><b>{card.title}{card.mark}</b><WindowMark /></em> : <b>{card.title}{card.mark}</b>}
-    <span className="sub">{card.lead}{dot(card)}<span>{card.sub}</span></span>
-    {(card.foot || action) && <span className="ft">{card.foot}<span className="sp"/>
-      {action && <ActionButton action={action} title={card.title}/>}
-    </span>}
+    {mobile ? <>
+      {card.otherWindow ? <em className="cc-win-t">{title}<WindowMark /></em> : title}
+      {line}
+      {(card.foot || action) && <span className="ft">{card.foot}<span className="sp"/>{action && <ActionButton action={action} title={card.title}/>}</span>}
+    </> : <>
+      <span className="hd">{card.lead}{title}{card.otherWindow && <WindowMark />}{inHead && action && <ActionButton action={action} title={card.title}/>}<span className="end">{card.end ?? card.foot}</span></span>
+      {line}
+      {card.doing && <span className="doing">{card.doing}</span>}
+      {action && !inHead && <span className="ft"><span className="sp"/><ActionButton action={action} title={card.title}/></span>}
+    </>}
   </div>;
 }
 

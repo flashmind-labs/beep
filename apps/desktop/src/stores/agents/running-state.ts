@@ -70,8 +70,11 @@ export const sessionIdle = (row: Pick<RunningAgent, "status" | "subagents">) => 
 export function runningWhen(r: Parameters<typeof runningAt>[0]) {
   const time = formatAgo(runningAt(r), "short");
   if (r.status !== "idle" || activelyWorking(r) || time === "now") return time;
-  return `${time.replace(" min", "m").replace(" h", "h").replace(" d", "d")} ago`;
+  return `${tight(time)} ago`;
 }
+const tight = (time: string) => time.replace(" min", "m").replace(" h", "h").replace(" d", "d");
+/// The age a card's head ends with, such as "10m".
+export const shortAge = (at: number) => tight(formatAgo(at, "short"));
 
 /// Running now rows, the one that moved last first.
 export function byRecent<T extends Parameters<typeof runningAt>[0]>(rows: readonly T[]) {

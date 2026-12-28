@@ -4,6 +4,7 @@ import { Input } from "react-aria-components/Input";
 import { SearchField } from "react-aria-components/SearchField";
 import { ToggleButton } from "react-aria-components/ToggleButton";
 import { ToggleButtonGroup } from "react-aria-components/ToggleButtonGroup";
+import { Icon } from "./icons.tsx";
 import { NO_AUTO } from "./kit.tsx";
 import { dialogOpen } from "./parts.tsx";
 import { commandKey } from "./platform.ts";
@@ -30,11 +31,12 @@ export function Segmented<K extends string>({ label, options, value, onChange, c
 }
 
 /// A page's search field, which `/` and Cmd/Ctrl+F focus.
-export function FindField({ label, value, onChange }: { label: string; value: string; onChange(text: string): void }) {
+export function FindField({ label, value, onChange, glass = false }: { label: string; value: string; onChange(text: string): void; glass?: boolean }) {
   const field = useRef<HTMLInputElement>(null);
   useSearchKeys(field);
 
-  return <SearchField className="pj-find" aria-label={label} value={value} onChange={onChange}>
+  return <SearchField className={glass ? "pj-find glass" : "pj-find"} aria-label={label} value={value} onChange={onChange}>
+    {glass && <Icon name="find" size={13}/>}
     <Input ref={field} placeholder={label} {...NO_AUTO}/>
     {!value && <kbd className="pj-find-key" aria-hidden="true">/</kbd>}
   </SearchField>;

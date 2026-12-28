@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { plural } from "../../ui/format.ts";
 import { machineDisk, machineDot, type MachineCard, type MacRow } from "../../parts/machines/machine-state.ts";
-import { Button } from "../../ui/kit.tsx";
+import { Button, useMobileLayout } from "../../ui/kit.tsx";
 import { HazeArt } from "../../ui/painted-art.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
@@ -28,19 +28,24 @@ interface HomeShellProps {
 
 export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailable, offline, lowDisk, content, tabs, selected, open, tools }: HomeShellProps) {
   const capabilities = useBuildCapabilities();
-  return <>
-    <HazeArt />
-    {machines && <div className="cc-mstrip">{machines.map(machine => {
+  const mobile = useMobileLayout();
+  const strip = machines && <div className="cc-mstrip">{machines.map(machine => {
       const disk = machineDisk(machine).text;
       const now = machine.online ? (machine.companion ? "companion" : machine.can_host === false ? "controller" : machine.agents ? plural(machine.agents, "agent", "agents") : "idle") : machine.connecting ? "connecting" : "offline";
       const dot = machineDot(machine);
       return <button key={machine.id} type="button" className={`m${machine.online ? "" : " off"}`} onClick={() => jump(`m-${machine.id}`)} onContextMenu={event => menu(machine, event.nativeEvent)}><span className={dot.className} title={dot.title} /><b>{machine.name}</b><span>{disk === "–" || machine.connecting ? now : `${now} · ${disk}`}</span></button>;
-    })}{capabilities.local_host && mac && <div className="m off" title={`${mac.name}: ${mac.title}`}><span className="ddot off" /><b>{mac.name}</b><span className={mac.bad ? "bad" : ""}>{mac.state}</span>{mac.action && <Button look="quiet" small onClick={event => { event.stopPropagation(); useMac(); }}>{mac.action}</Button>}</div>}</div>}
+    })}{capabilities.local_host && mac && <div className="m off" title={`${mac.name}: ${mac.title}`}><span className="ddot off" /><b>{mac.name}</b><span className={mac.bad ? "bad" : ""}>{mac.state}</span>{mac.action && <Button look="quiet" small onClick={event => { event.stopPropagation(); useMac(); }}>{mac.action}</Button>}</div>}</div>;
+
+  return <>
+    <HazeArt />
+    {/* A phone has the machines over the tabs, a computer in the tabs' row. */}
+    {mobile && strip}
     <div className="cc-tabbar">
       <div className="cc-tabs" role="tablist">{tabs.map(tab =>
         <button key={tab.key} type="button" role="tab" aria-selected={tab.key === selected} onClick={() => open(tab.key)}>
           {tab.label}{!!tab.count && <span className="n">{tab.count}</span>}
         </button>)}</div>
+      {!mobile && strip}
       {tools}
     </div>
     {error && <div className="cc-note"><span className="ddot bad" /><span className="cc-err">Could not refresh: {error}</span></div>}

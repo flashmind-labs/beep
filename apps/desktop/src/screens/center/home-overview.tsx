@@ -4,7 +4,7 @@ import { closeSession, sessionVisible, visibleRunning } from "../../stores/agent
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { moveLabel } from "../../stores/agents/move-store.ts";
 import { runningLineAt } from "../../stores/agents/place.ts";
-import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
+import { agentName, byRecent, projectOf, runningActiveSince, runningKey, runningLine, sessionRuns, shortAge, type RunningAgent } from "../../stores/agents/running-state.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { Board, Card, CardRow, type BoardCard, type CardAction } from "./lanes-view.tsx";
 import { LANES, STRETCHES, byLane, endedToday, laneOf, stretchOf, type Stretch } from "../../stores/center/lanes-state.ts";
@@ -31,14 +31,14 @@ import { formatAgo, linkified, reason } from "../../ui/format.ts";
 import { isMobile } from "../../ui/platform.ts";
 import { conflicted, invoke, openUrl, hostName } from "../../ui/tauri.ts";
 import { machinesReach } from "../../parts/machines/machine-state.ts";
-import { Button, ChipToggle, EmptyPanel, IconButton, LineCounts, LineRow, NO_AUTO, onRowKey, ProjectColumns, type ProjectGroup, Section, SectionHead, Spinner, WindowMark, workLine } from "../../ui/kit.tsx";
+import { Button, ChipToggle, EmptyPanel, IconButton, LineCounts, LineRow, NO_AUTO, onRowKey, ProjectColumns, type ProjectGroup, Section, SectionHead, Spinner, useMobileLayout, WindowMark, workLine } from "../../ui/kit.tsx";
 import { useRichHtml } from "../../ui/openui.tsx";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { setHeroCard, withMove } from "../../ui/motion.ts";
 import { dialogOpen } from "../../ui/parts.tsx";
 import { PaintedEmpty } from "../../ui/painted-art.tsx";
-import { RunningStatus } from "../project/split-view.tsx";
+import { runningDoing, RunningStatus } from "../project/split-view.tsx";
 import { sessions } from "../../stores/agents/sessions.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { inviteCard, useInvites } from "../project/teamjoin.tsx";
@@ -50,7 +50,9 @@ function runningStatus(row: RunningAgent, home: HomeView, doing: boolean) {
   const moving = moveLabel(row);
   // Shown as last seen until its machine answers.
   const waiting = !!home.machines?.some(m => m.id === row.machine_id && m.connecting);
-  return { foot: waiting ? <span className="cc-wait">connecting</span> : <RunningStatus row={row} doing={doing}/>, waiting, why: moving?.why ?? null };
+  const note = waiting ? <span className="cc-wait">connecting</span> : null;
+  return { foot: note ?? <RunningStatus row={row} doing={doing}/>, end: note ?? <RunningStatus row={row} compact/>,
+    doing: doing && !waiting ? runningDoing(row) : null, waiting, why: moving?.why ?? null };
 }
 
 /// A project's colour, the same as its dot in the sidebar; null for no listed project.
@@ -68,18 +70,20 @@ function sessionMark(machine: string, session: string, managers: ReadonlySet<str
 }
 
 /// What waits on the user: agents' questions, pull requests, sync conflicts.
-function needsCards(home: HomeView, managers: ReadonlySet<string>, openWindows: ReadonlySet<string>): BoardCard[] {
+function needsCards(home: HomeView, managers: ReadonlySet<string>, openWindows: ReadonlySet<string>, mobile: boolean): BoardCard[] {
   const cards: BoardCard[] = [];
 
   for (const need of home.needs_you) {
-    const details = needsLine(need);
+    // A computer shows the command apart from the muted line.
+    const command = mobile ? null : need.question.detail;
+    const details = needsLine(command === null ? need : { ...need, question: { ...need.question, detail: null } });
     const open = () => openAsking(need);
     const asks = home.running?.find(row => row.machine_id === need.machine_id && row.id === need.session);
     const project = asks ? sessionProject(asks, home) : null;
     cards.push({
       project, color: projectColor(project), otherWindow: !!project && openWindows.has(project),
       key: runningKey({ machine_id: need.machine_id, id: need.session }), lane: "needs", session: true, mark: sessionMark(need.machine_id, need.session, managers),
-      lead: <HarnessIcon agent={need.agent} />, title: details.title, sub: [project, details.sub].filter(Boolean).join(" · "), foot: null,
+      lead: <HarnessIcon agent={need.agent} />, title: details.title, sub: [project, details.sub].filter(Boolean).join(" · "), command, foot: null,
       // A question answered in words, with nothing to allow, is answered in its chat.
       action: need.question.options.some(option => option.allow) ? { kind: "answer", question: need.question, answer: reply => answerNeed(need, reply) } : { kind: "run", label: "Answer", primary: true, run: open },
       dim: false, theirs: false, hint: null, open, menu: null,
@@ -140,7 +144,7 @@ function runningCards(home: HomeView, managers: ReadonlySet<string>, view: "home
     // A finished turn can be closed from its lane's card, so Ready to review empties.
     const close = () => { closeAsking(row, () => closeSession(row)).catch(error => console.warn("close:", error)); };
     return { key: runningKey(row), lane, project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: row, mark: sessionMark(row.machine_id, row.id, managers), lead: <HarnessIcon agent={row.agent} />,
-      title, sub, foot: status.foot, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
+      title, sub, foot: status.foot, end: status.end, doing: status.doing, action: lane === "review" && !grouped ? { kind: "close", run: close } as const : null, dim: status.waiting, theirs: false, hint: status.why,
       open: () => openFromMain({ view: "pane", arg: { agent: row } }, null),
       menu: event => { void sessionMenu(event, row, s => go("pane", { agent: s })); } };
   });
@@ -163,7 +167,7 @@ function boardCards(home: HomeView, needs: BoardCard[], running: BoardCard[], ma
     if (shown.has(key)) continue;
     const { title, sub } = runningLine(session, projects);
     const project = sessionProject(session, home);
-    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: session, mark: sessionMark(session.machine_id, session.id, managers), lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"),
+    cards.push({ key, lane: "done", project, color: projectColor(project), otherWindow: !!project && openWindows.has(project), session: true, chat: session, mark: sessionMark(session.machine_id, session.id, managers), lead: <HarnessIcon agent={session.agent} />, title, sub, foot: formatAgo(session.last_activity, "since"), end: shortAge(session.last_activity),
       action: null, dim: false, theirs: false, hint: null, open: () => openFromMain({ view: "pane", arg: { agent: { kind: "agent", ...session } } }, null), menu: null });
   }
 
@@ -183,7 +187,8 @@ export function HomeOverview({ home, review }: { home: HomeView; review: boolean
   const managers = new Set(sessions.filter(s => isManagerChat(s, home.projects || [])).map(runningKey));
   const openWindows = useOpenProjectWindows();
   const invites = useInvites();
-  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, managers, openWindows)], runningCards(home, managers, "home", openWindows), managers, openWindows);
+  const mobile = useMobileLayout();
+  const cards = boardCards(home, [...invites.map(inviteCard), ...needsCards(home, managers, openWindows, mobile)], runningCards(home, managers, "home", openWindows), managers, openWindows);
   // The review is of the open sessions: the ended ones are in the lanes.
   const queue = cards.filter(card => card.lane === "needs"), lanes = cards.filter(card => card.lane !== "needs" && !(review && card.lane === "done"));
 
@@ -248,8 +253,9 @@ function Review({ cards, rows }: { cards: readonly BoardCard[]; rows: ReadonlyMa
   const toggleExpand = () => setExpanded(on => !on);
   const collapse = () => setExpanded(false);
   useReviewKeys(step, expanded, toggleExpand, collapse);
+  const mobile = useMobileLayout();
 
-  const running = !!lanes.working.length && <div><SectionHead title="Running" count={lanes.working.length}/><div className="bd-runs">{lanes.working.map(card => <Card key={card.key} card={card} open={() => open(card)}/>)}</div></div>;
+  const running = !!lanes.working.length && <div><SectionHead title="Running" count={lanes.working.length}/><div className="bd-runs">{lanes.working.map(card => <Card key={card.key} card={card} mobile={mobile} open={() => open(card)}/>)}</div></div>;
   if (!inHand) return running;
   const stretches = order === "oldest" ? [...STRETCHES].reverse() : STRETCHES;
   // The stretch of the session in hand stays open until the user folds it.

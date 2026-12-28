@@ -1,12 +1,13 @@
 // Shared command-center building blocks. Each one draws the exact markup the
 // views wrote by hand (`cc-sec`, `cc-panel cc-empty`, `cc-line`, `chip`,
 // `dspin`), so a view can switch to it without a visible change.
-import { Children, cloneElement, isValidElement, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
+import { Children, cloneElement, isValidElement, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import parse from "html-react-parser";
 import { copy } from "./clipboard.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import type { DropdownProps } from "./dropdown.tsx";
 import { spoken } from "./format.ts";
+import { isMobile } from "./platform.ts";
 
 const LoadedDropdown = lazy(() => import("./dropdown.tsx").then(({ Dropdown }) => ({ default: Dropdown<string> })));
 
@@ -101,6 +102,16 @@ export function SheetHead({ title, children }: { title: ReactNode; children?: Re
 /// Grey bars while a list loads, one per width in percent.
 export function SkeletonRows({ widths }: { widths: readonly number[] }) {
   return <div className="dskel-rows">{widths.map(width => <div className="dskel" key={width} style={{ width: `${width}%` }} />)}</div>;
+}
+
+const onResize = (changed: () => void) => {
+  window.addEventListener("resize", changed);
+  return () => window.removeEventListener("resize", changed);
+};
+
+/// Whether the phone layout applies, for markup that differs there. A window resize can change it.
+export function useMobileLayout() {
+  return useSyncExternalStore(onResize, isMobile);
 }
 
 /// Marks a row, card or button that opens in an already-open project window.

@@ -62,14 +62,18 @@ function Label({ label, filter, button = false }: { label: string; filter: Label
   return button ? <button type="button" className={cls} onClick={pick}>{label}</button> : <i className={cls} onClick={pick}>{label}</i>;
 }
 
-/// `doing` names what a working agent is doing, when it says, in place of the time.
-export function RunningStatus({ row, doing = false }: { row: RunningAgent; doing?: boolean }) {
+/// What a working session does now; null while it moves, closes or asks.
+export const runningDoing = (row: RunningAgent) => sessionRuns(row) && row.status !== "asking" && !moveLabel(row) && !closingNote(row) ? row.doing : null;
+
+/// `doing` names what a working agent is doing, when it says, in place of the time. `compact` is a
+/// card's head: a spinner alone while it works, else the age without "ago".
+export function RunningStatus({ row, doing = false, compact = false }: { row: RunningAgent; doing?: boolean; compact?: boolean }) {
   const moving = moveLabel(row), closing = closingNote(row);
   if (moving) return <span className={`chip ${moving.chip === "Moving" ? "run" : "bad"}`}>{moving.chip}</span>;
   if (closing) return closing;
   if (row.status === "asking") return <span className="chip wait">needs you</span>;
-  if (sessionRuns(row)) return <span className="cc-running"><Spinner dot label={row.status === "starting" ? "Starting" : "Working"} />{doing && row.doing ? <span className="doing">{row.doing}</span> : runningWhen(row)}</span>;
-  return runningWhen(row);
+  if (sessionRuns(row)) return <span className="cc-running"><Spinner dot label={row.status === "starting" ? "Starting" : "Working"} />{compact ? null : doing && row.doing ? <span className="doing">{row.doing}</span> : runningWhen(row)}</span>;
+  return compact ? runningWhen(row).replace(/ ago$/, "") : runningWhen(row);
 }
 
 /// A project's sessions in place of the sidebar while one of them shows. Its head mirrors the
