@@ -23,6 +23,8 @@ pub(super) enum FromPage {
     },
     /// `[4]`: is the connection alive? Answered with `[6]`.
     Ping,
+    /// `[5]`: the page unloads.
+    Leave,
 }
 
 fn string(bytes: &mut &[u8]) -> Result<String> {
@@ -45,6 +47,7 @@ pub(super) fn read(mut bytes: &[u8]) -> Result<FromPage> {
             args: string(bytes)?,
         },
         (4, 1) => FromPage::Ping,
+        (5, 1) => FromPage::Leave,
         (1, 2) => FromPage::Shown(decode::read_bool(bytes).context("no flag")?),
         (2, 2) => FromPage::Ack(decode::read_int(bytes).context("no seq")?),
         (3, 3) => {

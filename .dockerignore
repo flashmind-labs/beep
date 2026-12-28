@@ -32,6 +32,8 @@ apps/diagrams/assets/mermaid.min.js
 apps/diagrams/assets/*LICENSE*
 !plugins/examples/
 plugins/examples/.*
+!plugins/skins/
+plugins/skins/**/.*
 !deploy/web/entrypoint.sh
 !deploy/entrypoint.sh
 !deploy/node-entrypoint.sh

@@ -3,6 +3,7 @@
 
 pub(crate) mod add;
 pub(crate) mod devices;
+#[cfg(desktop)]
 pub(crate) mod forwards;
 pub mod list;
 #[cfg(desktop)]

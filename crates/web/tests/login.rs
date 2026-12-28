@@ -57,6 +57,10 @@ async fn every_answer_has_its_headers() {
         );
         assert_eq!(answer.headers["x-content-type-options"], "nosniff");
         assert_eq!(answer.headers["referrer-policy"], "no-referrer");
+        assert_eq!(
+            answer.headers["permissions-policy"],
+            "microphone=(self), camera=(), geolocation=(), display-capture=()"
+        );
     }
     // The app frames its own diagram page.
     let diagrams = test.get("/diagrams/index.html", "").await;

@@ -147,6 +147,11 @@ test("a page asks a quiet connection whether it lives, and gives up a dead one",
   sockets[0]!.greet();
   const pings = () => sockets[0]!.sent.filter(frame => frame[0] === 4).length;
 
+  // Only a page that really unloads says so.
+  bridge.pageHidden({ persisted: true });
+  bridge.pageHidden({ persisted: false });
+  assert.deepEqual(sockets[0]!.sent.filter(frame => frame[0] === 5), [[5]]);
+
   bridge.online();
   assert.equal(pings(), 1);
   sockets[0]!.say(6);

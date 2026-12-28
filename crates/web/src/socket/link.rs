@@ -19,6 +19,8 @@ pub struct Backend {
     pub run: fn(&str, Call) -> Ran,
     /// Ends all a gone page held.
     pub closed: fn(&App, &str),
+    /// Ends what needs the page's connection, when that goes.
+    pub left: fn(&App, &str),
     /// The labels of the pages a person looks at.
     pub looking: watch::Sender<Vec<String>>,
 }

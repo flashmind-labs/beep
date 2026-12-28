@@ -398,6 +398,11 @@ export function createBridge(browser: Browser) {
     else still();
   }
 
+  /// Says that the page unloads. One the browser keeps to come back to says nothing.
+  function pageHidden(event: { persisted: boolean }) {
+    if (!event.persisted && attached) send([5]);
+  }
+
   const inTab = windowCommands(browser.hash(), browser.open);
 
   function invoke(name: string, args?: Record<string, unknown>): Promise<unknown> {
@@ -503,6 +508,7 @@ export function createBridge(browser: Browser) {
     drop,
     online,
     shownChanged,
+    pageHidden,
   };
 }
 
@@ -689,6 +695,7 @@ async function boot() {
   document.addEventListener("visibilitychange", bridge.shownChanged);
   window.addEventListener("offline", bridge.drop);
   window.addEventListener("online", bridge.online);
+  window.addEventListener("pagehide", bridge.pageHidden);
   bridge.connect();
 
   const kept = take();

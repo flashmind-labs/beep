@@ -27,6 +27,8 @@ pub(crate) fn capabilities() -> Capabilities {
         plugins: cfg!(desktop),
         forwards: cfg!(desktop),
         app_window: true,
+        own_window: false,
+        notices: false,
         // The phone app keeps what it has, though it has no dictation.
         voice: true,
         reports: true,

@@ -34,13 +34,6 @@ pub async fn machine_forward_port(
     machine_id: String,
     port: u16,
 ) -> Result<u16> {
-    // A phone app is suspended once the browser comes up, and its listener with it.
-    if cfg!(mobile) {
-        return Err(DesktopError::BadRequest(
-            "Open another machine's ports from a desktop.".into(),
-        ));
-    }
-
     let machine = fleet.member(&machine_id).ok_or(DesktopError::NotInMesh)?;
     if machine == fleet.id() {
         return Ok(port);

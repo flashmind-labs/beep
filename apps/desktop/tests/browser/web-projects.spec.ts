@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
-const capabilities = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true, assistants: true, auto_projects: true };
+const capabilities = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, own_window: false, notices: false, voice: false, reports: false, login_sessions: true, assistants: true, auto_projects: true };
 const projects = [{ name: "example/elsewhere", url: "", machine_id: "gpu-box", machine_name: "gpu-box", folder: "/srv/elsewhere", cloned: true }];
 const state = { automatic: true, adding: null, waiting: {} };
 const open = async (page: Page, responses: Record<string, unknown> = {}) => {

@@ -241,6 +241,10 @@ fn assert_sandboxed(headers: &HeaderMap) {
     }
     assert_eq!(header_of(headers, "x-content-type-options"), "nosniff");
     assert_eq!(header_of(headers, "referrer-policy"), "no-referrer");
+    assert_eq!(
+        header_of(headers, "permissions-policy"),
+        "microphone=(), camera=(), geolocation=(), display-capture=()"
+    );
     assert!(!header_of(headers, "cross-origin-resource-policy").is_empty());
     assert!(headers.get(header::SET_COOKIE).is_none());
 }

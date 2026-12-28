@@ -79,6 +79,10 @@ interface BuildCapabilities {
   /// The page is a window of the app, not a tab of a browser: every shortcut and the zoom are
   /// the app's, and the app updates itself.
   app_window: boolean;
+  /// The page has a window of its own: an installed web app.
+  own_window: boolean;
+  /// The browser can show notifications.
+  notices: boolean;
   /// Dictation and live voice.
   voice: boolean;
   /// Reports of a problem, with the app's logs.
@@ -95,7 +99,7 @@ const NO_CAPABILITIES: BuildCapabilities = {
   local_host: false, metrics_recording: false, autostart: false,
   image_clipboard: false, desktop_control: false, option_taps: false,
   native_files: false, syncthing: false, plugins: false, forwards: false,
-  app_window: true, voice: false, reports: false, login_sessions: false, assistants: false, auto_projects: false,
+  app_window: true, own_window: false, notices: false, voice: false, reports: false, login_sessions: false, assistants: false, auto_projects: false,
 };
 
 function capabilitiesFrom(value: unknown): BuildCapabilities {
@@ -111,6 +115,8 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     || !("plugins" in value) || typeof value.plugins !== "boolean"
     || !("forwards" in value) || typeof value.forwards !== "boolean"
     || !("app_window" in value) || typeof value.app_window !== "boolean"
+    || !("own_window" in value) || typeof value.own_window !== "boolean"
+    || !("notices" in value) || typeof value.notices !== "boolean"
     || !("voice" in value) || typeof value.voice !== "boolean"
     || !("reports" in value) || typeof value.reports !== "boolean"
     || !("login_sessions" in value) || typeof value.login_sessions !== "boolean"
@@ -125,6 +131,7 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     desktop_control: value.desktop_control, option_taps: value.option_taps,
     native_files: value.native_files, syncthing: value.syncthing,
     plugins: value.plugins, forwards: value.forwards, app_window: value.app_window,
+    own_window: value.own_window, notices: value.notices,
     voice: value.voice, reports: value.reports, login_sessions: value.login_sessions, assistants: value.assistants, auto_projects: value.auto_projects,
   };
 }

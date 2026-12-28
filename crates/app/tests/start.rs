@@ -42,6 +42,8 @@ fn parts() -> Parts {
             plugins: false,
             forwards: false,
             app_window: false,
+            own_window: false,
+            notices: false,
             voice: false,
             reports: false,
             login_sessions: false,

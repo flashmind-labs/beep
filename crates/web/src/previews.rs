@@ -155,6 +155,10 @@ async fn closed(mut response: Response) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_static("microphone=(), camera=(), geolocation=(), display-capture=()"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
     response

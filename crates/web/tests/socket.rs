@@ -66,6 +66,15 @@ async fn a_call_lost_with_the_socket_runs_once() {
 
     assert_eq!(first.json(), 1);
     assert_eq!(second.json(), 2);
+
+    // The backend heard of both lost connections. It hears too of a page that says it
+    // unloads, and of one whose new connection comes before the old one is seen to go.
+    let left = || test.noted.left.lock().expect("noted").len();
+    until(|| left() == 2).await;
+    send(&mut page.socket, &(5,)).await;
+    until(|| left() == 3).await;
+    let _next = test.return_to(&session, Some(&label), 0).await;
+    until(|| left() == 4).await;
 }
 
 #[tokio::test]

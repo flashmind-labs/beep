@@ -186,20 +186,26 @@ RUN set -eu; \
         *) echo "There is no beep-web for $TARGETARCH." >&2; exit 1 ;; \
     esac; \
     echo "export TRIPLE=$triple" >/cross.env; \
+    packages="g++ cmake ninja-build"; \
     if [ "$TARGETARCH" != "$BUILDARCH" ]; then \
-        apt-get update; \
-        apt-get install -y --no-install-recommends "gcc-$cross-linux-gnu" "libc6-dev-$libc-cross"; \
-        rm -rf /var/lib/apt/lists/*; \
+        gnu="${triple%%-*}-linux-gnu"; \
+        packages="$packages gcc-$cross-linux-gnu g++-$cross-linux-gnu libc6-dev-$libc-cross"; \
         rustup target add "$triple"; \
         upper=$(echo "$triple" | tr 'a-z-' 'A-Z_'); \
         lower=$(echo "$triple" | tr '-' '_'); \
-        echo "export CARGO_TARGET_${upper}_LINKER=$cross-linux-gnu-gcc CC_${lower}=$cross-linux-gnu-gcc" >>/cross.env; \
-    fi
+        echo "export CARGO_TARGET_${upper}_LINKER=$gnu-gcc CC_${lower}=$gnu-gcc CXX_${lower}=$gnu-g++" >>/cross.env; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $packages; \
+    rm -rf /var/lib/apt/lists/*
+# The image must run on CPUs older than the build machine's.
+ENV TRANSCRIBE_CMAKE_ARGS=-DGGML_NATIVE=OFF
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY patches patches
 COPY crates crates
 COPY apps/desktop/src-tauri apps/desktop/src-tauri
+COPY plugins plugins
 ARG JOBS
 # The package alone, in a target folder no test build shares.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \

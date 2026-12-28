@@ -106,11 +106,11 @@ fn unmanaged_by<Types, Function: Parameters<Types>>(
 
 /// Defines `known`, `run` and `unmanaged` over the listed commands: each entry is a path and its
 /// parameter names. An entry without `async` runs inline, in the order its caller
-/// sent it.
+/// sent it. `#[cfg(...)]` on the line above an entry leaves the command out of a build.
 macro_rules! commands {
-    ($($($path:ident)::+ ($($arg:ident),*) $($later:ident)?),* $(,)?) => {
+    ($($(#[cfg($cfg:meta)])? $($path:ident)::+ ($($arg:ident),*) $($later:ident)?),* $(,)?) => {
         pub fn known(name: &str) -> bool {
-            [$(commands!(@name $($path)+)),*].contains(&name)
+            [$($(#[cfg($cfg)])? commands!(@name $($path)+)),*].contains(&name)
         }
 
         /// Each state a command takes that `app` does not hold, as `command: type`. None
@@ -119,9 +119,12 @@ macro_rules! commands {
             let mut missing = Vec::new();
 
             $(
-                let name = commands!(@name $($path)+);
-                let states = unmanaged_by(&$($path)::+, app);
-                missing.extend(states.into_iter().map(|state| format!("{name}: {state}")));
+                $(#[cfg($cfg)])?
+                {
+                    let name = commands!(@name $($path)+);
+                    let states = unmanaged_by(&$($path)::+, app);
+                    missing.extend(states.into_iter().map(|state| format!("{name}: {state}")));
+                }
             )*
 
             missing
@@ -130,14 +133,17 @@ macro_rules! commands {
         /// Runs command `name`, which `known` answers for.
         pub fn run(name: &str, call: Call) -> Ran {
             $(
-                if name == commands!(@name $($path)+) {
-                    $(
-                        let $arg = match FromCall::from_call(&call, stringify!($arg)) {
-                            Ok(value) => value,
-                            Err(e) => return refused(name, e),
-                        };
-                    )*
-                    return commands!(@run [$($later)?] $($path)::+ ($($arg),*));
+                $(#[cfg($cfg)])?
+                {
+                    if name == commands!(@name $($path)+) {
+                        $(
+                            let $arg = match FromCall::from_call(&call, stringify!($arg)) {
+                                Ok(value) => value,
+                                Err(e) => return refused(name, e),
+                            };
+                        )*
+                        return commands!(@run [$($later)?] $($path)::+ ($($arg),*));
+                    }
                 }
             )*
 
@@ -220,6 +226,7 @@ commands! {
     settings::skill_sync::tool_updates_set(fleet, enabled) async,
     settings::app::mac_control(app, prefs, machine, fleet),
     settings::app::set_mac_control(app, prefs, machine, fleet, enabled),
+    #[cfg(desktop)]
     machines::forwards::machine_forward_port(fleet, forwards, machine_id, port) async,
     machines::add::mesh_join(fleet, capabilities, ticket) async,
     machines::add::mesh_invite(fleet, tickets, kind, temporary, phone, companion) async,

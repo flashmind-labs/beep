@@ -269,6 +269,10 @@ pub struct Capabilities {
     /// The page is a window of the app, not a tab of a browser: every shortcut and the zoom
     /// are the app's, and the app updates itself.
     pub app_window: bool,
+    /// The page has a window of its own: an installed web app.
+    pub own_window: bool,
+    /// The browser can show notifications.
+    pub notices: bool,
     /// Dictation and live voice.
     pub voice: bool,
     /// Reports of a problem, with the app's logs.

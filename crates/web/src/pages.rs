@@ -188,6 +188,12 @@ fn secured(mut response: Response, framed: bool) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_static(
+            "microphone=(self), camera=(), geolocation=(), display-capture=()",
+        ),
+    );
     headers
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));

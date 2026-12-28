@@ -56,6 +56,8 @@ const CAPABILITIES: Capabilities = Capabilities {
     plugins: false,
     forwards: false,
     app_window: false,
+    own_window: false,
+    notices: false,
     voice: false,
     reports: false,
     login_sessions: true,
@@ -291,6 +293,7 @@ pub(crate) async fn start(
         app,
         run,
         closed: beep_app::closed,
+        left: beep_app::left,
         looking,
     };
 

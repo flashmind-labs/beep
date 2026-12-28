@@ -101,6 +101,7 @@ impl Pages {
                     && page.conn.as_ref().is_some_and(|own| own.id == conn)
                 {
                     page.detach();
+                    self.left(&label);
                     self.note_use(&label);
                     self.publish_looking();
                 }
@@ -166,6 +167,10 @@ impl Pages {
                 }
             },
         };
+        // A new connection can come before the server saw the old one go.
+        if self.pages.get(&label)?.conn.is_some() {
+            self.left(&label);
+        }
         let page = self.pages.get_mut(&label)?;
         page.attach(conn, &label, was_there, received);
         self.note_use(&label);
@@ -218,8 +223,13 @@ impl Pages {
                 }
                 self.publish_looking();
             }
+            FromPage::Leave => self.left(label),
             FromPage::Hello { .. } | FromPage::Ping => {}
         }
+    }
+
+    fn left(&self, label: &str) {
+        (self.backend.left)(&self.backend.app, label);
     }
 
     /// Notes that the page's session is in use, and ends it if it turns out to be over.

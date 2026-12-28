@@ -47,4 +47,4 @@ pub use host::{
     Answer, App, Body, Buttons, Call, Capabilities, Channel, ChannelMaker, Dirs, FromCall,
     HostEvent, HostFacts, Notice, OpenTarget, Reply, Sink, State, View, WaitingRow,
 };
-pub use start::{Parts, Running, closed, prepare, reloaded, start};
+pub use start::{Parts, Running, closed, left, prepare, reloaded, start};

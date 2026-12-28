@@ -45,6 +45,8 @@ const LIMIT: Duration = Duration::from_secs(20);
 pub struct Noted {
     pub runs: AtomicUsize,
     pub closed: Mutex<Vec<String>>,
+    /// The pages whose connection went, once each time.
+    pub left: Mutex<Vec<String>>,
     /// Pieces a `gated` stream sent.
     pub sent: AtomicUsize,
     /// The values of `queue` calls, in the order they got in.
@@ -104,6 +106,15 @@ fn run(name: &str, call: Call) -> Ran {
         }
         _ => beep_web::run(name, call),
     }
+}
+
+fn left(app: &App, label: &str) {
+    beep_app::left(app, label);
+    app.state::<Arc<Noted>>()
+        .left
+        .lock()
+        .expect("noted")
+        .push(label.to_owned());
 }
 
 fn closed(app: &App, label: &str) {
@@ -194,6 +205,7 @@ pub async fn server_limited(url: Option<&str>, allow_http: bool, limits: Limits)
         app: app.clone(),
         run,
         closed,
+        left,
         looking: looked,
     };
     let config = Config {

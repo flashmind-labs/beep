@@ -221,6 +221,8 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     app.manage(machine);
     app.manage(machines::list::MachineLists::default());
     app.manage(machines::add::Tickets::default());
+    // A phone app is suspended once the browser comes up, and a forward's listener with it.
+    #[cfg(desktop)]
     app.manage(machines::forwards::Forwards::default());
     app.manage(agents::files_live::FilesLive::default());
 
@@ -319,6 +321,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
 /// devices and runs. Both hosts call it: when a window is destroyed on the desktop, and when a
 /// page is gone on the web. Before `start` has returned it ends what there is.
 pub fn closed(app: &App, label: &str) {
+    left(app, label);
     app.close_view(label);
 
     if let Some(shown) = app.try_state::<agents::kept_transcripts::AgentsShown>() {
@@ -353,6 +356,12 @@ pub fn closed(app: &App, label: &str) {
         on_screen.clear(label);
     }
 }
+
+/// View `label` lost its connection, so what needs someone on the other end stops, such as a
+/// microphone. The view may come back with all else it holds. The web calls it when a page's
+/// socket goes or the page says it unloads, and `closed` calls it on both hosts. It can run
+/// more than once for a view.
+pub fn left(_app: &App, _label: &str) {}
 
 /// The page in window `label` started to load again, so what the page before it was still
 /// doing for the backend will not end. A desktop calls it at each load.
