@@ -166,7 +166,7 @@ body:not(.mobile) .dhead.ag-head .tt .aglocation:not(:has(.aghere > *)) { overfl
 body:not(.mobile) .ag-head .aglocation #aghere:not(:has(*)) { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis }
 /* A header too narrow for what it holds on one line puts the project under the title. */
 @container aghead (max-width: 500px) {
-  body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .tt { display: grid; min-width: 10em; gap: 0; line-height: 16px }
+  body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .tt { display: grid; min-width: 6em; gap: 0; line-height: 16px }
   body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .tt > b { order: -1 }
   body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .agsep { display: none }
 }
