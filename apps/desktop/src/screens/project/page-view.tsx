@@ -1,6 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, type ReactElement } from "react";
 import { Icon } from "../../ui/icons.tsx";
-import { Spinner } from "../../ui/kit.tsx";
+import { Button, Spinner } from "../../ui/kit.tsx";
 import { PaintedEmpty } from "../../ui/painted-art.tsx";
 import type { Freshness } from "../../ui/pagecache.ts";
 
@@ -62,7 +62,7 @@ export function NoProjects({ add }: { add: () => void }) {
   return <PaintedEmpty>
     <b>No projects yet</b>
     <span>Choose a folder, clone a repository or start a new one.</span>
-    <button type="button" className="pri" onClick={add}><Icon name="plus"/> Add a project</button>
+    <Button look="primary" small onClick={add}><Icon name="plus"/> Add a project</Button>
   </PaintedEmpty>;
 }
 
