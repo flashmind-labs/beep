@@ -308,9 +308,19 @@ The container keeps its copy of your projects.
 ## Limits
 
 - One owner: one password, no other users.
-- The web version has no plugins, Syncthing, port forwarding, desktop control or
-  autostart.
-- A saved file is a download. A folder, or several files at once, downloads as one
-  zip.
+- The page is the desktop app's, dictation, live voice, plugins and problem reports
+  included. Plugins run in the container. A voice session is a panel in the page.
+- The web version has no Syncthing, port forwarding, screen control, start at
+  login, Option twice, window materials, tray, quick bar, global hotkey,
+  self-update or developer mode. The browser's own zoom is the zoom.
+- A saved file is a download. A folder, or several files at once, downloads as
+  one zip. You cannot choose the save folder, show a file in Finder or open it
+  in its app.
+- **Open in** Zed, VS Code or Cursor is on a project's page, for folders on other
+  machines, over SSH from your computer.
+- A browser tab keeps some shortcuts for itself. Install the page as an app for
+  more of them, its own window and a badge.
+- The microphone, notifications, installing and copying a picture need HTTPS or
+  `localhost`. Notifications arrive while a page of Beep is open.
 - No mesh port is published. Connections that cannot go direct use iroh's
   relays.

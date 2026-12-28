@@ -224,6 +224,8 @@ function apply() {
   syncWindowTheme(system, builtin);
   // macOS swaps between sidebar vibrancy and Liquid Glass / HUD materials for glass skins.
   syncWindowMaterial(builtin);
+  // A browser colours its frame, and an installed app its title bar, from the page's own tag.
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--ink").trim());
 }
 
 /// A plugin skin's tokens: from the plugins once read, and kept for the next launch.
