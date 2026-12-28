@@ -643,7 +643,6 @@ fn stays(entry: &Entry) -> bool {
     let call = entry.tool.as_ref();
 
     tool.running()
-        || asking(entry, &tool)
         || tool.moves()
         || tool.images
         || tool.subagent()
@@ -671,6 +670,22 @@ pub(super) fn stretch(turn: &[Entry], at: usize, level: Detail, end: End) -> Ran
     let end = folds[at..].iter().position(stays);
 
     start.map_or(0, |before| before + 1)..end.map_or(folds.len(), |after| at + after)
+}
+
+/// `turn[at]` asks the user, and no question entry of the session shows what
+/// it asked before the next call or message. Past the end of `turn` nothing
+/// is known, so the call stays: twice is better than never.
+fn only_asks(turn: &[Entry], at: usize) -> bool {
+    let entry = &turn[at];
+
+    asking(entry, &Tool::read(&entry.text))
+        && !turn[at + 1..]
+            .iter()
+            .take_while(|next| !matches!(next.kind, EntryKind::Tool | EntryKind::Agent))
+            .any(|next| {
+                next.kind == EntryKind::Question
+                    && (next.text.starts_with("Asked: ") || next.text.starts_with("Answered: "))
+            })
 }
 
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.
@@ -710,7 +725,7 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     turn.iter()
         .enumerate()
         .map(|(at, entry)| match entry.kind {
-            EntryKind::Tool => Some(at) != last_call && !stays(entry),
+            EntryKind::Tool => Some(at) != last_call && !stays(entry) && !only_asks(turn, at),
             // The thought still arriving is the last entry, with no length.
             EntryKind::Thought => {
                 let live = end == End::Running && at + 1 == turn.len() && entry.ms.is_none();

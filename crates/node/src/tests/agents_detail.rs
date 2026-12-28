@@ -353,6 +353,38 @@ fn a_finished_turn_folds_around_what_stays() {
         );
     }
 
+    // With the session's own question after it, the call folds: once is enough.
+    let shown = |line: &str, end: End| {
+        let turn = [
+            said(User, "go"),
+            said(Agent, "one thing"),
+            asked("Which one?", Some("AskUserQuestion"), json!({})),
+            said(Question, line),
+            said(Agent, "done"),
+        ];
+        let turn = match end {
+            End::Cut { .. } => &turn[..3],
+            End::Running | End::Done => &turn[..],
+        };
+        shape(&project(turn, end, Detail::Turns))
+    };
+    for line in ["Asked: Which one?", "Answered: the first"] {
+        assert_eq!(
+            shown(line, End::Done),
+            ["user", "Turn2", "question", "agent"]
+        );
+    }
+    assert_eq!(
+        shown("Allowed: rm", End::Done),
+        ["user", "agent", "tool", "question", "agent"]
+    );
+    // The entries past a cut page are unknown, so the call stays.
+    let cut = End::Cut {
+        call: true,
+        message: true,
+    };
+    assert_eq!(shown("Asked: Which one?", cut), ["user", "agent", "tool"]);
+
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
         let cut = End::Cut {
             call: false,
