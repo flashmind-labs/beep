@@ -83,7 +83,9 @@ test("a row sent without its body reads it once opened, and a running one is fol
       if (command !== "agent_follow") return invoke<T>(command, args);
       const channel = args.onEvent as { onmessage(value: unknown): void };
       const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
-      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 2, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
+      const push = (rows: unknown[], fingerprint: string) => channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 2, next: rows.length, fingerprint }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries: rows, earlier: 0 }, modes: null, tasks: [] });
+      Reflect.set(window, "push", push);
+      push(entries, "slim");
       return new Promise<never>((_, reject) => { Reflect.set(window, "dropFollow", () => reject(new Error("link dropped"))); });
     };
   }, [{ kind: "user", text: "Check" }, tool("Read notes.md [in_progress]", 7, "Read"), tool("cargo test [completed]", 9, "Bash"), tool("sleep 60 [in_progress]", 11, "Bash")]);
@@ -120,6 +122,15 @@ test("a row sent without its body reads it once opened, and a running one is fol
 
   await row(3).click();
   await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3]]);
+  // What the follow brings shows while the row has focus, which it keeps.
+  const push = (last: unknown, fingerprint: string) => page.evaluate(([entries, fingerprint]) => (Reflect.get(window, "push") as (entries: unknown, fingerprint: unknown) => void)(entries, fingerprint), [[{ kind: "user", text: "Check" }, whole("Read notes.md [completed]\nfirst line of notes", 7, "Read"), whole("cargo test [completed]\nall tests passed", 9, "Bash"), last], fingerprint] as const);
+  await row(3).focus();
+  await row(3).evaluate(element => { element.dataset.identity = "kept"; });
+  await push(whole("sleep 60 [in_progress]\nstill sleeping", 11, "Bash"), "body");
+  await expect(row(3).locator(".call-details")).toContainText("still sleeping");
+  await expect(row(3)).toBeFocused();
+  await expect(row(3)).toHaveAttribute("data-identity", "kept");
+  await push(tool("sleep 60 [in_progress]", 11, "Bash"), "cut");
   await row(3).locator(".vb").click();
   await expect.poll(async () => (await calls("agent_open_running")).map(args => args.at)).toEqual([[3], []]);
   expect(await calls("agent_open")).toHaveLength(3);
@@ -277,8 +288,7 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
   await page.locator('.dcoderen.tool[data-at="6"]').click();
   const linted = [...second.slice(0, -1), tool("make lint [completed]\nlint ok"), { kind: "agent", text: "Lint is clean." }];
   await push("idle", linted);
-  // The focused row held that redraw back.
-  await page.locator("#agmsg").focus();
+  // The row the reader focused takes it at once, and keeps the turn open.
   await expect(body).toContainText("Lint is clean.");
   await expect(body).toContainText("Linting next.");
   await expect(body).not.toContainText("Running the checks.");
@@ -352,15 +362,24 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await expect(body).toContainText("Formatting next.");
   expect(await top('[data-at="8"]')).toBe(read);
 
-  // A body that arrives while the reader is at the bottom keeps them there.
+  // A row opened at the end stays where it is as its body arrives, and new
+  // messages leave it there until the reader is at the end again.
   const last = [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }, { kind: "user", text: "Now test" }, call("make test [completed]", 9)];
   await push("working", last);
   await scroll(20000);
+  const opened = '.dcoderen.tool[data-at="13"]';
   await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 13, entries: [entry] }); window.__navigation.holdNext("agent_open"); }, { kind: "tool", text: `make test [completed]\n${answer.join("\n")}`, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call: 9 } });
-  await page.locator('.dcoderen.tool[data-at="13"]').click();
-  await scroll(20000);
-  await expect.poll(fromBottom).toBe(0);
+  const at = await top(opened);
+  await page.locator(opened).click();
   await page.evaluate(() => window.__navigation.release("agent_open"));
-  await expect(page.locator('.dcoderen.tool[data-at="13"]')).toContainText("Line 39");
+  await expect(page.locator(opened)).toContainText("Line 39");
+  await frames(page, 3);
+  expect(await top(opened)).toBe(at);
+  await push("working", [...last, { kind: "agent", text: "Tests passed." }]);
+  await frames(page, 3);
+  expect(await top(opened)).toBe(at);
+  await scroll(20000);
+  await push("working", [...last, { kind: "agent", text: "Tests passed." }, { kind: "agent", text: answer.join("\n\n") }]);
+  await frames(page, 3);
   await expect.poll(fromBottom).toBe(0);
 });

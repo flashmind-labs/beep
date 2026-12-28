@@ -157,9 +157,9 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   // A log goes to its end as `fillLog` draws it, with one layout.
   if (scroll === "bottom" && !units) pinEnd(b);
   else if (anchor) restoreScroll(b, anchor);
-  // A row opened at the bottom pushes the bottom away: the log follows
-  // new entries again once the reader scrolls back down.
-  if (redraw === "toggle") b.stuck = atBottom(b);
+  // A row opened at the bottom stays where it is, also while its body is on the way: the log
+  // follows new entries again once the reader is at the end.
+  if (redraw === "toggle") b.stuck = atBottom(b) && !b.querySelector(".call-pending[data-loading]");
   fillLog(b, scroll === "bottom");
   drawnRows(b);
   syncJump(b);
@@ -169,13 +169,17 @@ function isEditable(el: Element) {
   return el instanceof HTMLElement && (el.isContentEditable || el.matches("input, textarea, select"));
 }
 
+/// A row of the log and its buttons keep their element, and so focus, as their content changes.
+/// A field, what rendered Markdown holds and the answers to a question do not.
+const keepsFocus = (el: Element) => !isEditable(el) && el.matches(".dcoderlog [data-row], .dcoderlog button:not([data-copy])");
+
 /// Puts the log's html in the page, replacing only the rows that changed.
-/// A poll leaves a row the reader is selecting or editing in place until
-/// released: false then, with that row as it was.
+/// A poll leaves a row the reader is selecting, pressing or typing in, or one whose link or copy
+/// button has focus, in place until released: false then, with that row as it was.
 function showLog(b: HTMLElement, shell: Parameters<typeof showLogShell>[1], units: Unit[] | null, polled: boolean, deferPublish = false) {
   const sel = getSelection(), held: Node[] = [];
   const focused = document.activeElement;
-  if (polled && focused && b.contains(focused) && (!windowBlurred || isEditable(focused))) held.push(focused);
+  if (polled && focused && b.contains(focused) && (isEditable(focused) || !windowBlurred && !keepsFocus(focused))) held.push(focused);
   if (polled && pressed !== null && b.contains(pressed)) held.push(pressed);
   if (polled && sel && (!sel.isCollapsed || (pressed !== null && b.contains(pressed)))) {
     if (sel.anchorNode) held.push(sel.anchorNode);

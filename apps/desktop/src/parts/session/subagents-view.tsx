@@ -20,7 +20,7 @@ export interface SubagentRow {
 
 /// A body not here yet: a spinner while it is read, then what went wrong and a retry.
 export function Pending({ state, retry }: { state: Loading | null; retry: (() => void) | null }) {
-  if (state?.kind !== "failed") return <div className="call-pending" role="status"><Spinner label="Loading the output" /></div>;
+  if (state?.kind !== "failed") return <div className="call-pending" data-loading role="status"><Spinner label="Loading the output" /></div>;
   return <div className="call-pending" role="status"><span>{state.text}</span>{retry && <Button small onClick={event => {
     // The button goes while it reads: focus stays on its row.
     const row = event.currentTarget.closest(".dcoderen.tool") ?? event.currentTarget.closest(".res")?.previousElementSibling;
