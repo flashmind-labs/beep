@@ -8,6 +8,7 @@ import type { AgentEntry, AgentPage, AgentQuestion, AgentRow } from "../../store
 import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { parseTool } from "../../stores/agents/agentlog.ts";
+import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts } from "./agentturns.ts";
 import type { replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
 import type { feed, keptTranscript } from "./session-follow.ts";
 import { transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
@@ -161,7 +162,7 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
       {!page && !error && <div className="dmuted"><Spinner /> Loading session…</div>}
       {error && <div className="derr">{error}</div>}
       {page && !page.entries.length && !question && <EmptyPanel text="No messages yet." />}
-      {page && <OpenUiActionsProvider onAction={writable ? sendAction : null}><div className="dagmain">{page.entries.map((entry, index) => <SplitEntry key={index} entry={entry} />)}</div></OpenUiActionsProvider>}
+      {page && <OpenUiActionsProvider onAction={writable ? sendAction : null}><div className="dagmain">{splitRows(page, active).map(row => row.kind === "entry" ? <SplitEntry key={row.at} entry={row.entry} /> : <div key={`steps:${row.at}`} className="agsplit-tool"><span>{row.line}</span></div>)}</div></OpenUiActionsProvider>}
       {question && <SplitQuestion question={question} busy={answering === question.id} answer={reply => { void answer(question, reply); }} />}
       {page?.error && <div className="derr">{page.error}</div>}
     </div>
@@ -173,6 +174,35 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
       <Button look="primary" small type="submit" aria-label="Send" disabled={sending || !draft.trim()}><Icon name="send" /></Button>
     </form>}
   </div>;
+}
+
+type SplitRow = { kind: "entry"; at: number; entry: AgentEntry } | { kind: "steps"; at: number; line: string };
+
+/// The entries the tab draws. A finished turn's folded steps are one line, as
+/// is each fold in the running one. Nothing opens here.
+function splitRows(page: AgentPage, running: boolean): SplitRow[] {
+  const { entries, earlier } = page;
+  const turns = splitTurns(entries, earlier), last = turns.at(-1);
+  const entry = (at: number): SplitRow => ({ kind: "entry", at, entry: entries[at - earlier] });
+
+  return turns.flatMap(t => {
+    const user = t.user == null ? [] : [entry(t.user)];
+
+    if (running && t === last) {
+      return [...user, ...[...t.steps, ...t.answer].flatMap((at): SplitRow[] => {
+        const fold = entries[at - earlier].fold;
+        if (!fold) return [entry(at)];
+        return [{ kind: "steps", at, line: progressSummary(entries, { ...t, steps: [at] }, earlier) }];
+      })];
+    }
+
+    const { shown, hidden } = foldTurn(entries, t, earlier, new Set(), () => false);
+    const times = entryTimes(entries, t, earlier);
+    const ms = times.start == null || times.end == null ? null : times.end - times.start;
+    const line = [heading("done", ms), turnCounts(entries, t, earlier)].filter(Boolean).join(" · ");
+    const steps: SplitRow[] = hidden.length ? [{ kind: "steps", at: hidden[0], line }] : [];
+    return [...user, ...steps, ...shown.map(entry), ...t.answer.map(entry)];
+  });
 }
 
 function SplitEntry({ entry }: { entry: AgentEntry }) {

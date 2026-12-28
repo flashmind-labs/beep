@@ -21,11 +21,6 @@ export function thoughtRows(entries: LogEntry[], offset = 0) {
   return out;
 }
 
-/// The state every row gets: open when any is closed, else closed.
-export function allOpen(open: boolean[]) {
-  return open.some(o => !o);
-}
-
 /// PageUp and PageDown page the conversation when its composer or log has focus.
 export function pageDirection(e: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "isComposing">, inConversation: boolean) {
   if (!inConversation || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return 0;

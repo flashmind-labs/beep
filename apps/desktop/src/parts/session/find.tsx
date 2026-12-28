@@ -135,6 +135,9 @@ export function openChatFind(chat: ChatSearch) {
     const match = matches[current];
 
     if (match) {
+      // A reveal may draw the log again, which takes it without the marks.
+      observer.disconnect();
+      clearMarks();
       body.stuck = false;
       chat.reveal(match.key);
     }

@@ -5,7 +5,7 @@ import { attachmentPictures, promptAttachments } from "../../stores/agents/promp
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
 import { toolDetails } from "./tool-details.ts";
 import { duration, esc, linkified, money, plural, tokenCount } from "../../ui/format.ts";
-import { beepCall, beepLine, commandOf, diffBlocks, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
+import { beepCall, beepLine, commandOf, diffBlocks, entryTimes, foldTurn, keptSteps, liveThought, onlyNotes, rowParts, runLabel, span, splitTurns, stepLabel, stepOpen, progressSummary, toolKind, toolRuns, turnCounts, turnMark, turnSections, workingTurn, type Turn, type TurnState } from "./agentturns.ts";
 import { cachedCommandHtml } from "../../stores/agents/command-state.ts";
 import { sessionProject } from "../project/sessionproject.ts";
 import { drawPane } from "./media-draw.ts";
@@ -724,8 +724,11 @@ interface TurnMemory {
   starts: Map<number, number>;
   ends: Map<number, number>;
   running: number | null;
-  /// Tool sections opened, by their first entry.
+  /// Tool sections opened, by their first entry, and turns opened: a manager's
+  /// by its key, a finished one's by `turnMark`.
   opened: Set<number>;
+  /// The turns drawn open at the last draw because they worked, by their keys.
+  live: Set<number>;
   /// The thoughts opened to their text.
   thoughts: Set<number>;
   /// The runs of calls opened, by their first call.
@@ -746,7 +749,7 @@ export function turnsOf(session: string) {
     turnMemory.set(session, m);
     return m;
   }
-  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set(), work: null };
+  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, live: new Set(), opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set(), work: null };
   turnMemory.set(session, m);
   while (turnMemory.size > KEPT_TURN_MEMORY) {
     const oldest = turnMemory.keys().next().value;
@@ -779,6 +782,54 @@ function noteTurns(session: string, turns: Turn[], prompt: (t: Turn) => string |
   return m;
 }
 
+/// A turn that worked at the last draw and no longer does folds, unless the
+/// reader opened something in it or has scrolled up into it: then it stays open.
+function noteLive(m: TurnMemory, entries: AgentEntry[], offset: number, turns: Turn[], live: Set<number>) {
+  for (const t of turns) {
+    if (!m.live.has(t.key) || live.has(t.key)) continue;
+    const first = t.user ?? t.key, last = t.answer.at(-1) ?? t.steps.at(-1) ?? first;
+    const within = (at: number) => at >= first && at <= last;
+    const opened = [m.opened, m.thoughts, m.runs, openedSteps()].some(set => [...set].some(within));
+    if (opened || readerIn(t.key)) m.opened.add(turnMark(entries, t, offset));
+  }
+
+  m.live = live;
+}
+
+/// Whether the reader is away from the end with the turn `key` in view.
+function readerIn(key: number) {
+  const b = sessionBody();
+  const el = b?.stuck === false ? b.querySelector<HTMLElement>(`.agturn[data-find-key="t${key}"]`) : null;
+  if (!b || !el) return false;
+
+  const view = b.getBoundingClientRect(), turn = el.getBoundingClientRect();
+  return turn.bottom > view.top && turn.top < view.bottom;
+}
+
+/// Reads what the folds of `ats` stand for, at most 4 at a time, and draws.
+export async function loadFolds(ats: number[]) {
+  const session = AG.open;
+  await Promise.all(ats.map(openAt));
+  if (AG.open === session && ats.length) drawAgentBody(rowInView());
+}
+
+/// Opens the turn of a match Find shows, when the turn folds messages.
+export function openFoundTurn(key: string) {
+  const p = AG.page, o = AG.open;
+  if (!p || !o) return;
+  const t = splitTurns(p.entries, p.earlier).find(t => `t${t.key}` === key), m = turnsOf(o.session);
+  // A turn that works shows its messages.
+  if (!t || m.live.has(t.key)) return;
+
+  const { hidden } = foldTurn(p.entries, t, p.earlier, openedSteps(), () => false);
+  const mark = turnMark(p.entries, t, p.earlier);
+  if (m.opened.has(mark) || !hidden.some(at => { const en = p.entries[at - p.earlier]; return en.kind === "agent" || en.fold?.kind === "Turn"; })) return;
+
+  const keep = rowInView();
+  m.opened.add(mark);
+  drawAgentBody(keep);
+}
+
 /// Where the calls that can still run start. A message sent while the agent
 /// works joins the node's turn. Once that turn ends, what it left unfinished
 /// was stopped. The node says when: its count of ended turns grows. Without an
@@ -803,10 +854,22 @@ export let newestStep: number | null = null;
 /// worked it out; for the Artifacts tab.
 const turnStarts = new Map<number, number>();
 
+/// The row in place of what the fold at `at` stands for, which it reads: a
+/// spinner, then what went wrong and a retry that leaves focus on the heading
+/// `head`.
+function foldRow(at: number, head: number): ActivityRow {
+  if (!opening.get(at)) void openAt(at);
+  return { kind: "steps", id: `fold:${at}`, at, state: opening.get(at), retry: () => {
+    void openAt(at);
+    sessionBody()?.querySelector<HTMLElement>(`.hd[data-turn="${head}"]`)?.focus({ preventScroll: true });
+  } };
+}
+
 /// Rows for `ats` in order: subagents started one after another as one
 /// card, and finished calls of one kind in a row as one line that opens
 /// to them ("Read 6 files"). Adjacent thoughts share one expandable row.
-function rowsOf(p: AgentPage, ats: number[]) {
+/// A fold among them is read, under the heading `head`; with none it draws nothing.
+function rowsOf(p: AgentPage, ats: number[], head: number | null = null) {
   const out: TranscriptRow[] = [];
   let run: number[] = [];
   const isSub = (at: number) => subCall(p.entries[at - p.earlier]);
@@ -819,6 +882,12 @@ function rowsOf(p: AgentPage, ats: number[]) {
     if (p.entries[at - p.earlier].kind === "thought") {
       flush();
       out.push(thoughtRow(mergedThought(p.entries, group, p.earlier), at, liveAt != null && group.includes(liveAt)));
+      continue;
+    }
+
+    if (p.entries[at - p.earlier].fold) {
+      flush();
+      if (head !== null) out.push(foldRow(at, head));
       continue;
     }
 
@@ -1037,6 +1106,9 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const read = toolRead(entry(at));
     return !!read && !read.sub && callRuns(read.parts.status, at) && !backgroundedEntry(at);
   }));
+  /// A turn that works is open: the running one, and one whose calls still run.
+  const works = (t: Turn) => (active && t === lastTurn) || t.steps.some(at => unfinished.includes(at));
+  noteLive(m, p.entries, p.earlier, turns, new Set(turns.filter(works).map(t => t.key)));
   // A reader away from the end of a running manager turn stays in it: it does not fold when it ends.
   if (mlog && lastTurn && active && sessionBody()?.stuck === false) m.opened.add(lastTurn.key);
   const view: ManagerView | null = mlog ? { log: mlog, base, fresh: newLines(mlog, sessionId), runs: turnsOf(sessionId).runs } : null;
@@ -1059,7 +1131,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     }
   }
   liveAt = lastTurn ? liveThought(p.entries, lastTurn, active, p.earlier) : null;
-  return turns.map(t => ({ key: `t${t.key}`, rows: t === lastTurn ? turnRows(t) : keptTurn(t, turnRows(t)), prompt: prompt(t) }));
+  return turns.map(t => ({ key: `t${t.key}`, rows: t === lastTurn ? turnRows(t) : keptTurn(t, turnRows(t)), find: () => turnRows(t, true)(), prompt: prompt(t) }));
 
   /// The rows of a turn before the last: those it had while its entries stay, once none runs.
   function keptTurn(t: Turn, rows: () => TranscriptRow[]): () => readonly TranscriptRow[] {
@@ -1075,7 +1147,8 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     };
   }
 
-  function turnRows(t: Turn): () => TranscriptRow[] {
+  /// With `find` the turn is drawn as if open, and reads nothing.
+  function turnRows(t: Turn, find = false): () => TranscriptRow[] {
     // Notes before the first message are not a turn of work.
     if (onlyNotes(p.entries, t, p.earlier)) return () => t.steps.flatMap(rows);
     const last = t === lastTurn, running = active && last;
@@ -1093,7 +1166,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     if (start != null) turnStarts.set(t.key, start);
     const state: TurnState = !running ? "done" : s.status === "asking" ? "waiting" : "working";
     const ms = start == null ? null : running ? Date.now() - start : end == null ? null : end - start;
-    const works = running || t.steps.some(at => unfinished.includes(at));
+    const open = works(t);
     // The last tool may need to open on failure inside its progress group.
     const lastStep = t.steps.at(-1);
     const latestTool = t.steps.findLast(at => entry(at).kind === "tool");
@@ -1107,33 +1180,17 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const stopping = status === "Stopping" || status === "Taking your message";
     const doing = (!stopping && thought != null ? thoughtLine(entry(thought).text) : "") || status;
     if (running) thinking = liveAt != null || status === "Thinking";
+    // A finished turn folds, but a manager's, which has its own lines.
+    if (!view && !open) return () => [...user(), ...finishedRows(t, find, start, ms)];
     return () => {
-      const log = view ? managerRows(p, t, works || m.opened.has(t.key), { ...view, fresh: running ? view.fresh : new Set() }) : null;
-      const work = log ? log.rows : turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => {
-        if (!section.progress) return rowsOf(p, section.ats);
-        const key = section.ats[0], opened = m.opened.has(key);
-        const group: Turn = { key, user: null, steps: section.ats, answer: [] };
-        const kept = new Set(keptSteps(p.entries, group, p.earlier, openedSteps()));
-        // Keep the latest call in view until the turn ends. A failed last call
-        // stays visible afterwards; manually opened rows already stay in kept.
-        const preview = latestTool != null && section.ats.includes(latestTool)
-          && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null;
-        if (preview != null) kept.add(preview);
-        for (const at of section.ats) if (unfinished.includes(at)) kept.add(at);
-        const folding = section.ats.filter(at => !kept.has(at));
-        const stats = progressSummary(p.entries, group, p.earlier, section.ats.filter(at => !unfinished.includes(at)));
-        const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
-        const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
-        const pictures = seen.map(n => entryPic(n)).join("");
-        const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;
-        const shownRows = rowsOf(p, opened ? section.ats : section.ats.filter(at => kept.has(at)));
-        const collapse: ActivityRow | null = head && opened ? { kind: "note", id: `collapse:${key}`, at: key, value: { kind: "collapse" } } : null;
-        return [...(head ? [head] : []), ...(pics ? [pics] : []), ...shownRows, ...(collapse ? [collapse] : [])];
-      });
+      const log = view ? managerRows(p, t, open || m.opened.has(t.key), { ...view, fresh: running ? view.fresh : new Set() }) : null;
+      const work = log ? log.rows : turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => section.progress
+        ? progressRows(section.ats, latestTool != null && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null, find)
+        : rowsOf(p, section.ats, find ? null : section.ats[0]));
       const reply = work.findLast(row => row.kind === "reply" && row.text);
       if (reply?.kind === "reply") reply.copy = true;
 
-      const head = log?.foldable && !works ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: works && !running ? "working" : state, start: start ?? null, ms, stats: "", turn: null, opened: false });
+      const head = log?.foldable && !open ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: open && !running ? "working" : state, start: start ?? null, ms, stats: "", turn: null, opened: false });
       const shown = newest != null ? [newest, ...unfinished] : unfinished;
       const said = shown.some(at => { const title = toolParts(entry(at))?.title.trim(); return !!title && (title.includes(doing) || doing.includes(title)); });
       const liveDoing = state === "working" && doing !== "Thinking" && !said ? doing : "";
@@ -1143,6 +1200,60 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
       return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
+  }
+
+  /// One line for a run of tools and thoughts, which opens to its calls. The
+  /// call at `preview` stays in view under it, as those that still run do. With
+  /// `flat`, a line that would only repeat itself inside shows its calls.
+  function progressRows(ats: number[], preview: number | null, find: boolean, flat = false): TranscriptRow[] {
+    const key = ats[0], opened = m.opened.has(key);
+    const group: Turn = { key, user: null, steps: ats, answer: [] };
+    const kept = new Set(keptSteps(p.entries, group, p.earlier, openedSteps()));
+    if (preview != null && ats.includes(preview)) kept.add(preview);
+    for (const at of ats) if (unfinished.includes(at)) kept.add(at);
+    const folding = ats.filter(at => !kept.has(at));
+    const stats = progressSummary(p.entries, group, p.earlier, ats.filter(at => !unfinished.includes(at)));
+    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, turn: key, opened });
+    const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
+    const pictures = seen.map(n => entryPic(n)).join("");
+    const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;
+    const drawn = rowsOf(p, opened ? ats : ats.filter(at => kept.has(at)), find ? null : key);
+    const shownRows = flat && opened && drawn.length === 1 && drawn[0].kind === "run" ? drawn[0].tools : drawn;
+    const collapse: ActivityRow | null = head && opened ? { kind: "note", id: `collapse:${key}`, at: key, value: { kind: "collapse" } } : null;
+    return [...(head ? [head] : []), ...(pics ? [pics] : []), ...shownRows, ...(collapse ? [collapse] : [])];
+  }
+
+  /// A finished turn after its message: a heading that counts its steps, what
+  /// always shows and the answer, or, opened, every step in order.
+  function finishedRows(t: Turn, find: boolean, start: number | undefined, ms: number | null): TranscriptRow[] {
+    const mark = turnMark(p.entries, t, p.earlier);
+    const { shown, hidden } = foldTurn(p.entries, t, p.earlier, openedSteps(), at => {
+      const status = toolParts(entry(at))?.status;
+      return !!status && callLive(status, at);
+    });
+    const opened = hidden.length > 0 && m.opened.has(mark);
+    // A turn this window did not see is dated by what was folded or sent.
+    const dated = ms == null && hidden.length ? entryTimes(p.entries, t, p.earlier) : {};
+    const length = dated.start != null && dated.end != null ? dated.end - dated.start : ms;
+    const head = turnHeading({ state: "done", start: start ?? null, ms: length, stats: turnCounts(p.entries, t, p.earlier), turn: hidden.length ? mark : null, opened });
+    let work: TranscriptRow[];
+
+    if (opened || (find && hidden.length)) {
+      const latest = t.steps.findLast(at => entry(at).kind === "tool");
+      const failed = latest != null && toolParts(entry(latest))?.status === "failed" ? latest : null;
+      work = turnSections(p.entries, t, p.earlier).flatMap(section => section.progress
+        ? progressRows(section.ats, failed, find, true)
+        : rowsOf(p, section.ats, find ? null : mark));
+    } else {
+      // Pictures of folded calls show without them.
+      const seen = hidden.filter(at => entry(at).kind === "tool").flatMap(at => imageLines(entry(at).text).names);
+      const pics: ActivityRow[] = seen.length ? [{ kind: "pictures", id: `seen:${t.key}`, at: hidden[0], folded: true, pictures: seen.map(n => entryPic(n)).join("") }] : [];
+      work = [...pics, ...rowsOf(p, [...shown, ...t.answer.filter(at => !entry(at).fold)])];
+    }
+
+    const reply = work.findLast(row => row.kind === "reply" && row.text);
+    if (reply?.kind === "reply") reply.copy = true;
+    return [...(head ? [head] : []), ...work];
   }
 }
 

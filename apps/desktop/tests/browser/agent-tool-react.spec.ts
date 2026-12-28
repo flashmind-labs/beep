@@ -128,3 +128,98 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await expect(row(3)).toContainText("This machine is offline.");
   await expect(row(3).getByRole("button", { name: "Retry" })).toHaveCount(0);
 });
+
+const calls = (commands: number, edits = 0) => ({ commands: { calls: commands, files: commands, failed: 0 }, edits: { calls: edits, files: edits, failed: 0 }, reads: { calls: 0, files: 0, failed: 0 }, searches: { calls: 0, files: 0, failed: 0 }, web: { calls: 0, files: 0, failed: 0 }, beep: { calls: 0, files: 0, failed: 0 }, mcp: { calls: 0, files: 0, failed: 0 }, other: { calls: 0, files: 0, failed: 0 } });
+const blank = { kind: "folded", text: "" };
+const call = (text: string, id: number) => ({ kind: "tool", text, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call: id } });
+
+test("a finished turn opens to its steps, and a run to its calls", async ({ page }) => {
+  const fold = { kind: "Turn", len: 4, first: 7, ...calls(2, 1), messages: 1, thoughts: 0, thought_ms: 0, folders: [], edited: null, started_at: 1000, ended_at: 1240 };
+  const run = { kind: "Run", len: 2, first: 7, ...calls(2), messages: 0, thoughts: 0, thought_ms: 0, folders: [], edited: null, started_at: 1000, ended_at: 1010 };
+  const entries = [
+    { kind: "user", text: "Fix the login bug" },
+    { kind: "user", text: '<send_user_message_question_reply>[{"question":"Which login?","answer":"The web one"}]</send_user_message_question_reply>' },
+    { kind: "folded", text: "", fold }, blank, blank, blank,
+    { kind: "agent", text: "The login works now." },
+  ];
+  await openDesktop(page, false, { agent_view: { session: { status: "idle" }, entries } });
+  await openExample(page, { status: "idle" });
+  const body = page.locator("#agbody");
+  const reads = () => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_open").map(c => c.args.at));
+  const head = page.locator(".dcoderturn button.hd", { hasText: "Worked for" });
+  await expect(head).toHaveText("Worked for 4m 0s· 2 commands, 1 edit");
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  await expect(body).toContainText("The web one");
+  await expect(body).toContainText("The login works now.");
+  await expect(body).not.toContainText("The token check looks wrong.");
+  expect(await reads()).toEqual([]);
+
+  // Read entries are dated as their fold was, so the length stays.
+  const steps = [{ kind: "agent", text: "The token check looks wrong.", sent_at: 1000 }, { kind: "folded", text: "", fold: run }, blank, { ...call("Edit: src/auth.rs [completed]\n[diff] src/auth.rs +4 -2", 9), sent_at: 1240 }];
+  await page.evaluate(entries => { window.__navigation.respond("agent_open", { at: 2, entries }); window.__navigation.rejectOnce("agent_open"); }, steps);
+  await head.focus();
+  await page.keyboard.press("Enter");
+  await expect(body).toContainText("Could not load the output.");
+  await body.getByRole("button", { name: "Retry" }).click();
+  await expect(body).toContainText("The token check looks wrong.");
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(head).toBeFocused();
+  expect((await body.innerText()).indexOf("The token check looks wrong.")).toBeLessThan((await body.innerText()).indexOf("The login works now."));
+
+  const line = page.locator('.hd[data-turn="3"]');
+  await expect(line).toContainText("Ran 2 commands, edited 1 file");
+  await page.evaluate(entries => window.__navigation.respond("agent_open", { at: 3, entries }), [call("cargo check [completed]", 7), call("cargo test [completed]", 8)]);
+  await line.click();
+  await page.locator('button[data-run="3"]').click();
+  await expect(body).toContainText("cargo test");
+  await expect(body.locator('.dcoderen.tool[data-at="5"]')).toContainText("auth.rs");
+  expect(await reads()).toEqual([2, 2, 3]);
+
+  await expect(head).toHaveText("Worked for 4m 0s· 2 commands, 1 edit");
+
+  // Folding and opening again reads nothing.
+  await head.click();
+  await expect(body).not.toContainText("cargo test");
+  await head.click();
+  await expect(body).toContainText("cargo test");
+  expect(await reads()).toEqual([2, 2, 3]);
+});
+
+test("a running turn shows its messages and call, folds when it ends, and stays open when a step was opened", async ({ page }) => {
+  await openDesktop(page, false, { agent_open_running: null });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "agent_follow") return invoke<T>(command, args);
+      const channel = args.onEvent as { onmessage(value: unknown): void };
+      const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
+      Reflect.set(window, "push", (status: string, entries: unknown[]) => channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: `${status}${entries.length}` }, page: { ...base, session: { ...(base.session as object), status }, entries, earlier: 0 }, modes: null, tasks: [] }));
+      return new Promise<never>(() => {});
+    };
+  });
+  await openExample(page);
+  const push = (status: string, entries: unknown[]) => page.evaluate(([status, entries]) => (Reflect.get(window, "push") as (status: unknown, entries: unknown) => void)(status, entries), [status, entries]);
+  const tool = (text: string) => ({ kind: "tool", text });
+  const body = page.locator("#agbody");
+  const first = [{ kind: "user", text: "Check the build" }, { kind: "agent", text: "Running the checks." }];
+  await push("working", [...first, tool("make check [in_progress]")]);
+  await expect(body).toContainText("Running the checks.");
+  await expect(body).toContainText("make check");
+
+  const ended = [...first, tool("make check [completed]"), { kind: "agent", text: "The build passes." }];
+  await push("idle", ended);
+  await expect(body).toContainText("The build passes.");
+  await expect(body).not.toContainText("Running the checks.");
+  await expect(page.locator(".dcoderturn button.hd")).toContainText("1 command");
+
+  const second = [...ended, { kind: "user", text: "Now lint" }, { kind: "agent", text: "Linting next." }, tool("make lint [in_progress]\nlinting")];
+  await push("working", second);
+  await expect(body).toContainText("Linting next.");
+  await page.locator('.dcoderen.tool[data-at="6"]').click();
+  // A focused row holds back the redraw of its turn.
+  await page.locator("#agmsg").focus();
+  await push("idle", [...second.slice(0, -1), tool("make lint [completed]\nlint ok"), { kind: "agent", text: "Lint is clean." }]);
+  await expect(body).toContainText("Lint is clean.");
+  await expect(body).toContainText("Linting next.");
+  await expect(body).not.toContainText("Running the checks.");
+});

@@ -48,6 +48,8 @@ export type ActivityRow =
   /// In place of the live line once the agent replied while background work still runs.
   | { kind: "waiting"; id: string; line: WaitLine }
   | ToolActivity
+  /// In place of folded steps while they are read.
+  | { kind: "steps"; id: string; at: number; state: Loading | null; retry: () => void }
   | { kind: "run"; id: string; at: number; toolKind: ToolKind; label: string; summary: string; open: boolean; tools: ActivityRow[] }
   /// A manager's work as outcome lines: a phase header, or one line with the calls behind it.
   | { kind: "phase"; id: string; text: string }
@@ -76,6 +78,7 @@ export function ActivityView({ row }: { row: ActivityRow }) {
     case "phase": return <div className="mphase">{row.text && <span className="mt">{row.text}</span>}</div>;
     case "outcome": return <Outcome row={row} />;
     case "tool": return <Tool row={row} />;
+    case "steps": return <div className="dfold" data-row={row.at}><Pending state={row.state} retry={row.retry} /></div>;
     case "live": return <LiveLine row={row} />;
     case "waiting": return <WaitingLine line={row.line} />;
     case "thought": return <Thought row={row} />;

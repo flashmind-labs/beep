@@ -45,3 +45,22 @@ test("Find overlays the conversation without moving messages", async ({ page }, 
   await expect(page.locator(".chat-find-layer")).toHaveCount(0);
   expect(await metrics()).toEqual(before);
 });
+
+test("Find reads folded messages and opens the turn of a match", async ({ page }, info) => {
+  const none = { calls: 0, files: 0, failed: 0 };
+  const fold = { kind: "Turn", len: 2, first: 0, commands: none, edits: none, reads: none, searches: none, web: none, beep: none, mcp: none, other: none, messages: 1, thoughts: 1, thought_ms: 0, folders: [], edited: null, started_at: null, ended_at: null };
+  await openDesktop(page, false, {
+    agent_view: { session: { status: "idle" }, entries: [{ kind: "user", text: "Check" }, { kind: "folded", text: "", fold }, { kind: "folded", text: "" }, { kind: "agent", text: "All good." }] },
+    agent_open: { at: 1, entries: [{ kind: "agent", text: "The zebra flag was stale." }, { kind: "thought", text: "Done" }] },
+  });
+  await openExample(page, { status: "idle" });
+  const body = page.locator("#agbody");
+  await expect(body).toContainText("All good.");
+  await expect(body).not.toContainText("zebra");
+  await page.keyboard.press(info.project.name === "Windows" ? "Control+f" : "Meta+f");
+  const bar = page.getByRole("search", { name: "Search conversation" });
+  await bar.getByRole("textbox").fill("zebra");
+  await expect(bar).toContainText("1 of 1");
+  await expect(body.locator("mark.chat-match.current")).toHaveText("zebra");
+  await expect(page.getByRole("button", { name: "Worked" })).toHaveAttribute("aria-expanded", "true");
+});

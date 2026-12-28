@@ -1,5 +1,7 @@
 import { closeChatFind, openChatFind, stepChatFind } from "../../parts/session/find.tsx";
 import { loadOlder } from "../../parts/session/older.ts";
+import { loadFolds, openFoundTurn } from "../../parts/session/logview.tsx";
+import { AG } from "../../stores/agents/agents-state.ts";
 import { logSearchSources, revealLogUnit, watchLogSearch } from "../../parts/session/logwindow.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
 import { commandKey, WINDOWS } from "../../ui/platform.ts";
@@ -60,9 +62,10 @@ document.addEventListener("keydown", e => {
       openChatFind({
         body,
         sources: () => { const l = log(); return l ? logSearchSources(l) : [{ key: "chat", root: body }]; },
-        reveal: key => revealLogUnit(body, key),
+        reveal: key => { openFoundTurn(key); return revealLogUnit(body, key); },
         watch: changed => { const l = log(); return l ? watchLogSearch(l, changed) : () => {}; },
-        prepare: () => loadOlder(true),
+        // Folded messages are read too, so that none is lost to Find.
+        prepare: () => loadOlder(true).then(() => loadFolds(AG.page?.entries.flatMap((en, i) => en.fold?.kind === "Turn" && AG.page ? [AG.page.earlier + i] : []) ?? [])),
       });
       return;
     }

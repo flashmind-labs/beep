@@ -22,6 +22,8 @@ export type TranscriptRow = TurnHeading | BlockedRow | ReplyRow | PromptRow | Co
 export interface Unit {
   key: string;
   rows: () => readonly TranscriptRow[];
+  /// The rows Find searches, when they are more than the turn draws.
+  find?: () => readonly TranscriptRow[];
   /// The message the user sent to open the turn, or null.
   prompt: string | null;
 }
@@ -273,7 +275,7 @@ export function logSearchSources(log: HTMLElement) {
 
   if (!w.search) {
     const host = document.createElement("div"), view = createDocumentView(host);
-    flushSync(() => view.render(w.units.map(u => <div key={u.key}><TurnRows rows={keyedRows(u.rows())} /></div>)));
+    flushSync(() => view.render(w.units.map(u => <div key={u.key}><TurnRows rows={keyedRows((u.find ?? u.rows)())} /></div>)));
     const roots = [...host.children].filter((el): el is HTMLElement => el instanceof HTMLElement);
     w.search = { view, sources: w.units.map((u, i) => ({ key: u.key, root: roots[i] ?? document.createElement("div") })) };
   }

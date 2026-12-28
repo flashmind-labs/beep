@@ -15,6 +15,8 @@ export interface LogEntry {
   ms?: number | null;
   /// What a folded entry stands for.
   fold?: Fold | null;
+  /// When it was sent, in seconds.
+  sent_at?: number | null;
 }
 
 /// One turn, by the entries' places in the session.
@@ -65,14 +67,19 @@ export function workingTurn(entries: LogEntry[], turns: Turn[], offset = 0) {
   return turns.findLast(t => t.answer.length > 0 || t.steps.some(at => entries[at - offset].kind !== "other"));
 }
 
-/// Consecutive thoughts and tools share a progress fold. Agent output and
-/// notes stay outside it and start a new group for subsequent activity.
+/// A place of its own: the blank ones under a fold hold nothing.
+const holds = (en: LogEntry) => en.kind !== "folded" || !!en.fold;
+
+/// Consecutive thoughts, tools and folded runs share a progress fold. Agent
+/// output and notes stay outside it and start a new group for subsequent
+/// activity, and so do a turn's folded steps, which hold messages.
 export function turnSections(entries: LogEntry[], t: Turn, offset = 0): { progress: boolean; ats: number[] }[] {
   const sections: { progress: boolean; ats: number[] }[] = [];
 
   for (const at of [...t.steps, ...t.answer]) {
-    const kind = entries[at - offset].kind;
-    const progress = kind === "tool" || kind === "thought";
+    const en = entries[at - offset];
+    if (!holds(en)) continue;
+    const progress = en.kind === "tool" || en.kind === "thought" || en.fold?.kind === "Run";
     const last = sections.at(-1);
     if (last && last.progress === progress) last.ats.push(at);
     else sections.push({ progress, ats: [at] });
@@ -349,43 +356,101 @@ function target(text: string) {
   return parseTool(text).title.trim().replace(/^[A-Za-z]+:? /, "");
 }
 
+interface Count { calls: number; files: number; failed: number }
+
+const FOLD_CALLS: Record<ToolKind, "commands" | "edits" | "reads" | "searches" | "web" | "beep" | "mcp" | "other"> = {
+  command: "commands", edit: "edits", read: "reads", search: "searches", web: "web", beep: "beep", mcp: "mcp", other: "other",
+};
+const KINDS: ToolKind[] = ["command", "edit", "read", "search", "web", "beep", "mcp", "other"];
+
+/// The calls of `ats` by kind: the entries held and what folds stand for.
+function tally(entries: LogEntry[], ats: number[], offset: number) {
+  const counts: Record<ToolKind, Count> = {
+    command: { calls: 0, files: 0, failed: 0 }, edit: { calls: 0, files: 0, failed: 0 }, read: { calls: 0, files: 0, failed: 0 },
+    search: { calls: 0, files: 0, failed: 0 }, web: { calls: 0, files: 0, failed: 0 }, beep: { calls: 0, files: 0, failed: 0 },
+    mcp: { calls: 0, files: 0, failed: 0 }, other: { calls: 0, files: 0, failed: 0 },
+  };
+  const targets = new Set<string>();
+
+  for (const at of ats) {
+    const en = entries[at - offset];
+
+    if (en.fold) {
+      for (const kind of KINDS) {
+        const calls = en.fold[FOLD_CALLS[kind]];
+        counts[kind].calls += calls.calls;
+        counts[kind].files += calls.files;
+        counts[kind].failed += calls.failed;
+      }
+    } else if (en.kind === "tool") {
+      const kind = toolKind(en.text), file = `${kind}\n${target(en.text)}`;
+      counts[kind].calls++;
+      if (!targets.has(file)) counts[kind].files++;
+      if (parseTool(imageLines(en.text).text).status === "failed") counts[kind].failed++;
+      targets.add(file);
+    }
+  }
+
+  return counts;
+}
+
+const callsIn = (counts: Record<ToolKind, Count>) => KINDS.reduce((n, kind) => n + counts[kind].calls, 0);
+
 /// A turn's steps as one line, naming at most two kinds, commands and edits
 /// first, and counting the rest: "Ran 3 commands (1 failed), edited 2 files,
 /// performed 4 other actions".
 export function summary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
-  const tools = steps.map(at => entries[at - offset]).filter(en => en.kind === "tool");
-  const of = (k: ToolKind) => tools.filter(en => toolKind(en.text) === k);
-  const files = (k: ToolKind) => new Set(of(k).map(en => target(en.text))).size;
-  const withFailed = (text: string, list: LogEntry[]) => {
-    const n = list.filter(en => parseTool(imageLines(en.text).text).status === "failed").length;
-    return n ? `${text} (${n} failed)` : text;
-  };
+  const counts = tally(entries, steps, offset);
+  const { command, edit, read, search, web, beep, other } = counts;
+  const withFailed = (text: string, failed: number) => failed ? `${text} (${failed} failed)` : text;
   const kinds: { kind: ToolKind; text: string | 0 }[] = [
-    { kind: "command", text: of("command").length && `ran ${plural(of("command").length, "command", "commands")}` },
-    { kind: "edit", text: files("edit") && `edited ${plural(files("edit"), "file", "files")}` },
-    { kind: "read", text: files("read") && `read ${plural(files("read"), "file", "files")}` },
-    { kind: "search", text: of("search").length && `searched ${of("search").length === 1 ? "once" : `${of("search").length} times`}` },
-    { kind: "web", text: of("web").length && `made ${plural(of("web").length, "web request", "web requests")}` },
-    { kind: "beep", text: of("beep").length && `used Beep ${of("beep").length === 1 ? "once" : `${of("beep").length} times`}` },
-    { kind: "other", text: of("other").length && `used ${plural(of("other").length, "other tool", "other tools")}` },
+    { kind: "command", text: command.calls && `ran ${plural(command.calls, "command", "commands")}` },
+    { kind: "edit", text: edit.files && `edited ${plural(edit.files, "file", "files")}` },
+    { kind: "read", text: read.files && `read ${plural(read.files, "file", "files")}` },
+    { kind: "search", text: search.calls && `searched ${search.calls === 1 ? "once" : `${search.calls} times`}` },
+    { kind: "web", text: web.calls && `made ${plural(web.calls, "web request", "web requests")}` },
+    { kind: "beep", text: beep.calls && `used Beep ${beep.calls === 1 ? "once" : `${beep.calls} times`}` },
+    { kind: "other", text: other.calls && `used ${plural(other.calls, "other tool", "other tools")}` },
   ];
   const named = kinds.filter(k => k.text).slice(0, 2);
-  const rest = tools.filter(en => !named.some(k => k.kind === toolKind(en.text)));
+  const rest = KINDS.filter(kind => !named.some(k => k.kind === kind));
+  const restCalls = rest.reduce((n, kind) => n + counts[kind].calls, 0);
   // Pictures the agent looked at fold away with the steps, counted.
-  const images = tools.reduce((n, en) => n + imageLines(en.text).names.length, 0);
-  const parts = [...named.map(k => withFailed(String(k.text), of(k.kind))), images && `viewed ${plural(images, "image", "images")}`,
-    rest.length && withFailed(`performed ${plural(rest.length, "other action", "other actions")}`, rest)].filter(Boolean).join(", ");
+  const images = steps.reduce((n, at) => n + (entries[at - offset].kind === "tool" ? imageLines(entries[at - offset].text).names.length : 0), 0);
+  const parts = [...named.map(k => withFailed(String(k.text), counts[k.kind].failed)), images && `viewed ${plural(images, "image", "images")}`,
+    restCalls && withFailed(`performed ${plural(restCalls, "other action", "other actions")}`, rest.reduce((n, kind) => n + counts[kind].failed, 0))].filter(Boolean).join(", ");
   const line = parts || plural(steps.length, "step", "steps");
   return line[0].toUpperCase() + line.slice(1);
 }
 
+const TURN_WORDS: [ToolKind, string, string][] = [
+  ["command", "command", "commands"], ["edit", "edit", "edits"], ["read", "read", "reads"], ["search", "search", "searches"],
+  ["web", "web request", "web requests"], ["beep", "Beep call", "Beep calls"],
+];
+
+/// A finished turn's heading counts its calls, at most two kinds named: "12
+/// commands, 3 edits, 4 other". Calls and not files, so that they add up the
+/// same folded and read.
+export function turnCounts(entries: LogEntry[], t: Turn, offset = 0) {
+  const counts = tally(entries, [...t.steps, ...t.answer], offset);
+  const named = TURN_WORDS.filter(([kind]) => counts[kind].calls).slice(0, 2);
+  const rest = callsIn(counts) - named.reduce((n, [kind]) => n + counts[kind].calls, 0);
+  return [...named.map(([kind, one, many]) => plural(counts[kind].calls, one, many)), rest ? `${rest} other` : ""].filter(Boolean).join(", ");
+}
+
 /// The activity group's thought time and tool summary, using only known durations.
 export function progressSummary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
-  const thoughts = steps.map(at => entries[at - offset]).filter(en => en.kind === "thought");
-  const ms = thoughts.reduce((total, en) => total + (en.ms ?? 0), 0);
-  const thought = thoughts.length ? thoughtLabel(ms > 0 ? ms : null) : "";
-  const tools = steps.some(at => entries[at - offset].kind === "tool") ? summary(entries, t, offset, steps) : "";
-  return [thought, tools].filter(Boolean).join(" · ");
+  let thoughts = 0, ms = 0;
+
+  for (const at of steps) {
+    const en = entries[at - offset];
+    thoughts += en.fold?.thoughts ?? (en.kind === "thought" ? 1 : 0);
+    ms += en.fold?.thought_ms ?? (en.kind === "thought" ? en.ms ?? 0 : 0);
+  }
+
+  const thought = thoughts ? thoughtLabel(ms > 0 ? ms : null) : "";
+  const called = steps.some(at => entries[at - offset].kind === "tool") || callsIn(tally(entries, steps, offset)) > 0;
+  return [thought, called ? summary(entries, t, offset, steps) : ""].filter(Boolean).join(" · ");
 }
 
 /// A step as one short line: "Ran cargo test", "Read src/x.rs", "Running cargo
@@ -426,16 +491,53 @@ export function stepOpen(failed: boolean, newest: boolean, chosen?: boolean) {
   return chosen ?? (failed && newest);
 }
 
+/// An agent's own warning or error among its words.
+const WARNING = /^\s*(?:Warning: |API Error: |\u26a0\ufe0f?\s)/m;
+
 /// The steps of a turn that stay in view when it folds: notes (a model switch,
-/// a compaction), subagents and the agent's own words that showed pictures.
+/// a compaction), subagents and the agent's own words that showed pictures or
+/// a warning.
 export function keptSteps(entries: LogEntry[], t: Turn, offset = 0, pinned?: ReadonlySet<number>) {
   return t.steps.filter(at => {
     const en = entries[at - offset];
     if (pinned?.has(at) && en.kind === "tool") return true;
     if (en.kind === "other") return true;
-    if (en.kind !== "tool") return imageLines(en.text).names.length > 0;
+    if (en.kind !== "tool") return imageLines(en.text).names.length > 0 || (en.kind === "agent" && WARNING.test(en.text));
     return subagent(parseTool(imageLines(en.text).text).output) != null;
   });
+}
+
+/// A finished turn's steps: those that show under its heading, and those it
+/// folds. Shown are what `keptSteps` keeps, a failed last call, the last
+/// message of a turn without an answer, and what `stays` names.
+export function foldTurn(entries: LogEntry[], t: Turn, offset: number, pinned: ReadonlySet<number>, stays: (at: number) => boolean) {
+  const steps = t.steps.filter(at => holds(entries[at - offset]));
+  const kept = new Set(keptSteps(entries, t, offset, pinned));
+  const message = t.answer.length ? undefined : steps.findLast(at => entries[at - offset].kind === "agent");
+  const called = steps.findLast(at => entries[at - offset].kind === "tool" || (!!entries[at - offset].fold && callsIn(tally(entries, [at], offset)) > 0));
+  const failed = called != null && entries[called - offset].kind === "tool" && parseTool(imageLines(entries[called - offset].text).text).status === "failed";
+  // Only words, thoughts, calls and folds of them fold, as on the node.
+  const folds = (en: LogEntry) => !!en.fold || en.kind === "agent" || en.kind === "thought" || en.kind === "tool";
+  const shows = (at: number) => !folds(entries[at - offset]) || kept.has(at) || at === message || (failed && at === called) || stays(at);
+
+  return { shown: steps.filter(shows), hidden: steps.filter(at => !shows(at)) };
+}
+
+/// What a finished turn's open or folded state is kept by, beside the steps'
+/// own places: its last entry but for notes, which older entries do not move.
+export function turnMark(entries: LogEntry[], t: Turn, offset = 0) {
+  const last = [...t.steps, ...t.answer].findLast(at => entries[at - offset].kind !== "other");
+  return -1 - (last ?? t.key);
+}
+
+/// When a turn's first and last dated entries were sent, in milliseconds: what
+/// its folds name and the entries held.
+export function entryTimes(entries: LogEntry[], t: Turn, offset = 0): { start?: number; end?: number } {
+  const times = [...(t.user == null ? [] : [t.user]), ...t.steps, ...t.answer].flatMap(at => {
+    const en = entries[at - offset];
+    return [en.sent_at, en.fold?.started_at, en.fold?.ended_at].filter(time => time != null);
+  });
+  return times.length > 1 ? { start: Math.min(...times) * 1000, end: Math.max(...times) * 1000 } : {};
 }
 
 /// Whether a turn with no message of its own is only notes, which show as

@@ -2,11 +2,11 @@
 // (⇧⌘Y) the last command. They write the same state a click does, then
 // draw the log again with the row in view held where it is.
 import { parseTool } from "../../stores/agents/agentlog.ts";
-import { splitTurns, stepOpen, turnSections } from "./agentturns.ts";
-import { allOpen, commandRows, thoughtRows } from "./logkeys-state.ts";
+import { splitTurns, stepOpen, turnMark, turnSections } from "./agentturns.ts";
+import { commandRows, thoughtRows } from "./logkeys-state.ts";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { drawAgentBody, loadStep, newestStep, rowInView, turnsOf } from "./logview.tsx";
-import { cancelOpen, watchRunning } from "../../stores/agents/opened-state.ts";
+import { cancelOpen, openAt, opening, watchRunning } from "../../stores/agents/opened-state.ts";
 
 /// Whether the command at `at` shows open now.
 function commandOpen(at: number) {
@@ -15,63 +15,118 @@ function commandOpen(at: number) {
   return stepOpen(failed, at === newestStep, AG.steps.get(at));
 }
 
-/// ⌘Y: every command row opens, or folds when all are open. An opened row
-/// leaves its "Ran N commands" group and shows under a folded turn's heading.
-export function toggleCommands() {
-  const p = AG.page;
-  if (!p) return false;
-  const ats = commandRows(p.entries, p.earlier);
-  if (!ats.length) return false;
-  const open = allOpen(ats.map(commandOpen));
-  const keep = rowInView();
-  for (const at of ats) AG.steps.set(at, open);
-  // Asked here in order: rows off screen are not drawn, so they would not ask.
-  if (open) for (const at of ats) loadStep(at);
-  else {
-    cancelOpen(ats);
-    for (const at of ats) watchRunning(at, false);
+type StepKind = "command" | "thought";
+
+/// Grows with every press, so that reads that end later open nothing more.
+let presses = 0;
+
+/// The loaded places of one kind of step: the rows held, and the folds that
+/// still have to be read for more of them.
+function steps(kind: StepKind) {
+  const p = AG.page!;
+  const rows = kind === "command" ? commandRows(p.entries, p.earlier) : thoughtRows(p.entries, p.earlier);
+  const folds = p.entries.flatMap((en, i) => (kind === "command" ? en.fold?.commands.calls : en.fold?.thoughts) ? [p.earlier + i] : []);
+  return { rows, folds };
+}
+
+/// The turns and the runs of tools that hold `ats`, as `opened` keeps them.
+function around(ats: number[]) {
+  const p = AG.page!, wanted = new Set(ats), marks: number[] = [], sections: number[] = [];
+
+  for (const turn of splitTurns(p.entries, p.earlier)) {
+    let holds = false;
+
+    for (const section of turnSections(p.entries, turn, p.earlier)) {
+      if (!section.ats.some(at => wanted.has(at))) continue;
+      holds = true;
+      if (section.progress) sections.push(section.ats[0]);
+    }
+
+    if (holds) marks.push(turnMark(p.entries, turn, p.earlier));
   }
-  drawAgentBody(keep);
-  return true;
+
+  return { marks, sections };
 }
 
-/// ⇧⌘Y: the last command row opens or folds.
-export function toggleLastCommand() {
-  const p = AG.page;
-  if (!p) return false;
-  const at = commandRows(p.entries, p.earlier).at(-1);
-  if (at == null) return false;
-  const keep = rowInView();
-  AG.steps.set(at, !commandOpen(at));
-  drawAgentBody(keep);
-  return true;
+/// Opens every loaded step of `kind`: the turns and runs around them, and then,
+/// read level by level, those still folded. A read that failed is asked again
+/// only by a new press.
+function openSteps(kind: StepKind, press: number, again: boolean) {
+  const o = AG.open;
+  if (!o || !AG.page || press !== presses) return;
+  const m = turnsOf(o.session);
+  const { rows, folds } = steps(kind);
+  const { marks, sections } = around([...rows, ...folds]);
+  const unread = folds.filter(at => again || opening.get(at)?.kind !== "failed");
+  for (const at of [...marks, ...sections]) m.opened.add(at);
+  for (const at of rows) {
+    if (kind === "thought") m.thoughts.add(at);
+    else AG.steps.set(at, true);
+  }
+
+  // Asked here in order: rows off screen are not drawn, so they would not ask.
+  if (kind === "command") for (const at of rows) loadStep(at);
+  if (unread.length) void Promise.all(unread.map(openAt)).then(() => { if (AG.open === o) openSteps(kind, press, false); });
+  drawAgentBody(rowInView());
 }
 
-/// ⌘U: every thought opens, or folds when all are open.
-export function toggleThoughts() {
+/// Every step of `kind` opens, or folds when all are open or were asked for.
+function toggleSteps(kind: StepKind) {
   const p = AG.page, o = AG.open;
   if (!p || !o) return false;
-  const ats = thoughtRows(p.entries, p.earlier);
-  if (!ats.length) return false;
+  const { rows, folds } = steps(kind);
+  if (!rows.length && !folds.length) return false;
   const m = turnsOf(o.session);
-  const open = allOpen(ats.map(at => m.thoughts.has(at)));
+  const { marks, sections } = around([...rows, ...folds]);
+  const open = [...marks, ...sections].every(at => m.opened.has(at))
+    && rows.every(at => kind === "thought" ? m.thoughts.has(at) : commandOpen(at))
+    && folds.every(at => opening.get(at) !== null);
+  const press = ++presses;
+  if (!open) { openSteps(kind, press, true); return true; }
+
   const keep = rowInView();
-
-  if (open) {
-    const wanted = new Set(ats);
-
-    for (const turn of splitTurns(p.entries, p.earlier)) {
-      for (const section of turnSections(p.entries, turn, p.earlier)) {
-        if (section.progress && section.ats.some(at => wanted.has(at))) m.opened.add(section.ats[0]);
-      }
+  for (const at of [...marks, ...sections]) m.opened.delete(at);
+  for (const at of rows) {
+    if (kind === "thought") m.thoughts.delete(at);
+    else {
+      AG.steps.set(at, false);
+      watchRunning(at, false);
     }
   }
+  cancelOpen([...rows, ...folds]);
+  drawAgentBody(keep);
+  return true;
+}
 
-  for (const at of ats) {
-    if (open) m.thoughts.add(at);
-    else m.thoughts.delete(at);
+/// ⌘Y: every command row opens, or folds when all are open. An opened row
+/// leaves its "Ran N commands" group.
+export const toggleCommands = () => toggleSteps("command");
+
+/// ⌘U: every thought opens, or folds when all are open.
+export const toggleThoughts = () => toggleSteps("thought");
+
+/// ⇧⌘Y: the last command row opens or folds, its turn read and opened first.
+export function toggleLastCommand(press = ++presses): boolean {
+  const p = AG.page, o = AG.open;
+  if (!p || !o || press !== presses) return false;
+  const { rows, folds } = steps("command");
+  const row = rows.at(-1), fold = folds.at(-1);
+
+  if (fold !== undefined && fold > (row ?? -1)) {
+    if (opening.get(fold)?.kind !== "loading") void openAt(fold).then(() => { if (AG.open === o && opening.get(fold)?.kind !== "failed") toggleLastCommand(press); });
+    return true;
   }
 
+  if (row === undefined) return false;
+  const keep = rowInView();
+  const open = commandOpen(row);
+
+  if (!open) {
+    const m = turnsOf(o.session), { marks, sections } = around([row]);
+    for (const at of [...marks, ...sections]) m.opened.add(at);
+  }
+
+  AG.steps.set(row, !open);
   drawAgentBody(keep);
   return true;
 }

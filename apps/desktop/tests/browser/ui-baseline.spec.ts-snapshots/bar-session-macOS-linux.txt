@@ -42,9 +42,11 @@ body
                             p "The login page redirects to a blank page after sign in. Find out why and fix it."
                       div style(display)
                         div.dcoderturn
-                          button.hd [aria-expanded="false" data-turn="1" title="Show the steps"]
-                            span "Ran 1 command, read 1 file"
+                          button.hd [aria-expanded="false" data-turn="-4" title="Show the steps"]
+                            span "Worked"
+                            span.stats "· 1 command, 1 read"
                             svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
+                          span.when "10:00"
                       div style(display)
                         div.agent.dcoderen [data-row="3"]
                           button.dbtn.quiet.reply-copy.small [aria-label="Copy" title="Copy" type="button"]
