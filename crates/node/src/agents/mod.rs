@@ -17,6 +17,9 @@ pub(crate) mod child_view;
 #[cfg(feature = "host")]
 pub(crate) use crate::calls;
 #[cfg(feature = "host")]
+#[cfg_attr(not(test), expect(dead_code, reason = "no reader asks for less yet"))]
+pub(crate) mod detail;
+#[cfg(feature = "host")]
 use crate::occupancy::Occupancy;
 #[cfg(feature = "host")]
 use beep_proto::node::agent::Status;

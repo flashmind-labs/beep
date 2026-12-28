@@ -1,0 +1,19 @@
+[
+  { "text": "mcp__linear__get_issue [completed]", "kind": "mcp" },
+  { "text": "mcp.linear.get_issue {\"id\":1}", "kind": "mcp" },
+  { "text": "MCP Tool get_issue [completed]", "kind": "mcp" },
+  { "text": "Beep: Run on build-box: cargo test [completed]", "kind": "beep" },
+  { "text": "Bash: ls -la [completed]", "kind": "command" },
+  { "text": "Read: src/main.rs (failed)", "kind": "read" },
+  { "text": "Grep: fn main", "kind": "search" },
+  { "text": "WebFetch: https://example.com", "kind": "web" },
+  { "text": "Skill: review (subagent)", "kind": "other" },
+  { "text": "Web search: rust regex [completed]", "kind": "web" },
+  { "text": "Edit `src/lib.rs` [completed]\n[diff] src/lib.rs +1 -1", "kind": "edit" },
+  { "text": "Write /srv/project/notes.txt [pending]", "kind": "edit" },
+  { "text": "`ls` -la [completed]", "kind": "search" },
+  { "text": "cargo test --workspace [in_progress]", "kind": "command" },
+  { "text": "Skill", "kind": "command" },
+  { "text": "Artifact /srv/project/report.html [completed]", "kind": "command" },
+  { "text": "  Read src/main.rs\nsecond line [completed]", "kind": "read" }
+]
