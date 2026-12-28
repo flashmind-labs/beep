@@ -60,11 +60,15 @@ pub async fn started(root: &Path) -> (App, Arc<Fleet>, View, Running) {
             login_sessions: false,
             assistants: false,
             auto_projects: false,
+            own_window: false,
+            notices: false,
         },
         preview_origin: "https://beep.example.com/preview/".into(),
         extra: Vec::new(),
         always_lent: true,
-        logs: None,
+        log_dir: None,
+        plugin_reach: beep_app::Reach::Any,
+        plugin_dev_dir: None,
     };
     let running = start(&app, parts).await.expect("the app starts");
     let fleet = app.state::<Arc<Fleet>>();
@@ -77,6 +81,7 @@ pub async fn started(root: &Path) -> (App, Arc<Fleet>, View, Running) {
         Sink {
             emit: Box::new(|_, _| true),
             visible: Box::new(|| true),
+            connected: Box::new(|| true),
         },
     );
     let fleet = fleet.inner().clone();

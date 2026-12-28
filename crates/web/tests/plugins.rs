@@ -12,7 +12,7 @@ mod scratch_home;
 use common::{Item, Page};
 use program::{Folders, LIMIT, Web};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, io::ErrorKind, net::TcpListener, path::Path};
+use std::{collections::BTreeSet, io::Read, net::TcpListener, path::Path, time::Duration};
 use tokio::time::timeout;
 
 /// A page, and the placements and statuses it was last told of.
@@ -157,7 +157,7 @@ async fn a_plugin_installed_on_the_server_shows_in_every_page_and_reaches_no_loc
         &format!(
             r#"const said = beep.state("asking");
             const ask = url => beep.fetch(url).then(() => "reached", e => String(e.message || e));
-            Promise.all([ask("http://127.0.0.1:{port}/"), ask("http://localhost:{port}/")])
+            Promise.all([ask("http://127.0.0.1:{port}/probe"), ask("http://localhost:{port}/probe")])
               .then(answers => said.set(answers.join("\n")));
             beep.place({{ slot: "composer" }}, () => beep.text(said.get()));"#
         ),
@@ -204,10 +204,25 @@ async fn a_plugin_installed_on_the_server_shows_in_every_page_and_reaches_no_loc
             said.is_some_and(|said| said.matches(refused).count() == 2)
         })
         .await;
-    let asked = local.accept().map(|(_, from)| from);
-    assert_eq!(
-        asked.expect_err("nothing connected").kind(),
-        ErrorKind::WouldBlock
+    // Other programs of the machine ask new ports what they serve: only the plugin's own
+    // request counts.
+    let asked: Vec<String> = local
+        .incoming()
+        .map_while(Result::ok)
+        .map(|mut stream| {
+            stream.set_nonblocking(false).expect("blocking");
+            stream
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .expect("a limit");
+            let mut request = [0; 512];
+            let read = stream.read(&mut request).unwrap_or(0);
+
+            String::from_utf8_lossy(&request[..read]).into_owned()
+        })
+        .collect();
+    assert!(
+        !asked.iter().any(|request| request.contains("/probe")),
+        "{asked:?}"
     );
 
     // A built-in shows too, and the page gets its pictures.
