@@ -659,7 +659,10 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
     use beep_node::tools::ProjectTools;
     use beep_proto::FlshSettings;
     use beep_proto::node::tools::Reply as ToolReply;
-    use beep_sdk::{CloneProjectArgs, CreateProjectArgs, LogsQuery, NewRepoArgs, ReviewArgs};
+    use beep_sdk::{
+        Access, CloneProjectArgs, CreateProjectArgs, LogsQuery, NewRepoArgs, ReviewArgs, access,
+        tool_catalog,
+    };
     use futures::future::BoxFuture;
     use std::sync::{Arc, Mutex};
 
@@ -989,6 +992,48 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         .unwrap();
     let reply_json: Value = serde_json::from_str(&reply_line).unwrap();
     assert_eq!(reply_json["result"]["isError"], false);
+
+    // 6. Each tool is classed: these only read, `beep_settings` by its action.
+    let reads = [
+        "list_machines",
+        "machine_status",
+        "list_projects",
+        "projects_hosts",
+        "projects_found",
+        "harness_info",
+        "list_sessions",
+        "list_agents",
+        "agent_status",
+        "wait_for_session",
+        "read_events",
+        "wait_for_event",
+        "read_session_transcript",
+        "device_list",
+        "beep_status",
+        "beep_logs",
+        "beep_metrics",
+    ];
+    let catalog = tool_catalog();
+    for tool in &catalog {
+        let name = tool["name"].as_str().expect("tool name");
+        let read = reads.contains(&name);
+        let class = if read { Access::Read } else { Access::Control };
+        assert_eq!(access(name, &json!({})), Some(class), "{name}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], read, "{name}");
+        assert_eq!(tool["annotations"]["destructiveHint"], !read, "{name}");
+    }
+    for name in reads {
+        assert!(catalog.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    assert_eq!(
+        access("beep_settings", &json!({ "action": "get" })),
+        Some(Access::Read)
+    );
+    assert_eq!(
+        access("beep_settings", &json!({ "action": "set" })),
+        Some(Access::Control)
+    );
+    assert_eq!(access("no_such_tool", &json!({})), None);
 
     drop(client_tx);
     server.await.unwrap().unwrap();

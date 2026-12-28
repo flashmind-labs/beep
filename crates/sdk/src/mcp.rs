@@ -1,4 +1,5 @@
-//! Stdio JSON-RPC 2.0 MCP server for `beep-companion mcp`.
+//! The companion's MCP tools, and the stdio JSON-RPC 2.0 server for
+//! `beep-companion mcp`.
 
 use crate::client::Companion;
 use crate::error::CompanionError;
@@ -8,6 +9,7 @@ use crate::types::{
     StartAgent,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use beep_proto::node::agent::Status;
 use beep_proto::node::device::{Button, DeviceId, Key};
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::Deserialize;
@@ -16,12 +18,13 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     str::FromStr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 use tokio_util::task::AbortOnDropHandle;
 
 /// Server name advertised in MCP `initialize`.
@@ -36,6 +39,8 @@ const MAX_PENDING: usize = 64;
 const MAX_LINE: usize = 1024 * 1024;
 /// Default wait timeout for `wait_for_session` and `wait_for_event` in seconds.
 const DEFAULT_WAIT_SECS: u64 = 300;
+/// How long a node lets a foreground `remote_run` take when no timeout is given.
+const DEFAULT_RUN_SECS: u64 = 600;
 /// Maximum number of recent push events retained in memory per MCP server.
 const MAX_EVENT_HISTORY: usize = 256;
 /// Default number of events returned by `read_events`.
@@ -269,6 +274,112 @@ impl EventHub {
             }
         }
     }
+}
+
+/// What a caller must be allowed to do to use a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    Read,
+    Control,
+}
+
+/// What `tool` needs when called with `args`. None for a tool there is not.
+pub fn access(tool: &str, args: &Value) -> Option<Access> {
+    let spec = TOOLS.iter().find(|spec| spec.name == tool)?;
+    let action = args.get("action").and_then(Value::as_str).map(str::trim);
+    Some(match spec.class {
+        Class::Read => Access::Read,
+        Class::ReadOnGet if action == Some("get") => Access::Read,
+        Class::ReadOnGet | Class::Control => Access::Control,
+    })
+}
+
+/// The tools and events of one companion, for any transport. Cheap to clone.
+#[derive(Clone)]
+pub struct Tools {
+    companion: Companion,
+    hub: Arc<EventHub>,
+    longest_wait: Option<Duration>,
+}
+
+/// How long one call waits.
+struct Wait {
+    limit: Duration,
+    /// The longest wait ends the call before what the caller asked for.
+    cut: bool,
+}
+
+impl Tools {
+    /// Must be called inside a Tokio runtime: it starts following events.
+    pub fn new(companion: Companion) -> Self {
+        let hub = EventHub::start(&companion);
+        Self {
+            companion,
+            hub,
+            longest_wait: None,
+        }
+    }
+
+    /// Ends `wait_for_session`, `wait_for_event`, `send_to_agent` with `wait`
+    /// and a foreground `remote_run` after `longest`, and says how to go on.
+    /// For a transport that cannot hold a call open.
+    pub fn with_longest_wait(mut self, longest: Duration) -> Self {
+        self.longest_wait = Some(longest);
+        self
+    }
+
+    /// Runs one tool and gives its `tools/call` result.
+    pub async fn call(&self, name: &str, args: Value) -> Value {
+        call_tool(self, name, args).await
+    }
+
+    /// The `resources/read` result for `uri`. None for a resource there is not.
+    pub fn read_resource(&self, uri: &str) -> Option<Value> {
+        let body = match uri {
+            RESOURCE_EVENTS => {
+                let (cursor, dropped, events) =
+                    self.hub
+                        .read(Some(0), &EventFilter::default(), MAX_EVENT_HISTORY);
+                serde_json::to_string_pretty(&json!({
+                    "cursor": cursor,
+                    "dropped": dropped,
+                    "events": events,
+                }))
+            }
+            RESOURCE_MACHINES => serde_json::to_string_pretty(&self.companion.machines()),
+            RESOURCE_PROJECTS => serde_json::to_string_pretty(&self.companion.projects()),
+            _ => return None,
+        };
+
+        Some(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": body.ok()?,
+            }]
+        }))
+    }
+
+    fn wait_for(&self, asked: Duration) -> Wait {
+        match self.longest_wait {
+            Some(longest) if longest < asked => Wait {
+                limit: longest,
+                cut: true,
+            },
+            _ => Wait {
+                limit: asked,
+                cut: false,
+            },
+        }
+    }
+}
+
+/// Adds a note on how to go on after the result itself, which stays as it was.
+fn with_note(mut result: Value, note: String) -> Value {
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(json!({ "type": "text", "text": note }));
+    }
+    result
 }
 
 struct ClientState {
@@ -524,8 +635,8 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let hub = EventHub::start(&companion);
-    let mut live_rx = hub.subscribe_live();
+    let tools = Tools::new(companion);
+    let mut live_rx = tools.hub.subscribe_live();
     let client_state = Arc::new(Mutex::new(ClientState::new(&options)));
     let mut line_reader = BoundedLineReader::new(reader, MAX_LINE);
     let mut running = FuturesUnordered::new();
@@ -537,13 +648,11 @@ where
         while running.len() < MAX_RUNNING
             && let Some((key, message)) = pending.pop_front()
         {
-            let client = companion.clone();
-            let hub = hub.clone();
+            let tools = tools.clone();
             let state = client_state.clone();
             let id_value = message.get("id").cloned().unwrap_or(Value::Null);
             let is_init = message.get("method").and_then(Value::as_str) == Some("initialize");
-            let handle =
-                tokio::spawn(async move { handle_message(&client, &hub, &state, message).await });
+            let handle = tokio::spawn(async move { handle_message(&tools, &state, message).await });
             inflight.insert(key.clone(), handle.abort_handle());
             running.push(async move { (key, id_value, is_init, handle.await) });
         }
@@ -689,8 +798,7 @@ fn failure(id: Value, code: i32, message: &str) -> Value {
 }
 
 async fn handle_message(
-    companion: &Companion,
-    hub: &EventHub,
+    tools: &Tools,
     client_state: &Mutex<ClientState>,
     message: Value,
 ) -> Option<Value> {
@@ -742,7 +850,10 @@ async fn handle_message(
             let Some(uri) = params.get("uri").and_then(Value::as_str) else {
                 return Some(failure(id, -32602, "missing resource uri"));
             };
-            read_resource(companion, hub, id, uri)
+            match tools.read_resource(uri) {
+                Some(result) => success(id, result),
+                None => failure(id, -32002, &format!("unknown resource {uri:?}")),
+            }
         }
         "resources/subscribe" => {
             let Some(uri) = params.get("uri").and_then(Value::as_str) else {
@@ -779,7 +890,7 @@ async fn handle_message(
                 Some(value @ Value::Object(_)) => value.clone(),
                 Some(_) => return Some(failure(id, -32602, "arguments must be an object")),
             };
-            success(id, call_tool(companion, hub, name, args).await)
+            success(id, tools.call(name, args).await)
         }
         _ => failure(id, -32601, &format!("unknown method {method:?}")),
     })
@@ -810,36 +921,6 @@ fn resource_catalog() -> Vec<Value> {
             "mimeType": "application/json",
         }),
     ]
-}
-
-fn read_resource(companion: &Companion, hub: &EventHub, id: Value, uri: &str) -> Value {
-    let body = match uri {
-        RESOURCE_EVENTS => {
-            let (cursor, dropped, events) =
-                hub.read(Some(0), &EventFilter::default(), MAX_EVENT_HISTORY);
-            serde_json::to_string_pretty(&json!({
-                "cursor": cursor,
-                "dropped": dropped,
-                "events": events,
-            }))
-        }
-        RESOURCE_MACHINES => serde_json::to_string_pretty(&companion.machines()),
-        RESOURCE_PROJECTS => serde_json::to_string_pretty(&companion.projects()),
-        _ => return failure(id, -32002, &format!("unknown resource {uri:?}")),
-    };
-    match body {
-        Ok(text) => success(
-            id,
-            json!({
-                "contents": [{
-                    "uri": uri,
-                    "mimeType": "application/json",
-                    "text": text,
-                }]
-            }),
-        ),
-        Err(err) => failure(id, -32603, &format!("serialization error: {err}")),
-    }
 }
 
 async fn resolve_event_filter(
@@ -877,7 +958,8 @@ fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, Value> {
         .map_err(|err| text_result(format!("invalid arguments: {err}"), true))
 }
 
-async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Value) -> Value {
+async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
+    let Tools { companion, hub, .. } = tools;
     match name {
         "list_machines" => {
             #[derive(Deserialize)]
@@ -1215,11 +1297,21 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 );
             }
             if wait {
-                let limit = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
+                let wait = tools.wait_for(Duration::from_secs(
+                    timeout_secs.unwrap_or(DEFAULT_WAIT_SECS),
+                ));
                 match companion
-                    .send_to_agent_and_wait(&machine, &session, &text, limit)
+                    .send_to_agent_and_wait(&machine, &session, &text, wait.limit)
                     .await
                 {
+                    Ok(summary) if wait.cut && summary.status == Status::Working => with_note(
+                        json_result(&summary),
+                        format!(
+                            "The message was sent and the turn still runs after {} s. Do not send \
+                             it again: call wait_for_session with this machine and session.",
+                            wait.limit.as_secs()
+                        ),
+                    ),
                     Ok(summary) => json_result(&summary),
                     Err(err) => err_result(err),
                 }
@@ -1282,13 +1374,25 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                     true,
                 );
             }
-            let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
-            match companion
-                .wait_for_session_after(&machine, &session, wait, after_turn)
-                .await
-            {
-                Ok(summary) => json_result(&summary),
-                Err(err) => err_result(err),
+            let asked = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
+            let wait = tools.wait_for(asked);
+            let waiting = companion.wait_for_session_after(&machine, &session, asked, after_turn);
+            let done = if wait.cut {
+                tokio::time::timeout(wait.limit, waiting).await.ok()
+            } else {
+                Some(waiting.await)
+            };
+            match done {
+                Some(Ok(summary)) => json_result(&summary),
+                Some(Err(err)) => err_result(err),
+                None => text_result(
+                    format!(
+                        "The session has not settled after {} s. Call wait_for_session again \
+                         with the same arguments to keep waiting.",
+                        wait.limit.as_secs()
+                    ),
+                    false,
+                ),
             }
         }
         "read_events" => {
@@ -1368,14 +1472,29 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 Ok(filter) => filter,
                 Err(reply) => return reply,
             };
-            let wait = Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS));
-            let (cursor, dropped, timed_out, items) = hub.wait(since, &filter, limit, wait).await;
-            json_result(&json!({
+            let wait = tools.wait_for(Duration::from_secs(
+                timeout_secs.unwrap_or(DEFAULT_WAIT_SECS),
+            ));
+            let (cursor, dropped, timed_out, items) =
+                hub.wait(since, &filter, limit, wait.limit).await;
+            let result = json_result(&json!({
                 "cursor": cursor,
                 "dropped": dropped,
                 "timed_out": timed_out,
                 "events": items,
-            }))
+            }));
+            if wait.cut && timed_out {
+                with_note(
+                    result,
+                    format!(
+                        "No event in {} s. To keep waiting, call wait_for_event again with \
+                         since: {cursor}, so no event between the calls is lost.",
+                        wait.limit.as_secs()
+                    ),
+                )
+            } else {
+                result
+            }
         }
         "read_session_transcript" => {
             #[derive(Deserialize)]
@@ -1427,14 +1546,33 @@ async fn call_tool(companion: &Companion, hub: &EventHub, name: &str, args: Valu
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
+            let wait = tools.wait_for(Duration::from_secs(
+                parsed.timeout_secs.unwrap_or(DEFAULT_RUN_SECS),
+            ));
+            // A background run returns at once, so it keeps its own limit.
+            let cut = wait.cut && !parsed.background;
             let run = RemoteRun {
                 machine: parsed.machine,
                 command: parsed.command,
                 cwd: parsed.cwd,
                 background: parsed.background,
-                timeout_secs: parsed.timeout_secs,
+                // The node stops the command and returns what it printed.
+                timeout_secs: if cut {
+                    Some(wait.limit.as_secs().max(1))
+                } else {
+                    parsed.timeout_secs
+                },
             };
+            let started = Instant::now();
             match companion.remote_run(run).await {
+                Ok(output) if cut && started.elapsed() >= wait.limit => with_note(
+                    text_result(output, false),
+                    format!(
+                        "A foreground command can run for {} s here. If this one was stopped, \
+                         run it again with background: true and read it with remote_run_status.",
+                        wait.limit.as_secs()
+                    ),
+                ),
                 Ok(output) => text_result(output, false),
                 Err(err) => err_result(err),
             }
@@ -2093,11 +2231,44 @@ fn parse_button(raw: &str) -> Result<Button, String> {
     }
 }
 
-/// Tool schemas returned by `tools/list`.
+/// How a tool's [`Access`] is told.
+#[derive(Clone, Copy)]
+enum Class {
+    Read,
+    Control,
+    /// Read when `action` is `get`, else Control.
+    ReadOnGet,
+}
+
+struct ToolSpec {
+    name: &'static str,
+    class: Class,
+    description: &'static str,
+    input_schema: Value,
+}
+
+/// Tool schemas returned by `tools/list`. A tool that can do more than read is
+/// marked destructive as a whole, whatever some of its actions do.
 pub fn tool_catalog() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|spec| {
+            let reads = matches!(spec.class, Class::Read);
+            json!({
+                "name": spec.name,
+                "description": spec.description,
+                "inputSchema": spec.input_schema,
+                "annotations": { "readOnlyHint": reads, "destructiveHint": !reads },
+            })
+        })
+        .collect()
+}
+
+static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
     vec![
         tool(
             "list_machines",
+            Class::Read,
             "List all devices in the Beep mesh with online status and hosting capability.",
             json!({
                 "type": "object",
@@ -2107,6 +2278,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "machine_status",
+            Class::Read,
             "Fetch live OS, hardware, tools, agents, and resource stats for one online machine.",
             json!({
                 "type": "object",
@@ -2117,6 +2289,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "list_projects",
+            Class::Read,
             "List projects in the Beep mesh and their checkout folders per machine.",
             json!({
                 "type": "object",
@@ -2129,6 +2302,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "projects_hosts",
+            Class::Read,
             "List Git hosts and owners that projects_create can create a repository on.",
             json!({
                 "type": "object",
@@ -2138,6 +2312,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "projects_create",
+            Class::Control,
             "Create a project on machines in Beep Desktop, optionally creating a new repository on a host and owner from projects_hosts.",
             json!({
                 "type": "object",
@@ -2162,6 +2337,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "projects_clone",
+            Class::Control,
             "Clone a repository URL as a Beep project on one or more machines.",
             json!({
                 "type": "object",
@@ -2177,6 +2353,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "projects_found",
+            Class::Read,
             "Find existing checkouts on online machines (or those named) that are not yet imported as Beep projects.",
             json!({
                 "type": "object",
@@ -2188,6 +2365,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "projects_import",
+            Class::Control,
             "Import checkouts returned by projects_found into Beep, optionally restricted to specific machines.",
             json!({
                 "type": "object",
@@ -2201,6 +2379,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "harness_info",
+            Class::Read,
             "Inspect available models and thinking levels for a coding harness on a machine (or the first online host when machine is omitted).",
             json!({
                 "type": "object",
@@ -2214,6 +2393,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "list_sessions",
+            Class::Read,
             "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id.",
             json!({
                 "type": "object",
@@ -2227,6 +2407,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "list_agents",
+            Class::Read,
             "Alias of list_sessions matching Beep's internal MCP catalog: list live Beep chats and coding agent sessions (threads) across machines.",
             json!({
                 "type": "object",
@@ -2240,6 +2421,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "start_agent",
+            Class::Control,
             "Start a new Beep chat or coding agent session (thread) on a mesh machine.",
             json!({
                 "type": "object",
@@ -2263,6 +2445,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "review",
+            Class::Control,
             "Start or poll a read-only diff review agent on a machine's session, project, or working folder.",
             json!({
                 "type": "object",
@@ -2283,6 +2466,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "agent_status",
+            Class::Read,
             "Read status, last message, open question, and error for any live Beep chat or coding agent session.",
             json!({
                 "type": "object",
@@ -2296,6 +2480,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "send_to_agent",
+            Class::Control,
             "Send a follow-up prompt or message to any live Beep chat or coding agent session on a machine. Set wait: true to wait via push updates for the new turn to settle and return its status and full last_message.",
             json!({
                 "type": "object",
@@ -2312,6 +2497,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "stop_agent",
+            Class::Control,
             "Stop any live Beep chat or coding agent session on a machine, or cancel only its current turn with turn_only: true.",
             json!({
                 "type": "object",
@@ -2327,6 +2513,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "wait_for_session",
+            Class::Read,
             "Wait via push updates until a Beep chat or coding agent session becomes idle, asks a question, or ends, returning its status and full last_message.",
             json!({
                 "type": "object",
@@ -2342,6 +2529,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "read_events",
+            Class::Read,
             "Read buffered push events from the Beep mesh (non-blocking) and return the latest event cursor.",
             json!({
                 "type": "object",
@@ -2361,6 +2549,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "wait_for_event",
+            Class::Read,
             "Wait via push updates across one or all machines until a matching mesh or session event arrives (e.g. session_settled or alert_waiting).",
             json!({
                 "type": "object",
@@ -2381,6 +2570,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "read_session_transcript",
+            Class::Read,
             "Read a bounded page of messages from any Beep chat or coding agent session on a machine. Set assistant_only: true (with last: 1) to fetch only assistant outputs.",
             json!({
                 "type": "object",
@@ -2397,6 +2587,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "remote_run",
+            Class::Control,
             "Run a shell command on a mesh machine, foreground or background.",
             json!({
                 "type": "object",
@@ -2413,6 +2604,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "remote_run_status",
+            Class::Control,
             "Read status and output of a background remote_run job.",
             json!({
                 "type": "object",
@@ -2426,6 +2618,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "remote_run_cancel",
+            Class::Control,
             "Cancel a background remote_run job.",
             json!({
                 "type": "object",
@@ -2439,6 +2632,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "sync_project",
+            Class::Control,
             "Scan and sync a mesh project on one machine, or across all online checkouts when machine is omitted.",
             json!({
                 "type": "object",
@@ -2452,6 +2646,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "send_files",
+            Class::Control,
             "Transfer one or more local files to a mesh machine over iroh-blobs.",
             json!({
                 "type": "object",
@@ -2466,6 +2661,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_list",
+            Class::Read,
             "List Android emulators/phones and iOS simulators on a machine, or across all online machines when machine is omitted.",
             json!({
                 "type": "object",
@@ -2475,6 +2671,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_boot",
+            Class::Control,
             "Boot an emulator or simulator on a machine.",
             json!({
                 "type": "object",
@@ -2485,6 +2682,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_shutdown",
+            Class::Control,
             "Shut down an emulator or simulator on a machine.",
             json!({
                 "type": "object",
@@ -2495,6 +2693,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_show",
+            Class::Control,
             "Verify a device is running and optionally attach it to a session's Device tab in Beep Desktop.",
             json!({
                 "type": "object",
@@ -2509,6 +2708,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_screenshot",
+            Class::Control,
             "Capture a screenshot from a booted device on a machine.",
             json!({
                 "type": "object",
@@ -2523,6 +2723,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_tap",
+            Class::Control,
             "Tap a coordinate on a booted device (normalized 0..1 by default, or screenshot pixels when pixels is true).",
             json!({
                 "type": "object",
@@ -2539,6 +2740,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_swipe",
+            Class::Control,
             "Swipe between coordinates on a booted device (normalized 0..1 by default, or screenshot pixels when pixels is true).",
             json!({
                 "type": "object",
@@ -2560,6 +2762,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_type",
+            Class::Control,
             "Type text into a booted device.",
             json!({
                 "type": "object",
@@ -2574,6 +2777,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_press",
+            Class::Control,
             "Press a key or hardware button on a booted device.",
             json!({
                 "type": "object",
@@ -2595,6 +2799,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_logs",
+            Class::Control,
             "Read recent logs from a booted device.",
             json!({
                 "type": "object",
@@ -2610,6 +2815,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_ui",
+            Class::Control,
             "Read the accessibility UI tree of a booted device.",
             json!({
                 "type": "object",
@@ -2620,6 +2826,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_install",
+            Class::Control,
             "Install an APK or .app bundle on a booted device.",
             json!({
                 "type": "object",
@@ -2635,6 +2842,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_launch",
+            Class::Control,
             "Launch an app package/bundle id or URL on a booted device.",
             json!({
                 "type": "object",
@@ -2650,6 +2858,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "device_reset",
+            Class::Control,
             "Stop an Android app and clear its data on a booted device.",
             json!({
                 "type": "object",
@@ -2665,6 +2874,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "beep_status",
+            Class::Read,
             "Collect Beep version, uptime, mesh status, synced projects, and coding agents across all paired machines (secrets redacted).",
             json!({
                 "type": "object",
@@ -2674,6 +2884,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "beep_logs",
+            Class::Read,
             "Read newest redacted Beep log lines from a machine over the last minutes (default 60) or UTC start/end window.",
             json!({
                 "type": "object",
@@ -2692,6 +2903,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "beep_metrics",
+            Class::Read,
             "Read Beep counters and sampled metric ranges from a machine over period (default 1h, up to 7d) or UTC start/end.",
             json!({
                 "type": "object",
@@ -2710,6 +2922,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "beep_report",
+            Class::Control,
             "Submit a redacted Beep problem report with logs and status across machines, after confirming with the user.",
             json!({
                 "type": "object",
@@ -2723,6 +2936,7 @@ pub fn tool_catalog() -> Vec<Value> {
         ),
         tool(
             "beep_settings",
+            Class::ReadOnGet,
             "Read (get) or update (set, after confirming with the user) Beep settings across the mesh or on a desktop.",
             json!({
                 "type": "object",
@@ -2737,12 +2951,18 @@ pub fn tool_catalog() -> Vec<Value> {
             }),
         ),
     ]
-}
+});
 
-fn tool(name: &str, description: &str, input_schema: Value) -> Value {
-    json!({
-        "name": name,
-        "description": description,
-        "inputSchema": input_schema,
-    })
+fn tool(
+    name: &'static str,
+    class: Class,
+    description: &'static str,
+    input_schema: Value,
+) -> ToolSpec {
+    ToolSpec {
+        name,
+        class,
+        description,
+        input_schema,
+    }
 }
