@@ -112,64 +112,65 @@ body.cbody
       div#home-box.cc-box
         div#view.cc-view
           canvas.haze.painted-art [aria-hidden="true"]
-          div.cc-mstrip
-            button.m [type="button"]
-              span.busy.ddot [title="Online · 2 agents running"]
-              b "build-box"
-              span "2 agents"
-            button.m.off [type="button"]
-              span.ddot.off [title="Offline"]
-              b "test-box"
-              span "offline"
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"
+            div.cc-mstrip
+              button.m [type="button"]
+                span.busy.ddot [title="Online · 2 agents running"]
+                b "build-box"
+                span "2 agents"
+              button.m.off [type="button"]
+                span.ddot.off [title="Offline"]
+                b "test-box"
+                span "offline"
             div.hv-seg [aria-label="Lay out sessions" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
               button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Review"
               button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "Lanes"
           div#sec-running
             div.bd-lanes.spread
-              div.bd-lane style(flex-grow)
+              div.bd-lane
                 h4
                   button [type="button"] "Working"
                   span "1"
-                div.bd-lane.cell style(grid-template-columns)
+                div.bd-lane.cell
                   div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
-                    b "Fix the login redirect"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "Fix the login redirect"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                       span "example/widget · build-box"
-                    span.ft
-                      span.cc-running
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                        span.doing "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
-                      span.sp
-              div.bd-lane style(flex-grow)
+                    span.doing "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
+              div.bd-lane
                 h4 "Ready to review"
                   span "1"
-                div.bd-lane.cell style(grid-template-columns)
+                div.bd-lane.cell
                   div.bd-card [data-card="agent:build-box:notice-two" draggable="true" role="button" tabindex="0"]
-                    b "Update the changelog"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
-                      span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
-                      span "example/gadget · build-box"
-                    span.ft "10m ago"
-                      span.sp
+                      b "Update the changelog"
                       button.bd-close.dbtn.ibtn.quiet.small [aria-label="Close" title="Close" type="button"]
                         svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-              div.bd-lane.empty.log style(flex-grow)
+                      span.end "10m"
+                    span.sub
+                      span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
+                      span "example/gadget · build-box"
+              div.bd-lane.empty
                 h4
                   button [type="button"] "Done today"
                   span
-                div.bd-log
+                div.bd-lane.cell
+                p.bd-none "Nothing done yet"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

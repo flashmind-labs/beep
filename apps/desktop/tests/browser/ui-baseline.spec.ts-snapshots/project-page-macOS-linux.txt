@@ -148,17 +148,17 @@ body.cbody
                   span "1"
                 div.bd-lane.cell
                   div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
-                    b "Fix the login redirect"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "Fix the login redirect"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span "build-box"
-                    span.ft
-                      span.cc-running
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                        span.doing "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
-                      span.sp
+                    span.doing "cargo test -p beep-node --workspace --all-features -- --nocapture --test-threads 8 2>&1 | tail -40"
               div.bd-lane.empty
                 h4 "Ready to review"
                   span

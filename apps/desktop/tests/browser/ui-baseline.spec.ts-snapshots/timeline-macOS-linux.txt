@@ -197,7 +197,6 @@ body.cbody
               span.codex.dapp.dcoderav.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
               span.tt
-                b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
                 small.aglocation.placed [title="/srv/example/widget"]
                   span.agfolder
                     button#agproj.agproj [type="button"] "project"
@@ -206,12 +205,14 @@ body.cbody
                   span#aghere.aghere
                     button.mvb [aria-expanded="false" aria-haspopup="menu" title="Move this session to another machine"] "build-box"
                       svg [fill="none" height="10" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                span.agsep [aria-hidden="true"] "/"
+                b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
               small#aguse.aguse.placed [title="Context used / capacity · session tokens · session spend / remaining credits"]
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit
-              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
-                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell
               div#agmain.agmain
                 div#agconv.agconv
@@ -302,10 +303,12 @@ body.cbody
                     div.agpviews
                       div.agpview.files
                         div.agfbar
+                          svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
                           input.agffind [aria-label="Filter files" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Filter files" spellcheck="false" value] value=""
                           label.agfign "Show ignored"
                             input.dcheck [type="checkbox"] value="on" unchecked
-                          button.agpbtn [data-frefresh="1" title="Read the folders again"] "↻"
+                          button.agpbtn [data-frefresh="1" title="Read the folders again"]
+                            svg [fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
                         div.agtree [aria-busy="false" aria-label="Working files" aria-multiselectable="true" role="tree" tabindex="0"]
                           div.agpmsg.derr "The machine sent no file listing."
                         div.agpacts

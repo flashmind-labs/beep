@@ -31,15 +31,19 @@ body.cbody
               span.codex.dapp.dcoderav.mark
                 svg [aria-hidden="true" viewBox="0 0 24 24"]
               span.tt
-                b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
                 small.aglocation.placed [title="/srv/project"]
                   span.agfolder
+                    span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                     button#agproj.agproj [type="button"] "example/widget"
                     span#agbranch
                   span "@"
                   span#aghere.aghere
                     button.mvb [aria-expanded="false" aria-haspopup="menu" title="Move this session to another machine"] "build-box"
                       svg [fill="none" height="10" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" stroke="currentColor" viewBox="0 0 24 24" width="10"]
+                span.agsep [aria-hidden="true"] "/"
+                b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
+              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
+                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
               small#aguse.aguse.placed [title="Context used / capacity · session tokens · session spend / remaining credits"]
                 span.ctx
                   i style(--pct)
@@ -53,8 +57,6 @@ body.cbody
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit
-              button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
-                svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
             div#agshell.agshell
               div#agmain.agmain
                 div#agconv.agconv
@@ -69,12 +71,12 @@ body.cbody
                                 div.said
                                   p "The login page redirects to a blank page after sign in. Find out why and fix it."
                             div style(display)
-                              div.dcoderturn
-                                button.hd [aria-expanded="false" data-turn="-4" title="Show the steps"]
-                                  span "Worked"
-                                  span.stats "· 1 command, 1 read"
+                              div.dcoderturn.steps
+                                button.hd [aria-expanded="false" data-turn="1" title="Show the steps"]
+                                  span.ki [aria-hidden="true"]
+                                    svg [fill="none" height="13" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+                                  span.sl "Ran 1 command, read 1 file"
                                   svg [fill="none" height="12" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.6" stroke="currentColor" viewBox="0 0 24 24" width="12"]
-                                span.when "10:00"
                             div style(display)
                               div.agent.dcoderen [data-row="3"]
                                 button.dbtn.quiet.reply-copy.small [aria-label="Copy" title="Copy" type="button"]

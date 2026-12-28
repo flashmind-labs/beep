@@ -90,60 +90,62 @@ body.cbody
       div#home-box.cc-box
         div#view.cc-view
           canvas.haze.painted-art [aria-hidden="true"]
-          div.cc-mstrip
-            div.m.off [title="This computer: Joining your machines"]
-              span.ddot.off
-              b "This computer"
-              span "Connecting"
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"
+            div.cc-mstrip
+              div.m.off [title="This computer: Joining your machines"]
+                span.ddot.off
+                b "This computer"
+                span "Connecting"
             div.hv-seg [aria-label="Lay out sessions" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
               button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Review"
               button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "Lanes"
           div#sec-running
             div.bd-lanes.spread
-              div.bd-lane style(flex-grow)
+              div.bd-lane
                 h4
                   button [type="button"] "Working"
                   span "2"
-                div.bd-lane.cell style(grid-template-columns)
+                div.bd-lane.cell
                   div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
-                    b "First notification"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "First notification"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                       span "example/widget · build-box"
-                    span.ft
-                      span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                      span.sp
                   div.bd-card [data-card="agent:build-box:notice-two" draggable="true" role="button" tabindex="0"]
-                    b "Second notification"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "Second notification"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                       span "example/widget · build-box"
-                    span.ft
-                      span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                      span.sp
-              div.bd-lane.empty style(flex-grow)
+              div.bd-lane.empty
                 h4 "Ready to review"
                   span
                 div.bd-lane.cell
-              div.bd-lane.empty.log style(flex-grow)
+                p.bd-none "Nothing to review"
+              div.bd-lane.empty
                 h4
                   button [type="button"] "Done today"
                   span
-                div.bd-log
+                div.bd-lane.cell
+                p.bd-none "Nothing done yet"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic
@@ -161,57 +163,80 @@ body.cbody
         span.ic
           svg [aria-hidden="true" fill="none" height="21" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="21"]
   div.cc-set-scrim
-    div.cc-set [aria-label="Settings" aria-modal="true" role="dialog" tabindex="-1"]
-      nav.dset-nav [aria-label="Settings pages"]
-        b "Settings"
-        div.dset-find-wrap
-          svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
-          input.dset-find [aria-label="Search settings" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Search settings" spellcheck="false" type="search" value] value="" (focused)
-          kbd.dset-find-key "/"
-        div.dset-pages
-          div.dset-grp "App"
-          button.cc-si [aria-current="true" data-goto="general"]
-            svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "General"
-          button.cc-si [data-goto="appearance"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Appearance"
-          div.dset-grp "Fleet"
-          button.cc-si [data-goto="mac"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "This computer"
-          button.cc-si [data-goto="machines"]
-            svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Machines"
-          div.dset-grp "Agents"
-          button.cc-si [data-goto="agents"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Agents"
-          button.cc-si [data-goto="routines"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Routines"
-          button.cc-si [data-goto="voice"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Voice"
-          button.cc-si [data-goto="creds"]
+    div.cc-set [aria-label="Settings" aria-modal="true" role="dialog" tabindex="-1"] style(--side-w)
+      div.dset-side
+        div.cc-head
+        nav.dset-nav [aria-label="Settings pages"]
+          div.dset-find-wrap
+            svg [fill="none" height="13" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="13"]
+            input.dset-find [aria-label="Search settings" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="Search settings" spellcheck="false" type="search" value] value="" (focused)
+            kbd.dset-find-key "/"
+          div.dset-pages
+            div.dset-grp "App"
+            button.cc-si [aria-current="true" data-goto="general"]
+              svg [fill="none" height="14" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "General"
+            button.cc-si.sub
+              span.tt "Startup"
+            button.cc-si.sub
+              span.tt "Notifications"
+            button.cc-si.sub
+              span.tt "Sessions"
+            button.cc-si.sub
+              span.tt "Files"
+            button.cc-si.sub
+              span.tt "Updates"
+            button.cc-si.sub
+              span.tt "Help"
+            button.cc-si [data-goto="appearance"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Appearance"
+            button.cc-si [data-goto="usage"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Usage"
+            div.dset-grp "Fleet"
+            button.cc-si [data-goto="mac"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "This computer"
+            button.cc-si [data-goto="machines"]
+              svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Machines"
+            div.dset-grp "Agents"
+            button.cc-si [data-goto="agents"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Agents"
+            button.cc-si [data-goto="routines"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Routines"
+            button.cc-si [data-goto="voice"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Voice"
+            button.cc-si [data-goto="creds"]
+              svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Credentials"
+            div.dset-grp "Extensions"
+            button.cc-si [data-goto="instr"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Instructions"
+            button.cc-si [data-goto="skills"]
+              svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Skills"
+            button.cc-si [data-goto="plugins"]
+              svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
+              span.tt "Plugins"
+        div.dset-foot
+          small.dset-ver "Beep desktop 0.9.0"
+          button.cc-si
             svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Credentials"
-          div.dset-grp "Extensions"
-          button.cc-si [data-goto="instr"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Instructions"
-          button.cc-si [data-goto="skills"]
-            svg [fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Skills"
-          button.cc-si [data-goto="plugins"]
-            svg [aria-hidden="true" fill="none" height="14" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
-            span.tt "Plugins"
-        small.dset-ver "Beep desktop 0.9.0"
+            span.tt "Back"
+            kbd [aria-hidden="true"] "esc"
       div.dset-body
         div.dset-top
           span.dset-crumbs
+            span.dset-root "Settings"
+            span.dset-sep [aria-hidden="true"] "/"
             b "General"
-          kbd "esc"
+          span.dset-tools
           button.dbtn.dset-close.ibtn.quiet [aria-label="Close" title="Close" type="button"]
             svg [fill="none" height="14" stroke-linecap="round" stroke-width="2.2" stroke="currentColor" viewBox="0 0 24 24" width="14"]
         div.dform.dset-page

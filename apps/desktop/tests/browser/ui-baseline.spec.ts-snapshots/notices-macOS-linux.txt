@@ -130,60 +130,62 @@ body.cbody
       div#home-box.cc-box
         div#view.cc-view
           canvas.haze.painted-art [aria-hidden="true"]
-          div.cc-mstrip
-            div.m.off [title="This computer: Joining your machines"]
-              span.ddot.off
-              b "This computer"
-              span "Connecting"
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"
               button [aria-selected="false" role="tab" type="button"] "PRs"
               button [aria-selected="false" role="tab" type="button"] "Issues"
               button [aria-selected="false" role="tab" type="button"] "Machines"
+            div.cc-mstrip
+              div.m.off [title="This computer: Joining your machines"]
+                span.ddot.off
+                b "This computer"
+                span "Connecting"
             div.hv-seg [aria-label="Lay out sessions" aria-orientation="horizontal" data-orientation="horizontal" data-rac role="radiogroup"]
               button.react-aria-ToggleButton [aria-checked="false" data-rac data-react-aria-pressable="true" role="radio" tabindex="0" type="button"] "Review"
               button.react-aria-ToggleButton [aria-checked="true" data-rac data-react-aria-pressable="true" data-selected="true" role="radio" tabindex="0" type="button"] "Lanes"
           div#sec-running
             div.bd-lanes.spread
-              div.bd-lane style(flex-grow)
+              div.bd-lane
                 h4
                   button [type="button"] "Working"
                   span "2"
-                div.bd-lane.cell style(grid-template-columns)
+                div.bd-lane.cell
                   div.bd-card [data-card="agent:build-box:notice-one" draggable="true" role="button" tabindex="0"]
-                    b "First notification"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "First notification"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                       span "example/widget · build-box"
-                    span.ft
-                      span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                      span.sp
                   div.bd-card [data-card="agent:build-box:notice-two" draggable="true" role="button" tabindex="0"]
-                    b "Second notification"
-                    span.sub
+                    span.hd
                       span.cc-ag.codex.mark
                         svg [aria-hidden="true" viewBox="0 0 24 24"]
+                      b "Second notification"
+                      span.end
+                        span.cc-running
+                          span.drun [aria-label="Working" role="img"]
+                            svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
+                    span.sub
                       span.cc-pdot style(background-attachment,background-clip,background-color,background-image,background-origin,background-position-x,background-position-y,background-repeat,background-size)
                       span "example/widget · build-box"
-                    span.ft
-                      span.cc-running "now"
-                        span.drun [aria-label="Working" role="img"]
-                          svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
-                      span.sp
-              div.bd-lane.empty style(flex-grow)
+              div.bd-lane.empty
                 h4 "Ready to review"
                   span
                 div.bd-lane.cell
-              div.bd-lane.empty.log style(flex-grow)
+                p.bd-none "Nothing to review"
+              div.bd-lane.empty
                 h4
                   button [type="button"] "Done today"
                   span
-                div.bd-log
+                div.bd-lane.cell
+                p.bd-none "Nothing done yet"
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic
