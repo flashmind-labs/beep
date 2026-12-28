@@ -67,7 +67,7 @@ fn mark(entry: &Entry) -> Result<Mark> {
 
 /// Whether the newest turn of `source` runs. A session outside Beep that only
 /// its process tells of counts as running, which folds less.
-fn running(source: &SessionSource) -> bool {
+pub(in crate::agents) fn running(source: &SessionSource) -> bool {
     match source {
         SessionSource::Owned(info) => turn_runs(&info.state),
         SessionSource::External(session) => matches!(

@@ -4,6 +4,7 @@ use super::{
     Session, child_reach,
     detail::{End, project, turn_runs},
     family::Family,
+    follow,
     found_sessions::TranscriptPage,
     limits::MAX_TRANSCRIPT,
     listings::Listings,
@@ -12,7 +13,7 @@ use super::{
 use crate::logs::found::wal_path;
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{Detail, Entry, EntryKind};
+use beep_proto::node::agent::{Detail, Entry, EntryKind, SessionSource};
 use beep_proto::watched;
 use std::{
     collections::VecDeque,
@@ -211,10 +212,13 @@ impl Transcripts {
             return project(&entries, End::Done, detail);
         }
 
-        let running = self
-            .sessions
-            .get(session)
-            .is_some_and(|found| watched::read(&found.live, |live| turn_runs(&live.info.state)));
+        let running =
+            match self.sessions.get(session) {
+                Some(found) => watched::read(&found.live, |live| turn_runs(&live.info.state)),
+                None => self.listings.outside(session).await.is_some_and(|found| {
+                    follow::running(&SessionSource::External(Box::new(found)))
+                }),
+            };
         let at = earlier.saturating_add(entries.len() as u64);
         let rest = self.following(session, at).await;
         let turn = rest

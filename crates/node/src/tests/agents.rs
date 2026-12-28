@@ -241,6 +241,46 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
         ("three".into(), 0)
     );
 
+    // While a process runs a turn of it, its newest turn keeps its messages,
+    // as a follow shows it.
+    let shape = |detail| {
+        let (transcripts, id) = (&agents.transcripts, SessionId::from(moved));
+        async move {
+            match transcript_reply(transcripts, &id, 20, true, None, detail, 0).await {
+                SessionsReply::Transcript { entries, .. } => {
+                    entries.iter().any(|entry| entry.text == "Looking.")
+                }
+                other => panic!("not a transcript: {other:?}"),
+            }
+        }
+    };
+    // A shell that waits on its input, named as Claude Code is.
+    let mut process = tokio::process::Command::new("/bin/sh")
+        .arg0("claude")
+        .args(["-c", "read line"])
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the process starts");
+    let pid = process.id().expect("a pid");
+    assert!(!shape(agent::Detail::Turns).await);
+    let sessions = root.path().join("claude/sessions");
+    std::fs::create_dir_all(&sessions).expect("a folder");
+    std::fs::write(
+        sessions.join(format!("{pid}.json")),
+        serde_json::json!({ "pid": pid, "sessionId": moved, "status": "busy" }).to_string(),
+    )
+    .expect("a process file");
+    // The process table is read at most once a second.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !shape(agent::Detail::Turns).await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("its newest turn shows as running");
+    process.kill().await.expect("it stops");
+
     // A session this node runs, read from what it kept of the turn.
     let kind = sh_agent("codex", THINKING_ADAPTER);
     let begin = Begin {

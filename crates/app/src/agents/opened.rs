@@ -175,14 +175,14 @@ impl Level {
             None => Self::Slim,
         }
     }
+}
 
-    /// The detail that reads what stands behind it.
-    fn behind(self) -> Detail {
-        match self {
-            Self::Turn => Detail::Runs,
-            Self::Run => Detail::Slim,
-            _ => Detail::Full,
-        }
+/// The detail that reads what stands behind a row: `fold`, else a call.
+fn behind(fold: Option<&Fold>) -> Detail {
+    match fold {
+        Some(fold) if fold.kind == FoldKind::Turn => Detail::Runs,
+        Some(_) => Detail::Slim,
+        None => Detail::Full,
     }
 }
 
@@ -636,7 +636,7 @@ pub(crate) async fn read(
     let client: PeerClient = fleet
         .asked(machine, session, "opening the steps", READ_LIMIT, connect)
         .await?;
-    let detail = Level::opening(row.fold()).behind();
+    let detail = behind(row.fold());
     let call = match row {
         Row::Call { call } => *call,
         Row::Fold { .. } => 0,

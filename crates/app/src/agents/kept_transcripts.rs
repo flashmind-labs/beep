@@ -43,14 +43,8 @@ pub struct KeptTranscript {
     /// Where the page ends, for `agent_follow`'s `after`; `None` for a page not read by
     /// following.
     pub(crate) cursor: Option<SessionCursor>,
-    /// Every entry of the page is whole, as in pages of apps from before
-    /// folds.
-    #[serde(default = "whole")]
+    /// Every entry of the page is whole, none cut or folded.
     pub(crate) whole: bool,
-}
-
-fn whole() -> bool {
-    true
 }
 
 /// One session, as the commands name it.

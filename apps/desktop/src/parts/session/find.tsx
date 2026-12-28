@@ -114,7 +114,9 @@ export function openChatFind(chat: ChatSearch) {
     return selected;
   }
   function count() {
-    statusText = error ? "Invalid regex" : loading ? "Loading history..." : !input.value ? "" : matches.length ? `${current + 1} of ${matches.length}` : unread ? "Could not load older messages" : "No matches";
+    const found = matches.length ? `${current + 1} of ${matches.length}` : unread ? "" : "No matches";
+    const missing = unread ? "Could not load older messages" : "";
+    statusText = error ? "Invalid regex" : loading ? "Loading history..." : !input.value ? "" : [found, missing].filter(Boolean).join(" · ");
     draw();
   }
   function refresh(jump: boolean) {

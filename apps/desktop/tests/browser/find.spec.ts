@@ -66,6 +66,13 @@ test("Find reads folded messages and opens the turn of a match", async ({ page }
   await expect(bar).toContainText("Could not load older messages");
   await page.keyboard.press("Escape");
 
+  // Matches among what was read do not hide that some was not.
+  await page.evaluate(() => window.__navigation.rejectOnce("agent_open"));
+  await page.keyboard.press(find);
+  await bar.getByRole("textbox").fill("All good");
+  await expect(bar).toContainText("1 of 1 · Could not load older messages");
+  await page.keyboard.press("Escape");
+
   // A match that already shows opens nothing.
   await page.keyboard.press(find);
   await bar.getByRole("textbox").fill("All good");

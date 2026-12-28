@@ -90,7 +90,9 @@ function openedRow(entry: AgentEntry | undefined): OpenedRow | null {
 
 function sameRow(a: OpenedRow, b: OpenedRow | null) {
   if (a.kind === "call") return b?.kind === "call" && a.call === b.call;
-  return b?.kind === "fold" && a.fold.kind === b.fold.kind && a.fold.first === b.fold.first;
+  if (b?.kind !== "fold" || a.fold.kind !== b.fold.kind || a.fold.first !== b.fold.first) return false;
+  // A fold with no call has no hash of its own, so all it says is compared.
+  return a.fold.first !== 0 || JSON.stringify(a.fold) === JSON.stringify(b.fold);
 }
 
 /// `page` with what opening `row` at `at` gave, when it still shows that row.

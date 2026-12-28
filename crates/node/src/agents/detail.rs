@@ -555,9 +555,15 @@ fn asking(entry: &Entry, tool: &Tool<'_>) -> bool {
             .is_some_and(|input| asks_user(name, &tool.title, Some(&input)))
 }
 
+/// Whether the call of `entry` has a hash to open it by.
+fn opens(entry: &Entry) -> bool {
+    entry.tool.as_ref().is_some_and(|call| call.call != 0)
+}
+
 /// `entry` without the body of its call, and with only what a closed row reads.
+/// A call that cannot be opened keeps all.
 pub(crate) fn slim(entry: &Entry) -> Entry {
-    if entry.kind != EntryKind::Tool {
+    if entry.kind != EntryKind::Tool || !opens(entry) {
         return entry.clone();
     }
 
@@ -598,9 +604,8 @@ pub(crate) fn slim(entry: &Entry) -> Entry {
         entry.text.clone()
     };
 
-    // A call made here has no id of its own, so its hash stays 0.
-    if omitted {
-        call.get_or_insert_default().omitted = true;
+    if let Some(call) = &mut call {
+        call.omitted |= omitted;
     }
 
     Entry {
@@ -746,7 +751,9 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     turn.iter()
         .enumerate()
         .map(|(at, entry)| match entry.kind {
-            EntryKind::Tool => Some(at) != last_call && !stays(entry) && !only_asks(turn, at),
+            EntryKind::Tool => {
+                opens(entry) && Some(at) != last_call && !stays(entry) && !only_asks(turn, at)
+            }
             // The thought still arriving is the last entry, with no length.
             EntryKind::Thought => {
                 let live = end == End::Running && at + 1 == turn.len() && entry.ms.is_none();

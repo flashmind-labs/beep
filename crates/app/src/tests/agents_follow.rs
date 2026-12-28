@@ -143,7 +143,7 @@ async fn what_was_opened_survives() {
     let delta = state.apply_patch(patch, None).unwrap();
     assert_eq!(delta.earlier, 1);
     assert_eq!(delta.entries[0].fold.as_ref().unwrap().len, 5);
-    assert_eq!(delta.entries[3].text, "make [completed]\nlate");
+    assert_eq!(delta.entries[3], said(EntryKind::Folded, ""));
 
     // A fresh snapshot.
     let mut fresh = page.clone();

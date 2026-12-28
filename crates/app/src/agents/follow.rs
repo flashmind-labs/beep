@@ -980,7 +980,10 @@ impl FollowState {
                     let entry = self.entries.get_mut(offset).ok_or_else(|| {
                         DesktopError::BadRequest("session patch append target missing".into())
                     })?;
-                    entry.text.push_str(&text);
+
+                    if entry.kind != EntryKind::Folded {
+                        entry.text.push_str(&text);
+                    }
                     min_touched = Some(min_touched.map_or(index, |m| m.min(index)));
                 }
                 EntryPatch::Replace { index, entry } => {
@@ -992,9 +995,9 @@ impl FollowState {
                         })?;
 
                     if let Some(held) = self.entries.get_mut(offset) {
-                        // A step that changed where its fold starts stays
-                        // folded, and shows once the fold is opened.
-                        let folded = held.fold.is_some()
+                        // A step that changed under a fold stays folded, and
+                        // shows once the fold is opened.
+                        let folded = held.kind == EntryKind::Folded
                             && matches!(
                                 entry.kind,
                                 EntryKind::Agent | EntryKind::Tool | EntryKind::Thought

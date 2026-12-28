@@ -319,6 +319,32 @@ impl Listings {
         Ok(sessions)
     }
 
+    /// The session outside Beep `session`, as a follow of it describes it.
+    pub(super) async fn outside(&self, session: &SessionId) -> Option<ExternalSession> {
+        let one = |found: Result<Vec<ExternalSession>>| {
+            found
+                .inspect_err(|e| log::debug!("a session was not described: {e:#}"))
+                .ok()?
+                .into_iter()
+                .find(|found| found.id == *session)
+        };
+        let claude = self.raw_external_of(Agent::Claude.as_ref(), 1, Some(session.clone()));
+        let mut found = match one(claude.await) {
+            Some(found) => found,
+            None => {
+                let seen = self.sightings().await.ok()?;
+                let agent = seen.iter().find(|seen| seen.id == *session)?.agent;
+                one(self
+                    .raw_external_of(agent.as_ref(), 1, Some(session.clone()))
+                    .await)?
+            }
+        };
+        self.occupancy
+            .settle_closed(std::slice::from_mut(&mut found));
+
+        Some(found)
+    }
+
     pub(super) fn follow_roots(&self, agent: Agent) -> Vec<PathBuf> {
         match agent {
             Agent::Claude => self.external().follow_paths(),

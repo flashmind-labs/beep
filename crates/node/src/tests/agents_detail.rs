@@ -95,16 +95,19 @@ fn closed_rows_keep_what_they_show() {
         json!({ "command": ["a".repeat(199)], "description": format!("{}…", "é".repeat(98)) })
     );
 
-    let card = slim(&said(
+    // With no id of its own the call could not be opened, so it keeps all.
+    let card = said(
         EntryKind::Tool,
         "Explore [completed]\n[steps] 0\n[diff] a.md +1 -0\n(changed b.md)",
-    ));
-    assert_eq!(card.text, "Explore [completed]\n[steps] 0");
-    // With no id of its own the call matches nothing.
-    assert_eq!(
-        card.tool.map(|call| (call.omitted, call.call)),
-        Some((true, 0))
     );
+    assert_eq!(slim(&card), card);
+    let turn = [
+        said(EntryKind::User, "go"),
+        said(EntryKind::Tool, "make a [completed]\nout"),
+        said(EntryKind::Tool, "make b [completed]\nout"),
+        said(EntryKind::Agent, "done"),
+    ];
+    assert_eq!(project(&turn, End::Done, Detail::Turns), turn);
 
     // A cut path would name another folder.
     let deep = format!("/{}", "d".repeat(300));
