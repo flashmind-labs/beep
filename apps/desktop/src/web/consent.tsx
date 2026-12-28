@@ -18,9 +18,13 @@ const PERMISSIONS: readonly { access: Access; title: string; says: string }[] = 
   { access: "control", title: "Control", says: "The same as your login: it runs commands on every machine, this server included." },
 ];
 
+/// The fields of an answer that are the owner's: a link cannot give them.
+const OWN = ["allow", "access", "password", "code"];
+const query = () => Object.fromEntries([...new URLSearchParams(location.search)].filter(([name]) => !OWN.includes(name)));
+
 /// `check` reads the login again, after the server said it may have ended.
 export function Consent({ check }: { check(): void }) {
-  const [parameters] = useState(() => Object.fromEntries(new URLSearchParams(location.search)));
+  const [parameters] = useState(query);
   const [asked, setAsked] = useState<Asked | null>(null);
   const [access, setAccess] = useState<Access>("read");
   const [error, setError] = useState("");
@@ -37,7 +41,6 @@ export function Consent({ check }: { check(): void }) {
   const answer = async (allow: boolean, secrets: Record<string, string>) => {
     setBusy(true);
     setError("");
-    // The page's own fields come last: a parameter of the address cannot stand for one.
     const reply = await answerAssistant({ ...parameters, ...secrets, allow, access: allow ? access : "read" });
     if (reply.kind === "done") return location.assign(reply.value);
     setBusy(false);

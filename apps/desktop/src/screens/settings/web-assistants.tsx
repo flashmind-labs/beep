@@ -30,7 +30,7 @@ const LOOPBACK = ["localhost", "127.0.0.1", "[::1]"];
 
 /// How an assistant connects to this server, and those that did.
 export function WebAssistants() {
-  const [rows, setRows] = useState<Assistant[] | null>(null);
+  const [rows, setRows] = useState<Assistant[]>([]);
   const [error, setError] = useState("");
   const load = () => call("/api/assistants").then(response => response.json()).then(assistants).then(found => { setRows(found); setError(""); }, (e: unknown) => setError(reason(e)));
   useEffect(() => { void load(); }, []);
@@ -47,10 +47,9 @@ export function WebAssistants() {
       {LOOPBACK.includes(location.hostname) && <div className="dlead">This address works on this computer only. A cloud assistant needs a public address.</div>}
     </Group>
     <Group title="Connected">
-      {rows?.map(row => <SettingRow key={row.id} title={<bdi className="dwrap">{row.name}</bdi>} note={`${PERMISSION[row.access]} · Last used ${formatAgo(row.used * 1000, "since")}`}>
+      {rows.map(row => <SettingRow key={row.id} title={<bdi className="dwrap">{row.name}</bdi>} note={`${PERMISSION[row.access]} · Last used ${formatAgo(row.used * 1000, "since")}`}>
         <Button aria-label={`Revoke ${row.name}`} onClick={() => revoke(row.id)}>Revoke</Button>
       </SettingRow>)}
-      {rows?.length === 0 && <div className="dlead">No assistant is connected.</div>}
       {error && <div className="derr" role="alert">{error}</div>}
     </Group>
   </>;

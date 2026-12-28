@@ -61,5 +61,5 @@ test("Settings lists a connected assistant and Revoke removes it", async ({ page
   await expect(section.getByRole("button", { name: "Revoke Claude" })).toBeVisible();
   expect(await section.ariaSnapshot()).toMatchSnapshot("settings-assistants.txt");
   await section.getByRole("button", { name: "Revoke Claude" }).click();
-  await expect(section.getByText("No assistant is connected.")).toBeVisible();
+  await expect(section.getByRole("button", { name: /^Revoke/ })).toHaveCount(0);
 });

@@ -37,11 +37,16 @@ function Login() {
     else setError("The server did not answer. Reload the page.");
     return found;
   };
+  // On `/authorize`, a login that is over clears too.
+  const reread = async () => {
+    const found = await read();
+    if (consenting && found && !found.loggedIn) clear();
+  };
   useEffect(() => {
     // Whoever logs in next gets nothing a page before kept, after a logout too. An owner
     // who is logged in and only approves an assistant keeps the app's drafts.
     if (!consenting) clear();
-    void read().then(found => { if (consenting && found && !found.loggedIn) clear(); });
+    void reread();
   }, []);
 
   const send = async (path: string, body: Record<string, string>) => {
@@ -64,7 +69,7 @@ function Login() {
 
   if (!state) return <main><h1>Beep</h1>{error && <p className="error" role="alert">{error}</p>}</main>;
 
-  if (state.loggedIn && consenting) return <Consent check={() => void read()} />;
+  if (state.loggedIn && consenting) return <Consent check={() => void reread()} />;
 
   if (state.loggedIn) {
     return (
