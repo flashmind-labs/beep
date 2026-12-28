@@ -20,7 +20,7 @@ use rmcp::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 /// The longest one request takes, the lending of the companion included.
 const DEADLINE: Duration = Duration::from_secs(50);
@@ -125,11 +125,16 @@ fn goes_on(tool: &str) -> Option<&'static str> {
     }
 }
 
-/// Why the assistant may not act: the server is not in the mesh it was allowed in.
-fn elsewhere(web: &Web, assistant: &Assistant) -> Option<&'static str> {
+/// Why the assistant may not act: the server is not in the mesh it was allowed in. Just after a
+/// start the mesh is still opening, and this waits for it until `until`.
+async fn elsewhere(web: &Web, assistant: &Assistant, until: Instant) -> Option<&'static str> {
     // A test's backend has no mesh.
     let fleet = web.app.try_state::<Arc<Fleet>>()?;
-    match fleet.mesh().filter(|mesh| mesh.is_member(mesh.me())) {
+    let mesh = timeout_at(until, fleet.ready())
+        .await
+        .ok()
+        .and_then(Result::ok);
+    match mesh.filter(|mesh| mesh.is_member(mesh.me())) {
         Some(mesh) if mesh.id().to_string() == assistant.mesh => None,
         Some(_) => Some(
             "This server is in another mesh than the one this connection was allowed in. \
@@ -209,7 +214,7 @@ async fn run(web: Web, caller: Arc<Caller>, name: String, args: Value, deadline:
              this server again and allow Control."
         ));
     }
-    if let Some(why) = elsewhere(&web, assistant) {
+    if let Some(why) = elsewhere(&web, assistant, deadline - TO_ANSWER).await {
         return refusal(why.into());
     }
     if !caller.begin(kind(&name, &args)) {
@@ -221,12 +226,16 @@ async fn run(web: Web, caller: Arc<Caller>, name: String, args: Value, deadline:
 
     let mut result = if tools::access(&name).is_some() {
         // It cuts its own results, and says how to get the rest of each.
-        tools::call(&web.app, &name, args).await
+        tools::call(&web.app, &name, args, &assistant.revoked).await
     } else {
         let lease = match web.companion.lend().await {
             Ok(lease) => lease,
             Err(why) => return refusal(why),
         };
+        // A tool that runs in a task of its own is not stopped by the revocation.
+        if assistant.revoked.is_cancelled() {
+            return refusal(tools::REVOKED.into());
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         let longest = left.saturating_sub(TO_ANSWER).max(Duration::from_secs(1));
         let companion = lease.tools.clone().with_longest_wait(longest);
@@ -366,7 +375,8 @@ impl ServerHandler for Server {
                 ErrorData::resource_not_found(why, None)
             })
         };
-        if let Some(why) = elsewhere(&self.web, assistant) {
+        let deadline = Instant::now() + DEADLINE;
+        if let Some(why) = elsewhere(&self.web, assistant, deadline - TO_ANSWER).await {
             return Err(ErrorData::internal_error(why, None));
         }
         let mut result = tokio::select! {
@@ -378,7 +388,7 @@ impl ServerHandler for Server {
                 "The read was cancelled.", None,
             )),
             result = read => result,
-            () = sleep_until(Instant::now() + DEADLINE) => Err(ErrorData::internal_error(
+            () = sleep_until(deadline) => Err(ErrorData::internal_error(
                 "The read did not end in 50 s. Read it again.", None,
             )),
         }?;

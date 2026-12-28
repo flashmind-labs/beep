@@ -189,6 +189,16 @@ async fn changed<T>(heard: &mut Option<watch::Receiver<T>>) {
     future::pending::<()>().await;
 }
 
+/// `removed`, where what is not there is removed too.
+fn gone(removed: std::io::Result<()>, dir: &Path) -> Result<()> {
+    match removed {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing the companion in {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The mesh and the id of the companion in `dir`.
 fn kept(dir: &Path) -> Option<(String, EndpointId)> {
     let kept = fs::read_to_string(dir.join(KEPT)).ok()?;
@@ -419,15 +429,12 @@ impl Owner {
             paired.close().await;
         }
 
-        let removed = match fs::remove_dir_all(&self.dir) {
-            Err(e) if e.kind() != ErrorKind::NotFound => {
-                Err(e).with_context(|| format!("removing {}", self.dir.display()))
-            }
-            _ => Ok(()),
-        };
+        // First, so a folder that cannot be deleted does not make the companion look in use.
+        let forgotten = gone(fs::remove_file(self.dir.join(KEPT)), &self.dir);
+        let removed = gone(fs::remove_dir_all(&self.dir), &self.dir);
         self.sweep().await;
 
-        removed
+        forgotten.and(removed)
     }
 
     /// Takes every companion but the one in use out of the mesh. An id is forgotten only once

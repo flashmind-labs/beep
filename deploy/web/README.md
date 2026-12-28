@@ -263,7 +263,8 @@ they are one device to the mesh. Where Caddy runs, add `--profile https` after
 
 5. Say that its data is from a backup. Without this, changes made here to synced
    files may not reach your other machines. It also ends every assistant: connect
-   them again.
+   them again. A backup made before the first assistant leaves an "Assistants"
+   device in your mesh: remove it in Machines on a desktop.
 
    ```sh
    docker compose -f deploy/web/compose.yaml run --rm --no-deps beep restored

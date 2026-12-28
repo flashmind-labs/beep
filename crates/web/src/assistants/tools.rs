@@ -32,6 +32,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio_util::sync::CancellationToken;
 
 /// The most of a result, and of a file, one call gives.
 const CAP: u32 = 64 * 1024;
@@ -41,6 +42,9 @@ const MAX_DEPTH: u32 = 3;
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
 /// What the node says of `@` where there is no commit.
 const NO_HEAD: &str = "git knows no branch @";
+/// What a call hears that would start work after its assistant was revoked.
+pub(super) const REVOKED: &str = "This assistant was revoked, so this did not run. Connect this \
+    server again and have its owner allow it.";
 /// Where a session's own checkout of a project is, under the project's folder.
 const WORKTREES: &str = ".worktrees";
 
@@ -123,9 +127,10 @@ pub(crate) fn access(tool: &str) -> Option<Access> {
     spec(tool).map(|spec| spec.access)
 }
 
-/// Runs one tool and gives its `tools/call` result. It does not check the caller's access.
-pub(crate) async fn call(app: &App, tool: &str, args: Value) -> Value {
-    let (text, failed) = match run(app, tool, args).await {
+/// Runs one tool and gives its `tools/call` result. It does not check the caller's access, but
+/// starts no work once `revoked` is cancelled.
+pub(crate) async fn call(app: &App, tool: &str, args: Value, revoked: &CancellationToken) -> Value {
+    let (text, failed) = match run(app, tool, args, revoked).await {
         Ok(text) => (text, false),
         Err(e) => (format!("{e:#}"), true),
     };
@@ -137,7 +142,7 @@ fn spec(tool: &str) -> Option<&'static Spec> {
     TOOLS.iter().find(|spec| spec.name == tool)
 }
 
-async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
+async fn run(app: &App, tool: &str, args: Value, revoked: &CancellationToken) -> Result<String> {
     let spec = spec(tool).with_context(|| format!("There is no tool {tool}."))?;
     let args = match args {
         Value::Null => Args::default(),
@@ -149,15 +154,25 @@ async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
 
     match spec.tool {
         Tool::ProjectStatus => {
-            let git =
+            // This server's folder is shown only when it is read as a project.
+            let me = fleet.id();
+            let hidden = beep_fleet::places(&mesh, &project)
+                .iter()
+                .any(|(id, folder)| *id == me && bounded(app.dirs(), folder).is_err());
+            let state =
                 commands::project_git_state(app.clone(), fleet, project.clone(), false).await?;
-            let mut git = serde_json::to_value(git)?;
-            for row in git.as_array_mut().into_iter().flatten() {
+            let mut git = Vec::new();
+            for row in state {
+                let mut row = serde_json::to_value(row)?;
                 let id = row.as_object_mut().and_then(|row| row.remove("machine_id"));
-                if let Some(id) = id.and_then(|id| id.as_str()?.parse().ok()) {
+                if let Some(id) = id.and_then(|id| id.as_str()?.parse::<EndpointId>().ok()) {
+                    if hidden && id == me {
+                        continue;
+                    }
                     let fleet: State<Arc<Fleet>> = app.state();
                     row["machine"] = fleet.name_of(id).into();
                 }
+                git.push(row);
             }
             let sync = commands::project_sync_detail(session, project).await?;
 
@@ -337,6 +352,8 @@ async fn run(app: &App, tool: &str, args: Value) -> Result<String> {
             let desk = session.desk().await?;
             let folder = desk.default_folder_on(&project, machine).await?;
             let name = fleet.name_of(machine);
+            // It may have been revoked during the lookups, and this is not stopped half way.
+            ensure!(!revoked.is_cancelled(), REVOKED);
             let folder = commands::project_add_to_machine(
                 session,
                 fleet,

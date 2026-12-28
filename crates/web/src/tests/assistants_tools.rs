@@ -34,7 +34,7 @@ fn git(folder: &Path, args: &[&str]) {
 
 /// A tool's text and whether it failed.
 async fn asked(app: &App, tool: &str, args: Value) -> (String, bool) {
-    let result = call(app, tool, args).await;
+    let result = call(app, tool, args, &CancellationToken::new()).await;
     let text = result["content"][0]["text"].as_str().expect("a text");
 
     (text.to_owned(), result["isError"] == true)
@@ -111,6 +111,13 @@ async fn files_and_changes_are_read_and_nothing_outside_the_project() {
     assert!(!failed && text.contains("Notes"), "{text}");
     let (text, failed) = asked(&app, "work_diff", json!({ "project": project })).await;
     assert!(!failed && text.contains("+second line"), "{text}");
+
+    // Revoked while the call looked things up: nothing is added.
+    let revoked = CancellationToken::new();
+    revoked.cancel();
+    let add = json!({ "project": project, "machine": "web-box" });
+    let result = call(&app, "add_project_to_machine", add, &revoked).await;
+    assert_eq!(result["content"][0]["text"], REVOKED, "{result}");
 
     running.stop(Duration::from_secs(6)).await;
 }
