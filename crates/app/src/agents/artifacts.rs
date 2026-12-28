@@ -48,7 +48,10 @@ use url::{Position, Url};
 use uuid::Uuid;
 
 /// The largest artifact read, a page or a file beside it.
-const MAX_ARTIFACT: u64 = 5 * 1024 * 1024;
+const MAX_ARTIFACT: u64 = 50 * 1024 * 1024;
+
+/// The largest Markdown read: it is drawn in the window itself, not in a frame of its own.
+const MAX_MARKDOWN: u64 = 5 * 1024 * 1024;
 
 /// How many pages are kept to serve, including both sides of a comparison.
 const KEPT_PAGES: usize = 3;
@@ -57,7 +60,7 @@ const KEPT_PAGES: usize = 3;
 const MAX_PAGE_FILES: u32 = 1024;
 
 /// How many bytes of files beside it one page may load in all.
-const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// How many files beside pages are read at once.
 const PARALLEL_READS: usize = 4;
@@ -526,7 +529,11 @@ pub async fn agent_artifact(
     } else {
         String::new()
     };
-    let (data, size) = read_whole(&fleet, machine_id, root, path).await?;
+    let most = match kind {
+        Kind::Markdown => MAX_MARKDOWN,
+        Kind::Html | Kind::Image(_) => MAX_ARTIFACT,
+    };
+    let (data, size) = read_whole(&fleet, machine_id, root, path, most).await?;
     Ok(match kind {
         Kind::Html => ArtifactView::Html {
             size,
@@ -566,12 +573,13 @@ pub async fn agent_artifacts_present(
 }
 
 /// All of `path` in `root`, a part at a time, and its size; refused past
-/// `MAX_ARTIFACT`.
+/// `most` bytes.
 async fn read_whole(
     fleet: &Fleet,
     machine_id: String,
     root: String,
     path: String,
+    most: u64,
 ) -> Result<(Vec<u8>, u64)> {
     let len = u32::try_from(AGENT_FILE_CHUNK).map_err(anyhow::Error::from)?;
     let mut data = Vec::new();
@@ -590,11 +598,11 @@ async fn read_whole(
         )
         .await?;
 
-        if part.size > MAX_ARTIFACT {
+        if part.size > most {
             return Err(DesktopError::BadRequest(format!(
-                "It is {} MB; artifacts up to {} MB show here.",
+                "It is {} MB; files like it show here up to {} MB.",
                 part.size.div_ceil(1024 * 1024),
-                MAX_ARTIFACT / (1024 * 1024)
+                most / (1024 * 1024)
             )));
         }
 
@@ -609,7 +617,7 @@ async fn read_whole(
             return Ok((data, have));
         }
 
-        if have > MAX_ARTIFACT {
+        if have > most {
             return Err(DesktopError::BadRequest(
                 "The file grew while it was read.".into(),
             ));
@@ -733,7 +741,7 @@ impl FileRead {
 
 /// A file beside a page, read whole through the Files tab's read path.
 pub async fn read_sibling(fleet: &Fleet, file: Sibling) -> Result<Vec<u8>> {
-    let (data, _) = read_whole(fleet, file.machine_id, file.root, file.path).await?;
+    let (data, _) = read_whole(fleet, file.machine_id, file.root, file.path, MAX_ARTIFACT).await?;
     Ok(data)
 }
 
