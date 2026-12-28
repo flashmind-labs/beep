@@ -169,7 +169,12 @@ impl Sent {
                 self.trim(window.cursor.start);
                 let mut first = None;
 
-                for at in delta.earlier..window.cursor.next {
+                // One just opened can lie before what changed.
+                let from = opened
+                    .first()
+                    .map_or(delta.earlier, |&at| at.min(delta.earlier));
+
+                for at in from..window.cursor.next {
                     let form = self.form(window, at, failed)?;
                     let new = mark(&form)?;
 
