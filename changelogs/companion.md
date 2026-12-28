@@ -1,5 +1,20 @@
 # Companion changelog
 
+## [0.3.0] - 2026-12-28
+
+### Added
+
+- Companions can now show a project's or a session's changes as a patch, list its files and read its text files. The new read-only tools `work_diff`, `list_files` and `read_file` have matching commands: `work-diff`, `list-files` and `read-file`. The machine needs this version of Beep too.
+- `beep-companion`: added `beep-companion update` (with `--check` and `--json`) to check for and install verified Companion releases on macOS, Linux, and Windows.
+
+### Fixed
+
+- The companion now recovers by itself after a network change. If it could not reopen its network port at once, it stayed on a slow relay until restart.
+- Joining a mesh with a ticket now works when the desktop that made the ticket has only just started. Before, it could fail with "No addressing information available".
+- Joining no longer ends in "timed out" after the ticket is used up when the desktop that made it was slow to be found.
+- Companion: `run` returns the exit code of a failed command that has several lines.
+- Companion: `transcript --assistant-only` pages no longer skip replies.
+
 ## [0.2.1] - 2026-12-20
 
 ### Added
