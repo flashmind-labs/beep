@@ -129,6 +129,55 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await expect(row(3).getByRole("button", { name: "Retry" })).toHaveCount(0);
 });
 
+test("a row that moved reads the chat anew once, then is read where it is now", async ({ page }) => {
+  const tool = (name: string, call: number, by = "Bash") => ({ kind: "tool", text: by === "Read" ? `Read ${name}.md [completed]` : `make ${name} [completed]`, tool: { name: by, input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call } });
+  await openDesktop(page, false, {});
+  await page.evaluate(({ before, after, body }) => {
+    const invoke = window.__TAURI__.core.invoke;
+    const follows: unknown[] = [], opens: unknown[] = [];
+    Object.assign(window, { follows, opens });
+    window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
+      if (command === "agent_open") {
+        opens.push(args.at);
+        // Position 1 holds another call once rows moved, and the node cannot find `two` at all.
+        if (args.at !== 2 || (args.row as { call: number }).call !== 7) throw { kind: "moved" };
+        return { at: 2, entries: [body] } as T;
+      }
+      if (command !== "agent_follow") return invoke<T>(command, args);
+      follows.push(args.after ?? null);
+      const channel = args.onEvent as { onmessage(value: unknown): void };
+      const entries = follows.length === 1 ? before : after;
+      const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
+      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
+      return new Promise<never>(() => {});
+    };
+  }, {
+    before: [{ kind: "user", text: "Check" }, tool("one", 7, "Read"), tool("two", 9)],
+    after: [{ kind: "user", text: "Check" }, tool("zero", 5), tool("one", 7, "Read"), tool("two", 9)],
+    body: { kind: "tool", text: "Read one.md [completed]\nfirst line of one", tool: { name: "Read", input: '{"command":"make one"}', input_truncated: false, result: null, result_truncated: false, omitted: false, call: 7 } },
+  });
+  await openExample(page);
+  const seen = (name: "follows" | "opens") => page.evaluate(name => Reflect.get(window, name) as unknown[], name);
+  const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
+  await page.locator('.hd[data-turn="1"]').click();
+  await row(1).click();
+  // The chat comes anew with no cursor, and the row opens where it is now.
+  await expect(page.locator("#agbody")).toContainText("make zero");
+  await expect(row(2)).toContainText("first line of one");
+  await expect(row(2)).toHaveAttribute("aria-expanded", "true");
+  expect(await seen("follows")).toEqual([null, null]);
+  expect(await seen("opens")).toEqual([1, 2]);
+
+  // One that still does not match says so, and asking again reads nothing anew.
+  await row(3).click();
+  await expect(row(3)).toContainText("Output not found.");
+  expect(await seen("follows")).toHaveLength(3);
+  await row(3).getByRole("button", { name: "Retry" }).click();
+  await expect.poll(async () => (await seen("opens")).filter(at => at === 3).length).toBe(3);
+  await expect(row(3)).toContainText("Output not found.");
+  expect(await seen("follows")).toHaveLength(3);
+});
+
 const calls = (commands: number, edits = 0) => ({ commands: { calls: commands, files: commands, failed: 0 }, edits: { calls: edits, files: edits, failed: 0 }, reads: { calls: 0, files: 0, failed: 0 }, searches: { calls: 0, files: 0, failed: 0 }, web: { calls: 0, files: 0, failed: 0 }, beep: { calls: 0, files: 0, failed: 0 }, mcp: { calls: 0, files: 0, failed: 0 }, other: { calls: 0, files: 0, failed: 0 } });
 const blank = { kind: "folded", text: "" };
 const call = (text: string, id: number) => ({ kind: "tool", text, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call: id } });

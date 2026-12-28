@@ -27,6 +27,10 @@ interface Load {
   row: OpenedRow;
   state: Loading;
   started: boolean;
+  /// How often its session was read anew when it was asked.
+  read: number;
+  /// The row moved, and it goes again once its session is read anew.
+  waits: boolean;
   /// Asked for a session shown beside the open one, which leaving that one keeps.
   aside: boolean;
   done: Promise<void>;
@@ -44,6 +48,17 @@ let running: { key: string; ats: Set<number> } = { key: "", ats: new Set() };
 const follows = new Map<string, string | null>();
 /// Whether the running set is about to be sent.
 let telling = false;
+/// The rows that moved and had their session read anew, by session and row.
+const moved = new Set<string>();
+/// The sessions being read anew, with how many entries back the read must reach.
+const rereading = new Map<string, number>();
+/// How often each session was read anew, by key.
+const reads = new Map<string, number>();
+
+/// A row of session `key` moved: what is held of it goes, and it is read anew.
+export const openedStale = signal<string>();
+/// How many entries back a follow of session `key` asks for, so it has the row that moved.
+export const rereadReach = (key: string) => rereading.get(key) ?? 0;
 
 const slot = (key: string, at: number) => `${key}\n${at}`;
 const openKey = () => AG.open ? transcriptKey(AG.open) : "";
@@ -89,6 +104,77 @@ function joinOpened(page: AgentPage, at: number, entries: AgentEntry[], row: Ope
   return { ...page, entries: [...page.entries.slice(0, i), ...shortenFolds(entries, len), ...page.entries.slice(i + len)] };
 }
 
+const rowId = (key: string, row: OpenedRow) =>
+  `${key}\n${JSON.stringify(row.kind === "call" ? row.call : [row.fold.kind, row.fold.first || row.fold])}`;
+
+/// Whether the row of `load`, which moved, waits for its session to be read anew. A row has that
+/// once; one read with another's, or asked before the page came, goes with that read.
+function readsAnew(key: string, load: Load) {
+  const id = rowId(key, load.row);
+
+  if (!rereading.has(key) && load.read === (reads.get(key) ?? 0)) {
+    if (moved.has(id)) return false;
+    const page = pageOf(key);
+    rereading.set(key, page ? page.earlier + page.entries.length - load.at : 0);
+    openedStale.notify(key);
+  }
+
+  moved.add(id);
+  load.waits = true;
+  return true;
+}
+
+/// Puts the loads of session `key` in `list` where their rows are now, the nearest when there are
+/// two, and keeps those rows open there. One whose row is gone ends, and is asked again if a row
+/// shows.
+function moveLoads(key: string, list: [string, Load][]) {
+  const page = pageOf(key);
+  // All leave first: one row may move to where another was.
+  for (const [id] of list) loads.delete(id);
+  const open = list.filter(([, load]) => AG.steps.get(load.at)).map(([, load]) => load);
+  if (openKey() === key) for (const load of open) AG.steps.delete(load.at);
+
+  for (const [, load] of list) {
+    let at: number | null = null;
+
+    page?.entries.forEach((entry, i) => {
+      const here = page.earlier + i;
+      if (sameRow(load.row, openedRow(entry)) && (at === null || Math.abs(here - load.at) < Math.abs(at - load.at))) at = here;
+    });
+
+    if (at === null || loads.has(slot(key, at))) {
+      load.finish();
+      continue;
+    }
+
+    Object.assign(load, { at, started: false, waits: false });
+    loads.set(slot(key, at), load);
+    if (openKey() === key && open.includes(load)) AG.steps.set(at, true);
+  }
+}
+
+/// The page of session `key` came. One read anew answers the rows that waited for it.
+export function pageRead(key: string) {
+  if (!rereading.delete(key)) return;
+  reads.set(key, (reads.get(key) ?? 0) + 1);
+  moveLoads(key, [...loads].filter(([, load]) => transcriptKey(load.session) === key && load.state.kind === "loading" && (load.waits || !load.started)));
+  pump();
+}
+
+/// The page could not be read anew: the rows that waited for it say so.
+export function pageNotRead(key: string) {
+  if (!rereading.delete(key)) return;
+
+  for (const load of loads.values()) {
+    if (!load.waits || transcriptKey(load.session) !== key) continue;
+    moved.delete(rowId(key, load.row));
+    Object.assign(load, { waits: false, state: { kind: "failed", text: OFFLINE } });
+    load.finish();
+  }
+
+  changed(key);
+}
+
 function changed(key: string) {
   revisions.set(key, (revisions.get(key) ?? 0) + 1);
   openedChanged.notify(key);
@@ -106,7 +192,7 @@ export function openAt(at: number, source?: Source): Promise<void> {
 
   let finish = () => {};
   const done = new Promise<void>(resolve => { finish = resolve; });
-  loads.set(id, { session, at, row, state: { kind: "loading" }, started: false, aside: key !== openKey(), done, finish });
+  loads.set(id, { session, at, row, state: { kind: "loading" }, started: false, read: 0, waits: false, aside: key !== openKey(), done, finish });
   // Only a retry has something on screen to replace: a first read is asked while the log draws.
   if (held && sameRow(held.row, row)) changed(key);
   pump();
@@ -137,6 +223,7 @@ async function run(id: string, load: Load) {
   load.started = true;
   active++;
   const { session, at, row } = load, key = transcriptKey(session);
+  load.read = reads.get(key) ?? 0;
 
   try {
     const got = await invoke<OpenedPage>("agent_open", { ...where(session), at, row }, AGENT_READ_WAIT_MS);
@@ -152,11 +239,19 @@ async function run(id: string, load: Load) {
   } catch (e) {
     const { kind } = viewError(e);
     // A session left meanwhile asks afresh when its row is opened again.
-    if (!load.aside && openKey() !== key) loads.delete(id);
-    load.state = { kind: "failed", text: kind === "lost" ? OFFLINE : kind === "moved" ? "Output not found." : "Could not load the output." };
+    const left = !load.aside && openKey() !== key;
+    if (left) loads.delete(id);
+
+    // A session beside the open one has no page of this window's to read anew.
+    if (kind !== "moved" || left || load.aside || !readsAnew(key, load)) {
+      load.state = { kind: "failed", text: kind === "lost" ? OFFLINE : kind === "moved" ? "Output not found." : "Could not load the output." };
+    } else if (!rereading.has(key)) {
+      moveLoads(key, [[id, load]]);
+    }
   } finally {
     active--;
-    load.finish();
+    // One that goes again is not done.
+    if (!load.waits && load.started) load.finish();
     changed(key);
     pump();
   }
@@ -210,8 +305,11 @@ export function leaveOpened() {
     sendRunning();
   }
 
+  moved.clear();
+  rereading.clear();
+
   for (const [id, load] of loads) {
-    if (load.aside || load.started && load.state.kind === "loading") continue;
+    if (load.aside || load.started && !load.waits && load.state.kind === "loading") continue;
     loads.delete(id);
     load.finish();
   }

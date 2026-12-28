@@ -38,8 +38,8 @@ pub enum SessionsRequest {
         #[serde(default)]
         detail: Detail,
         /// The call the page must hold, as `AgentToolCall::call`; 0 for
-        /// any. When the page asked for does not hold it, the node answers
-        /// with the page that does, numbered to end at `before`.
+        /// any. At `Full`, when the page asked for does not hold it, the node
+        /// answers with the call's entry, numbered to end at `before`.
         #[serde(default)]
         call: u32,
     },

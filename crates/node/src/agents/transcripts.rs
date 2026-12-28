@@ -2,7 +2,7 @@
 
 use super::{
     Session, child_reach,
-    detail::{End, project, stretch, turn_runs},
+    detail::{End, project, turn_runs},
     family::Family,
     found_sessions::TranscriptPage,
     limits::MAX_TRANSCRIPT,
@@ -16,7 +16,6 @@ use beep_proto::node::agent::{Detail, Entry, EntryKind};
 use beep_proto::watched;
 use std::{
     collections::VecDeque,
-    ops::Range,
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -45,9 +44,6 @@ pub(crate) struct Transcripts {
     /// Calls a search did not find, the newest last: not looked for again
     /// while the session's version stands.
     misses: Mutex<VecDeque<(SessionId, u32, Version)>>,
-    /// The searches made.
-    #[cfg(test)]
-    pub(crate) searches: std::sync::atomic::AtomicUsize,
 }
 
 impl Transcripts {
@@ -61,8 +57,6 @@ impl Transcripts {
             listings,
             family,
             misses: Mutex::default(),
-            #[cfg(test)]
-            searches: Default::default(),
         }
     }
 
@@ -331,65 +325,23 @@ impl Transcripts {
     }
 
     /// The page that answers for `call` when `read`, the one asked for, does
-    /// not: positions move when a file reading puts a late call where it
-    /// started. At `Full` it is the call's entry. Below, a reader opens a fold
-    /// by its `last` entries and first call, so it is the `last` entries from
-    /// the call on, or from where its fold starts. Entries are numbered where
-    /// they are now. `None` keeps `read`: it answers already, or the session
-    /// has no such call.
+    /// not hold it: positions move when a file reading puts a late call where
+    /// it started. It is the call's entry, numbered where it is now. `None`
+    /// keeps `read`: it holds the call, or the session has no such call.
     pub(super) async fn page_of_call(
         &self,
         session: &SessionId,
         read: &TranscriptPage,
         call: u32,
-        last: u32,
         before: Option<u64>,
-        detail: Detail,
     ) -> Option<TranscriptPage> {
-        // The page's first call, when it is the one asked for.
-        let first = (read.earlier..)
-            .zip(&read.entries)
-            .find(|(_, entry)| entry.kind == EntryKind::Tool)
-            .filter(|(_, entry)| holds(entry, call))
-            .map(|(at, _)| at);
-        if detail == Detail::Full && read.entries.iter().any(|entry| holds(entry, call)) {
+        if read.entries.iter().any(|entry| holds(entry, call)) {
             return None;
         }
 
-        let (at, end) = match first {
-            Some(at) if detail != Detail::Full => {
-                let tail = self.page(session, 1, None).await?;
-                (at, tail.earlier + tail.entries.len() as u64)
-            }
-            _ => self.search(session, call, before).await?,
-        };
-        let (start, last) = if detail == Detail::Full {
-            (at, 1)
-        } else {
-            let last = u64::from(last.clamp(1, MAX_TRANSCRIPT));
-            let fold = self.fold_of(session, call, at, end, detail).await?;
-            let read_end = read.earlier + read.entries.len() as u64;
-            // A page that starts at the call or before it, within the fold, is
-            // the fold's, cut where a page ended.
-            if first == Some(at) && read.earlier >= fold.start && read_end <= fold.end {
-                return None;
-            }
-
-            // A reader that asks for as many entries as the fold has from
-            // the call on shows the fold that starts there.
-            let start = if fold.end - fold.start != last && fold.end - at == last {
-                at
-            } else {
-                fold.start.max((at + 1).saturating_sub(last))
-            };
-
-            (start, last)
-        };
-        let len = usize::try_from(last).ok()?;
-        let mut page = self
-            .page(session, len, Some(start.saturating_add(last).min(end)))
-            .await?;
-        let skip = usize::try_from(start.saturating_sub(page.earlier))
+        let at = self.search(session, call, before).await?;
+        let mut page = self.page(session, 1, Some(at.saturating_add(1))).await?;
+        let skip = usize::try_from(at.saturating_sub(page.earlier))
             .unwrap_or(usize::MAX)
             .min(page.entries.len());
         page.entries.drain(..skip);
@@ -416,12 +368,7 @@ impl Transcripts {
 
     /// `find_call`, but not again for a call it did not find in the session
     /// as it is.
-    async fn search(
-        &self,
-        session: &SessionId,
-        call: u32,
-        before: Option<u64>,
-    ) -> Option<(u64, u64)> {
+    async fn search(&self, session: &SessionId, call: u32, before: Option<u64>) -> Option<u64> {
         // Read ahead of the search: a change during it asks for another.
         let version = self.version(session).await;
         let missed = |(id, hash, seen): &(SessionId, u32, Version)| {
@@ -470,27 +417,21 @@ impl Transcripts {
     }
 
     /// Where `call` is, the nearest to `before` when it is there more than
-    /// once, and where the session ends: the live entries first, then the
-    /// agent's file, a page at a time from the end. `None` when a read
-    /// failed, `Some(None)` when the call is not there.
+    /// once: the live entries first, then the agent's file, a page at a time
+    /// from the end. `None` when a read failed, `Some(None)` when the call is
+    /// not there.
     async fn find_call(
         &self,
         session: &SessionId,
         call: u32,
         before: Option<u64>,
-    ) -> Option<Option<(u64, u64)>> {
-        #[cfg(test)]
-        self.searches
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ) -> Option<Option<u64>> {
         let asked = before.unwrap_or(u64::MAX);
         let mut cursor = None;
         let mut found: Option<u64> = None;
-        let mut end = 0;
 
         loop {
             let page = self.page(session, SEARCH_PAGE, cursor).await?;
-            end = end.max(page.earlier + page.entries.len() as u64);
-
             for (at, entry) in (page.earlier..).zip(&page.entries) {
                 if holds(entry, call)
                     && found.is_none_or(|best| at.abs_diff(asked) < best.abs_diff(asked))
@@ -508,62 +449,11 @@ impl Transcripts {
                 || cursor.is_some_and(|cursor| page.earlier >= cursor);
 
             if near || done {
-                return Some(found.map(|at| (at, end)));
+                return Some(found);
             }
 
             cursor = Some(page.earlier);
         }
-    }
-
-    /// The positions of the fold that holds the call at `at` and starts no
-    /// earlier than any call before it, in a session that ends at `end`: a
-    /// turn's fold for `Runs`, a run's for `Slim`.
-    async fn fold_of(
-        &self,
-        session: &SessionId,
-        asked: u32,
-        at: u64,
-        end: u64,
-        detail: Detail,
-    ) -> Option<Range<u64>> {
-        let around = at.saturating_add(SEARCH_PAGE as u64 / 2).min(end);
-        let page = self.page(session, SEARCH_PAGE, Some(around)).await?;
-        let index = usize::try_from(at.checked_sub(page.earlier)?).ok()?;
-        // Lined up again since the call was found: `at` is an old number.
-        let call = page.entries.get(index)?.tool.as_ref()?.call;
-        if call != asked {
-            return None;
-        }
-        let user = |entry: &Entry| entry.kind == EntryKind::User;
-        let from = page
-            .entries
-            .get(..=index)?
-            .iter()
-            .rposition(user)
-            .unwrap_or(0);
-        let next = page.entries[index + 1..].iter().position(user);
-        let to = next.map_or(page.entries.len(), |next| index + 1 + next);
-        let running = next.is_none()
-            && self.sessions.get(session).is_some_and(|found| {
-                watched::read(&found.live, |live| turn_runs(&live.info.state))
-            });
-        let turn_end = if running { End::Running } else { End::Done };
-        let level = if detail == Detail::Slim {
-            Detail::Runs
-        } else {
-            Detail::Turns
-        };
-        let index = index - from;
-        let turn = &page.entries[from..to];
-        let fold = stretch(turn, index, level, turn_end);
-        // A reader names a fold by its first call.
-        let call = turn[..index]
-            .iter()
-            .rposition(|entry| entry.kind == EntryKind::Tool);
-        let start = call.map_or(fold.start, |call| fold.start.max(call + 1));
-        let base = page.earlier + from as u64;
-
-        Some(base + start as u64..base + fold.end as u64)
     }
 
     /// The last `last` entries of a session before entry `before`, with how
@@ -578,30 +468,6 @@ impl Transcripts {
         self.transcript_window(session, last, before, None, false)
             .await
     }
-}
-
-/// Whether `read` is by itself the fold that starts with `call`, `previous`
-/// being the entry ahead of it: then nothing moved and nothing more is read.
-/// A fold holds calls and thoughts, a turn's also messages.
-pub(super) fn opens_fold(
-    read: &TranscriptPage,
-    previous: Option<&Entry>,
-    call: u32,
-    detail: Detail,
-) -> bool {
-    let aside = |entry: &Entry| {
-        entry.kind == EntryKind::Thought
-            || (detail != Detail::Slim && entry.kind == EntryKind::Agent)
-    };
-    let starts = previous.map_or(read.earlier == 0, |previous| !aside(previous));
-    let first = read.entries.iter().find(|entry| !aside(entry));
-
-    starts
-        && first.is_some_and(|first| holds(first, call))
-        && read
-            .entries
-            .iter()
-            .all(|entry| entry.kind == EntryKind::Tool || aside(entry))
 }
 
 /// Whether `entry` is the call `call` names.

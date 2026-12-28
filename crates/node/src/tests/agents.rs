@@ -195,7 +195,7 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
                     let shown: Vec<String> = entries
                         .iter()
                         .map(|entry| match &entry.tool {
-                            Some(tool) => ["one", "two"]
+                            Some(tool) => ["one", "two", "three"]
                                 .into_iter()
                                 .find(|id| crate::logs::tool_details::call_hash(id) == tool.call)
                                 .unwrap_or("?")
@@ -209,44 +209,10 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
             }
         }
     };
-    let asked = |last, before, detail| asked_for("one", last, before, detail);
     // The row asked for holds the next call.
     assert_eq!(
-        asked(1, Some(5), agent::Detail::Full).await,
+        asked_for("one", 1, Some(5), agent::Detail::Full).await,
         ("one".into(), 4)
-    );
-    // A run's fold starts after the message, a turn's takes it in.
-    assert_eq!(
-        asked(3, Some(3), agent::Detail::Slim).await,
-        ("Thought one two".into(), 0)
-    );
-    assert_eq!(
-        asked(4, Some(3), agent::Detail::Runs).await,
-        ("Agent Folded".into(), 0)
-    );
-    // Rows that moved leave a page that holds the call and is not its fold.
-    for before in [4, 6] {
-        assert_eq!(
-            asked(3, Some(before), agent::Detail::Slim).await,
-            ("Thought one two".into(), before as u32 - 3)
-        );
-    }
-    // A fold that begins at a later call of a run does not take the earlier.
-    assert_eq!(
-        asked_for("two", 1, Some(3), agent::Detail::Slim).await,
-        ("two".into(), 2)
-    );
-    // A fold cut where a page began starts at its first call, and stays.
-    assert_eq!(
-        asked(2, Some(5), agent::Detail::Slim).await,
-        ("one two".into(), 3)
-    );
-
-    // As many entries as the run has from the call on: the fold starts there,
-    // not at the thought ahead of it.
-    assert_eq!(
-        asked(2, Some(3), agent::Detail::Slim).await,
-        ("one two".into(), 1)
     );
 
     // Rows that really moved: a call now comes ahead of the others, and the
@@ -260,31 +226,20 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
         asked_for("two", 1, Some(5), agent::Detail::Full).await,
         ("two".into(), 4)
     );
-    assert_eq!(
-        asked(3, Some(5), agent::Detail::Slim).await,
-        ("Thought one two".into(), 2)
-    );
 
-    // A call that is nowhere is looked for once, until the file changes.
-    let searched = || {
-        agents
-            .transcripts
-            .searches
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
-    let before = searched();
-    for _ in 0..3 {
-        asked_for("none", 1, None, agent::Detail::Full).await;
-    }
-    assert_eq!(searched(), before + 1);
+    // A call that is nowhere is found once the file has it.
+    let (_, earlier) = asked_for("three", 1, Some(1), agent::Detail::Full).await;
+    assert_eq!(earlier, 0);
     let mut file = std::fs::File::options()
         .append(true)
         .open(&path)
         .expect("a file");
-    std::io::Write::write_all(&mut file, format!("{}\n", said("More.")).as_bytes())
+    std::io::Write::write_all(&mut file, format!("{}\n", tool("three")).as_bytes())
         .expect("a line");
-    asked_for("none", 1, None, agent::Detail::Full).await;
-    assert_eq!(searched(), before + 2);
+    assert_eq!(
+        asked_for("three", 1, Some(1), agent::Detail::Full).await,
+        ("three".into(), 0)
+    );
 
     // A session this node runs, read from what it kept of the turn.
     let kind = sh_agent("codex", THINKING_ADAPTER);

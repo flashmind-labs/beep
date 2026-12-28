@@ -181,7 +181,7 @@ impl Level {
         match self {
             Self::Turn => Detail::Runs,
             Self::Run => Detail::Slim,
-            Self::Blank | Self::Slim | Self::Whole => Detail::Full,
+            _ => Detail::Full,
         }
     }
 }
@@ -256,14 +256,6 @@ impl Row {
         match self {
             Self::Fold { fold } => Some(fold),
             Self::Call { .. } => None,
-        }
-    }
-
-    /// The hash of the call it is, or of its first one; 0 for none.
-    fn call(&self) -> u32 {
-        match self {
-            Self::Fold { fold } => fold.first,
-            Self::Call { call } => *call,
         }
     }
 
@@ -630,8 +622,9 @@ async fn read_page(
 /// Reads what `row` at `at` stands for, one entry a position. A node that
 /// cannot answer for those positions gives none.
 ///
-/// The row's hash goes with the read, so a node whose entries moved finds
-/// them. It numbers what it found as asked, so only one page can be moved.
+/// A call's hash goes with the read, so a node whose entries moved finds it,
+/// and numbers it as asked. A fold that moved fails `answered_by`, and the
+/// window reads its page anew.
 pub(crate) async fn read(
     fleet: &Fleet,
     machine: EndpointId,
@@ -644,53 +637,28 @@ pub(crate) async fn read(
         .asked(machine, session, "opening the steps", READ_LIMIT, connect)
         .await?;
     let detail = Level::opening(row.fold()).behind();
-    let call = row.call();
-    let one = row.len() <= PAGE;
+    let call = match row {
+        Row::Call { call } => *call,
+        Row::Fold { .. } => 0,
+    };
     let mut before = at.saturating_add(row.len());
-    let mut pages: Vec<(u64, Vec<Entry>)> = Vec::new();
+    let mut pages: Vec<Vec<Entry>> = Vec::new();
 
     while before > at {
         let last = u32::try_from((before - at).min(PAGE)).unwrap_or(u32::MAX);
-        let ask = (last, before, detail, if one { call } else { 0 });
+        let ask = (last, before, detail, call);
         let (earlier, entries) = read_page(fleet, machine, &client, session, ask).await?;
 
         // It must end where asked and reach back: a session it numbers anew
-        // or a node that cannot read back does not. A page found by its hash
-        // must be the whole range, as the rest of it did not move.
-        if earlier >= before
-            || earlier + entries.len() as u64 != before
-            || (one && call != 0 && earlier > at)
-        {
+        // or a node that cannot read back does not.
+        if earlier >= before || earlier + entries.len() as u64 != before {
             return Ok(Vec::new());
         }
 
         before = earlier;
-        pages.push((earlier, entries));
-    }
-
-    // Of several pages, the one with the first call is asked again by its
-    // hash: another answer says that the range moved.
-    if !one
-        && call != 0
-        && let Some((earlier, entries)) = pages
-            .iter()
-            .rev()
-            .find(|(_, entries)| first_call(entries) != 0)
-    {
-        let last = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-        let ask = (last, earlier + u64::from(last), detail, call);
-        let (found, again) = read_page(fleet, machine, &client, session, ask).await?;
-
-        if found != *earlier || again != *entries {
-            return Ok(Vec::new());
-        }
+        pages.push(entries);
     }
 
     let extra = usize::try_from(at - before).unwrap_or(usize::MAX);
-    Ok(pages
-        .into_iter()
-        .rev()
-        .flat_map(|(_, entries)| entries)
-        .skip(extra)
-        .collect())
+    Ok(pages.into_iter().rev().flatten().skip(extra).collect())
 }

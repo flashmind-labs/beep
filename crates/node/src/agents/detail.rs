@@ -11,7 +11,7 @@ use beep_proto::{
 };
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::{borrow::Cow, collections::HashSet, ops::Range, sync::LazyLock};
+use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 /// The longest input string a slim call keeps, in bytes.
 const MAX_VALUE: usize = 200;
@@ -649,27 +649,6 @@ fn stays(entry: &Entry) -> bool {
         || DEVICE_CALL.is_match(&tool.title)
         || tool.artifact(call.and_then(|call| call.name.as_deref()))
         || runs_in_background(call)
-}
-
-/// The entries `project` folds at `level` with `turn[at]`; that one alone when
-/// it stays on its own.
-pub(super) fn stretch(turn: &[Entry], at: usize, level: Detail, end: End) -> Range<usize> {
-    let level = if end == End::Running {
-        Detail::Runs
-    } else {
-        level
-    };
-    let folds = foldable(turn, level, end);
-
-    if folds.get(at) != Some(&true) {
-        return at..at + 1;
-    }
-
-    let stays = |&folds: &bool| !folds;
-    let start = folds[..at].iter().rposition(stays);
-    let end = folds[at..].iter().position(stays);
-
-    start.map_or(0, |before| before + 1)..end.map_or(folds.len(), |after| at + after)
 }
 
 /// `turn[at]` asks the user, and no question entry of the session shows what

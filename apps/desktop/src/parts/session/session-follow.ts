@@ -13,7 +13,7 @@ import { invoke, listen, logError, logInfo, recordTiming } from "../../ui/tauri.
 import { joinRuns, newestRead, viewRead } from "../../stores/agents/older-state.ts";
 import { hasNews, LINKED, noteAfterRead, readFailed, RETRY_MS, viewError } from "../../stores/agents/reconnect-state.ts";
 import { endPage, mergePage, setPageQueued } from "../../stores/agents/open-page.ts";
-import { followedAs, followEnded, followOpening, openedJoined } from "../../stores/agents/opened-state.ts";
+import { followedAs, followEnded, followOpening, openedJoined, openedStale, pageNotRead, pageRead, rereadReach } from "../../stores/agents/opened-state.ts";
 import { followStale, followsOnly, forgetLog, isOpen, setNote, setReadNote, openSession, staleFrame, stoppingNow } from "./open-state.ts";
 import { sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { isNativeSession, nativeUpdate } from "../../stores/agents/native-session-state.ts";
@@ -57,7 +57,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     followOpening(key);
     // The follow takes what runs open only once it answered.
     const update = (got: FeedUpdate) => { followedAs(key, id); receive(got); };
-    return nativeFeed.openWith(o, id, update, viewRead(window.innerHeight), whole);
+    return nativeFeed.openWith(o, id, update, Math.max(viewRead(window.innerHeight), rereadReach(key)), whole);
   },
   // What it said of its modes and tasks goes stale unless it is the open session, read again after a gap.
   unfollowed: o => { followEnded(transcriptKey(o)); if (!AG.open || transcriptKey(AG.open) !== transcriptKey(o)) transcripts.clearExtras(transcriptKey(o)); },
@@ -91,6 +91,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     if (!isOpen(open)) {
       flushDraw(true);
       if (AG.page) mergePage(fresh, replace);
+      pageRead(key);
       return;
     }
 
@@ -99,6 +100,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
   },
   disconnected: (o, error) => {
     followEnded(transcriptKey(o));
+    pageNotRead(transcriptKey(o));
     if (!isOpen(o) || !paneShown()) return;
     console.warn("session stream disconnected:", error);
     const failed = readFailed(AG.link, { kind: "lost" }, AG.page?.session.machine_name || "the machine");
@@ -224,6 +226,15 @@ export function forgetTranscript(o: OpenAgent) {
   void invoke("transcript_forget", where(o)).catch(e => console.warn("forgetting the transcript:", e));
 }
 
+// A row moved: the page held is dropped, and a follow with no cursor reads it anew.
+openedStale.follow(key => {
+  const o = AG.open;
+  if (!o || transcriptKey(o) !== key) return;
+  dropFollow(o);
+  transcripts.delete(key);
+  void pollAgent(true);
+});
+
 /// Pushed updates held for the next frame, merged in the order they came.
 /// `read` numbers the newest, as a read before steers sent after it.
 let held: { open: OpenAgent; page: AgentPage; replace: boolean; read: number; frame: number } | null = null;
@@ -259,7 +270,10 @@ export function flushDraw(now = false) {
   held = null;
 
   if (isOpen(next.open)) applyAgentPage(next.open, next.page, next.read, next.replace, true);
-  else if (AG.open === next.open && AG.page) mergePage(next.page, next.replace);
+  else if (AG.open === next.open && AG.page) {
+    mergePage(next.page, next.replace);
+    pageRead(transcriptKey(next.open));
+  }
 }
 
 /// Stops following `o` and discards any frame queued from its old stream.
@@ -367,6 +381,7 @@ export async function pollAgent(readNow = false) {
     if (still() && isStarting(o.session) && viewError(e).kind === "gone") {
       leaveStart(o.session);
     } else if (still()) {
+      pageNotRead(transcriptKey(o));
       // A dropped link is read again with backoff; a session its machine
       // came back without has ended, and no turn runs on.
       const failed = readFailed(AG.link, e, AG.page?.session.machine_name || "the machine");
@@ -478,6 +493,8 @@ function applyAgentPage(o: OpenAgent, page: AgentPage, read: number, replace = f
   // The older entries held stay while the newest are read again.
   const earlier = AG.page?.earlier;
   if (mergePage(page, replace).earlier !== earlier) AG.older.stop = "";
+  // Before the log draws, so that rows that moved are not asked twice.
+  pageRead(transcriptKey(o));
   drawModelPill();
   drawAgentHeading();
   // The frame around the log is drawn again; the log itself stays.
