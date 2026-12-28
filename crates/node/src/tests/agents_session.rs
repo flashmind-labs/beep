@@ -334,11 +334,14 @@ fn read_code_mode(root: &Path) {
             "cwd": "file:///srv/project", "parsed_cmd": [parsed], "status": status,
             "exit_code": i32::from(status == "failed"), "aggregated_output": output})
     };
+    let thread = "0f3c2a9e-1111-4222-8333-944455556666";
     let activity = |id: &str, kind: &str| {
         json!({"type": "SubAgentActivity", "id": id, "kind": kind,
-            "agent_thread_id": "thread-1", "agent_path": "/root/check_docs"})
+            "agent_thread_id": thread, "agent_path": "/root/check_docs"})
     };
     let shell = |cmd: &str| json!({"type": "unknown", "cmd": cmd});
+    // A command's output that reads like a subagent's card.
+    let quoted = format!("a.txt\n[session] subagent:codex:{thread}");
     let lines = [
         item(
             1,
@@ -353,7 +356,7 @@ fn read_code_mode(root: &Path) {
         item(
             4,
             5,
-            command("exec-1", "ls", shell("ls"), "a.txt", "completed"),
+            command("exec-1", "ls", shell("ls"), &quoted, "completed"),
         ),
         item(
             6,
@@ -403,6 +406,29 @@ fn read_code_mode(root: &Path) {
             json!({"type": "function_call", "name": "wait", "call_id": "call_5", "arguments": "{}"}),
         ),
     ];
+    // Nine calls start after `slow` does, one too many to move when it ends.
+    let mut late: Vec<Value> = (21..30)
+        .map(|at| {
+            let id = format!("exec-{at}");
+            item(at, at, command(&id, "pwd", shell("pwd"), "", "completed"))
+        })
+        .collect();
+    late.push(item(
+        20,
+        30,
+        command(
+            "exec-slow",
+            "export TOKEN=fabricated123 && sleep 9",
+            shell("export TOKEN=fabricated123 && sleep 9"),
+            "",
+            "completed",
+        ),
+    ));
+    late.push(item(
+        31,
+        31,
+        command("exec-after", "id", shell("id"), "", "completed"),
+    ));
     let hash = crate::logs::tool_details::call_hash;
     let read = |paginated: bool| {
         let folder = root.join(if paginated { "paginated" } else { "older" });
@@ -420,9 +446,23 @@ fn read_code_mode(root: &Path) {
             meta["payload"]["history_mode"] = json!("paginated");
         }
         std::fs::write(&file, format!("{meta}\n")).unwrap();
+        // The subagent's own rollout, beside its parent's.
+        let child = [
+            json!({"type": "session_meta", "payload": {"id": thread, "agent_path": "/root/check_docs",
+                "source": {"subagent": {"thread_spawn": {"parent_thread_id": session.as_ref()}}}}}),
+            said(16, "checked"),
+        ];
+        let name = format!("rollout-2026-01-01T00-00-00-{thread}.jsonl");
+        let child: String = child.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(file.parent().unwrap().join(name), child).unwrap();
         // In two parts, as a rollout is read while it grows.
-        let mut entries = Vec::new();
-        for part in [&lines[..12], &lines[12..]] {
+        let mut entries: Vec<Entry> = Vec::new();
+        let parts: &[&[Value]] = if paginated {
+            &[&lines[..12], &lines[12..], &late]
+        } else {
+            &[&lines[..12], &lines[12..]]
+        };
+        for &part in parts {
             let mut out = std::fs::File::options().append(true).open(&file).unwrap();
             for line in part {
                 writeln!(out, "{line}").unwrap();
@@ -441,31 +481,34 @@ fn read_code_mode(root: &Path) {
     let text = |kind, text: &str| (kind, text.to_owned(), None);
     let call = |text: &str, id: &str| (EntryKind::Tool, text.to_owned(), Some(hash(id)));
 
-    let session = "[session] subagent:codex:thread-1";
-    assert_eq!(
-        read(true),
-        [
-            text(EntryKind::User, "go"),
-            text(EntryKind::Agent, "first"),
-            call("ls [completed]\na.txt", "exec-1"),
-            call(
-                "Read file '/srv/project/a.txt' [failed]\nno such file",
-                "exec-2"
-            ),
-            call("Beep: List machines [completed]\nnone", "exec-3"),
-            call(
-                "Editing files [completed]\n[diff] /srv/project/a.txt +1 -0\n+one",
-                "exec-4"
-            ),
-            call(
-                &format!("check_docs [in_progress]\n[steps] 0\n{session}"),
-                "call_3"
-            ),
-            call("sleep 3 [completed]", "exec-5"),
-            text(EntryKind::Compacted, "[conversation compacted]"),
-            text(EntryKind::Agent, "second"),
-        ]
-    );
+    let card =
+        format!("check_docs [completed]\n[steps] 0\n[session] subagent:codex:{thread}\nchecked");
+    let ls = format!("ls [completed]\n{quoted}");
+    let mut expected = vec![
+        text(EntryKind::User, "go"),
+        text(EntryKind::Agent, "first"),
+        call(&ls, "exec-1"),
+        call(
+            "Read file '/srv/project/a.txt' [failed]\nno such file",
+            "exec-2",
+        ),
+        call("Beep: List machines [completed]\nnone", "exec-3"),
+        call(
+            "Editing files [completed]\n[diff] /srv/project/a.txt +1 -0\n+one",
+            "exec-4",
+        ),
+        call(&card, "call_3"),
+        call("sleep 3 [completed]", "exec-5"),
+        text(EntryKind::Compacted, "[conversation compacted]"),
+        text(EntryKind::Agent, "second"),
+    ];
+    expected.extend((21..30).map(|at| call("pwd [completed]", &format!("exec-{at}"))));
+    expected.push(call(
+        "export TOKEN=[REDACTED_SECRET] && sleep 9 [completed]",
+        "exec-slow",
+    ));
+    expected.push(call("id [completed]", "exec-after"));
+    assert_eq!(read(true), expected);
     assert_eq!(
         read(false),
         [
@@ -475,6 +518,7 @@ fn read_code_mode(root: &Path) {
             text(EntryKind::Compacted, "[conversation compacted]"),
             text(EntryKind::Agent, "second"),
             call("wait", "call_5"),
+            (EntryKind::Tool, card.clone(), None),
         ]
     );
 }

@@ -137,7 +137,8 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
                 10,
                 true,
                 None,
-                agent::Detail::Full
+                agent::Detail::Full,
+                0
             )
             .await
         ),
@@ -155,12 +156,62 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
                 10,
                 false,
                 None,
-                agent::Detail::Full
+                agent::Detail::Full,
+                0
             )
             .await
         )
         .len(),
         2
+    );
+
+    // A reader whose rows moved asks for a call by its hash.
+    let moved = "0f3c2a9e-1111-4222-8333-000000000002";
+    let tool = |id: &str| {
+        serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": id}}]}})
+    };
+    let said = |text: &str| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+    let lines = [
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": "tidy"}}),
+        said("Looking."),
+        serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "thinking", "thinking": "Two calls.", "signature": "s"}]}}),
+        tool("one"),
+        tool("two"),
+        said("Done."),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(projects.join(format!("{moved}.jsonl")), text).expect("a transcript");
+    let asked = |last, before, detail| {
+        let call = crate::logs::tool_details::call_hash("one");
+        let (transcripts, id) = (&agents.transcripts, SessionId::from(moved));
+        async move {
+            match transcript_reply(transcripts, &id, last, true, before, detail, call).await {
+                SessionsReply::Transcript {
+                    entries, earlier, ..
+                } => {
+                    let kinds: Vec<_> = entries.iter().map(|entry| entry.kind).collect();
+                    (kinds, earlier)
+                }
+                other => panic!("not a transcript: {other:?}"),
+            }
+        }
+    };
+    use agent::EntryKind::{Agent, Folded, Thought, Tool};
+    // The row asked for holds the next call.
+    assert_eq!(
+        asked(1, Some(5), agent::Detail::Full).await,
+        (vec![Tool], 4)
+    );
+    // A run's fold starts after the message, a turn's takes it in.
+    assert_eq!(
+        asked(3, Some(3), agent::Detail::Slim).await,
+        (vec![Thought, Tool, Tool], 0)
+    );
+    assert_eq!(
+        asked(4, Some(3), agent::Detail::Runs).await,
+        (vec![Agent, Folded], 0)
     );
 
     // A session this node runs, read from what it kept of the turn.
@@ -201,6 +252,7 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
             true,
             None,
             agent::Detail::Full,
+            0,
         )
         .await,
     );
@@ -228,6 +280,7 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
             false,
             None,
             agent::Detail::Full,
+            0,
         )
         .await,
     );

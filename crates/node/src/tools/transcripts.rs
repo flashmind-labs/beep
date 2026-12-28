@@ -58,6 +58,7 @@ impl Args {
             thoughts: false,
             before: self.before,
             detail: Detail::Full,
+            call: 0,
         }
     }
 }
@@ -96,6 +97,7 @@ async fn read(node: &Node, args: &Args) -> Result<SessionsReply> {
         false,
         args.before,
         Detail::Full,
+        0,
     )
     .await)
 }

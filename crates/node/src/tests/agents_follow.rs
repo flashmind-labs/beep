@@ -507,7 +507,15 @@ async fn closed_output_is_not_sent() {
 
     // A page that ends inside the turn answers for every position.
     for before in [None, Some(at)] {
-        let reply = transcript_reply(&agents.transcripts, &id, 50, false, before, Detail::Turns);
+        let reply = transcript_reply(
+            &agents.transcripts,
+            &id,
+            50,
+            false,
+            before,
+            Detail::Turns,
+            0,
+        );
         let SessionsReply::Transcript {
             entries, earlier, ..
         } = reply.await

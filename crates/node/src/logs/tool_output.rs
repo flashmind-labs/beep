@@ -8,7 +8,7 @@ use agent_client_protocol::v1::schema::{ContentBlock, EmbeddedResourceResource, 
 use std::path::Path;
 
 /// The longest entry kept.
-pub(crate) const MAX_ENTRY: usize = 16 * 1024;
+pub(crate) const MAX_CALL_ENTRY: usize = 16 * 1024;
 /// Unchanged lines kept around a change.
 const CONTEXT: usize = 2;
 /// The most lines one diff shows.
@@ -67,7 +67,7 @@ pub(crate) fn output(content: &[ToolCallContent], cwd: &Path) -> Output {
         .collect::<Vec<_>>()
         .join("\n");
     Output {
-        text: cut(&text, MAX_ENTRY),
+        text: cut(&text, MAX_CALL_ENTRY),
         pictures,
         links,
     }

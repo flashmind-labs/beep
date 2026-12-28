@@ -2562,6 +2562,7 @@ async fn transcript(conn: &Link, session: SessionId) -> Vec<Entry> {
             thoughts: false,
             before: None,
             detail: Detail::Full,
+            call: 0,
         })
         .await
         .expect("sent");

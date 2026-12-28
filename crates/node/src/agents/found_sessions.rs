@@ -743,10 +743,10 @@ impl Listings {
                 let (stores, found) = (self.stores().clone(), id.clone());
                 let start = spawn_blocking(move || {
                     let all = stores
-                        .transcript(&found, usize::MAX, None)?
+                        .whole_transcript(&found)?
                         .context("native transcript not found")?;
                     Ok::<_, anyhow::Error>(crate::logs::claude::transcript::replay_start(
-                        &all.entries,
+                        &all,
                         &replay,
                     ))
                 })

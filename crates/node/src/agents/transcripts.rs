@@ -2,7 +2,7 @@
 
 use super::{
     Session, child_reach,
-    detail::{End, project, turn_runs},
+    detail::{End, fold_start, project, turn_runs},
     family::Family,
     found_sessions::TranscriptPage,
     limits::MAX_TRANSCRIPT,
@@ -14,6 +14,9 @@ use beep_proto::SessionId;
 use beep_proto::node::agent::{Detail, Entry, EntryKind};
 use beep_proto::watched;
 use std::sync::Arc;
+
+/// The entries one step of a search for a call reads.
+const SEARCH_PAGE: usize = 2000;
 
 /// A session's transcript as the apps and the search index read it: the
 /// live entries with their child cards while it runs here, else the file
@@ -301,6 +304,130 @@ impl Transcripts {
         Ok(entries)
     }
 
+    /// The page that holds `call`, for a reader whose page from `before` does
+    /// not: positions move when a file reading puts a late call where it
+    /// started. At `Full` it is the call's entry. Below, it is the `last`
+    /// entries from where the fold with the call starts, which is what a
+    /// reader opens. Entries are numbered where they are now. `None` when
+    /// the session has no such call.
+    pub(super) async fn page_of_call(
+        &self,
+        session: &SessionId,
+        call: u32,
+        last: u32,
+        before: Option<u64>,
+        detail: Detail,
+    ) -> Option<TranscriptPage> {
+        let (at, end) = self.find_call(session, call, before).await?;
+        let (start, last) = if detail == Detail::Full {
+            (at, 1)
+        } else {
+            let last = u64::from(last.clamp(1, MAX_TRANSCRIPT));
+            let start = self.fold_of(session, at, end, detail).await?;
+            (start.max((at + 1).saturating_sub(last)), last)
+        };
+        let len = usize::try_from(last).ok()?;
+        let mut page = self
+            .page(session, len, Some(start.saturating_add(last).min(end)))
+            .await?;
+        let skip = usize::try_from(start.saturating_sub(page.earlier))
+            .unwrap_or(usize::MAX)
+            .min(page.entries.len());
+        page.entries.drain(..skip);
+        page.earlier += skip as u64;
+        page.at_start &= skip == 0;
+
+        page.entries
+            .iter()
+            .any(|entry| holds(entry, call))
+            .then_some(page)
+    }
+
+    async fn page(
+        &self,
+        session: &SessionId,
+        last: usize,
+        before: Option<u64>,
+    ) -> Option<TranscriptPage> {
+        self.transcript_window(session, last, before, None, false)
+            .await
+            .inspect_err(|e| log::debug!("a call was not looked for: {e:#}"))
+            .ok()?
+    }
+
+    /// Where `call` is, the nearest to `before` when it is there more than
+    /// once, and where the session ends: the live entries first, then the
+    /// agent's file, a page at a time from the end.
+    async fn find_call(
+        &self,
+        session: &SessionId,
+        call: u32,
+        before: Option<u64>,
+    ) -> Option<(u64, u64)> {
+        let asked = before.unwrap_or(u64::MAX);
+        let mut cursor = None;
+        let mut found: Option<u64> = None;
+        let mut end = 0;
+
+        loop {
+            let page = self.page(session, SEARCH_PAGE, cursor).await?;
+            end = end.max(page.earlier + page.entries.len() as u64);
+
+            for (at, entry) in (page.earlier..).zip(&page.entries) {
+                if holds(entry, call)
+                    && found.is_none_or(|best| at.abs_diff(asked) < best.abs_diff(asked))
+                {
+                    found = Some(at);
+                }
+            }
+
+            // Every entry still to read is farther than this one.
+            let near =
+                found.is_some_and(|at| at.abs_diff(asked) <= asked.saturating_sub(page.earlier));
+            let done = page.at_start
+                || page.earlier == 0
+                || page.entries.is_empty()
+                || cursor.is_some_and(|cursor| page.earlier >= cursor);
+
+            if near || done {
+                return found.map(|at| (at, end));
+            }
+
+            cursor = Some(page.earlier);
+        }
+    }
+
+    /// Where the fold that holds the call at `at` starts, in a session that
+    /// ends at `end`: a turn's fold for `Runs`, a run's for `Slim`.
+    async fn fold_of(
+        &self,
+        session: &SessionId,
+        at: u64,
+        end: u64,
+        detail: Detail,
+    ) -> Option<u64> {
+        let around = at.saturating_add(SEARCH_PAGE as u64 / 2).min(end);
+        let page = self.page(session, SEARCH_PAGE, Some(around)).await?;
+        let index = usize::try_from(at.checked_sub(page.earlier)?).ok()?;
+        let user = |entry: &Entry| entry.kind == EntryKind::User;
+        let from = page.entries.get(..=index)?.iter().rposition(user).unwrap_or(0);
+        let next = page.entries[index + 1..].iter().position(user);
+        let to = next.map_or(page.entries.len(), |next| index + 1 + next);
+        let running = next.is_none()
+            && self.sessions.get(session).is_some_and(|found| {
+                watched::read(&found.live, |live| turn_runs(&live.info.state))
+            });
+        let turn_end = if running { End::Running } else { End::Done };
+        let level = if detail == Detail::Slim {
+            Detail::Runs
+        } else {
+            Detail::Turns
+        };
+        let start = fold_start(&page.entries[from..to], index - from, level, turn_end);
+
+        Some(page.earlier + (from + start) as u64)
+    }
+
     /// The last `last` entries of a session before entry `before`, with how
     /// many come earlier: `None` for a session this node does not have.
     pub(crate) async fn read_transcript(
@@ -315,11 +442,16 @@ impl Transcripts {
     }
 }
 
+/// Whether `entry` is the call `call` names.
+pub(super) fn holds(entry: &Entry, call: u32) -> bool {
+    entry.kind == EntryKind::Tool && entry.tool.as_ref().is_some_and(|tool| tool.call == call)
+}
+
 /// Where a page of `len` entries starting at `earlier` is numbered so that it
 /// ends at `before`, when that was asked: a client takes a page that ends
 /// elsewhere for no answer and asks no more. Lining the history up again can
 /// move the numbering under a client that holds the old one.
-fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
+pub(super) fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
     match before {
         Some(at) if earlier.saturating_add(len as u64) != at => at.saturating_sub(len as u64),
         _ => earlier,

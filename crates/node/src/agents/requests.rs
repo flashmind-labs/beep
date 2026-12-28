@@ -1,6 +1,7 @@
 //! The `agents/1` requests: one answer each, or a stream the caller follows.
 
 use super::{
+    transcripts::{ending_at, holds},
     Agents, AlertHub,
     limits::{MAX_IMAGE, PLAN_EVERY, PLAN_REFRESH_GAP},
     media_file, reach,
@@ -45,13 +46,15 @@ pub(crate) async fn serve_transcripts(
             session,
             last,
             before,
+            call,
             ..
         }) if !session.as_ref().trim().is_empty()
             && session.as_ref().len() <= 512
             && (1..=50).contains(&last) =>
         {
             let detail = Detail::Full;
-            transcript_reply(&agents.transcripts, &session, last, false, before, detail).await
+            let transcripts = &agents.transcripts;
+            transcript_reply(transcripts, &session, last, false, before, detail, call).await
         }
         _ => SessionsReply::Error {
             message: "Only bounded transcript reads are accepted.".into(),
@@ -91,22 +94,43 @@ pub(crate) async fn transcript_reply(
     thoughts: bool,
     before: Option<u64>,
     detail: Detail,
+    call: u32,
 ) -> SessionsReply {
-    let read = transcripts.read_transcript(session, last, before).await;
+    let mut read = transcripts.read_transcript(session, last, before).await;
+    // A page found by its call is numbered to end where it was asked to.
+    let mut moved = false;
+
+    if call != 0
+        && let Ok(Some(page)) = &read
+        && !page.entries.iter().any(|entry| holds(entry, call))
+        && let Some(found) = transcripts
+            .page_of_call(session, call, last, before, detail)
+            .await
+    {
+        read = Ok(Some(found));
+        moved = true;
+    }
 
     match read {
-        Ok(Some(page)) => SessionsReply::Transcript {
-            // Below `Full` every position is answered for, thoughts too.
-            entries: if detail == Detail::Full {
-                shown_entries(page.entries, thoughts)
-            } else {
-                transcripts
-                    .projected(session, page.entries, page.earlier, detail)
-                    .await
-            },
-            earlier: u32::try_from(page.earlier).unwrap_or(u32::MAX),
-            at_start: page.at_start,
-        },
+        Ok(Some(page)) => {
+            let earlier = match moved {
+                true => ending_at(before, page.earlier, page.entries.len()),
+                false => page.earlier,
+            };
+
+            SessionsReply::Transcript {
+                // Below `Full` every position is answered for, thoughts too.
+                entries: if detail == Detail::Full {
+                    shown_entries(page.entries, thoughts)
+                } else {
+                    transcripts
+                        .projected(session, page.entries, page.earlier, detail)
+                        .await
+                },
+                earlier: u32::try_from(earlier).unwrap_or(u32::MAX),
+                at_start: page.at_start,
+            }
+        }
         Ok(None) => SessionsReply::Error {
             message: format!("there is no session {session}"),
         },
@@ -213,6 +237,7 @@ pub async fn serve_sessions(
             thoughts,
             before,
             detail,
+            call,
         } => {
             transcript_reply(
                 &agents.transcripts,
@@ -221,6 +246,7 @@ pub async fn serve_sessions(
                 thoughts,
                 before,
                 detail,
+                call,
             )
             .await
         }

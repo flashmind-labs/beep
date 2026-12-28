@@ -603,6 +603,26 @@ fn stays(entry: &Entry) -> bool {
         || runs_in_background(call)
 }
 
+/// Where the stretch `project` folds at `level` with `turn[at]` starts; `at`
+/// when it stays on its own.
+pub(super) fn fold_start(turn: &[Entry], at: usize, level: Detail, end: End) -> usize {
+    let level = if end == End::Running {
+        Detail::Runs
+    } else {
+        level
+    };
+    let folds = foldable(turn, level, end);
+
+    if folds.get(at) != Some(&true) {
+        return at;
+    }
+
+    folds[..at]
+        .iter()
+        .rposition(|&folds| !folds)
+        .map_or(0, |before| before + 1)
+}
+
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.
 fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     // The answer is the agent text the turn ends with, before its last notes,

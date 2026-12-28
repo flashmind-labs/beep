@@ -467,6 +467,7 @@ mod agent {
                 SessionsRequest::Transcript {
                     detail: Detail::Full,
                     before: Some(2),
+                    call: 0,
                     ..
                 }
             ));
@@ -541,6 +542,7 @@ mod agent {
                 thoughts: true,
                 before: Some(2),
                 detail: Detail::Slim,
+                call: 9,
             });
             assert!(matches!(
                 got,

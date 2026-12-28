@@ -60,6 +60,7 @@ pub async fn transcript_before(
         thoughts,
         before,
         detail,
+        call: 0,
     };
     query_reply!(
         once(node, request).await?,

@@ -52,7 +52,15 @@ fn non_empty_stamp_of(file: &Path) -> Option<Stamp> {
 #[derive(Debug)]
 pub(crate) struct Memo<V> {
     cap: usize,
+    /// The most all kept values weigh together, the one just read aside.
+    weight: Option<Weight<V>>,
     kept: Mutex<Kept<V>>,
+}
+
+#[derive(Debug)]
+struct Weight<V> {
+    max: usize,
+    of: fn(&V) -> usize,
 }
 
 #[derive(Debug)]
@@ -74,10 +82,20 @@ impl<V: Clone> Memo<V> {
     pub(crate) fn new(cap: usize) -> Self {
         Self {
             cap,
+            weight: None,
             kept: Mutex::new(Kept {
                 entries: HashMap::new(),
                 clock: 0,
             }),
+        }
+    }
+
+    /// As `new`, keeping values that weigh at most `max` together by `of`,
+    /// those used longest ago dropped first. The one just read always stays.
+    pub(crate) fn weighed(cap: usize, max: usize, of: fn(&V) -> usize) -> Self {
+        Self {
+            weight: Some(Weight { max, of }),
+            ..Self::new(cap)
         }
     }
 
@@ -150,7 +168,8 @@ impl<V: Clone> Memo<V> {
     }
 
     /// The value kept for `key` while it has `stamps`, else the one kept
-    /// for it before, if any.
+    /// for it before, if any, handed over so that bringing it up to date
+    /// copies nothing.
     fn kept_value(&self, key: &Path, stamps: &[Option<Stamp>]) -> Result<V, Option<V>> {
         let mut kept = lock(&self.kept);
         kept.clock += 1;
@@ -160,7 +179,7 @@ impl<V: Clone> Memo<V> {
         };
 
         if entry.stamps != stamps {
-            return Err(Some(entry.value.clone()));
+            return Err(kept.entries.remove(key).map(|entry| entry.value));
         }
 
         entry.used = now;
@@ -171,7 +190,7 @@ impl<V: Clone> Memo<V> {
         let mut kept = lock(&self.kept);
         let used = kept.clock;
         kept.entries.insert(
-            key,
+            key.clone(),
             Entry {
                 stamps,
                 value,
@@ -184,6 +203,23 @@ impl<V: Clone> Memo<V> {
             let middle = ages.len() / 2;
             let (_, &mut oldest_kept, _) = ages.select_nth_unstable(middle);
             kept.entries.retain(|_, entry| entry.used >= oldest_kept);
+        }
+
+        let Some(weight) = &self.weight else {
+            return;
+        };
+        let mut total: usize = kept.entries.values().map(|e| (weight.of)(&e.value)).sum();
+        while total > weight.max {
+            let oldest = kept
+                .entries
+                .iter()
+                .filter(|(path, _)| **path != key)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(path, _)| path.clone());
+            let Some(entry) = oldest.and_then(|path| kept.entries.remove(&path)) else {
+                return;
+            };
+            total -= (weight.of)(&entry.value);
         }
     }
 }

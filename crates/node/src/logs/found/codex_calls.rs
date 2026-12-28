@@ -6,47 +6,61 @@
 use super::common::{CodexTranscript, unix_millis};
 use crate::calls::Tool as BeepTool;
 use crate::logs::codex_items;
+use crate::logs::picture::image_line;
 use crate::logs::subagent::{Activity, Conversation, Run, Subagent};
-use crate::logs::tool_output::{MAX_ENTRY, output};
-use crate::logs::window::of_call;
+use crate::logs::tool_details;
+use crate::logs::tool_output::{MAX_CALL_ENTRY, output};
+use crate::logs::window::{of_call, window};
 use crate::text::cut;
 use agent_client_protocol::v1::schema::ToolCallContent;
 use beep_proto::node::agent::{Entry, EntryKind};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
+    mem::take,
     path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
 };
+
+/// The most entries a call saved late moves down to make room for it. Apps
+/// hold entries by their place, so nothing further from the end ever moves: a
+/// call that ran past that many goes at the end, where it was saved.
+const MAX_MOVED: usize = 8;
 
 /// A rollout's entries while lines are read into them.
 pub(super) struct Log {
-    pub(super) entries: Vec<Entry>,
+    pub(super) entries: Arc<Vec<Entry>>,
     /// When each entry started, in Unix milliseconds.
-    times: Vec<u64>,
-    threads: HashSet<String>,
+    times: Arc<Vec<u64>>,
+    cards: Arc<HashMap<String, u32>>,
 }
 
 impl Log {
-    pub(super) fn of(state: &CodexTranscript) -> Self {
+    /// Takes the reading over from `state`, without a copy of it.
+    pub(super) fn of(state: &mut CodexTranscript) -> Self {
         Self {
-            entries: (*state.entries).clone(),
-            times: (*state.times).clone(),
-            threads: (*state.threads).clone(),
+            entries: take(&mut state.entries),
+            times: take(&mut state.times),
+            cards: take(&mut state.cards),
         }
     }
 
     pub(super) fn save(self, state: &mut CodexTranscript) {
-        state.entries = self.entries.into();
-        state.times = self.times.into();
-        state.threads = self.threads.into();
+        state.entries = self.entries;
+        state.times = self.times;
+        state.cards = self.cards;
     }
 
     /// Gives the entries `line` added its time.
     pub(super) fn stamp(&mut self, line: &Value) {
+        if self.times.len() == self.entries.len() {
+            return;
+        }
+
         let at = line["timestamp"].as_str().and_then(unix_millis);
-        self.times
-            .resize(self.entries.len(), at.unwrap_or_default());
+        Arc::make_mut(&mut self.times).resize(self.entries.len(), at.unwrap_or_default());
     }
 
     /// Takes a line about a call: a saved item's entry is added, and the
@@ -77,9 +91,9 @@ impl Log {
         }
     }
 
-    /// Puts a call where the live chat had it: an item is saved when it ends,
-    /// and the chat showed it when it started. Only entries written while it
-    /// ran can have started after it.
+    /// Puts a call where the live chat had it, at most `MAX_MOVED` entries
+    /// up: an item is saved when it ends, and the chat showed it when it
+    /// started. Only entries written while it ran can have started after it.
     fn insert(&mut self, entry: Entry, payload: &Value) {
         let started = payload["started_at_ms"].as_u64().unwrap_or(u64::MAX);
         let completed = payload["completed_at_ms"].as_u64().unwrap_or_default();
@@ -87,12 +101,19 @@ impl Log {
             .times
             .iter()
             .rev()
+            .take(MAX_MOVED + 1)
             .take_while(|&&at| at > started && at <= completed)
             .count();
+        // One left at the end counts as of its end, for the calls after it.
+        let (later, time) = if later > MAX_MOVED {
+            (0, completed)
+        } else {
+            (later, started.min(completed))
+        };
         let at = self.entries.len() - later;
 
-        self.entries.insert(at, entry);
-        self.times.insert(at, started.min(completed));
+        Arc::make_mut(&mut self.entries).insert(at, entry);
+        Arc::make_mut(&mut self.times).insert(at, time);
     }
 
     /// The entry of the call `item` records; `None` for an item the chat shows
@@ -114,15 +135,27 @@ impl Log {
         // As the live session does: a report on a subagent a call already
         // shows goes on that card.
         let activity = input.and_then(|input| Activity::try_from(input).ok());
-        if activity.is_some_and(|activity| self.threads.contains(&activity.thread)) {
+        if activity.is_some_and(|activity| self.cards.contains_key(&session_of(&activity.thread))) {
             return None;
         }
         if let Some(sub) = Subagent::of_call(None, title, input, None).filter(|sub| sub.codex) {
-            let session = sub
+            let sessions: Vec<String> = sub
                 .threads
-                .first()
-                .map(|thread| Conversation::Codex(thread).to_string().into());
-            self.threads.extend(sub.threads);
+                .iter()
+                .map(|thread| session_of(thread))
+                .collect();
+            let cards = Arc::make_mut(&mut self.cards);
+            // The first thread's work shows on this card; any other gets its
+            // own at the end.
+            for (nth, session) in sessions.iter().enumerate() {
+                let card = if nth == 0 {
+                    tool_details::call_hash(id)
+                } else {
+                    0
+                };
+                cards.entry(session.clone()).or_insert(card);
+            }
+            let session = sessions.first().cloned().map(Into::into);
             let card = Run {
                 session,
                 task: sub.title,
@@ -138,46 +171,67 @@ impl Log {
             .map_or_else(|| title.to_owned(), |tool| tool.title(input));
         let status = latest("status").as_str()?;
         let content = Vec::<ToolCallContent>::deserialize(latest("content")).unwrap_or_default();
-        let shown = output(&content, cwd).text;
+        let shown = output(&content, cwd);
+        let pictures: String = shown
+            .pictures
+            .iter()
+            .map(|picture| format!("\n{}", image_line(&picture.data)))
+            .collect();
         let mut text = format!("{title} [{status}]");
-        if !shown.is_empty() {
+        if !shown.text.is_empty() {
             text.push('\n');
-            text.push_str(&shown);
+            text.push_str(&shown.text);
         }
+        let mut text = cut(&text, MAX_CALL_ENTRY.saturating_sub(pictures.len()));
+        text.push_str(&pictures);
 
-        Some(of_call(
-            Entry::new(EntryKind::Tool, cut(&text, MAX_ENTRY)),
-            id,
-        ))
+        Some(of_call(Entry::new(EntryKind::Tool, text), id))
     }
 }
 
-/// Shows each subagent's work on the card its call left, and adds a card for
-/// one no call shows.
-pub(super) fn show_children(entries: &mut Vec<Entry>, children: &[Run]) {
-    let mut cards: HashMap<String, usize> = HashMap::new();
-    for (at, entry) in entries.iter().enumerate() {
-        if entry.kind == EntryKind::Tool {
-            let sessions = entry
-                .text
-                .lines()
-                .filter_map(|line| line.strip_prefix("[session] "));
-            cards.extend(sessions.map(|session| (session.to_owned(), at)));
-        }
-    }
+fn session_of(thread: &str) -> String {
+    Conversation::Codex(thread).to_string()
+}
+
+/// The entries `window` picks, with each subagent's work on the card its call
+/// left (`cards`, by session) and a card at the end for one no call shows, and
+/// how many come earlier. Only the picked entries are copied.
+pub(super) fn page(
+    entries: &[Entry],
+    cards: &HashMap<String, u32>,
+    children: &[Run],
+    last: usize,
+    before: Option<u64>,
+) -> (usize, Vec<Entry>) {
+    let card = |run: &Run| {
+        let session = run.session.as_ref()?;
+        cards
+            .get(session.as_ref())
+            .copied()
+            .filter(|&call| call != 0)
+    };
+    let added: Vec<&Run> = children.iter().filter(|run| card(run).is_none()).collect();
+    let len = entries.len();
+    let range = window(0, len + added.len(), last, before);
+    let mut page = entries[range.start.min(len)..range.end.min(len)].to_vec();
+    page.extend(
+        added[range.start.saturating_sub(len)..range.end.saturating_sub(len)]
+            .iter()
+            .map(|run| run.entry()),
+    );
 
     for run in children {
-        let card = run
-            .session
-            .as_ref()
-            .and_then(|session| cards.get(session.as_ref()))
-            .and_then(|&at| entries.get_mut(at));
-
-        match card {
-            Some(card) => card.text = run.entry().text,
-            None => entries.push(run.entry()),
+        let Some(call) = card(run) else {
+            continue;
+        };
+        if let Some(entry) = page.iter_mut().find(|entry| {
+            entry.kind == EntryKind::Tool && entry.tool.as_ref().is_some_and(|t| t.call == call)
+        }) {
+            entry.text = run.entry().text;
         }
     }
+
+    (range.start, page)
 }
 
 /// A rollout's item as `codex app-server` sends it, which is what the live
@@ -201,7 +255,7 @@ fn thread_item(item: &Value) -> Option<Value> {
                 .map(|parsed| action(parsed, &cwd))
                 .collect();
 
-            item["command"] = json!(command);
+            item["command"] = json!(redacted(&command));
             item["commandActions"] = json!(actions);
             item["aggregatedOutput"] = item["aggregated_output"].take();
             item["exitCode"] = item["exit_code"].take();
@@ -254,7 +308,10 @@ fn thread_item(item: &Value) -> Option<Value> {
 /// One of a command's parsed actions, a read file's path made whole.
 fn action(parsed: &Value, cwd: &Path) -> Value {
     let mut action = parsed.clone();
-    action["command"] = action["cmd"].take();
+    action["command"] = json!(redacted(parsed["cmd"].as_str().unwrap_or_default()));
+    if let Some(query) = parsed["query"].as_str() {
+        action["query"] = json!(redacted(query));
+    }
 
     match parsed["type"].as_str() {
         Some("read") => {
@@ -280,6 +337,34 @@ fn file_change(path: &str, change: &Value) -> Value {
     );
 
     json!({"path": path, "kind": {"type": change["type"], "move_path": moved}, "diff": diff})
+}
+
+/// `text` with the secrets Codex masks in a command before the chat shows it
+/// (`codex-rs/secrets/src/sanitizer.rs`, `redact_secrets`).
+fn redacted(text: &str) -> String {
+    static PATTERNS: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
+        [
+            (
+                r"(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*",
+                "Bearer [REDACTED_SECRET]",
+            ),
+            (r"sk-[A-Za-z0-9]{20,}", "[REDACTED_SECRET]"),
+            (r"\bAKIA[0-9A-Z]{16}\b", "[REDACTED_SECRET]"),
+            (
+                r#"(?i)\b(api[_-]?key|token|secret|password)\b(\s*[:=]\s*)(["']?)[^\s"']{8,}"#,
+                "$1$2$3[REDACTED_SECRET]",
+            ),
+        ]
+        .map(|(pattern, mask)| (Regex::new(pattern).expect("a valid pattern"), mask))
+    });
+
+    // Searched no further than an entry can show, with room for a secret
+    // that starts in it.
+    PATTERNS
+        .iter()
+        .fold(cut(text, MAX_CALL_ENTRY * 2), |text, (pattern, mask)| {
+            pattern.replace_all(&text, *mask).into_owned()
+        })
 }
 
 /// A `file:` URI's path; any other text is a path already.

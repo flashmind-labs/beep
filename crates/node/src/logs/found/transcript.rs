@@ -1,7 +1,7 @@
 //! A transcript read from the files Codex, pi, flsh and Antigravity keep (`Stores::transcript`):
 //! the last entries as the node answers a transcript request with them.
 
-use super::common::{Agent, CodexTranscript, Launches, unix_millis};
+use super::common::{Agent, CodexTranscript, Launches, Seen, unix_millis};
 use super::{Stores, agy, codex_calls, codex_run};
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::Subagent;
@@ -101,12 +101,60 @@ impl Stores {
             }));
         }
 
-        let mut entries = match (seen.agent, &seen.file) {
+        let kept = self.kept(id, &seen)?;
+        let (start, entries) =
+            codex_calls::page(&kept.entries, &kept.cards, &kept.children, last, before);
+        Ok(Some(Excerpt {
+            earlier: start as u64,
+            entries,
+        }))
+    }
+
+    /// Every entry of session `id`, without the subagents' work on their
+    /// cards, shared with the memo where nothing is added: to line a replay
+    /// up with. Blocks, as `transcript`.
+    pub(crate) fn whole_transcript(&self, id: &SessionId) -> Result<Option<Arc<Vec<Entry>>>> {
+        let Some(seen) = self.seen(None, id) else {
+            return Ok(None);
+        };
+        if seen.agent == Agent::Agy {
+            let read = self.transcript(id, usize::MAX, None)?;
+            return Ok(read.map(|read| Arc::new(read.entries)));
+        }
+
+        let Kept {
+            mut entries,
+            cards,
+            children,
+        } = self.kept(id, &seen)?;
+        let added: Vec<Entry> = children
+            .iter()
+            .filter(|run| {
+                run.session.as_ref().is_none_or(|session| {
+                    cards.get(session.as_ref()).is_none_or(|&call| call == 0)
+                })
+            })
+            .map(SubagentRun::entry)
+            .collect();
+        if !added.is_empty() {
+            Arc::make_mut(&mut entries).extend(added);
+        }
+
+        Ok(Some(entries))
+    }
+
+    /// The entries of the file `seen` as the memo keeps them, and what a
+    /// Codex session's subagents add.
+    fn kept(&self, id: &SessionId, seen: &Seen) -> Result<Kept> {
+        let mut cards = Arc::default();
+        let entries = match (seen.agent, &seen.file) {
             (Agent::Codex, Some(file)) => {
-                self.memos
+                let read = self
+                    .memos
                     .codex_transcripts
-                    .read_since(file, |prior| codex_since(file, prior))?
-                    .entries
+                    .read_since(file, |prior| codex_since(file, prior))?;
+                cards = read.cards;
+                read.entries
             }
             (Agent::Pi, Some(file)) => self
                 .memos
@@ -121,23 +169,29 @@ impl Stores {
                 agent.as_ref()
             ),
         };
-        if seen.agent == Agent::Codex {
+        let children = if seen.agent == Agent::Codex {
             let parent = id
                 .as_ref()
                 .strip_prefix("subagent:codex:")
                 .map_or_else(|| id.clone(), Into::<SessionId>::into);
-            let children = self.codex_children(&parent);
-            if !children.is_empty() {
-                codex_calls::show_children(Arc::make_mut(&mut entries), &children);
-            }
-        }
+            self.codex_children(&parent)
+        } else {
+            Vec::new()
+        };
 
-        let range = window(0, entries.len(), last, before);
-        Ok(Some(Excerpt {
-            earlier: range.start as u64,
-            entries: entries[range].to_vec(),
-        }))
+        Ok(Kept {
+            entries,
+            cards,
+            children,
+        })
     }
+}
+
+/// A file's entries and what a Codex session's subagents add to them.
+struct Kept {
+    entries: Arc<Vec<Entry>>,
+    cards: Arc<HashMap<String, u32>>,
+    children: Vec<SubagentRun>,
 }
 
 impl Stores {
@@ -255,7 +309,6 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
     file.seek(SeekFrom::Start(state.offset))?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut calls: Option<HashMap<String, usize>> = None;
     let mut log: Option<codex_calls::Log> = None;
 
     // Forked threads start with copied parent history. Count original lines,
@@ -304,22 +357,23 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
             continue;
         }
 
-        let log = log.get_or_insert_with(|| codex_calls::Log::of(&state));
+        let log = log.get_or_insert_with(|| codex_calls::Log::of(&mut state));
 
         if state.paginated && log.item(&value, &state.cwd) {
             continue;
         }
 
-        let calls_mut = calls.get_or_insert_with(|| (*state.calls).clone());
-        codex_line(&value, state.native, &mut log.entries, calls_mut);
+        codex_line(
+            &value,
+            state.native,
+            Arc::make_mut(&mut log.entries),
+            Arc::make_mut(&mut state.calls),
+        );
         log.stamp(&value);
     }
 
     if let Some(log) = log {
         log.save(&mut state);
-    }
-    if let Some(calls) = calls {
-        state.calls = Arc::new(calls);
     }
     state.head_hash = prefix_hash(&head, state.offset);
 

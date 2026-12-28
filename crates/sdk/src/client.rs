@@ -1030,6 +1030,7 @@ impl Companion {
                     thoughts: assistant_only,
                     before,
                     detail: Detail::Full,
+                    call: 0,
                 },
             )
             .await?;

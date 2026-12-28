@@ -142,11 +142,18 @@ pub(super) struct CodexTranscript {
     pub(super) cwd: PathBuf,
     /// When each entry started, in Unix milliseconds.
     pub(super) times: Arc<Vec<u64>>,
-    /// The subagent threads a call's card already shows.
-    pub(super) threads: Arc<HashSet<String>>,
+    /// The subagent sessions a call's card already shows, each with the
+    /// hash of that call (0 for none of its own).
+    pub(super) cards: Arc<HashMap<String, u32>>,
     pub(super) skip: u64,
     pub(super) calls: Arc<HashMap<String, usize>>,
     pub(super) entries: Arc<Vec<beep_proto::node::agent::Entry>>,
+}
+
+impl CodexTranscript {
+    fn text_bytes(&self) -> usize {
+        self.entries.iter().map(|entry| entry.text.len()).sum()
+    }
 }
 
 impl Memos {
@@ -195,6 +202,8 @@ pub(super) struct Launch {
 
 /// How many sessions' parsed transcripts are kept at once.
 const TRANSCRIPTS_KEPT: usize = 8;
+/// The most entry text the Codex readings kept hold together.
+const TRANSCRIPT_BYTES_KEPT: usize = 64 * 1024 * 1024;
 
 impl Default for Memos {
     fn default() -> Self {
@@ -211,7 +220,11 @@ impl Default for Memos {
             agy_child_heads: Memo::new(MAX_FILES),
             pi_launches: Memo::new(TRANSCRIPTS_KEPT),
             parents: Mutex::default(),
-            codex_transcripts: Memo::new(TRANSCRIPTS_KEPT),
+            codex_transcripts: Memo::weighed(
+                TRANSCRIPTS_KEPT,
+                TRANSCRIPT_BYTES_KEPT,
+                CodexTranscript::text_bytes,
+            ),
             transcripts: Memo::new(TRANSCRIPTS_KEPT),
         }
     }
