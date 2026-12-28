@@ -71,7 +71,7 @@ async fn an_assistant_registers_gets_tokens_and_loses_them_when_revoked() {
     assert_eq!(tokens.body["scope"], "beep:read");
     assert_eq!(tokens.body["expires_in"], 3600);
     let access = token_of(&tokens, "access_token");
-    assert_eq!(test.call_mcp(&at, access).await, 501);
+    assert_eq!(test.call_mcp(&at, access).await, 200);
 
     let listed = test.get("/api/assistants", &session).await.body;
     assert_eq!(listed.as_array().map(Vec::len), Some(1), "{listed}");
@@ -83,7 +83,7 @@ async fn an_assistant_registers_gets_tokens_and_loses_them_when_revoked() {
         .await;
     assert_eq!(test.call_mcp(&at, access).await, 401);
     let access = token_of(&next, "access_token");
-    assert_eq!(test.call_mcp(&at, access).await, 501);
+    assert_eq!(test.call_mcp(&at, access).await, 200);
 
     let path = format!("/api/assistants/{}", listed[0]["id"]);
     let revoked = test.send(Method::DELETE, &path, &at, &session, None).await;
@@ -175,7 +175,7 @@ async fn a_code_or_token_works_only_as_it_was_given() {
     };
     let access = token_of(&tokens, "access_token");
     assert_eq!(test.call_mcp(&elsewhere, access).await, 401);
-    assert_eq!(test.call_mcp(&at, access).await, 501);
+    assert_eq!(test.call_mcp(&at, access).await, 200);
     later(3601);
     assert_eq!(test.call_mcp(&at, access).await, 401);
 
@@ -191,7 +191,7 @@ async fn a_code_or_token_works_only_as_it_was_given() {
     );
     assert_eq!(
         test.call_mcp(&at, token_of(&again, "access_token")).await,
-        501
+        200
     );
     assert_eq!(
         error(&test.refresh(&at, &client, old).await),
@@ -222,7 +222,7 @@ async fn a_code_or_token_works_only_as_it_was_given() {
     let next = test.refresh(&at, &client, old).await;
     assert_eq!(
         test.call_mcp(&at, token_of(&next, "access_token")).await,
-        501
+        200
     );
     assert_eq!(
         error(&test.refresh(&at, &client, old).await),

@@ -2,6 +2,7 @@
 //! what it asks of its host, most of which a server cannot do.
 
 use crate::{
+    assistants::CompanionHandle,
     config::Config,
     previews::Downloads,
     socket::{Backend, Hub},
@@ -132,6 +133,9 @@ pub fn run(name: &str, call: Call) -> Ran {
     if name == "log_webview" {
         return log_page(&call);
     }
+    if name == "mesh_join" {
+        return join(call);
+    }
     if let Some(ran) = crate::auto_add::run(name, &call) {
         return ran;
     }
@@ -150,6 +154,26 @@ pub fn run(name: &str, call: Call) -> Ran {
         name if SAVES.contains(&name) => download(name, call),
         name => beep_app::run(name, call),
     }
+}
+
+/// Joins a mesh. The companion of the assistants leaves before, or the server would count it
+/// as another device of its own mesh and stay there, and the grants of that mesh end after.
+fn join(call: Call) -> Ran {
+    let Some(companion) = call.app.try_state::<CompanionHandle>() else {
+        return beep_app::run("mesh_join", call);
+    };
+    let companion = companion.inner().clone();
+
+    Ran::Later(Box::pin(async move {
+        let joining = companion.before_join().await;
+        let joined = match beep_app::run("mesh_join", call) {
+            Ran::Now(reply) => reply,
+            Ran::Later(reply) => reply.await,
+        };
+        joining.done().await;
+
+        joined
+    }))
 }
 
 /// Runs a command that saves a file, then offers the file to the page that asked.

@@ -13,6 +13,7 @@ mod scratch_home;
 use beep_mesh::{DeviceKind, JOIN_ALPN, JoinTicket, Mesh, PEER_ALPN, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Event as AgentEvent, Request as AgentRequest};
+use common::Browser;
 use iroh::{EndpointId, protocol::Router};
 use iroh_tickets::Ticket;
 use program::{LIMIT, NAME, Web, bind, program, until};
@@ -299,4 +300,140 @@ async fn a_second_server_on_one_data_folder_is_refused() {
     let said = String::from_utf8_lossy(&ended.stderr);
     assert!(!ended.status.success(), "{said}");
     assert!(said.contains("Another beep-web already runs on"), "{said}");
+}
+
+/// A request to `/mcp` in the form of `version`, and the message that answers it.
+async fn asked(
+    browser: &Browser,
+    token: &str,
+    version: &str,
+    method: &str,
+    mut params: Value,
+) -> Value {
+    let mut request = browser
+        .client
+        .post(format!("http://{}/mcp", browser.address))
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream");
+    if version == "2026-07-28" {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+        });
+        request = request.header("mcp-method", method);
+        if let Some(name) = params["name"].as_str() {
+            request = request.header("mcp-name", name);
+        }
+    }
+    if method != "initialize" {
+        request = request.header("mcp-protocol-version", version);
+    }
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let answer = timeout(LIMIT, async {
+        let answer = request.json(&body).send().await.expect("an answer");
+        let status = answer.status();
+        let text = answer.text().await.expect("a body");
+        assert_eq!(status, 200, "{method}: {text}");
+        text
+    })
+    .await
+    .expect("in time");
+    let message = answer
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .find_map(|data| serde_json::from_str::<Value>(data).ok())
+        .unwrap_or_else(|| panic!("no message: {answer}"));
+
+    message
+        .get("result")
+        .unwrap_or_else(|| panic!("{message}"))
+        .clone()
+}
+
+/// The text a tool gave, and whether it is an error.
+async fn tool(browser: &Browser, token: &str, name: &str, args: Value) -> (bool, String) {
+    let params = json!({ "name": name, "arguments": args });
+    let result = asked(browser, token, "2026-07-28", "tools/call", params).await;
+    let text = result["content"][0]["text"].as_str().expect("text");
+
+    (result["isError"] == true, text.to_owned())
+}
+
+#[tokio::test]
+async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
+    let desktop = Desktop::new().await;
+    let mut web = Web::start().await;
+    let at = web.browser.local();
+    // Its companion is out of the way of the join, and its grant ends with the mesh.
+    let early = web.assistant("read").await;
+    let (failed, machines) = tool(&web.browser, &early, "list_machines", json!({})).await;
+    assert!(!failed && machines.contains(NAME), "{machines}");
+    let id = desktop.pair(&mut web).await;
+    assert_eq!(web.browser.call_mcp(&at, &early).await, 401);
+
+    let read = web.assistant("read").await;
+    let hello = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": { "name": "test", "version": "1" },
+    });
+    let hello = asked(&web.browser, &read, "2025-06-18", "initialize", hello).await;
+    assert_eq!(hello["protocolVersion"], "2025-06-18");
+    let listed = asked(&web.browser, &read, "2025-06-18", "tools/list", json!({})).await;
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"list_machines") && names.contains(&"beep_settings"));
+    assert!(!names.contains(&"remote_run") && !names.contains(&"start_agent"));
+    let (failed, machines) = tool(&web.browser, &read, "list_machines", json!({})).await;
+    assert!(!failed && machines.contains(DESKTOP), "{machines}");
+    let run = json!({ "machine": NAME, "command": "true" });
+    let (failed, why) = tool(&web.browser, &read, "remote_run", run).await;
+    assert!(failed && why.contains("allow Control"), "{why}");
+
+    let control = web.assistant("control").await;
+    let work = TempDir::new().expect("a folder");
+    let start = json!({
+        "machine": NAME, "harness": "opencode", "cwd": work.path(), "prompt": "go",
+    });
+    let (failed, started) = tool(&web.browser, &control, "start_agent", start).await;
+    assert!(!failed, "{started}");
+    let started: Value = serde_json::from_str(&started).expect("JSON");
+    let session = json!({ "machine": NAME, "session": started["id"] });
+    let (failed, settled) = tool(&web.browser, &control, "wait_for_session", session).await;
+    assert!(!failed && settled.contains("Idle"), "{settled}");
+
+    // Removed on the desktop while a call runs: the call ends, and so does the grant.
+    until(&desktop.mesh, |mesh| {
+        mesh.devices()
+            .iter()
+            .any(|status| status.device.name == "Assistants" && mesh.is_companion(status.device.id))
+    })
+    .await;
+    let companion = desktop
+        .mesh
+        .devices()
+        .into_iter()
+        .find(|status| status.device.name == "Assistants")
+        .expect("the companion")
+        .device
+        .id;
+    assert_ne!(companion, id);
+    let browser = Browser::new(web.browser.address);
+    let token = control.clone();
+    let held = tokio::spawn(async move {
+        let run = json!({ "machine": NAME, "command": "sleep 30" });
+        tool(&browser, &token, "remote_run", run).await
+    });
+    web.said("calls remote_run").await;
+    desktop.mesh.remove(companion).await.expect("removed");
+    let (failed, why) = held.await.expect("it ends");
+    assert!(failed, "{why}");
+    web.said("the Assistants device was removed from the mesh")
+        .await;
+    assert_eq!(web.browser.call_mcp(&at, &control).await, 401);
 }

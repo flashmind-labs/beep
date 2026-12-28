@@ -34,6 +34,8 @@ const SESSION: &str = "beep_session";
 const DEVICE: &str = "beep_device";
 /// The most bytes of a request to `/api`.
 const API_LIMIT: usize = 8 * 1024;
+/// The most of a tool call, as the companion takes one on its standard input.
+const CALL_LIMIT: usize = 1024 * 1024;
 /// How long its body has to arrive, whole.
 const BODY_WITHIN: Duration = Duration::from_secs(10);
 
@@ -146,11 +148,28 @@ pub(crate) fn headed(mut response: Response, secure: bool, framed: bool) -> Resp
 /// Reads the body before the handler, so a stalled one does not hold its connection. The
 /// handler has no time limit: what it changed must still be answered.
 pub(crate) async fn whole_body(request: Request, next: Next) -> Response {
+    read_within(API_LIMIT, request, next).await
+}
+
+/// [`whole_body`] for a tool call, which can carry a prompt.
+pub(crate) async fn whole_call(request: Request, next: Next) -> Response {
+    read_within(CALL_LIMIT, request, next).await
+}
+
+async fn read_within(limit: usize, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    match timeout(BODY_WITHIN, to_bytes(body, API_LIMIT)).await {
+    match timeout(BODY_WITHIN, to_bytes(body, limit)).await {
         Ok(Ok(body)) => next.run(Request::from_parts(parts, Body::from(body))).await,
-        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        Ok(Err(_)) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "The request is too large. Send less in one call.",
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::REQUEST_TIMEOUT,
+            "The request came too slowly. Send it again.",
+        )
+            .into_response(),
     }
 }
 

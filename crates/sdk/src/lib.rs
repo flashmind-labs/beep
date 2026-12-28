@@ -18,7 +18,7 @@ pub use beep_proto::node::device::{Button as DeviceButton, DeviceId, Key as Devi
 pub use client::{Companion, MULTI_HOST_SETTLE};
 pub use error::{CompanionError, Result};
 pub use events::EventStream;
-pub use mcp::{Access, Tools, access, tool_catalog};
+pub use mcp::{Access, Tools, access, resource_catalog, tool_catalog};
 pub use types::{
     AgentView, CloneProjectArgs, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
     DeviceResult, EVENT_NAMES, EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo,

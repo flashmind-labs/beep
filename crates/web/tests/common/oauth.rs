@@ -142,12 +142,14 @@ impl Browser {
         .await
     }
 
-    /// The status of a call to `/mcp`: 501 when the token works.
+    /// The status of a ping to `/mcp`: 200 when the token works.
     pub async fn call_mcp(&self, at: &At, token: &str) -> u16 {
         self.client
             .post(format!("http://{}/mcp", self.address))
             .header(header::HOST, &at.host)
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
             .send()
             .await
             .expect("an answer")

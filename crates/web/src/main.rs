@@ -12,7 +12,8 @@ fn main() -> Result<()> {
     }
 
     let arguments: Vec<String> = env::args().skip(1).collect();
-    beep_proto::logging::start("info,iroh=warn", true, None)?;
+    // rmcp says at each request who asks.
+    beep_proto::logging::start("info,iroh=warn,rmcp=warn", true, None)?;
     // With beep-node's `cli` feature, which this crate turns on so that no build differs from
     // another, the node keeps its terminals in a process of their own: this program again.
     #[cfg(unix)]

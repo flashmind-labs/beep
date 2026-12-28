@@ -3,7 +3,11 @@
 
 use crate::{assistants::store as grants, login::Store};
 #[cfg(unix)]
-use crate::{assistants::store::Grants, login::Login, socket::Hub};
+use crate::{
+    assistants::{CompanionHandle, store::Grants},
+    login::Login,
+    socket::Hub,
+};
 use anyhow::{Context, Result};
 use secrecy::SecretString;
 use std::{
@@ -41,8 +45,13 @@ pub fn restored(data: &Path) -> Result<()> {
     remove_assistants(data)
 }
 
+/// Where the server keeps its companion for assistants.
+pub(crate) fn assistants_folder(data: &Path) -> PathBuf {
+    data.join(ASSISTANTS)
+}
+
 fn remove_assistants(data: &Path) -> Result<()> {
-    let folder = data.join(ASSISTANTS);
+    let folder = assistants_folder(data);
     match fs::remove_dir_all(&folder) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(e).with_context(|| format!("removing {}", folder.display()))
@@ -77,7 +86,7 @@ async fn reset_running(
     login: &Login,
     hub: &Hub,
     grants: Grants,
-    data: &Path,
+    companion: &CompanionHandle,
 ) -> Result<SecretString> {
     let (ended, code) = login
         .with(move |store| {
@@ -88,14 +97,21 @@ async fn reset_running(
         })
         .await??;
     hub.end(ended);
-    remove_assistants(data)?;
+    // It takes the companion out of the mesh before its folder goes.
+    companion.forget().await?;
 
     code.context("no setup code after a reset")
 }
 
 /// Answers `reset-login` while the server runs.
 #[cfg(unix)]
-pub(crate) fn listen(data: &Path, login: Login, hub: Hub, grants: Grants) -> Result<()> {
+pub(crate) fn listen(
+    data: &Path,
+    login: Login,
+    hub: Hub,
+    grants: Grants,
+    companion: CompanionHandle,
+) -> Result<()> {
     use secrecy::ExposeSecret;
     use std::os::unix::fs::PermissionsExt;
     use tokio::{
@@ -109,7 +125,6 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub, grants: Grants) -> Res
     let listener =
         UnixListener::bind(&path).with_context(|| format!("listening in {}", data.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    let data = data.to_owned();
 
     tokio::spawn(async move {
         loop {
@@ -117,7 +132,7 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub, grants: Grants) -> Res
                 return;
             };
             let (login, hub) = (login.clone(), hub.clone());
-            let (grants, data) = (grants.clone(), data.clone());
+            let (grants, companion) = (grants.clone(), companion.clone());
             tokio::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut asked = String::new();
@@ -130,7 +145,7 @@ pub(crate) fn listen(data: &Path, login: Login, hub: Hub, grants: Grants) -> Res
                     return;
                 }
 
-                match reset_running(&login, &hub, grants, &data).await {
+                match reset_running(&login, &hub, grants, &companion).await {
                     Ok(code) => {
                         eprintln!("The login is reset. Setup code: {}", code.expose_secret());
                         let line = format!("{}\n", code.expose_secret());

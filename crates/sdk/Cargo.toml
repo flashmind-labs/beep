@@ -14,6 +14,10 @@ path = "src/lib.rs"
 name = "beep-companion"
 path = "src/bin/beep-companion.rs"
 
+[features]
+# A test of a program that embeds a companion keeps it on loopback.
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true

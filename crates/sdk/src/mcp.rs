@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::node::agent::Status;
 use beep_proto::node::device::{Button, DeviceId, Key};
 use futures::{StreamExt, stream::FuturesUnordered};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -277,9 +277,11 @@ impl EventHub {
 }
 
 /// What a caller must be allowed to do to use a tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Access {
     Read,
+    /// Read included.
     Control,
 }
 
@@ -900,7 +902,8 @@ fn is_known_resource(uri: &str) -> bool {
     matches!(uri, RESOURCE_EVENTS | RESOURCE_MACHINES | RESOURCE_PROJECTS)
 }
 
-fn resource_catalog() -> Vec<Value> {
+/// The resources `resources/list` gives, which [`Tools::read_resource`] reads.
+pub fn resource_catalog() -> Vec<Value> {
     vec![
         json!({
             "uri": RESOURCE_EVENTS,

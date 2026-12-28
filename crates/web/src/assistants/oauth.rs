@@ -4,6 +4,7 @@
 use super::{
     Access, Assistant,
     client::{self, Client, Documents},
+    mcp,
     store::{ACCESS_LIFE, Approval, Denied, Exchange, Grants, Refresh, Tokens},
 };
 use crate::{
@@ -20,7 +21,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{delete, get, post},
 };
 use beep_app::fleet::Fleet;
 use secrecy::{ExposeSecret, SecretString};
@@ -103,7 +104,9 @@ pub(crate) fn router(web: Web) -> Router {
         .layer(middleware::from_fn(pages::whole_body));
     // No layer reads a body of `/mcp` before its token is checked.
     let mcp = Router::new()
-        .route(RESOURCE, any(mcp))
+        .route_service(RESOURCE, mcp::service(web.clone()))
+        .layer(middleware::from_fn(pages::whole_call))
+        .layer(middleware::from_fn_with_state(web.clone(), authorize))
         .layer(middleware::from_fn(own_origin));
 
     oauth
@@ -141,14 +144,33 @@ async fn own_origin(Extension(site): Extension<Site>, request: Request, next: Ne
     if headers.contains_key(header::ORIGIN)
         && pages::single(headers, header::ORIGIN) != Some(&*site.origin)
     {
-        return StatusCode::FORBIDDEN.into_response();
+        let why = "This page may not call the server. Send no Origin header, or the server's own.";
+        return (StatusCode::FORBIDDEN, why).into_response();
     }
 
     next.run(request).await
 }
 
+/// Checks the token of `/mcp` before the body is read, and hands the assistant on.
+async fn authorize(
+    State(web): State<Web>,
+    Extension(site): Extension<Site>,
+    Extension(peer): Extension<Peer>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    match authorized(&web, &site, request.headers()).await {
+        Ok(assistant) => {
+            peer.logged_in();
+            request.extensions_mut().insert(Arc::new(assistant));
+            next.run(request).await
+        }
+        Err(response) => *response,
+    }
+}
+
 /// The assistant `headers` prove, or the 401 to answer: a 429 when it has its most calls.
-pub(super) async fn authorized(
+async fn authorized(
     web: &Web,
     site: &Site,
     headers: &HeaderMap,
@@ -159,7 +181,9 @@ pub(super) async fn authorized(
             site.origin,
             SCOPES.join(" ")
         );
-        let mut response = StatusCode::UNAUTHORIZED.into_response();
+        let why = "The token does not work. Connect this server again and have its owner \
+            allow it.";
+        let mut response = (StatusCode::UNAUTHORIZED, why).into_response();
         if let Ok(challenge) = HeaderValue::from_str(&challenge) {
             response
                 .headers_mut()
@@ -180,34 +204,17 @@ pub(super) async fn authorized(
         .await
         .map_err(|e| Box::new(internal(format!("{e:#}"))))?
         .ok_or_else(unproven)?;
-    let call = proven
-        .calls
-        .try_acquire_owned()
-        .map_err(|_| Box::new(StatusCode::TOO_MANY_REQUESTS.into_response()))?;
+    let call = proven.calls.try_acquire_owned().map_err(|_| {
+        let why = "Too many calls run at once. Wait for one to end, then call again.";
+        Box::new((StatusCode::TOO_MANY_REQUESTS, why).into_response())
+    })?;
 
     Ok(Assistant {
-        grant: proven.grant,
         name: proven.name,
         access: proven.access,
         revoked: proven.revoked,
-        call,
+        _call: call,
     })
-}
-
-/// Stands for `/mcp` until it serves tools: it says whether a token works.
-async fn mcp(
-    State(web): State<Web>,
-    Extension(site): Extension<Site>,
-    Extension(peer): Extension<Peer>,
-    headers: HeaderMap,
-) -> Response {
-    match authorized(&web, &site, &headers).await {
-        Ok(_assistant) => {
-            peer.logged_in();
-            StatusCode::NOT_IMPLEMENTED.into_response()
-        }
-        Err(response) => *response,
-    }
 }
 
 async fn protected_resource(Extension(site): Extension<Site>) -> Response {
@@ -581,12 +588,18 @@ async fn answer(
             agent: String::new(),
         }
     });
-    let mesh = web
-        .app
-        .try_state::<Arc<Fleet>>()
-        .and_then(|fleet| fleet.mesh())
-        .map(|mesh| mesh.id().to_string())
-        .unwrap_or_default();
+    // Each grant keeps the mesh it was given in, so there has to be one.
+    let mesh = match web.app.try_state::<Arc<Fleet>>() {
+        Some(fleet) => match fleet.mesh().filter(|mesh| mesh.is_member(mesh.me())) {
+            Some(mesh) => mesh.id().to_string(),
+            None => {
+                let why = "This server is in no mesh now. Try again in a moment, or join one.";
+                return refused(StatusCode::SERVICE_UNAVAILABLE, why);
+            }
+        },
+        // A test's backend has none.
+        None => String::new(),
+    };
     let approval = Approval {
         client: request.client_id,
         name: request.client.name,
@@ -598,12 +611,15 @@ async fn answer(
     };
 
     match web.assistants.grants.approve(approval, attempt).await {
-        Ok(Ok(code)) => location(
-            request.redirect,
-            ("code", code.expose_secret()),
-            state,
-            &site,
-        ),
+        Ok(Ok(code)) => {
+            web.companion.pair();
+            location(
+                request.redirect,
+                ("code", code.expose_secret()),
+                state,
+                &site,
+            )
+        }
         Ok(Err(e)) => {
             web.refusals
                 .note("approval", &e, (web.config.limits.clock)());

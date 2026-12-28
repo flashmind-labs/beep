@@ -14,20 +14,25 @@ axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 beep-app.workspace = true
 beep-fleet.workspace = true
+beep-mesh.workspace = true
 # `cli` is on for a build of this crate alone and of the workspace alike: see `main`.
 beep-node = { workspace = true, features = ["cli"] }
 beep-proto = { workspace = true, features = ["https", "logging"] }
+beep-sdk.workspace = true
 bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+iroh.workspace = true
+iroh-tickets.workspace = true
 log.workspace = true
 percent-encoding.workspace = true
 qrcode = { workspace = true, features = ["svg"] }
 rand.workspace = true
 reqwest.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 rmp.workspace = true
 rusqlite.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
@@ -44,13 +49,11 @@ url.workspace = true
 [dev-dependencies]
 beep-proto = { workspace = true, features = ["https"] }
 beep-app = { workspace = true, features = ["test-support"] }
+beep-sdk = { workspace = true, features = ["test-support"] }
 reqwest = { workspace = true, features = ["json"] }
 rmp-serde.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 yawc.workspace = true
-beep-mesh.workspace = true
 ctor.workspace = true
 dtor.workspace = true
-iroh.workspace = true
-iroh-tickets.workspace = true

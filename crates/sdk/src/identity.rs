@@ -257,6 +257,22 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 async fn bind_endpoint(key: SecretKey) -> Result<Endpoint> {
+    // A test of a program that embeds a companion names a loopback address for its own
+    // endpoint: the companion takes a port of its own there, with no relay and no discovery.
+    #[cfg(feature = "test-support")]
+    if std::env::var_os("BEEP_TEST_BIND").is_some() {
+        return Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .transport_config(transport_config())
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .context("a loopback address")?
+            .bind()
+            .await
+            .context("failed to bind iroh endpoint")
+            .map_err(CompanionError::Other);
+    }
+
     Endpoint::builder(presets::N0)
         .secret_key(key)
         .dns_resolver(beep_proto::dns::resolver())

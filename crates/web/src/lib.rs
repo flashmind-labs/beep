@@ -21,7 +21,7 @@ pub use host::{UNAVAILABLE, run};
 pub use socket::Backend;
 
 use anyhow::{Context, Result, bail};
-use assistants::Assistants;
+use assistants::{Assistants, CompanionHandle};
 use beep_app::{App, Running};
 use login::Login;
 use previews::Downloads;
@@ -50,6 +50,7 @@ pub(crate) struct Web {
     downloads: Downloads,
     refusals: Arc<pages::Refusals>,
     assistants: Assistants,
+    companion: CompanionHandle,
 }
 
 /// Holds `data` for one server, for as long as the file is open: two would write one mesh.
@@ -172,6 +173,13 @@ impl Server {
         )?;
         let assistants = Assistants::open(login.clone()).await?;
         let app = backend.app.clone();
+        let companion = CompanionHandle::start(
+            app.clone(),
+            admin::assistants_folder(&config.data),
+            assistants.grants.clone(),
+        );
+        // The command that joins a mesh asks it too.
+        app.manage(companion.clone());
         let downloads = Downloads::new(host::saves(&config.data));
         let hub = socket::start(backend, login.clone());
         // Without it `reset-login` edits the database, which the server notices.
@@ -181,6 +189,7 @@ impl Server {
             login.clone(),
             hub.clone(),
             assistants.grants.clone(),
+            companion.clone(),
         ) {
             log::warn!("`reset-login` cannot reach this server: {e:#}");
         }
@@ -196,6 +205,7 @@ impl Server {
                 downloads,
                 refusals: Arc::default(),
                 assistants,
+                companion,
             },
             running,
             held: None,

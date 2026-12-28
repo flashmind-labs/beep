@@ -121,7 +121,6 @@ pub(super) struct Listed {
 
 /// The grant an access token proves.
 pub(super) struct Proven {
-    pub grant: i64,
     pub name: String,
     pub access: Access,
     pub revoked: CancellationToken,
@@ -477,7 +476,6 @@ impl Grants {
             });
 
             Ok(Some(Proven {
-                grant,
                 name,
                 access: access_of(control),
                 revoked: live.revoked.clone(),
@@ -528,8 +526,20 @@ impl Grants {
         .await?
     }
 
+    /// The mesh each grant was given in.
+    pub(super) async fn meshes(&self) -> Result<Vec<String>> {
+        self.job(|store, _| {
+            let mut rows = store.db().prepare("SELECT mesh FROM assistant")?;
+            let meshes = rows
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+
+            Ok(meshes)
+        })
+        .await?
+    }
+
     /// Ends every grant, every code and every running call. The clients stay registered.
-    #[allow(dead_code, reason = "the companion calls it when the mesh changes")]
     pub(crate) async fn revoke_all(&self) -> Result<()> {
         self.job(|store, memory| {
             store.db().execute("DELETE FROM assistant", [])?;

@@ -312,7 +312,7 @@ async fn an_ended_session_closes_its_socket() {
     // Reset from a second process. It ends every assistant too.
     let (client, tokens) = test.assistant(&test.local(), &third).await;
     let access = token_of(&tokens, "access_token");
-    assert_eq!(test.call_mcp(&test.local(), access).await, 501);
+    assert_eq!(test.call_mcp(&test.local(), access).await, 200);
     let kept = test.dir.path().join("data/assistants");
     std::fs::create_dir(&kept).expect("made");
     let code = beep_web::reset_login(&test.dir.path().join("data"))

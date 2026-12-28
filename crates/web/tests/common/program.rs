@@ -4,7 +4,10 @@
 //! fetches no tool from the network.
 #![allow(dead_code)]
 
-use crate::common::{Browser, Page};
+use crate::common::{
+    Browser, PASSWORD, Page,
+    oauth::{asking, returned, token_of, with},
+};
 use beep_mesh::{Mesh, transport_config};
 use beep_proto::watched;
 use iroh::{Endpoint, SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets};
@@ -14,11 +17,15 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 use tempfile::TempDir;
-use tokio::{io::AsyncBufReadExt, sync::mpsc, time::timeout};
+use tokio::{
+    io::AsyncBufReadExt,
+    sync::{mpsc, watch},
+    time::timeout,
+};
 
 pub const LIMIT: Duration = Duration::from_secs(40);
 pub const NAME: &str = "web-box";
@@ -98,7 +105,7 @@ pub struct Web {
     pub calls: u64,
     /// The call that has the page told of changes to the machines, once one does.
     watch: Option<u64>,
-    pub log: Arc<Mutex<String>>,
+    pub log: Arc<watch::Sender<String>>,
 }
 
 impl Drop for Web {
@@ -106,7 +113,8 @@ impl Drop for Web {
         let _ = self.child.start_kill();
 
         if std::thread::panicking() {
-            eprintln!("--- beep-web ---\n{}", self.log.lock().expect("the log"));
+            let said = watched::read_sent(&self.log, String::clone);
+            eprintln!("--- beep-web ---\n{said}");
         }
     }
 }
@@ -146,22 +154,23 @@ async fn run(
     tokio::process::Child,
     SocketAddr,
     Option<String>,
-    Arc<Mutex<String>>,
+    Arc<watch::Sender<String>>,
 ) {
     let mut child = tokio::process::Command::from(program(folders, folders.udp))
         .kill_on_drop(true)
         .spawn()
         .expect("beep-web starts");
     let stderr = child.stderr.take().expect("piped");
-    let log = Arc::new(Mutex::new(String::new()));
+    let log = Arc::new(watch::Sender::new(String::new()));
     let kept = log.clone();
     let (lines, mut read) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut said = tokio::io::BufReader::new(stderr).lines();
         while let Ok(Some(line)) = said.next_line().await {
-            let mut log = kept.lock().expect("the log");
-            log.push_str(&line);
-            log.push('\n');
+            kept.send_modify(|log| {
+                log.push_str(&line);
+                log.push('\n');
+            });
             let _ = lines.send(line);
         }
     });
@@ -171,7 +180,8 @@ async fn run(
     timeout(LIMIT, async {
         while address.is_none() || udp.is_none() || (code.is_none() && !has_password) {
             let line = read.recv().await.unwrap_or_else(|| {
-                panic!("beep-web ended:\n{}", log.lock().expect("the log"));
+                let said = watched::read_sent(&log, String::clone);
+                panic!("beep-web ended:\n{said}");
             });
 
             if let Some((_, at)) = line.split_once("test bind ") {
@@ -302,6 +312,30 @@ impl Web {
 
     pub async fn join(&mut self, ticket: &str) -> Result<Value, String> {
         self.call("mesh_join", json!({ "ticket": ticket })).await
+    }
+
+    /// Waits until the program logged `line`.
+    pub async fn said(&self, line: &str) {
+        let mut log = self.log.subscribe();
+        timeout(LIMIT, watched::wait_for(&mut log, |log| log.contains(line)))
+            .await
+            .unwrap_or_else(|_| panic!("never said {line:?}"))
+            .expect("the log goes on");
+    }
+
+    /// The access token of an assistant the owner allowed `access`.
+    pub async fn assistant(&self, access: &str) -> String {
+        let at = self.browser.local();
+        let client = self.browser.register(&at).await;
+        let allow = with(
+            &asking(&client),
+            json!({ "allow": true, "access": access, "password": PASSWORD }),
+        );
+        let answer = self.browser.consent(&at, &self.cookie, &allow).await;
+        let code = returned(&answer, "code").unwrap_or_else(|| panic!("no code: {answer:?}"));
+        let tokens = self.browser.exchange(&at, &client, &code).await;
+
+        token_of(&tokens, "access_token").to_owned()
     }
 }
 
