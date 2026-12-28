@@ -159,7 +159,17 @@ body:not(.mobile) .ag-head .tt b { flex: 0 1 auto; min-width: 0; font-size: 13.5
 body:not(.mobile) .ag-head .tt b:has(.agtitle-input) { flex: 1 }
 /* A rename takes the project's room. */
 body:not(.mobile) .ag-head .tt:has(.agtitle-input) > :is(.aglocation, .agsep) { display: none }
-body:not(.mobile) .dhead.ag-head .tt .aglocation { flex: 0 100 auto; align-items: center; min-width: 4em; overflow: hidden; font-size: 13.5px; white-space: nowrap }
+body:not(.mobile) .dhead.ag-head .tt .aglocation { flex: 0 100 auto; align-items: center; font-size: 13.5px; white-space: nowrap }
+/* An open move menu hangs out of the project's line, so only a line without one clips. */
+body:not(.mobile) .dhead.ag-head .tt .aglocation { min-width: 4em }
+body:not(.mobile) .dhead.ag-head .tt .aglocation:not(:has(.aghere > *)) { overflow: hidden }
+body:not(.mobile) .ag-head .aglocation #aghere:not(:has(*)) { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis }
+/* A header too narrow for what it holds on one line puts the project under the title. */
+@container aghead (max-width: 500px) {
+  body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .tt { display: grid; min-width: 10em; gap: 0; line-height: 16px }
+  body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .tt > b { order: -1 }
+  body:not(.mobile) .dhead.ag-head:has(.th-persona, .aglocation:not(.placed), .aghead-diff) .agsep { display: none }
+}
 body:not(.mobile) .ag-head .aglocation .agfolder { display: flex; align-items: center; gap: 8px }
 body:not(.mobile) .ag-head .aglocation .agfolder > :is(#agproj, #agbranch) { overflow: hidden; text-overflow: ellipsis }
 body:not(.mobile) .ag-head .aglocation .agfolder > #agbranch:empty { display: none }
@@ -181,10 +191,10 @@ body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > pre.dcode, body:not
 body:not(.mobile) #agbody .oui-table { width: max-content; min-width: 100% }
 body:not(.mobile) .dcoderen.agent { font-size: 14px; line-height: 23px; color: var(--fg) }
 /* A reply's table sits in one thin rounded outline, which scrolls with it. */
-body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) { width: fit-content; margin: 6px 0 14px; border: 1px solid var(--line); border-radius: var(--radius); border-collapse: separate; border-spacing: 0 }
-body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) :is(th, td) { padding: 8px 16px; border-bottom-color: var(--line) }
-body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) > :last-child > tr:last-child > * { border-bottom: 0 }
-body:not(.mobile) :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) th { font: 400 13px/20px var(--body); letter-spacing: 0; text-transform: none; color: var(--muted) }
+body:not(.mobile) .agshell :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) { width: fit-content; margin: 6px 0 14px; border: 1px solid var(--line); border-radius: var(--radius); border-collapse: separate; border-spacing: 0 }
+body:not(.mobile) .agshell :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) :is(th, td) { padding: 8px 16px; border-bottom-color: var(--line) }
+body:not(.mobile) .agshell :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) > :last-child > tr:last-child > * { border-bottom: 0 }
+body:not(.mobile) .agshell :is(.dcoderen.agent.md, .res.md) table:not(.oui-table) th { font: 400 13px/20px var(--body); letter-spacing: 0; text-transform: none; color: var(--muted) }
 /* A group of steps: its icon, then its words, edited files in mono with their counts. */
 body:not(.mobile) .agshell .dcoderturn.steps .hd { gap: 10px; font-size: 13px; line-height: 20px }
 body:not(.mobile) .dcoderturn .ki { display: grid; flex: none; place-items: center; color: var(--dim) }
@@ -199,7 +209,7 @@ body:not(.mobile) .dcard.dcoder:has(> .q:last-child) { padding-bottom: 0 }
 
 /* ----- Session screen: the title row lies on the window, and the conversation and the dock panes
    share one card below it, parted by their dividers' thin lines ----- */
-body:not(.mobile) .agshell { border: 1px solid var(--border); border-radius: var(--radius); background: var(--ink) }
+body:not(.mobile) .agshell { border: 1px solid var(--border); border-radius: var(--radius); background: var(--ink); overflow: hidden }
 body:not(.mobile) .agshell :is(.agconv, .agpane) { background: none; overflow: hidden }
 body:not(.mobile) .agpane.zoomed { overflow: visible }
 body:not(.mobile) .agright.zoomed { background: var(--ink) }

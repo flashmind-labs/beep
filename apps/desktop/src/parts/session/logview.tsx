@@ -1302,9 +1302,9 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       // Replied, but subagents or commands in the background hold the turn open.
       // A compaction the node started after the reply says so instead.
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
-      // A desktop's running step says by itself that the agent works.
-      const stepShown = !onPhone() && state === "working" && !thinking && !liveDoing
-        && work.some(row => row.kind === "tool" && row.mark === "running");
+      // A desktop's running step at the end of the log says by itself that the agent works.
+      const end = work.findLast(row => !(row.kind === "note" && row.value.kind === "collapse"));
+      const stepShown = !onPhone() && state === "working" && !thinking && !liveDoing && end?.kind === "tool" && end.mark === "running";
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : stepShown ? null : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
       return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
