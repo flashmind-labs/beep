@@ -560,6 +560,9 @@ async fn a_report_and_the_log_hold_no_login_secret() {
     assert_eq!(answer["reference"], "R-TEST");
 
     let report = unzipped(received.recv().await.expect("received"));
+    // A downloaded log is redacted as a report is.
+    let logs = web.folders.data().join("logs");
+    std::fs::write(logs.join("beep.2000-01-01.log"), "api_key=sk-not-a-key\n").expect("a log");
     let (name, log) = web.download("open_log", json!({})).await;
     assert_eq!(name, "beep-web.log");
     let log = String::from_utf8(log).expect("text");
@@ -571,6 +574,7 @@ async fn a_report_and_the_log_hold_no_login_secret() {
     for text in [&log, &logged.1] {
         assert!(text.contains("Beep web listens on"), "{text}");
     }
+    assert!(log.contains("api_key=[redacted]"), "{log}");
     for (name, text) in report.iter().chain([&(name, log.clone())]) {
         for secret in secrets {
             assert!(!text.contains(secret), "{name} holds {secret}");

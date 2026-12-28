@@ -50,6 +50,8 @@ pub(super) struct Page {
     /// When the session was last noted as used.
     pub(super) used: Instant,
     pub(super) shown: Arc<AtomicBool>,
+    /// What the view's sink answers: set while a connection serves the page.
+    pub(super) connected: Arc<AtomicBool>,
     outbox: VecDeque<Sent>,
     unsent: usize,
     /// How many frames of each length wait.
@@ -79,6 +81,7 @@ struct Sent {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        self.connected.store(false, Ordering::Release);
         // Calls not yet run are not run.
         self.alive.store(false, Ordering::Release);
         self.gone_for_good.send_replace(true);
@@ -89,9 +92,9 @@ impl Page {
     /// A page of `session`, with its view opened under `label`.
     pub(super) fn open(backend: &Backend, hub: &Hub, label: &Arc<str>, session: SessionId) -> Self {
         let shown = Arc::new(AtomicBool::new(true));
-        let view = backend
-            .app
-            .open_view(label, sink(hub.clone(), label.clone(), shown.clone()));
+        let connected = Arc::new(AtomicBool::new(false));
+        let sink = sink(hub.clone(), label.clone(), shown.clone(), connected.clone());
+        let view = backend.app.open_view(label, sink);
         let (calls, queued) = mpsc::unbounded_channel();
         let alive = Arc::new(AtomicBool::new(true));
         let (gone_for_good, ended) = watch::channel(false);
@@ -111,6 +114,7 @@ impl Page {
             gone: Some(Instant::now()),
             used: Instant::now(),
             shown,
+            connected,
             outbox: VecDeque::new(),
             unsent: 0,
             sizes: BTreeMap::new(),
@@ -134,12 +138,14 @@ impl Page {
             let _ = conn.frames.send(sent.frame.clone());
         }
         self.conn = Some(conn);
+        self.connected.store(true, Ordering::Release);
         self.gone = None;
         self.progress = Instant::now();
     }
 
     pub(super) fn detach(&mut self) {
         self.conn = None;
+        self.connected.store(false, Ordering::Release);
         self.gone = Some(Instant::now());
     }
 
@@ -253,13 +259,14 @@ fn length(body: &Body) -> usize {
     }
 }
 
-fn sink(hub: Hub, label: Arc<str>, shown: Arc<AtomicBool>) -> Sink {
+fn sink(hub: Hub, label: Arc<str>, shown: Arc<AtomicBool>, connected: Arc<AtomicBool>) -> Sink {
     Sink {
         emit: Box::new(move |event, payload| {
             let payload = payload.to_string();
             hub.push(&label, Out::Event { event, payload })
         }),
         visible: Box::new(move || shown.load(Ordering::Acquire)),
+        connected: Box::new(move || connected.load(Ordering::Acquire)),
     }
 }
 

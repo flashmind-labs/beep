@@ -46,10 +46,13 @@ pub struct Parts {
     /// The folder of the host's own log, which the embedded node logs to and a problem
     /// report reads.
     pub log_dir: Option<PathBuf>,
-    /// This host is a server that pages reach: its plugins get no development folder, and
-    /// their requests reach public addresses only.
+    /// What plugins' requests may reach.
     #[cfg(desktop)]
-    pub server: bool,
+    pub plugin_reach: beep_plugins::Reach,
+    /// A folder of plugins in development, which run without an approval record, in place of
+    /// the app data folder's.
+    #[cfg(desktop)]
+    pub plugin_dev_dir: Option<PathBuf>,
 }
 
 /// The shared part of the app while it runs.
@@ -307,7 +310,7 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
         .sync(&app.state::<Prefs>());
 
     #[cfg(desktop)]
-    plugins::start(app, &dir, parts.server).await;
+    plugins::start(app, &dir, parts.plugin_reach, parts.plugin_dev_dir).await;
 
     // Messages kept from the last run go once their machines answer.
     agents::outbox::resume(app);
@@ -388,12 +391,9 @@ pub fn closed(app: &App, label: &str) {
 /// View `label` lost its connection, so what needs someone on the other end stops, such as a
 /// microphone. The view may come back with all else it holds. The web calls it when a page's
 /// socket goes or the page says it unloads, and `closed` calls it on both hosts. It can run
-/// more than once for a view.
+/// more than once for a view. The view's sink already says that it has no connection.
+#[cfg_attr(mobile, allow(unused_variables))]
 pub fn left(app: &App, label: &str) {
-    // First: what starts from here on sees it, and what started before is cleared below.
-    if let Some(view) = app.view(label) {
-        view.disconnect();
-    }
     #[cfg(desktop)]
     {
         if let Some(dictations) = app.try_state::<voice::Dictations>() {

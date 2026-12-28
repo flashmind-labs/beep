@@ -1059,6 +1059,7 @@ dependencies = [
  "beep-plugins",
  "beep-projects",
  "beep-proto",
+ "beep-report",
  "beep-sdk",
  "bytes",
  "ctor",

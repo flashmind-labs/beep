@@ -55,7 +55,8 @@ fn parts() -> Parts {
         extra: Vec::new(),
         always_lent: false,
         log_dir: None,
-        server: false,
+        plugin_reach: beep_app::Reach::Any,
+        plugin_dev_dir: None,
     }
 }
 

@@ -33,6 +33,9 @@ use std::{
 use tokio::{task::JoinHandle, time::timeout};
 use uuid::Uuid;
 
+/// A live session ends when the provider says nothing for this long.
+const QUIET: Duration = Duration::from_secs(15 * 60);
+
 const VOICE_INSTRUCTIONS: &str = "You are the voice of Beep, a tool for running coding agents across the user's machines and projects. Speak in short, plain sentences. Never read out code, paths, markdown or lists longer than three items.
 You know nothing about the user's machines, projects, sessions, PRs or issues yourself. Always look them up with your Beep tools before answering, and never invent results.
 Use list_machines, list_projects, list_sessions, read_session, list_project_threads, send_to_session and answer_session directly for querying status, reading transcripts, checking PRs or issues, messaging a session or answering a session's question. Say briefly what you are doing first, like \"Let me check.\"";
@@ -84,7 +87,7 @@ pub enum VoiceUpdate {
 
 impl VoiceUpdate {
     /// The update for a session event. Warnings are only logged.
-    pub(crate) fn from_event(event: VoiceEvent) -> Option<Self> {
+    pub(crate) fn from_event(event: VoiceEvent, secret: &SecretString) -> Option<Self> {
         Some(match event {
             VoiceEvent::Ready => Self::Ready,
             VoiceEvent::UserSpeechStarted => Self::UserSpeechStarted,
@@ -104,7 +107,7 @@ impl VoiceUpdate {
             },
             VoiceEvent::TurnDone => Self::TurnDone,
             VoiceEvent::Warning(warning) => {
-                log::warn!("voice warning: {warning}");
+                log::warn!("voice warning: {}", scrub(&warning, secret));
                 return None;
             }
             _ => return None,
@@ -406,10 +409,22 @@ pub(crate) async fn voice_start(
     let kept = voices.start(id, sink, || {
         tokio::spawn(async move {
             let mut failed = false;
-            while let Some(event) = events.next().await {
+            loop {
+                let event = match timeout(QUIET, events.next()).await {
+                    Ok(Some(event)) => event,
+                    Ok(None) => break,
+                    // A session left alone is still paid for.
+                    Err(_) => {
+                        let message = "Voice ended after 15 minutes without a word.".to_owned();
+                        log::info!("voice quiet id={id}");
+                        let _ = on_event.send(VoiceUpdate::Error { message });
+                        failed = true;
+                        break;
+                    }
+                };
                 match event {
                     Ok(event) => {
-                        let Some(update) = VoiceUpdate::from_event(event) else {
+                        let Some(update) = VoiceUpdate::from_event(event, &secret) else {
                             continue;
                         };
                         if on_event.send(update).is_err() {

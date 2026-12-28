@@ -188,12 +188,12 @@ fn secured(mut response: Response, framed: bool) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    headers.insert(
-        "permissions-policy",
-        HeaderValue::from_static(
-            "microphone=(self), camera=(), geolocation=(), display-capture=()",
-        ),
-    );
+    // Only the app's page, which says so itself, may ask for the microphone.
+    headers
+        .entry("permissions-policy")
+        .or_insert(HeaderValue::from_static(
+            "microphone=(), camera=(), geolocation=(), display-capture=()",
+        ));
     headers
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));
@@ -329,6 +329,12 @@ async fn app_page(
     }
 
     let mut response = page(&web, "web.html").await;
+    response.headers_mut().insert(
+        "permissions-policy",
+        HeaderValue::from_static(
+            "microphone=(self), camera=(), geolocation=(), display-capture=()",
+        ),
+    );
     // The browser keeps the cookie as long as the server keeps the session.
     if let Some(token) = cookie(&headers, SESSION) {
         response

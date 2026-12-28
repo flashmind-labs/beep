@@ -18,6 +18,7 @@ beep-mesh.workspace = true
 # `cli` is on for a build of this crate alone and of the workspace alike: see `main`.
 beep-node = { workspace = true, features = ["cli"] }
 beep-plugins.workspace = true
+beep-report.workspace = true
 beep-projects.workspace = true
 beep-proto = { workspace = true, features = ["https", "logging"] }
 beep-sdk.workspace = true

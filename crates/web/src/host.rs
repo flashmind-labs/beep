@@ -18,6 +18,7 @@ use beep_node::{
     machine::service::logs::Logs,
 };
 use beep_proto::watched;
+use beep_report::redact;
 use serde_json::{
     Value, json,
     value::{RawValue, to_raw_value},
@@ -227,7 +228,7 @@ fn download(name: &str, call: Call) -> Ran {
     }))
 }
 
-/// Offers a copy of the log to the page that asked: the log itself stays.
+/// Offers a redacted copy of the log to the page that asked: the log itself stays.
 fn open_log(call: Call) -> Ran {
     let (app, view) = (call.app.clone(), call.view.label().to_owned());
 
@@ -240,7 +241,8 @@ fn open_log(call: Call) -> Ran {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let log = logs.window(0, usize::MAX)?;
             fs::create_dir_all(folder)?;
-            fs::write(copy, log).context("copying the log")
+            // As a problem report: nothing that reads like a secret leaves the server.
+            fs::write(copy, redact(&log)?).context("copying the log")
         })
         .await
         .map_err(text)?
@@ -438,7 +440,10 @@ pub(crate) async fn start(
         extra: Vec::new(),
         always_lent: true,
         log_dir: Some(log_dir),
-        server: true,
+        // The server itself and its network are not a plugin's to ask.
+        plugin_reach: beep_plugins::Reach::Public,
+        // A development folder runs plugins nobody allowed.
+        plugin_dev_dir: None,
     };
     let running = beep_app::start(&app, parts).await?;
     pause_unseen_plugins(&app, looking.subscribe());

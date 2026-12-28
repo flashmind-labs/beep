@@ -5,14 +5,12 @@ use beep_proto::watched;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 use tokio::sync::watch;
 
 type Emit = Box<dyn Fn(&'static str, &Arc<Value>) -> bool + Send + Sync>;
+/// A yes or no that only the host knows of a window.
 type Visible = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// How a host's window takes events and says whether it shows.
@@ -21,6 +19,10 @@ pub struct Sink {
     pub emit: Emit,
     /// The window's own answer.
     pub visible: Visible,
+    /// Whether the window is there and has its connection. A host that says no does so before
+    /// it calls `left`, so that what starts from then on sees it.
+    #[cfg_attr(mobile, allow(dead_code))]
+    pub connected: Visible,
 }
 
 /// One open window, cheap to clone.
@@ -29,7 +31,6 @@ pub struct View {
     label: Arc<str>,
     sink: Arc<Sink>,
     closed: Closed,
-    connected: Arc<AtomicBool>,
 }
 
 /// Set once the window closed. A view opened again under its label shares it.
@@ -42,7 +43,6 @@ impl View {
             label: label.into(),
             sink: Arc::new(sink),
             closed,
-            connected: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -63,16 +63,7 @@ impl View {
     /// Whether someone is on the other end, to hear a paid stream or hold a microphone.
     #[cfg(desktop)]
     pub(crate) fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn disconnect(&self) {
-        self.connected.store(false, Ordering::Release);
-    }
-
-    /// The window has its connection again, after `left`.
-    pub fn reconnect(&self) {
-        self.connected.store(true, Ordering::Release);
+        !watched::read_sent(&self.closed.0, |closed| *closed) && (self.sink.connected)()
     }
 
     pub fn label(&self) -> &str {

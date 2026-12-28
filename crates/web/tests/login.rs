@@ -39,6 +39,10 @@ async fn the_socket_and_the_page_need_a_login() {
     let page = test.get("/", &session).await;
     assert_eq!(page.status, 200);
     assert_eq!(page.body, "web.html");
+    assert_eq!(
+        page.headers["permissions-policy"],
+        "microphone=(self), camera=(), geolocation=(), display-capture=()"
+    );
     assert!(test.connect(&test.local(), &session).await.is_ok());
 }
 
@@ -57,9 +61,11 @@ async fn every_answer_has_its_headers() {
         );
         assert_eq!(answer.headers["x-content-type-options"], "nosniff");
         assert_eq!(answer.headers["referrer-policy"], "no-referrer");
+        // Without a login `/` sends to the login page, which asks for no microphone.
         assert_eq!(
             answer.headers["permissions-policy"],
-            "microphone=(self), camera=(), geolocation=(), display-capture=()"
+            "microphone=(), camera=(), geolocation=(), display-capture=()",
+            "{path}"
         );
     }
     // The app frames its own diagram page.

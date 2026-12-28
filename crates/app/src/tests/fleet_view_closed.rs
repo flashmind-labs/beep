@@ -56,6 +56,7 @@ fn app(fleet: &Arc<Fleet>, root: PathBuf) -> App {
         Sink {
             emit: Box::new(|_, _| true),
             visible: Box::new(|| true),
+            connected: Box::new(|| true),
         },
     );
     app

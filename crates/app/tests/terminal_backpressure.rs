@@ -33,6 +33,7 @@ fn a_reader_behind_holds_output_back_and_not_input() {
             Sink {
                 emit: Box::new(|_, _| true),
                 visible: Box::new(|| true),
+                connected: Box::new(|| true),
             },
         );
         let (sent, mut heard) = mpsc::unbounded_channel();

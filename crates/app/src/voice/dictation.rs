@@ -567,7 +567,7 @@ impl Transcript {
 }
 
 macro_rules! drive_realtime {
-    ($name:literal, $session:expr, $audio:expr, $stats:expr, $emit:expr, $apply:ident) => {{
+    ($name:literal, $session:expr, $audio:expr, $stats:expr, $emit:expr, $apply:expr) => {{
         let (sink, mut events) = $session.split();
         $emit(DictationEvent::Ready);
 
@@ -638,6 +638,10 @@ async fn run_elevenlabs(
     stats: &mut AudioStats,
     emit: &mut (impl FnMut(DictationEvent) + Send),
 ) -> std::result::Result<bool, String> {
+    let key = secret.clone();
+    let apply = |event, transcript: &mut Transcript, emit: &mut _| {
+        apply_elevenlabs(event, transcript, emit, &key);
+    };
     let provider = ElevenLabsProvider::new(secret)
         .map_err(|e| format!("{e:#}"))?
         .with_base_url(base.clone());
@@ -650,13 +654,14 @@ async fn run_elevenlabs(
         .await
         .map_err(|_| "Timed out waiting for ElevenLabs.".to_owned())?
         .map_err(|e| format!("Could not start ElevenLabs dictation: {e:#}"))?;
-    drive_realtime!("ElevenLabs", session, audio, stats, emit, apply_elevenlabs)
+    drive_realtime!("ElevenLabs", session, audio, stats, emit, apply)
 }
 
 fn apply_elevenlabs(
     event: elevenlabs::TranscriptionEvent,
     transcript: &mut Transcript,
     emit: &mut impl FnMut(DictationEvent),
+    secret: &SecretString,
 ) {
     match event {
         elevenlabs::TranscriptionEvent::Partial(text) => {
@@ -668,7 +673,7 @@ fn apply_elevenlabs(
             emit(transcript.event());
         }
         elevenlabs::TranscriptionEvent::Warning(warning) => {
-            log::warn!("ElevenLabs dictation warning: {warning}");
+            log::warn!("ElevenLabs dictation warning: {}", scrub(&warning, secret));
         }
         _ => {}
     }

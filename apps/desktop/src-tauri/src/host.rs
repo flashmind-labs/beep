@@ -18,6 +18,7 @@ use tauri::{
 /// Lets the backend reach `window`, until `App::close_view`.
 pub(crate) fn open_view<R: Runtime>(app: &App, window: &WebviewWindow<R>) {
     let (to, asked) = (window.clone(), window.clone());
+    let (handle, label) = (window.app_handle().clone(), window.label().to_owned());
     let target = EventTarget::webview_window(window.label());
 
     app.open_view(
@@ -31,6 +32,8 @@ pub(crate) fn open_view<R: Runtime>(app: &App, window: &WebviewWindow<R>) {
                     .is_ok()
             }),
             visible: Box::new(move || asked.is_visible().unwrap_or(true)),
+            // Tauri drops a destroyed window before its handlers run.
+            connected: Box::new(move || handle.get_webview_window(&label).is_some()),
         },
     );
 }

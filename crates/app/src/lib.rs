@@ -46,6 +46,8 @@ pub(crate) mod views;
 pub(crate) mod voice;
 pub mod voice_usage;
 
+#[cfg(desktop)]
+pub use beep_plugins::Reach;
 pub use commands::{Ran, known, run, unmanaged};
 pub use host::{
     Answer, App, Body, Buttons, Call, Capabilities, Channel, ChannelMaker, Dirs, FromCall,

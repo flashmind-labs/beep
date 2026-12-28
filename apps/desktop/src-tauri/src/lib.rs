@@ -20,7 +20,7 @@ mod web_only;
 use agents::artifacts;
 #[cfg(desktop)]
 use metrics_exporter_prometheus::PrometheusHandle;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 #[cfg(target_os = "macos")]
 use tauri::ActivationPolicy;
 use tauri::{App, Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
@@ -380,7 +380,11 @@ fn setup(
     let parts = beep_app::Parts {
         name: "desktop",
         #[cfg(desktop)]
-        server: false,
+        plugin_reach: beep_app::Reach::Any,
+        #[cfg(desktop)]
+        plugin_dev_dir: std::env::var_os("BEEP_PLUGINS_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from),
         version: env!("CARGO_PKG_VERSION"),
         capabilities: bar::app::capabilities(),
         preview_origin: navigation::preview_origin!().to_owned(),

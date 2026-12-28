@@ -168,14 +168,13 @@ impl Pages {
             },
         };
         // A new connection can come before the server saw the old one go.
-        if self.pages.get(&label)?.conn.is_some() {
+        let taken = self.pages.get(&label)?;
+        if taken.conn.is_some() {
+            taken.connected.store(false, Ordering::Release);
             self.left(&label);
         }
         let page = self.pages.get_mut(&label)?;
         page.attach(conn, &label, was_there, received);
-        if let Some(view) = self.backend.app.view(&label) {
-            view.reconnect();
-        }
         self.note_use(&label);
         self.publish_looking();
 
@@ -226,7 +225,10 @@ impl Pages {
                 }
                 self.publish_looking();
             }
-            FromPage::Leave => self.left(label),
+            FromPage::Leave => {
+                page.connected.store(false, Ordering::Release);
+                self.left(label);
+            }
             FromPage::Hello { .. } | FromPage::Ping => {}
         }
     }

@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use beep_plugins::{
@@ -9,8 +8,6 @@ use tokio::sync::watch;
 use super::{install::Installer, topics};
 use crate::{App, host::WeakApp};
 
-/// Names the folder plugins load from, overriding the app data folder's.
-const DIR_ENV: &str = "BEEP_PLUGINS_DIR";
 /// Sent to every view with all placements each time they change.
 const CHANGED: &str = "plugins-changed";
 /// Sent to every view with the topics plugins follow each time they change.
@@ -19,16 +16,14 @@ const WANTED: &str = "plugins-wanted";
 const STATUS: &str = "plugins-status";
 
 /// Starts the host on the plugins folder and the task that follows the mesh topics its
-/// plugins want. The app data folder holds it unless `BEEP_PLUGINS_DIR` names another.
-///
-/// On a `server` that variable is not read, since its folder runs plugins nobody allowed,
-/// and a plugin's requests reach public addresses only.
-pub(crate) async fn start(app: &App, data: &Path, server: bool) {
+/// plugins want: `dev_dir` if the host names one, else the app data folder's.
+pub(crate) async fn start(app: &App, data: &Path, net: Reach, dev_dir: Option<PathBuf>) {
     app.manage(Installer::new());
-    let configured = std::env::var_os(DIR_ENV).filter(|_| !server);
-    let policy = policy(configured.as_deref());
-    let dir = plugins_dir(configured, data);
-    let net = if server { Reach::Public } else { Reach::Any };
+    let policy = match dev_dir {
+        Some(_) => Policy::Dev,
+        None => Policy::Managed,
+    };
+    let dir = dev_dir.unwrap_or_else(|| data.join("plugins"));
     let (wanted, followed) = watch::channel(Vec::new());
     let handler = Views {
         app: app.downgrade(),
@@ -174,21 +169,5 @@ impl Handler for Views {
 
     fn status_changed(&self, statuses: &[PluginStatus]) {
         self.tell(STATUS, statuses);
-    }
-}
-
-/// A folder named by `BEEP_PLUGINS_DIR` is for development: its plugins run without
-/// an approval record. The app data folder's plugins wait for the user's approval.
-fn policy(configured: Option<&std::ffi::OsStr>) -> Policy {
-    match configured {
-        Some(dir) if !dir.is_empty() => Policy::Dev,
-        _ => Policy::Managed,
-    }
-}
-
-fn plugins_dir(configured: Option<OsString>, data: &Path) -> PathBuf {
-    match configured {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => data.join("plugins"),
     }
 }
