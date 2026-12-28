@@ -3,6 +3,8 @@
 /// A chat's scrolling body, which knows whether it follows the newest turn.
 export interface ChatBody extends HTMLElement {
   stuck?: boolean;
+  /// A row the reader opened still waits for its body, which must not move it.
+  awaiting?: boolean;
   /// When the reader last turned the wheel over it, by `performance.now()`.
   wheel?: number;
   /// A finger is still controlling the scroll.

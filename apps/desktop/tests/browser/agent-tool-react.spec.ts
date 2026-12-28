@@ -413,4 +413,30 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await push("working", [...last, { kind: "agent", text: "Tests passed." }, { kind: "agent", text: answer.join("\n\n") }]);
   await frames(page, 3);
   await expect.poll(fromBottom).toBe(0);
+
+  // A running call opened in a chat that fits the window gets its body from the
+  // follow, which leaves the reader at the end: new messages still show.
+  const shipping = [{ kind: "user", text: "Now ship" }, call("make ship [in_progress]", 5)];
+  await push("working", shipping);
+  await expect(body).not.toContainText("Tests passed.");
+  await page.locator('.dcoderen.tool[data-at="1"]').click();
+  await expect(page.locator(".call-pending[data-loading]")).toBeVisible();
+  shipping[1] = tool("make ship [in_progress]\nuploading");
+  await push("working", shipping);
+  await expect(body).toContainText("uploading");
+  await push("working", [...shipping, { kind: "agent", text: answer.join("\n\n") }]);
+  await expect(body).toContainText("Line 39");
+  await expect.poll(fromBottom).toBe(0);
+
+  // Back at the end while a body is still on the way, the reader follows on too.
+  const waiting = [...shipping, { kind: "agent", text: answer.join("\n\n") }, call("make tag [in_progress]", 6)];
+  await push("working", waiting);
+  await page.locator('.dcoderen.tool[data-at="3"]').click();
+  await toEnd();
+  for (const text of ["Tagging.", "Still tagging."]) {
+    waiting.push({ kind: "agent", text: `${text}\n\n${answer.join("\n\n")}` });
+    await push("working", waiting);
+    await expect(body).toContainText(text);
+    await expect.poll(fromBottom).toBe(0);
+  }
 });

@@ -158,8 +158,12 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   if (scroll === "bottom" && !units) pinEnd(b);
   else if (anchor) restoreScroll(b, anchor);
   // A row opened at the bottom stays where it is, also while its body is on the way: the log
-  // follows new entries again once the reader is at the end.
-  if (redraw === "toggle") b.stuck = atBottom(b) && !b.querySelector(".call-pending[data-loading]");
+  // follows new entries again once that body is there, or later, with the reader at the end.
+  if (redraw === "toggle" || b.awaiting) {
+    const waits = !!b.querySelector(".call-pending[data-loading]");
+    if (redraw === "toggle" || !waits && b.stuck === false) b.stuck = atBottom(b) && !waits;
+    b.awaiting = waits;
+  }
   fillLog(b, scroll === "bottom");
   drawnRows(b);
   syncJump(b);
