@@ -621,7 +621,10 @@ fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
         });
         match file {
             Some(file) => edited(file),
-            None => edited(&TARGET_NAME.replace(&tool.title, "")),
+            None => {
+                let first = tool.title.lines().next().unwrap_or_default();
+                edited(&TARGET_NAME.replace(first, ""));
+            }
         }
     }
 
