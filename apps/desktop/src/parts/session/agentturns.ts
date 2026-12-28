@@ -399,13 +399,14 @@ function tally(entries: LogEntry[], ats: number[], offset: number) {
 
 const callsIn = (counts: Record<ToolKind, Count>) => KINDS.reduce((n, kind) => n + counts[kind].calls, 0);
 
+const withFailed = (text: string, failed: number) => failed ? `${text} (${failed} failed)` : text;
+
 /// A turn's steps as one line, naming at most two kinds, commands and edits
 /// first, and counting the rest: "Ran 3 commands (1 failed), edited 2 files,
 /// performed 4 other actions".
 export function summary(entries: LogEntry[], t: Turn, offset = 0, steps = t.steps) {
   const counts = tally(entries, steps, offset);
   const { command, edit, read, search, web, beep, other } = counts;
-  const withFailed = (text: string, failed: number) => failed ? `${text} (${failed} failed)` : text;
   const kinds: { kind: ToolKind; text: string | 0 }[] = [
     { kind: "command", text: command.calls && `ran ${plural(command.calls, "command", "commands")}` },
     { kind: "edit", text: edit.files && `edited ${plural(edit.files, "file", "files")}` },
@@ -432,13 +433,15 @@ const TURN_WORDS: [ToolKind, string, string][] = [
 ];
 
 /// A finished turn's heading counts its calls, at most two kinds named: "12
-/// commands, 3 edits, 4 other". Calls and not files, so that they add up the
+/// commands (1 failed), 3 edits, 4 other". Calls and not files, so that they add up the
 /// same folded and read.
 export function turnCounts(entries: LogEntry[], t: Turn, offset = 0) {
   const counts = tally(entries, [...t.steps, ...t.answer], offset);
   const named = TURN_WORDS.filter(([kind]) => counts[kind].calls).slice(0, 2);
-  const rest = callsIn(counts) - named.reduce((n, [kind]) => n + counts[kind].calls, 0);
-  return [...named.map(([kind, one, many]) => plural(counts[kind].calls, one, many)), rest ? `${rest} other` : ""].filter(Boolean).join(", ");
+  const others = KINDS.filter(kind => !named.some(([name]) => name === kind));
+  const rest = others.reduce((n, kind) => n + counts[kind].calls, 0);
+  return [...named.map(([kind, one, many]) => withFailed(plural(counts[kind].calls, one, many), counts[kind].failed)),
+    rest ? withFailed(`${rest} other`, others.reduce((n, kind) => n + counts[kind].failed, 0)) : ""].filter(Boolean).join(", ");
 }
 
 /// The activity group's thought time and tool summary, using only known durations.

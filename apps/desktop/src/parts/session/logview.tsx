@@ -1310,10 +1310,12 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
         ? progressRows(section.ats, failed, find, true)
         : rowsOf(p, section.ats, find ? null : mark));
     } else {
-      // Pictures of folded calls show without them.
-      const seen = hidden.filter(at => entry(at).kind === "tool").flatMap(at => imageLines(entry(at).text).names);
+      const answer = [...shown, ...t.answer.filter(at => !entry(at).fold)];
+      // Pictures of folded calls show without them, but for one a message in view shows.
+      const inView = new Set(answer.flatMap(at => imageLines(entry(at).text).names));
+      const seen = hidden.filter(at => entry(at).kind === "tool").flatMap(at => imageLines(entry(at).text).names).filter(name => !inView.has(name));
       const pics: ActivityRow[] = seen.length ? [{ kind: "pictures", id: `seen:${t.key}`, at: hidden[0], folded: true, pictures: seen.map(n => entryPic(n)).join("") }] : [];
-      work = [...pics, ...rowsOf(p, [...shown, ...t.answer.filter(at => !entry(at).fold)])];
+      work = [...pics, ...rowsOf(p, answer)];
     }
 
     const reply = work.findLast(row => row.kind === "reply" && row.text);

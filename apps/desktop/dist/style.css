@@ -749,7 +749,8 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .dtrun .in { display: flex; flex-direction: column; margin: 2px 0 2px 13px; padding-left: 8px; border-left: 1px solid var(--border) }
 .dtrun .in .dcoderen.tool + .dcoderen.tool { margin-top: 0 }
 .dcoderturn .stats { min-width: 0; color: var(--dim); margin-left: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.dcoderturn .hd { min-width: 0 } .dcoderturn .hd > span:first-child, .dcoderturn .hd > svg, .dcoderturn .when { flex: none }
+.dcoderturn .hd { min-width: 0 } .dcoderturn .hd > span:first-child:not(:last-of-type), .dcoderturn .hd > svg, .dcoderturn .when { flex: none }
+.dcoderturn .hd > span:only-of-type { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 /* The newest entry, when the reader scrolled up. */
 .dagjump { --jump-height: max(36px, var(--ctl-h)); position: sticky; bottom: 8px; z-index: 2; align-self: center; flex: none; display: inline-flex; align-items: center; gap: 8px; box-sizing: border-box; height: var(--jump-height); margin: 0 0 calc(0px - var(--jump-height)); padding: 0 16px; border: 1px solid var(--ink); border-radius: 999px; background: var(--fg); color: var(--ink); font: 600 12px/1 var(--chrome); box-shadow: 0 4px 12px color-mix(in srgb, var(--shade) 35%, transparent); cursor: pointer }
 /* The conversation's scrollbar: the view's place and a tick at each message the user sent. */

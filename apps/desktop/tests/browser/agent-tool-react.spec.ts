@@ -276,16 +276,18 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
   await expect(body).toContainText("Running the checks.");
   await expect(body).toContainText("make check");
 
-  const ended = [...first, tool("make check [completed]"), { kind: "agent", text: "The build passes." }];
+  const ended = [...first, tool("make shot [completed]\n[image: image-ab]\n[image: image-cd]"), tool("make check [failed]"), { kind: "agent", text: "The build passes.\n[image: image-ab]" }];
   await push("idle", ended);
   await expect(body).toContainText("The build passes.");
+  // The strip of hidden pictures leaves out the one the answer shows.
+  await expect(page.locator(".dfoldpics img, .dfoldpics a, .dfoldpics .pics > *")).toHaveCount(1);
   await expect(body).not.toContainText("Running the checks.");
-  await expect(page.locator(".dcoderturn button.hd")).toContainText("1 command");
+  await expect(page.locator(".dcoderturn .hd")).toContainText("2 commands (1 failed)");
 
   const second = [...ended, { kind: "user", text: "Now lint" }, { kind: "agent", text: "Linting next." }, tool("make lint [in_progress]\nlinting")];
   await push("working", second);
   await expect(body).toContainText("Linting next.");
-  await page.locator('.dcoderen.tool[data-at="6"]').click();
+  await page.locator('.dcoderen.tool[data-at="7"]').click();
   const linted = [...second.slice(0, -1), tool("make lint [completed]\nlint ok"), { kind: "agent", text: "Lint is clean." }];
   await push("idle", linted);
   // The row the reader focused takes it at once, and keeps the turn open.
