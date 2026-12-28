@@ -54,10 +54,12 @@ const moved = new Set<string>();
 const rereading = new Map<string, number>();
 /// How often each session was read anew, by key.
 const reads = new Map<string, number>();
+/// The most rows a follow can be asked to reach back.
+const REACH = 200;
 
 /// A row of session `key` moved: what is held of it goes, and it is read anew.
 export const openedStale = signal<string>();
-/// How many entries back a follow of session `key` asks for, so it has the row that moved.
+/// How many rows back a follow of session `key` asks for, so it has the row that moved.
 export const rereadReach = (key: string) => rereading.get(key) ?? 0;
 
 const slot = (key: string, at: number) => `${key}\n${at}`;
@@ -81,6 +83,8 @@ export const opening = {
   },
   /// Grows with every change of the open session, for rows kept from an earlier draw.
   revision: (key = openKey()) => revisions.get(key) ?? 0,
+  /// How often session `key` was read anew, as rows of it moved.
+  anew: (key = openKey()) => reads.get(key) ?? 0,
 };
 
 function openedRow(entry: AgentEntry | undefined): OpenedRow | null {
@@ -109,15 +113,49 @@ function joinOpened(page: AgentPage, at: number, entries: AgentEntry[], row: Ope
 const rowId = (key: string, row: OpenedRow) =>
   `${key}\n${JSON.stringify(row.kind === "call" ? row.call : [row.fold.kind, row.fold.first || row.fold])}`;
 
+/// The rows of `page` from `at` on, as the node counts those a follow opens with: a message is a
+/// row for each 100 characters of each of its lines.
+function rowsFrom(page: AgentPage, at: number) {
+  return page.entries.slice(at - page.earlier).reduce((rows, en) => {
+    if (en.kind === "folded") return rows + (en.fold ? 1 : 0);
+    if (en.kind !== "user" && en.kind !== "agent" && en.kind !== "question") return rows + 1;
+    return rows + en.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 100)), 0);
+  }, 0);
+}
+
+/// What names an entry wherever it is: a call's hash, a fold's first call, or a message's words.
+function named(en: AgentEntry) {
+  if (en.fold) return en.fold.first ? `fold ${en.fold.kind} ${en.fold.first}` : null;
+  if (en.kind === "tool") return en.tool?.call ? `call ${en.tool.call}` : null;
+  return en.text ? `${en.kind} ${en.text}` : null;
+}
+
+/// Where a place of `old` is on `next`: as far as the nearest entry both name moved.
+export function movedPlaces(old: AgentPage, next: AgentPage) {
+  const now = new Map<string, number[]>();
+  next.entries.forEach((en, i) => {
+    const name = named(en);
+    if (name) now.set(name, [...now.get(name) ?? [], next.earlier + i]);
+  });
+  const moves = old.entries.flatMap((en, i) => {
+    const name = named(en), at = old.earlier + i;
+    const places = name ? now.get(name) : undefined;
+    return places ? [{ at, by: places.reduce((a, b) => Math.abs(b - at) < Math.abs(a - at) ? b : a) - at }] : [];
+  });
+
+  return (at: number) => at + (moves.length ? moves.reduce((a, b) => Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a).by : 0);
+}
+
 /// Whether the row of `load`, which moved, waits for its session to be read anew. A row has that
-/// once; one read with another's, or asked before the page came, goes with that read.
+/// once, and none when it is further back than a read reaches. One read with another's, or asked
+/// before the page came, goes with that read.
 function readsAnew(key: string, load: Load) {
   const id = rowId(key, load.row);
 
   if (!rereading.has(key) && load.read === (reads.get(key) ?? 0)) {
-    if (moved.has(id)) return false;
-    const page = pageOf(key);
-    rereading.set(key, page ? page.earlier + page.entries.length - load.at : 0);
+    const page = pageOf(key), reach = page ? rowsFrom(page, load.at) : 0;
+    if (moved.has(id) || reach > REACH) return false;
+    rereading.set(key, reach);
     openedStale.notify(key);
   }
 
@@ -127,14 +165,11 @@ function readsAnew(key: string, load: Load) {
 }
 
 /// Puts the loads of session `key` in `list` where their rows are now, the nearest when there are
-/// two, and keeps those rows open there. One whose row is gone ends, and is asked again if a row
-/// shows.
+/// two. One whose row is gone ends, and is asked again if a row shows.
 function moveLoads(key: string, list: [string, Load][]) {
   const page = pageOf(key);
   // All leave first: one row may move to where another was.
   for (const [id] of list) loads.delete(id);
-  const open = list.filter(([, load]) => AG.steps.get(load.at)).map(([, load]) => load);
-  if (openKey() === key) for (const load of open) AG.steps.delete(load.at);
 
   for (const [, load] of list) {
     let at: number | null = null;
@@ -151,16 +186,17 @@ function moveLoads(key: string, list: [string, Load][]) {
 
     Object.assign(load, { at, started: false, waits: false });
     loads.set(slot(key, at), load);
-    if (openKey() === key && open.includes(load)) AG.steps.set(at, true);
   }
 }
 
-/// The page of session `key` came. One read anew answers the rows that waited for it.
+/// The page of session `key` came. One read anew answers the rows that waited for it: true then.
 export function pageRead(key: string) {
-  if (!rereading.delete(key)) return;
+  if (!rereading.delete(key)) return false;
   reads.set(key, (reads.get(key) ?? 0) + 1);
   moveLoads(key, [...loads].filter(([, load]) => transcriptKey(load.session) === key && load.state.kind === "loading" && (load.waits || !load.started)));
   pump();
+
+  return true;
 }
 
 /// The page could not be read anew: the rows that waited for it say so.

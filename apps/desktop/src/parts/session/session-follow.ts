@@ -7,7 +7,7 @@ import { transcripts, transcriptKey, type TranscriptCursor, type TranscriptUpdat
 import { $, PANE, S, changeListeners } from "../../stores/bar/core.ts";
 import { currentLocation, go } from "../center/nav.ts";
 import { type AgentRow, type AgentPage, type OpenAgent, type AgentModes, type AgentTask, AG, AGENT_ACTIVE, AGENT_LAST, AGENT_READ_WAIT_MS, openModes, openTasks, where } from "../../stores/agents/agents-state.ts";
-import { drawAgentBody } from "./logview.tsx";
+import { drawAgentBody, keepOpen } from "./logview.tsx";
 import { disposeQueue } from "./composer-ui.tsx";
 import { invoke, listen, logError, logInfo, recordTiming } from "../../ui/tauri.ts";
 import { joinRuns, newestRead, viewRead } from "../../stores/agents/older-state.ts";
@@ -91,7 +91,7 @@ export const feed = new AgentFeed<OpenAgent, FeedUpdate>({
     if (!isOpen(open)) {
       flushDraw(true);
       if (AG.page) mergePage(fresh, replace);
-      pageRead(key);
+      pageCame(key);
       return;
     }
 
@@ -226,10 +226,21 @@ export function forgetTranscript(o: OpenAgent) {
   void invoke("transcript_forget", where(o)).catch(e => console.warn("forgetting the transcript:", e));
 }
 
+/// Opens on the page read anew what the reader had open on the one before it.
+let reopen: ((page: AgentPage) => void) | null = null;
+
+/// The page of session `key` came: after one read anew, its rows open as they were.
+function pageCame(key: string) {
+  if (!pageRead(key) || !AG.page) return;
+  reopen?.(AG.page);
+  reopen = null;
+}
+
 // A row moved: the page held is dropped, and a follow with no cursor reads it anew.
 openedStale.follow(key => {
   const o = AG.open;
   if (!o || transcriptKey(o) !== key) return;
+  reopen = AG.page && keepOpen(AG.page);
   dropFollow(o);
   transcripts.delete(key);
   void pollAgent(true);
@@ -272,7 +283,7 @@ export function flushDraw(now = false) {
   if (isOpen(next.open)) applyAgentPage(next.open, next.page, next.read, next.replace, true);
   else if (AG.open === next.open && AG.page) {
     mergePage(next.page, next.replace);
-    pageRead(transcriptKey(next.open));
+    pageCame(transcriptKey(next.open));
   }
 }
 
@@ -494,7 +505,7 @@ function applyAgentPage(o: OpenAgent, page: AgentPage, read: number, replace = f
   const earlier = AG.page?.earlier;
   if (mergePage(page, replace).earlier !== earlier) AG.older.stop = "";
   // Before the log draws, so that rows that moved are not asked twice.
-  pageRead(transcriptKey(o));
+  pageCame(transcriptKey(o));
   drawModelPill();
   drawAgentHeading();
   // The frame around the log is drawn again; the log itself stays.

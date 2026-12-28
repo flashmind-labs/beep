@@ -144,17 +144,22 @@ test("a row sent without its body reads it once opened, and a running one is fol
 
 test("a row that moved reads the chat anew once, then is read where it is now", async ({ page }) => {
   const tool = (name: string, call: number, by = "Bash") => ({ kind: "tool", text: by === "Read" ? `Read ${name}.md [completed]` : `make ${name} [completed]`, tool: { name: by, input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: true, call } });
+  const whole = (name: string, call: number) => ({ kind: "tool", text: `Read ${name}.md [completed]\nfirst line of ${name}`, tool: { name: "Read", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call } });
+  const rows = [tool("one", 7, "Read"), tool("two", 9), tool("three", 3, "Read")];
+  // Longer than a follow reaches back.
+  const long = { kind: "agent", text: Array.from({ length: 300 }, (_, i) => `Line ${i}`).join("\n\n") };
   await openDesktop(page, false, {});
-  await page.evaluate(({ before, after, body }) => {
+  await page.evaluate(({ before, after, bodies }) => {
     const invoke = window.__TAURI__.core.invoke;
     const follows: unknown[] = [], opens: unknown[] = [];
     Object.assign(window, { follows, opens });
     window.__TAURI__.core.invoke = async <T>(command: string, args: Record<string, unknown> = {}) => {
       if (command === "agent_open") {
-        opens.push(args.at);
-        // Position 1 holds another call once rows moved, and the node cannot find `two` at all.
-        if (args.at !== 2 || (args.row as { call: number }).call !== 7) throw { kind: "moved" };
-        return { at: 2, entries: [body] } as T;
+        const call = (args.row as { call: number }).call;
+        opens.push([args.at, call]);
+        // Position 1 holds another call once rows moved, and the node finds neither `two` nor `far`.
+        if (call === 3 || call === 7 && args.at === 4) return { at: args.at, entries: [bodies[call === 3 ? 1 : 0]] } as T;
+        throw { kind: "moved" };
       }
       if (command !== "agent_follow") return invoke<T>(command, args);
       follows.push(args.after ?? null);
@@ -165,29 +170,40 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
       return new Promise<never>(() => {});
     };
   }, {
-    before: [{ kind: "user", text: "Check" }, tool("one", 7, "Read"), tool("two", 9)],
-    after: [{ kind: "user", text: "Check" }, tool("zero", 5), tool("one", 7, "Read"), tool("two", 9)],
-    body: { kind: "tool", text: "Read one.md [completed]\nfirst line of one", tool: { name: "Read", input: '{"command":"make one"}', input_truncated: false, result: null, result_truncated: false, omitted: false, call: 7 } },
+    before: [{ kind: "user", text: "Check" }, ...rows],
+    after: [{ kind: "user", text: "Check" }, tool("far", 4), long, tool("zero", 5), ...rows],
+    bodies: [whole("one", 7), whole("three", 3)],
   });
   await openExample(page);
   const seen = (name: "follows" | "opens") => page.evaluate(name => Reflect.get(window, name) as unknown[], name);
   const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
   await page.locator('.hd[data-turn="1"]').click();
+  await row(3).click();
+  await expect(row(3)).toContainText("first line of three");
   await row(1).click();
-  // The chat comes anew with no cursor, and the row opens where it is now.
+  // The chat comes anew with no cursor, and the rows the reader opened are open where they are now.
   await expect(page.locator("#agbody")).toContainText("make zero");
-  await expect(row(2)).toContainText("first line of one");
-  await expect(row(2)).toHaveAttribute("aria-expanded", "true");
+  await expect(row(4)).toContainText("first line of one");
+  await expect(row(6)).toHaveAttribute("aria-expanded", "true");
+  await expect(row(6)).toContainText("first line of three");
+  await expect(row(3)).toHaveAttribute("aria-expanded", "false");
   expect(await seen("follows")).toEqual([null, null]);
-  expect(await seen("opens")).toEqual([1, 2]);
 
   // One that still does not match says so, and asking again reads nothing anew.
-  await row(3).click();
-  await expect(row(3)).toContainText("Output not found.");
+  await row(5).click();
+  await expect(row(5)).toContainText("Output not found.");
   expect(await seen("follows")).toHaveLength(3);
-  await row(3).getByRole("button", { name: "Retry" }).click();
-  await expect.poll(async () => (await seen("opens")).filter(at => at === 3).length).toBe(3);
-  await expect(row(3)).toContainText("Output not found.");
+  const asked = async () => (await seen("opens") as number[][]).filter(([, call]) => call === 9).length;
+  const before = await asked();
+  await row(5).getByRole("button", { name: "Retry" }).click();
+  await expect.poll(asked).toBe(before + 1);
+  await expect(row(5)).toContainText("Output not found.");
+  expect(await seen("follows")).toHaveLength(3);
+
+  // A row further back than a follow reaches keeps the page.
+  await page.locator('.hd[data-turn="1"]').click();
+  await row(1).click();
+  await expect(row(1)).toContainText("Output not found.");
   expect(await seen("follows")).toHaveLength(3);
 });
 
@@ -328,6 +344,8 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   const fromBottom = () => body.evaluate(node => Math.round(node.scrollHeight - node.clientHeight - node.scrollTop));
   const top = async (selector: string) => Math.round((await page.locator(selector).first().boundingBox())?.y ?? -1);
   const scroll = async (by: number) => { await body.hover(); await page.mouse.wheel(0, by); await frames(page, 3); };
+  // A wheel moves the log some frames later, and the log takes that as a frame after.
+  const toEnd = async () => { await scroll(20000); await expect.poll(fromBottom).toBe(0); await frames(page, 3); };
 
   const running = [...history, { kind: "user", text: "Now lint" }, { kind: "agent", text: "Linting next." }, tool("make lint [in_progress]")];
   await push("working", running);
@@ -348,7 +366,7 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await push("idle", ended);
   await frames(page, 3);
   expect(await top(heading)).toBe(before);
-  await scroll(20000);
+  await toEnd();
   await expect(body).toContainText("Lint is clean.");
   await expect(body).not.toContainText("Linting next.");
 
@@ -357,7 +375,8 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await push("working", again);
   await expect(body).toContainText("Formatting next.");
   await scroll(-80);
-  expect(await fromBottom()).toBeGreaterThan(0);
+  // The log has taken the scroll once it offers the way back.
+  await expect(page.locator("#agjump")).toBeVisible();
   const read = await top('[data-at="8"]');
   await push("idle", [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }]);
   await expect(body).toContainText("Formatted.");
@@ -368,7 +387,7 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   // messages leave it there until the reader is at the end again.
   const last = [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }, { kind: "user", text: "Now test" }, call("make test [completed]", 9)];
   await push("working", last);
-  await scroll(20000);
+  await toEnd();
   const opened = '.dcoderen.tool[data-at="13"]';
   await page.evaluate(entry => { window.__navigation.respond("agent_open", { at: 13, entries: [entry] }); window.__navigation.holdNext("agent_open"); }, { kind: "tool", text: `make test [completed]\n${answer.join("\n")}`, tool: { name: "Bash", input: "{}", input_truncated: false, result: null, result_truncated: false, omitted: false, call: 9 } });
   const at = await top(opened);
@@ -380,7 +399,7 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await push("working", [...last, { kind: "agent", text: "Tests passed." }]);
   await frames(page, 3);
   expect(await top(opened)).toBe(at);
-  await scroll(20000);
+  await toEnd();
   await push("working", [...last, { kind: "agent", text: "Tests passed." }, { kind: "agent", text: answer.join("\n\n") }]);
   await frames(page, 3);
   await expect.poll(fromBottom).toBe(0);

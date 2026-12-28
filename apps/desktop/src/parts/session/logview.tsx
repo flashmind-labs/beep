@@ -59,7 +59,7 @@ import { glide } from "../../ui/motion.ts";
 import { baseName } from "../../stores/agentpane/media-state.ts";
 import { sessionLog, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
-import { followsOpen, OFFLINE, openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
+import { followsOpen, movedPlaces, OFFLINE, openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
 import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
@@ -894,6 +894,36 @@ function noteWork(m: TurnMemory, p: AgentPage, turns: Turn[]) {
   if (external || status === "starting" || m.work?.ended !== p.turns) m.work = { ended: p.turns, from: works ? newest?.key ?? end : end };
 
   return m.work.from;
+}
+
+/// Notes what is open on `old`, the open session's page, which is read anew as its rows moved.
+/// The returned function opens the same on the page that came.
+export function keepOpen(old: AgentPage) {
+  const o = AG.open;
+
+  return (next: AgentPage) => {
+    if (!o || AG.open !== o) return;
+    const place = movedPlaces(old, next), m = turnsOf(o.session);
+    // A finished turn is kept by `turnMark`, which is below zero.
+    const moved = (key: number) => key < 0 ? -1 - place(-1 - key) : place(key);
+    const steps = [...AG.steps];
+    AG.steps.clear();
+    for (const [at, open] of steps) AG.steps.set(place(at), open);
+
+    // A section or run is kept by its first call, which may not be the one that was first before.
+    const first = (at: number) => {
+      const step = (i: number) => ["tool", "thought", "folded"].includes(next.entries[i - next.earlier]?.kind ?? "");
+      while (step(at) && step(at - 1)) at--;
+      return at;
+    };
+
+    for (const set of [AG.all, m.opened, m.runs, m.thoughts, m.made, m.live]) {
+      const held = [...set].map(moved);
+      set.clear();
+      for (const key of held) set.add(key);
+      if (set === m.opened || set === m.runs) for (const key of held) if (key >= 0) set.add(first(key));
+    }
+  };
 }
 
 /// The places of the tool rows the reader opened.
