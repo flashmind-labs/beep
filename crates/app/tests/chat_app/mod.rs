@@ -185,16 +185,4 @@ impl Followed {
         .await;
         assert!(waited.is_ok(), "{what} did not come: {:#?}", self.entries);
     }
-
-    /// The position of the row that says `text`.
-    pub fn row(&self, what: &str) -> usize {
-        self.entries
-            .iter()
-            .position(|row| text(row).contains(what))
-            .unwrap_or_else(|| panic!("no {what}: {:#?}", self.entries))
-    }
-}
-
-pub fn text(row: &Value) -> &str {
-    row["text"].as_str().unwrap_or("")
 }

@@ -417,7 +417,7 @@ fn steps_that_stay_match_the_app() {
             call("d"),
             said(EntryKind::Agent, "done"),
         ];
-        let folds = step.stays.then(|| ["user", "Run2"]);
+        let folds = step.stays.then_some(["user", "Run2"]);
         let shown = shape(&project(&turn, End::Done, Detail::Turns));
         match folds {
             Some(start) => assert_eq!(shown[..2], start, "{:?}", step.text),

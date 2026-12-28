@@ -6,8 +6,7 @@ mod chat_app;
 #[path = "../src/tests/scratch_home.rs"]
 mod scratch_home;
 
-use beep_app::Body;
-use chat_app::{Followed, LIMIT, answer, call, environment, started, text};
+use chat_app::{Followed, LIMIT, answer, call, environment, started};
 use serde_json::{Value, json};
 use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use tokio::{sync::mpsc, time::timeout};
@@ -50,6 +49,19 @@ while read -r line; do
   esac
 done
 "#;
+
+fn text(row: &Value) -> &str {
+    row["text"].as_str().unwrap_or("")
+}
+
+/// The position of the row of `followed` that says `what`.
+fn row_of(followed: &Followed, what: &str) -> usize {
+    followed
+        .entries
+        .iter()
+        .position(|row| text(row).contains(what))
+        .unwrap_or_else(|| panic!("no {what}: {:#?}", followed.entries))
+}
 
 fn kinds(rows: &[Value]) -> Vec<&str> {
     rows.iter()
@@ -314,7 +326,7 @@ fn a_chat_opens_turn_by_turn() {
             call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
             task.await.expect("the follow ends");
 
-            let at = before.row(&format!("make {step}"));
+            let at = row_of(&before, &format!("make {step}"));
             let id = Uuid::new_v4();
             let (sent, updates) = mpsc::unbounded_channel();
             let resume = args(json!({
