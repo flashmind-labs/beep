@@ -90,10 +90,11 @@ fn next_step(error: &str) -> Option<&'static str> {
     let says = |any: &[&str]| any.iter().any(|part| error.contains(part));
 
     // A node's words when it has no coding agent to start.
-    if says(&["no coding agent", "is not installed"]) {
+    if says(&["this machine has no", "no coding agent", "is not installed"]) {
         return Some(
-            "Pick another machine (machine_status lists each one's agents), or have the owner \
-             install one in Settings, Machines. remote_run works without one.",
+            "Pick an agent the machine has, or another machine (machine_status lists each one's \
+             agents), or have the owner install one in Settings, Machines. remote_run works \
+             without one.",
         );
     }
     let unknown = says(&[
