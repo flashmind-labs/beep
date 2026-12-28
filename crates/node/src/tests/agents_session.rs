@@ -390,6 +390,8 @@ fn read_code_mode(root: &Path) {
             17,
             json!({"type": "custom_tool_call_output", "call_id": "call_1", "output": "done"}),
         ),
+        item(16, 16, json!({"type": "ContextCompaction", "id": "c1"})),
+        json!({"timestamp": at(16), "type": "compacted", "payload": {"message": ""}}),
         said(18, "second"),
         item(
             15,
@@ -460,6 +462,7 @@ fn read_code_mode(root: &Path) {
                 "call_3"
             ),
             call("sleep 3 [completed]", "exec-5"),
+            text(EntryKind::Compacted, "[conversation compacted]"),
             text(EntryKind::Agent, "second"),
         ]
     );
@@ -469,6 +472,7 @@ fn read_code_mode(root: &Path) {
             text(EntryKind::User, "go"),
             text(EntryKind::Agent, "first"),
             call("exec: run()", "call_1"),
+            text(EntryKind::Compacted, "[conversation compacted]"),
             text(EntryKind::Agent, "second"),
             call("wait", "call_5"),
         ]

@@ -15,7 +15,7 @@ use beep_proto::node::agent::{Entry, EntryKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -98,6 +98,11 @@ impl Log {
     /// The entry of the call `item` records; `None` for an item the chat shows
     /// no entry of its own for.
     fn entry(&mut self, item: &Value, cwd: &Path) -> Option<Entry> {
+        // The rollout's `compacted` line stands for a compaction.
+        if item["type"] == "ContextCompaction" {
+            return None;
+        }
+
         let item = thread_item(item)?;
         let start = codex_items::started(&item)?;
         let end = codex_items::completed(&item, false)?;
@@ -150,13 +155,23 @@ impl Log {
 /// Shows each subagent's work on the card its call left, and adds a card for
 /// one no call shows.
 pub(super) fn show_children(entries: &mut Vec<Entry>, children: &[Run]) {
+    let mut cards: HashMap<String, usize> = HashMap::new();
+    for (at, entry) in entries.iter().enumerate() {
+        if entry.kind == EntryKind::Tool {
+            let sessions = entry
+                .text
+                .lines()
+                .filter_map(|line| line.strip_prefix("[session] "));
+            cards.extend(sessions.map(|session| (session.to_owned(), at)));
+        }
+    }
+
     for run in children {
-        let card = run.session.as_ref().and_then(|session| {
-            let line = format!("[session] {}", session.as_ref());
-            entries.iter_mut().find(|entry| {
-                entry.kind == EntryKind::Tool && entry.text.lines().any(|text| text == line)
-            })
-        });
+        let card = run
+            .session
+            .as_ref()
+            .and_then(|session| cards.get(session.as_ref()))
+            .and_then(|&at| entries.get_mut(at));
 
         match card {
             Some(card) => card.text = run.entry().text,
@@ -176,7 +191,8 @@ fn thread_item(item: &Value) -> Option<Value> {
     match kind {
         "CommandExecution" => {
             let argv = item["command"].as_array().into_iter().flatten();
-            let command = shlex::try_join(argv.filter_map(Value::as_str)).unwrap_or_default();
+            let command = shlex::try_join(argv.filter_map(Value::as_str))
+                .unwrap_or_else(|_| "<command included NUL byte>".to_owned());
             let cwd = local_path(item["cwd"].as_str().unwrap_or_default());
             let actions: Vec<Value> = item["parsed_cmd"]
                 .as_array()
