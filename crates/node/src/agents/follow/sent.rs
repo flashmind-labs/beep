@@ -206,9 +206,9 @@ impl Sent {
             _ => return Ok(None),
         }
 
-        let due: Vec<u64> = self.open.iter().copied().collect();
-        let failed = failed_step(window);
-        let due: Vec<u64> = due.into_iter().chain(failed).collect();
+        // The failed step can lie before where the reader's entries start.
+        let failed = failed_step(window).filter(|&at| at >= window.cursor.start);
+        let due: Vec<u64> = self.open.iter().copied().chain(failed).collect();
         let patch = SessionPatch {
             source: None,
             cursor: window.cursor.clone(),

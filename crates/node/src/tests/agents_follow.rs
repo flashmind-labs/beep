@@ -4,7 +4,7 @@ use beep_proto::node::{
     agent::{Detail, Entry, EntryKind, FieldPatch, SessionsReply},
     local_link,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 fn page(earlier: u64, text: &[&str]) -> SessionSnapshot {
     let entries: Vec<_> = text
@@ -138,7 +138,8 @@ fn a_changed_token_count_sends_only_itself() {
 
 /// An ACP adapter whose turn runs one command. It prints 100 KB once a line
 /// comes on the pipe `$1`, says a word on the next one, ends it and fails
-/// another on a third, and ends the turn on a fourth.
+/// another on a third, and ends the turn on a fourth, after a long answer
+/// when that line says `long`.
 const PRINTING: &str = r#"
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
@@ -158,20 +159,16 @@ while read -r line; do
       read -r _ <&3
       output completed "final-mark"
       update '{"sessionUpdate":"tool_call","toolCallId":"t2","title":"make check","kind":"execute","status":"failed","content":[{"type":"content","content":{"type":"text","text":"fail-mark"}}]}'
-      read -r _ <&3
+      read -r word <&3
+      if [ "$word" = long ]; then
+        update '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"'"$(printf 'tail\\n%.0s' $(seq 90))"'"}}'
+        read -r _ <&3
+      fi
       reply '{"stopReason":"end_turn"}' ;;
     *'"id"'*) reply '{}' ;;
   esac
 done
 "#;
-
-/// Lets `PRINTING` go on.
-async fn go(gate: &Path) {
-    let gate = gate.to_owned();
-    tokio::task::spawn_blocking(move || std::fs::write(gate, "go\n").unwrap())
-        .await
-        .unwrap();
-}
 
 /// The next update that is not a heartbeat, and its bytes on the wire.
 async fn received(rx: &mut LinkRx) -> (SessionUpdate, usize) {
@@ -267,7 +264,15 @@ impl Printing {
     }
 
     async fn go(&self) {
-        go(&self.work.path().join("gate")).await;
+        self.say("go").await;
+    }
+
+    async fn say(&self, word: &str) {
+        let gate = self.work.path().join("gate");
+        let line = format!("{word}\n");
+        tokio::task::spawn_blocking(move || std::fs::write(gate, line).unwrap())
+            .await
+            .unwrap();
     }
 
     /// Waits for an entry that holds `wanted`.
@@ -460,6 +465,20 @@ async fn closed_output_is_not_sent() {
             );
         }
     }
+    // An answer longer than the opening leaves the failed step before it.
+    printing.say("long").await;
+    printing.holds("tail\ntail").await;
+    let mut late = printing.follow(Detail::Turns, None, &[]).await;
+    let (snapshot, _) = first(&mut late).await;
+    assert!(
+        snapshot
+            .entries
+            .iter()
+            .all(|entry| entry.kind != EntryKind::Tool),
+        "{:?}",
+        snapshot.entries
+    );
+    late.serving.abort();
     printing.go().await;
 
     // A `Full` reader gets every entry whole, and the source whole.
