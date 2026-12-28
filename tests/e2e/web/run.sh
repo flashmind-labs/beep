@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# End to end on the local Docker: the web service of deploy/web/compose.yaml and two beep-node
-# containers in one mesh. It makes its own images, network and volumes, all named after this run,
+# End to end on the local Docker: the web service of deploy/web/compose.yaml, its Caddy with a
+# certificate of its own, and two beep-node containers in one mesh. It makes its own images, network and volumes, all named after this run,
 # and removes exactly those, on failure too. The containers reach each other through iroh, which
 # needs the internet for discovery. It needs `npm ci` in apps/desktop, Playwright's Chromium and
 # WebKit, and musl-gcc.
@@ -93,7 +93,12 @@ if grep -aq BEEP_TEST_BIND "$scratch/beep-web"; then
 fi
 rm "$scratch/beep-web"
 
-port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+free_port() {
+    node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })'
+}
+port=$(free_port)
+# Caddy listens on the port its address names, so it is the same inside and out.
+https_port=$(free_port)
 cat >"$scratch/override.yaml" <<YAML
 services:
   beep:
@@ -105,8 +110,18 @@ services:
       beep.e2e: web
     environment:
       BEEP_WEB_NAME: web-box
+  set-BEEP_WEB_URL-in-env:
+    labels: *labels
+  caddy:
+    labels: *labels
+    ports: !override
+      - "127.0.0.1:$https_port:$https_port"
 volumes:
   beep:
+    labels: *labels
+  caddy-data:
+    labels: *labels
+  caddy-config:
     labels: *labels
 networks:
   default:
@@ -114,14 +129,16 @@ networks:
 YAML
 
 # Over whatever a deploy/web/.env of this checkout says.
-export BEEP_WEB_PORT=$port BEEP_WEB_URL='' BEEP_WEB_NAME=''
+export BEEP_WEB_PORT=$port BEEP_WEB_URL=https://localhost:$https_port BEEP_WEB_NAME='' BEEP_WEB_ALLOW_HTTP=''
 compose create --no-build beep
 # A stand-in agent, on the volume before the first start.
 docker cp "$root/tests/e2e/web/opencode" "$(compose ps -aq beep):/data/home/.local/bin/opencode"
 compose start beep
+compose --profile https up -d --no-build caddy
 
 password=$(head -c 18 /dev/urandom | base64)
 RUN=$run WEB_CONTAINER=$(compose ps -aq beep) WEB_PORT=$port NODE_IMAGE=$node_image PASSWORD=$password SCRATCH=$scratch \
+    WEB_HTTPS=$BEEP_WEB_URL \
     node "$root/tests/e2e/web/e2e.mjs"
 
 # The page itself, in both engines, on the mesh and the project the script left.

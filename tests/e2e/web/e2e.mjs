@@ -1,12 +1,13 @@
 // What run.sh checks once the web container is up: it drives the web version's own page in a
 // browser and reads the containers with `docker exec`.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const { chromium } = createRequire(new URL("../../../apps/desktop/package.json", import.meta.url))("@playwright/test");
-const { RUN, WEB_CONTAINER: WEB, WEB_PORT, NODE_IMAGE, PASSWORD } = process.env;
+const { RUN, WEB_CONTAINER: WEB, WEB_PORT, NODE_IMAGE, PASSWORD, WEB_HTTPS } = process.env;
 const URL_ = `http://127.0.0.1:${WEB_PORT}`;
 const started = Date.now();
 // The stand-in agent, under a whole `.local`, which the node's volume does not have yet.
@@ -55,6 +56,52 @@ function commit(container, folder, script, message) {
 }
 
 const zombies = () => inside(WEB, "ps -eo stat=,ppid=,comm= | awk '$1 ~ /^Z/'");
+
+/// An assistant the owner allows to Read, over the HTTPS address. Gives how it calls a tool.
+async function assistant(browser) {
+  // Caddy signs with an authority of its own.
+  const program = await browser.newContext({ ignoreHTTPSErrors: true });
+  const answered = async (answer, status = 200) => {
+    if (answer.status() !== status) throw new Error(`${answer.url()}: ${answer.status()} ${await answer.text()}`);
+    return answer;
+  };
+  const resource = `${WEB_HTTPS}/mcp`;
+  const redirect = "http://127.0.0.1:47199/callback";
+  const registration = { client_name: "e2e", redirect_uris: [redirect] };
+  const { client_id } = await (await answered(await program.request.post(`${WEB_HTTPS}/oauth/register`, { data: registration }), 201)).json();
+
+  const verifier = randomBytes(32).toString("base64url");
+  const asked = new URLSearchParams({
+    response_type: "code", client_id, redirect_uri: redirect, scope: "beep:read", resource, state: "e2e",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
+  });
+  const owner = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await owner.newPage();
+  // Nothing listens where the client is answered.
+  await page.route(`${redirect}*`, route => route.fulfill({ body: "answered" }));
+  await page.goto(`${WEB_HTTPS}/authorize?${asked}`);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.getByRole("button", { name: "Allow" }).click();
+  await page.waitForURL(`${redirect}*`);
+  const code = new URL(page.url()).searchParams.get("code");
+  await owner.close();
+
+  const form = { grant_type: "authorization_code", code, client_id, redirect_uri: redirect, code_verifier: verifier, resource };
+  const { access_token } = await (await answered(await program.request.post(`${WEB_HTTPS}/oauth/token`, { form }))).json();
+
+  return async (name, args = {}) => {
+    const answer = await answered(await program.request.post(resource, {
+      headers: { authorization: `Bearer ${access_token}`, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+      data: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
+    }));
+    const body = await answer.text();
+    const data = body.split("\n").find(line => line.startsWith("data:") && line.includes("{"));
+    const result = data && JSON.parse(data.slice(5)).result;
+    if (!result || result.isError) throw new Error(`${name} ${JSON.stringify(args)}: ${body}`);
+    return result.content[0].text;
+  };
+}
 
 const browser = await chromium.launch();
 try {
@@ -182,6 +229,20 @@ try {
   await until("the session is there again", webSession);
   await arrives("the project after a restart");
   passed("a restart kept the login, the mesh and the session");
+
+  // Last: allowing an assistant adds its device to the mesh.
+  const tool = await assistant(browser);
+  await until("the assistant lists the machines", async () => {
+    const listed = await tool("list_machines");
+    return ["web-box", "node-a", "node-b"].every(name => listed.includes(name));
+  });
+  // A node reads for another device only where it syncs or a session works.
+  for (const [name, container, folder] of [["node-a", a.container, folderA], ["node-b", b.container, folderB]]) {
+    const text = await tool("read_file", { project, machine: name, path: "README.md" });
+    const want = inside(container, `cat '${folder}/README.md'`);
+    if (text.trim() !== want) throw new Error(`read_file on ${name} gave ${JSON.stringify(text)}, not ${JSON.stringify(want)}`);
+  }
+  passed("an assistant read the project on both nodes over HTTPS");
 
   const zombie = zombies();
   if (zombie) throw new Error(`zombies: ${zombie}`);
