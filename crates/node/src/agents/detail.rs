@@ -83,6 +83,18 @@ pattern!(
 );
 pattern!(MOVES, r"^(?:Enter|Exit)Worktree\b");
 pattern!(WORKTREE_WORD, r"(?i-u)\bworktree\b");
+pattern!(
+    NESTED,
+    r"^((?:.*?/)?\.(?:worktrees|claude/worktrees)/[^/]+)"
+);
+pattern!(
+    EDITING,
+    r"(?i-u)^(?:Edit|Write|Create|Delete|Move|apply_patch)\b"
+);
+pattern!(
+    WARNING,
+    r"(?m)^\s*(?:Warning: |API Error: |\x{26a0}\x{fe0f}?\s)"
+);
 pattern!(WORD, r#"[^\s"'`;|&()<>=,]+"#);
 
 /// The kind of call an entry's title names, as `toolKind` in the apps.
@@ -186,11 +198,7 @@ impl<'a> Tool<'a> {
 
     /// A call the apps read the chat's worktree from.
     fn moves(&self) -> bool {
-        let title = self.title.as_ref();
-
-        WORKTREE.is_match(title)
-            || MOVES.is_match(title)
-            || (ToolKind::of_title(title) == ToolKind::Command && WORKTREE_WORD.is_match(title))
+        MOVES.is_match(&self.title) || WORKTREE_WORD.is_match(&self.title)
     }
 
     fn subagent(&self) -> bool {
@@ -231,10 +239,12 @@ impl<'a> Tool<'a> {
             return vec![true; self.output.len()];
         }
 
+        // A subagent's answer goes whole: its card loads it when opened.
+        let answers = !self.subagent();
         let mut kept: Vec<bool> = self
             .output
             .iter()
-            .map(|line| DIFF.is_match(line) || CHANGED.is_match(line.trim()))
+            .map(|line| answers && (DIFF.is_match(line) || CHANGED.is_match(line.trim())))
             .collect();
 
         for line in kept.iter_mut().take(self.header()) {
@@ -248,7 +258,8 @@ impl<'a> Tool<'a> {
         let publishes = ARTIFACT_TITLE
             .captures(title.split('\n').next().unwrap_or_default())
             .is_some_and(|titled| &titled[1] == "Artifact");
-        if publishes
+        if answers
+            && publishes
             && let Some(at) = self
                 .output
                 .iter()
@@ -258,7 +269,7 @@ impl<'a> Tool<'a> {
         }
 
         // A row shows the first exit code or the last one.
-        if self.failed() && !self.subagent() {
+        if answers && self.failed() {
             let output = self.output.join("\n");
             let mut found = EXIT_CODE.find_iter(&output);
             let first = found.next();
@@ -393,9 +404,14 @@ fn runs_in_background(call: Option<&AgentToolCall>) -> bool {
     args.get("run_in_background") == Some(&Value::Bool(true))
 }
 
-/// A kept value: a scalar, or a command's words, within `MAX_VALUE` bytes.
-fn short(value: &Value) -> Option<Value> {
+/// The kept value of `key`: a scalar, or a command's words, within
+/// `MAX_VALUE` bytes.
+fn short(key: &str, value: &Value) -> Option<Value> {
     match value {
+        Value::String(text) if key == "description" && text.len() > MAX_VALUE => {
+            let start = cut_str(text, MAX_VALUE - '…'.len_utf8());
+            Some(format!("{start}…").into())
+        }
         Value::String(text) => Some(cut_str(text, MAX_VALUE).into()),
         Value::Bool(_) | Value::Number(_) => Some(value.clone()),
         Value::Array(words) => {
@@ -403,12 +419,13 @@ fn short(value: &Value) -> Option<Value> {
             let mut kept = Vec::new();
 
             for word in words {
-                let word = cut_str(word.as_str()?, room);
-                room -= word.len();
-                kept.push(Value::from(word));
-                if room == 0 {
+                let word = word.as_str()?;
+                let start = cut_str(word, room);
+                if start.is_empty() && (room == 0 || !word.is_empty()) {
                     break;
                 }
+                room -= start.len();
+                kept.push(Value::from(start));
             }
 
             Some(Value::Array(kept))
@@ -418,13 +435,13 @@ fn short(value: &Value) -> Option<Value> {
 }
 
 /// The keys of `input` closed rows read, with `command` when the row has no
-/// other name.
+/// other name. The apps read `cmd` as a command too.
 fn row_keys(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
-    input
+    let mut kept: Map<String, Value> = input
         .iter()
         .filter(|(key, _)| {
             let key = key.as_str();
-            ROW_KEYS.contains(&key) || FOLDER_KEYS.contains(&key) || (command && key == "command")
+            ROW_KEYS.contains(&key) || FOLDER_KEYS.contains(&key)
         })
         .filter_map(|(key, value)| {
             let kept = if FOLDER_KEYS.contains(&key.as_str()) {
@@ -433,11 +450,21 @@ fn row_keys(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
                     .filter(|folder| folder.len() <= MAX_FOLDER)
                     .map(Value::from)
             } else {
-                short(value)
+                short(key, value)
             };
             Some((key.clone(), kept?))
         })
-        .collect()
+        .collect();
+
+    let words = input
+        .get("command")
+        .filter(|words| !words.is_null())
+        .or_else(|| input.get("cmd"));
+    if command && let Some(words) = words.and_then(|words| short("command", words)) {
+        kept.insert("command".to_owned(), words);
+    }
+
+    kept
 }
 
 fn slim_input(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
@@ -446,7 +473,7 @@ fn slim_input(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
     if let Some(nested) = wrapped(input) {
         for key in ["server", "tool", "ServerName", "ToolName"] {
             if let Some(name) = input.get(key).filter(|name| name.is_string()) {
-                kept.extend(short(name).map(|name| (key.to_owned(), name)));
+                kept.extend(short(key, name).map(|name| (key.to_owned(), name)));
             }
         }
 
@@ -458,40 +485,48 @@ fn slim_input(input: &Map<String, Value>, command: bool) -> Map<String, Value> {
     kept
 }
 
-/// Takes the body from `call`, and whether anything went.
-fn slim_call(call: &mut AgentToolCall) -> bool {
-    let mut cut = call.result.take().is_some();
-    call.result_truncated = false;
-
+/// `call` without its body, and whether anything went. The body is not copied.
+fn slim_call(call: &AgentToolCall) -> (AgentToolCall, bool) {
     let whole = input(Some(call));
     let kept = whole
         .as_ref()
         .map(|input| slim_input(input, call.name.is_none()));
+    let changed = whole != kept || (whole.is_none() && call.input.is_some());
+    let went = changed || call.result.is_some();
 
-    if whole != kept || (whole.is_none() && call.input.is_some()) {
-        cut = true;
-        call.input = kept
-            .filter(|input| !input.is_empty())
-            .map(|input| Value::Object(input).to_string());
-        call.input_truncated = false;
-    }
+    let (input, input_truncated) = if changed {
+        let kept = kept.filter(|input| !input.is_empty());
+        (kept.map(|input| Value::Object(input).to_string()), false)
+    } else {
+        (call.input.clone(), call.input_truncated)
+    };
+    let slim = AgentToolCall {
+        name: call.name.clone(),
+        input,
+        input_truncated,
+        result: None,
+        result_truncated: false,
+        omitted: call.omitted || went,
+        call: call.call,
+    };
 
-    cut
+    (slim, went)
 }
 
 /// `entry` without the body of its call, and with only what a closed row reads.
 pub(crate) fn slim(entry: &Entry) -> Entry {
-    let mut slim = entry.clone();
-
     if entry.kind != EntryKind::Tool {
-        return slim;
+        return entry.clone();
     }
 
     let tool = Tool::read(&entry.text);
     let kept = tool.kept();
-    let mut omitted = slim.tool.as_mut().is_some_and(slim_call);
+    let (mut call, mut omitted) = match entry.tool.as_ref().map(slim_call) {
+        Some((call, went)) => (Some(call), went),
+        None => (None, false),
+    };
 
-    if kept.contains(&false) {
+    let text = if kept.contains(&false) {
         omitted = true;
         // The title's lines, then the output's kept ones and every image line.
         let head = STATUS
@@ -508,14 +543,24 @@ pub(crate) fn slim(entry: &Entry) -> Entry {
             }
         }
 
-        slim.text = text;
-    }
+        text
+    } else {
+        entry.text.clone()
+    };
 
+    // A call made here has no id of its own, so its hash stays 0.
     if omitted {
-        slim.tool.get_or_insert_default().omitted = true;
+        call.get_or_insert_default().omitted = true;
     }
 
-    slim
+    Entry {
+        kind: entry.kind,
+        text,
+        ms: entry.ms,
+        tool: call,
+        sent_at: entry.sent_at,
+        fold: entry.fold.clone(),
+    }
 }
 
 /// Positions `entry` stands for: `fold.len`, else 1.
@@ -545,12 +590,17 @@ fn stays(entry: &Entry) -> bool {
 /// Which entries of one turn fold at `level`, where the turn ends as `end`.
 fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
     // The answer is the agent text the turn ends with, before its last notes,
-    // as `splitTurns` in the apps. A cut turn has none yet.
+    // as `splitTurns` in the apps. A cut turn has it only when the rest holds
+    // neither a call nor a message.
+    let (more_calls, more_messages) = match end {
+        End::Cut { call, message } => (call, message),
+        End::Running | End::Done => (false, false),
+    };
     let after = turn
         .iter()
         .rposition(|entry| !is_note(entry))
         .map_or(0, |at| at + 1);
-    let answer = if end == End::Cut {
+    let answer = if more_calls || more_messages {
         after
     } else {
         turn[..after]
@@ -558,7 +608,7 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
             .rposition(|entry| entry.kind != EntryKind::Agent)
             .map_or(0, |at| at + 1)
     };
-    let last_message = (end != End::Cut && answer == after)
+    let last_message = (!more_messages && answer == after)
         .then(|| {
             turn.iter()
                 .rposition(|entry| entry.kind == EntryKind::Agent)
@@ -566,7 +616,7 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
         .flatten();
     // The call in progress while the turn runs, and after it the error it
     // ended on.
-    let last_call = (end != End::Cut)
+    let last_call = (!more_calls)
         .then(|| turn.iter().rposition(|entry| entry.kind == EntryKind::Tool))
         .flatten()
         .filter(|&at| end == End::Running || Tool::read(&turn[at].text).failed());
@@ -585,41 +635,102 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
                     && !(answer..after).contains(&at)
                     && Some(at) != last_message
                     && !entry.text.lines().any(is_image)
+                    && !WARNING.is_match(&entry.text)
             }
             _ => false,
         })
         .collect()
 }
 
+/// The folders one call names, and the one it edits in.
+#[derive(Default)]
+struct Named {
+    folders: Vec<String>,
+    edited: Option<String>,
+}
+
+/// `path` as a fold names it: a path inside a worktree is the worktree's root.
+/// `None` for a device file and for nothing.
+fn folder(path: &str) -> Option<String> {
+    let path = NESTED.find(path).map_or(path, |root| root.as_str());
+    let path = path.trim_end_matches('/');
+
+    (!path.is_empty() && !path.starts_with("/dev/")).then(|| path.to_owned())
+}
+
+/// The paths a title names, as `places` in the apps scans it: absolute ones,
+/// the word after one that takes a folder, and those in a worktree.
+fn title_paths(title: &str) -> impl Iterator<Item = &str> {
+    let mut before = "";
+
+    WORD.find_iter(title)
+        .map(|word| word.as_str())
+        .filter(move |word| {
+            let after = std::mem::replace(&mut before, word);
+            let plain = !word.starts_with(['-', '~']);
+            let takes_folder = matches!(
+                after,
+                "cd" | "pushd" | "-C" | "--cwd" | "--directory" | "--work-tree" | "--prefix"
+            );
+
+            !word.contains("://")
+                && (word.starts_with('/')
+                    || (plain
+                        && (takes_folder
+                            || word.contains(".worktrees/")
+                            || word.contains(".claude/worktrees/"))))
+        })
+}
+
+/// The folder of the file `tool` edits, when its input or title names it in
+/// full, and that file.
+fn edited_file<'a>(
+    input: Option<&'a Map<String, Value>>,
+    tool: &'a Tool<'_>,
+) -> Option<(String, &'a str)> {
+    let named = input.and_then(|input| {
+        ["file_path", "path", "notebook_path"]
+            .iter()
+            .find_map(|key| input.get(*key)?.as_str())
+    });
+    let file = named.filter(|file| file.starts_with('/')).or_else(|| {
+        let first = tool.title.lines().next().unwrap_or_default();
+        let target = TARGET_NAME
+            .find(first)
+            .map_or(first, |verb| &first[verb.end()..]);
+        target.starts_with('/').then_some(target)
+    })?;
+
+    Some((folder(parent(file))?, file))
+}
+
 /// The folders a call names, as `places` and `workingDirectory` in the apps
-/// find them: the absolute paths in its title, the folders of its diffs, its
-/// working directory and the folder of the file it edits. A relative one is in
-/// the session's folder.
-fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
-    let mut found = Vec::new();
-
+/// find them: the paths in its title, the folders of its diffs, its working
+/// directory and the folder of the file it edits. A relative one is in the
+/// session's folder.
+fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Named {
     if tool.failed() {
-        return found;
-    }
-
-    let mut add = |folder: &str| {
-        let folder = folder.trim_end_matches('/');
-        if !folder.is_empty() {
-            found.push(folder.to_owned());
-        }
-    };
-
-    for word in WORD.find_iter(&tool.title).map(|word| word.as_str()) {
-        if word.starts_with('/') {
-            add(word);
-        }
-    }
-
-    for diff in tool.output.iter().filter_map(|line| DIFF.captures(line)) {
-        add(parent(&diff[1]));
+        return Named::default();
     }
 
     let input = input(entry.tool.as_ref());
+    let file = (kind == ToolKind::Edit)
+        .then(|| edited_file(input.as_ref(), tool))
+        .flatten();
+    // The file an edit names counts once, as its folder.
+    let mut folders: Vec<String> = title_paths(&tool.title)
+        .filter(|path| file.as_ref().is_none_or(|(_, file)| path != file))
+        .filter_map(folder)
+        .collect();
+    let diffs: Vec<String> = tool
+        .output
+        .iter()
+        .filter_map(|line| DIFF.captures(line))
+        .filter_map(|diff| folder(parent(&diff[1])))
+        .collect();
+    let editing = kind == ToolKind::Edit || EDITING.is_match(&tool.title) || !diffs.is_empty();
+    let last_diff = diffs.last().cloned();
+    folders.extend(diffs);
 
     // A Beep tool naming a machine works in that machine's folder.
     let elsewhere = input.as_ref().is_some_and(|input| {
@@ -628,33 +739,21 @@ fn folders(entry: &Entry, tool: &Tool<'_>, kind: ToolKind) -> Vec<String> {
             .and_then(Value::as_str)
             .is_some_and(|machine| !machine.is_empty())
     });
-    if let Some(input) = input.as_ref().filter(|_| !elsewhere)
-        && let Some(folder) = FOLDER_KEYS
+    let working = input.as_ref().filter(|_| !elsewhere).and_then(|input| {
+        FOLDER_KEYS
             .iter()
             .filter_map(|key| input.get(*key)?.as_str())
             .find(|folder| !folder.is_empty())
-    {
-        add(folder);
-    }
+    });
+    folders.extend(working.and_then(folder));
 
-    if kind == ToolKind::Edit {
-        let file = input.as_ref().and_then(|input| {
-            ["file_path", "path", "notebook_path"]
-                .iter()
-                .find_map(|key| input.get(*key)?.as_str())
-        });
-        if let Some(file) = file.filter(|file| file.starts_with('/')) {
-            add(parent(file));
-        } else {
-            let first = tool.title.lines().next().unwrap_or_default();
-            let target = TARGET_NAME.replace(first, "");
-            if target.starts_with('/') {
-                add(parent(&target));
-            }
-        }
-    }
+    let file = file.map(|(folder, _)| folder);
+    folders.extend(file.clone());
+    let edited = editing
+        .then(|| file.or(last_diff).or_else(|| folders.last().cloned()))
+        .flatten();
 
-    found
+    Named { folders, edited }
 }
 
 /// The folder of `file`, `.` for a bare name.
@@ -663,9 +762,8 @@ fn parent(file: &str) -> &str {
 }
 
 /// The one entry that stands for `entries`.
-fn fold(entries: &[Entry], kind: FoldKind) -> Entry {
+fn fold(entries: &[Entry]) -> Entry {
     let mut fold = Fold {
-        kind,
         len: u32::try_from(entries.len()).unwrap_or(u32::MAX),
         ..Fold::default()
     };
@@ -689,28 +787,32 @@ fn fold(entries: &[Entry], kind: FoldKind) -> Entry {
                 let kind = ToolKind::of_title(&tool.title);
                 let target = || TARGET_NAME.replace(&tool.title, "").into_owned();
 
+                let calls = match kind {
+                    ToolKind::Command => &mut fold.commands,
+                    ToolKind::Edit => &mut fold.edits,
+                    ToolKind::Read => &mut fold.reads,
+                    ToolKind::Search => &mut fold.searches,
+                    ToolKind::Web => &mut fold.web,
+                    ToolKind::Beep => &mut fold.beep,
+                    ToolKind::Mcp => &mut fold.mcp,
+                    ToolKind::Other => &mut fold.other,
+                };
+                calls.calls += 1;
+                calls.failed += u32::from(tool.failed());
+
                 match kind {
-                    ToolKind::Command => fold.commands += 1,
                     ToolKind::Edit => {
                         edited.insert(target());
                     }
                     ToolKind::Read => {
                         read.insert(target());
                     }
-                    ToolKind::Search => fold.searches += 1,
-                    ToolKind::Web => fold.web += 1,
-                    ToolKind::Beep => fold.beep += 1,
-                    ToolKind::Mcp | ToolKind::Other => fold.other += 1,
+                    _ => {}
                 }
 
-                if tool.failed() {
-                    match kind {
-                        ToolKind::Command => fold.failed_commands += 1,
-                        _ => fold.failed_other += 1,
-                    }
-                }
-
-                for folder in folders(entry, &tool, kind) {
+                let named = folders(entry, &tool, kind);
+                fold.edited = named.edited.or(fold.edited.take());
+                for folder in named.folders {
                     fold.folders.retain(|had| *had != folder);
                     fold.folders.push(folder);
                     if fold.folders.len() > MAX_FOLDERS {
@@ -722,9 +824,24 @@ fn fold(entries: &[Entry], kind: FoldKind) -> Entry {
         }
     }
 
+    for calls in [
+        &mut fold.commands,
+        &mut fold.searches,
+        &mut fold.web,
+        &mut fold.beep,
+        &mut fold.mcp,
+        &mut fold.other,
+    ] {
+        calls.files = calls.calls;
+    }
+    fold.edits.files = u32::try_from(edited.len()).unwrap_or(u32::MAX);
+    fold.reads.files = u32::try_from(read.len()).unwrap_or(u32::MAX);
     fold.first = first.unwrap_or(0);
-    fold.edits = u32::try_from(edited.len()).unwrap_or(u32::MAX);
-    fold.reads = u32::try_from(read.len()).unwrap_or(u32::MAX);
+    fold.kind = if fold.messages > 0 {
+        FoldKind::Turn
+    } else {
+        FoldKind::Run
+    };
 
     let mut entry = Entry::new(EntryKind::Folded, String::new());
     entry.fold = Some(fold);
@@ -738,14 +855,14 @@ pub(crate) enum End {
     Running,
     /// The last turn is finished.
     Done,
-    /// More entries of the last turn follow these.
-    Cut,
+    /// More entries of the last turn follow these: `call` and `message` say
+    /// whether a call and an agent message are among them.
+    Cut { call: bool, message: bool },
 }
 
-/// `entries` at `detail`. `_earlier` is the position of the first; folds keep
-/// their places by their lengths, so nothing needs it. Folds never start or
-/// end inside another.
-pub(crate) fn project(entries: &[Entry], _earlier: u64, end: End, detail: Detail) -> Vec<Entry> {
+/// `entries` at `detail`. Folds keep their places by their lengths. Folds
+/// never start or end inside another.
+pub(crate) fn project(entries: &[Entry], end: End, detail: Detail) -> Vec<Entry> {
     match detail {
         Detail::Full => return entries.to_vec(),
         Detail::Slim => return entries.iter().map(slim).collect(),
@@ -763,10 +880,6 @@ pub(crate) fn project(entries: &[Entry], _earlier: u64, end: End, detail: Detail
         } else {
             detail
         };
-        let kind = match level {
-            Detail::Turns => FoldKind::Turn,
-            _ => FoldKind::Run,
-        };
         let folds = foldable(turn, level, end);
         let mut start = 0;
 
@@ -775,7 +888,7 @@ pub(crate) fn project(entries: &[Entry], _earlier: u64, end: End, detail: Detail
             start += stretch.len();
 
             if stretch.first() == Some(&true) && entries.len() > 1 {
-                shown.push(fold(entries, kind));
+                shown.push(fold(entries));
             } else {
                 shown.extend(entries.iter().map(slim));
             }

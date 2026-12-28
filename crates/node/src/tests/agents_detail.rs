@@ -1,6 +1,6 @@
 use super::{End, ToolKind, project, slim, span};
 use beep_proto::{
-    AgentToolCall, FoldKind,
+    AgentToolCall, Calls, FoldKind,
     node::agent::{Detail, Entry, EntryKind},
 };
 use serde_json::{Value, json};
@@ -77,6 +77,29 @@ fn closed_rows_keep_what_they_show() {
     );
     assert!(call.omitted);
 
+    let long = tool(
+        "x [completed]",
+        None,
+        json!({ "cmd": ["a".repeat(199), "é", ""], "description": "é".repeat(150) }),
+    );
+    let call = slim(&long).tool.unwrap();
+    let input: Value = serde_json::from_str(call.input.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        input,
+        json!({ "command": ["a".repeat(199)], "description": format!("{}…", "é".repeat(98)) })
+    );
+
+    let card = slim(&said(
+        EntryKind::Tool,
+        "Explore [completed]\n[steps] 0\n[diff] a.md +1 -0\n(changed b.md)",
+    ));
+    assert_eq!(card.text, "Explore [completed]\n[steps] 0");
+    // With no id of its own the call matches nothing.
+    assert_eq!(
+        card.tool.map(|call| (call.omitted, call.call)),
+        Some((true, 0))
+    );
+
     // A cut path would name another folder.
     let deep = format!("/{}", "d".repeat(300));
     let paths = tool(
@@ -123,7 +146,7 @@ fn a_finished_turn_folds_around_what_stays() {
             Some("Edit"),
             json!({ "file_path": "/srv/project/src/a.rs" }),
         ),
-        call("cd /srv/project/web && ls"),
+        call("cd /srv/project/web && cd sub && ls /dev/null"),
         tool(
             "make [failed]\nexit 2",
             Some("Bash"),
@@ -141,21 +164,22 @@ fn a_finished_turn_folds_around_what_stays() {
     entries[1].sent_at = Some(10);
     entries[4].sent_at = Some(20);
 
-    let turns = project(&entries, 0, End::Done, Detail::Turns);
+    let turns = project(&entries, End::Done, Detail::Turns);
     assert_eq!(
         shape(&turns),
-        ["user", "Turn4", "question", "Turn2", "agent"]
+        ["user", "Turn4", "question", "Run2", "agent"]
     );
     let fold = turns[1].fold.as_ref().unwrap();
+    let counted = |calls, files, failed| Calls {
+        calls,
+        files,
+        failed,
+    };
     assert_eq!(
-        (
-            fold.messages,
-            fold.commands,
-            fold.edits,
-            fold.failed_commands
-        ),
-        (1, 2, 1, 1)
+        (fold.messages, fold.commands, fold.edits),
+        (1, counted(2, 2, 1), counted(1, 1, 0))
     );
+    assert_eq!(fold.edited.as_deref(), Some("/srv/project/src"));
     assert_eq!(
         (fold.first, fold.started_at, fold.ended_at),
         (7, Some(10), Some(20))
@@ -163,14 +187,14 @@ fn a_finished_turn_folds_around_what_stays() {
     assert_eq!(
         fold.folders,
         [
-            "/srv/project/src/a.rs",
             ".worktrees/x",
             "/srv/project/src",
-            "/srv/project/web"
+            "/srv/project/web",
+            "sub"
         ]
     );
     assert_eq!(turns[3].fold.as_ref().unwrap().folders, ["/srv/project"]);
-    let runs = project(&entries, 0, End::Done, Detail::Runs);
+    let runs = project(&entries, End::Done, Detail::Runs);
     assert_eq!(runs[2].fold.as_ref().unwrap().kind, FoldKind::Run);
 
     // A page that ends inside the turn shows what the whole turn shows.
@@ -183,14 +207,54 @@ fn a_finished_turn_folds_around_what_stays() {
             })
             .collect()
     };
-    let mut cut = by_position(project(&entries[..3], 0, End::Cut, Detail::Turns));
+    let mut cut = by_position(project(
+        &entries[..3],
+        End::Cut {
+            call: true,
+            message: true,
+        },
+        Detail::Turns,
+    ));
     cut.extend(by_position(project(
         &entries[3..],
-        3,
         End::Done,
         Detail::Turns,
     )));
     assert_eq!(cut, by_position(turns));
+
+    // What the whole turn shows, its first part shows too.
+    let first = |turn: &[Entry], at: usize| {
+        let rest = &turn[at..];
+        let end = End::Cut {
+            call: rest.iter().any(|entry| entry.kind == EntryKind::Tool),
+            message: rest.iter().any(|entry| entry.kind == Agent),
+        };
+        shape(&project(&turn[..at], end, Detail::Turns))
+    };
+    let broke = || tool("b [failed]\nexit 1", Some("Bash"), json!({}));
+    assert_eq!(
+        first(
+            &[said(User, "go"), call("a"), broke(), said(Agent, "no")],
+            3
+        ),
+        ["user", "tool", "tool"]
+    );
+    let half = [
+        said(User, "go"),
+        call("a"),
+        said(Agent, "half"),
+        call("b"),
+        said(Other, "Stopped"),
+    ];
+    assert_eq!(first(&half, 3), ["user", "tool", "agent"]);
+    let done = [
+        said(User, "go"),
+        call("a"),
+        call("b"),
+        said(Agent, "done"),
+        said(Other, "note"),
+    ];
+    assert_eq!(first(&done, 4), ["user", "Run2", "agent"]);
 
     let stopped = [
         said(User, "go"),
@@ -201,11 +265,11 @@ fn a_finished_turn_folds_around_what_stays() {
         said(Other, "Stopped by you"),
     ];
     assert_eq!(
-        shape(&project(&stopped, 0, End::Done, Detail::Turns)),
-        ["user", "Turn2", "agent", "tool", "other"]
+        shape(&project(&stopped, End::Done, Detail::Turns)),
+        ["user", "Run2", "agent", "tool", "other"]
     );
     assert_eq!(
-        shape(&project(&stopped[..5], 0, End::Running, Detail::Turns)),
+        shape(&project(&stopped[..5], End::Running, Detail::Turns)),
         ["user", "Run2", "agent", "tool"]
     );
 
@@ -216,7 +280,7 @@ fn a_finished_turn_folds_around_what_stays() {
         tool("b [failed]\nexit 1", Some("Bash"), json!({})),
     ];
     assert_eq!(
-        shape(&project(&failed, 0, End::Done, Detail::Turns)),
+        shape(&project(&failed, End::Done, Detail::Turns)),
         ["user", "agent", "tool", "tool"]
     );
 
@@ -225,18 +289,27 @@ fn a_finished_turn_folds_around_what_stays() {
         call("EnterWorktree"),
         call("worktree: Worktree switch"),
         call("git worktree list"),
+        call("Read docs/worktree.md"),
         call("a"),
         call("b"),
+        said(Agent, "API Error: 500"),
+        call("c"),
         said(Agent, "done"),
     ];
     assert_eq!(
-        shape(&project(&moved, 0, End::Done, Detail::Turns)),
-        ["user", "tool", "tool", "tool", "Turn2", "agent"]
+        shape(&project(&moved, End::Done, Detail::Turns)),
+        [
+            "user", "tool", "tool", "tool", "tool", "Run2", "agent", "tool", "agent"
+        ]
     );
 
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
-        for end in [End::Running, End::Done, End::Cut] {
-            let spans: u64 = project(&entries, 0, end, detail).iter().map(span).sum();
+        let cut = End::Cut {
+            call: false,
+            message: false,
+        };
+        for end in [End::Running, End::Done, cut] {
+            let spans: u64 = project(&entries, end, detail).iter().map(span).sum();
             assert_eq!(spans, entries.len() as u64);
         }
     }

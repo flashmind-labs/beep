@@ -264,7 +264,7 @@ mod tools {
 mod agent {
     mod steps_on_demand {
         use beep_proto::node::agent::*;
-        use beep_proto::{AgentToolCall, Fold, FoldKind};
+        use beep_proto::{AgentToolCall, Calls, Fold, FoldKind};
         use serde::de::DeserializeOwned;
         use serde::{Deserialize, Serialize};
 
@@ -404,7 +404,12 @@ mod agent {
                 kind: FoldKind::Turn,
                 len: 3,
                 first: 9,
-                commands: 2,
+                commands: Calls {
+                    calls: 2,
+                    files: 2,
+                    failed: 1,
+                },
+                edited: Some("/srv/project".into()),
                 folders: vec!["/srv/project".into()],
                 ended_at: Some(8),
                 ..Fold::default()
