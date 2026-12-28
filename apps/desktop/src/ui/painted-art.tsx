@@ -3,7 +3,7 @@
 // pond under its footbridge and Parliament in the evening fog. Each is an SVG file in `scenes/`,
 // drawn in any vector editor; the strokes take their colours from it. In a scene's file:
 // - `class="glint"`: shown only in the strokes that catch the light.
-// - `class="ink"`, on a child of the root: drawn sharp over the strokes once the painting lands.
+// - `class="ink"`, on a child of the root: drawn sharp over the strokes.
 // - `class="above"`, on a child of the root: shown only above `data-level`.
 // - `data-level` on the root: where water or open ground begins, down the height (0 to 1).
 //   Strokes lie level below it and rows sway widest there.
@@ -161,9 +161,9 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
   </div>;
 }
 
-/// When each scene began to paint itself. A scene drawn again, on another
+/// When each scene began to land and how long it takes. A scene drawn again, on another
 /// screen or after a resize, goes on from there instead of starting over.
-const began = new Map<Scene, number>();
+const began = new Map<Scene, { at: number; ms: number }>();
 
 function PaintedArt({ scene, quick = false }: { scene: Scene; quick?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -181,8 +181,9 @@ function PaintedArt({ scene, quick = false }: { scene: Scene; quick?: boolean })
     const stage = glView ? document.createElement("canvas") : target;
     const loop = sceneLoop(target, now => {
       if (!picture) return "rest";
-      if (!began.has(scene)) began.set(scene, now);
-      const done = still ? 1 : Math.min(1, (now - (began.get(scene) ?? now)) / (quick ? QUICK_LAND_MS : LAND_MS));
+      const start = began.get(scene) ?? { at: now, ms: quick ? QUICK_LAND_MS : LAND_MS };
+      began.set(scene, start);
+      const done = still ? 1 : Math.min(1, (now - start.at) / start.ms);
 
       if (glLife) {
         beatGl(glLife, now);
