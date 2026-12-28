@@ -360,6 +360,8 @@ impl Live {
                     tool.entry = previous.entry;
                     tool.steps.clone_from(&previous.steps);
                     tool.steps_count = previous.steps_count;
+                    // A flsh card keeps the hash of its `delegate` call.
+                    tool.details.call = previous.details.call;
                     if let (Some(sub), Some(prev_sub)) = (&mut tool.subagent, &previous.subagent) {
                         if sub.name.is_none() {
                             sub.name.clone_from(&prev_sub.name);
@@ -376,6 +378,8 @@ impl Live {
                     }
                 } else if let Some(spawned) = self.take_flsh_delegate(&tool) {
                     tool.entry = spawned.entry;
+                    // The file keeps the `delegate` call, not this one.
+                    tool.details.call = spawned.details.call;
                     if let (Some(sub), Some(from)) = (&mut tool.subagent, spawned.subagent) {
                         if sub.name.is_none() {
                             sub.name = from.name;

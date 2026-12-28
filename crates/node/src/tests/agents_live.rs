@@ -51,6 +51,32 @@ async fn a_running_cost_is_counted_per_turn() {
     assert_eq!((live.info.tokens, live.info.cost_usd), (905, Some(1.5)));
 }
 
+/// The card of a flsh `delegate` call is taken over by the subagent's own
+/// call, but the file keeps the `delegate` call, so the card keeps its hash.
+#[test]
+fn a_flsh_subagent_card_keeps_the_hash_of_its_delegate_call() {
+    let mut live = Live::default();
+    live.apply(&update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "call_1",
+        "title": "delegate", "name": "delegate", "status": "in_progress",
+        "rawInput": {"task": "Look around"}}),
+    ));
+    let subagent = json!({"sessionUpdate": "tool_call", "toolCallId": "flsh-agent:a1",
+        "title": "Look around", "name": "flsh_agent", "status": "in_progress",
+        "rawInput": {"flshAgent": true, "name": "a1"}});
+
+    // Announced again, it still has it.
+    for _ in 0..2 {
+        live.apply(&update(subagent.clone()));
+        let (entries, _) = live.transcript_before(usize::MAX, None);
+        let calls: Vec<u32> = entries
+            .iter()
+            .filter_map(|entry| Some(entry.tool.as_ref()?.call))
+            .collect();
+        assert_eq!(calls, [crate::logs::tool_details::call_hash("call_1")]);
+    }
+}
+
 /// The next finished turn, taken as a stream does: read, then sent.
 async fn next_turn(
     turns: &crate::agents::alerts::Follow<'_, beep_proto::node::usage::TurnUsage>,

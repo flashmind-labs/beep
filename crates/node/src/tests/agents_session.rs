@@ -237,7 +237,8 @@ while read -r line; do log "$1"; reply '{"stopReason":"end_turn"}'; done
 "#;
 
 /// The hash each harness's file reader gives a made-up call `id`, as each
-/// harness writes a call in its file.
+/// harness writes a call in its file. Codex's is a plain `function_call`:
+/// this says nothing about the calls its code mode nests in `exec`.
 fn read_from_files(root: &Path, id: &str) -> Vec<(&'static str, Option<u32>)> {
     let call = |entries: &[Entry]| {
         entries
