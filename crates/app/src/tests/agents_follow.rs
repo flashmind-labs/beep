@@ -145,6 +145,27 @@ async fn what_was_opened_survives() {
     assert_eq!(delta.entries[0].fold.as_ref().unwrap().len, 5);
     assert_eq!(delta.entries[3], said(EntryKind::Folded, ""));
 
+    // A run holds no message: one that lands under it ends it there.
+    let mut run = FollowState::default();
+    let held = unfold(vec![fold(FoldKind::Run, 3, 11)]);
+    run.record_snapshot(&snapshot(held.clone(), 0, false), true, None);
+    let replace = |index, entry| EntryPatch::Replace { index, entry };
+    let patch = SessionPatch {
+        source: None,
+        cursor: snapshot(held, 0, false).cursor,
+        ops: vec![
+            replace(1, said(EntryKind::Agent, "landed")),
+            replace(2, tool(12, None)),
+        ],
+        fields: Vec::new(),
+    };
+    run.apply_patch(patch, None).unwrap();
+    assert_eq!(run.entries[0].fold.as_ref().unwrap().len, 1);
+    assert_eq!(
+        run.entries[1..],
+        [said(EntryKind::Agent, "landed"), tool(12, None)]
+    );
+
     // A fresh snapshot.
     let mut fresh = page.clone();
     opened.apply(&key, 0, &mut fresh);

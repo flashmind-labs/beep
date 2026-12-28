@@ -317,6 +317,31 @@ impl Sent {
         Ok(())
     }
 
+    /// The entries from `at` on, for what a patch cannot say.
+    fn delta(
+        &mut self,
+        at: u64,
+        cursor: SessionCursor,
+        window: Kept<'_>,
+        detail: Detail,
+        failed: Option<u64>,
+    ) -> Result<Option<SessionUpdate>> {
+        let mut delta = SessionSnapshot {
+            source: window.source.clone(),
+            entries: Vec::new(),
+            earlier: at,
+            cursor,
+            resumed: false,
+            controls: true,
+            detail,
+        };
+        // Slim folds nothing, so what was opened comes whole.
+        self.send(&mut delta, window, Detail::Slim, failed)?;
+        delta.detail = detail;
+
+        Ok(Some(SessionUpdate::Delta(Box::new(delta))))
+    }
+
     /// The patch of the entries `patch` changed and those just opened, one a
     /// position, never a fold. When one lies before what this stream carried,
     /// a delta from there instead.
@@ -351,19 +376,7 @@ impl Sent {
             }
 
             if at < self.low {
-                let mut delta = SessionSnapshot {
-                    source: window.source.clone(),
-                    entries: Vec::new(),
-                    earlier: at,
-                    cursor: patch.cursor,
-                    resumed: false,
-                    controls: true,
-                    detail,
-                };
-                // Slim folds nothing, so what was opened comes whole.
-                self.send(&mut delta, window, Detail::Slim, failed)?;
-                delta.detail = detail;
-                return Ok(Some(SessionUpdate::Delta(Box::new(delta))));
+                return self.delta(at, patch.cursor, window, detail, failed);
             }
 
             self.set(at, new)?;
@@ -377,6 +390,13 @@ impl Sent {
                         entry: form,
                     },
                 });
+        }
+
+        // Nor can a patch cut what this stream never carried.
+        if let Some(next) = truncate
+            && next < self.low
+        {
+            return self.delta(next, patch.cursor, window, detail, failed);
         }
 
         if let Some(next) = truncate {

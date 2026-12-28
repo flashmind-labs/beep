@@ -79,6 +79,37 @@ fn reconnect_validates_the_retained_prefix_and_only_sends_new_entries() {
     }
 }
 
+/// A resumed stream starts past what its reader holds.
+#[test]
+fn a_cut_before_where_the_stream_starts_comes_as_a_delta() {
+    let mut sent = Sent::default();
+    let window = held(&page(0, &["one", "two", "three"]));
+    let resumed = window.suffix(3, true, true);
+    let start = SessionUpdate::Snapshot(Box::new(resumed));
+    sent.rewrite(start, window.kept(), Detail::Turns, &[])
+        .unwrap();
+
+    let shorter = held(&page(0, &["one"]));
+    let patch = SessionPatch {
+        source: None,
+        cursor: shorter.cursor.clone(),
+        ops: vec![EntryPatch::Truncate { next: 1 }],
+        fields: Vec::new(),
+    };
+    let update = sent
+        .rewrite(
+            SessionUpdate::Patch(Box::new(patch)),
+            shorter.kept(),
+            Detail::Turns,
+            &[],
+        )
+        .unwrap();
+    let Some(SessionUpdate::Delta(delta)) = update else {
+        panic!("expected a delta: {update:?}")
+    };
+    assert_eq!((delta.earlier, delta.entries.len()), (1, 0));
+}
+
 #[test]
 fn a_changed_token_count_sends_only_itself() {
     let before = page(0, &["one"]);

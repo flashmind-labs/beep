@@ -17,8 +17,8 @@ use crate::{
 use beep_mesh::machine;
 use beep_proto::watched;
 use beep_proto::{
-    AgentMode, AgentSessionModes, AgentSessionView, AgentSlug, AgentStatus, AgentTask, SessionId,
-    lenient,
+    AgentMode, AgentSessionModes, AgentSessionView, AgentSlug, AgentStatus, AgentTask, FoldKind,
+    SessionId, lenient,
     node::agent::{
         Detail, Entry, EntryKind, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
         SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionPatch, SessionSnapshot, SessionSource,
@@ -994,10 +994,25 @@ impl FollowState {
                             DesktopError::BadRequest("session patch replace out of range".into())
                         })?;
 
+                    // The fold that covers this place, if one does.
+                    let over = self
+                        .entries
+                        .get(fold_start(&self.entries, offset))
+                        .and_then(|head| head.fold.as_ref())
+                        .map(|fold| fold.kind);
+                    // A run holds no message: one that lands in it ends it
+                    // there, as a message must never be lost.
+                    let message = entry.kind == EntryKind::Agent && over == Some(FoldKind::Run);
+
+                    if message {
+                        shorten(&mut self.entries, offset);
+                    }
+
                     if let Some(held) = self.entries.get_mut(offset) {
                         // A step that changed under a fold stays folded, and
                         // shows once the fold is opened.
-                        let folded = held.kind == EntryKind::Folded
+                        let folded = over.is_some()
+                            && !message
                             && matches!(
                                 entry.kind,
                                 EntryKind::Agent | EntryKind::Tool | EntryKind::Thought
