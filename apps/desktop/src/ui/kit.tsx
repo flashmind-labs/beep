@@ -1,7 +1,7 @@
 // Shared command-center building blocks. Each one draws the exact markup the
 // views wrote by hand (`cc-sec`, `cc-panel cc-empty`, `cc-line`, `chip`,
 // `dspin`), so a view can switch to it without a visible change.
-import { Children, cloneElement, isValidElement, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
+import { Children, cloneElement, createContext, isValidElement, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import parse from "html-react-parser";
 import { copy } from "./clipboard.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -341,12 +341,22 @@ export function CopyButton({ text, label = "Copy", look = "secondary", small = f
   return <Button look={look} small={small} id={id} className={className} onClick={onClick}>{copied ? "Copied" : label}</Button>;
 }
 
+/// Where the section titles of a page make themselves known, so Settings can list them.
+export const SectionRegistry = createContext<((heading: HTMLElement) => () => void) | null>(null);
+
+export function SectionTitle({ children }: { children: ReactNode }) {
+  const register = useContext(SectionRegistry);
+  const heading = useRef<HTMLDivElement>(null);
+  useEffect(() => heading.current && register ? register(heading.current) : undefined, [register, children]);
+  return <div ref={heading} className="dset-h">{children}</div>;
+}
+
 /// A run of settings rows in one card, under its title when it has one. Falsy children are dropped, and a group with no rows draws no heading.
 export function Group({ title = null, children }: { title?: ReactNode; children: ReactNode }) {
   const rows = Children.toArray(children);
   if (rows.length === 0) return null;
   return <>
-    {title && <div className="dset-h">{title}</div>}
+    {title && <SectionTitle>{title}</SectionTitle>}
     <div className="dset-group">{rows}</div>
   </>;
 }

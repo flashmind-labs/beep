@@ -12,7 +12,8 @@ import { GeneralView } from "./general-view.tsx";
 import { WebAssistants } from "./web-assistants.tsx";
 import { PluginsView } from "./plugins-settings-view.tsx";
 import { pluginsSettings } from "./plugins-settings.ts";
-import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
+import { SkinPictures, type SkinGroup } from "./skin-pictures.tsx";
+import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, AgentsTabs, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
 import { conversationAppearance, setConversationAppearance } from "../../ui/conversation-appearance.ts";
 import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
@@ -58,7 +59,7 @@ function PaneLayoutPick() {
 
 function AppearanceView() {
   const pref = useStore(skinPreference), appearance = useStore(conversationAppearance), plugins = useStore(skinPlugins, state => state.skins);
-  const groups = [
+  const groups: SkinGroup[] = [
     { kind: "dark" as const, label: "Dark", skins: SKINS.filter(skin => !skin.light) },
     { kind: "light" as const, label: "Light", skins: SKINS.filter(skin => skin.light) },
     { kind: "plugin" as const, label: "Plugins", skins: plugins.map(skin => ({ ...skin, id: pluginSkinId(skin.id) })) },
@@ -66,12 +67,14 @@ function AppearanceView() {
   const darkName = SKINS.find(skin => skin.id === pref.dark)?.name ?? "Linear";
   const lightName = SKINS.find(skin => skin.id === pref.light)?.name ?? "Light";
   const themeNote = pref.system ? `Switches between ${darkName} and ${lightName} with the system appearance` : "Switch between dark and light skins with the system appearance";
-  const pressed = (kind: "dark" | "light" | "plugin", id: string) => pref.system ? (kind === "dark" ? id === pref.dark : kind === "light" ? id === pref.light : false) : id === pref.active;
+  const pressed = (kind: SkinGroup["kind"], id: string) => pref.system ? (kind === "dark" ? id === pref.dark : kind === "light" ? id === pref.light : false) : id === pref.active;
   return <>
-    <Group>
-      <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
-    </Group>
-    {groups.map(group => <div className="dskins" key={group.label}><small>{group.label}</small><div>{group.skins.map(skin => <button className="dskin" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)} onClick={() => setSkin(skin.id)}><i style={{ background: skin.swatch }} />{skin.name}</button>)}</div></div>)}
+    {onPhone() ? <>
+      <Group>
+        <SettingRow title="System theme" note={themeNote}><Switch id="systemTheme" label="System theme" on={pref.system} flip={() => setSystemSkin(!pref.system)} /></SettingRow>
+      </Group>
+      {groups.map(group => <div className="dskins" key={group.label}><small>{group.label}</small><div>{group.skins.map(skin => <button className="dskin" key={skin.id} data-skin-pick={skin.id} aria-pressed={pressed(group.kind, skin.id)} onClick={() => setSkin(skin.id)}><i style={{ background: skin.swatch }} />{skin.name}</button>)}</div></div>)}
+    </> : <SkinPictures groups={groups} pressed={pressed} note={themeNote} />}
     <Group title={onPhone() ? null : "Layout"}>
       {FRONT_PAGES.map(front => <LayoutPick key={front.page} {...front}/>)}
       {!onPhone() && <PaneLayoutPick />}
@@ -221,11 +224,27 @@ function renderShell(sheet: HTMLElement, pages: SettingsPage[], path: SettingsPa
     goTo(openSub(sub));
   };
   showSheet(sheet, <SettingsShell
-    navigation={<SettingsNavigation pages={pages} path={path} version={version} subs={railSubEntries} searchSubs={searchSubEntries} pageName={pageLabel} subName={subLabel} count={navCount} phone={onPhone()} openPage={openPage} openRow={openRow} openSub={openSubPage} />}
+    version={version}
+    tools={pageTools(path)}
+    navigation={<SettingsNavigation pages={pages} path={path} subs={railSubEntries} searchSubs={searchSubEntries} pageName={pageLabel} subName={subLabel} count={navCount} phone={onPhone()} openPage={openPage} openRow={openRow} openSub={openSubPage} />}
     breadcrumb={<SettingsBreadcrumb path={path} page={pageLabel(path.page)} sub={path.sub ? subLabel(path.sub) : null} openPage={openPage} />}
     close={() => sheetOwner?.close()}>
     {settingsSections(SET.local?.mac ?? null, true).find(([page]) => page === path.page)?.[1] ?? null}
   </SettingsShell>);
+}
+
+/// What a page puts at the right end of the top bar.
+function pageTools(path: SettingsPath): ReactNode {
+  switch (path.page) {
+    // A phone keeps the tabs in the page.
+    case "agents": return path.sub || onPhone() ? null : <AgentsTabs tab={SET.agentsTab} onTab={pickAgentsTab} />;
+    default: return null;
+  }
+}
+
+function pickAgentsTab(tab: typeof SET.agentsTab) {
+  SET.agentsTab = tab;
+  drawChrome();
 }
 
 /// The sheet closed: its pages stop drawing; its content goes with its frame.
@@ -346,7 +365,7 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
   const host = (page: SettingsPage) => <SettingsHost key={page} page={page} hostRef={pageHost} />;
   const sub = SET.path?.sub;
   const agents = sheet && sub?.kind === "agent" ? host("agents")
-    : <AgentSettingsSection key="agents" bar={sheet ? null : localView("agent-bar")} accounts={agentAccountsContent()} overview={sheet ? localView("agent-overview") : null} tab={SET.agentsTab} onTab={tab => { SET.agentsTab = tab; drawChrome(); }} />;
+    : <AgentSettingsSection key="agents" bar={sheet ? null : localView("agent-bar")} accounts={agentAccountsContent()} overview={sheet ? localView("agent-overview") : null} tab={SET.agentsTab} onTab={pickAgentsTab} />;
   return [
     ["general", sec("general", "General")],
     ["appearance", sec("appearance", "Appearance")],

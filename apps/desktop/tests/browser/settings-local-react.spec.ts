@@ -2,20 +2,21 @@ import { expect, test } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 const responses = { settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false }, mac_control: { id: "one", name: "build-box", enabled: true, status: "connected", error: null, permissions: { screen_recording: false, accessibility: false } }, list_machines: [] };
-test("System theme adapts between chosen dark and light skins with system preferences", async ({ page }) => {
+test("System mode adapts between chosen dark and light skins with system preferences", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await openDesktop(page, false, responses);
   await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Appearance", exact: true }).click();
 
-  const toggle = settings.getByRole("switch", { name: "System theme" });
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  const mode = settings.getByRole("radiogroup", { name: "Mode" });
+  const system = mode.getByRole("radio", { name: "System" });
+  await expect(mode.getByRole("radio", { name: "Dark" })).toBeChecked();
   await expect(settings.locator('[data-skin-pick="calm"]')).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator('[data-skin-pick="paper"]')).toHaveAttribute("aria-pressed", "false");
 
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await mode.getByText("System").click();
+  await expect(system).toBeChecked();
   await expect(settings).toContainText("Switches between Calm and Light with the system appearance");
   await expect(settings.locator('[data-skin-pick="calm"]')).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator('[data-skin-pick="paper"]')).toHaveAttribute("aria-pressed", "true");
@@ -25,13 +26,13 @@ test("System theme adapts between chosen dark and light skins with system prefer
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("paper");
 
   await settings.locator('[data-skin-pick="warm"]').click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(system).toBeChecked();
   await expect(settings.locator('[data-skin-pick="warm"]')).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("warm");
   await expect(settings).toContainText("Switches between Calm and Warm with the system appearance");
 
   await settings.locator('[data-skin-pick="tokyo"]').click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(system).toBeChecked();
   await expect(settings.locator('[data-skin-pick="tokyo"]')).toHaveAttribute("aria-pressed", "true");
   expect(await page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("warm");
   await expect(settings).toContainText("Switches between Tokyo Night and Warm with the system appearance");
@@ -39,11 +40,37 @@ test("System theme adapts between chosen dark and light skins with system prefer
   await page.emulateMedia({ colorScheme: "dark" });
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("tokyo");
 
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  // Leaving system mode keeps the skin the chosen card names.
+  await mode.getByText("Dark").click();
+  await expect(mode.getByRole("radio", { name: "Dark" })).toBeChecked();
   expect(await page.evaluate(() => document.documentElement.dataset.skin ?? null)).toBe("tokyo");
   await expect(settings.locator('[data-skin-pick="tokyo"]')).toHaveAttribute("aria-pressed", "true");
   await expect(settings.locator('[data-skin-pick="warm"]')).toHaveAttribute("aria-pressed", "false");
+});
+
+test("pointing at a skin previews it without keeping it, and the page's sections are listed", async ({ page }) => {
+  await openDesktop(page, false, responses);
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const nav = settings.getByRole("navigation", { name: "Settings pages" });
+  await nav.getByRole("button", { name: "Appearance", exact: true }).click();
+  const skin = () => page.evaluate(() => document.documentElement.dataset.skin ?? null);
+  const kept = () => page.evaluate(() => window.__navigation.storage()["beep.skin"] ?? null);
+  const tile = settings.locator('[data-skin-pick="paper"]');
+
+  await nav.getByRole("button", { name: "Light skins", exact: true }).click();
+  await expect(tile).toBeInViewport();
+  await tile.hover();
+  await expect.poll(skin).toBe("paper");
+  await expect(tile).toHaveAttribute("aria-pressed", "false");
+  expect(await kept()).toBeNull();
+  await nav.getByRole("searchbox").hover();
+  await expect.poll(skin).toBeNull();
+
+  await tile.hover();
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  expect(await skin()).toBeNull();
 });
 
 test("Session panel layout in Appearance moves the open panel, applies to new sessions, and keeps per-session overrides", async ({ page }) => {

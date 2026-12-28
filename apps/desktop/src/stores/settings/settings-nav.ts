@@ -59,6 +59,7 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
   ["general", "Report a problem"],
   ["voice", "Voice dictation"],
   ["appearance", "System theme"],
+  ["appearance", "Mode"],
   ["appearance", "Projects"],
   ["appearance", "Session panel"],
   ["appearance", "Hide sidebar in conversations"],
@@ -69,7 +70,10 @@ export const SETTING_ROWS: readonly (readonly [SettingsPage, string])[] = [
 ];
 
 /// Rows a phone does not draw, so its search does not offer them.
-const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Voice dictation", "Session panel", "Hide sidebar in conversations"]);
+const PHONELESS_ROWS: ReadonlySet<string> = new Set(["Mode", "Voice dictation", "Session panel", "Hide sidebar in conversations"]);
+
+/// Rows only a phone draws.
+const PHONE_ROWS: ReadonlySet<string> = new Set(["System theme"]);
 
 /// Rows a browser tab does not draw, so its search does not offer them.
 const TABLESS_ROWS: ReadonlySet<string> = new Set(["Launch at login", "Save files to", "Developer mode", "Report a problem"]);
@@ -199,7 +203,7 @@ export function searchEntries(shown: readonly SettingsPage[], path: SettingsPath
       .map(sub => ({ page: p, sub, setting: null, current: path.sub?.kind === sub.kind && path.sub.id === sub.id }));
     return [...own, ...kids];
   });
-  const rows = SETTING_ROWS.filter(([p, title]) => shown.includes(p) && !(phone && PHONELESS_ROWS.has(title)) && !(tab && TABLESS_ROWS.has(title)) && wordsMatch(title, query))
+  const rows = SETTING_ROWS.filter(([p, title]) => shown.includes(p) && !(phone ? PHONELESS_ROWS : PHONE_ROWS).has(title) && !(tab && TABLESS_ROWS.has(title)) && wordsMatch(title, query))
     .map(([p, setting]) => ({ page: p, sub: null, setting, current: false }));
   const byWords = SETTINGS_PAGES.filter(([p, label, words]) => shown.includes(p) && !wordsMatch(label, query) && wordsMatch(`${label} ${words}`, query)).map(([p]) => page(p));
 

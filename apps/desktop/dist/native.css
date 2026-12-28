@@ -301,7 +301,7 @@ body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); -
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) { --card: var(--surface); --line: var(--border) }
 /* Every skin but Calm: nearly square, small capitals in the mono face, a lit top edge. */
 html[data-skin] body:not(.mobile) { --radius: 4px; --radius-sm: 3px; --chrome: var(--mono); --glow: var(--accent); --label-size: 10.5px; --label-track: .08em; --label-case: uppercase; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
-body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none; color: var(--fg); font-size: 12.5px; font-weight: 500 }
+body:not(.mobile) :is(.dbtn, .dv-btn, .dchip) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none; color: var(--fg); font-size: 12.5px; font-weight: 500 }
 body:not(.mobile) .dbtn.small { min-height: 22px; padding: 0 8px; font-size: 12px }
 body:not(.mobile) .dbtn.pri { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600 }
 body:not(.mobile) .dbtn.warn { color: var(--err) }
@@ -310,16 +310,16 @@ body:not(.mobile) :is(.dbtn.ibtn, .dbtn.dico) { justify-content: center; width: 
 body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle) { border-color: transparent; background: none; color: var(--muted) }
 body:not(.mobile) .dbtn.quiet.warn { color: var(--err) }
 @media (hover: hover) and (pointer: fine) {
-  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin):hover:not(:disabled) { border-color: var(--ctl-line); background: var(--ctl-fill) }
+  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip):hover:not(:disabled) { border-color: var(--ctl-line); background: var(--ctl-fill) }
   body:not(.mobile) .dbtn.pri:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--accent) 86%, var(--fg)) }
   body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle):hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill); color: var(--fg) }
   body:not(.mobile) .cc-tabs button:hover { background: var(--ctl-fill) }
   body:not(.mobile) .dv-btn.icon:hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill); color: var(--fg) }
 }
 /* Chosen. */
-body:not(.mobile) :is(.dchip, .dskin)[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: color-mix(in srgb, var(--fg) 30%, transparent); background: var(--ctl-fill-hi); color: var(--fg) }
+body:not(.mobile) :is.dchip[aria-pressed="true"], body:not(.mobile) .dbtn.on { border-color: color-mix(in srgb, var(--fg) 30%, transparent); background: var(--ctl-fill-hi); color: var(--fg) }
 body:not(.mobile) .dchip { border-radius: var(--radius-sm) }
-body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .dskin, .agpbtn, .nt-bell, .mvb, .agtab):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+body:not(.mobile) :is(.dbtn, .dv-btn, .dchip, .agpbtn, .nt-bell, .mvb, .agtab):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
 
 /* Tabs and switches: words in a row inside one thin line, the open one filled, wherever they are. */
 body:not(.mobile) :is(.cc-tabs, .hv-seg, .cc-set .dset-tabs) { gap: 2px; padding: 2px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none }
@@ -461,23 +461,53 @@ body:not(.mobile) #agfield #agatt { order: -2; flex: 0 0 100% }
 body:not(.mobile) :is(#agfield #agatt, .cc-pjc .box > .ag-att) { gap: 6px; padding: 1px 0 3px }
 body:not(.mobile) :is(#agfield, .cc-pjc .box) .attachment-count { height: 22px; min-height: 0; padding: 0 8px; border-color: transparent; background: var(--ctl-fill); font: 11.5px var(--chrome); color: var(--fg) }
 
-/* ----- Settings: a glass sheet like the palette, the app's own navigation rows, lists as lit cards.
-   It takes the main cards' colour, so the window reads as one surface. -----
-   The blur sits on a layer behind, so menus opened inside stay placed against the window. */
-body:not(.mobile) .cc-set { position: relative; isolation: isolate; transform-origin: center; border-color: color-mix(in srgb, var(--fg) 16%, transparent); background: none; box-shadow: 0 30px 80px -10px color-mix(in srgb, var(--shade) 80%, transparent), 0 0 60px -20px color-mix(in srgb, var(--glow) 45%, transparent) }
-@media (prefers-reduced-motion: no-preference) { body:not(.mobile) .cc-set { animation: sheet-in var(--dur-pop) var(--ease-out) } }
-body:not(.mobile) .cc-set::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--lit), color-mix(in srgb, var(--ink) max(92%, var(--glass-solid)), transparent); -webkit-backdrop-filter: var(--glass); backdrop-filter: var(--glass) }
-body:not(.mobile) .cc-set .dset-nav { border-right: 0; background: color-mix(in srgb, var(--deep) 60%, transparent) }
-body:not(.mobile) .cc-set .dset-nav > b, body:not(.mobile) .cc-set .dset-top b { font-size: 14px }
-body:not(.mobile) .cc-set .dset-pages .cc-si { padding: 5px 10px; border-radius: var(--radius-sm) }
+/* ----- Settings fills the window: its left column stands where the sidebar does, under the window's
+   buttons, and the open page beside it. ----- */
+body:not(.mobile) .cc-set-scrim { background: none; animation: none }
+body:not(.mobile) .cc-set { box-sizing: border-box; width: 100%; height: 100%; grid-template-columns: var(--side-w, 300px) minmax(0, 1fr); border: 0; border-radius: 0; box-shadow: none; background: var(--deep); padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+/* On the macOS material the sheet is as see-through as the window it covers, so that window hides. */
+html[data-material="vibrant"] body:not(.mobile):has(> .cc-set-scrim) .cwin { visibility: hidden }
+html[data-material="vibrant"] body:not(.mobile) .cc-set { background: color-mix(in srgb, var(--deep) 78%, transparent) }
+body:not(.mobile) .cc-set .dset-side { padding: 10px 8px 8px; border-right: 1px solid var(--line) }
+body:not(.mobile) .cc-set .dset-nav { flex: 1; min-height: 0; overflow: hidden; padding: 0; border: 0; background: none }
+body:not(.mobile) .cc-set .dset-find-wrap { margin: 0 0 6px; height: 32px; padding: 0 8px; border-width: 0 0 1px; border-radius: 0; background: none; box-shadow: none }
+body:not(.mobile) .cc-set .dset-find { font-size: 13px }
+body:not(.mobile) .cc-set .dset-pages { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; gap: 1px }
+body:not(.mobile) .cc-set .dset-pages > * { flex: none }
+body:not(.mobile) .cc-set .dset-pages .cc-si { padding: 6px 10px; border-radius: var(--radius-sm) }
 body:not(.mobile) .cc-set .dset-pages .cc-si[aria-current="true"] { background: var(--ctl-fill-hi); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 7%, transparent) }
-body:not(.mobile) .cc-set .dset-pages .cc-si.sub { font-family: var(--chrome); font-size: 11.5px }
-body:not(.mobile) .cc-set .dset-top { border-bottom: 0; padding-bottom: 6px }
-body:not(.mobile) .cc-set :is(.dset-ver, .dset-top kbd, .dmc-head .dmuted, .dmt .l1 .spec, .dmt .l1 .seen, .dsec) { font-family: var(--chrome); font-size: 11px }
-body:not(.mobile) .cc-set :is(.dsec, .dskins > small) { font-family: var(--chrome); color: var(--dim); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
+body:not(.mobile) .cc-set .dset-pages .cc-si.sub { padding-left: 32px; font-family: var(--chrome); font-size: 12.5px }
+body:not(.mobile) .cc-set .dset-body { background: var(--ink) }
+body:not(.mobile) .cc-set .dset-top { box-sizing: border-box; min-height: 52px; padding: 10px 20px; border-bottom: 0; user-select: none; -webkit-user-select: none }
+body:not(.mobile) .cc-set .dset-top b { font-size: 14px; font-weight: 600 }
+body:not(.mobile) .cc-set :is(.dset-root, .dset-sep) { display: inline; font-size: 14px; color: var(--muted) }
+body:not(.mobile) .cc-set .dset-crumbs { gap: 8px }
+body:not(.mobile) .cc-set .dset-crumbs > svg { display: none }
+body:not(.mobile) .cc-set .dset-crumb { font-size: 14px }
+body:not(.mobile) .cc-set .dset-tools .dset-tabs { margin: 0 }
+body:not(.mobile) .cc-set .dset-back { border-color: transparent }
+body:not(.mobile) .cc-set .dset-pages .dset-grp:first-child { padding-top: 10px }
+/* In an agent's card a line parts the machines. */
+body:not(.mobile) .cc-set #set-agents .dbox .dline.dsm.dpy { margin-inline: -16px; padding: 10px 16px; border-top: 1px solid var(--line) }
+/* One column in the middle; a page with a table or an editor takes more. */
+body:not(.mobile) .cc-set .dset-page { padding: 28px 32px 48px }
+body:not(.mobile) .cc-set .dset-page > * { flex: none; box-sizing: border-box; width: 100%; max-width: 720px; margin-inline: auto }
+body:not(.mobile) .cc-set .dset-page > section[data-sec="machines"] { max-width: 820px }
+body:not(.mobile) .cc-set .dset-page > section:has(> .dset-host):not([data-sec="machines"]) { max-width: 960px }
+body:not(.mobile) .cc-set .dset-page .dset-h { margin: 32px 0 10px; font-size: calc(var(--label-size) + 1px); line-height: 18px }
+/* The title that opens a page has the page's own space over it. */
+body:not(.mobile) .cc-set .dset-page .dsec.flat:first-child + * > .dset-h:first-child, body:not(.mobile) .cc-set .dset-page .dsec.flat:first-child + * > :first-child > .dset-h:first-child { margin-top: 0 }
+body:not(.mobile) .cc-set section .dset-h { scroll-margin-top: 16px }
+@media (max-width: 560px) {
+  body:not(.mobile) .cc-set { grid-template-columns: minmax(0, 1fr) }
+  body:not(.mobile) .cc-set .dset-side { display: none }
+  body:not(.mobile) .cc-set .dset-close { display: inline-flex }
+}
+body:not(.mobile) .cc-set :is(.dset-ver, .dmc-head .dmuted, .dmt .l1 .spec, .dmt .l1 .seen, .dsec) { font-family: var(--chrome); font-size: 11px }
+body:not(.mobile) .cc-set .dsec { font-family: var(--chrome); color: var(--dim); font-size: var(--label-size); font-weight: 500; letter-spacing: var(--label-track); text-transform: var(--label-case) }
 body:not(.mobile) .cc-set :is(.dset-box, .dbox, .dset-group) { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card) }
 body:not(.mobile) .cc-set .dset-group { margin-bottom: 10px }
-body:not(.mobile) .cc-set .dset-group > .dtoggle { min-height: 58px; margin: 0; padding: 10px 16px }
+body:not(.mobile) .cc-set .dset-group > .dtoggle { min-height: 66px; margin: 0; padding: 12px 18px }
 body:not(.mobile) .cc-set .dset-group > * + * { border-top: 1px solid var(--line) }
 body:not(.mobile) .cc-set .dset-group > .dtoggle.pointed { border-radius: 0; box-shadow: none }
 body:not(.mobile) .cc-set .dbox { padding: 14px 16px }
@@ -863,7 +893,8 @@ html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"],
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell :is(.agconv, .agpane), .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 14%, transparent); background: var(--lit), color-mix(in srgb, var(--ink) var(--glass-pane), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(#agfield#agfield.dinput.small::before, .cc-pjc .box::before) { background: color-mix(in srgb, var(--elev) max(var(--glass-card), var(--glass-solid)), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .pj-board .bd-card { background: var(--lit), color-mix(in srgb, var(--surface) max(var(--glass-card), var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff calc(var(--glass-rim) * .7), transparent) }
-html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set::before { background: var(--lit), color-mix(in srgb, var(--ink) max(78%, var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent) }
+html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set { background: color-mix(in srgb, var(--deep) var(--glass-win), transparent) }
+html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) .cc-set .dset-body { background: color-mix(in srgb, var(--ink) max(78%, var(--glass-solid)), transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"], [data-skin="glass-light"]) body:not(.mobile) :is(.cc-pal, .cc-menu, .agctx, .agc-pick, .agc-menu, .us-pop, .nt-pop) { background: var(--lit), color-mix(in srgb, var(--elev) max(64%, var(--glass-solid)), transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff var(--glass-rim), transparent), 0 24px 64px -12px color-mix(in srgb, var(--shade) 55%, transparent) }
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.cc-box:not(:has(> .dbar[data-view="agent"])):not(:has(.tl-view)), .agshell :is(.agconv, .agpane), .tl-view > .tl > *, .htl-card) { border-color: color-mix(in srgb, var(--fg) 12%, transparent) }
 html[data-material="vibrant"][data-skin="glass-light"] body:not(.mobile) :is(.bd-card, .pj-card, .pj-box, .pm-machine:has(> .pm-body), .mcard, .bd-deck, .pl, .cc-panel.fs-list, .bd-projects .cc-panel, #sec-needs .cc-panel, .bd-review .cc-panel, .cc-set :is(.dset-box, .dbox, .dset-group)) { background: color-mix(in srgb, var(--surface) 58%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 82%, transparent), 0 1px 2px color-mix(in srgb, var(--fg) 6%, transparent) }

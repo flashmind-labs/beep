@@ -187,18 +187,36 @@ function syncWindowTheme(system: boolean, builtin: string) {
     .catch(() => {});
 }
 
-function apply() {
-  const system = systemSkin();
-  const id = skinId();
+/// What draws skin `id`: its `data-skin` (null: the root's own tokens) and the tokens set over it.
+export function skinLook(id: string): { builtin: string; attr: string | null; tokens: ReadonlyMap<string, string> } {
   const builtin = id.startsWith(PLUGIN) ? PLUGIN_BASE : id;
-  if (builtin === ROOT_SKIN) delete document.documentElement.dataset.skin;
-  else document.documentElement.dataset.skin = builtin;
+  return { builtin, attr: builtin === ROOT_SKIN ? null : builtin, tokens: id.startsWith(PLUGIN) ? pluginTokensOf(id) : new Map<string, string>() };
+}
 
-  const tokens = id.startsWith(PLUGIN) ? pluginTokensOf(id) : new Map<string, string>();
+/// Puts skin `id`'s tokens on this window, without keeping the pick.
+function draw(id: string) {
+  const { builtin, attr, tokens } = skinLook(id);
+  if (attr === null) delete document.documentElement.dataset.skin;
+  else document.documentElement.dataset.skin = attr;
+
   const root = document.documentElement.style;
   for (const token of pluginTokens) if (!tokens.has(token)) root.removeProperty(token);
   for (const [token, value] of tokens) root.setProperty(token, value);
   pluginTokens = [...tokens.keys()];
+  return builtin;
+}
+
+/// Shows this window in skin `id` without picking it; null goes back to the picked one.
+export function previewSkin(id: string | null) {
+  draw(id ?? skinId());
+}
+
+function apply() {
+  const system = systemSkin();
+  const id = skinId();
+  const builtin = draw(id);
+  const picked = skinPlugins.getState().skins.find(s => pluginSkinId(s.id) === id);
+  if (picked !== undefined) writeItem(TOKENS_KEY, JSON.stringify([...picked.tokens]));
   skinPreference.setState(readSkinPreference());
   for (const draw of skinChanged) draw();
 
@@ -211,10 +229,7 @@ function apply() {
 /// A plugin skin's tokens: from the plugins once read, and kept for the next launch.
 function pluginTokensOf(id: string): Map<string, string> {
   const skin = skinPlugins.getState().skins.find(s => pluginSkinId(s.id) === id);
-  if (skin !== undefined) {
-    writeItem(TOKENS_KEY, JSON.stringify([...skin.tokens]));
-    return new Map(skin.tokens);
-  }
+  if (skin !== undefined) return new Map(skin.tokens);
 
   try {
     const kept: unknown = JSON.parse(readItem(TOKENS_KEY) ?? "[]");

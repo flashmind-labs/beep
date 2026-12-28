@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
@@ -12,18 +12,23 @@ import { Button } from "../../ui/kit.tsx";
 /// shows marked for a moment.
 export const pointedSetting = createStore<{ title: string | null }>()(() => ({ title: null }));
 
-/// A settings row: title and note on the left, its control on the right. `extra` goes under the note.
-export function SettingRow({ title, note, id, extra = null, children }: { title: ReactNode; note: ReactNode; id?: string; extra?: ReactNode; children: ReactNode }) {
+/// Scrolls to `row` and focuses its control when search picked `title`; true while it shows marked.
+export function usePointed(title: ReactNode, row: RefObject<HTMLElement | null>) {
   const pointed = useStore(pointedSetting, state => state.title !== null && state.title === title);
-  const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!pointed) return;
     row.current?.scrollIntoView({ block: "center" });
-    row.current?.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])")?.focus({ preventScroll: true });
+    row.current?.querySelector<HTMLElement>("input:checked, button:not([disabled]), input:not([disabled])")?.focus({ preventScroll: true });
     const done = setTimeout(() => pointedSetting.setState({ title: null }), 1600);
     return () => clearTimeout(done);
   }, [pointed]);
+  return pointed;
+}
 
+/// A settings row: title and note on the left, its control on the right. `extra` goes under the note.
+export function SettingRow({ title, note, id, extra = null, children }: { title: ReactNode; note: ReactNode; id?: string; extra?: ReactNode; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const pointed = usePointed(title, row);
   return <div ref={row} id={id} className={pointed ? "dtoggle pointed" : "dtoggle"}><span><b>{title}</b><small>{note}</small>{extra}</span>{children}</div>;
 }
 

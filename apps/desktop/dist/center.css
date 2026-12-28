@@ -284,7 +284,43 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .dset-rm-row b { font-size: 13px; font-weight: 500 }
 .dset-rm-row small { font-size: 12px; color: var(--muted) }
 .cc-set section { scroll-margin-top: 4px }
-@media (max-width: 560px) { .cc-set { grid-template-columns: minmax(0, 1fr) } .cc-set .dset-nav { display: none } }
+/* The left column: the window's drag strip, the pages, then the version and Back. */
+.cc-set .dset-side { display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+.cc-set .dset-foot { flex: none; display: grid; padding-top: 8px }
+.cc-set .dset-foot > small { padding: 0 10px 6px; font-size: 11px; color: var(--muted) }
+.cc-set .dset-foot kbd { margin-left: auto; font: inherit; font-size: 11px; color: var(--dim) }
+.cc-set .dset-tools { margin-left: auto; display: flex; align-items: center; gap: 8px }
+/* A desktop's breadcrumb starts at Settings; a phone's at the page. */
+.cc-set :is(.dset-root, .dset-sep) { display: none }
+/* Appearance on a desktop: the modes and skins as drawings, each in its skin's own tokens. */
+.dskin-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 12px }
+.dskin-grid.modes { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.dskin-tile { position: relative; display: grid; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; line-height: 18px; text-align: left; cursor: default }
+.dskin-tile > span:last-child { padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.dskin-tile:is([aria-pressed="true"], :has(:checked)) { color: var(--fg) }
+.dskin-tile input { position: absolute; opacity: 0; pointer-events: none }
+.dskin-frame { display: grid; aspect-ratio: 8 / 5; border: 1px solid var(--border); border-radius: 10px; overflow: hidden }
+.dskin-tile:is([aria-pressed="true"], :has(:checked)) .dskin-frame { outline: 2px solid var(--fg); outline-offset: 2px }
+.dskin-tile:is(:focus-visible, :has(:focus-visible)) { outline: 0 }
+.dskin-tile:is(:focus-visible, :has(:focus-visible)) .dskin-frame { outline: 2px solid var(--accent); outline-offset: 2px }
+.dskin-art { grid-area: 1 / 1; display: grid; grid-template-columns: 27% minmax(0, 1fr); min-height: 0; background: var(--ink) }
+/* The system's card: the dark window, with the light one cut across it. */
+.dskin-art + .dskin-art { clip-path: polygon(0 0, 58% 0, 42% 100%, 0 100%) }
+.dskin-art > span { display: flex; flex-direction: column; gap: 5%; min-width: 0; padding: 8% 12% }
+.dskin-art > span:first-child { padding-inline: 14%; background: var(--deep); border-right: 1px solid var(--border) }
+.dskin-art i { flex: none; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--muted) 60%, transparent) }
+.dskin-art > span:first-child i:nth-child(2) { background: var(--fg) }
+.dskin-art > span:first-child i:is(:nth-child(1), :nth-child(3)) { width: 70% }
+.dskin-art > span:first-child i:nth-child(4) { width: 82% }
+.dskin-art > span:last-child > i:first-child { width: 78%; background: var(--fg) }
+.dskin-art > span:last-child > i:nth-child(2) { width: 66% }
+.dskin-art > span:last-child > i:nth-child(3) { width: 74% }
+.dskin-art > span:last-child > i:nth-child(4) { width: 46% }
+.dskin-art b { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding: 0 5px; height: 17%; border: 1px solid var(--border); border-radius: 4px; background: var(--elev) }
+.dskin-art b i:first-child { width: 36% }
+.dskin-art b i:last-child { width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+.dskin-note { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 18px }
+.dset-h + .dskin-note { margin: -4px 0 12px }
 
 /* Home, as the mock's Balanced Home: a title and a count over each section. */
 .cc-sec h4 .n { margin-left: 6px; color: var(--muted); font-weight: 500; letter-spacing: 0; text-transform: none }

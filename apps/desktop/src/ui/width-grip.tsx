@@ -25,7 +25,7 @@ export const SIDEBAR: Column = { property: "--side-w", key: "beep.sideWidth", mi
 /// The grip on a column's right edge. It sets the column's property on the element it sits in.
 export function WidthGrip({ column, id = null }: { column: Column; id?: string | null }) {
   const grip = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(() => load(column));
+  const [width, setWidth] = useState(() => keptWidth(column));
   const current = useRef(width);
   current.current = width;
 
@@ -33,7 +33,7 @@ export function WidthGrip({ column, id = null }: { column: Column; id?: string |
 
   // The first launch after an update draws before the kept width is read from disk.
   useEffect(() => onStorageChange(key => {
-    if (key === null || key === column.key || key === windowPreferenceKey(column.key)) setWidth(load(column));
+    if (key === null || key === column.key || key === windowPreferenceKey(column.key)) setWidth(keptWidth(column));
   }), [column]);
 
   useEffect(() => {
@@ -87,7 +87,8 @@ function clampWidth(column: Column, w: number | string | null): number {
   return Math.round(Math.min(column.max, Math.max(column.min, n)));
 }
 
-function load(column: Column) {
+/// The width `column` was last left at, else its first one.
+export function keptWidth(column: Column) {
   try { return clampWidth(column, readWindowPreference(column.key)); } catch { return column.initial; }
 }
 

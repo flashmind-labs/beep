@@ -6,6 +6,7 @@ import { mountSheetFrame, dialogAbove } from "../../ui/parts.tsx";
 import { invoke, recordTiming } from "../../ui/tauri.ts";
 import { PageTiming } from "../../stores/center/page-timing.ts";
 import { perfLayer, perfOpened } from "../../ui/perf.ts";
+import { keptWidth, SIDEBAR } from "../../ui/width-grip.tsx";
 import { loadHosts } from "../bar/views.ts";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -26,8 +27,8 @@ async function ensureSettingsMod() {
   return settingsMod;
 }
 
-/// Settings as a sheet over the window: a dimmed backdrop and a centered sheet
-/// with its sections on the left.
+/// Settings as a sheet over the window: on a desktop it fills the window, its
+/// left column as wide as the sidebar (dist/native.css).
 let settingsOpen: { scrim: HTMLElement; keys: (e: KeyboardEvent) => void; back: HTMLElement | null; render(content: ReactNode): void; dispose(): void } | null = null;
 const settingsTiming = new PageTiming(() => performance.now(), callback => { requestAnimationFrame(callback); }, () => !document.hidden, (page, ms) => { if (settingsOpen) { recordTiming("page", page, ms); perfOpened("settings", ms); } });
 
@@ -44,6 +45,7 @@ export function openSettings(section?: string | null) {
   const { root: scrim, sheet, render, dispose } = mountSheetFrame("Settings", "cc-set", {
     host: document.body, scrimClass: "cc-set-scrim", onScrim: closeSettings, ownKeys: true,
   });
+  sheet.style.setProperty(SIDEBAR.property, `${keptWidth(SIDEBAR)}px`);
   const back = document.activeElement as HTMLElement | null;
   // While open, keys stay in the sheet: Esc closes it, and nothing reaches
   // the page behind.
@@ -137,11 +139,11 @@ export function closeSettings() {
   if (back?.isConnected) back.focus();
 }
 
-/// Keeps Tab inside the sheet.
 function isTypingTarget(target: EventTarget | null) {
-  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
+  return target instanceof HTMLInputElement && target.type !== "radio" || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable);
 }
 
+/// Keeps Tab inside the sheet.
 function trapTab(e: KeyboardEvent, sheet: HTMLElement) {
   const all = [...sheet.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex='-1'])")];
   if (!all.length) return;
