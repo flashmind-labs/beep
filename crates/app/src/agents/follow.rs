@@ -580,7 +580,10 @@ pub async fn agent_follow(
                     continue;
                 }
                 Woke::Told(taken) => {
-                    let Some(taken) = taken.filter(|taken| taken.key == followed) else {
+                    // A reader of whole entries holds more than was opened.
+                    let Some(taken) =
+                        taken.filter(|taken| detail != Detail::Full && taken.key == followed)
+                    else {
                         continue;
                     };
                     keeper.open(taken.at, &taken.entries, Instant::now()).await;
