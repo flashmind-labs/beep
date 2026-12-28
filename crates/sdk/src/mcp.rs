@@ -1554,26 +1554,23 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             ));
             // A background run returns at once, so it keeps its own limit.
             let cut = wait.cut && !parsed.background;
+            // A node takes whole seconds, so the command stops at these, not at the limit.
+            let secs = wait.limit.as_secs().max(1);
             let run = RemoteRun {
                 machine: parsed.machine,
                 command: parsed.command,
                 cwd: parsed.cwd,
                 background: parsed.background,
                 // The node stops the command and returns what it printed.
-                timeout_secs: if cut {
-                    Some(wait.limit.as_secs().max(1))
-                } else {
-                    parsed.timeout_secs
-                },
+                timeout_secs: if cut { Some(secs) } else { parsed.timeout_secs },
             };
             let started = Instant::now();
             match companion.remote_run(run).await {
-                Ok(output) if cut && started.elapsed() >= wait.limit => with_note(
+                Ok(output) if cut && started.elapsed() >= Duration::from_secs(secs) => with_note(
                     text_result(output, false),
                     format!(
-                        "A foreground command can run for {} s here. If this one was stopped, \
-                         run it again with background: true and read it with remote_run_status.",
-                        wait.limit.as_secs()
+                        "A foreground command can run for {secs} s here. If this one was stopped, \
+                         run it again with background: true and read it with remote_run_status."
                     ),
                 ),
                 Ok(output) => text_result(output, false),

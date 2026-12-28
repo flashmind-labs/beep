@@ -211,6 +211,18 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
         "unexpected remote_run output: {output}"
     );
 
+    // A command that outlasts a transport's longest wait ends with how to go on.
+    let short = mcp::Tools::new(companion.clone()).with_longest_wait(Duration::from_millis(1900));
+    let cut = short
+        .call(
+            "remote_run",
+            json!({ "machine": "build-box", "command": "sleep 3", "timeout_secs": 30 }),
+        )
+        .await;
+    let next = cut["content"][1]["text"].as_str().unwrap_or_default();
+    assert!(next.contains("background: true"), "{cut}");
+    drop(short);
+
     // Reading sessions over peer-subscriptions/1 works cleanly.
     let sessions = companion
         .list_sessions(Some("build-box"), None)
