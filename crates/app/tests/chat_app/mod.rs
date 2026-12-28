@@ -42,6 +42,7 @@ pub async fn started(root: &Path) -> (App, Arc<Fleet>, View, Running) {
     };
     let app = App::new(dirs, facts, mpsc::unbounded_channel().0);
     let parts = Parts {
+        name: "desktop",
         version: "0.0.0",
         capabilities: Capabilities {
             local_host: true,

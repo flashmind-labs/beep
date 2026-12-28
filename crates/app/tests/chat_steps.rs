@@ -91,6 +91,9 @@ fn scripted(dir: &Path) -> std::path::PathBuf {
 fn a_chat_opens_turn_by_turn() {
     let root = tempfile::tempdir().expect("a folder");
     let gate = scripted(root.path());
+    // Apart from the app's data, which the chat would list as files the agent made.
+    let work = root.path().join("work");
+    std::fs::create_dir(&work).expect("made");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -105,7 +108,7 @@ fn a_chat_opens_turn_by_turn() {
             &view,
             &quiet,
             "agent_start",
-            json!({ "machineId": machine, "agent": "flsh", "cwd": root.path(), "prompt": "go" }),
+            json!({ "machineId": machine, "agent": "flsh", "cwd": work, "prompt": "go" }),
         )
         .await;
         let at =
