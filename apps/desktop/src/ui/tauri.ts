@@ -150,6 +150,13 @@ const capabilitiesLoaded = core.invoke<unknown>("build_capabilities").then(capab
 /// Whether the page runs on the computer whose files these are, so it can open and show them.
 export const nativeFiles = () => useBuildCapabilities.getState().native_files;
 
+/// Whether the page gets the keys a browser keeps in a tab: in the app's window, and in a
+/// window of its own.
+export function ownsKeys() {
+  const can = useBuildCapabilities.getState();
+  return can.app_window || can.own_window;
+}
+
 /// What the page calls the computer the app runs on: one the page is not on is a server.
 export function hostName() {
   const can = useBuildCapabilities.getState();

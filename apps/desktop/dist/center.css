@@ -5,6 +5,8 @@ html:where(:has(> body.cbody)), body.cbody, .cwin .dlive { background: var(--ink
 .cwin.kept { position: fixed; inset: 0; z-index: 10 }
 /* The traffic lights sit over the top of the sidebar; both bars drag the window. */
 .cc-head { height: 38px; flex: none }
+/* The room for the Mac's window buttons, which a browser has over its own frame. */
+html[data-tab] .cc-head { display: none }
 .cc-err { color: var(--err); font-size: 12px }
 .cc-err.cc-progress, .cc-pjc .cc-err.cc-progress { color: var(--muted) }
 .cc-side { display: flex; flex-direction: column; padding: 10px 8px 0; min-width: 0; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--ink) 55%, transparent); overflow: hidden; min-height: 0; contain: layout style paint }

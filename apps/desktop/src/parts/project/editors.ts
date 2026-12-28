@@ -1,8 +1,9 @@
-// "Open in" for a project's checkout on this Mac: the editors installed
-// here, read once from the app, Zed first.
+// "Open in" for a project's checkout. On this computer: the editors installed here, read
+// once from the app, Zed first. In a browser, on another machine: links the editors take.
 import { invoke, buildCapabilities } from "../../ui/tauri.ts";
 import { notice } from "../session/viewer-overlay.tsx";
 import { onPhone } from "../../ui/platform.ts";
+import { renameSheet } from "../../ui/menu.tsx";
 
 /// An installed editor (EditorRow).
 export interface EditorRow {
@@ -61,4 +62,76 @@ async function launch(editor: EditorRow, folder: string) {
   } catch (err) {
     notice(`Could not open ${editor.name}: ${err}. Try opening ${editor.name} directly.`, { bad: true });
   }
+}
+
+/// The editors that open a folder of another machine over SSH, from a link a browser follows.
+export const REMOTE_EDITORS = [{ id: "vscode", name: "VS Code" }, { id: "cursor", name: "Cursor" }, { id: "zed", name: "Zed" }] as const;
+type RemoteEditor = typeof REMOTE_EDITORS[number]["id"];
+
+/// A folder of another machine.
+export interface RemoteFolder { machine: string; name: string; folder: string }
+
+/// Where this browser keeps the SSH name its computer has for `machine`: the server never
+/// hears it, as each computer has names of its own.
+const sshKey = (machine: string) => `beep-ssh:${machine}`;
+
+/// A name `ssh` takes, or a user and a host. Nothing that a link or a command reads otherwise.
+function sshName(text: string | null): string | null {
+  return text !== null && /^[A-Za-z0-9._@][A-Za-z0-9._@-]*$/.test(text) ? text : null;
+}
+
+export const keptSshName = (machine: string) => sshName(localStorage.getItem(sshKey(machine)));
+
+/// `folder` as the path of a link: a Windows drive follows a slash. None for any other shape,
+/// nor with a `.` or `..` part, which a browser resolves into the SSH name before it.
+function linkPath(folder: string): string | null {
+  if (folder.split(/[\\/]/).some(part => part === "." || part === "..")) return null;
+  const parts = (path: string) => path.split(/[\\/]/).map(encodeURIComponent).join("/");
+  const drive = /^([A-Za-z]:)[\\/](.*)$/.exec(folder);
+  if (drive) return `/${drive[1]}/${parts(drive[2] ?? "")}`;
+  return folder.startsWith("/") ? folder.split("/").map(encodeURIComponent).join("/") : null;
+}
+
+/// Whether a link can name `folder`.
+export const linkable = (folder: string) => linkPath(folder) !== null;
+
+/// The link that opens `folder` of the machine `ssh` names in `editor`.
+function editorLink(editor: RemoteEditor, ssh: string, path: string) {
+  switch (editor) {
+    case "vscode":
+    case "cursor": return `${editor}://vscode-remote/ssh-remote+${ssh}${path}`;
+    case "zed": return `zed://ssh/${ssh}${path}`;
+  }
+}
+
+/// Follows `link` as a click on it would.
+function follow(link: string) {
+  const anchor = document.createElement("a");
+  anchor.href = link;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
+/// Asks for the SSH name of `at`'s machine, then does `then` with it.
+export function askSshName(at: RemoteFolder, then: (ssh: string) => void = () => {}) {
+  renameSheet({
+    title: `SSH name of ${at.name} on your computer`,
+    value: keptSshName(at.machine) ?? "",
+    run: async text => {
+      const ssh = sshName(text);
+      if (!ssh) throw "Use letters, digits, dots, underscores, @ and hyphens, and do not start with a hyphen.";
+      localStorage.setItem(sshKey(at.machine), ssh);
+      then(ssh);
+    },
+  });
+}
+
+export function openRemote(editor: RemoteEditor, at: RemoteFolder) {
+  const path = linkPath(at.folder);
+  if (path === null) return;
+  const open = (ssh: string) => follow(editorLink(editor, ssh, path));
+  const kept = keptSshName(at.machine);
+  if (kept) open(kept);
+  else askSshName(at, open);
 }

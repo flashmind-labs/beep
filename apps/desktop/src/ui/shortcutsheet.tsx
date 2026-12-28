@@ -12,7 +12,8 @@ export function toggleShortcuts() {
   if (shut) return shut();
   const { close, render } = openSheet("Keyboard shortcuts", "am-sheet ks-sheet", { onClose: () => { shut = null; } });
   shut = close;
-  render(<ShortcutSheet all={useBuildCapabilities.getState().app_window ? SHORTCUTS : tabShortcuts(SHORTCUTS, APPLE)} />);
+  const can = useBuildCapabilities.getState();
+  render(<ShortcutSheet all={can.app_window ? SHORTCUTS : tabShortcuts(SHORTCUTS, APPLE, can.own_window)} />);
 }
 
 function ShortcutSheet({ all }: { all: readonly ShortcutSection[] }) {

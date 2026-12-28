@@ -269,10 +269,10 @@ export async function seedUiStorage(page: Page, entries: Record<string, string |
   }, entries);
 }
 
-export async function openDesktop(page: Page, streaming = false, responses: Record<string, unknown> = {}, windowLabel = "center"): Promise<void> {
+export async function openDesktop(page: Page, streaming = false, responses: Record<string, unknown> = {}, windowLabel = "center", url = "https://app.test/center.html"): Promise<void> {
   await serveDist(page);
   await page.addInitScript(installNativeBoundary, { ...fixture, streaming, responses, windowLabel });
-  await page.goto("https://app.test/center.html");
+  await page.goto(url);
   await page.waitForFunction(() => window.__navigation.ready());
 }
 

@@ -1,6 +1,6 @@
 // The menu at the end of an open session's header: its side pane's tabs, what it has used, and
 // its other actions.
-import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { ownsKeys } from "../../ui/tauri.ts";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { toggleShortcuts } from "../../ui/shortcutsheet.tsx";
 import { type AgentRow, AG, sessionUsage } from "../../stores/agents/agents-state.ts";
@@ -30,7 +30,7 @@ export function openHeadMenu(event: MouseEvent, s: AgentRow) {
 
   const items: MenuItem[] = [
     ...tabIds().map(id => paneTabItem(id)).filter(tab => !tab.closeIcon).map(tab => ({ label: tab.name, detail: tab.count ? String(tab.count) : undefined, on: () => focusTab(tab.id) })),
-    { label: "New terminal", detail: useBuildCapabilities.getState().app_window ? key("⌘T", "Ctrl+T") : undefined, on: () => newTerminal() },
+    { label: "New terminal", detail: ownsKeys() ? key("⌘T", "Ctrl+T") : undefined, on: () => newTerminal() },
     ...(usage.length ? [{ kind: "separator" } as const, { kind: "section", label: "Used", items: usage } as const] : []),
     { kind: "separator" },
     { label: "Stash message", detail: key("⌃S", "Ctrl+S"), on: stashMessage },

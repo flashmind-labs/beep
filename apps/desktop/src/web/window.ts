@@ -69,7 +69,7 @@ function projectsFrom(value: unknown): CenterTarget | null {
 
 /// The view an address names, built anew from what the app allows of it: anyone can write a
 /// link, so nothing else of it reaches the app.
-function targetFrom(value: unknown): CenterTarget | null {
+export function targetFrom(value: unknown): CenterTarget | null {
   const view = VIEWS.find(view => view === value);
   if (view) return view;
   if (typeof value !== "object" || value === null || Object.keys(value).length !== 1) return null;

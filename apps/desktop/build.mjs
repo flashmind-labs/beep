@@ -41,6 +41,13 @@ copyFileSync(
   new URL("dist/ghostty-vt.wasm", import.meta.url),
 );
 
+// The icons of the app `beep-web` installs as, those of the desktop app.
+const icons = new URL("dist/icons/", import.meta.url);
+mkdirSync(icons, { recursive: true });
+for (const [file, size] of [["128x128@2x.png", 256], ["icon.png", 512]]) {
+  copyFileSync(new URL(`src-tauri/icons/${file}`, import.meta.url), new URL(`${size}.png`, icons));
+}
+
 // Chunks from earlier builds, named by their hash, would ship with the app.
 const dist = new URL("dist/", import.meta.url);
 for (const f of readdirSync(dist)) if (/-[A-Z0-9]{8}\.js$/.test(f)) rmSync(new URL(f, dist));
@@ -80,6 +87,10 @@ const options = {
   // React's development build validates and times every render; ship the production one.
   define: { "process.env.NODE_ENV": process.argv.includes("--watch") ? '"development"' : '"production"' },
 };
+
+// The service worker the pages' notifications show through: one file at the root, which shares
+// no chunk with them, as a browser loads it as a classic script.
+await esbuild.build({ ...options, entryPoints: { sw: "src/web/sw.ts" }, splitting: false });
 
 if (process.argv.includes("--watch")) {
   const ctx = await esbuild.context(options);

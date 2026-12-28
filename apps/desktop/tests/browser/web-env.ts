@@ -12,13 +12,14 @@ export const session = { kind: "agent", machine_id: "build-box", machine_name: "
 export const DESKTOP_ONLY = /^(plugins_|dictation_|voice_|report_|plugin:)|^(allow_mac_permission|quit|set_option_taps|set_developer_mode|set_autostart|read_pasted_image|read_clipboard_image|hide_bar|resize_bar|set_zoom_level|zoom_level|copy_diagram_image|reveal_file|save_picture|open_log|local_file|open_local_file|open_in_editor|editors|desktop_timings|open_folder|agent_file_open|claude_sign_in|machine_forward_port|set_save_folder|use_downloads|syncthing_in_use|project_syncthing_files|project_syncthing_mode)$/;
 
 /// Opens the page as the bridge does: the capabilities are there before the app loads.
-export async function openWeb(page: Page, responses: Record<string, unknown> = {}) {
+export async function openWeb(page: Page, responses: Record<string, unknown> = {}, { can = {}, url }: { can?: Partial<typeof WEB>; url?: string } = {}) {
+  const capabilities = { ...WEB, ...can };
   await page.addInitScript(capabilities => {
     Reflect.set(window, "__BEEP_CAPABILITIES__", capabilities);
     Reflect.set(window, "__BEEP_PHONE__", false);
-  }, WEB);
+  }, capabilities);
   const mac = { id: SERVER.id, name: SERVER.name, enabled: true, status: "connected", error: null, permissions: {}, always_on: true };
-  await openDesktop(page, false, { build_capabilities: WEB, list_machines: [SERVER], mac_control: mac, ...responses });
+  await openDesktop(page, false, { build_capabilities: capabilities, list_machines: [SERVER], mac_control: mac, ...responses }, "center", url);
 }
 
 const asked = (page: Page) => page.evaluate(() => window.__navigation.calls().map(call => call.command));

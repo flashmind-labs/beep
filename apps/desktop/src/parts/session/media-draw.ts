@@ -1,6 +1,6 @@
 // Draws the pane's docks: works out what each shows (its tab strip,
 // controls and the view of each tab) for dock-view.tsx.
-import { useBuildCapabilities } from "../../ui/tauri.ts";
+import { ownsKeys } from "../../ui/tauri.ts";
 import type { SubagentRow } from "./subagents-view.tsx";
 import { type Dock, DOCKS, ARTS, CHANGES, DEVICE, FILES, RUNNING, SUBS } from "../../stores/agentpane/media-state.ts";
 import type { Artifact } from "../../stores/agentpane/artifacts-state.ts";
@@ -169,7 +169,7 @@ export function dockModel(s: PaneModel, d: Dock): DockModel | null {
     ...(has(DEVICE) ? [{ kind: "device" as const, hidden: on !== DEVICE || folded }] : []),
     ...s.tabs.filter(t => has(t.id)).map(t => ({ kind: "tab" as const, tab: t, rev: t.rev, hidden: t.id !== on })),
   ];
-  const tabKey = (index: number) => (index < 8 && useBuildCapabilities.getState().app_window ? `${WINDOWS ? "Ctrl+" : "⌘"}${index + 2}` : null);
+  const tabKey = (index: number) => (index < 8 && ownsKeys() ? `${WINDOWS ? "Ctrl+" : "⌘"}${index + 2}` : null);
   const model = { tabs: ids.map((id, index) => ({ ...paneTabItem(id, s), shortcut: tabKey(offset + index) })), views, worktrees: on === FILES || on === CHANGES ? s.worktrees : null };
   docks[d] = { from, model };
 

@@ -45,6 +45,8 @@ function start(t: TestContext) {
     hash: () => "",
     pictures: () => true,
     copyPicture: async () => {},
+    ownWindow: () => false,
+    notices: () => false,
     full: () => {},
   };
   const bridge = createBridge(browser);

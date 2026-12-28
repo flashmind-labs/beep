@@ -1,25 +1,25 @@
 import { projectName } from "../../stores/project/projects-state.ts";
-import { MACHINES } from "../../stores/machines/machine-store.ts";
+import { ensureMac, MACHINES } from "../../stores/machines/machine-store.ts";
 import { renameProject } from "../../parts/project/rename.tsx";
 import { editProjectRemotes } from "../../parts/project/remotes.tsx";
 import { isMobile, onPhone } from "../../ui/platform.ts";
 // project/: the Projects page and one project's page (pull requests, issues,
 // runs, file sync, custom agents, the agent bar). Entry: this file's view.
 // The Projects page: drawing it, and the project rows Home lists.
-import { filterProjects, whereRows, forgeLinks, projectLine, REMOVE_PROJECT, type Project } from "../../stores/project/projects-state.ts";
+import { filterProjects, whereRows, forgeLinks, projectLine, REMOVE_PROJECT, type Project, type WhereRow } from "../../stores/project/projects-state.ts";
 import { overviewGroups, overviewSub } from "../../stores/project/overview-state.ts";
 import { openMenu, type MenuItem } from "../../ui/menu.tsx";
 import { openProjectMenu } from "./syncthing.ts";
 import { openProjectSkills } from "./project-skills.tsx";
 import { openProjectHarnesses } from "../../parts/project/project-harnesses.tsx";
-import { editorsFor } from "../../parts/project/editors.ts";
-import { ProjectEditors } from "../../parts/project/header-view.tsx";
+import { editorsFor, linkable, type RemoteFolder } from "../../parts/project/editors.ts";
+import { ProjectEditors, RemoteEditors } from "../../parts/project/header-view.tsx";
 import { type ReactNode } from "react";
 import { plural } from "../../ui/format.ts";
 import { NEW_WINDOW } from "../../stores/project/projectwindow.ts";
 import { localProjectId } from "../../stores/project/localid.ts";
 import { type CenterView, state, whereOf, homeDataChanged, projectLoaded, sessionsChanged } from "../../stores/center/state.ts";
-import { openUrl } from "../../ui/tauri.ts";
+import { openUrl, useBuildCapabilities } from "../../ui/tauri.ts";
 import { boxOf, currentLocation, drawPage, drawTop, go, windowAlone } from "../../parts/center/nav.ts";
 import { setProjectOnTop, openProjectWindow, removeProject } from "../../parts/project/projectops.ts";
 import { projectRows, noteRecent } from "../../stores/project/projectrows.ts";
@@ -147,6 +147,19 @@ function restoreScroll(el: HTMLElement) {
   }
 }
 
+/// The folders of `where` an editor on the user's own computer can open from a browser: those
+/// of machines other than the server, which runs no SSH.
+function remoteFolders(where: readonly WhereRow[]): RemoteFolder[] {
+  if (useBuildCapabilities.getState().app_window || isMobile()) return [];
+  // Which of them is the server comes first.
+  if (!MACHINES.mac) {
+    void ensureMac().then(() => projectLoaded.notify(), (error: unknown) => console.warn("this computer's state:", error));
+    return [];
+  }
+
+  return where.flatMap(r => !r.mac && r.folder && linkable(r.folder) ? [{ machine: r.id, name: r.name, folder: r.folder }] : []);
+}
+
 export const projectsView: CenterView<"projects"> = {
   title() {
     if (!state.picked) {
@@ -178,9 +191,12 @@ export const projectsView: CenterView<"projects"> = {
         tools.push(<Button key="connect-git" small onClick={() => editProjectRemotes(p, () => { whereDue.add(p.name); revalidate(p.name); })}>Add remote</Button>);
       }
 
-      const here = whereRows(p, whereOf(p.name) || null, MACHINES.mac?.id || null).find(r => r.mac && r.folder);
+      const where = whereRows(p, whereOf(p.name) || null, MACHINES.mac?.id || null);
+      const here = where.find(r => r.mac && r.folder);
       const editors = editorsFor(here?.folder, () => projectLoaded.notify());
       if (here?.folder && editors.length) tools.push(<ProjectEditors key="editors" editors={editors} folder={here.folder} />);
+      const remote = remoteFolders(where);
+      if (remote.length) tools.push(<RemoteEditors key="remote" folders={remote} />);
       // The rest goes in one menu, so the header keeps to a line.
       tools.push(<Button key="more" look="quiet" small title="More" aria-label="More" onClick={(event: React.MouseEvent) => {
         const project = (projectRows() || []).find(row => row.name === p.name) ?? p;

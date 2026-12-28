@@ -104,7 +104,7 @@ if (useBuildCapabilities.getState().app_window) {
     e.preventDefault();
     if (type === "mouseup" && !dialogOpen()) goHistory(e.button === 4);
   }, true);
-} else followTab();
+} else followTab(openNotified);
 mountUsage(onPhone() ? null : () => openSettings("usage"));
 
 function paletteScope(): ProjectPaletteScope<AgentRow> | null {
@@ -205,6 +205,12 @@ function onWindowKey(e: KeyboardEvent) {
     alone: windowAlone !== null,
   });
   if (!command) return;
+
+  // With no tab to close, a window of the app's own is the browser's to close.
+  if (command.kind === "close" && useBuildCapabilities.getState().own_window) {
+    if (closeFocusedTab()) e.preventDefault();
+    return;
+  }
 
   // A project terminal only takes the key when a project can provide its folder.
   if (command.kind === "project-terminal") {
@@ -310,6 +316,14 @@ async function openFound(later: Promise<CenterTarget | null>) {
   const found = await later;
   if (typeof found !== "object" || !found || !("agent" in found) || windowHistory.id !== stood) return;
   if (!windowAlone || opensHere({ view: "pane", arg: { agent: found.agent } })) showPending(found, null);
+}
+
+/// Shows what a click on a browser's notification is about.
+async function openNotified(target: CenterTarget) {
+  closeSettings();
+  const { pending, later } = await listedOnly(target);
+  if (pending) showPending(pending, null);
+  if (later) await openFound(later);
 }
 
 async function readOpening(): Promise<Opening> {

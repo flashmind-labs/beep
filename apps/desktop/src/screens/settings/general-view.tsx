@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { skillSync, projectSync, dockerContainers, toolUpdates, type SyncSettingKind } from "../../stores/settings/skill-sync.ts";
 import type { MacSettings } from "./settings.tsx";
@@ -7,6 +7,7 @@ import { SettingRow } from "./overview-view.tsx";
 import { WebSessions } from "./web-sessions.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 import { followWebProjects, setAutomatic, webProjects } from "../../stores/project/web-projects-state.ts";
+import { allowNotices } from "../../web/notices.ts";
 
 interface Props {
   settings: MacSettings; phone: boolean; busy: ReadonlySet<string>;
@@ -39,6 +40,23 @@ function AutoProjects() {
   </SettingRow>;
 }
 
+/// What the browser gives a page of `beep-web`: its notifications, and installing it.
+function BrowserRows() {
+  const capabilities = useBuildCapabilities();
+  const [permission, setPermission] = useState(() => capabilities.notices ? Notification.permission : "default");
+  const note = !window.isSecureContext ? "Needs HTTPS or localhost"
+    : !capabilities.notices ? "The browser shows no notifications"
+    : permission === "granted" ? "On, while a page of Beep is open"
+    : permission === "denied" ? "Blocked. Allow notifications for this site in the browser's site settings, then reload."
+    : "Shown once you allow them";
+  return <>
+    <SettingRow title="Browser notifications" note={note}>
+      {capabilities.notices && permission === "default" && <Button id="allowNotices" onClick={() => void allowNotices().then(setPermission, error => console.warn("notifications:", error))}>Allow…</Button>}
+    </SettingRow>
+    {!capabilities.own_window && <SettingRow title="Install as an app" note={window.isSecureContext ? "From the browser's menu or address bar: a window and icon of its own, a badge and more shortcuts" : "Needs HTTPS or localhost, as the badge does"}>{null}</SettingRow>}
+  </>;
+}
+
 export function GeneralView(p: Props) {
   const s = p.settings;
   const capabilities = useBuildCapabilities();
@@ -61,6 +79,7 @@ export function GeneralView(p: Props) {
       <SettingRow title="Pull request notifications" note={s.forge_notices ? "When someone asks for your review or assigns you a pull request or issue" : "Review requests and assignments only show on Home"}>
         <Switch id="forgeNotices" label="Pull request notifications" on={s.forge_notices} disabled={!idle} flip={() => p.forgeNotices(!s.forge_notices)} />
       </SettingRow>
+      {!capabilities.app_window && <BrowserRows />}
     </Group>
     <Group title="Sessions">
       <SyncPreference kind="docker" />

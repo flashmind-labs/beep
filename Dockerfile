@@ -168,6 +168,7 @@ COPY plugins/examples /src/plugins/examples
 COPY apps/desktop/build.mjs apps/desktop/build-plugins.mjs apps/desktop/tsconfig.json ./
 COPY apps/desktop/ghostty ghostty
 COPY apps/desktop/dist dist
+COPY apps/desktop/src-tauri/icons src-tauri/icons
 COPY apps/desktop/src src
 RUN npm run build
 

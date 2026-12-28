@@ -20,7 +20,7 @@ import { AMBIENT_MS } from "../../ui/active.ts";
 import { makeStartComposer } from "../session/start-composer.tsx";
 import { menuPlaceFor } from "../session/mentionmenu.ts";
 import { base, reason } from "../../ui/format.ts";
-import { invoke, listen, useBuildCapabilities } from "../../ui/tauri.ts";
+import { invoke, listen, useBuildCapabilities, ownsKeys } from "../../ui/tauri.ts";
 import type { Started } from "../../stores/agents/agents-state.ts";
 import type { AgentStarted } from "../../stores/agents/starting-state.ts";
 import { commandKey, isMobile, WINDOWS } from "../../ui/platform.ts";
@@ -143,7 +143,7 @@ function openStartMenu() {
   if (!agent) return openProjectHarnesses(p.name);
 
   const names = accountsOf(agent);
-  const tabbed = !useBuildCapabilities.getState().app_window;
+  const tabbed = !ownsKeys();
   // The start page's side pane, and the stash: a phone has its own tabs for one and nowhere to show the other.
   const more: MenuItem[] = isMobile() ? [] : [
     ...(barOnStart(p.name) ? [{ label: "Files", detail: tabbed ? undefined : WINDOWS ? "Ctrl+2" : "⌘2", on: showFiles }, { label: "New terminal", detail: tabbed ? undefined : WINDOWS ? "Ctrl+T" : "⌘T", on: () => newTerminal() }] : []),

@@ -63,6 +63,10 @@ export interface Browser {
   pictures(): boolean;
   /// Puts a PNG, as base64, on the clipboard.
   copyPicture(png: string): Promise<void>;
+  /// Whether the page has a window of its own, as the installed app does.
+  ownWindow(): boolean;
+  /// Whether the browser can show notifications.
+  notices(): boolean;
 }
 
 interface Call {
@@ -411,7 +415,9 @@ export function createBridge(browser: Browser) {
     if (name === "copy_diagram_image") return browser.copyPicture(String(args?.png)).then(() => null);
     // The server says what it can do; the browser adds what it can.
     if (name === "build_capabilities") {
-      return call(name, args).then(can => typeof can === "object" && can ? { ...can, image_clipboard: browser.pictures() } : can);
+      return call(name, args).then(can => typeof can === "object" && can
+        ? { ...can, image_clipboard: browser.pictures(), own_window: browser.ownWindow(), notices: browser.notices() }
+        : can);
     }
     if (name === "open_url") {
       const url = address(args?.url);
@@ -679,6 +685,8 @@ async function boot() {
     keep: hold,
     hash: tabHash,
     pictures: () => window.isSecureContext && typeof ClipboardItem === "function" && !!navigator.clipboard?.write,
+    ownWindow: () => matchMedia("(display-mode: standalone)").matches,
+    notices: () => window.isSecureContext && "Notification" in window && "serviceWorker" in navigator,
     copyPicture: png => {
       const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
       return navigator.clipboard.write([new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })]);

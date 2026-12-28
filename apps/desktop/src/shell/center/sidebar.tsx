@@ -31,7 +31,7 @@ import { SidebarShell, SidebarItem, SidebarGroup as SidebarGroupView, type SideF
 import { SidebarProjectRow } from "./sidebar-rows.tsx";
 import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
-import { useBuildCapabilities, hostName } from "../../ui/tauri.ts";
+import { useBuildCapabilities, hostName, ownsKeys } from "../../ui/tauri.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { SidebarMachine } from "../../screens/machines/sidebar-machine-view.tsx";
 import { jump } from "../../screens/center/home.tsx";
@@ -136,7 +136,7 @@ document.addEventListener("keydown", e => {
 export function drawSide() {
   const home = state.home, location = currentLocation()?.view;
   const links: SideLink[] = [
-    { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: useBuildCapabilities.getState().app_window ? shortcut("Ctrl+N", "⌘N") : undefined },
+    { svg: IC.write, label: "New conversation", count: 0, current: location === "pane" && AG.draft !== null, open: () => windowRequests.notify({ kind: "new-agent" }), shortcut: ownsKeys() ? shortcut("Ctrl+N", "⌘N") : undefined },
     { svg: IC.find, label: "Search", count: 0, className: "cc-search", open: openPalette, shortcut: shortcut("Ctrl+K", "⌘K") },
     { svg: IC.home, label: "Home", count: home?.needs_you.length ?? 0, current: location === "home", hot: true, open: () => go("home") },
   ];

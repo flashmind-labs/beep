@@ -9,7 +9,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use beep_app::{
-    App, Call, Capabilities, Dirs, HostEvent, HostFacts, OpenTarget, Parts, Ran, Reply, Running,
+    App, Buttons, Call, Capabilities, Dirs, HostEvent, HostFacts, Notice, OpenTarget, Parts, Ran,
+    Reply, Running,
     error::{DesktopError, Result as Answered},
 };
 use beep_node::{
@@ -509,10 +510,27 @@ pub(crate) fn answer_events(
     Ok(())
 }
 
+/// What a page shows of `notice`. Of its buttons a browser has Allow and Deny only: no
+/// command does what Update does.
+fn noticed(notice: &Notice) -> Value {
+    let answer = notice
+        .buttons
+        .as_ref()
+        .filter(|buttons| matches!(buttons, Buttons::Answer(_)));
+
+    json!({
+        "id": notice.id(),
+        "title": notice.title,
+        "body": notice.body,
+        "target": notice.target,
+        "buttons": answer.map(Buttons::titles),
+    })
+}
+
 /// Hands a saved file or a link to the page that asked for it, and says to any other caller
 /// that waits that the web cannot do what it asked: nothing is opened on the server.
-/// Of the list of what waits, the pages hear how long it is; notifications and opening the
-/// center are dropped.
+/// Of the list of what waits, the pages hear how long it is. Every page hears a notification,
+/// which its browser shows once. Opening the center is dropped.
 fn answer(event: HostEvent, to: Option<&ToPage>) {
     let (done, answer) = match event {
         HostEvent::Open {
@@ -535,7 +553,15 @@ fn answer(event: HostEvent, to: Option<&ToPage>) {
             }
             return;
         }
-        HostEvent::Notify(_) | HostEvent::OpenCenter(_) => return,
+        HostEvent::Notify(notice) => {
+            if let Some(to) = to
+                && let Err(e) = to.app.emit("web-notice", noticed(&notice))
+            {
+                log::debug!("telling the pages of a notification: {e}");
+            }
+            return;
+        }
+        HostEvent::OpenCenter(_) => return,
         // The type may gain variants: a new one that waits hears nothing and fails.
         _ => {
             log::warn!("the web does not know what the backend asked of it");

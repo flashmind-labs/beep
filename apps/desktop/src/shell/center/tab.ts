@@ -7,6 +7,8 @@ import { homeDataChanged, state } from "../../stores/center/state.ts";
 import { aloneProject, currentLocation, goHistory, headWanted, windowAlone } from "../../parts/center/nav.ts";
 import { mainTarget } from "../../stores/project/projectwindow.ts";
 import { keepPlace } from "../../web/window.ts";
+import { followNotices } from "../../web/notices.ts";
+import type { CenterTarget } from "../../stores/project/projectwindow.ts";
 import { listen } from "../../ui/tauri.ts";
 import { closeTop } from "./mobile.tsx";
 import { projectRows } from "../../stores/project/projectrows.ts";
@@ -29,8 +31,19 @@ function shown() {
 /// reads no Home.
 let told: number | null = null;
 
+/// The count on the installed app's icon.
+let badged: number | null = null;
+
+function badge(waiting: number) {
+  // Only a secure context has a badge, and not every browser.
+  if (waiting === badged || !("setAppBadge" in navigator)) return;
+  badged = waiting;
+  void (waiting ? navigator.setAppBadge(waiting) : navigator.clearAppBadge()).catch((error: unknown) => console.warn("badge:", error));
+}
+
 function title() {
   const waiting = told ?? state.home?.needs_you.length ?? 0;
+  badge(waiting);
   document.title = [waiting ? `(${waiting}) ` : "", shown(), shown() ? " - " : "", "Beep"].join("");
 }
 
@@ -189,7 +202,7 @@ function followHistory() {
   });
 }
 
-export function followTab() {
+export function followTab(openNotified: (target: CenterTarget) => unknown) {
   // The styles of what only a browser tab shows go by this.
   document.documentElement.toggleAttribute("data-tab", true);
   followHistory();
@@ -207,4 +220,5 @@ export function followTab() {
     told = payload;
     title();
   });
+  followNotices(openNotified);
 }
