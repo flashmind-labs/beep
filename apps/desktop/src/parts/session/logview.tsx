@@ -45,7 +45,7 @@ import { modelLabel } from "../../stores/agents/agentpick.ts";
 import { knownModels, modelsOn } from "../../stores/agents/model-store.ts";
 import { drawModes } from "./modepill.tsx";
 import { backgroundedEntry, drawTasks } from "./tasks.tsx";
-import { runs } from "../../stores/agents/transcript-cache-state.ts";
+import { runs, transcriptKey, transcripts } from "../../stores/agents/transcript-cache-state.ts";
 import { COMPACTING, waitLine, type BackgroundWork } from "../../stores/agents/waiting-state.ts";
 import { drawQueue, sendPrompt } from "./messages.ts";
 import { questionKey } from "./open-state.ts";
@@ -60,7 +60,6 @@ import { baseName } from "../../stores/agentpane/media-state.ts";
 import { sessionLog, turnStats, type ActivityLog, type Step } from "../../stores/agents/activity-log-state.ts";
 import { isManagerChat } from "../../stores/agents/assistant-state.ts";
 import { followsOpen, OFFLINE, openAt, opening, openedChanged, watchRunning } from "../../stores/agents/opened-state.ts";
-import { transcriptKey } from "../../stores/agents/transcript-cache-state.ts";
 import { argText, beepToolCall, commandText, isCommandCall, runsInBackground } from "../../stores/agents/tool-details-state.ts";
 import { state } from "../../stores/center/state.ts";
 import { projectOf } from "../../stores/agents/running-state.ts";
@@ -304,12 +303,17 @@ const toolStarts = new Map<string, number>();
 /// A command in the background runs on after its turn ended.
 const callLive = (status: string, at: number) => status === "in_progress" && backgroundedEntry(at) || callRuns(status, at);
 
+/// Whether the follow of the open session carries the call at `at`: it takes none from before
+/// where its window starts.
+const inWindow = (at: number) => at >= (AG.open ? transcripts.peek(transcriptKey(AG.open))?.cursor.start ?? 0 : 0);
+
 /// The call at `at` shows open or not. Open and cut, its body is read; while it runs, the follow
-/// carries it instead, and a polled session reads what there is. One that failed waits for Retry.
+/// carries it instead, and a polled session or one past the follow's window reads what there is.
+/// One that failed waits for Retry.
 function showsBody(en: AgentEntry, at: number, open: boolean, live: boolean) {
   if (!open || !live) watchRunning(at, false);
   if (!open || !en.tool?.omitted) return;
-  if (live) {
+  if (live && inWindow(at)) {
     watchRunning(at, true);
     // The set is sent again once a lost link is back.
     if (AG.link.lost || followsOpen()) return;

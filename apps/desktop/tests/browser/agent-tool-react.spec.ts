@@ -83,10 +83,10 @@ test("a row sent without its body reads it once opened, and a running one is fol
       if (command !== "agent_follow") return invoke<T>(command, args);
       const channel = args.onEvent as { onmessage(value: unknown): void };
       const base = await invoke<Record<string, unknown>>("agent_view", { session: args.session });
-      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 0, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
+      channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 2, next: entries.length, fingerprint: "slim" }, page: { ...base, session: { ...(base.session as object), status: "working" }, entries, earlier: 0 }, modes: null, tasks: [] });
       return new Promise<never>((_, reject) => { Reflect.set(window, "dropFollow", () => reject(new Error("link dropped"))); });
     };
-  }, [{ kind: "user", text: "Check" }, tool("Read notes.md [completed]", 7, "Read"), tool("cargo test [completed]", 9, "Bash"), tool("sleep 60 [in_progress]", 11, "Bash")]);
+  }, [{ kind: "user", text: "Check" }, tool("Read notes.md [in_progress]", 7, "Read"), tool("cargo test [completed]", 9, "Bash"), tool("sleep 60 [in_progress]", 11, "Bash")]);
   await openExample(page);
   const calls = (command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
   const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
@@ -101,6 +101,8 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await page.evaluate(() => window.__navigation.release("agent_open"));
   await expect(row(1).locator(".out")).toContainText("first line of notes");
   await expect(row(1)).toHaveAttribute("aria-expanded", "true");
+  // It runs from before where the follow's window starts, which carries no body of it.
+  expect(await calls("agent_open_running")).toEqual([]);
   expect(await calls("agent_open")).toEqual([expect.objectContaining({ session: "notice-one", at: 1, row: { kind: "call", call: 7 } })]);
   await row(1).press("Enter");
   await expect(row(1)).toHaveAttribute("aria-expanded", "false");
