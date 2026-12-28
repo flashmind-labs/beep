@@ -42,8 +42,6 @@ serde_json.workspace = true
 strum.workspace = true
 tauri = { workspace = true, features = ["wry", "dynamic-acl", "tray-icon", "macos-private-api", "compression"] }
 tauri-plugin-opener.workspace = true
-tempfile.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tracing-appender.workspace = true
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "env-filter", "tracing-log", "smallvec"] }
@@ -63,7 +61,6 @@ tauri = { workspace = true, features = ["test"] }
 arboard = { workspace = true }
 beep-mesh = { workspace = true, features = ["thumbs"] }
 beep-node = { workspace = true, features = ["host"] }
-beep-plugins.workspace = true
 bytes.workspace = true
 # The app data folder before Tauri starts, as Tauri finds it.
 dirs.workspace = true

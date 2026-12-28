@@ -12,6 +12,7 @@ use crate::event::Mailbox;
 use crate::event::UiEvent;
 use crate::ident::PluginId;
 use crate::instance::InstanceBatch;
+use crate::net::Reach;
 use crate::sandbox::{Sandbox, SandboxError};
 use crate::tool::ToolCall;
 use crate::topic::{Delivery, Topic};
@@ -47,13 +48,20 @@ pub(crate) enum Event {
     },
     /// An update from the page.
     Publish(Delivery),
-    /// What changed about the slots on the page.
-    Instances(InstanceBatch),
-    /// A window showed or hid.
+    /// What changed about the slots on one view.
+    Instances {
+        view: String,
+        batch: InstanceBatch,
+    },
+    /// A view showed or hid.
     Visible {
-        window: String,
+        view: String,
         visible: bool,
     },
+    /// The views that are visible, all of them.
+    Looking(Vec<String>),
+    /// A view is gone for good.
+    Closed(String),
     /// The user used a control a plugin drew.
     Ui(UiEvent),
     /// A coding agent called a tool of a plugin.
@@ -65,7 +73,7 @@ pub(crate) enum Event {
 }
 
 /// One plugin's thread: render, wait for the next timer or a wake, fire.
-/// While no window is visible it renders nothing, fires no timers and takes
+/// While no view is visible it renders nothing, fires no timers and takes
 /// no updates, and blocks until it is woken.
 pub(crate) struct PluginJob {
     pub(crate) dir: PathBuf,
@@ -74,8 +82,9 @@ pub(crate) struct PluginJob {
     pub(crate) events: Sender<Event>,
     pub(crate) wake: Weak<SyncSender<()>>,
     pub(crate) mailbox: Arc<Mailbox>,
-    /// Set by the supervisor while no window is visible.
+    /// Set by the supervisor while no view is visible.
     pub(crate) hidden: Arc<AtomicBool>,
+    pub(crate) net: Reach,
 }
 
 impl PluginJob {
@@ -88,7 +97,8 @@ impl PluginJob {
                 let _ = wake.try_send(());
             }
         });
-        let mut sandbox = match Sandbox::load_with_net(&self.dir, Instant::now(), deliver) {
+        let mut sandbox = match Sandbox::load_with_net(&self.dir, Instant::now(), self.net, deliver)
+        {
             Ok(sandbox) => sandbox,
             Err(error) => return self.fail(&error),
         };

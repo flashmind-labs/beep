@@ -70,7 +70,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     option_taps: false,
     native_files: false,
     syncthing: false,
-    plugins: false,
+    plugins: true,
     forwards: false,
     app_window: false,
     own_window: false,
@@ -168,6 +168,8 @@ pub fn run(name: &str, call: Call) -> Ran {
     }
 
     match name {
+        // The pages the hub says are looked at count, not what a page says of itself.
+        "plugins_visible" => Ran::Now(Ok(Reply::Json(RawValue::NULL.to_owned()))),
         // It would listen on the server.
         "machine_forward_port" if !CAPABILITIES.forwards => refused(UNAVAILABLE),
         // Saves are downloads: no folder of the server is one to pick.
@@ -436,8 +438,10 @@ pub(crate) async fn start(
         extra: Vec::new(),
         always_lent: true,
         log_dir: Some(log_dir),
+        server: true,
     };
     let running = beep_app::start(&app, parts).await?;
+    pause_unseen_plugins(&app, looking.subscribe());
     crate::auto_add::start(&app, &config.data);
     let backend = Backend {
         app,
@@ -448,6 +452,22 @@ pub(crate) async fn start(
     };
 
     Ok((backend, running, asked))
+}
+
+/// Plugins draw while a page is looked at, as the hub knows it: a page that lost its
+/// connection cannot say so itself.
+fn pause_unseen_plugins(app: &App, mut looked_at: watch::Receiver<Vec<String>>) {
+    let Some(plugins) = app.try_state::<beep_plugins::Host>() else {
+        return;
+    };
+    tokio::spawn(async move {
+        loop {
+            plugins.set_looking(watched::read_and_update(&mut looked_at, Clone::clone));
+            if looked_at.changed().await.is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// What it takes to hand something to the page that asked.

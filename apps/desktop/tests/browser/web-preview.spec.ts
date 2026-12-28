@@ -118,6 +118,7 @@ const HARMLESS = new Set(`agent_artifact agent_artifacts_present agent_file_hash
 agent_page_files agent_places agent_session_find agent_sessions agent_start agent_tree agent_worktrees
 build_capabilities center_cached center_home center_keep_pages device_hosts device_platforms git_items
 list_credentials list_machines log_webview mac_control mesh_topics mesh_watch notes_list outbox_list
+plugins_instances plugins_placements plugins_publish plugins_status plugins_visible plugins_wanted
 project_groups project_sync projects_on_top projects_sessions save_machine_log session_folder_here
 session_moves team_invites terminals_all terminals_for_session transcript_kept ui_storage_all
 ui_storage_set usage_get view_memory_all view_memory_set`.split(/\s+/));

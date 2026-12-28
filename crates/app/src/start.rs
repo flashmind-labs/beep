@@ -1,6 +1,8 @@
 //! Building every shared state and task, in order, for both hosts, and stopping them.
 //! Entry points: `prepare`, `start`, `closed`.
 
+#[cfg(desktop)]
+use crate::plugins;
 use crate::{
     App, Capabilities, State, agents,
     beep::{
@@ -44,6 +46,10 @@ pub struct Parts {
     /// The folder of the host's own log, which the embedded node logs to and a problem
     /// report reads.
     pub log_dir: Option<PathBuf>,
+    /// This host is a server that pages reach: its plugins get no development folder, and
+    /// their requests reach public addresses only.
+    #[cfg(desktop)]
+    pub server: bool,
 }
 
 /// The shared part of the app while it runs.
@@ -292,6 +298,9 @@ pub async fn start(app: &App, parts: Parts) -> anyhow::Result<Running> {
     app.state::<machines::this_mac::Machine>()
         .sync(&app.state::<Prefs>());
 
+    #[cfg(desktop)]
+    plugins::start(app, &dir, parts.server).await;
+
     // Messages kept from the last run go once their machines answer.
     agents::outbox::resume(app);
     // Starts kept from the last run go once their machines are online.
@@ -331,6 +340,10 @@ pub fn closed(app: &App, label: &str) {
     left(app, label);
     app.close_view(label);
 
+    #[cfg(desktop)]
+    if let Some(plugins) = app.try_state::<beep_plugins::Host>() {
+        plugins.close_view(label);
+    }
     if let Some(shown) = app.try_state::<agents::kept_transcripts::AgentsShown>() {
         shown.clear(label);
     }

@@ -16,6 +16,7 @@ pub mod notices;
 pub(crate) mod palette;
 pub mod palette_store;
 pub mod platform;
+mod plugins;
 pub(crate) mod projects;
 mod report;
 /// The commands on projects and their checkouts, for a host's own callers that have no window.

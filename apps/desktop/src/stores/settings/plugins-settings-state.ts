@@ -63,10 +63,10 @@ export function sourceLabel(source: PluginSource): string {
   }
 }
 
-/// Where a consent sheet says the plugin comes from.
-export function sourceSentence(source: PluginSource): string {
+/// Where a consent sheet says the plugin comes from, `host` the computer that has its folder.
+export function sourceSentence(source: PluginSource, host: string): string {
   switch (source.kind) {
-    case "local": return "From a folder on this computer";
+    case "local": return `From a folder on ${host}`;
     case "dev": return "From the development plugins folder";
     case "builtin": return "Ships with Beep";
     case "git": {

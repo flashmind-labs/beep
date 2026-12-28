@@ -1,6 +1,6 @@
 use std::process::Command;
 
-use beep_plugins::{Handler, Placement, Policy, PreviewKind, Topic};
+use beep_plugins::{Handler, Placement, Policy, PreviewKind, Reach, Topic};
 
 use super::*;
 
@@ -70,7 +70,14 @@ struct Setup {
 
 fn setup() -> Setup {
     let plugins = tempfile::tempdir().unwrap();
-    let host = Host::start(plugins.path().to_path_buf(), Quiet, Policy::Managed, &[]).unwrap();
+    let host = Host::start(
+        plugins.path().to_path_buf(),
+        Quiet,
+        Policy::Managed,
+        &[],
+        Reach::Any,
+    )
+    .unwrap();
 
     Setup {
         _plugins: plugins,

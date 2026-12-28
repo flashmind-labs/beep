@@ -8,7 +8,10 @@ mod event;
 mod notice;
 mod view;
 
+#[cfg(desktop)]
+pub(crate) use app::WeakApp;
 pub use app::{App, Capabilities, Dirs, HostFacts, State};
+pub(crate) use call::Raw;
 pub use call::{Call, FromCall, Reply};
 pub use channel::{Body, Channel, ChannelMaker};
 pub use event::{Answer, HostEvent, OpenTarget};

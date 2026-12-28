@@ -169,8 +169,8 @@ pub struct InstanceRef {
     pub key: InstanceKey,
 }
 
-/// What changed on the page since the last batch. `reset` says the page
-/// started over, so everything the host held is gone first.
+/// What changed on a page since its last batch. `reset` says the page
+/// started over, so everything the host held for it is gone first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceBatch {
     #[serde(default)]
@@ -194,35 +194,70 @@ impl InstanceBatch {
     }
 }
 
-/// The instances on the page now, as the batches built them.
+/// Tells instances apart: a slot and the key of one place of it.
+type Place = (Slot, InstanceKey);
+
+/// What one view reported, each instance with the number of the batch that reported it.
+type Reported = BTreeMap<Place, (u64, SlotContext)>;
+
+/// The instances on the views now, as their batches built them.
 #[derive(Debug, Default)]
 pub(crate) struct Instances {
-    live: BTreeMap<(Slot, InstanceKey), SlotContext>,
+    views: BTreeMap<String, Reported>,
+    batches: u64,
+    /// All views together. Where two name one instance, the later report holds.
+    live: BTreeMap<Place, SlotContext>,
 }
 
 impl Instances {
-    /// Applies a checked batch. Returns whether the set changed. An instance
-    /// of a slot that already holds the most is dropped, unless it replaces one.
-    pub(crate) fn apply(&mut self, batch: InstanceBatch) -> bool {
-        let before = self.live.clone();
+    /// Applies a checked batch of `view`. Returns whether the set changed. An
+    /// instance of a slot that already holds the most is dropped, unless it
+    /// replaces one.
+    pub(crate) fn apply(&mut self, view: &str, batch: InstanceBatch) -> bool {
+        self.batches += 1;
+        let held = self.views.entry(view.to_owned()).or_default();
 
         if batch.reset {
-            self.live.clear();
+            held.clear();
         }
         for gone in batch.gone {
-            self.live.remove(&(gone.slot, gone.key));
+            held.remove(&(gone.slot, gone.key));
         }
         for instance in batch.shown {
             let id = (instance.context.slot(), instance.key);
-            let held = self.live.keys().filter(|(slot, _)| *slot == id.0).count();
-            if held >= MAX_INSTANCES_PER_SLOT && !self.live.contains_key(&id) {
+            let count = held.keys().filter(|(slot, _)| *slot == id.0).count();
+            if count >= MAX_INSTANCES_PER_SLOT && !held.contains_key(&id) {
                 log::warn!("too many {} instances, dropped one", id.0);
                 continue;
             }
-            self.live.insert(id, instance.context);
+            held.insert(id, (self.batches, instance.context));
         }
 
-        self.live != before
+        self.join()
+    }
+
+    /// Forgets `view`. Returns whether the set changed.
+    pub(crate) fn close(&mut self, view: &str) -> bool {
+        self.views.remove(view).is_some() && self.join()
+    }
+
+    /// Makes `live` of the views. Returns whether it changed.
+    fn join(&mut self) -> bool {
+        let mut latest = BTreeMap::new();
+        for (id, (batch, context)) in self.views.values().flatten() {
+            let held = latest.entry(id).or_insert((batch, context));
+            if batch > held.0 {
+                *held = (batch, context);
+            }
+        }
+        let live = latest
+            .into_iter()
+            .map(|(id, (_, context))| (id.clone(), context.clone()))
+            .collect();
+        let changed = self.live != live;
+        self.live = live;
+
+        changed
     }
 
     /// Whether the page shows any instance of `slot` visible to `plugin`.

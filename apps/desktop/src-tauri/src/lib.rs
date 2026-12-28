@@ -9,7 +9,6 @@ mod host;
 mod machines;
 mod navigation;
 mod platform;
-mod plugins;
 mod quit;
 #[cfg(test)]
 #[path = "../../../../crates/app/src/tests/scratch_home.rs"]
@@ -269,36 +268,6 @@ pub fn run() {
             platform::metrics::desktop_timings,
             platform::metrics::desktop_trace_enabled,
             platform::metrics::desktop_ui_metrics,
-            plugins::command::plugins_placements,
-            plugins::command::plugins_publish,
-            plugins::command::plugins_instances,
-            plugins::command::plugins_event,
-            plugins::command::plugins_wanted,
-            plugins::command::plugins_asset,
-            plugins::command::plugins_visible,
-            plugins::command::plugins_status,
-            #[cfg(desktop)]
-            plugins::manage::plugins_enable,
-            #[cfg(desktop)]
-            plugins::manage::plugins_review,
-            #[cfg(desktop)]
-            plugins::manage::plugins_allow,
-            #[cfg(desktop)]
-            plugins::manage::plugins_remove,
-            #[cfg(desktop)]
-            plugins::manage::plugins_stage_git,
-            #[cfg(desktop)]
-            plugins::manage::plugins_stage_folder,
-            #[cfg(desktop)]
-            plugins::manage::plugins_check_update,
-            #[cfg(desktop)]
-            plugins::manage::plugins_stage_update,
-            #[cfg(desktop)]
-            plugins::manage::plugins_confirm,
-            #[cfg(desktop)]
-            plugins::manage::plugins_cancel,
-            #[cfg(desktop)]
-            plugins::manage::plugins_open_folder,
             #[cfg(desktop)]
             chat::voice::voice_settings_get,
             #[cfg(desktop)]
@@ -454,6 +423,8 @@ fn setup(
 
     let parts = beep_app::Parts {
         name: "desktop",
+        #[cfg(desktop)]
+        server: false,
         version: env!("CARGO_PKG_VERSION"),
         capabilities: bar::app::capabilities(),
         preview_origin: navigation::preview_origin!().to_owned(),
@@ -502,15 +473,6 @@ fn setup(
         &app.state::<chat::mic_media::SystemMic>(),
         handle.clone(),
     ));
-    #[cfg(desktop)]
-    app.manage(plugins::Installer::new());
-    #[cfg(desktop)]
-    match plugins::start(&handle, &dir) {
-        Ok(host) => {
-            app.manage(host);
-        }
-        Err(e) => log::warn!("plugins unavailable: {e}"),
-    }
     #[cfg(not(mobile))]
     app.manage(platform::update::Updates::default());
     app.manage(center::Pending::default());
@@ -545,11 +507,6 @@ fn setup(
     app.manage(running);
 
     tauri::async_runtime::spawn(platform::update::follow(handle.clone()));
-    // Plugins follow the mesh topics they want, and the host hears the updates from here.
-    #[cfg(desktop)]
-    if app.try_state::<beep_plugins::Host>().is_some() {
-        tauri::async_runtime::spawn(plugins::follow_topics(handle.clone()));
-    }
     #[cfg(desktop)]
     tauri::async_runtime::spawn(tray::follow_update(handle.clone()));
     #[cfg(desktop)]

@@ -136,13 +136,23 @@ fn host_fetches_allowlisted_loopback_and_blocks_disallowed_hosts() {
     .unwrap();
 
     let (tx, rx) = mpsc::channel();
-    let host = Host::start(root.path().to_path_buf(), Capture(tx), Policy::Dev, &[]).unwrap();
+    let host = Host::start(
+        root.path().to_path_buf(),
+        Capture(tx),
+        Policy::Dev,
+        &[],
+        Reach::Any,
+    )
+    .unwrap();
     host.set_visible("main", true);
-    host.set_instances(InstanceBatch {
-        reset: true,
-        shown: vec![composer()],
-        gone: Vec::new(),
-    })
+    host.set_instances(
+        "main",
+        InstanceBatch {
+            reset: true,
+            shown: vec![composer()],
+            gone: Vec::new(),
+        },
+    )
     .unwrap();
 
     let rendered = wait_for_text(&rx, "done:");
@@ -178,7 +188,14 @@ fn adding_a_new_net_host_requires_reapproval_and_shows_in_preview() {
     };
 
     let (tx, _rx) = mpsc::channel();
-    let host = Host::start(root.path().to_path_buf(), Capture(tx), Policy::Managed, &[]).unwrap();
+    let host = Host::start(
+        root.path().to_path_buf(),
+        Capture(tx),
+        Policy::Managed,
+        &[],
+        Reach::Any,
+    )
+    .unwrap();
 
     write_pkg(staged.path(), r#""api.one.example""#, "0.1.0");
     let first = host.preview_install(staged.path(), &Origin::Local).unwrap();

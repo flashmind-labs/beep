@@ -4,8 +4,8 @@ use crate::{
     agents,
     error::DesktopError,
     fleet, home,
-    host::{App, Call, FromCall, Reply},
-    machines, notes, palette, projects, report, settings, start, store, usage,
+    host::{App, Call, FromCall, Raw, Reply},
+    machines, notes, palette, plugins, projects, report, settings, start, store, usage,
 };
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -29,6 +29,15 @@ impl<T: Serialize, E: Serialize> Answer<Result<T, E>> {
     fn reply(self) -> Result<Reply, Value> {
         match self.0 {
             Ok(value) => json(value).map(Reply::Json),
+            Err(error) => Err(refusal(error)?),
+        }
+    }
+}
+
+impl<E: Serialize> Answer<Result<Raw, E>> {
+    fn reply(self) -> Result<Reply, Value> {
+        match self.0 {
+            Ok(Raw(bytes)) => Ok(Reply::Raw(bytes)),
             Err(error) => Err(refusal(error)?),
         }
     }
@@ -471,6 +480,36 @@ commands! {
     palette::lists::center_palette_index(app, cache),
     palette::lists::center_palette_refresh(app) async,
     usage::usage_get(fleet, voice, refresh) async,
+    plugins::command::plugins_placements(app),
+    plugins::command::plugins_publish(app, update),
+    plugins::command::plugins_instances(app, view, batch),
+    plugins::command::plugins_event(app, event),
+    plugins::command::plugins_wanted(app),
+    plugins::command::plugins_asset(app, hash),
+    plugins::command::plugins_visible(app, view, visible),
+    plugins::command::plugins_status(app),
+    #[cfg(desktop)]
+    plugins::manage::plugins_enable(app, id, enabled) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_review(app, id) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_allow(app, id) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_remove(app, id) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_stage_git(app, installer, repository, reference, folder) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_stage_folder(app, folder) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_check_update(app, installer, id) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_stage_update(app, installer, id) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_confirm(app, stage) async,
+    #[cfg(desktop)]
+    plugins::manage::plugins_cancel(installer, stage),
+    #[cfg(desktop)]
+    plugins::manage::plugins_open_folder(app),
     start::build_capabilities(capabilities),
     report::report_collect(fleet, machine, origin, period) async,
     report::report_send(fleet, draft, text) async,

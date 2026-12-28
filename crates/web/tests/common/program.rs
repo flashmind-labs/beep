@@ -143,6 +143,8 @@ pub fn program(folders: &Folders, udp: SocketAddr) -> Command {
         .env("BEEP_WEB_ASSETS", root.join("assets"))
         .env("BEEP_WEB_NAME", NAME)
         .env("BEEP_WEB_PROJECTS", root.join("home"))
+        // A server does not read it: plugins of this folder would run unasked.
+        .env("BEEP_PLUGINS_DIR", root.join("dev-plugins"))
         .env("BEEP_TEST_BIND", udp.to_string())
         .env("BEEP_TEST_NO_INSTALLS", "1")
         // Its node waits little and downloads nothing.

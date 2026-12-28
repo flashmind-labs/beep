@@ -20,6 +20,7 @@ use crate::job::{Event, PluginJob};
 use crate::lock::locked;
 use crate::managed::{Managed, Origin, Policy, Record, Verdict};
 use crate::manifest::{Activation, Manifest};
+use crate::net::Reach;
 use crate::state::PluginState;
 use crate::status::{Info, Lifecycle, PluginStatus, Registry};
 use crate::store::DATA_DIR;
@@ -95,7 +96,8 @@ impl Host {
     /// Loads every plugin under `dir` (created if missing), watches it, and reports to
     /// `handler` what is shown and which topics the plugins follow. Plugins that start
     /// at launch are running when it returns; the others wait for their activation.
-    /// Plugins stay paused until a window reports that it is visible. `policy` says
+    /// Plugins stay paused until a view reports that it is visible. `net` says which
+    /// addresses their requests may reach. `policy` says
     /// whether a plugin with no record runs. `builtins` ship with the app: they are
     /// installed and allowed here (not under `Policy::Dev`) and cannot be removed.
     pub fn start(
@@ -103,6 +105,7 @@ impl Host {
         handler: impl Handler,
         policy: Policy,
         builtins: &[Builtin],
+        net: Reach,
     ) -> Result<Host, HostError> {
         let folder = |source| HostError::Folder {
             path: dir.clone(),
@@ -138,6 +141,7 @@ impl Host {
             events.clone(),
             Arc::new(handler),
             Arc::clone(&published),
+            net,
         );
         let (ready, loaded) = mpsc::channel();
         let handle = thread::Builder::new()
@@ -192,14 +196,24 @@ impl Host {
         Ok(())
     }
 
-    /// Says whether the window with this label is visible. While no window is,
+    /// Says whether view `view`, a window or a page, is visible. While none is,
     /// plugins draw nothing: their timers wait and updates pile up, the newest
     /// of each topic kept. When one shows, overdue timers fire once each.
-    pub fn set_visible(&self, window: &str, visible: bool) {
+    pub fn set_visible(&self, view: &str, visible: bool) {
         let _ = self.events.send(Event::Visible {
-            window: window.to_owned(),
+            view: view.to_owned(),
             visible,
         });
+    }
+
+    /// `set_visible` for a host that knows all the visible views: `views` and no other.
+    pub fn set_looking(&self, views: Vec<String>) {
+        let _ = self.events.send(Event::Looking(views));
+    }
+
+    /// Forgets a view that is gone for good: its slots and whether it was visible.
+    pub fn close_view(&self, view: &str) {
+        let _ = self.events.send(Event::Closed(view.to_owned()));
     }
 
     /// The folder plugins are installed in.
@@ -335,11 +349,15 @@ impl Host {
         }
     }
 
-    /// Tells the plugins which slots are on the page now and with what context.
-    /// The page sends what changed since its last batch.
-    pub fn set_instances(&self, batch: InstanceBatch) -> Result<(), InstanceError> {
+    /// Tells the plugins which slots are on view `view` now and with what context.
+    /// Its page sends what changed since its last batch; a `reset` clears its own
+    /// slots only.
+    pub fn set_instances(&self, view: &str, batch: InstanceBatch) -> Result<(), InstanceError> {
         batch.check()?;
-        let _ = self.events.send(Event::Instances(batch));
+        let _ = self.events.send(Event::Instances {
+            view: view.to_owned(),
+            batch,
+        });
 
         Ok(())
     }
@@ -517,10 +535,11 @@ struct Supervisor {
     wanted: BTreeMap<PluginId, Wanted>,
     /// The latest update of each `ui.*` topic.
     local: HashMap<Topic, Delivery>,
-    /// The slots on the page now.
+    /// The slots on the views now.
     instances: Instances,
-    /// The windows that are visible now.
-    windows: BTreeSet<String>,
+    /// The views that are visible now.
+    visible: BTreeSet<String>,
+    net: Reach,
     handler: Shared,
     generation: u64,
     /// The statuses last reported to the handler, without their costs.
@@ -534,6 +553,7 @@ impl Supervisor {
         events: Sender<Event>,
         handler: Shared,
         published: Arc<Published>,
+        net: Reach,
     ) -> Self {
         Self {
             dir,
@@ -547,7 +567,8 @@ impl Supervisor {
             wanted: BTreeMap::new(),
             local: HashMap::new(),
             instances: Instances::default(),
-            windows: BTreeSet::new(),
+            visible: BTreeSet::new(),
+            net,
             handler,
             generation: 0,
             reported: Vec::new(),
@@ -619,8 +640,27 @@ impl Supervisor {
                 reason,
             } => self.note_stopped(&id, generation, reason),
             Event::Publish(delivery) => self.route(delivery),
-            Event::Instances(batch) => self.note_instances(batch),
-            Event::Visible { window, visible } => self.note_visible(window, visible),
+            Event::Instances { view, batch } => {
+                let changed = self.instances.apply(&view, batch);
+                self.note_instances(changed);
+            }
+            Event::Visible { view, visible } => {
+                let mut now = self.visible.clone();
+                if visible {
+                    now.insert(view);
+                } else {
+                    now.remove(&view);
+                }
+                self.note_visible(now);
+            }
+            Event::Looking(views) => self.note_visible(views.into_iter().collect()),
+            Event::Closed(view) => {
+                let changed = self.instances.close(&view);
+                self.note_instances(changed);
+                let mut now = self.visible.clone();
+                now.remove(&view);
+                self.note_visible(now);
+            }
             Event::Ui(event) => self.route_ui(event),
             Event::Tool { id, call } => self.route_tool(&id, call),
         }
@@ -760,9 +800,9 @@ impl Supervisor {
         }
     }
 
-    /// Gives every running plugin the instances on the page when they changed.
-    fn note_instances(&mut self, batch: InstanceBatch) {
-        if !self.instances.apply(batch) {
+    /// Gives every running plugin the instances on the views when they changed.
+    fn note_instances(&mut self, changed: bool) {
+        if !changed {
             return;
         }
 
@@ -772,16 +812,12 @@ impl Supervisor {
         }
     }
 
-    /// Pauses every plugin when the last visible window hides, and resumes them
+    /// Pauses every plugin when the last visible view hides, and resumes them
     /// when one shows.
-    fn note_visible(&mut self, window: String, visible: bool) {
-        let before = !self.windows.is_empty();
-        if visible {
-            self.windows.insert(window);
-        } else {
-            self.windows.remove(&window);
-        }
-        let now = !self.windows.is_empty();
+    fn note_visible(&mut self, visible: BTreeSet<String>) {
+        let before = !self.visible.is_empty();
+        self.visible = visible;
+        let now = !self.visible.is_empty();
         if now == before {
             return;
         }
@@ -800,7 +836,7 @@ impl Supervisor {
     /// its state.
     fn route_tool(&mut self, id: &PluginId, call: ToolCall) {
         let state = locked(&self.published.registry).state(id);
-        if state == Some(PluginState::Waiting) && !self.windows.is_empty() {
+        if state == Some(PluginState::Waiting) && !self.visible.is_empty() {
             self.start_plugin(id);
         }
 
@@ -992,7 +1028,7 @@ impl Supervisor {
         let wake = Arc::new(wake);
         let mailbox = Arc::new(Mailbox::default());
         mailbox.set_instances(self.instances.list_for(id));
-        let hidden = Arc::new(AtomicBool::new(self.windows.is_empty()));
+        let hidden = Arc::new(AtomicBool::new(self.visible.is_empty()));
         let job = PluginJob {
             dir: self.dir.join(id.to_string()),
             id: id.clone(),
@@ -1001,6 +1037,7 @@ impl Supervisor {
             wake: Arc::downgrade(&wake),
             mailbox: Arc::clone(&mailbox),
             hidden: Arc::clone(&hidden),
+            net: self.net,
         };
 
         let spawned = thread::Builder::new()

@@ -55,6 +55,7 @@ fn parts() -> Parts {
         extra: Vec::new(),
         always_lent: false,
         log_dir: None,
+        server: false,
     }
 }
 

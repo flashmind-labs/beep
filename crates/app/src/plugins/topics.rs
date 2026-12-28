@@ -1,8 +1,6 @@
 //! Follows the mesh topics plugins want and hands each update to the host, so the page
 //! does not carry them back.
 
-use beep_app::App;
-use beep_app::store::lock;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -11,41 +9,36 @@ use std::{
 use beep_plugins::{Host, Publication, Topic};
 use beep_proto::node::events::Topic as NodeTopic;
 use beep_proto::watched;
-use tauri::{AppHandle, Manager};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
-use beep_app::fleet::{
-    Fleet,
-    events::Events,
-    outbox::{Sink, WindowOutbox},
-    view_signal::{Interest, Update},
+use crate::{
+    App,
+    fleet::{
+        Fleet,
+        events::Events,
+        outbox::{Sink, WindowOutbox},
+        view_signal::{Interest, Update},
+    },
+    store::lock,
 };
 
 /// The label this reader has in the outbox. No window has it, so no visibility pauses it.
 const LABEL: &str = "plugins";
 
-/// The topics plugins follow, as the host last reported them.
-pub(super) struct Wanted(pub(super) watch::Receiver<Vec<Topic>>);
-
-/// Follows the wanted mesh topics until the host is gone.
-pub(crate) async fn follow(app: AppHandle) {
-    let wanted = app.state::<Wanted>().0.clone();
-    let backend = app.state::<App>().inner().clone();
-    let events = backend.state::<WindowOutbox>();
-    let fleet = backend.state::<Arc<Fleet>>().inner().clone();
+/// Follows the mesh topics `wanted` names until the host is gone.
+pub(super) async fn follow(app: App, mut topics: watch::Receiver<Vec<Topic>>) {
+    let events = app.state::<WindowOutbox>();
+    let fleet = app.state::<Arc<Fleet>>().inner().clone();
 
     let heard = Arc::new(Heard::default());
     let mut reader = Reader::new(heard.clone().sink());
-    let mut topics = wanted;
 
     loop {
         let interests = watched::read_and_update(&mut topics, |wanted| interests(wanted));
 
         if reader.follow(&events, interests) {
-            backend
-                .state::<Events>()
-                .start(backend.clone(), fleet.clone());
+            app.state::<Events>().start(app.clone(), fleet.clone());
         }
 
         tokio::select! {

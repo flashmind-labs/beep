@@ -361,7 +361,7 @@ impl Git {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new(program);
-        beep_app::platform::no_console(&mut command)
+        crate::platform::no_console(&mut command)
             .current_dir(cwd)
             .args([
                 "-c",

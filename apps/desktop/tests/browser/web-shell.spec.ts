@@ -13,7 +13,7 @@ test("Settings and a session offer only what a browser can do", async ({ page })
   const sheet = await settings(page, "General");
   await expect(sheet.getByRole("switch", { name: "Coding agent notifications" })).toBeVisible();
   for (const name of ["Save files to", "Developer mode", "Report a problem", "Launch at login", "Open with Option twice"]) await expect(sheet.getByText(name, { exact: true })).toHaveCount(0);
-  for (const name of ["Voice", "Plugins", "This computer"]) await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0);
+  for (const name of ["Voice", "This computer"]) await expect(sheet.getByRole("button", { name, exact: true })).toHaveCount(0);
   await expect(sheet.getByText("Beep web 0.1.0").first()).toBeVisible();
   await expect(sheet).not.toContainText(/syncthing|this computer|beep desktop/i);
   await expect(page.locator("#side").getByRole("button", { name: "Voice" })).toHaveCount(0);

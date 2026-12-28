@@ -7,6 +7,7 @@ use crate::ident::Permission;
 use crate::install::Builtin;
 use crate::instance::{ComposerContext, Instance, InstanceKey, InstanceRef, SlotContext};
 use crate::managed::Origin;
+use crate::net::Reach;
 use crate::state::PluginState;
 use crate::status::PluginStatus;
 use crate::ui::Node;
@@ -104,9 +105,16 @@ fn start_with_builtins(
     builtins: &[Builtin],
 ) -> (Host, mpsc::Receiver<Vec<Placement>>) {
     let (shown, shown_rx) = mpsc::channel();
-    let host = Host::start(dir.to_path_buf(), Reports { shown }, policy, builtins).unwrap();
+    let host = Host::start(
+        dir.to_path_buf(),
+        Reports { shown },
+        policy,
+        builtins,
+        Reach::Any,
+    )
+    .unwrap();
     host.set_visible("test", true);
-    host.set_instances(batch(vec![composer_instance()], vec![]))
+    host.set_instances("test", batch(vec![composer_instance()], vec![]))
         .unwrap();
 
     (host, shown_rx)

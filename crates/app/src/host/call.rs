@@ -19,6 +19,9 @@ pub enum Reply {
     Raw(Bytes),
 }
 
+/// Bytes a command answers as they are, not as JSON.
+pub(crate) struct Raw(pub Bytes);
+
 /// What a command's parameter is read from.
 pub trait FromCall: Sized {
     /// The parameter `name` of `call`'s command.

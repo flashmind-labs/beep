@@ -2,7 +2,6 @@
 //! in a dot folder, show a preview, then move it in or throw it away. Nothing
 //! staged runs or counts as installed.
 
-use beep_app::store::lock;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -17,6 +16,8 @@ use serde::{Serialize, Serializer};
 use strum::IntoStaticStr;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::store::lock;
 
 use super::git::{Git, GitError, GitRef, InvalidInput, Remote, RepoUrl, Subfolder};
 

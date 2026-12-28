@@ -4,6 +4,7 @@ import { openSheet } from "../../ui/parts.tsx";
 import { useStore } from "zustand";
 import { Icon } from "../../ui/icons.tsx";
 import { Button, GitChip, NO_AUTO, Spinner, Switch } from "../../ui/kit.tsx";
+import { hostName, useBuildCapabilities } from "../../ui/tauri.ts";
 import type { PluginsSettings, PluginsState } from "./plugins-settings.ts";
 import {
   consentAction, consentTitle, consentVersions, isNewNetHost, isNewPermission, permissionLabel, permissionMeaning, rowOffers, runLine,
@@ -27,7 +28,7 @@ export function PluginsView({ store }: { store: PluginsSettings }) {
   const working = flow.kind === "fetching" || flow.kind === "working" || flow.kind === "consent";
   const empty = list.kind === "ready" && list.rows.length === 0;
   return <div className="plg-page">
-    <p className="plg-intro">Plugins add to the interface of this computer. A plugin runs only after you allow what it asks for, and you can turn it off or remove it here.</p>
+    <p className="plg-intro">Plugins add to the interface of {hostName()}. A plugin runs only after you allow what it asks for, and you can turn it off or remove it here.</p>
     {list.kind === "ready" && !empty && <Actions store={store} working={working} />}
     {empty && <Empty store={store} working={working} />}
     {(flow.kind === "git" || flow.kind === "fetching") && <GitForm store={store} flow={flow} />}
@@ -41,19 +42,26 @@ function Actions({ store, working }: { store: PluginsSettings; working: boolean 
   return <div className="dline tight wrap plg-top">
     <Button small disabled={working} onClick={store.installFromGit}>Install from Git…</Button>
     <Button small disabled={working} onClick={() => { void store.installFromFolder(); }}>Install from folder…</Button>
-    <span className="dpush"><Button look="quiet" small onClick={() => { void store.openFolder(); }}>Open plugins folder</Button></span>
+    <OpenFolder store={store} pushed />
   </div>;
 }
 
 function Empty({ store, working }: { store: PluginsSettings; working: boolean }) {
   return <div className="plg-empty"><b>No plugins yet</b>
-    <p>Plugins are small scripts that add to Beep's interface, such as a cat on the message box. Install one from a Git repository or from a folder on this computer.</p>
+    <p>Plugins are small scripts that add to Beep's interface, such as a cat on the message box. Install one from a Git repository or from a folder on {hostName()}.</p>
     <div className="dline tight wrap">
       <Button look="primary" small disabled={working} onClick={store.installFromGit}>Install from Git…</Button>
       <Button small disabled={working} onClick={() => { void store.installFromFolder(); }}>Install from folder…</Button>
-      <Button look="quiet" small onClick={() => { void store.openFolder(); }}>Open plugins folder</Button>
+      <OpenFolder store={store} />
     </div>
   </div>;
+}
+
+/// Shows the plugins folder, where the page is on the computer that holds it.
+function OpenFolder({ store, pushed = false }: { store: PluginsSettings; pushed?: boolean }) {
+  if (!useBuildCapabilities(can => can.native_files)) return null;
+  const button = <Button look="quiet" small onClick={() => { void store.openFolder(); }}>Open plugins folder</Button>;
+  return pushed ? <span className="dpush">{button}</span> : button;
 }
 
 function Failure({ failure }: { failure: PluginFailure }) {
@@ -128,7 +136,7 @@ function ConsentView({ flow, confirm, cancel }: { flow: Consenting; confirm(): v
   useLayoutEffect(() => { action.current?.focus(); }, []);
   return <div className="plg-sheet">
     <div className="am-head"><b>{consentTitle(preview)}</b><kbd>esc</kbd></div>
-    <div className="plg-meta"><b>{consentVersions(preview)}</b><br />{sourceSentence(preview.source)}</div>
+    <div className="plg-meta"><b>{consentVersions(preview)}</b><br />{sourceSentence(preview.source, hostName())}</div>
     {preview.description !== "" && <div className="plg-meta">{preview.description}</div>}
     {preview.permissions.length === 0
       ? <div className="plg-perms none">This plugin asks for no permissions.</div>
@@ -140,7 +148,7 @@ function ConsentView({ flow, confirm, cancel }: { flow: Consenting; confirm(): v
       </li>)}</ul></>}
     {preview.kind === "update" && preview.removed.length > 0 && <div className="plg-removed">No longer asked for: {preview.removed.map(permissionLabel).join(", ")}.</div>}
     {preview.kind === "update" && preview.removedNet.length > 0 && <div className="plg-removed">No longer connects to: {preview.removedNet.join(", ")}.</div>}
-    <div className="am-sub">A plugin is a script that runs on this computer in a sandbox. It can only do what is listed here.</div>
+    <div className="am-sub">A plugin is a script that runs on {hostName()} in a sandbox. It can only do what is listed here.</div>
     {flow.failure !== null && <div className="am-msg bad" role="alert">{flow.failure.message}</div>}
     <div className="gp-foot">
       <Button look="quiet" disabled={flow.busy} onClick={cancel}>Cancel</Button>

@@ -18,7 +18,7 @@ use crate::instance::Instance;
 use crate::lock::locked;
 use crate::manifest::{Manifest, ManifestError};
 use crate::meter::{BUDGET, Meter};
-use crate::net::{FetchReply, NetClient};
+use crate::net::{FetchReply, NetClient, Reach};
 use crate::source::{Imports, Sources};
 use crate::store::{DATA_DIR, Store};
 use crate::tool::{ToolCall, Tools};
@@ -187,13 +187,14 @@ impl Sandbox {
     /// Reads the plugin folder and runs its compiled JavaScript entry.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn load(dir: &Path, now: Instant) -> Result<Self, SandboxError> {
-        Self::load_with_net(dir, now, Arc::new(|_| {}))
+        Self::load_with_net(dir, now, Reach::Any, Arc::new(|_| {}))
     }
 
     /// Reads the plugin folder, wiring `beep.fetch` replies to `deliver`.
     pub(crate) fn load_with_net(
         dir: &Path,
         now: Instant,
+        reach: Reach,
         deliver: Arc<dyn Fn(FetchReply) + Send + Sync>,
     ) -> Result<Self, SandboxError> {
         let mut meter = Meter::new(BUDGET);
@@ -229,7 +230,7 @@ impl Sandbox {
         } else {
             Vec::new()
         };
-        let net = Arc::new(NetClient::new(allowed_net, deliver));
+        let net = Arc::new(NetClient::new(allowed_net, reach, deliver));
 
         let can_place = manifest.allows(Permission::UiAdd);
         let entry = format!("./{}", manifest.entry.to_string_lossy().replace('\\', "/"));

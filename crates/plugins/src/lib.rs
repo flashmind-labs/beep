@@ -41,7 +41,7 @@ pub use manifest::{
 };
 pub use net::{
     FETCH_TIMEOUT, InvalidNetHost, MAX_IN_FLIGHT, MAX_NET_HOSTS, MAX_REQUEST_BYTES,
-    MAX_RESPONSE_BYTES, NetError, NetHost,
+    MAX_RESPONSE_BYTES, NetError, NetHost, Reach,
 };
 pub use state::PluginState;
 pub use status::PluginStatus;

@@ -4,18 +4,18 @@
 use std::path::PathBuf;
 
 use beep_plugins::{Host, Origin, PluginId, Preview};
-use tauri::{AppHandle, Manager, State};
 
 use super::install::{GitRequest, Installer, PluginsError, StageId, Staged, UpdateCheck};
+use crate::{App, State};
 
 /// Runs `work` on a worker that may block, with the plugin host and installer.
 async fn blocking<T: Send + 'static>(
-    app: &AppHandle,
+    app: &App,
     work: impl FnOnce(&Host, &Installer) -> Result<T, PluginsError> + Send + 'static,
 ) -> Result<T, PluginsError> {
     let app = app.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let host = app.try_state::<Host>().ok_or(PluginsError::NotRunning)?;
         let installer = app.state::<Installer>();
 
@@ -25,16 +25,15 @@ async fn blocking<T: Send + 'static>(
     .map_err(|e| PluginsError::Disk(e.to_string()))?
 }
 
-fn plugins_folder(app: &AppHandle) -> Result<PathBuf, PluginsError> {
+fn plugins_folder(app: &App) -> Result<PathBuf, PluginsError> {
     let host = app.try_state::<Host>().ok_or(PluginsError::NotRunning)?;
 
     Ok(host.dir().to_path_buf())
 }
 
 /// Turns a plugin on or off.
-#[tauri::command]
 pub(crate) async fn plugins_enable(
-    app: AppHandle,
+    app: App,
     id: PluginId,
     enabled: bool,
 ) -> Result<(), PluginsError> {
@@ -42,30 +41,26 @@ pub(crate) async fn plugins_enable(
 }
 
 /// What allowing an installed plugin would grant, for the consent sheet.
-#[tauri::command]
-pub(crate) async fn plugins_review(app: AppHandle, id: PluginId) -> Result<Preview, PluginsError> {
+pub(crate) async fn plugins_review(app: App, id: PluginId) -> Result<Preview, PluginsError> {
     blocking(&app, move |host, _| Ok(host.preview_allow(&id)?)).await
 }
 
 /// Allows what the plugin's manifest asks for and turns it on. The page calls
 /// this only after the user read the consent sheet.
-#[tauri::command]
-pub(crate) async fn plugins_allow(app: AppHandle, id: PluginId) -> Result<(), PluginsError> {
+pub(crate) async fn plugins_allow(app: App, id: PluginId) -> Result<(), PluginsError> {
     blocking(&app, move |host, _| Ok(host.approve(&id)?)).await
 }
 
 /// Stops a plugin and deletes its folder and record.
-#[tauri::command]
-pub(crate) async fn plugins_remove(app: AppHandle, id: PluginId) -> Result<(), PluginsError> {
+pub(crate) async fn plugins_remove(app: App, id: PluginId) -> Result<(), PluginsError> {
     blocking(&app, move |host, _| Ok(host.remove(&id)?)).await
 }
 
 /// Fetches a plugin from a Git repository into a staging folder and says what
 /// installing it would do. Nothing is installed until `plugins_confirm`.
-#[tauri::command]
 pub(crate) async fn plugins_stage_git(
-    app: AppHandle,
-    installer: State<'_, Installer>,
+    app: App,
+    installer: State<Installer>,
     repository: String,
     reference: String,
     folder: String,
@@ -79,7 +74,7 @@ pub(crate) async fn plugins_stage_git(
 }
 
 async fn stage_git(
-    app: &AppHandle,
+    app: &App,
     installer: &Installer,
     request: &GitRequest,
 ) -> Result<Staged, PluginsError> {
@@ -89,9 +84,8 @@ async fn stage_git(
 
 /// Copies `folder`, one picked on this computer, into a staging folder and says what installing
 /// it would do.
-#[tauri::command]
 pub(crate) async fn plugins_stage_folder(
-    app: AppHandle,
+    app: App,
     folder: PathBuf,
 ) -> Result<Staged, PluginsError> {
     let plugins = plugins_folder(&app)?;
@@ -108,10 +102,9 @@ pub(crate) async fn plugins_stage_folder(
 }
 
 /// Asks the repository a Git plugin came from whether it has a newer commit.
-#[tauri::command]
 pub(crate) async fn plugins_check_update(
-    app: AppHandle,
-    installer: State<'_, Installer>,
+    app: App,
+    installer: State<Installer>,
     id: PluginId,
 ) -> Result<UpdateCheck, PluginsError> {
     installer.check_update(&git_origin(&app, &id)?).await
@@ -119,30 +112,24 @@ pub(crate) async fn plugins_check_update(
 
 /// Fetches the newest commit of a Git plugin's source into a staging folder and
 /// says what changes, including permissions asked for or dropped.
-#[tauri::command]
 pub(crate) async fn plugins_stage_update(
-    app: AppHandle,
-    installer: State<'_, Installer>,
+    app: App,
+    installer: State<Installer>,
     id: PluginId,
 ) -> Result<Staged, PluginsError> {
     stage_git(&app, &installer, &GitRequest::of(&git_origin(&app, &id)?)?).await
 }
 
 /// Installs a staged plugin, with the permissions its preview showed.
-#[tauri::command]
-pub(crate) async fn plugins_confirm(
-    app: AppHandle,
-    stage: String,
-) -> Result<PluginId, PluginsError> {
+pub(crate) async fn plugins_confirm(app: App, stage: String) -> Result<PluginId, PluginsError> {
     let stage: StageId = stage.parse()?;
 
     blocking(&app, move |host, installer| installer.confirm(host, &stage)).await
 }
 
 /// Throws a staged plugin away.
-#[tauri::command]
 pub(crate) fn plugins_cancel(
-    installer: State<'_, Installer>,
+    installer: State<Installer>,
     stage: String,
 ) -> Result<(), PluginsError> {
     installer.cancel(&stage.parse()?);
@@ -151,15 +138,14 @@ pub(crate) fn plugins_cancel(
 }
 
 /// Shows the plugins folder in the file manager.
-#[tauri::command]
-pub(crate) fn plugins_open_folder(app: AppHandle) -> Result<(), PluginsError> {
+pub(crate) fn plugins_open_folder(app: App) -> Result<(), PluginsError> {
     let folder = plugins_folder(&app)?;
 
-    crate::platform::open(folder).map_err(|e| PluginsError::Disk(e.to_string()))
+    crate::platform::open(&app, folder).map_err(|e| PluginsError::Disk(e.to_string()))
 }
 
 /// Where a Git plugin came from, or why it has no source to ask.
-fn git_origin(app: &AppHandle, id: &PluginId) -> Result<beep_plugins::GitOrigin, PluginsError> {
+fn git_origin(app: &App, id: &PluginId) -> Result<beep_plugins::GitOrigin, PluginsError> {
     let host = app.try_state::<Host>().ok_or(PluginsError::NotRunning)?;
     let record = host
         .record(id)

@@ -1,16 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::Method;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 
 use crate::ident::Permission;
 
@@ -285,9 +287,99 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// Which addresses a plugin's requests may reach, of the hosts its manifest allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Any: the computer is the user's own.
+    Any,
+    /// Public ones only, for a server: not the server itself and not its network.
+    Public,
+}
+
+const LOCAL_ADDRESS: &str = "a plugin on a server reaches public addresses only";
+
+impl Reach {
+    fn takes(self, address: IpAddr) -> bool {
+        self == Reach::Any || is_public(address)
+    }
+
+    /// Whether `url` may be asked for, as far as its text says: a name is checked when
+    /// it is resolved, since no other address is ever connected to.
+    fn takes_url(self, url: &Url) -> bool {
+        match url.host() {
+            Some(Host::Ipv4(address)) => self.takes(address.into()),
+            Some(Host::Ipv6(address)) => self.takes(address.into()),
+            Some(Host::Domain(_)) => true,
+            None => false,
+        }
+    }
+}
+
+/// Whether `address` is one of the internet, not of this computer or a network it is in.
+fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(a == 0
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                // Shared by carriers, and by cloud and mesh networks.
+                || (a == 100 && (64..128).contains(&b))
+                // Protocol assignments, where some clouds have their metadata.
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let [a, b, c, .., high, low] = v6.segments();
+            // An IPv4 address written as IPv6 is judged as itself.
+            let embedded = |high: u16, low: u16| {
+                let [first, second] = high.to_be_bytes();
+                let [third, fourth] = low.to_be_bytes();
+                is_public(Ipv4Addr::new(first, second, third, fourth).into())
+            };
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                is_public(v4.into())
+            } else if a == 0x64 && b == 0xff9b && c == 0 {
+                embedded(high, low)
+            } else if a == 0x2002 {
+                embedded(b, c)
+            } else {
+                // The global unicast range: all else is loopback, link or site local,
+                // unique local, multicast or unspecified.
+                (a & 0xe000) == 0x2000
+            }
+        }
+    }
+}
+
+/// The system's resolver, without the addresses a `Reach` refuses.
+struct Within(Reach);
+
+impl Resolve for Within {
+    fn resolve(&self, name: Name) -> Resolving {
+        let reach = self.0;
+
+        Box::pin(async move {
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .filter(|address| reach.takes(address.ip()))
+                .collect();
+            if found.is_empty() {
+                return Err(LOCAL_ADDRESS.into());
+            }
+
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
 /// Host-side HTTP executor for one plugin, bound to its approved allowlist.
 pub(crate) struct NetClient {
     allowed: Arc<Vec<NetHost>>,
+    reach: Reach,
     in_flight: Arc<AtomicUsize>,
     deliver: Arc<dyn Fn(FetchReply) + Send + Sync>,
 }
@@ -295,10 +387,12 @@ pub(crate) struct NetClient {
 impl NetClient {
     pub(crate) fn new(
         allowed: Vec<NetHost>,
+        reach: Reach,
         deliver: Arc<dyn Fn(FetchReply) + Send + Sync>,
     ) -> Self {
         Self {
             allowed: Arc::new(allowed),
+            reach,
             in_flight: Arc::new(AtomicUsize::new(0)),
             deliver,
         }
@@ -316,6 +410,9 @@ impl NetClient {
         };
         if !self.allowed.iter().any(|host| host.matches(&url)) {
             return format!("host is not in the plugin's net allowlist: {raw_url}");
+        }
+        if !self.reach.takes_url(&url) {
+            return format!("{LOCAL_ADDRESS}: {raw_url}");
         }
         let opts: RawFetchOptions = match serde_json::from_str(opts_json) {
             Ok(opts) => opts,
@@ -358,9 +455,10 @@ impl NetClient {
         let in_flight = Arc::clone(&self.in_flight);
         let deliver = Arc::clone(&self.deliver);
         let body = opts.body;
+        let reach = self.reach;
 
         runtime().spawn(async move {
-            let result = execute(url, method, headers, body, allowed).await;
+            let result = execute(url, method, headers, body, allowed, reach).await;
             in_flight.fetch_sub(1, Ordering::AcqRel);
             deliver(FetchReply { id, result });
         });
@@ -387,13 +485,16 @@ async fn execute(
     headers: HeaderMap,
     body: Option<String>,
     allowed: Arc<Vec<NetHost>>,
+    reach: Reach,
 ) -> Result<FetchResponse, String> {
     let redirect_allowed = Arc::clone(&allowed);
     let policy = RedirectPolicy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             return attempt.error("too many redirects");
         }
-        if redirect_allowed
+        if !reach.takes_url(attempt.url()) {
+            attempt.error(LOCAL_ADDRESS)
+        } else if redirect_allowed
             .iter()
             .any(|host| host.matches(attempt.url()))
         {
@@ -403,7 +504,12 @@ async fn execute(
         }
     });
 
-    let client = beep_proto::https::client()
+    let mut client = beep_proto::https::client();
+    if reach == Reach::Public {
+        // A proxy would connect to addresses that are never seen here.
+        client = client.no_proxy().dns_resolver(Arc::new(Within(reach)));
+    }
+    let client = client
         .timeout(FETCH_TIMEOUT)
         .redirect(policy)
         .user_agent("beep-plugin/1")
@@ -418,7 +524,7 @@ async fn execute(
     let mut resp = req
         .send()
         .await
-        .map_err(|err| format!("fetch failed: {err}"))?;
+        .map_err(|err| format!("fetch failed: {}", chain(&err)))?;
     let status = resp.status();
     let final_url = resp.url().to_string();
     let mut resp_headers = BTreeMap::new();
@@ -448,6 +554,14 @@ async fn execute(
         headers: resp_headers,
         text,
     })
+}
+
+/// `error` with what caused it.
+fn chain(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 #[cfg(test)]
