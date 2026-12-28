@@ -162,7 +162,8 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 }
 
 /// When each scene began to land and how long it takes. A scene drawn again, on another
-/// screen or after a resize, goes on from there instead of starting over.
+/// screen or after a resize, goes on from there instead of starting over; once shown `quick`, it
+/// keeps that pace.
 const began = new Map<Scene, { at: number; ms: number }>();
 
 function PaintedArt({ scene, quick = false }: { scene: Scene; quick?: boolean }) {
@@ -181,7 +182,8 @@ function PaintedArt({ scene, quick = false }: { scene: Scene; quick?: boolean })
     const stage = glView ? document.createElement("canvas") : target;
     const loop = sceneLoop(target, now => {
       if (!picture) return "rest";
-      const start = began.get(scene) ?? { at: now, ms: quick ? QUICK_LAND_MS : LAND_MS };
+      const start = began.get(scene) ?? { at: now, ms: LAND_MS };
+      if (quick) start.ms = QUICK_LAND_MS;
       began.set(scene, start);
       const done = still ? 1 : Math.min(1, (now - start.at) / start.ms);
 
