@@ -386,7 +386,23 @@ async fn diff(fleet: &Fleet, machine: EndpointId, ask: DiffAsk) -> Result<WorkDi
         return tokio::task::spawn_blocking(move || local_diff(Path::new(&ask.root), &ask)).await?;
     }
 
-    Ok(read_diff(fleet, machine, ask).await?)
+    read_diff(fleet, machine, ask)
+        .await
+        .map_err(|e| older(fleet, machine, e.into()))
+}
+
+/// A node from before it read the folders the mesh records for its projects refuses them: its
+/// refusal does not name them, and the answer then says what to do.
+fn older(fleet: &Fleet, machine: EndpointId, error: anyhow::Error) -> anyhow::Error {
+    let said = format!("{error:#}");
+    if !said.contains("outside the folders Beep may") || said.contains("the mesh's projects") {
+        return error;
+    }
+
+    anyhow!(
+        "{said}\nupdate beep-node on {}, or start an agent in the project once",
+        fleet.name_of(machine)
+    )
 }
 
 /// Refuses a folder of this server as a project's when it would show what is not a project's:
@@ -522,8 +538,9 @@ async fn checkout(
     asked: Option<&str>,
 ) -> Result<Root> {
     let root = place(dirs, fleet, mesh, project, asked)?;
-    // Asked of the machine's shell, as git is: its node reads files only in its workspace and
-    // where sessions work. `.git` is a folder, or in a linked worktree a file, never a link.
+    // Asked of the machine's shell, as git is. Its node also lets this server read the folders
+    // the mesh records for projects there, but an older node reads only its workspace, its
+    // shared folders and where sessions work. `.git` is a folder, or in a linked worktree a file, never a link.
     let git = quote(&format!("{}/.git", root.folder));
     let script = format!("test -e {git} && ! test -L {git}");
     let ran = shell_on(fleet, root.machine)
@@ -592,7 +609,10 @@ async fn read(
         offset,
         len,
     };
-    Ok(Some(read_file(fleet, root.machine, &ask).await?))
+    let chunk = read_file(fleet, root.machine, &ask)
+        .await
+        .map_err(|e| older(fleet, root.machine, e.into()))?;
+    Ok(Some(chunk))
 }
 
 /// The folders from `path` down under the root's folder, never from a synced copy.
@@ -619,7 +639,9 @@ async fn tree(
         ignored,
         depth,
     };
-    Ok(list_tree(fleet, root.machine, &ask, Reading::Once).await?)
+    list_tree(fleet, root.machine, &ask, Reading::Once)
+        .await
+        .map_err(|e| older(fleet, root.machine, e.into()))
 }
 
 /// One line for each entry, its path relative to the listed folder's `top`.
