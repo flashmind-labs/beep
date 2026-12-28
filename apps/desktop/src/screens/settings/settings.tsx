@@ -13,7 +13,7 @@ import { WebAssistants } from "./web-assistants.tsx";
 import { PluginsView } from "./plugins-settings-view.tsx";
 import { pluginsSettings } from "./plugins-settings.ts";
 import { SkinPictures, type SkinGroup } from "./skin-pictures.tsx";
-import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, AgentsTabs, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
+import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, AgentsTabs, SettingsSheetFailure, SettingsLoading } from "./settings-shell-view.tsx";
 import { conversationAppearance, setConversationAppearance } from "../../ui/conversation-appearance.ts";
 import { Button, Group, Switch } from "../../ui/kit.tsx";
 import { onPhone, WINDOWS } from "../../ui/platform.ts";
@@ -151,7 +151,7 @@ export async function renderSettings(root?: HTMLElement, page?: string) {
     SET.local = null;
     renderedPath = null;
     leavePage();
-    if (SET.root) showSheet(SET.root, <SettingsFailure error={String(got)} />);
+    if (SET.root) showSheet(SET.root, <SettingsSheetFailure error={String(got)} close={() => sheetOwner?.close()} />);
     else flushSync(() => openBarPage(() => { barSettings = null; }).show({ view: "settings-failure", error: String(got) }));
     return;
   }

@@ -1,5 +1,5 @@
 // Appearance on a desktop: the mode and the skins as small drawings of the window.
-import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useStore } from "zustand";
 import { SectionTitle } from "../../ui/kit.tsx";
 import { previewSkin, setSkin, setSystemSkin, skinLook, skinPreference } from "../../ui/skin.ts";
@@ -19,7 +19,12 @@ const TITLES: Record<SkinGroup["kind"], string> = { dark: "Dark skins", light: "
 /// A window in skin `id`'s own tokens: a sidebar, some text and the message box.
 function Drawing({ id }: { id: string }) {
   const look = skinLook(id);
-  return <span className="dskin-art" data-skin={look.attr ?? undefined} style={Object.fromEntries(look.tokens) as CSSProperties} aria-hidden="true">
+  const art = useRef<HTMLSpanElement>(null);
+  // A plugin skin's tokens go over its base skin, as on the window.
+  useLayoutEffect(() => {
+    for (const [token, value] of look.tokens) art.current?.style.setProperty(token, value);
+  });
+  return <span ref={art} className="dskin-art" data-skin={look.attr ?? undefined} aria-hidden="true">
     <span><i /><i /><i /><i /></span>
     <span><i /><i /><i /><i /><b><i /><i /></b></span>
   </span>;

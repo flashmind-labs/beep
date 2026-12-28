@@ -88,15 +88,20 @@ export function SettingsBreadcrumb({ path, page, sub, openPage }: { path: Settin
   // A desktop shows the whole path; a phone only the page and what is under it.
   const root = <><span className="dset-root" data-tauri-drag-region="">Settings</span><span className="dset-sep" aria-hidden="true" data-tauri-drag-region="">/</span></>;
   if (sub === null) return <>{root}<b data-tauri-drag-region="">{page}</b></>;
-  return <>{root}<button className="dset-back" data-goto={path.page} aria-label={`Back to ${page}`} onClick={() => openPage(path.page)}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg></button><button className="dset-crumb" data-goto={path.page} onClick={() => openPage(path.page)}>{page}</button><span className="dset-sep" aria-hidden="true" data-tauri-drag-region="">/</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg><b data-tauri-drag-region="">{sub}</b></>;
+  return <><button className="dset-back" data-goto={path.page} aria-label={`Back to ${page}`} onClick={() => openPage(path.page)}><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg></button>{root}<button className="dset-crumb" data-goto={path.page} onClick={() => openPage(path.page)}>{page}</button><span className="dset-sep" aria-hidden="true" data-tauri-drag-region="">/</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg><b data-tauri-drag-region="">{sub}</b></>;
 }
 
 // The shell renders each page's content as its children; the sheet and bar share one owner each.
 export function SettingsShell({ navigation, version, breadcrumb, tools, close, children }: { navigation: ReactNode; version: string; breadcrumb: ReactNode; tools: ReactNode; close(): void; children: ReactNode }) {
   return <><SettingsSide><nav className="dset-nav" aria-label="Settings pages">{navigation}</nav>
-    <div className="dset-foot"><small className="dset-ver">{appName()} {version}</small><button className="cc-si" onClick={close}><Icon name="arrowLeft" size={14} /><span className="tt">Back</span><kbd aria-hidden="true">esc</kbd></button></div></SettingsSide>
+    <SettingsFoot version={version} close={close} /></SettingsSide>
     <div className="dset-body"><div className="dset-top" data-tauri-drag-region=""><span className="dset-crumbs" data-tauri-drag-region="">{breadcrumb}</span><span className="dset-tools">{tools}</span><IconButton icon="close" label="Close" look="quiet" className="dset-close" onClick={close} /></div>
       <div className="dset-page dform"><SectionRegistry.Provider value={registerSection}>{children}</SectionRegistry.Provider></div></div></>;
+}
+
+/// The version, when it was read, and Back, which closes Settings.
+function SettingsFoot({ version, close }: { version: string | null; close(): void }) {
+  return <div className="dset-foot">{version !== null && <small className="dset-ver">{appName()} {version}</small>}<button className="cc-si" onClick={close}><Icon name="arrowLeft" size={14} /><span className="tt">Back</span><kbd aria-hidden="true">esc</kbd></button></div>;
 }
 
 /// The left column, under the window's buttons as the sidebar is.
@@ -155,6 +160,11 @@ export function Mounted({ entered, left, children }: { entered(): void; left(): 
 
 export function SettingsFailure({ error }: { error: string }) {
   return <div className="dwin"><h4>Settings</h4><p className="derr">{error}</p></div>;
+}
+
+/// The failure in the sheet, which covers the window: Back closes it.
+export function SettingsSheetFailure({ error, close }: { error: string; close(): void }) {
+  return <><SettingsSide><SettingsFoot version={null} close={close} /></SettingsSide><div className="dset-body"><SettingsFailure error={error} /></div></>;
 }
 
 

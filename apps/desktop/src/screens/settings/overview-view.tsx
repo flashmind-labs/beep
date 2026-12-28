@@ -18,7 +18,7 @@ export function usePointed(title: ReactNode, row: RefObject<HTMLElement | null>)
   useEffect(() => {
     if (!pointed) return;
     row.current?.scrollIntoView({ block: "center" });
-    row.current?.querySelector<HTMLElement>("input:checked, button:not([disabled]), input:not([disabled])")?.focus({ preventScroll: true });
+    (row.current?.querySelector<HTMLElement>("input:checked") ?? row.current?.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled])"))?.focus({ preventScroll: true });
     const done = setTimeout(() => pointedSetting.setState({ title: null }), 1600);
     return () => clearTimeout(done);
   }, [pointed]);

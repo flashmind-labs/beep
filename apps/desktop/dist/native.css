@@ -488,7 +488,7 @@ body:not(.mobile) .cc-set .dset-tools .dset-tabs { margin: 0 }
 body:not(.mobile) .cc-set .dset-back { border-color: transparent }
 body:not(.mobile) .cc-set .dset-pages .dset-grp:first-child { padding-top: 10px }
 /* In an agent's card a line parts the machines. */
-body:not(.mobile) .cc-set #set-agents .dbox .dline.dsm.dpy { margin-inline: -16px; padding: 10px 16px; border-top: 1px solid var(--line) }
+body:not(.mobile) .cc-set [data-sec="agents"] .dbox .dline.dsm.dpy { margin-inline: -16px; padding: 10px 16px; border-top: 1px solid var(--line) }
 /* One column in the middle; a page with a table or an editor takes more. */
 body:not(.mobile) .cc-set .dset-page { padding: 28px 32px 48px }
 body:not(.mobile) .cc-set .dset-page > * { flex: none; box-sizing: border-box; width: 100%; max-width: 720px; margin-inline: auto }
