@@ -57,6 +57,8 @@ pub(crate) enum SessionProtocol {
     AgentFollow,
     #[strum(serialize = "agent-transcripts/1")]
     Transcripts,
+    #[strum(serialize = "agent-work/1")]
+    Work,
     #[strum(serialize = "agents/1")]
     Agents,
     #[strum(default, transparent)]

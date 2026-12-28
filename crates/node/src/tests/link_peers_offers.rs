@@ -23,6 +23,7 @@ fn a_machine_not_lent_keeps_its_status_but_gives_no_shell_task_or_screen() {
         "agent-view/1",
         "events/1",
         TRANSCRIPT_PROTOCOL,
+        agent::WORK_PROTOCOL,
         "claude/1",
         "codex/1",
     ] {

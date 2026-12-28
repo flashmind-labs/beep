@@ -13,7 +13,10 @@ use crate::{
     },
 };
 use beep_projects::history::{self, ChangedFile, CommitId, History, HistoryAsk};
-use beep_proto::node::{agent::DiffAsk, events::GitRead};
+use beep_proto::{
+    WorkDiff,
+    node::{agent::DiffAsk, events::GitRead},
+};
 use serde::Serialize;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -112,8 +115,31 @@ pub async fn project_git_diff(
     lockfiles: bool,
     context: Option<u32>,
 ) -> Result<DiffView> {
-    let place = location(&fleet, &project, Some(&machine_id))?;
-    let shell = shell_on(&fleet, place.machine).await?.complete_output();
+    commit_diff(
+        &fleet,
+        &project,
+        &machine_id,
+        commit,
+        only,
+        lockfiles,
+        context,
+    )
+    .await
+    .map(view)
+}
+
+/// What `commit` changed, before a view of it.
+pub async fn commit_diff(
+    fleet: &Fleet,
+    project: &str,
+    machine_id: &str,
+    commit: String,
+    only: Vec<String>,
+    lockfiles: bool,
+    context: Option<u32>,
+) -> Result<WorkDiff> {
+    let place = location(fleet, project, Some(machine_id))?;
+    let shell = shell_on(fleet, place.machine).await?.complete_output();
     let id = CommitId::from_str(&commit)?;
     let mut parts = history::run(
         &shell,
@@ -138,5 +164,5 @@ pub async fn project_git_diff(
         lockfiles,
         context: 3,
     };
-    Ok(view(beep_node::agents::parse_git_patch(&ask, &patch)))
+    Ok(beep_node::agents::parse_git_patch(&ask, &patch))
 }

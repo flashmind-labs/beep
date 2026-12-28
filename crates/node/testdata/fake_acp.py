@@ -3,7 +3,8 @@
 A prompt with "edit" asks permission to edit notes.txt and reports the edit
 when allowed. A prompt with "pick" asks which file to edit instead, as a
 choice with nothing to reject, and edits notes.txt when it is picked. A
-prompt with "wait" runs until it is cancelled. Anything else is echoed back.
+prompt with "wait" runs until it is cancelled. One with "workdir=<folder>" runs
+a command in that folder. Anything else is echoed back.
 """
 
 import json
@@ -51,7 +52,12 @@ def handle(message):
             {"content": "Read the prompt", "priority": "high", "status": "completed"},
             {"content": "Answer it", "priority": "high", "status": "in_progress"},
         ]})
-        if "edit" in text or "pick" in text:
+        if "workdir=" in text:
+            folder = text.split("workdir=")[1].split()[0]
+            update(session, {"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "Run", "kind": "execute",
+                             "status": "completed", "rawInput": {"command": "true", "cwd": folder}})
+            done(message["id"])
+        elif "edit" in text or "pick" in text:
             path = os.path.join(cwd, "notes.txt")
             update(session, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit notes.txt",
                              "kind": "edit", "status": "pending", "locations": [{"path": path}]})

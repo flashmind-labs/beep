@@ -10,6 +10,7 @@ mod identity;
 pub mod mcp;
 mod types;
 pub mod update;
+pub mod work;
 
 pub use beep_mesh::{DeviceKind, Mesh};
 pub use beep_proto::SessionId;
@@ -25,3 +26,4 @@ pub use types::{
     MetricsQueryArgs, NewRepoArgs, ProjectCheckout, ProjectInfo, RecordedEvent, RemoteRun,
     ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
 };
+pub use work::WorkTarget;

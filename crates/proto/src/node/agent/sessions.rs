@@ -1163,6 +1163,10 @@ const VERSION: &str = "1";
 /// Lists sessions and reads transcripts.
 pub const SESSIONS_PROTOCOL: &str = "agents/1";
 
+/// Folder, file and diff reads for a paired companion: one `Folder`, `ReadFile` or `Diff` of
+/// `SessionsRequest` each, answered as on [`SESSIONS_PROTOCOL`].
+pub const WORK_PROTOCOL: &str = "agent-work/1";
+
 /// The app's blobs for `FetchUpload`: iroh-blobs on an ALPN of its own, as
 /// a desktop's endpoint already serves its node's store on the standard one.
 pub const UPLOAD_ALPN: &[u8] = b"beep/uploads/1";

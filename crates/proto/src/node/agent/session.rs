@@ -284,6 +284,7 @@ impl SessionInfo {
             account: self.account.clone(),
             persona: self.persona.clone(),
             place: self.place.clone(),
+            start_tree: self.start_tree.clone(),
             parent: self.parent.clone(),
             last_activity: self.last_activity,
             reviewer: self.reviewer,

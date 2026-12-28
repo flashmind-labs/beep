@@ -25,8 +25,8 @@ const WORKTREE_WAIT: Duration = Duration::from_secs(5);
 /// What a request does with what it names. Read and written: the node's
 /// workspace and shared folders, and the folders sessions work in. Only
 /// read: the harnesses' session logs and Claude Code's temp folder, where
-/// it keeps the files it makes, and for desktops the folders the mesh
-/// records for its projects on this machine.
+/// it keeps the files it makes, and for desktops and companions the folders
+/// the mesh records for its projects on this machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
     Read,

@@ -1,14 +1,21 @@
 //! End-to-end integration tests for `beep-sdk` and `beep-companion` MCP over a real in-process
 //! iroh mesh (Desktop controller + `beep-node` + `beep_sdk::Companion`).
 
-use beep_mesh::{DeviceKind, Invitation, JOIN_ALPN, Key, Mesh, PEER_ALPN};
-use beep_node::link::{Offers, mount, peers::Peers};
-use beep_proto::node::mesh_state::{Place, ProjectRecord, StateValue};
-use beep_sdk::{AgentView, Companion, CompanionEvent, DeviceAction, RemoteRun, mcp};
+use beep_mesh::{DeviceKind, Invitation, JOIN_ALPN, Key, Mesh, PEER_ALPN, PeerClient};
+use beep_node::{
+    agents::{AgentKind, Parts},
+    link::{Offers, mount, peers::Peers},
+    machine::provision::Provision,
+};
+use beep_proto::node::{
+    agent::{SessionsReply, SessionsRequest, WORK_PROTOCOL},
+    mesh_state::{Place, ProjectRecord, StateValue},
+};
+use beep_sdk::{AgentView, Companion, CompanionEvent, DeviceAction, RemoteRun, StartAgent, mcp};
 use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{fs, path::Path, process::Command, time::Duration};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -63,7 +70,8 @@ async fn start_mesh_and_node() -> Harness {
         .await
         .expect("node joins mesh");
     let node_peers =
-        Peers::new(Offers::default().bound(&node_ep, node_dir.path(), "build-box")).await;
+        Peers::new(scripted_agent(node_dir.path()).bound(&node_ep, node_dir.path(), "build-box"))
+            .await;
     node_peers.install(node_mesh);
     let node_router = mount(&node_peers, Router::builder(node_ep)).spawn();
 
@@ -83,6 +91,32 @@ async fn start_mesh_and_node() -> Harness {
         _node_router: node_router,
         _node_dir: node_dir,
     }
+}
+
+/// A node with one agent, which needs no model.
+fn scripted_agent(dir: &Path) -> Offers {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../node/testdata/fake_acp.py");
+    let parts = Parts {
+        kinds: vec![AgentKind {
+            name: "fake".to_owned(),
+            program: "python3".to_owned(),
+            args: vec![script.to_owned()],
+            ..AgentKind::default()
+        }],
+        ..Parts::default()
+    };
+
+    Offers::local(parts, Provision::new(dir))
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let done = Command::new("git")
+        .current_dir(folder)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(done.status.success(), "{args:?}: {done:?}");
 }
 
 async fn wait_until(mesh: &Mesh, predicate: impl Fn(&Mesh) -> bool) {
@@ -348,6 +382,150 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
 }
 
 #[tokio::test]
+async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
+    let harness = start_mesh_and_node().await;
+    let dir = TempDir::new().expect("a folder");
+    let dir = dir.path().canonicalize().expect("a real folder");
+    let checkout = dir.join("notes");
+    let worktree = dir.join("notes-work");
+    fs::create_dir_all(checkout.join("src")).expect("made");
+    fs::write(checkout.join("src/notes.txt"), "first line\n").expect("written");
+    git(&checkout, &["init", "-b", "main"]);
+    git(&checkout, &["add", "."]);
+    git(&checkout, &["commit", "-m", "Notes"]);
+    let work = worktree.to_str().expect("UTF-8");
+    git(&checkout, &["worktree", "add", "-b", "work", work]);
+    fs::write(checkout.join("src/notes.txt"), "first line\nby hand\n").expect("written");
+    fs::write(worktree.join("src/notes.txt"), "first line\nby an agent\n").expect("written");
+    fs::write(dir.join("secret"), "outside the project").expect("written");
+
+    let record = ProjectRecord {
+        url: "https://example.test/org/notes".to_owned(),
+        ..ProjectRecord::default()
+    };
+    let place = Place {
+        folder: checkout.to_str().expect("UTF-8").to_owned(),
+        imported_ms: 1,
+        fork: None,
+    };
+    let place_key = Key::Project(format!("org/notes/{}", harness.node_id));
+    for (key, value) in [
+        (Key::Project("org/notes".to_owned()), record.to_bytes()),
+        (place_key.clone(), place.to_bytes()),
+    ] {
+        let value = Some(value.expect("encodes"));
+        harness.desktop_mesh.set(key, value).await.expect("saved");
+    }
+
+    let ticket = harness
+        .desktop_mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("companion ticket");
+    let comp_dir = TempDir::new().expect("companion dir");
+    let companion = Companion::join(comp_dir.path(), &ticket.encode_string(), "reader")
+        .await
+        .expect("companion joins");
+    wait_until(companion.mesh(), |mesh| {
+        mesh.get(&place_key).is_some()
+            && mesh
+                .code_hosts()
+                .iter()
+                .any(|host| host.device.id == harness.node_id && host.online)
+    })
+    .await;
+    let tools = mcp::Tools::new(companion.clone());
+    let ask = async |tool: &str, args: Value| {
+        let result = tools.call(tool, args).await;
+        let text = result["content"][0]["text"].as_str().expect("a text");
+        (text.to_owned(), result["isError"] == true)
+    };
+    let project = "org/notes";
+
+    let (text, failed) = ask("list_files", json!({ "project": project, "path": "src" })).await;
+    assert!(
+        !failed && text.contains("src/notes.txt  19 [modified]"),
+        "{text}"
+    );
+    let file = json!({ "project": project, "path": "src/notes.txt" });
+    let (text, failed) = ask("read_file", file).await;
+    assert_eq!((text.as_str(), failed), ("first line\nby hand\n", false));
+    let (text, failed) = ask("work_diff", json!({ "project": project })).await;
+    assert!(!failed && text.contains("+by hand"), "{text}");
+
+    // A session runs in the checkout and is read where it works: the worktree made at its start,
+    // then the one its agent was last seen in.
+    let started = companion
+        .start_agent(StartAgent {
+            machine: "build-box".to_owned(),
+            harness: Some("fake".to_owned()),
+            prompt: "hello".to_owned(),
+            project: Some(project.to_owned()),
+            worktree: Some("at-start".to_owned()),
+            cwd: None,
+            model: None,
+            title: None,
+            persona: None,
+            account: None,
+            wait: false,
+        })
+        .await
+        .expect("the agent starts");
+    let made = checkout.join(".worktrees/at-start/src/notes.txt");
+    fs::write(made, "first line\nat its start\n").expect("written");
+    let session = json!({ "session": started.id, "uncommitted": true });
+    let (text, failed) = ask("work_diff", session.clone()).await;
+    assert!(
+        !failed && text.contains("+at its start") && !text.contains("by hand"),
+        "{text}"
+    );
+
+    let mut events = companion.subscribe();
+    let go = format!("workdir={work}");
+    companion
+        .send_to_agent("build-box", &started.id, &go)
+        .await
+        .expect("sent");
+    timeout(LIMIT, async {
+        while !companion
+            .list_sessions(None, Some(project))
+            .await
+            .expect("sessions")
+            .iter()
+            .any(|row| row.works_in.as_deref() == Some(work))
+        {
+            events.next().await;
+        }
+    })
+    .await
+    .expect("the agent is seen in the worktree");
+    let (text, failed) = ask("work_diff", session).await;
+    assert!(!failed && text.contains("+by an agent"), "{text}");
+    // Its worktree gone after a merge, it is read in the checkout.
+    git(&checkout, &["worktree", "remove", "--force", work]);
+    let gone = json!({ "session": format!("{}@build-box", started.id) });
+    let (text, failed) = ask("work_diff", gone).await;
+    assert!(!failed && text.contains("+by hand"), "{text}");
+
+    for path in ["../secret", "/etc/passwd", ".git/config"] {
+        let (text, failed) = ask("read_file", json!({ "project": project, "path": path })).await;
+        assert!(failed, "{path}: {text}");
+    }
+
+    // Only companions read this way: the apps have their own, wider reads.
+    let refused = PeerClient::over(harness.desktop_mesh.clone(), harness.node_id)
+        .call_within::<_, SessionsReply>(LIMIT, WORK_PROTOCOL, &SessionsRequest::List {})
+        .await
+        .expect_err("a desktop is refused");
+    assert!(
+        refused.to_string().contains("only a companion"),
+        "{refused}"
+    );
+    drop(tools);
+    companion.close().await.expect("close companion");
+}
+
+#[tokio::test]
 async fn companion_mcp_events_notifications_and_resources() {
     use beep_sdk::{EventFilter, RecordedEvent, SessionId, SessionStatus, SessionSummary};
 
@@ -361,6 +539,7 @@ async fn companion_mcp_events_notifications_and_resources() {
             agent: "codex".into(),
             title: "Build".into(),
             cwd: "/srv/project".into(),
+            works_in: None,
             status: SessionStatus::Idle,
             turns: 1,
             subagents: 0,
@@ -1020,6 +1199,9 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         "read_events",
         "wait_for_event",
         "read_session_transcript",
+        "work_diff",
+        "list_files",
+        "read_file",
         "device_list",
         "beep_status",
         "beep_logs",

@@ -21,10 +21,9 @@ pub(crate) mod projects;
 pub mod project_commands {
     pub use crate::projects::{
         branches::project_branches,
-        diff_view::view as diff_view,
         file_sync::project_sync_detail,
         git_sync::project_git_state,
-        history::{project_git_diff, project_git_history},
+        history::{commit_diff, project_git_history},
         page::project_add_to_machine,
         runs::{center_project_lists, center_project_run, center_project_runs},
     };

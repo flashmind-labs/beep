@@ -8,6 +8,7 @@ use crate::types::{
     EventFilter, LogsQuery, MetricsQueryArgs, NewRepoArgs, RecordedEvent, RemoteRun, ReviewArgs,
     StartAgent,
 };
+use crate::work::WorkTarget;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_proto::node::agent::Status;
 use beep_proto::node::device::{Button, DeviceId, Key};
@@ -828,7 +829,7 @@ async fn handle_message(
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Beep mesh companion. Every Beep chat and coding agent thread is a session: use list_sessions (or list_agents) with optional project or machine to list live threads with their title, status, machine, and id, and read_session_transcript (pass assistant_only: true and last: 1 for only the latest assistant output) to read messages. Companions can control any live session on online machines: send_to_agent sends a follow-up prompt (pass wait: true when you need the agent's reply before answering the user; it waits via push updates and returns status plus last_message), stop_agent cancels a running turn (turn_only: true) or closes the session, start_agent opens a new thread, agent_status and wait_for_session wait or inspect progress with last_message, and review runs a read-only diff review. Use list_machines, machine_status, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, remote_run*, sync_project, send_files, device_*, beep_settings, and beep_status/beep_logs/beep_metrics/beep_report for mesh control and diagnostics. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines. Confirm with the user before beep_settings set or beep_report. Companions cannot approve agent permission prompts (alert_waiting or a session question), so notify the user to answer in Beep Desktop or mobile.",
+                    "instructions": "Beep mesh companion. Every Beep chat and coding agent thread is a session: use list_sessions (or list_agents) with optional project or machine to list live threads with their title, status, machine, and id, and read_session_transcript (pass assistant_only: true and last: 1 for only the latest assistant output) to read messages. Companions can control any live session on online machines: send_to_agent sends a follow-up prompt (pass wait: true when you need the agent's reply before answering the user; it waits via push updates and returns status plus last_message), stop_agent cancels a running turn (turn_only: true) or closes the session, start_agent opens a new thread, agent_status and wait_for_session wait or inspect progress with last_message, and review runs a read-only diff review. To see what an agent changed, use work_diff with its session, and list_files and read_file for the files themselves; each also takes a project. Use list_machines, machine_status, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, remote_run*, sync_project, send_files, device_*, beep_settings, and beep_status/beep_logs/beep_metrics/beep_report for mesh control and diagnostics. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines. Confirm with the user before beep_settings set or beep_report. Companions cannot approve agent permission prompts (alert_waiting or a session question), so notify the user to answer in Beep Desktop or mobile.",
                 }),
             )
         }
@@ -949,6 +950,13 @@ fn json_result<T: serde::Serialize>(value: &T) -> Value {
     match serde_json::to_string_pretty(value) {
         Ok(text) => text_result(text, false),
         Err(err) => text_result(format!("serialization error: {err}"), true),
+    }
+}
+
+fn text_reply(result: crate::Result<String>) -> Value {
+    match result {
+        Ok(text) => text_result(text, false),
+        Err(err) => err_result(err),
     }
 }
 
@@ -1533,6 +1541,83 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                 Ok(page) => json_result(&page),
                 Err(err) => err_result(err),
             }
+        }
+        "work_diff" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                project: Option<String>,
+                machine: Option<String>,
+                session: Option<String>,
+                #[serde(default)]
+                uncommitted: bool,
+                #[serde(default)]
+                files: Vec<String>,
+            }
+            let args: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            let target = WorkTarget {
+                project: args.project,
+                machine: args.machine,
+                session: args.session,
+            };
+            text_reply(
+                companion
+                    .work_diff(&target, args.uncommitted, &args.files)
+                    .await,
+            )
+        }
+        "list_files" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                project: Option<String>,
+                machine: Option<String>,
+                session: Option<String>,
+                #[serde(default)]
+                path: String,
+                depth: Option<u32>,
+                #[serde(default)]
+                ignored: bool,
+            }
+            let args: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            let target = WorkTarget {
+                project: args.project,
+                machine: args.machine,
+                session: args.session,
+            };
+            text_reply(
+                companion
+                    .list_files(&target, &args.path, args.depth, args.ignored)
+                    .await,
+            )
+        }
+        "read_file" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                project: Option<String>,
+                machine: Option<String>,
+                session: Option<String>,
+                path: String,
+                #[serde(default)]
+                offset: u64,
+            }
+            let args: Args = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            let target = WorkTarget {
+                project: args.project,
+                machine: args.machine,
+                session: args.session,
+            };
+            text_reply(companion.read_file(&target, &args.path, args.offset).await)
         }
         "remote_run" => {
             #[derive(Deserialize)]
@@ -2581,6 +2666,56 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
                     "last": { "type": "integer", "minimum": 1, "maximum": 50 },
                     "before": { "type": "integer", "minimum": 0 },
                     "assistant_only": { "type": "boolean", "description": "Return only assistant outputs (EntryKind::Agent), omitting user prompts and tool calls" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "work_diff",
+            Class::Read,
+            "Show the changes in a session's working folder, or in a project's checkout, as a patch: what an agent changed, without running a command.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "Session id from list_sessions: reads the checkout or worktree it works in" },
+                    "project": { "type": "string", "description": "Project name from list_projects; needed without a session" },
+                    "machine": { "type": "string", "description": "Machine name or endpoint id; needed when several online machines have the project" },
+                    "uncommitted": { "type": "boolean", "description": "Only what is not committed. Else all that differs from main or master" },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Only these files, also those the whole diff leaves out. Paths as the diff names them" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "list_files",
+            Class::Read,
+            "List a folder of a session's working folder or of a project: paths, sizes in bytes and what git sees changed.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "Session id from list_sessions: reads the checkout or worktree it works in" },
+                    "project": { "type": "string", "description": "Project name from list_projects; needed without a session" },
+                    "machine": { "type": "string", "description": "Machine name or endpoint id; needed when several online machines have the project" },
+                    "path": { "type": "string", "description": "Relative to the folder, with /. Left out for the folder itself" },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": crate::work::MAX_DEPTH, "description": "Levels of folders to list (default 1)" },
+                    "ignored": { "type": "boolean", "description": "Also read into the folders git ignores" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "read_file",
+            Class::Read,
+            "Read a text file in a session's working folder or in a project, 64 KiB at a time. list_files gives the paths.",
+            json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "session": { "type": "string", "description": "Session id from list_sessions: reads the checkout or worktree it works in" },
+                    "project": { "type": "string", "description": "Project name from list_projects; needed without a session" },
+                    "machine": { "type": "string", "description": "Machine name or endpoint id; needed when several online machines have the project" },
+                    "path": { "type": "string", "description": "Relative to the folder, with /" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Where to go on from, as the last call said" }
                 },
                 "additionalProperties": false
             }),

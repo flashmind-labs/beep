@@ -19,10 +19,14 @@ use beep_node::agents::{local_diff, local_read, local_tree};
 use beep_projects::{Shell, history::CommitId, quote};
 use beep_proto::{
     AgentFileChunk, GitItemKind, ListWorkTree, ReadWorkFile, SessionId, ThreadDetail, WorkDiff,
-    WorkTree,
-    node::agent::{DiffAsk, RelPath},
+    WorkTree, node::agent::DiffAsk,
 };
-use beep_sdk::Access;
+use beep_sdk::{
+    Access,
+    work::{
+        CAP, MAX_DEPTH, changes, cut, file_text, joined, listing, patch, relative, relative_all,
+    },
+};
 use iroh::EndpointId;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -34,14 +38,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// The most of a result, and of a file, one call gives.
-const CAP: u32 = 64 * 1024;
-/// The most levels of folders `list_files` reads at once.
-const MAX_DEPTH: u32 = 3;
 /// How long a machine gets to say whether a folder is a checkout.
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
-/// What the node says of `@` where there is no commit.
-const NO_HEAD: &str = "git knows no branch @";
 /// What a call hears that would start work after its assistant was revoked.
 pub(super) const REVOKED: &str = "This assistant was revoked, so this did not run. Connect this \
     server again and have its owner allow it.";
@@ -183,9 +181,9 @@ async fn run(app: &App, tool: &str, args: Value, revoked: &CancellationToken) ->
             let path = relative(&args.path)?;
             let depth = args.depth.unwrap_or(1).clamp(1, MAX_DEPTH);
             let full = joined(&root.worktree, &path);
-            let tree = tree(&fleet, &root, full.clone(), args.ignored, depth).await?;
+            let tree = tree(&fleet, &root, full, args.ignored, depth).await?;
 
-            Ok(cut(listing(&tree, &full), "List a folder further down."))
+            Ok(listing(&tree, &root.worktree))
         }
         Tool::ReadFile => {
             let root = root(app, &fleet, &mesh, &project, &args).await?;
@@ -202,38 +200,12 @@ async fn run(app: &App, tool: &str, args: Value, revoked: &CancellationToken) ->
         Tool::WorkDiff => {
             let files = relative_all(&args.files)?;
             let root = root(app, &fleet, &mesh, &project, &args).await?;
-            // The node takes this folder as git's: a worktree must not be a link out of the
-            // project.
-            if !root.worktree.is_empty() {
-                tree(&fleet, &root, root.worktree.clone(), false, 1).await?;
-            }
-            let ask = DiffAsk {
-                root: joined(&root.folder, &root.worktree),
-                // Against HEAD (`@` to git, which no `origin/` copy shadows), or the default
-                // branch.
-                base: if args.uncommitted { "@" } else { "" }.to_owned(),
-                head: String::new(),
-                only: files,
-                lockfiles: false,
-                context: 3,
-            };
-            // Here the folder is the project's own, so no node asks whether a session works in
-            // it. Elsewhere the node does.
-            let (diff, note) = match diff(&fleet, root.machine, ask.clone()).await {
-                // With no commit git has no HEAD: against nothing, every file is new.
-                Err(e) if args.uncommitted && format!("{e:#}").contains(NO_HEAD) => {
-                    let ask = DiffAsk {
-                        base: String::new(),
-                        ..ask
-                    };
-                    let note = "The project has no commit yet: every file shows as new.\n";
-                    (diff(&fleet, root.machine, ask).await?, note)
-                }
-                read => (read?, ""),
-            };
-            let shown = patch(&serde_json::to_value(commands::diff_view(diff))?);
+            let folder = joined(&root.folder, &root.worktree);
 
-            Ok(format!("{note}{shown}"))
+            changes(folder, args.uncommitted, files, |ask| {
+                diff(&fleet, root.machine, ask)
+            })
+            .await
         }
         Tool::GitHistory => {
             let revision = args.revision.as_deref().map(commit_id).transpose()?;
@@ -263,10 +235,10 @@ async fn run(app: &App, tool: &str, args: Value, revoked: &CancellationToken) ->
             let commit = commit_id(args.commit.as_deref().context("Give the commit.")?)?;
             let root =
                 checkout(app.dirs(), &fleet, &mesh, &project, args.machine.as_deref()).await?;
-            let diff = commands::project_git_diff(
-                fleet,
-                project,
-                root.machine.to_string(),
+            let diff = commands::commit_diff(
+                &fleet,
+                &project,
+                &root.machine.to_string(),
                 commit,
                 files,
                 false,
@@ -274,7 +246,7 @@ async fn run(app: &App, tool: &str, args: Value, revoked: &CancellationToken) ->
             )
             .await?;
 
-            Ok(patch(&serde_json::to_value(diff)?))
+            Ok(patch(&diff))
         }
         Tool::ListPullRequests | Tool::ListIssues => {
             let id = beep_fleet::project_id(&project);
@@ -505,24 +477,42 @@ async fn root(app: &App, fleet: &Fleet, mesh: &Mesh, project: &str, args: &Args)
         return Ok(root);
     };
     let id: SessionId = serde_json::from_value(Value::String(session.clone()))?;
-    let cwd = app
+    let known = app
         .state::<Arc<SessionMirror>>()
         .current()
         .iter()
         .find(|row| row.id == id && fleet.member(&row.machine_id) == Some(root.machine))
-        .map(|row| row.cwd.clone());
-    let cwd = match cwd {
-        Some(cwd) => cwd,
+        .map(|row| (row.cwd.clone(), row.place.clone()));
+    let (cwd, at) = match known {
+        Some(known) => known,
         None => {
-            find_session(fleet, root.machine, &id)
+            let found = find_session(fleet, root.machine, &id)
                 .await
-                .with_context(|| format!("There is no session {session} on that machine."))?
-                .cwd
+                .with_context(|| format!("There is no session {session} on that machine."))?;
+            (found.cwd, found.place)
         }
     };
-    root.worktree = worktree(&root.folder, &cwd).with_context(|| {
-        format!("Session {session} does not work in {project}'s folder or its {WORKTREES}.")
-    })?;
+    let outside = |folder: &str| {
+        format!(
+            "Session {session} works in {folder}, not in {project}'s folder or its {WORKTREES}."
+        )
+    };
+    root.worktree = worktree(&root.folder, &cwd).with_context(|| outside(&cwd))?;
+
+    // It runs in the project's own checkout, also when it works in a worktree.
+    if let Some(at) = at.filter(|at| at.linked) {
+        // Its node resolved links in these, which the mesh's folder may name.
+        let inside = worktree(&root.folder, &at.folder)
+            .or_else(|| worktree(&at.main, &at.folder))
+            .with_context(|| outside(&at.folder))?;
+        // Not one removed after its merge. Nor a link out of the project, as the node takes the
+        // folder of a diff as git's.
+        if tree(fleet, &root, inside.clone(), false, 1).await.is_ok() {
+            root.worktree = inside;
+        }
+    } else if !root.worktree.is_empty() {
+        tree(fleet, &root, root.worktree.clone(), false, 1).await?;
+    }
 
     Ok(root)
 }
@@ -570,32 +560,6 @@ async fn checkout(
     );
 
     Ok(root)
-}
-
-/// `path` as names inside a project: no absolute path, `..`, drive or backslash. Nor `.git`,
-/// whose settings can hold a password.
-fn relative(path: &str) -> Result<String> {
-    let inside = RelPath::try_from(path).map_err(|_| {
-        anyhow!("{path} is outside the project: give a path relative to its folder, with /.")
-    })?;
-    ensure!(
-        !inside.parts().any(|part| part.eq_ignore_ascii_case(".git")),
-        "{path} is git's own folder, which is not read."
-    );
-
-    Ok(inside.into())
-}
-
-fn relative_all(paths: &[String]) -> Result<Vec<String>> {
-    paths.iter().map(|path| relative(path)).collect()
-}
-
-fn joined(a: &str, b: &str) -> String {
-    match (a.is_empty(), b.is_empty()) {
-        (true, _) => b.to_owned(),
-        (_, true) => a.to_owned(),
-        _ => format!("{a}/{b}"),
-    }
 }
 
 fn commit_id(text: &str) -> Result<String> {
@@ -659,115 +623,6 @@ async fn tree(
     list_tree(fleet, root.machine, &ask, Reading::Once)
         .await
         .map_err(|e| older(fleet, root.machine, e.into()))
-}
-
-/// One line for each entry, its path relative to the listed folder's `top`.
-fn listing(tree: &WorkTree, top: &str) -> String {
-    let mut text = String::new();
-
-    for folder in &tree.folders {
-        let under = folder.path.strip_prefix(top).unwrap_or(&folder.path);
-        let under = under.trim_start_matches('/');
-
-        for entry in &folder.entries {
-            let path = joined(under, &entry.name);
-            let change = entry.change.map(|change| format!(" [{change:?}]"));
-            let change = change.unwrap_or_default().to_lowercase().replace(" {}", "");
-            if entry.folder {
-                text.push_str(&format!("{path}/{change}\n"));
-            } else {
-                text.push_str(&format!("{path}  {}{change}\n", entry.size));
-            }
-        }
-
-        if folder.more > 0 {
-            text.push_str(&format!("({} more in {under}/)\n", folder.more));
-        }
-    }
-
-    if tree.truncated {
-        text.push_str("(not all folders were read)\n");
-    }
-
-    text
-}
-
-/// The text of a part of a file that starts at `offset`, with how to get the rest.
-fn file_text(chunk: AgentFileChunk, offset: u64) -> String {
-    let mut data = chunk.data;
-    if data.contains(&0) {
-        return format!("Not a text file: {} bytes of {}.", chunk.size, chunk.mime);
-    }
-    let read = |data: &[u8]| offset.saturating_add(data.len() as u64);
-
-    // A character the part cuts is left for the next one.
-    if read(&data) < chunk.size
-        && let Err(e) = std::str::from_utf8(&data)
-        && e.error_len().is_none()
-        && e.valid_up_to() > 0
-    {
-        data.truncate(e.valid_up_to());
-    }
-    let end = read(&data);
-    let mut text = String::from_utf8_lossy(&data).into_owned();
-
-    if end < chunk.size {
-        text.push_str(&format!(
-            "\n[cut: bytes {offset} to {end} of {}. Call read_file again with offset {end}.]",
-            chunk.size
-        ));
-    }
-
-    text
-}
-
-/// A diff view as a patch.
-fn patch(diff: &Value) -> String {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-    let mut out = format!(
-        "against {}: +{} -{}\n",
-        text(&diff["base"]),
-        diff["additions"],
-        diff["deletions"]
-    );
-
-    for file in list(&diff["files"]) {
-        let from = file["old_path"].as_str().map(|old| format!("{old} -> "));
-        out.push_str(&format!(
-            "\n{} {}{} +{} -{}\n",
-            text(&file["status"]),
-            from.unwrap_or_default(),
-            text(&file["path"]),
-            file["additions"],
-            file["deletions"]
-        ));
-        if let Some(why) = file["left_out"].as_str() {
-            out.push_str(&format!(
-                "(not shown: {why}. Ask again with it in files.)\n"
-            ));
-        }
-
-        for hunk in list(&file["hunks"]) {
-            out.push_str(&format!(
-                "@@ -{},{} +{},{} @@ {}\n",
-                hunk["old_start"],
-                hunk["old_lines"],
-                hunk["new_start"],
-                hunk["new_lines"],
-                text(&hunk["section"])
-            ));
-            for line in list(&hunk["lines"]) {
-                out.push_str(&format!("{}{}\n", text(&line["k"]), text(&line["t"])));
-            }
-        }
-    }
-
-    if let Some(more) = diff["more"].as_u64().filter(|more| *more > 0) {
-        out.push_str(&format!("\n({more} more files not listed)\n"));
-    }
-
-    cut(out, "Ask for single files with files.")
 }
 
 fn thread(thread: ThreadDetail) -> Result<String> {
@@ -838,20 +693,6 @@ fn compact(value: &Value) -> Result<String> {
     ))
 }
 
-/// `text` cut to what one call gives, with a note of how to get the rest.
-fn cut(mut text: String, how: &str) -> String {
-    let mut end = CAP as usize;
-    if text.len() <= end {
-        return text;
-    }
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    text.push_str(&format!("\n[cut at 64 KiB. {how}]"));
-    text
-}
-
 fn tool(
     tool: Tool,
     name: &'static str,
@@ -907,11 +748,11 @@ fn field(name: &str) -> Value {
         "offset" => ("integer", "Where to go on from, as the last call said."),
         "uncommitted" => (
             "boolean",
-            "Only what is not committed. Else all that differs from the default branch.",
+            "Only what is not committed. Else all that differs from main or master.",
         ),
         "files" => (
             "array",
-            "Only these files, each in full. Paths as the diff names them.",
+            "Only these files, also those the whole diff leaves out. Paths as the diff names them.",
         ),
         "revision" => ("string", "A full commit id to start the history at."),
         "search" => ("string", "Only commits whose message has this text."),

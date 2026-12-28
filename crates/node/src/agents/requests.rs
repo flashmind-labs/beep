@@ -16,7 +16,7 @@ use beep_proto::SessionId;
 use beep_proto::media_mime;
 use beep_proto::node::{
     LinkRx, LinkTx,
-    agent::{self, SessionsReply, SessionsRequest},
+    agent::{self, DiffAsk, SessionsReply, SessionsRequest},
 };
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
@@ -55,6 +55,27 @@ pub(crate) async fn serve_transcripts(
         _ => SessionsReply::Error {
             message: "Only bounded transcript reads are accepted.".into(),
         },
+    };
+    tx.send(&reply).await
+}
+
+/// Reads folders, files and changes for a companion: never a write or an agent control.
+pub(crate) async fn serve_work(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -> Result<()> {
+    let reply = match rx.recv::<SessionsRequest>().await? {
+        Some(SessionsRequest::Folder {
+            root,
+            path,
+            ignored,
+            depth,
+        }) => folder_reply(&agents, &root, path, ignored, depth).await,
+        Some(SessionsRequest::ReadFile {
+            root,
+            path,
+            offset,
+            len,
+        }) => read_reply(&agents, &root, path, offset, len).await,
+        Some(SessionsRequest::Diff { ask }) => diff_reply(&agents, ask).await,
+        _ => failed("Only folder, file and diff reads are accepted."),
     };
     tx.send(&reply).await
 }
@@ -312,16 +333,7 @@ pub async fn serve_sessions(
             path,
             offset,
             len,
-        } => {
-            work_request(&agents, &root, reach::Access::Read, move |real| {
-                let root = work_folder::WorkRoot::at(&real)?;
-                Ok(match work_folder::read(&root, &path, offset, len)? {
-                    Some(chunk) => file_reply(chunk),
-                    None => SessionsReply::NoFile {},
-                })
-            })
-            .await
-        }
+        } => read_reply(&agents, &root, path, offset, len).await,
         SessionsRequest::WriteFile {
             root,
             path,
@@ -442,22 +454,7 @@ pub async fn serve_sessions(
             })
             .await
         }
-        SessionsRequest::Diff { ask } => {
-            let read = async {
-                let real = agents
-                    .reach
-                    .reachable(&ask.root, reach::Access::Diff)
-                    .await?;
-                agents.checkouts.diff(real, ask).await
-            };
-
-            match read.await {
-                Ok(diff) => SessionsReply::Diff {
-                    diff: Arc::unwrap_or_clone(diff),
-                },
-                Err(e) => failed(e),
-            }
-        }
+        SessionsRequest::Diff { ask } => diff_reply(&agents, ask).await,
         SessionsRequest::Worktrees { folder, session } => {
             let created = session
                 .as_ref()
@@ -985,6 +982,40 @@ async fn folder_reply(
         })
     })
     .await
+}
+
+async fn read_reply(
+    agents: &Agents,
+    root: &str,
+    path: String,
+    offset: u64,
+    len: u32,
+) -> SessionsReply {
+    work_request(agents, root, reach::Access::Read, move |real| {
+        let root = work_folder::WorkRoot::at(&real)?;
+        Ok(match work_folder::read(&root, &path, offset, len)? {
+            Some(chunk) => file_reply(chunk),
+            None => SessionsReply::NoFile {},
+        })
+    })
+    .await
+}
+
+async fn diff_reply(agents: &Agents, ask: DiffAsk) -> SessionsReply {
+    let read = async {
+        let real = agents
+            .reach
+            .reachable(&ask.root, reach::Access::Diff)
+            .await?;
+        agents.checkouts.diff(real, ask).await
+    };
+
+    match read.await {
+        Ok(diff) => SessionsReply::Diff {
+            diff: Arc::unwrap_or_clone(diff),
+        },
+        Err(e) => failed(e),
+    }
 }
 
 /// The reply carrying a chunk of a file.

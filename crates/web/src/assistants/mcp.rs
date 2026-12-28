@@ -66,9 +66,11 @@ pub(super) fn service(web: Web) -> StreamableHttpService<Server, NeverSessionMan
     )
 }
 
-/// Every tool there is here: the companion's and the project tools.
+/// Every tool there is here: the companion's and the project tools, which stand in for the
+/// companion's of the same name, as only they read this server's own folders.
 fn catalog() -> Vec<Value> {
     let mut all = beep_sdk::tool_catalog();
+    all.retain(|tool| tool["name"].as_str().and_then(tools::access).is_none());
     for tool in &mut all {
         if tool["name"] == "send_files" {
             tool["description"] = SEND_FILES.into();
@@ -81,7 +83,7 @@ fn catalog() -> Vec<Value> {
 
 /// What `tool` needs when called with `args`. None for a tool there is not.
 fn needs(tool: &str, args: &Value) -> Option<Access> {
-    beep_sdk::access(tool, args).or_else(|| tools::access(tool))
+    tools::access(tool).or_else(|| beep_sdk::access(tool, args))
 }
 
 /// What to do after an error whose text does not say: none for most.

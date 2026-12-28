@@ -5,11 +5,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use beep_sdk::{
     CloneProjectArgs, Companion, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
     DeviceButton, DeviceId, DeviceKey, DeviceResult, EventFilter, LogsQuery, MULTI_HOST_SETTLE,
-    MetricsQueryArgs, NewRepoArgs, RemoteRun, ReviewArgs, StartAgent,
+    MetricsQueryArgs, NewRepoArgs, RemoteRun, ReviewArgs, StartAgent, WorkTarget,
     mcp::{self, LogLevel, McpOptions},
     update::{self, UpdateOutcome},
+    work::MAX_DEPTH,
 };
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use std::{fs, path::PathBuf, str::FromStr, time::Duration};
 use tracing_subscriber::EnvFilter;
 
@@ -18,6 +19,30 @@ const COMPANION_SKILL: &str = include_str!("../../skills/beep-companion/SKILL.md
 
 /// How long one-shot CLI commands wait for an online peer after opening the mesh.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+
+/// Whose folder a read is in.
+#[derive(Args)]
+struct Whose {
+    /// Project name from `projects`; needed without a session.
+    #[arg(long, required_unless_present = "session")]
+    project: Option<String>,
+    /// Session id from `sessions`: reads where it works.
+    #[arg(long)]
+    session: Option<String>,
+    /// Needed when several online machines have the project.
+    #[arg(long)]
+    machine: Option<String>,
+}
+
+impl From<Whose> for WorkTarget {
+    fn from(whose: Whose) -> Self {
+        Self {
+            project: whose.project,
+            machine: whose.machine,
+            session: whose.session,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -218,6 +243,39 @@ enum Command {
         /// Keep only assistant outputs (`agent` entries), omitting prompts and tool calls.
         #[arg(long)]
         assistant_only: bool,
+    },
+    /// Show the changes of a project's checkout or a session's folder as a patch (`work_diff`).
+    WorkDiff {
+        #[command(flatten)]
+        whose: Whose,
+        /// Only what is not committed, not all that differs from `main` or `master`.
+        #[arg(long)]
+        uncommitted: bool,
+        /// Only these files, also those the whole diff leaves out.
+        files: Vec<String>,
+    },
+    /// List a folder of a project or a session (`list_files`).
+    ListFiles {
+        #[command(flatten)]
+        whose: Whose,
+        /// Relative to the folder, with `/`.
+        #[arg(default_value = "")]
+        path: String,
+        /// Levels of folders to list.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_DEPTH)))]
+        depth: Option<u32>,
+        /// Also read into the folders git ignores.
+        #[arg(long)]
+        ignored: bool,
+    },
+    /// Read a text file of a project or a session, 64 KiB at a time (`read_file`).
+    ReadFile {
+        #[command(flatten)]
+        whose: Whose,
+        /// Relative to the folder, with `/`.
+        path: String,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
     },
     /// Start or poll a read-only diff review on a machine (`review`).
     Review {
@@ -1044,6 +1102,35 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                     .read_transcript_filtered(&machine, &session, last, before, assistant_only)
                     .await?;
                 print_json(&page)?;
+            }
+            Command::WorkDiff {
+                whose,
+                uncommitted,
+                files,
+            } => {
+                let diff = companion
+                    .work_diff(&whose.into(), uncommitted, &files)
+                    .await?;
+                print_text_or_json(json_out, "diff", &diff)?;
+            }
+            Command::ListFiles {
+                whose,
+                path,
+                depth,
+                ignored,
+            } => {
+                let files = companion
+                    .list_files(&whose.into(), &path, depth, ignored)
+                    .await?;
+                print_text_or_json(json_out, "files", &files)?;
+            }
+            Command::ReadFile {
+                whose,
+                path,
+                offset,
+            } => {
+                let text = companion.read_file(&whose.into(), &path, offset).await?;
+                print_text_or_json(json_out, "text", &text)?;
             }
             Command::Review {
                 machine,

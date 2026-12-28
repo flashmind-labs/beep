@@ -180,7 +180,7 @@ pub(crate) use reopen::{OpenSession, SavedSession};
 #[cfg(feature = "host")]
 pub use requests::serve_sessions;
 #[cfg(feature = "host")]
-pub(crate) use requests::{TRANSCRIPT_PROTOCOL, serve_transcripts, transcript_reply};
+pub(crate) use requests::{TRANSCRIPT_PROTOCOL, serve_transcripts, serve_work, transcript_reply};
 #[cfg(feature = "host")]
 pub(crate) use search::follow as follow_search;
 #[cfg(feature = "host")]

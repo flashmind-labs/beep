@@ -58,7 +58,11 @@ pub struct SessionSummary {
     pub id: SessionId,
     pub agent: String,
     pub title: String,
+    /// Where it runs: the project's own checkout, also when it works in a worktree.
     pub cwd: String,
+    /// The checkout it works in, such as a worktree, when that is not `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_in: Option<String>,
     pub status: Status,
     #[serde(default)]
     pub turns: u32,
@@ -86,6 +90,13 @@ impl SessionSummary {
             Status::Idle if subagents > 0 => Status::Working,
             other => other,
         };
+        // The start's worktree stands until the agent is seen at work in one.
+        let started = info.start_tree.and_then(|tree| tree.folder);
+        let works_in = match info.place {
+            Some(place) if place.linked => Some(place.folder),
+            place => started.or(place.map(|place| place.folder)),
+        }
+        .filter(|folder| *folder != info.cwd);
         Self {
             machine_id,
             machine_name,
@@ -93,6 +104,7 @@ impl SessionSummary {
             agent: info.agent,
             title: info.title.unwrap_or_default(),
             cwd: info.cwd,
+            works_in,
             status,
             turns: info.turns,
             subagents,

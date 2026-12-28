@@ -255,7 +255,8 @@ fn desktop_commands_off(
 /// Whether another node of the mesh may open `protocol` here: status and
 /// agent tools, and the devices its agents boot and drive (`device/1`, kept
 /// off by `withheld` while this machine is not lent). A node reads only some
-/// topics of `peer-subscriptions/1` (see `events::Reach`).
+/// topics of `peer-subscriptions/1` (see `events::Reach`), and only a companion
+/// opens `agent-work/1`.
 fn node_may_open(protocol: &SessionProtocol) -> bool {
     matches!(
         protocol,
@@ -264,6 +265,7 @@ fn node_may_open(protocol: &SessionProtocol) -> bool {
             | SessionProtocol::Skills
             | SessionProtocol::SkillLibrary
             | SessionProtocol::Transcripts
+            | SessionProtocol::Work
             | SessionProtocol::Subscriptions
             | SessionProtocol::Device
             | SessionProtocol::DeviceVideo
@@ -288,15 +290,23 @@ pub(super) async fn serve_open(
         return tx.send(&Opened::Refused { reason }).await;
     }
 
-    if matches!(
-        protocol,
-        SessionProtocol::Skills | SessionProtocol::SkillLibrary
-    ) && offers
+    let companion = offers
         .mesh
         .get()
-        .is_some_and(|mesh| mesh.is_companion(who.id()))
+        .is_some_and(|mesh| mesh.is_companion(who.id()));
+
+    if companion
+        && matches!(
+            protocol,
+            SessionProtocol::Skills | SessionProtocol::SkillLibrary
+        )
     {
         let reason = format!("a companion may not open {}", protocol);
+        return tx.send(&Opened::Refused { reason }).await;
+    }
+
+    if !companion && protocol == SessionProtocol::Work {
+        let reason = format!("only a companion may open {protocol}");
         return tx.send(&Opened::Refused { reason }).await;
     }
 
@@ -413,6 +423,7 @@ async fn serve_route(
             SessionProtocol::Transcripts => {
                 crate::agents::serve_transcripts(tx, rx, offers.agents).await
             }
+            SessionProtocol::Work => crate::agents::serve_work(tx, rx, offers.agents).await,
             SessionProtocol::Agents => {
                 let transfers = offers.transfers.get();
                 crate::agents::serve_sessions(tx, rx, offers.agents, who.id(), transfers).await
@@ -458,6 +469,7 @@ fn route(protocol: &SessionProtocol, offers: &Offers) -> Option<Route> {
         | SessionProtocol::Events
         | SessionProtocol::AgentFollow
         | SessionProtocol::Transcripts
+        | SessionProtocol::Work
         | SessionProtocol::Agents => return Some(Route::BuiltIn),
         _ => {}
     }

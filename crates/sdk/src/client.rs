@@ -1923,7 +1923,7 @@ impl Companion {
         Ok(DeviceResult::Done)
     }
 
-    async fn resolve_online_machine(&self, machine: &str) -> Result<MachineInfo> {
+    pub(crate) async fn resolve_online_machine(&self, machine: &str) -> Result<MachineInfo> {
         let target = self.resolve_machine(machine)?;
         if target.online {
             return Ok(target);
@@ -1952,7 +1952,7 @@ impl Companion {
             .ok_or_else(|| CompanionError::MachineOffline(target.name))
     }
 
-    fn resolve_project(&self, project: &str) -> Result<ProjectInfo> {
+    pub(crate) fn resolve_project(&self, project: &str) -> Result<ProjectInfo> {
         let wanted = project.trim();
         self.projects()
             .into_iter()
@@ -2140,7 +2140,7 @@ fn resolve_in(devices: &[MachineInfo], machine: &str) -> Result<MachineInfo> {
         .ok_or_else(|| CompanionError::MachineNotFound(machine.to_owned()))
 }
 
-fn parse_session_id<'a>(session: &'a str, target: &MachineInfo) -> Result<&'a str> {
+pub(crate) fn parse_session_id<'a>(session: &'a str, target: &MachineInfo) -> Result<&'a str> {
     let trimmed = session.trim();
     let (id, suffix) = match trimmed.split_once('@') {
         Some((id, machine)) => (id.trim(), Some(machine.trim())),
@@ -2167,7 +2167,7 @@ fn parse_session_id<'a>(session: &'a str, target: &MachineInfo) -> Result<&'a st
     Ok(id)
 }
 
-fn strip_machine_suffix(session: &str) -> &str {
+pub(crate) fn strip_machine_suffix(session: &str) -> &str {
     let trimmed = session.trim();
     trimmed.split_once('@').map_or(trimmed, |(id, _)| id.trim())
 }
@@ -2262,6 +2262,7 @@ fn summary_from_view(
         agent: view.harness,
         title: view.title.unwrap_or_default(),
         cwd: String::new(),
+        works_in: None,
         status,
         turns: u32::try_from(view.turns).unwrap_or(u32::MAX),
         subagents: 0,
