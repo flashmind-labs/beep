@@ -47,7 +47,7 @@ mod agent {
 
 mod listing {
     use beep_mesh::machine::entries_for;
-    use beep_proto::{AgentEntryKind, node::agent};
+    use beep_proto::{AgentEntryKind, Fold, node::agent};
 
     #[test]
     fn only_an_app_that_reads_thoughts_gets_them() {
@@ -62,6 +62,13 @@ mod listing {
                 fold: None,
             },
             agent::Entry::new(agent::EntryKind::Agent, "done".into()),
+            agent::Entry {
+                fold: Some(Fold {
+                    len: 3,
+                    ..Fold::default()
+                }),
+                ..agent::Entry::new(agent::EntryKind::Folded, String::new())
+            },
         ];
         let kinds = |thoughts| -> Vec<AgentEntryKind> {
             entries_for(entries.clone(), thoughts)
@@ -69,10 +76,19 @@ mod listing {
                 .map(|entry| entry.kind)
                 .collect()
         };
-        assert_eq!(kinds(true).len(), 3);
+        assert_eq!(kinds(true).len(), 4);
         assert_eq!(
             kinds(false),
-            [AgentEntryKind::User {}, AgentEntryKind::Agent {}]
+            [
+                AgentEntryKind::User {},
+                AgentEntryKind::Agent {},
+                AgentEntryKind::Folded {}
+            ]
+        );
+        let folded = entries_for(entries.clone(), false).pop();
+        assert_eq!(
+            folded.and_then(|entry| entry.fold).map(|fold| fold.len),
+            Some(3)
         );
     }
 }

@@ -18,7 +18,7 @@ use beep_proto::SessionId;
 use beep_proto::node::{
     LinkRx, LinkTx, Open, Opened,
     agent::{
-        AlertKind, Entry, EntryKind, Event as AgentEvent, FollowSession, MovePhase,
+        AlertKind, Detail, Entry, EntryKind, Event as AgentEvent, FollowSession, MovePhase,
         Request as AgentRequest, SESSION_FOLLOW_PROTOCOL, SESSIONS_PROTOCOL, SessionInfo,
         SessionUpdate, SessionsReply, SessionsRequest, Status,
     },
@@ -2561,7 +2561,7 @@ async fn transcript(conn: &Link, session: SessionId) -> Vec<Entry> {
             last: 100,
             thoughts: false,
             before: None,
-            detail: Default::default(),
+            detail: Detail::Full,
         })
         .await
         .expect("sent");
@@ -2705,7 +2705,7 @@ async fn a_steer_a_queued_prompt_and_a_stop_reach_the_agent_once_each() {
             after: None,
             patches: false,
             shown: true,
-            detail: Default::default(),
+            detail: Detail::Full,
         })
         .await
         .expect("the follow is sent");
