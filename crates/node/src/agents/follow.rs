@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail};
 use beep_proto::node::{
     LinkRx, LinkTx,
     agent::{
-        Entry, EntryKind, EntryPatch, FollowControl, FollowSession, SessionCursor, SessionPatch,
-        SessionSnapshot, SessionSource, SessionUpdate, Status,
+        Detail, Entry, EntryKind, EntryPatch, FollowControl, FollowSession, SessionCursor,
+        SessionPatch, SessionSnapshot, SessionSource, SessionUpdate, Status,
     },
 };
 use beep_proto::watched;
@@ -82,6 +82,8 @@ pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -
                         changed
                     });
                 }
+                // Every entry goes whole, so there is nothing to open.
+                Ok(Some(FollowControl::Open(_))) => {}
                 Ok(None) => return FollowEnd::ClientFinished,
                 Err(error) => return FollowEnd::ClientReadFailed(error),
             }
@@ -547,6 +549,7 @@ impl Window {
             cursor: self.cursor.clone(),
             resumed,
             controls,
+            detail: Detail::Full,
         }
     }
 }
@@ -563,6 +566,7 @@ fn append_text_suffix<'a>(old: &Entry, new: &'a Entry) -> Option<&'a str> {
         && old.ms == new.ms
         && old.tool == new.tool
         && old.sent_at == new.sent_at
+        && old.fold == new.fold
         && new.text.len() > old.text.len())
     .then(|| new.text.strip_prefix(&old.text))
     .flatten()
@@ -826,6 +830,7 @@ fn next_update(
                         source,
                         cursor: window.cursor.clone(),
                         ops: Vec::new(),
+                        fields: Vec::new(),
                     };
                     return Ok((window, SessionUpdate::Patch(Box::new(patch))));
                 }
@@ -882,6 +887,7 @@ fn next_update(
                     source,
                     cursor: window.cursor.clone(),
                     ops,
+                    fields: Vec::new(),
                 };
                 return Ok((window, SessionUpdate::Patch(Box::new(patch))));
             }
@@ -1115,6 +1121,7 @@ async fn snapshot_with_mode(
             },
             resumed: false,
             controls: false,
+            detail: Detail::Full,
         },
         tail_only,
     ))

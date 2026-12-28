@@ -18,7 +18,7 @@ use beep_proto::watched;
 use beep_proto::{
     AgentMode, AgentSessionModes, AgentSessionView, AgentSlug, AgentStatus, AgentTask, SessionId,
     node::agent::{
-        Entry, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
+        Detail, Entry, EntryPatch, FOLLOW_READERS_FULL, FollowControl, FollowSession,
         SESSION_FOLLOW_PROTOCOL, SessionCursor, SessionPatch, SessionSnapshot, SessionSource,
         SessionUpdate,
     },
@@ -346,6 +346,7 @@ pub async fn agent_follow(
             after,
             patches: true,
             shown: initial_shown,
+            detail: Detail::Full,
         };
         let (mut tx, mut rx) = client
             .open_sending(SESSION_FOLLOW_PROTOCOL, &request)
@@ -879,6 +880,7 @@ impl FollowState {
             cursor: patch.cursor,
             resumed: false,
             controls: true,
+            detail: Detail::Full,
         })
     }
 
@@ -892,6 +894,7 @@ impl FollowState {
             cursor,
             resumed: false,
             controls: true,
+            detail: Detail::Full,
         })
     }
 

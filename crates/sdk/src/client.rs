@@ -14,8 +14,8 @@ use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{
-        EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status, valid_branch,
-        valid_model,
+        Detail, EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status,
+        valid_branch, valid_model,
     },
     device::{
         self, DeviceState, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT,
@@ -1029,6 +1029,7 @@ impl Companion {
                     // Left out below: a page without them does not say where each entry is.
                     thoughts: assistant_only,
                     before,
+                    detail: Detail::Full,
                 },
             )
             .await?;

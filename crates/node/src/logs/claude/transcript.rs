@@ -410,6 +410,7 @@ impl Digest {
                         name: text_field(block, "name"),
                         input,
                         input_truncated,
+                        call: tool_details::call_hash(id.unwrap_or_default()),
                         ..AgentToolCall::default()
                     });
                     let Some(id) = id else {
@@ -875,7 +876,7 @@ fn leading_skipped(replay: &[Entry], skipped: impl Fn(&Entry) -> bool) -> usize 
 fn subsequence_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let details = entries
         .iter()
-        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+        .any(|entry| entry.kind == EntryKind::Tool && detailed(entry).is_some());
     let skipped = |entry: &Entry| !details && entry.kind == EntryKind::Tool;
     let anchors: Vec<_> = replay
         .iter()
@@ -948,7 +949,7 @@ fn subsequence_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
 fn short_tail_start(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     let details = entries
         .iter()
-        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+        .any(|entry| entry.kind == EntryKind::Tool && detailed(entry).is_some());
     if details {
         return None;
     }
@@ -1001,7 +1002,7 @@ pub(crate) fn prefix_len(entries: &[Entry], replay: &[Entry]) -> Option<usize> {
     // Files that keep no tool details give tool entries nothing to match.
     let details = entries
         .iter()
-        .any(|entry| entry.kind == EntryKind::Tool && entry.tool.is_some());
+        .any(|entry| entry.kind == EntryKind::Tool && detailed(entry).is_some());
     let skipped = |entry: &Entry| !details && entry.kind == EntryKind::Tool;
     let anchors: Vec<_> = replay
         .iter()
@@ -1213,6 +1214,15 @@ impl Anchor {
     }
 }
 
+/// The call of `entry`, when it says more than which call it was: files
+/// other than Claude Code's keep no name or input.
+fn detailed(entry: &Entry) -> Option<&AgentToolCall> {
+    entry
+        .tool
+        .as_ref()
+        .filter(|tool| tool.name.is_some() || tool.input.is_some())
+}
+
 fn anchor(entry: &Entry) -> Option<Anchor> {
     match entry.kind {
         EntryKind::User
@@ -1243,10 +1253,9 @@ fn anchor(entry: &Entry) -> Option<Anchor> {
                 truncated: entry.text.len() >= MAX_ENTRY,
             })
         }
-        EntryKind::Tool => entry
-            .tool
-            .as_ref()
-            .map(|tool| Anchor::Tool(tool.name.clone(), tool.input.clone())),
+        EntryKind::Tool => {
+            detailed(entry).map(|tool| Anchor::Tool(tool.name.clone(), tool.input.clone()))
+        }
         EntryKind::Compacted => Some(Anchor::Compacted(
             entry
                 .text

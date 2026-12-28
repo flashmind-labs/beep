@@ -368,6 +368,7 @@ impl Heard {
                         text: entry.text.clone(),
                         tool: None,
                         sent_at: None,
+                        fold: None,
                     },
                 ));
             }

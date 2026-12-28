@@ -24,6 +24,24 @@ pub struct FollowSession {
     /// Initial visibility when `patches` is true.
     #[serde(default)]
     pub shown: bool,
+    /// How much of the transcript to send. A node from before it sends
+    /// everything.
+    #[serde(default)]
+    pub detail: Detail,
+}
+
+/// How much of a transcript a node sends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Detail {
+    /// Every entry whole.
+    #[default]
+    Full,
+    /// Tool calls without their bodies.
+    Slim,
+    /// `Slim`, and each run of tools and thoughts is one fold.
+    Runs,
+    /// `Runs`, and the steps of a finished turn are one fold.
+    Turns,
 }
 
 /// Client-to-node control message on `agent-view/1`, sent only when the node
@@ -32,6 +50,10 @@ pub struct FollowSession {
 pub enum FollowControl {
     /// Whether the followed session is currently visible on screen.
     Shown(bool),
+    /// The positions of the entries whose bodies the stream carries. Each
+    /// one replaces the set before it. A node from before it ends the
+    /// stream, so send it only to one that serves less than `Detail::Full`.
+    Open(Vec<u64>),
 }
 
 /// A checkpoint for the retained transcript window, not a replay-log position.
@@ -71,10 +93,17 @@ pub struct SessionSnapshot {
     /// The node accepts `FollowControl` messages on this stream.
     #[serde(default)]
     pub controls: bool,
+    /// The level the node serves. A node from before it serves `Full`.
+    #[serde(default)]
+    pub detail: Detail,
 }
 
 /// One incremental mutation against the client's retained transcript entries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "most patches hold an entry, so boxing it saves little"
+)]
 pub enum EntryPatch {
     /// Appends `text` to the existing entry at `index`; all other fields are unchanged.
     AppendText { index: u64, text: String },
@@ -92,6 +121,19 @@ pub struct SessionPatch {
     pub source: Option<SessionSource>,
     pub cursor: SessionCursor,
     pub ops: Vec<EntryPatch>,
+    /// The session details that changed, when the node sends them one by one.
+    #[serde(default)]
+    pub fields: Vec<FieldPatch>,
+}
+
+/// One changed field of the session's details.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldPatch {
+    /// The field's position, and then its position one level down.
+    pub path: Vec<u16>,
+    /// The field's new value, encoded as on the wire.
+    #[serde(with = "serde_bytes")]
+    pub value: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

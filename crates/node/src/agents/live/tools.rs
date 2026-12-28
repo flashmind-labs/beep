@@ -299,6 +299,7 @@ impl Live {
             beep,
             details: AgentToolCall {
                 name,
+                call: tool_details::call_hash(&call.tool_call_id.0),
                 ..AgentToolCall::default()
             },
             ..Default::default()

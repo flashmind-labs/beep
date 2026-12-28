@@ -160,6 +160,7 @@ impl Start {
                 text: self.first_message(),
                 tool: None,
                 sent_at: Some(epoch_ms(self.at)),
+                fold: None,
             }],
             earlier: 0,
             queued_messages: Vec::new(),

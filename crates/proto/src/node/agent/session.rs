@@ -3,7 +3,7 @@
 use super::{CheckoutPlan, Effort};
 use crate::{AccountName, SessionId};
 use crate::{
-    AgentContext, AgentToolCall, ModelId, ProviderCredits, Upload, node::device::DeviceId,
+    AgentContext, AgentToolCall, Fold, ModelId, ProviderCredits, Upload, node::device::DeviceId,
 };
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
@@ -613,6 +613,9 @@ pub struct Entry {
     /// Unix seconds when this entry began; absent for undated history.
     #[serde(default)]
     pub sent_at: Option<u64>,
+    /// What this entry stands for, on an `EntryKind::Folded` one.
+    #[serde(default)]
+    pub fold: Option<Fold>,
 }
 
 impl Entry {
@@ -623,6 +626,7 @@ impl Entry {
             ms: None,
             tool: None,
             sent_at: None,
+            fold: None,
         }
     }
 }
@@ -649,6 +653,10 @@ pub enum EntryKind {
     /// The conversation was compacted.
     #[strum(serialize = "compacted")]
     Compacted,
+    /// Stands for the entries its `Entry::fold` counts. Sent only to a
+    /// caller that asked for folds.
+    #[strum(serialize = "folded")]
+    Folded,
     #[serde(other)]
     #[strum(serialize = "other")]
     Other,

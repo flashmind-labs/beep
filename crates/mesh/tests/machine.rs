@@ -59,6 +59,7 @@ mod listing {
                 kind: agent::EntryKind::Thought,
                 text: "hmm".into(),
                 ms: Some(4000),
+                fold: None,
             },
             agent::Entry::new(agent::EntryKind::Agent, "done".into()),
         ];

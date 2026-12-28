@@ -262,6 +262,276 @@ mod tools {
 }
 
 mod agent {
+    mod steps_on_demand {
+        use beep_proto::node::agent::*;
+        use beep_proto::{AgentToolCall, Fold, FoldKind};
+        use serde::de::DeserializeOwned;
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct OldFollow {
+            agent: String,
+            session: String,
+            last: u32,
+            after: Option<SessionCursor>,
+            patches: bool,
+            shown: bool,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct OldSnapshot {
+            source: SessionSource,
+            entries: Vec<OldEntry>,
+            earlier: u64,
+            cursor: SessionCursor,
+            resumed: bool,
+            controls: bool,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum OldEntryPatch {
+            AppendText { index: u64, text: String },
+            Replace { index: u64, entry: OldEntry },
+            Truncate { next: u64 },
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct OldPatch {
+            source: Option<SessionSource>,
+            cursor: SessionCursor,
+            ops: Vec<OldEntryPatch>,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum OldKind {
+            User,
+            Agent,
+            Tool,
+            Question,
+            Thought,
+            Compacted,
+            #[serde(other)]
+            Other,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct OldCall {
+            name: Option<String>,
+            input: Option<String>,
+            input_truncated: bool,
+            result: Option<String>,
+            result_truncated: bool,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct OldEntry {
+            kind: OldKind,
+            text: String,
+            #[serde(default)]
+            ms: Option<u64>,
+            #[serde(default)]
+            tool: Option<OldCall>,
+            #[serde(default)]
+            sent_at: Option<u64>,
+        }
+
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        enum OldRequest {
+            List {},
+            Transcript {
+                session: String,
+                last: u32,
+                #[serde(default)]
+                thoughts: bool,
+                #[serde(default)]
+                before: Option<u64>,
+            },
+        }
+
+        fn read<T: DeserializeOwned>(sent: &impl Serialize) -> T {
+            let bytes = rmp_serde::to_vec(sent).expect("encodes");
+            beep_proto::lenient::from_slice(&bytes).expect("decodes")
+        }
+
+        fn cursor() -> SessionCursor {
+            SessionCursor {
+                start: 1,
+                next: 2,
+                fingerprint: "f".into(),
+                prefix_next: 1,
+                prefix_fingerprint: "p".into(),
+            }
+        }
+
+        fn source() -> SessionSource {
+            SessionSource::Owned(Box::default())
+        }
+
+        fn old_call() -> OldCall {
+            OldCall {
+                name: Some("Bash".into()),
+                input: Some("{}".into()),
+                input_truncated: false,
+                result: Some("ok".into()),
+                result_truncated: true,
+            }
+        }
+
+        fn old_entry() -> OldEntry {
+            OldEntry {
+                kind: OldKind::Tool,
+                text: "ls".into(),
+                ms: None,
+                tool: Some(old_call()),
+                sent_at: Some(7),
+            }
+        }
+
+        fn call() -> AgentToolCall {
+            AgentToolCall {
+                name: Some("Bash".into()),
+                input: Some("{}".into()),
+                input_truncated: false,
+                result: Some("ok".into()),
+                result_truncated: true,
+                omitted: true,
+                call: 9,
+            }
+        }
+
+        fn entry() -> Entry {
+            let fold = Fold {
+                kind: FoldKind::Turn,
+                len: 3,
+                first: 9,
+                commands: 2,
+                folders: vec!["/srv/project".into()],
+                ended_at: Some(8),
+                ..Fold::default()
+            };
+            Entry {
+                tool: Some(call()),
+                sent_at: Some(7),
+                fold: Some(fold),
+                ..Entry::new(EntryKind::Tool, "ls".into())
+            }
+        }
+
+        #[test]
+        fn older_peers_read_steps_on_demand() {
+            // From an older peer: every new field takes its default.
+            let follow: FollowSession = read(&OldFollow {
+                agent: "claude".into(),
+                session: "s1".into(),
+                last: 5,
+                after: Some(cursor()),
+                patches: true,
+                shown: true,
+            });
+            assert_eq!((follow.detail, follow.shown), (Detail::Full, true));
+            let snapshot: SessionSnapshot = read(&OldSnapshot {
+                source: source(),
+                entries: vec![old_entry()],
+                earlier: 4,
+                cursor: cursor(),
+                resumed: true,
+                controls: true,
+            });
+            assert_eq!((snapshot.detail, snapshot.controls), (Detail::Full, true));
+            let patch: SessionPatch = read(&OldPatch {
+                source: Some(source()),
+                cursor: cursor(),
+                ops: vec![OldEntryPatch::Replace {
+                    index: 1,
+                    entry: old_entry(),
+                }],
+            });
+            assert_eq!((patch.fields, patch.ops.len()), (Vec::new(), 1));
+            let got: Entry = read(&old_entry());
+            assert_eq!((got.fold, got.sent_at), (None, Some(7)));
+            let got: AgentToolCall = read(&old_call());
+            assert_eq!((got.omitted, got.call), (false, 0));
+            let request: SessionsRequest = read(&OldRequest::Transcript {
+                session: "s1".into(),
+                last: 5,
+                thoughts: true,
+                before: Some(2),
+            });
+            assert!(matches!(
+                request,
+                SessionsRequest::Transcript {
+                    detail: Detail::Full,
+                    before: Some(2),
+                    ..
+                }
+            ));
+
+            // To an older peer: it skips what it does not know.
+            let got: OldFollow = read(&FollowSession {
+                agent: "claude".into(),
+                session: "s1".into(),
+                last: 5,
+                after: Some(cursor()),
+                patches: true,
+                shown: true,
+                detail: Detail::Turns,
+            });
+            assert_eq!((got.last, got.shown), (5, true));
+            let got: OldSnapshot = read(&SessionSnapshot {
+                source: source(),
+                entries: vec![entry(), entry()],
+                earlier: 4,
+                cursor: cursor(),
+                resumed: true,
+                controls: true,
+                detail: Detail::Runs,
+            });
+            assert_eq!(got.entries, [old_entry(), old_entry()]);
+            assert!(got.controls);
+            let got: OldPatch = read(&SessionPatch {
+                source: Some(source()),
+                cursor: cursor(),
+                ops: vec![EntryPatch::Replace {
+                    index: 1,
+                    entry: entry(),
+                }],
+                fields: vec![FieldPatch {
+                    path: vec![1, 2],
+                    value: vec![3, 4],
+                }],
+            });
+            assert_eq!(
+                got.ops,
+                [OldEntryPatch::Replace {
+                    index: 1,
+                    entry: old_entry()
+                }]
+            );
+            assert_eq!(read::<OldEntry>(&entry()), old_entry());
+            assert_eq!(read::<OldCall>(&call()), old_call());
+            let folded = Entry {
+                kind: EntryKind::Folded,
+                ..entry()
+            };
+            assert_eq!(read::<OldEntry>(&folded).kind, OldKind::Other);
+            assert_eq!(read::<Entry>(&folded), folded);
+            let got: OldRequest = read(&SessionsRequest::Transcript {
+                session: "s1".into(),
+                last: 5,
+                thoughts: true,
+                before: Some(2),
+                detail: Detail::Slim,
+            });
+            assert!(matches!(
+                got,
+                OldRequest::Transcript {
+                    before: Some(2),
+                    ..
+                }
+            ));
+        }
+    }
+
     mod checkout {
         use beep_proto::node::agent::*;
 

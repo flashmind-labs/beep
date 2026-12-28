@@ -766,7 +766,9 @@ fn format_entry(entry: &AgentEntry) -> Option<String> {
                 Some(format!("Question: {}", cap_chars(&clean, MAX_ENTRY_CHARS)))
             }
         }
-        AgentEntryKind::Thought { .. } | AgentEntryKind::Other {} => None,
+        AgentEntryKind::Thought { .. } | AgentEntryKind::Folded {} | AgentEntryKind::Other {} => {
+            None
+        }
     }
 }
 

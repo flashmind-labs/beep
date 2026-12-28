@@ -1,5 +1,5 @@
 use super::*;
-use beep_proto::node::agent::{Entry, EntryKind};
+use beep_proto::node::agent::{Detail, Entry, EntryKind};
 
 fn page(earlier: u64, text: &[&str]) -> SessionSnapshot {
     let entries: Vec<_> = text
@@ -19,6 +19,7 @@ fn page(earlier: u64, text: &[&str]) -> SessionSnapshot {
         earlier,
         resumed: false,
         controls: false,
+        detail: Detail::Full,
     };
     snapshot.cursor = held(&snapshot).cursor;
     snapshot
@@ -39,6 +40,7 @@ fn request(after: Option<SessionCursor>) -> FollowSession {
         after,
         patches: false,
         shown: true,
+        detail: Detail::Full,
     }
 }
 

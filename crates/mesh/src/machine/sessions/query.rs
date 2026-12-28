@@ -5,8 +5,8 @@ use crate::{
 };
 use beep_proto::SessionId;
 use beep_proto::node::agent::{
-    Entry, ExternalAsk, ExternalSession, HistoryCursor, LiveStatus, ModelList, SessionFolder,
-    SessionInfo, SessionPage, SessionsReply, SessionsRequest, Steer, TimelineTurn,
+    Detail, Entry, ExternalAsk, ExternalSession, HistoryCursor, LiveStatus, ModelList,
+    SessionFolder, SessionInfo, SessionPage, SessionsReply, SessionsRequest, Steer, TimelineTurn,
 };
 
 /// Every agent session on the node.
@@ -58,6 +58,7 @@ pub async fn transcript_before(
         last,
         thoughts,
         before,
+        detail: Detail::Full,
     };
     query_reply!(
         once(node, request).await?,

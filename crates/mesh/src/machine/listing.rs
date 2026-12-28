@@ -596,6 +596,7 @@ fn entry(entry: agent::Entry) -> AgentEntry {
         agent::EntryKind::Thought => AgentEntryKind::Thought { ms: entry.ms },
         // Released apps already draw compaction boundaries as notes.
         agent::EntryKind::Compacted => AgentEntryKind::Other {},
+        agent::EntryKind::Folded => AgentEntryKind::Folded {},
         _ => AgentEntryKind::Other {},
     };
     AgentEntry {
@@ -603,6 +604,7 @@ fn entry(entry: agent::Entry) -> AgentEntry {
         text: entry.text,
         tool: entry.tool,
         sent_at: entry.sent_at,
+        fold: entry.fold,
     }
 }
 

@@ -13,7 +13,7 @@ use super::common::{
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::{Conversation, Run, RunStep, Status};
 use crate::logs::window::{
-    COMPACTED_ENTRY, MAX_ENTRY, STARTED_AGENT, append_started_child, entry, titled_call,
+    COMPACTED_ENTRY, MAX_ENTRY, STARTED_AGENT, append_started_child, entry, of_call, titled_call,
 };
 use crate::tags;
 use crate::text::{cut, valid_id};
@@ -279,7 +279,7 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
                             );
                         }
                     }
-                    entries.push(made);
+                    entries.push(of_call(made, &call.id));
                 }
             }
             CALL => {

@@ -2561,6 +2561,7 @@ async fn transcript(conn: &Link, session: SessionId) -> Vec<Entry> {
             last: 100,
             thoughts: false,
             before: None,
+            detail: Default::default(),
         })
         .await
         .expect("sent");
@@ -2704,6 +2705,7 @@ async fn a_steer_a_queued_prompt_and_a_stop_reach_the_agent_once_each() {
             after: None,
             patches: false,
             shown: true,
+            detail: Default::default(),
         })
         .await
         .expect("the follow is sent");

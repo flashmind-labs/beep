@@ -264,6 +264,18 @@ async fn a_steer_goes_after_one_tool_finishes_despite_a_background_server() {
             "later"
         ]
     );
+    // A live call carries the same hash its file is read with.
+    let (entries, _) = beep_proto::watched::read(&session.live, |live| {
+        live.transcript_before(usize::MAX, None)
+    });
+    let calls: Vec<u32> = entries
+        .iter()
+        .filter_map(|entry| Some(entry.tool.as_ref()?.call))
+        .collect();
+    assert_eq!(
+        calls,
+        ["server", "t1"].map(crate::logs::tool_details::call_hash)
+    );
     // Nothing goes while the tool call runs.
     let methods = |log: &Path| -> Vec<String> {
         sent(log)

@@ -1,6 +1,8 @@
 //! Which entries of a transcript a read answers with, and bounded JSONL
 //! line and text helpers shared across session stores.
 
+use crate::logs::tool_details;
+use beep_proto::AgentToolCall;
 use beep_proto::node::agent::{Entry, EntryKind};
 use serde_json::Value;
 use std::{
@@ -157,6 +159,18 @@ pub(crate) const MAX_ENTRY: usize = 4 * 1024;
 pub(crate) fn entry(kind: EntryKind, text: &str) -> Option<Entry> {
     let text = text.trim();
     (!text.is_empty()).then(|| Entry::new(kind, crate::text::cut(text, MAX_ENTRY)))
+}
+
+/// `entry` for the call the agent names `id`.
+pub(crate) fn of_call(entry: Entry, id: &str) -> Entry {
+    let call = tool_details::call_hash(id);
+    Entry {
+        tool: (call != 0).then(|| AgentToolCall {
+            call,
+            ..AgentToolCall::default()
+        }),
+        ..entry
+    }
 }
 
 /// The prefix of a `start_agent` call's entry text.

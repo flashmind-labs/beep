@@ -282,6 +282,7 @@ fn entry(kind: AgentEntryKind, text: &str) -> AgentEntry {
         text: text.into(),
         tool: None,
         sent_at: None,
+        fold: None,
     }
 }
 

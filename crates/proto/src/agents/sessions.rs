@@ -200,6 +200,9 @@ wire_structs! {
         pub tool: Option<AgentToolCall>,
         #[serde(default)]
         pub sent_at: Option<u64>,
+        /// What this entry stands for, on a `Folded` one.
+        #[serde(default)]
+        pub fold: Option<Fold>,
     }
 
     /// The actual tool call, kept separately from its display title. JSON
@@ -211,7 +214,53 @@ wire_structs! {
         pub input_truncated: bool,
         pub result: Option<String>,
         pub result_truncated: bool,
+        /// The node cut something from this call before it sent it.
+        #[serde(default)]
+        pub omitted: bool,
+        /// A hash of the agent's own id for this call, 0 when it has none,
+        /// to check that what is loaded later is this call.
+        #[serde(default)]
+        pub call: u32,
     }
+
+    /// What one folded entry stands for: the counts its summary line needs.
+    #[derive(Default, Eq)]
+    pub struct Fold {
+        pub kind: FoldKind,
+        /// The positions it stands for, itself included.
+        pub len: u32,
+        /// `AgentToolCall::call` of the first tool call in it, 0 for none.
+        pub first: u32,
+        pub commands: u32,
+        /// Distinct files edited.
+        pub edits: u32,
+        /// Distinct files read.
+        pub reads: u32,
+        pub searches: u32,
+        pub web: u32,
+        pub beep: u32,
+        /// Other calls, MCP calls among them.
+        pub other: u32,
+        pub failed_commands: u32,
+        pub failed_other: u32,
+        pub messages: u32,
+        pub thoughts: u32,
+        pub thought_ms: u64,
+        /// The last folders its calls named, at most 8, oldest first.
+        pub folders: Vec<String>,
+        pub started_at: Option<u64>,
+        pub ended_at: Option<u64>,
+    }
+}
+
+/// The two levels of a fold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FoldKind {
+    /// Tools and thoughts in a row.
+    #[default]
+    Run,
+    /// The steps of a turn: its messages and runs.
+    Turn,
 }
 
 wire_enum! {
@@ -228,6 +277,7 @@ wire_enum! {
         3 Question {}
         4 Other {}
         5 Thought { ms: Option<u64> }
+        6 Folded {}
     }
 }
 

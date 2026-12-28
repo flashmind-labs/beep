@@ -11,7 +11,7 @@ use crate::logs::subagent::{
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
     MAX_ENTRY, MAX_HEAD, MAX_LINE_BYTES, STARTED_AGENT, append_started_child, contains_bytes,
-    content_text, entry, finish_tool_call, read_jsonl_line, titled_call, window,
+    content_text, entry, finish_tool_call, of_call, read_jsonl_line, titled_call, window,
 };
 use crate::tags;
 use crate::text::cut;
@@ -371,16 +371,18 @@ fn codex_line(
             {
                 calls.insert(id.to_owned(), entries.len());
             }
-            title.and_then(|title| {
-                entry(
-                    EntryKind::Tool,
-                    &if native {
-                        format!("{title} [in_progress]")
-                    } else {
-                        title
-                    },
-                )
-            })
+            title
+                .and_then(|title| {
+                    entry(
+                        EntryKind::Tool,
+                        &if native {
+                            format!("{title} [in_progress]")
+                        } else {
+                            title
+                        },
+                    )
+                })
+                .map(|made| of_call(made, payload["call_id"].as_str().unwrap_or_default()))
         }
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
             if let Some(call) = payload["call_id"]
@@ -442,6 +444,7 @@ fn call_title(call: &Value) -> String {
 /// A tool call entry for `pi` or `flsh`: a subagent card (and what it shows
 /// of the subagent) when the call starts one, else its Beep or tool title.
 fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
+    let id = call["id"].as_str().unwrap_or_default();
     let name = call["name"].as_str().unwrap_or("tool");
     if let Some(sub) = Subagent::of_call(Some(name), name, Some(&call["arguments"]), None) {
         let run = SubagentRun {
@@ -451,10 +454,11 @@ fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
             ..Default::default()
         };
         let card = run.entry();
-        return (Some(run), Some(card));
+        return (Some(run), Some(of_call(card, id)));
     }
 
-    (None, entry(EntryKind::Tool, &call_title(call)))
+    let made = entry(EntryKind::Tool, &call_title(call));
+    (None, made.map(|made| of_call(made, id)))
 }
 
 /// A subagent card among a parsed transcript's entries, shown again once

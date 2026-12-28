@@ -203,6 +203,7 @@ pub async fn serve_sessions(
             last,
             thoughts,
             before,
+            ..
         } => transcript_reply(&agents.transcripts, &session, last, thoughts, before).await,
         SessionsRequest::External {
             agent,

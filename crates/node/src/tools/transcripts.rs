@@ -7,7 +7,7 @@ use crate::agents::{TRANSCRIPT_PROTOCOL, transcript_reply};
 use anyhow::{Context, Result, bail};
 use beep_proto::SessionId;
 use beep_proto::node::{
-    agent::{EntryKind, SessionsReply, SessionsRequest},
+    agent::{Detail, EntryKind, SessionsReply, SessionsRequest},
     tools::Reply,
 };
 use serde::Deserialize;
@@ -57,6 +57,7 @@ impl Args {
             last: self.last,
             thoughts: false,
             before: self.before,
+            detail: Detail::Full,
         }
     }
 }

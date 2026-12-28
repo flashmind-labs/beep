@@ -6,6 +6,17 @@ use std::io;
 
 const MAX_DETAIL: usize = 8 * 1024;
 
+/// `AgentToolCall::call` for the agent's own id of a call: the first 4 bytes
+/// of its BLAKE3, 0 when there is no id.
+pub(crate) fn call_hash(id: &str) -> u32 {
+    if id.is_empty() {
+        return 0;
+    }
+
+    let [a, b, c, d, ..] = *blake3::hash(id.as_bytes()).as_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
 /// `value` as compact JSON, cut to `MAX_DETAIL` bytes on a character
 /// boundary, and whether it was cut. Writing stops past the limit, so a
 /// large result is never written out whole.
@@ -59,3 +70,7 @@ pub(crate) fn name(meta: Option<&Map<String, Value>>) -> Option<String> {
         .filter(|name| !name.is_empty())
         .map(|name| cut(name, 240))
 }
+
+#[cfg(test)]
+#[path = "../tests/logs_tool_details.rs"]
+mod tests;

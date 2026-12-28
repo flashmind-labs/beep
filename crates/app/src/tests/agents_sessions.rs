@@ -7,6 +7,7 @@ fn what_the_agent_says_comes_as_clean_html() {
         sent_at: None,
         kind: AgentEntryKind::Agent {},
         text: "See [sqlx #19](https://example.com/19) and `cargo test`.<script>x()</script>".into(),
+        fold: None,
     });
     let html = said.html.expect("an agent entry carries its HTML");
     {
@@ -22,6 +23,7 @@ fn what_the_agent_says_comes_as_clean_html() {
         sent_at: None,
         kind: AgentEntryKind::Tool {},
         text: "Read file [completed]".into(),
+        fold: None,
     });
     assert_eq!(tool.html, None);
 }

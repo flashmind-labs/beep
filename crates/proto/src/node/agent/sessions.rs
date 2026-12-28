@@ -2,8 +2,8 @@
 //! and the names of the protocols each agent speaks.
 
 use super::{
-    Activity, Entry, ExternalSession, LiveStatus, ModelList, Question, ReviewOrder, ReviewRun,
-    RoutineView, SessionFolder, SessionInfo, Steer, StopReason,
+    Activity, Detail, Entry, ExternalSession, LiveStatus, ModelList, Question, ReviewOrder,
+    ReviewRun, RoutineView, SessionFolder, SessionInfo, Steer, StopReason,
 };
 use crate::{RoutineId, SessionId};
 use iroh::{EndpointAddr, EndpointId};
@@ -33,6 +33,10 @@ pub enum SessionsRequest {
         /// entries not ending at `before`.
         #[serde(default)]
         before: Option<u64>,
+        /// How much of each entry to send. A node from before it sends
+        /// everything.
+        #[serde(default)]
+        detail: Detail,
     },
     /// Sessions of `agent` started outside Beep, newest first: at most
     /// `limit`, or only `session` when given.
