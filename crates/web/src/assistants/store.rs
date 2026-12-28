@@ -173,8 +173,8 @@ enum Spent {
 
 struct Code {
     approval: Approval,
-    /// The signing key at the approval: a `reset-login` drops it.
-    key: Vec<u8>,
+    /// Of the signing key at the approval: a `reset-login` drops that key.
+    key: Hash,
     issued: u64,
     spent: Spent,
 }
@@ -197,6 +197,10 @@ impl Memory {
             live.revoked.cancel();
         }
     }
+}
+
+fn digest(key: &SecretSlice<u8>) -> Hash {
+    Sha256::digest(key.expose_secret()).into()
 }
 
 fn hashed(token: &str) -> Hash {
@@ -262,8 +266,7 @@ impl Grants {
 
     /// The key that signs registered clients, made at its first use.
     pub(super) async fn client_key(&self) -> Result<SecretSlice<u8>> {
-        self.job(|store, _| signing_key(store).map(Into::<SecretSlice<u8>>::into))
-            .await?
+        self.job(|store, _| signing_key(store)).await?
     }
 
     /// Keeps `approval` and gives its code. With `attempt`, the password is checked first,
@@ -278,7 +281,7 @@ impl Grants {
             if let Some(attempt) = attempt {
                 store.confirm_approval(session, &attempt)?;
             }
-            let key = signing_key(store)?;
+            let key = digest(&signing_key(store)?);
             let now = store.time();
             // A code that gave a grant stays while the first token lasts, to see a second use.
             memory.codes.retain(|_, code| {
@@ -330,7 +333,8 @@ impl Grants {
             let proven = bool::from(challenge.as_bytes().ct_eq(approval.challenge.as_bytes()));
             // With no password left, or another signing key, the login was reset since the
             // owner approved.
-            let reset = store.state()?.0 || held_key(store)?.as_ref() != Some(&code.key);
+            let reset =
+                store.state()?.0 || held_key(store)?.map(|key| digest(&key)) != Some(code.key);
             if !proven
                 || reset
                 || exchange.client != approval.client
@@ -606,11 +610,11 @@ impl Memory {
 }
 
 /// The key that signs clients, `None` while there is none.
-fn held_key(store: &Store) -> Result<Option<Vec<u8>>> {
+fn held_key(store: &Store) -> Result<Option<SecretSlice<u8>>> {
     let key = store
         .db()
         .query_row("SELECT key FROM assistant_key WHERE id = 1", [], |row| {
-            row.get(0)
+            row.get::<_, Vec<u8>>(0).map(Into::<SecretSlice<u8>>::into)
         })
         .optional()?;
 
@@ -618,14 +622,14 @@ fn held_key(store: &Store) -> Result<Option<Vec<u8>>> {
 }
 
 /// The key that signs clients, made when it is missing.
-fn signing_key(store: &Store) -> Result<Vec<u8>> {
+fn signing_key(store: &Store) -> Result<SecretSlice<u8>> {
     if let Some(key) = held_key(store)? {
         return Ok(key);
     }
-    let fresh = rand::random::<[u8; 32]>().to_vec();
+    let fresh: SecretSlice<u8> = rand::random::<[u8; 32]>().to_vec().into();
     store.db().execute(
         "INSERT INTO assistant_key (id, key) VALUES (1, ?1)",
-        [&fresh],
+        [fresh.expose_secret()],
     )?;
 
     Ok(fresh)
