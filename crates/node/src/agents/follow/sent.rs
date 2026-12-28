@@ -3,10 +3,10 @@
 //! `Window` keeps the full entries; this rewrites the updates made from them.
 
 use super::fields;
-use crate::agents::detail::{End, failed, project, slim, span, turn_runs};
+use crate::agents::detail::{End, failed, project, slim, source_runs, span};
 use anyhow::{Context, Result};
 use beep_proto::node::agent::{
-    Detail, Entry, EntryKind, EntryPatch, Presence, SessionCursor, SessionPatch, SessionSnapshot,
+    Detail, Entry, EntryKind, EntryPatch, SessionCursor, SessionPatch, SessionSnapshot,
     SessionSource, SessionUpdate,
 };
 use std::collections::BTreeSet;
@@ -65,20 +65,8 @@ fn mark(entry: &Entry) -> Result<Mark> {
     })
 }
 
-/// Whether the newest turn of `source` runs. A session outside Beep that only
-/// its process tells of counts as running, which folds less.
-pub(in crate::agents) fn running(source: &SessionSource) -> bool {
-    match source {
-        SessionSource::Owned(info) => turn_runs(&info.state),
-        SessionSource::External(session) => matches!(
-            session.presence,
-            Presence::Working | Presence::Waiting | Presence::Running
-        ),
-    }
-}
-
 fn end(source: &SessionSource) -> End {
-    if running(source) {
+    if source_runs(source) {
         End::Running
     } else {
         End::Done
@@ -87,7 +75,7 @@ fn end(source: &SessionSource) -> End {
 
 /// The failed call the running turn's newest step is: the apps show it open.
 fn failed_step(window: Kept<'_>) -> Option<u64> {
-    if !running(window.source) {
+    if !source_runs(window.source) {
         return None;
     }
 

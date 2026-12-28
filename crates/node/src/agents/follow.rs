@@ -58,7 +58,6 @@ pub(super) mod observers;
 mod sent;
 pub(super) mod sources;
 pub(crate) use observers::Sources;
-pub(super) use sent::running;
 use sent::{Kept, Sent, entry_hash};
 
 pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -> Result<()> {

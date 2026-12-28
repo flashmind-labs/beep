@@ -2,9 +2,8 @@
 
 use super::{
     Session, child_reach,
-    detail::{End, project, turn_runs},
+    detail::{End, project, source_runs, turn_runs},
     family::Family,
-    follow,
     found_sessions::TranscriptPage,
     limits::MAX_TRANSCRIPT,
     listings::Listings,
@@ -212,13 +211,14 @@ impl Transcripts {
             return project(&entries, End::Done, detail);
         }
 
-        let running =
-            match self.sessions.get(session) {
-                Some(found) => watched::read(&found.live, |live| turn_runs(&live.info.state)),
-                None => self.listings.outside(session).await.is_some_and(|found| {
-                    follow::running(&SessionSource::External(Box::new(found)))
-                }),
-            };
+        let running = match self.sessions.get(session) {
+            Some(found) => watched::read(&found.live, |live| turn_runs(&live.info.state)),
+            None => self
+                .listings
+                .outside(session)
+                .await
+                .is_some_and(|found| source_runs(&SessionSource::External(Box::new(found)))),
+        };
         let at = earlier.saturating_add(entries.len() as u64);
         let rest = self.following(session, at).await;
         let turn = rest

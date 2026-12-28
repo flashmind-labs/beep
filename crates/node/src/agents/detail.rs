@@ -7,7 +7,7 @@
 use crate::{calls::Tool as BeepTool, text::cut_str};
 use beep_proto::{
     AgentToolCall, Fold, FoldKind,
-    node::agent::{Detail, Entry, EntryKind, State, Status},
+    node::agent::{Detail, Entry, EntryKind, Presence, SessionSource, State, Status},
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -630,6 +630,18 @@ pub(crate) fn turn_runs(state: &State) -> bool {
         state.status,
         Status::Starting | Status::Working | Status::Asking
     ) || (state.status == Status::Idle && state.subagents > 0)
+}
+
+/// Whether the newest turn of `source` runs. A session outside Beep that only
+/// its process tells of counts as running, which folds less.
+pub(crate) fn source_runs(source: &SessionSource) -> bool {
+    match source {
+        SessionSource::Owned(info) => turn_runs(&info.state),
+        SessionSource::External(session) => matches!(
+            session.presence,
+            Presence::Working | Presence::Waiting | Presence::Running
+        ),
+    }
 }
 
 /// Positions `entry` stands for: `fold.len`, else 1.
