@@ -6,7 +6,7 @@ use super::{
     media_file, reach,
     spend::Reports,
     transcripts::Transcripts,
-    transcripts::ending_at,
+    transcripts::{ending_at, opens_fold},
     uploads, work_folder, worktrees,
 };
 use super::{follow::sources::EventBridge, search::Opener, usage::Usage};
@@ -104,12 +104,26 @@ pub(crate) async fn transcript_reply(
     detail: Detail,
     call: u32,
 ) -> SessionsReply {
-    let mut read = transcripts.read_transcript(session, last, before).await;
+    // For a fold, the entry ahead of the page too: it shows whether the page
+    // starts where the fold does.
+    let ahead = u32::from(call != 0 && detail != Detail::Full);
+    let mut read = transcripts
+        .read_transcript(session, last.saturating_add(ahead), before)
+        .await;
+    let mut previous = None;
+    if let Ok(Some(page)) = &mut read
+        && page.entries.len() > usize::try_from(last).unwrap_or(usize::MAX)
+    {
+        previous = Some(page.entries.remove(0));
+        page.earlier += 1;
+        page.at_start = false;
+    }
     // A page found by its call is numbered to end where it was asked to.
     let mut moved = false;
 
     if call != 0
         && let Ok(Some(page)) = &read
+        && !(detail != Detail::Full && opens_fold(page, previous.as_ref(), call, detail))
         && let Some(found) = transcripts
             .page_of_call(session, page, call, last, before, detail)
             .await

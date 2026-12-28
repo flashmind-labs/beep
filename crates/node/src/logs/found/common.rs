@@ -203,7 +203,7 @@ pub(super) struct Launch {
 /// How many sessions' parsed transcripts are kept at once.
 const TRANSCRIPTS_KEPT: usize = 8;
 /// The most entry text the Codex readings kept hold together.
-const TRANSCRIPT_BYTES_KEPT: usize = 64 * 1024 * 1024;
+const TRANSCRIPT_BYTES_KEPT: usize = 128 * 1024 * 1024;
 
 impl Default for Memos {
     fn default() -> Self {

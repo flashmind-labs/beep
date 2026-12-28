@@ -110,6 +110,11 @@ impl Stores {
         }))
     }
 
+    /// The file or database session `id` is read from.
+    pub(crate) fn session_file(&self, id: &SessionId) -> Option<PathBuf> {
+        self.seen(None, id)?.file
+    }
+
     /// Every entry of session `id`, without the subagents' work on their
     /// cards, shared with the memo where nothing is added: to line a replay
     /// up with. Blocks, as `transcript`.
@@ -152,7 +157,7 @@ impl Stores {
                 let read = self
                     .memos
                     .codex_transcripts
-                    .read_since(file, |prior| codex_since(file, prior))?;
+                    .update(file, |reading| codex_since(file, reading))?;
                 cards = read.cards;
                 read.entries
             }
@@ -290,21 +295,18 @@ fn prompt_of(content: &Value) -> String {
 /// ones also hold the context Codex adds), its replies, reasoning summaries
 /// and calls, named as a subagent's steps are (`codex_run::call_title`). A
 /// paginated rollout saves each call as an item instead (`codex_calls`).
-/// Incrementally advances from `prior` when the file grows by append.
-fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexTranscript> {
+/// Reads on in `state` when the file grew by append. When a read fails,
+/// `state` holds what was read before it.
+fn codex_since(path: &Path, state: &mut CodexTranscript) -> io::Result<()> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let head = head_prefix(&mut file)?;
-    let mut state = match prior {
-        Some(prior)
-            if prior.offset > 0
-                && prior.offset <= file_len
-                && prefix_hash(&head, prior.offset) == prior.head_hash =>
-        {
-            prior
-        }
-        _ => CodexTranscript::default(),
-    };
+    let grew = state.offset > 0
+        && state.offset <= file_len
+        && prefix_hash(&head, state.offset) == state.head_hash;
+    if !grew {
+        *state = CodexTranscript::default();
+    }
 
     file.seek(SeekFrom::Start(state.offset))?;
     let mut reader = BufReader::new(file);
@@ -313,12 +315,17 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
 
     // Forked threads start with copied parent history. Count original lines,
     // including malformed ones, before parsing only the child's own entries.
-    while let Some(raw) = read_jsonl_line(&mut reader, &mut line, MAX_LINE_BYTES)? {
+    let failed = loop {
+        let raw = match read_jsonl_line(&mut reader, &mut line, MAX_LINE_BYTES) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        };
         let at = state.line_count;
 
         if raw.oversized {
             if !raw.complete {
-                break;
+                break None;
             }
             state.offset += raw.consumed as u64;
             state.line_count += 1;
@@ -333,7 +340,7 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
 
         let parsed = serde_json::from_slice::<Value>(&line);
         if !raw.complete && !matches!(parsed, Ok(Value::Object(_))) {
-            break;
+            break None;
         }
 
         state.offset += raw.consumed as u64;
@@ -357,7 +364,7 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
             continue;
         }
 
-        let log = log.get_or_insert_with(|| codex_calls::Log::of(&mut state));
+        let log = log.get_or_insert_with(|| codex_calls::Log::of(state));
 
         if state.paginated && log.item(&value, &state.cwd) {
             continue;
@@ -370,14 +377,14 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
             Arc::make_mut(&mut state.calls),
         );
         log.stamp(&value);
-    }
+    };
 
     if let Some(log) = log {
-        log.save(&mut state);
+        log.save(state);
     }
     state.head_hash = prefix_hash(&head, state.offset);
 
-    Ok(state)
+    failed.map_or(Ok(()), Err)
 }
 
 fn codex_line(

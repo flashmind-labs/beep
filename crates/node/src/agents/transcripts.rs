@@ -9,14 +9,31 @@ use super::{
     listings::Listings,
     sessions::Sessions,
 };
+use crate::logs::found::wal_path;
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{Detail, Entry, EntryKind};
 use beep_proto::watched;
-use std::{ops::Range, sync::Arc};
+use std::{
+    collections::VecDeque,
+    ops::Range,
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
+use tokio::task::spawn_blocking;
 
 /// The entries one step of a search for a call reads.
 const SEARCH_PAGE: usize = 2000;
+/// The most calls not found that are remembered.
+const MISSES_KEPT: usize = 256;
+
+/// What a session had when a call was looked for in it: what the live tail
+/// had dropped, and its file and the file's journal, by time and length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    dropped: u64,
+    files: [Option<(SystemTime, u64)>; 2],
+}
 
 /// A session's transcript as the apps and the search index read it: the
 /// live entries with their child cards while it runs here, else the file
@@ -25,6 +42,12 @@ pub(crate) struct Transcripts {
     sessions: Arc<Sessions>,
     listings: Arc<Listings>,
     family: Arc<Family>,
+    /// Calls a search did not find, the newest last: not looked for again
+    /// while the session's version stands.
+    misses: Mutex<VecDeque<(SessionId, u32, Version)>>,
+    /// The searches made.
+    #[cfg(test)]
+    pub(crate) searches: std::sync::atomic::AtomicUsize,
 }
 
 impl Transcripts {
@@ -37,6 +60,9 @@ impl Transcripts {
             sessions,
             listings,
             family,
+            misses: Mutex::default(),
+            #[cfg(test)]
+            searches: Default::default(),
         }
     }
 
@@ -335,13 +361,13 @@ impl Transcripts {
                 let tail = self.page(session, 1, None).await?;
                 (at, tail.earlier + tail.entries.len() as u64)
             }
-            _ => self.find_call(session, call, before).await?,
+            _ => self.search(session, call, before).await?,
         };
         let (start, last) = if detail == Detail::Full {
             (at, 1)
         } else {
             let last = u64::from(last.clamp(1, MAX_TRANSCRIPT));
-            let fold = self.fold_of(session, at, end, detail).await?;
+            let fold = self.fold_of(session, call, at, end, detail).await?;
             let read_end = read.earlier + read.entries.len() as u64;
             // A page that starts at the call or before it, within the fold, is
             // the fold's, cut where a page ended.
@@ -349,7 +375,15 @@ impl Transcripts {
                 return None;
             }
 
-            (fold.start.max((at + 1).saturating_sub(last)), last)
+            // A reader that asks for as many entries as the fold has from
+            // the call on shows the fold that starts there.
+            let start = if fold.end - fold.start != last && fold.end - at == last {
+                at
+            } else {
+                fold.start.max((at + 1).saturating_sub(last))
+            };
+
+            (start, last)
         };
         let len = usize::try_from(last).ok()?;
         let mut page = self
@@ -380,15 +414,74 @@ impl Transcripts {
             .ok()?
     }
 
-    /// Where `call` is, the nearest to `before` when it is there more than
-    /// once, and where the session ends: the live entries first, then the
-    /// agent's file, a page at a time from the end.
-    async fn find_call(
+    /// `find_call`, but not again for a call it did not find in the session
+    /// as it is.
+    async fn search(
         &self,
         session: &SessionId,
         call: u32,
         before: Option<u64>,
     ) -> Option<(u64, u64)> {
+        // Read ahead of the search: a change during it asks for another.
+        let version = self.version(session).await;
+        let missed = |(id, hash, seen): &(SessionId, u32, Version)| {
+            id == session && *hash == call && *seen == version
+        };
+        if crate::lock(&self.misses).iter().any(missed) {
+            return None;
+        }
+
+        let found = self.find_call(session, call, before).await?;
+        if found.is_none() {
+            let mut misses = crate::lock(&self.misses);
+            misses.retain(|(id, hash, _)| id != session || *hash != call);
+            misses.push_back((session.clone(), call, version));
+            if misses.len() > MISSES_KEPT {
+                misses.pop_front();
+            }
+        }
+
+        found
+    }
+
+    async fn version(&self, session: &SessionId) -> Version {
+        let live = self.sessions.get(session).map(|found| {
+            watched::read(&found.live, |live| {
+                (live.retained_range().0, live.agent_session.clone())
+            })
+        });
+        let (dropped, agent_session) = live.unwrap_or_default();
+        let id = agent_session.unwrap_or_else(|| session.clone());
+        let claude = self.listings.external().file(&id).await.ok().flatten();
+        let stores = self.listings.stores().clone();
+        let files = spawn_blocking(move || {
+            let Some(file) = claude.or_else(|| stores.session_file(&id)) else {
+                return [None; 2];
+            };
+            [wal_path(&file), file].map(|file| {
+                let meta = std::fs::metadata(file).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
+        })
+        .await
+        .unwrap_or_default();
+
+        Version { dropped, files }
+    }
+
+    /// Where `call` is, the nearest to `before` when it is there more than
+    /// once, and where the session ends: the live entries first, then the
+    /// agent's file, a page at a time from the end. `None` when a read
+    /// failed, `Some(None)` when the call is not there.
+    async fn find_call(
+        &self,
+        session: &SessionId,
+        call: u32,
+        before: Option<u64>,
+    ) -> Option<Option<(u64, u64)>> {
+        #[cfg(test)]
+        self.searches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let asked = before.unwrap_or(u64::MAX);
         let mut cursor = None;
         let mut found: Option<u64> = None;
@@ -415,7 +508,7 @@ impl Transcripts {
                 || cursor.is_some_and(|cursor| page.earlier >= cursor);
 
             if near || done {
-                return found.map(|at| (at, end));
+                return Some(found.map(|at| (at, end)));
             }
 
             cursor = Some(page.earlier);
@@ -428,6 +521,7 @@ impl Transcripts {
     async fn fold_of(
         &self,
         session: &SessionId,
+        asked: u32,
         at: u64,
         end: u64,
         detail: Detail,
@@ -435,6 +529,11 @@ impl Transcripts {
         let around = at.saturating_add(SEARCH_PAGE as u64 / 2).min(end);
         let page = self.page(session, SEARCH_PAGE, Some(around)).await?;
         let index = usize::try_from(at.checked_sub(page.earlier)?).ok()?;
+        // Lined up again since the call was found: `at` is an old number.
+        let call = page.entries.get(index)?.tool.as_ref()?.call;
+        if call != asked {
+            return None;
+        }
         let user = |entry: &Entry| entry.kind == EntryKind::User;
         let from = page
             .entries
@@ -479,6 +578,30 @@ impl Transcripts {
         self.transcript_window(session, last, before, None, false)
             .await
     }
+}
+
+/// Whether `read` is by itself the fold that starts with `call`, `previous`
+/// being the entry ahead of it: then nothing moved and nothing more is read.
+/// A fold holds calls and thoughts, a turn's also messages.
+pub(super) fn opens_fold(
+    read: &TranscriptPage,
+    previous: Option<&Entry>,
+    call: u32,
+    detail: Detail,
+) -> bool {
+    let aside = |entry: &Entry| {
+        entry.kind == EntryKind::Thought
+            || (detail != Detail::Slim && entry.kind == EntryKind::Agent)
+    };
+    let starts = previous.map_or(read.earlier == 0, |previous| !aside(previous));
+    let first = read.entries.iter().find(|entry| !aside(entry));
+
+    starts
+        && first.is_some_and(|first| holds(first, call))
+        && read
+            .entries
+            .iter()
+            .all(|entry| entry.kind == EntryKind::Tool || aside(entry))
 }
 
 /// Whether `entry` is the call `call` names.

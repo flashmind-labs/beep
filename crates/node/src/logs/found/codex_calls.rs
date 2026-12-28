@@ -6,7 +6,6 @@
 use super::common::{CodexTranscript, unix_millis};
 use crate::calls::Tool as BeepTool;
 use crate::logs::codex_items;
-use crate::logs::picture::image_line;
 use crate::logs::subagent::{Activity, Conversation, Run, Subagent};
 use crate::logs::tool_details;
 use crate::logs::tool_output::{MAX_CALL_ENTRY, output};
@@ -171,19 +170,14 @@ impl Log {
             .map_or_else(|| title.to_owned(), |tool| tool.title(input));
         let status = latest("status").as_str()?;
         let content = Vec::<ToolCallContent>::deserialize(latest("content")).unwrap_or_default();
-        let shown = output(&content, cwd);
-        let pictures: String = shown
-            .pictures
-            .iter()
-            .map(|picture| format!("\n{}", image_line(&picture.data)))
-            .collect();
+        // A saved item's content has no pictures.
+        let shown = output(&content, cwd).text;
         let mut text = format!("{title} [{status}]");
-        if !shown.text.is_empty() {
+        if !shown.is_empty() {
             text.push('\n');
-            text.push_str(&shown.text);
+            text.push_str(&shown);
         }
-        let mut text = cut(&text, MAX_CALL_ENTRY.saturating_sub(pictures.len()));
-        text.push_str(&pictures);
+        let text = cut(&text, MAX_CALL_ENTRY);
 
         Some(of_call(Entry::new(EntryKind::Tool, text), id))
     }
