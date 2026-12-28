@@ -9,7 +9,7 @@ import { busyFirst, type Project } from "../../stores/project/projects-state.ts"
 import { FindField } from "../../ui/aria-kit.tsx";
 import { Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
 import { EmptyPanel, WindowMark } from "../../ui/kit.tsx";
-import { HazeArt } from "../../ui/painted-art.tsx";
+import { HazeArt, ProjectScene } from "../../ui/painted-art.tsx";
 import { overviewCardModel } from "./overview-card.tsx";
 import { WebSync } from "./web-sync.tsx";
 import { GroupSection, useFolds, useProjectSearch } from "./overview-view.tsx";
@@ -44,6 +44,7 @@ function ProjectBox({ card, chats, sync }: { card: OverviewCardRow<Project>; cha
   const cut = box.repo.lastIndexOf("/") + 1, more = chats.length - CHATS_SHOWN;
 
   return <article className="pj-box" aria-label={box.repo} {...links.menu}>
+    <ProjectScene project={name}/>
     <header>
       <span className="pj-swatch" style={{ "--c": PROJECT_COLORS[box.index % PROJECT_COLORS.length] } as CSSProperties}/>
       <div className="id">

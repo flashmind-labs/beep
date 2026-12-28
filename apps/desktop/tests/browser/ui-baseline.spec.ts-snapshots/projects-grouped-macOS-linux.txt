@@ -152,6 +152,7 @@ body.cbody
                   small "2"
               div.pj-boxes
                 article.pj-box [aria-label="example/widget"]
+                  img.bridge.pj-scene [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
                   header
                     span.pj-swatch style(--c)
                     div.id
@@ -171,6 +172,7 @@ body.cbody
                       span.drun.n [aria-label="Working" role="img"]
                         svg.dmx.sm [aria-hidden="true" viewBox="0 0 15 15"]
                 article.pj-box [aria-label="example/gadget"]
+                  img.pj-scene.station [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
                   header
                     span.pj-swatch style(--c)
                     div.id
@@ -197,6 +199,7 @@ body.cbody
                   small "1"
               div.pj-boxes
                 article.pj-box [aria-label="tools/delta"]
+                  img.cliff.pj-scene [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
                   header
                     span.pj-swatch style(--c)
                     div.id

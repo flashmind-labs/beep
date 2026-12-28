@@ -57,6 +57,9 @@ function projectHash(project: string): number {
   return [...project].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7);
 }
 
+/// The scene a project keeps, on its board and in lists.
+const horizonOf = (project: string) => HORIZON_SCENES[projectHash(project) % HORIZON_SCENES.length];
+
 /// A project's own portrait pixel art in the sidebar rail, picked by its name so projects differ
 /// and each keeps the same one. Dissolves in once per launch on the GPU and stays still so session
 /// windows remain idle.
@@ -108,7 +111,7 @@ export function ProjectArt({ project }: { project: string }) {
 /// The first time it shows after the app opens it dissolves in pixel by pixel; then it lives on the
 /// GPU while it is on screen.
 export function HorizonArt({ project, density }: { project: string; density: HorizonDensity }) {
-  const scene = HORIZON_SCENES[projectHash(project) % HORIZON_SCENES.length];
+  const scene = horizonOf(project);
   const canvas = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const target = canvas.current;
@@ -159,6 +162,18 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
   return <div className={`horizon-art ${scene}`} data-density={density} aria-hidden="true">
     <canvas ref={canvas} width={HORIZON_W} height={HORIZON_H} />
   </div>;
+}
+
+/// The same scene, still and small, for a list of projects.
+export function ProjectScene({ project }: { project: string }) {
+  const scene = horizonOf(project), [picture, setPicture] = useState<{ scene: Horizon; url: string } | null>(null);
+  useLayoutEffect(() => {
+    let gone = false;
+    void loadPicture(scene).then(url => { if (!gone && url) setPicture({ scene, url }); });
+    return () => { gone = true; };
+  }, [scene]);
+
+  return picture?.scene === scene ? <img className={`pj-scene ${scene}`} src={picture.url} alt="" aria-hidden="true" draggable={false} /> : null;
 }
 
 /// When each scene began to land and how long it takes. A scene drawn again, on another
@@ -1121,20 +1136,37 @@ function loadRail(scene: RailScene): Promise<ImageData | null> {
   const known = railCache.get(scene);
   if (known) return known;
 
-  const decoded = RAIL_LOADERS[scene]().then(async ({ default: svg }) => {
-    const image = new Image();
-    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = RAIL_W;
-    canvas.height = RAIL_H;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return null;
-    context.drawImage(image, 0, 0, RAIL_W, RAIL_H);
-    return context.getImageData(0, 0, RAIL_W, RAIL_H);
-  }).catch(() => null);
+  const decoded = RAIL_LOADERS[scene]().then(async ({ default: svg }) =>
+    (await drawn(svg, RAIL_W, RAIL_H)).getContext("2d")?.getImageData(0, 0, RAIL_W, RAIL_H) ?? null).catch(() => null);
   railCache.set(scene, decoded);
   return decoded;
+}
+
+/// An SVG file drawn whole on a canvas of this size.
+async function drawn(svg: string, width: number, height: number) {
+  const image = new Image(), canvas = document.createElement("canvas");
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  await image.decode();
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d", { willReadFrequently: true })?.drawImage(image, 0, 0, width, height);
+  return canvas;
+}
+
+/// Each horizon as one picture, which every card that shows it shares.
+const pictures = new Map<Horizon, Promise<string | null>>();
+
+function loadPicture(scene: Horizon): Promise<string | null> {
+  const known = pictures.get(scene);
+  if (known) return known;
+
+  const picture = HORIZON_LOADERS[scene]().then(async ({ default: svg }) => {
+    const canvas = await drawn(svg, HORIZON_W, HORIZON_H);
+    const blob = await new Promise<Blob | null>(done => canvas.toBlob(done));
+    return blob && URL.createObjectURL(blob);
+  }).catch(() => null);
+  pictures.set(scene, picture);
+  return picture;
 }
 
 const BLANK_PIXEL = new Uint8Array(4);

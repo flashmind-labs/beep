@@ -582,8 +582,14 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 /* The desktop's projects, a card each: its name, its conversations as rows, then where it lives and
    when it was last used. The name's button covers the card under the rows. Two stand abreast, more
    where each keeps 420px for its titles, and one where two would be under 280px. */
-.pj-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(280px, min(420px, 50% - 8px))), 1fr)); align-items: start; gap: 16px }
+.pj-boxes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(280px, min(420px, 50% - 8px))), 1fr)); gap: 16px }
 .pj-box { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: var(--radius); background: var(--lit), var(--card-fill) }
+/* The project's scene (src/ui/painted-art.tsx), faint behind the card's right side, clear of the names. */
+.pj-scene { display: var(--paintings); position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; object-position: 50% 64%; image-rendering: pixelated; opacity: .42; pointer-events: none; -webkit-mask-image: linear-gradient(90deg, transparent 22%, #000 78%); mask-image: linear-gradient(90deg, transparent 22%, #000 78%) }
+/* Scenes whose subject stands higher or lower than most. */
+.pj-scene.cliff { object-position: 50% 36% }
+.pj-scene.hut { object-position: 50% 54% }
+.pj-scene.campfire { object-position: 50% 80% }
 .pj-box > header { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 13px 16px }
 .pj-box .pj-swatch { width: 32px; height: 32px; margin-right: 5px; border-radius: var(--radius-sm) }
 .pj-box .id { flex: 1; display: grid; gap: 1px; min-width: 0 }
