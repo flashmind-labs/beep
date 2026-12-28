@@ -49,7 +49,9 @@ test("a notice shows once with two pages open, and its click shows or answers in
     Object.assign(navigator, { setAppBadge: async (n: number) => { badges.push(n); }, clearAppBadge: async () => { badges.push(0); } });
     Reflect.set(window, "badges", badges);
   });
-  for (const page of pages) await openWeb(page, { agent_session_find: session }, { can: { notices: true }, url: `${origin}/` });
+  // The second is a project's own tab: it cannot show what is elsewhere, so it is not asked to.
+  const alone = `#open=${encodeURIComponent(JSON.stringify({ alone: { kind: "project", project: "example/widget" } }))}`;
+  for (const [page, hash] of [[pages[0]!, ""], [pages[1]!, alone]] as const) await openWeb(page, { agent_session_find: session }, { can: { notices: true }, url: `${origin}/${hash}` });
   const tell = async (notice: object) => {
     for (const page of pages) await page.evaluate(notice => window.__navigation.emit("web-notice", notice), notice);
   };
@@ -72,6 +74,7 @@ test("a notice shows once with two pages open, and its click shows or answers in
   const showing = async () => (await Promise.all(pages.map(page => page.locator("#agconv").isVisible()))).filter(Boolean).length;
   await click(context, "Codex is done");
   await expect.poll(showing).toBe(1);
+  await expect(pages[0]!.locator("#agconv")).toBeVisible();
 
   await click(context, "Codex asks", "allow");
   const answers = async () => (await Promise.all(pages.map(page => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "notes_answer"))))).flat();

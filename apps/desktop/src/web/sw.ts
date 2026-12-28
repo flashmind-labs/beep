@@ -48,8 +48,8 @@ async function clicked(action: string, data: unknown) {
   // The app's pages only: not the login's, and not a page an agent made.
   const pages = (await clients.matchAll({ type: "window", includeUncontrolled: true })).filter(page => new URL(page.url).pathname === "/");
   const answer = typeof id === "string" && (action === "allow" || action === "deny") ? { id, allow: action === "allow" } : null;
-  // Any page can answer; to show something, one that shows the whole app.
-  const able = answer ? pages : pages.filter(page => !alone(page));
+  // Any page can answer or come to the front; to show something, one that shows the whole app.
+  const able = answer || !target ? pages : pages.filter(page => !alone(page));
   const page = able.find(page => page.focused) ?? able.find(page => page.visibilityState === "visible") ?? able[0];
 
   if (page) {

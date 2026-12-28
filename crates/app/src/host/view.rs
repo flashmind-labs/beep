@@ -21,7 +21,6 @@ pub struct Sink {
     pub visible: Visible,
     /// Whether the window is there and has its connection. A host that says no does so before
     /// it calls `left`, so that what starts from then on sees it.
-    #[cfg_attr(mobile, allow(dead_code))]
     pub connected: Visible,
 }
 
