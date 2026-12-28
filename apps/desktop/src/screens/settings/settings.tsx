@@ -9,6 +9,7 @@ import { AgentsOverview, CodingAgentOverview, InstructionsOverview, MachinesOver
 import { SkillsView } from "./skills-view.tsx";
 import { VoiceView } from "./voice.tsx";
 import { GeneralView } from "./general-view.tsx";
+import { WebAssistants } from "./web-assistants.tsx";
 import { PluginsView } from "./plugins-settings-view.tsx";
 import { pluginsSettings } from "./plugins-settings.ts";
 import { SettingsBreadcrumb, SettingsNavigation, SettingsShell, SettingsSection, SettingsHost, AgentSettingsSection, SettingsFailure, SettingsLoading } from "./settings-shell-view.tsx";
@@ -347,6 +348,7 @@ function settingsSections(mac: MacControl | null, sheet: boolean): [SettingsPage
     ["routines", sec("routines", "Routines")],
     ...(useBuildCapabilities.getState().voice ? [["voice", sec("voice", "Voice")] as [SettingsPage, ReactElement]] : []),
     ["creds", sec("creds", "Credentials")],
+    ...(useBuildCapabilities.getState().assistants ? [["assistants", sec("assistants", "Assistants")] as [SettingsPage, ReactElement]] : []),
     ["instr", sheet ? host("instr") : sec("instr", "Instructions")],
     ["skills", sheet ? sec("skills", "Skill libraries") : <SettingsSection key="skills" page="skills" title="Skills">{localView("skills-bar")}</SettingsSection>],
     // Plugins run on a desktop only, so a phone and the bar's column do not list them.
@@ -398,7 +400,7 @@ const generalPending = new Set<string>();
 const macPending = new Set<string>();
 
 /// What a Settings section shows, drawn fresh from the module state on each render.
-type LocalView = "general" | "appearance" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
+type LocalView = "general" | "appearance" | "voice" | "routines" | "mac" | "machines" | "instr" | "creds" | "assistants" | "plugins" | "skills" | "skills-bar" | "agent-overview" | "agent-bar";
 function localView(kind: LocalView): ReactNode {
   const local = SET.local;
   switch (kind) {
@@ -424,6 +426,7 @@ function localView(kind: LocalView): ReactNode {
     case "machines": return <MachinesOverview machines={MACHINES.list ?? (MACHINES.failed ? null : undefined)} open={() => { void renderMachines(); }} />;
     case "instr": return <InstructionsOverview open={() => toWindow("instructions")} />;
     case "creds": return credentialsContent();
+    case "assistants": return <WebAssistants />;
     case "plugins": return <PluginsView store={pluginsSettings} />;
     case "skills": return <SkillsView />;
     case "skills-bar": return <SkillsOverview open={() => PANE ? windowRequests.notify({ kind: "settings" }) : toWindow("settings")} />;

@@ -57,3 +57,62 @@ export async function post(path: string, body: Record<string, string>, ask: (pat
     return { kind: "error", error: "No answer from the server. Try again." };
   }
 }
+
+export type Access = "read" | "control";
+
+/// What an assistant asks, as `/api/authorize` describes it.
+export interface Asked {
+  name: string;
+  returnsTo: string;
+  /// It returns to the computer the browser runs on.
+  local: boolean;
+  access: Access;
+  /// Control needs an authenticator code too.
+  code: boolean;
+}
+
+/// A status of 0 is no answer at all.
+export type Reply<T> =
+  | { kind: "done"; value: T }
+  | { kind: "error"; error: string; status: number };
+
+/// Posts `body` and reads the answer with `read`, which gives null for one it cannot use.
+async function ask<T>(path: string, body: Record<string, string | boolean>, read: (answer: Map<string, unknown>) => T | null): Promise<Reply<T>> {
+  try {
+    const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const answer = await fields(response);
+    const value = response.ok ? read(answer) : null;
+    if (value !== null) return { kind: "done", value };
+    const said = answer.get("error");
+    return { kind: "error", error: typeof said === "string" ? said : "Something went wrong.", status: response.status };
+  } catch {
+    return { kind: "error", error: "No answer from the server. Try again.", status: 0 };
+  }
+}
+
+export function readAsked(parameters: Record<string, string>): Promise<Reply<Asked>> {
+  return ask("/api/authorize", parameters, answer => {
+    const name = answer.get("name"), returnsTo = answer.get("returnsTo"), local = answer.get("local"), access = answer.get("access"), code = answer.get("code");
+    return typeof name === "string" && typeof returnsTo === "string" && typeof local === "boolean" && (access === "read" || access === "control") && typeof code === "boolean"
+      ? { name, returnsTo, local, access, code } : null;
+  });
+}
+
+/// Whether the browser may be sent to `location`: HTTPS, or this computer. A `javascript:`
+/// address would run in this page.
+function returnable(location: string): boolean {
+  try {
+    const url = new URL(location);
+    return url.protocol === "https:" || url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/// The owner's choice, and the address the browser goes to with it.
+export function answerAssistant(body: Record<string, string | boolean>): Promise<Reply<string>> {
+  return ask("/api/authorize/answer", body, answer => {
+    const location = answer.get("location");
+    return typeof location === "string" && returnable(location) ? location : null;
+  });
+}

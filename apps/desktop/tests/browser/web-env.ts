@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { openDesktop } from "./harness.ts";
 
 /// What `beep-web` reports: it hosts work, and its page is a tab of a browser elsewhere.
-export const WEB = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true, auto_projects: false };
+export const WEB = { local_host: true, metrics_recording: false, autostart: false, image_clipboard: false, desktop_control: false, option_taps: false, native_files: false, syncthing: false, plugins: false, forwards: false, app_window: false, voice: false, reports: false, login_sessions: true, assistants: true, auto_projects: false };
 export const PHONE_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 export const SERVER = { id: "build-box", name: "build-box", online: true, can_host: true };
 export const session = { kind: "agent", machine_id: "build-box", machine_name: "build-box", id: "parity", agent: "codex", title: "Parity session", cwd: "/srv/project", status: "idle", state: "idle", doing: null, started_at: 1, last_activity: 1, external: false, question: null };

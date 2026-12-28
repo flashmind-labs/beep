@@ -58,6 +58,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     voice: false,
     reports: false,
     login_sessions: true,
+    assistants: true,
     auto_projects: true,
 };
 

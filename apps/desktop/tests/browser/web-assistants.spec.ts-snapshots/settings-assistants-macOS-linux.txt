@@ -1,0 +1,8 @@
+- text: Connect an assistant Address
+- code: https://app.test/mcp
+- button "Copy"
+- text: Claude Code
+- code: claude mcp add --transport http beep https://app.test/mcp
+- button "Copy"
+- text: Connected Claude Read · Last used 2 h ago
+- button "Revoke Claude": Revoke

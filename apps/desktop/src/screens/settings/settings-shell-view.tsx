@@ -16,6 +16,7 @@ const PAGE_ICONS: Record<SettingsPage, IconName> = {
   routines: "loop",
   voice: "voice",
   creds: "key",
+  assistants: "chat",
   instr: "book",
   skills: "skill",
   plugins: "plugin",

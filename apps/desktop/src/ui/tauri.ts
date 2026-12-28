@@ -85,6 +85,8 @@ interface BuildCapabilities {
   reports: boolean;
   /// The page signed in to its host, which lists the open logins.
   login_sessions: boolean;
+  /// Assistants connect to the host at its `/mcp`, and the owner revokes them.
+  assistants: boolean;
   /// Projects synced on other devices are added here on their own: the web version.
   auto_projects: boolean;
 }
@@ -93,7 +95,7 @@ const NO_CAPABILITIES: BuildCapabilities = {
   local_host: false, metrics_recording: false, autostart: false,
   image_clipboard: false, desktop_control: false, option_taps: false,
   native_files: false, syncthing: false, plugins: false, forwards: false,
-  app_window: true, voice: false, reports: false, login_sessions: false, auto_projects: false,
+  app_window: true, voice: false, reports: false, login_sessions: false, assistants: false, auto_projects: false,
 };
 
 function capabilitiesFrom(value: unknown): BuildCapabilities {
@@ -112,6 +114,7 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     || !("voice" in value) || typeof value.voice !== "boolean"
     || !("reports" in value) || typeof value.reports !== "boolean"
     || !("login_sessions" in value) || typeof value.login_sessions !== "boolean"
+    || !("assistants" in value) || typeof value.assistants !== "boolean"
     || !("auto_projects" in value) || typeof value.auto_projects !== "boolean") {
     throw new Error("The app did not report its available features.");
   }
@@ -122,7 +125,7 @@ function capabilitiesFrom(value: unknown): BuildCapabilities {
     desktop_control: value.desktop_control, option_taps: value.option_taps,
     native_files: value.native_files, syncthing: value.syncthing,
     plugins: value.plugins, forwards: value.forwards, app_window: value.app_window,
-    voice: value.voice, reports: value.reports, login_sessions: value.login_sessions, auto_projects: value.auto_projects,
+    voice: value.voice, reports: value.reports, login_sessions: value.login_sessions, assistants: value.assistants, auto_projects: value.auto_projects,
   };
 }
 

@@ -275,6 +275,8 @@ pub struct Capabilities {
     pub reports: bool,
     /// The page signed in to its host, which lists the open logins.
     pub login_sessions: bool,
+    /// Assistants connect to the host over MCP: the web version.
+    pub assistants: bool,
     /// Projects synced on other devices are added here on their own: the web version.
     pub auto_projects: bool,
 }

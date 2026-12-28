@@ -1,0 +1,13 @@
+- main:
+  - heading "Connect an assistant" [level=1]
+  - paragraph: Claude
+  - paragraph: It returns to 127.0.0.1:5000
+  - paragraph: This address is on your own computer. Allow it only if you started this yourself.
+  - group "Permission (it asks for Control)":
+    - text: Permission (it asks for Control)
+    - radio "Read It can see your files, transcripts and logs, which can hold secrets." [checked]
+    - text: Read It can see your files, transcripts and logs, which can hold secrets.
+    - 'radio "Control The same as your login: it runs commands on every machine, this server included."'
+    - text: "Control The same as your login: it runs commands on every machine, this server included."
+  - button "Allow"
+  - button "Deny"

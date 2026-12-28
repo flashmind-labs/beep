@@ -1,19 +1,10 @@
 // The login page of `beep-web`: set the password with the code from the server's log, then
-// log in, and out. It loads none of the app.
+// log in, and out. On `/authorize` it then asks about an assistant. It loads none of the app.
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { Consent, Field } from "./consent.tsx";
 import { clear } from "./kept.ts";
 import { post, readState, type Enrollment, type State } from "./login-api.ts";
-
-function Field(props: { label: string; name: string; type?: string; autoComplete: string; minLength?: number }) {
-  return (
-    <label>
-      {props.label}
-      <input name={props.name} type={props.type ?? "text"} autoComplete={props.autoComplete} minLength={props.minLength}
-        inputMode={props.autoComplete === "one-time-code" ? "numeric" : undefined} required autoCapitalize="none" spellCheck={false} />
-    </label>
-  );
-}
 
 function Form(props: { action: string; error: string; busy: boolean; submit(fields: Record<string, string>): void; children: ReactNode }) {
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -30,6 +21,9 @@ function Form(props: { action: string; error: string; busy: boolean; submit(fiel
   );
 }
 
+// The server serves this page at `/authorize` too.
+const consenting = location.pathname === "/authorize";
+
 function Login() {
   const [state, setState] = useState<State | null>(null);
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
@@ -41,11 +35,13 @@ function Login() {
     const found = await readState();
     if (found) setState(found);
     else setError("The server did not answer. Reload the page.");
+    return found;
   };
   useEffect(() => {
-    // Whoever logs in next gets nothing a page before kept, after a logout too.
-    clear();
-    void read();
+    // Whoever logs in next gets nothing a page before kept, after a logout too. An owner
+    // who is logged in and only approves an assistant keeps the app's drafts.
+    if (!consenting) clear();
+    void read().then(found => { if (consenting && found && !found.loggedIn) clear(); });
   }, []);
 
   const send = async (path: string, body: Record<string, string>) => {
@@ -62,11 +58,13 @@ function Login() {
     else if (answer.kind === "enroll") {
       setGiven(body);
       setEnrollment(answer.enrollment);
-    } else if (path === "/api/logout") await read();
+    } else if (path === "/api/logout" || consenting) await read();
     else location.assign("/");
   };
 
   if (!state) return <main><h1>Beep</h1>{error && <p className="error" role="alert">{error}</p>}</main>;
+
+  if (state.loggedIn && consenting) return <Consent check={() => void read()} />;
 
   if (state.loggedIn) {
     return (

@@ -23,6 +23,17 @@ a { color: var(--link); }
 img { width: 200px; height: 200px; justify-self: center; background: #fff; border-radius: var(--radius); }
 .uri { font: 11px/16px var(--mono); overflow-wrap: anywhere; }
 .error { color: var(--err); }
+.client { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; color: var(--fg); font-weight: 600; font-size: 16px; }
+.returns { overflow-wrap: anywhere; }
+.returns b { color: var(--fg); }
+.warning { color: var(--warn); }
+fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; min-width: 0; }
+legend { padding: 0 0 6px; color: var(--muted); }
+.choice { grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.choice:has(:checked) { border-color: var(--accent); }
+.choice input { width: 16px; height: 16px; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
+.choice small { display: block; color: var(--muted); }
+button.secondary { border: 1px solid var(--border); background: transparent; color: var(--fg); }
 </style>
 </head>
 <body>

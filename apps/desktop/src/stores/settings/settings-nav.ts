@@ -12,6 +12,7 @@ const SETTINGS_PAGES = [
   ["routines", "Routines", "schedule repeat cron every prompt loop"],
   ["voice", "Voice", "voice speech realtime orb dictation shortcut option alt"],
   ["creds", "Credentials", "tokens keys api github forgejo gitea secrets"],
+  ["assistants", "Assistants", "mcp claude connect oauth revoke"],
   ["instr", "Instructions", "agents.md claude.md prompt rules"],
   ["skills", "Skills", ""],
   ["plugins", "Plugins", "extensions"],
@@ -34,6 +35,7 @@ export function pageGroup(page: SettingsPage): SettingsGroup {
     case "routines":
     case "voice":
     case "creds":
+    case "assistants":
       return "Agents";
     case "instr":
     case "skills":

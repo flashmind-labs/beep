@@ -31,7 +31,7 @@ export function browserName(agent: string) {
   return system ? `${browser} on ${system}` : browser;
 }
 
-async function call(path: string, method = "GET") {
+export async function call(path: string, method = "GET") {
   const response = await fetch(path, { method });
   // The login ended: the server shows the login page.
   if (response.status === 401) location.assign("/login");
