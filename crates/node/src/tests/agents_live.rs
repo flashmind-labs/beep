@@ -85,3 +85,24 @@ async fn next_turn(
     turns.sent();
     turn
 }
+
+/// A resumed session replays the launch of a background subagent that ended
+/// with the earlier process, which may never have marked it finished.
+#[test]
+fn a_replayed_background_subagent_does_not_count_as_running() {
+    let mut live = Live::default();
+    live.info.agent = "claude".into();
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call", "toolCallId": "agent1", "title": "Task",
+        "kind": "think", "status": "pending",
+        "rawInput": {"subagent_type": "Explore", "prompt": "Look around", "run_in_background": true}
+    })));
+    live.apply(&update(json!({
+        "sessionUpdate": "tool_call_update", "toolCallId": "agent1", "status": "completed",
+        "_meta": {"claudeCode": {"toolResponse": {"status": "async_launched", "isAsync": true}}}
+    })));
+    assert_eq!(live.info.state.subagents, 1);
+
+    live.finish_replay();
+    assert_eq!(live.info.state.subagents, 0);
+}

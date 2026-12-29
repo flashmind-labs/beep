@@ -110,9 +110,7 @@ impl Live {
                         self.info.state.summary.clear();
                     }
 
-                    let subagents = self.info.state.subagents;
-                    self.end_background_subagents();
-                    return shown || self.info.state.subagents != subagents;
+                    return shown;
                 }
 
                 let Some(task) = self.task_mut(&async_task_id) else {
@@ -217,7 +215,7 @@ impl Live {
     /// background (the adapter's `backgrounded`), unless its task ended
     /// before the mark came. A Claude Code `Agent` call whose result says
     /// it launched the subagent in the background (`isAsync`) reads as
-    /// running too, until `end_background_subagents`: Claude Code reports
+    /// running too, until `end_background_subagents`: its adapter reports
     /// no task for a subagent.
     pub(super) fn mark_backgrounded(
         &self,
@@ -243,13 +241,11 @@ impl Live {
         }
     }
 
-    /// The background subagents Claude Code started have ended: a turn
-    /// ended on its own, which Claude Code holds until they do, or the
-    /// work it did on its own after their reports ended. Those whose task
-    /// still runs keep running.
-    pub(crate) fn end_background_subagents(&mut self) {
-        let ended: Vec<ToolCallId> = self
-            .tools
+    /// The calls whose background subagents show as running with no task to
+    /// say when they end. A turn's end does not end them: the adapter holds
+    /// only the turn that started them, and only until the next prompt.
+    pub(crate) fn background_subagents(&self) -> Vec<ToolCallId> {
+        self.tools
             .iter()
             .filter(|(id, tool)| {
                 tool.backgrounded
@@ -257,9 +253,12 @@ impl Live {
                     && !self.task_for(id, false)
             })
             .map(|(id, _)| id.clone())
-            .collect();
+            .collect()
+    }
 
-        for id in &ended {
+    /// The background subagents of the calls `ended` no longer run.
+    pub(crate) fn end_background_subagents(&mut self, ended: &[ToolCallId]) {
+        for id in ended {
             if let Some(tool) = self.tools.get_mut(id) {
                 tool.backgrounded = false;
             }

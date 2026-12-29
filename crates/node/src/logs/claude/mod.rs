@@ -69,6 +69,22 @@ impl Store {
         .await
         .context("reading native child conversations")
     }
+
+    /// The ones of `calls`, made in session `id`, whose subagents no longer
+    /// run: all of them when the session has no file.
+    pub(crate) async fn ended_subagents(
+        &self,
+        id: &SessionId,
+        calls: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let Some(path) = self.file(id).await? else {
+            return Ok(calls);
+        };
+        spawn_blocking(move || subagents::ended(&path, calls))
+            .await
+            .context("reading which subagents ended")
+    }
+
     pub(crate) fn follow_paths(&self) -> Vec<PathBuf> {
         self.root
             .as_ref()

@@ -11,6 +11,7 @@ fn actor() -> Actor {
         history: None,
         alerts: Arc::default(),
         checkouts: Arc::default(),
+        claude: claude::Store::default(),
         node_stopping: Arc::default(),
         occupied: None,
         moving: false,

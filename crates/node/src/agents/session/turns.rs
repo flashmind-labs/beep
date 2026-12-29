@@ -17,7 +17,9 @@ use crate::agents::{
 };
 use agent_client_protocol::{
     Agent, ConnectionTo,
-    v1::schema::{CancelNotification, PromptResponse, SessionId, SessionUpdate, ToolCallStatus},
+    v1::schema::{
+        CancelNotification, PromptResponse, SessionId, SessionUpdate, ToolCallId, ToolCallStatus,
+    },
 };
 use anyhow::Result;
 use beep_proto::node::agent::{AlertKind, EntryKind, State, Status, StopReason};
@@ -577,9 +579,15 @@ impl Actor {
     }
 
     /// Alerts that the turn ended, or holds the alert while subagents it
-    /// started still run.
+    /// started still run. Claude Code's background subagents do not hold it:
+    /// its adapter holds the turn that started them, and a later turn is not
+    /// theirs.
     fn turn_ended(&mut self, ended: AlertKind) {
-        if watched::read_sent(&self.live, |live| live.info.state.subagents) == 0 {
+        let waits = watched::read_sent(&self.live, |live| {
+            live.info.state.subagents as usize > live.background_subagents().len()
+        });
+
+        if !waits {
             self.held_end = None;
             self.alert(ended);
             return;
@@ -639,19 +647,16 @@ impl Actor {
                 log::debug!("an open question was not cancelled: {e}");
             }
         }
-        // A stop ends the subagents the turn waited on; Claude Code holds a
-        // turn that ends by itself until its background subagents end too.
-        self.live.send_if_modified(|live| {
-            let before = live.info.state.subagents;
-
-            if stop == StopReason::Cancelled {
+        // A stop ends the subagents the turn waited on.
+        if stop == StopReason::Cancelled {
+            self.live.send_if_modified(|live| {
+                let before = live.info.state.subagents;
                 live.close_interrupted_subagents();
-            } else {
-                live.end_background_subagents();
-            }
-
-            live.info.state.subagents != before
-        });
+                live.info.state.subagents != before
+            });
+        } else {
+            self.check_background_subagents();
+        }
 
         // Prompts queued behind the turn run first: one alert for the lot.
         if self.backlog.waiting() == 0 {
@@ -733,6 +738,33 @@ impl Actor {
                     Vec::new()
                 });
                 Reply::FilesRead { entry, pictures }
+            }
+            .boxed(),
+        );
+    }
+
+    /// Reads which of Claude Code's background subagents ended from its
+    /// files: its adapter does not say. It marks a subagent finished before
+    /// the turn that takes its report ends.
+    pub(super) fn check_background_subagents(&mut self) {
+        let (session, calls) = watched::read_sent(&self.live, |live| {
+            (live.agent_session.clone(), live.background_subagents())
+        });
+        let Some(session) = session.filter(|_| !calls.is_empty()) else {
+            return;
+        };
+        let claude = self.claude.clone();
+        self.replies.push(
+            async move {
+                let ids = calls.iter().map(ToString::to_string).collect();
+                let ended = match claude.ended_subagents(&session, ids).await {
+                    Ok(ended) => ended.into_iter().map(ToolCallId::new).collect(),
+                    Err(e) => {
+                        log::warn!("the subagents that ended were not read: {e:#}");
+                        calls
+                    }
+                };
+                Reply::SubagentsEnded(ended)
             }
             .boxed(),
         );

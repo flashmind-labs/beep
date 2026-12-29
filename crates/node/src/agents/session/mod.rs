@@ -15,7 +15,7 @@ use super::{
     usage::UsageHub,
 };
 use crate::known::{CODEX_CONFIG, OPENCODE_PERMISSION, known, route};
-use crate::logs::unix_now;
+use crate::logs::{claude, unix_now};
 use crate::{
     process::command,
     process::spawn_env::{self, Scope},
@@ -155,6 +155,8 @@ pub(super) struct Start<'a> {
     pub(super) alerts: Arc<AlertHub>,
     /// What git says of the folder it works in.
     pub(super) checkouts: Arc<Checkouts>,
+    /// Claude Code's files, which say when its background subagents end.
+    pub(super) claude: claude::Store,
     /// Set once the node is stopping: an agent that ends then ended with
     /// the node, whatever its exit says.
     pub(super) stopping: Arc<AtomicBool>,
@@ -210,6 +212,7 @@ impl Session {
             timeline,
             alerts,
             checkouts,
+            claude,
             stopping,
             running,
             docker,
@@ -445,6 +448,7 @@ impl Session {
             history: history.clone(),
             alerts,
             checkouts,
+            claude,
             node_stopping: stopping,
             occupied: running,
             moving: false,

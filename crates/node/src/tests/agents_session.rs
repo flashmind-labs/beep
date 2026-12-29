@@ -195,6 +195,7 @@ fn start_on<'a>(kind: &'a AgentKind, dir: &'a Path, model: Option<&str>) -> Star
         timeline: Arc::default(),
         alerts: Arc::default(),
         checkouts: Arc::default(),
+        claude: claude::Store::default(),
         stopping: Arc::default(),
         running: None,
         docker: None,
@@ -1134,6 +1135,79 @@ async fn with_a_background_subagent(dir: &Path, ended: bool) -> (Session, PathBu
     assert_eq!(state.subagents, u32::from(!ended), "the launched subagent");
     assert_eq!(state.tasks.len(), 1, "the command runs");
     (session, log)
+}
+
+/// Claude Code whose first prompt launches two background subagents. Each
+/// turn ends at once, as its adapter ends one when the next prompt comes,
+/// but the prompt "report": a turn of Claude Code's own ends during it.
+const TURNS_BESIDE_SUBAGENTS_ADAPTER: &str = r#"
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$1"; }
+launch() {
+    update '{"sessionUpdate":"tool_call","toolCallId":"'"$1"'","title":"Task","kind":"think","status":"pending","rawInput":{"subagent_type":"Explore","prompt":"Look around","run_in_background":true}}'
+    update '{"sessionUpdate":"tool_call_update","toolCallId":"'"$1"'","status":"completed","_meta":{"claudeCode":{"toolResponse":{"status":"async_launched","isAsync":true}}}}'
+}
+while read -r line; do
+    log "$1"
+    case "$line" in
+    *'"session/new"'*) reply '{"sessionId":"0a1b2c3d-0000-4000-8000-000000000001"}' ;;
+    *'"session/prompt"'*report*)
+        update '{"sessionUpdate":"async_task_spawned","asyncTaskId":"turn1","name":"Claude is working","taskType":"turn"}'
+        update '{"sessionUpdate":"async_task_state_update","asyncTaskId":"turn1","state":"completed"}'
+        ;;
+    *'"session/prompt"'*)
+        if [ -z "$launched" ]; then launch agent1; launch agent2; launched=1; fi
+        reply '{"stopReason":"end_turn"}'
+        ;;
+    *) reply '{}' ;;
+    esac
+done
+"#;
+
+/// A turn's end leaves the background subagents that still run counted, so
+/// the session shows work until the files of each say it finished.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_shows_work_until_its_background_subagents_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let project = dir.join("claude/projects/-srv-project");
+    let conversation = project.join("0a1b2c3d-0000-4000-8000-000000000001");
+    let subagents = conversation.join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(conversation.with_extension("jsonl"), "").unwrap();
+    let wrote = |call: &str, finished: bool| {
+        let meta = json!({"toolUseId": call, "finished": finished}).to_string();
+        std::fs::write(subagents.join(format!("agent-{call}.jsonl")), "").unwrap();
+        std::fs::write(subagents.join(format!("agent-{call}.meta.json")), meta).unwrap();
+    };
+    wrote("agent1", false);
+    wrote("agent2", true);
+
+    let log = dir.join("sent.jsonl");
+    let kind = script("claude", TURNS_BESIDE_SUBAGENTS_ADAPTER, &log);
+    let session = Session::start(Start {
+        claude: claude::Store::at(&dir.join("claude")),
+        ..start_on(&kind, dir, None)
+    })
+    .unwrap();
+    let prompt = |text: &str| Command::Prompt(Prompt::from(text.to_owned()));
+    until(&session, |live| {
+        live.info.turns == 1 && live.info.state.subagents == 1
+    })
+    .await;
+    assert_eq!(session.info().state.status, Status::Idle);
+    assert!(session.info().state.runs(), "one subagent still runs");
+
+    session.order(prompt("ok")).await.unwrap();
+    until(&session, |live| live.info.turns == 2).await;
+    assert_eq!(session.info().state.subagents, 1, "a later turn spares it");
+
+    wrote("agent1", true);
+    session.order(prompt("report")).await.unwrap();
+    until(&session, |live| live.info.state.subagents == 0).await;
+    session.close().await;
 }
 
 #[cfg(unix)]

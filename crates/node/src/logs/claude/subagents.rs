@@ -244,6 +244,18 @@ fn attach_calls(
     attach_each(session, &found, items, entries, false);
 }
 
+/// The ones of `calls`, made in `session`, whose subagents no longer run. A
+/// subagent without files that name its call counts as ended.
+pub(crate) fn ended(session: &Path, mut calls: Vec<String>) -> Vec<String> {
+    let found = agents(&session.with_extension("").join("subagents"));
+    let spawn = Spawn::default();
+    calls.retain(|call| {
+        pick(&found, call, &spawn, &HashSet::new())
+            .is_none_or(|agent| status(&spawn, agent) != Status::InProgress)
+    });
+    calls
+}
+
 /// The subagent `call` started: the one whose meta names the call, else
 /// the one its result named, else one not taken with its description.
 fn pick<'a>(

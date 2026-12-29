@@ -453,6 +453,9 @@ impl Live {
         self.transcript.get_mut(index)
     }
 
+    /// The agent opened its session: background subagents a replay shows ran
+    /// in an earlier process, which ended them.
+    ///
     /// Older Claude adapters send a compaction summary as ordinary user chunks.
     /// Wait for all chunks before removing the adapter's context wrapper.
     pub(crate) fn finish_replay(&mut self) {
@@ -460,6 +463,9 @@ impl Live {
         if self.info.agent != "claude" {
             return;
         }
+
+        self.end_background_subagents(&self.background_subagents());
+
         for entry in &mut self.transcript {
             if entry.kind != EntryKind::User {
                 continue;

@@ -14,6 +14,7 @@ use crate::agents::{
     made_files,
 };
 use crate::known::known;
+use crate::logs::claude;
 use crate::logs::found::folder_place::of_session;
 use crate::logs::picture::Picture;
 use crate::process::STOP_GRACE;
@@ -149,6 +150,8 @@ pub(super) enum Reply {
         entry: Option<u64>,
         pictures: Vec<Picture>,
     },
+    /// The calls whose background subagents ended.
+    SubagentsEnded(Vec<ToolCallId>),
     /// The checkout the session's working folder is in.
     Placed(Option<WorkPlace>),
     /// The files a finished turn's commands made, relative to its folder.
@@ -272,6 +275,8 @@ pub(super) struct Actor {
     pub(super) alerts: Arc<AlertHub>,
     /// What git says of the folder it works in.
     pub(super) checkouts: Arc<Checkouts>,
+    /// Claude Code's files, which say when its background subagents end.
+    pub(super) claude: claude::Store,
     /// Set once the node is stopping.
     pub(super) node_stopping: Arc<AtomicBool>,
     /// The folder the session runs in, marked to Git sync until it ends.
@@ -1025,7 +1030,15 @@ impl Actor {
                 self.subagents_moved();
             }
             Event::Task(task) => {
+                // Claude Code works on its own once a background subagent
+                // reports, and the end of that work is a state update.
+                let moved = matches!(task, AsyncTask::StateUpdate { .. });
                 self.live.send_if_modified(|live| live.apply_task(task));
+
+                if moved {
+                    self.check_background_subagents();
+                }
+
                 self.subagents_moved();
                 if self.backlog.has_prompts() {
                     self.next_prompt(cx);
@@ -1272,6 +1285,13 @@ impl Actor {
                 if !pictures.is_empty() {
                     self.live
                         .send_modify(|live| live.show_files(entry, pictures));
+                }
+            }
+            Reply::SubagentsEnded(ended) => {
+                if !ended.is_empty() {
+                    self.live
+                        .send_modify(|live| live.end_background_subagents(&ended));
+                    self.subagents_moved();
                 }
             }
             Reply::Worktrees(trees) => {

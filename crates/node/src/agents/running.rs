@@ -279,6 +279,7 @@ impl Starter {
             timeline,
             alerts,
             checkouts: self.checkouts.clone(),
+            claude: self.listings.external().clone(),
             stopping: self.sessions.stopping.clone(),
             running: Some(running),
             docker,
