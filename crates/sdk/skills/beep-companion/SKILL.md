@@ -41,7 +41,7 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 Every Beep chat or coding agent thread is a session. Companions can list, read, prompt, and stop any live session on online machines, not only sessions started by the companion.
 
 1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, or not on the machine you want, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) with the `machines` to have it on. Agents start only in projects, never in other folders.
-2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (pick `harness` from `harnesses` in `machine_status` and `model` from `harness_info`, or `default` for the harness's default model; pass `worktree` for an isolated Git branch).
+2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (pick `harness` from `harnesses` in `machine_status` and `model` from `harness_info`, or `default` for the harness's default model; pass `worktree` for an isolated Git branch). It returns while the agent still works: call `wait_for_session` with the machine and the returned `id` for the answer.
 3. Call `read_events` to note the current `cursor`, then call `wait_for_event` with:
    ```json
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }

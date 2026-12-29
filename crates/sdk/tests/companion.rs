@@ -473,7 +473,7 @@ async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
     elsewhere["cwd"] = json!("/tmp");
     let (text, failed) = ask("start_agent", elsewhere).await;
     assert!(failed && text.contains("cwd"), "{text}");
-    let mut unknown = start;
+    let mut unknown = start.clone();
     unknown["project"] = json!("org/unknown");
     let (text, failed) = ask("start_agent", unknown).await;
     assert!(failed && text.contains("projects_import"), "{text}");
@@ -544,6 +544,32 @@ async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
     assert!(
         refused.to_string().contains("only a companion"),
         "{refused}"
+    );
+
+    // A message to a settled session says which turn to wait past, and a start whose agent
+    // still works how to wait for it.
+    let settled = companion
+        .wait_for_session("build-box", &started.id, LIMIT)
+        .await
+        .expect("settled");
+    let noted = async |tool: &str, args: Value| {
+        let result = tools.call(tool, args).await;
+        let note = result["content"][1]["text"].as_str().map(str::to_owned);
+        note.unwrap_or_else(|| panic!("no note: {result}"))
+    };
+    let message = json!({ "machine": "build-box", "session": started.id, "text": "wait" });
+    let note = noted("send_to_agent", message).await;
+    assert!(
+        note.contains("wait_for_session")
+            && note.contains(&format!(r#""after_turn":{}"#, settled.turns)),
+        "{note}"
+    );
+    let mut start = start;
+    start["prompt"] = json!("wait");
+    let note = noted("start_agent", start).await;
+    assert!(
+        note.contains(r#""machine":"build-box""#) && !note.contains("after_turn"),
+        "{note}"
     );
     drop(tools);
     companion.close().await.expect("close companion");
@@ -1216,6 +1242,7 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         "chat",
         "thread",
         "list_sessions",
+        "wait_for_session",
         "send_to_agent",
         "wait: true",
         "last_message",
@@ -1230,6 +1257,9 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
             "initialize instructions missing {expected:?}: {instructions}"
         );
     }
+
+    // Some clients cut longer ones.
+    assert!(instructions.len() <= 2048, "{}", instructions.len());
 
     let call = json!({
         "jsonrpc": "2.0",
