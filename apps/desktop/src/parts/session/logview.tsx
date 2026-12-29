@@ -1304,7 +1304,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
       const wait = state === "working" && t.answer.length && status !== COMPACTING ? waitLine(backgroundWork(p)) : null;
       // A desktop's running step at the end of the log says by itself that the agent works.
       const end = work.findLast(row => !(row.kind === "note" && row.value.kind === "collapse"));
-      const stepShown = !isMobile() && state === "working" && !thinking && !liveDoing && end?.kind === "tool" && end.mark === "running";
+      const stepShown = !isMobile() && state === "working" && !thinking && !liveDoing && end?.kind === "tool" && end.mark === "running" && !backgroundedEntry(end.at);
       const live: ActivityRow | null = !running ? null : wait ? { kind: "waiting", id: String(t.key), line: wait } : stepShown ? null : { kind: "live", id: String(t.key), state, thinking, start: start ?? null, doing: liveDoing };
       return [...user(), ...(head ? [head] : []), ...work, ...(live ? [live] : [])];
     };
