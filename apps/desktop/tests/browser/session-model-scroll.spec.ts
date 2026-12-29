@@ -88,6 +88,16 @@ test("a failed turn runs its prompt again on the model picked from its error", a
     { configure: { model: "test-model", effort: null, fast: null } },
     { prompt: { text: "Check the alerts" } },
   ]);
+
+  // The prompt shows once, where it ran. One the agent answered, or sent again by hand, shows each time.
+  const ran = [...entries, { kind: "other", text: "Switched to test-model from the next turn" }, { kind: "user", text: "Check the alerts" },
+    { kind: "agent", text: "No alerts." }, { kind: "user", text: "Check the alerts" }, { kind: "user", text: "Check the alerts" }];
+  await page.evaluate(({ agent, next }) => {
+    window.__navigation.respond("agent_view", next);
+    window.__navigation.open({ agent: { ...agent, id: "retried-session", kind: "agent" } });
+  }, { agent: idle, next: { ...view({ ...idle, id: "retried-session" }), entries: ran } });
+  await expect(page.locator("#agbody .dcoderen")).toContainText(["Switched to test-model", "Check the alerts", "No alerts.", "Check the alerts", "Check the alerts"]);
+  await expect(page.locator("#agbody .dcoderen.user")).toHaveCount(3);
 });
 
 test("reopening the desktop window returns the conversation to the latest message", async ({ page }) => {

@@ -1202,8 +1202,10 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   const mlog = manager ? managerLog(p, turns, sessionId) : null;
   const rows = (at: number) => entryRows(p.entries[at - p.earlier], at);
   const entry = (at: number) => p.entries[at - p.earlier];
-  const prompt = (t: Turn) => { const said = t.user == null ? null : entry(t.user); return said?.kind === "user" && said.text.trim() ? said.text.trim() : null; };
-  const m = noteTurns(sessionId, turns, prompt, active && lastTurn ? lastTurn.key : null);
+  const said = (at: number) => { const en = entry(at); return en.kind === "user" && en.text.trim() ? en.text.trim() : null; };
+  const prompt = (t: Turn) => t.user == null ? null : said(t.user);
+  // By its place: a message sent again leaves its turn, and what the reader opened stays.
+  const m = noteTurns(sessionId, turns, t => said(t.key), active && lastTurn ? lastTurn.key : null);
   runsFrom = noteWork(m, p, turns);
   // The calls that still run stay in view, also under a message sent meanwhile.
   const unfinished = turns.filter(t => t.key >= runsFrom).flatMap(t => t.steps.filter(at => {

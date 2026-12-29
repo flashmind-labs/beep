@@ -6,6 +6,7 @@ import { BEEP_MARK } from "../../ui/icons.tsx";
 import { deviceCall, type DeviceVerb } from "../../stores/agentpane/device-state.ts";
 import { duration, plural } from "../../ui/format.ts";
 import type { AgentToolCall, Fold } from "../../stores/agents/agents-state.ts";
+import { promptParts } from "../../stores/agents/promptparts-state.ts";
 import { beepToolCall, resultText } from "../../stores/agents/tool-details-state.ts";
 
 /// The parts of an entry a turn needs.
@@ -27,7 +28,8 @@ export interface Turn {
   /// The place of the message that opened it, or of its first entry when
   /// the log shown starts in the middle of a turn. Turns are kept by it.
   key: number;
-  /// The user's message, or null when the log starts mid-turn.
+  /// The user's message, or null when the log starts mid-turn or the next
+  /// turn ran it again on another model.
   user: number | null;
   /// Everything the agent did before its answer: tools, interim text,
   /// questions.
@@ -61,7 +63,25 @@ export function splitTurns(entries: LogEntry[], offset = 0): Turn[] {
     if (start < end) t.answer = t.steps.splice(start);
   }
 
+  // A prompt run again on another model after its turn failed shows once, where it ran.
+  turns.forEach((t, i) => {
+    const next = turns[i + 1]?.user;
+    if (t.user == null || next == null || t.answer.length || !t.steps.length) return;
+    if (!t.steps.every(at => kind(at) === "other" && SWITCHED.test(entries[at - offset].text))) return;
+    if (retryWords(entries[t.user - offset].text) === entries[next - offset].text.trim()) t.user = null;
+  });
+
   return turns;
+}
+
+/// The node's note of a model switch (`Reply::Reconfigured`).
+const SWITCHED = /^Switched to .+ from the next turn$/;
+
+/// What a retry sends of a prompt: the user's words, without Beep's context.
+/// Null when it also brought what another session or a child sent.
+function retryWords(text: string) {
+  const parts = promptParts(text).filter(part => part.kind !== "context");
+  return parts.length && parts.every(part => part.kind === "user") ? parts.map(part => part.text).join("\n") : null;
 }
 
 /// The newest turn the agent worked in. A message it has not taken up yet
