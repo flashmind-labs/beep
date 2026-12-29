@@ -1,7 +1,7 @@
 use super::*;
 
 const PARENT: &str = "/srv/data/beep/kache";
-const KACHE: &str = "/srv/data/beep/kache/2.5.0/kache";
+const KACHE: &str = "/srv/data/beep/kache/2.6.1/kache";
 
 /// `written` is the path in the marker, `None` before Beep wrote one.
 fn run(text: Option<&str>, other: Option<&str>, written: Option<&str>) -> Option<String> {
