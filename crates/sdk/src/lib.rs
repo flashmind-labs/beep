@@ -21,9 +21,9 @@ pub use error::{CompanionError, Result};
 pub use events::EventStream;
 pub use mcp::{Access, Tools, access, resource_catalog, tool_catalog};
 pub use types::{
-    AgentView, CloneProjectArgs, CompanionEvent, CompanionPaths, CreateProjectArgs, DeviceAction,
-    DeviceResult, EVENT_NAMES, EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo,
-    MetricsQueryArgs, NewRepoArgs, ProjectCheckout, ProjectInfo, RecordedEvent, RemoteRun,
-    ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
+    AgentView, CloneProjectArgs, CompanionEvent, CompanionPaths, CreateProjectArgs, DEFAULT_MODEL,
+    DeviceAction, DeviceResult, EVENT_NAMES, EventFilter, LogsQuery, MachineDetail, MachineDevices,
+    MachineInfo, MetricsQueryArgs, NewRepoArgs, ProjectCheckout, ProjectInfo, RecordedEvent,
+    RemoteRun, ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry, TranscriptPage,
 };
 pub use work::WorkTarget;

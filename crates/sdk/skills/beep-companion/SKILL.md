@@ -23,7 +23,7 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 
 - **Discovery**: `list_machines`, `machine_status`, `list_projects`, `harness_info`, `list_sessions` (and `list_agents`)
 - **Project management**: `projects_hosts`, `projects_create`, `projects_clone`, `projects_found`, `projects_import`, `sync_project`
-- **Agent & review control**: `start_agent` (optional `harness`, `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
+- **Agent & review control**: `start_agent` (`project`, `harness` and `model` required; optional `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
 - **Files & changes** (read-only, by `session` or `project`): `work_diff`, `list_files`, `read_file`
 - **Multi-session events**: `read_events`, `wait_for_event`
 - **Commands & files**: `remote_run`, `remote_run_status`, `remote_run_cancel`, `send_files`
@@ -40,8 +40,8 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 
 Every Beep chat or coding agent thread is a session. Companions can list, read, prompt, and stop any live session on online machines, not only sessions started by the companion.
 
-1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) so Beep Desktop registers and syncs it before starting a session.
-2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (omit `harness` to use the machine's default or `persona`, and pass `worktree` for an isolated Git branch).
+1. Call `list_machines` and `list_projects` to pick the right host and checkout. If a repository is not yet in Beep, or not on the machine you want, use `projects_clone` (or `projects_found` then `projects_import`, or `projects_create`) with the `machines` to have it on. Agents start only in projects, never in other folders.
+2. Call `list_sessions` (or `list_agents`) with optional `project` or `machine` to find existing live chats/threads by title, project, or machine, or call `start_agent` to open a new thread (pick `harness` from `harnesses` in `machine_status` and `model` from `harness_info`, or `default` for the harness's default model; pass `worktree` for an isolated Git branch).
 3. Call `read_events` to note the current `cursor`, then call `wait_for_event` with:
    ```json
    { "since": 12, "events": ["session_settled", "alert_waiting"], "timeout_secs": 300 }
@@ -62,8 +62,8 @@ beep-companion projects-clone https://github.com/org/repo.git --machine build-bo
 beep-companion projects-found --machine build-box
 beep-companion projects-import org/repo --machine build-box
 beep-companion sessions
-beep-companion start <machine> --project org/repo --prompt "run tests"
-beep-companion review <machine> --project org/repo --base HEAD
+beep-companion start <machine> --harness codex --model default --project org/repo --prompt "run tests"
+beep-companion review <machine> --project org/repo --harness codex --model default --base HEAD
 beep-companion work-diff --session <session>
 beep-companion work-diff --project org/repo --machine <machine> --uncommitted
 beep-companion list-files --project org/repo src --depth 2

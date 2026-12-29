@@ -28,6 +28,8 @@ pub struct MachineDetail {
     pub id: EndpointId,
     pub name: String,
     pub protocols: Vec<String>,
+    /// The coding harnesses it can start now, as `StartAgent::harness` names them.
+    pub harnesses: Vec<String>,
     pub env: Option<EnvReport>,
     pub stats: Option<StatsReport>,
 }
@@ -119,21 +121,22 @@ impl SessionSummary {
     }
 }
 
+/// The `StartAgent::model` that runs the harness's or persona's own default model.
+pub const DEFAULT_MODEL: &str = "default";
+
 /// Parameters for starting a coding agent on a mesh node.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartAgent {
     pub machine: String,
-    #[serde(default)]
-    pub harness: Option<String>,
+    /// One of `MachineDetail::harnesses`.
+    pub harness: String,
+    /// A model id from `harness_info`, or [`DEFAULT_MODEL`].
+    pub model: String,
     pub prompt: String,
-    #[serde(default)]
-    pub project: Option<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
+    /// A mesh project with a checkout on `machine`, which the agent works in.
+    pub project: String,
     #[serde(default)]
     pub worktree: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -157,7 +160,7 @@ pub struct NewRepoArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateProjectArgs {
     pub name: String,
-    #[serde(default)]
+    /// At least one.
     pub machines: Vec<String>,
     #[serde(default)]
     pub folder: Option<String>,
@@ -169,7 +172,7 @@ pub struct CreateProjectArgs {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloneProjectArgs {
     pub url: String,
-    #[serde(default)]
+    /// At least one.
     pub machines: Vec<String>,
     #[serde(default)]
     pub name: Option<String>,
@@ -188,13 +191,13 @@ pub struct ReviewArgs {
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
     pub base: Option<String>,
     #[serde(default)]
     pub focus: Option<String>,
+    /// Needed with `project`; a review of a `session` runs on its harness without one.
     #[serde(default)]
     pub harness: Option<String>,
+    /// Needed with `project`: a model id from `harness_info`, or [`DEFAULT_MODEL`].
     #[serde(default)]
     pub model: Option<String>,
 }

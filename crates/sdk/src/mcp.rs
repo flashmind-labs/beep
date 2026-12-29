@@ -829,7 +829,7 @@ async fn handle_message(
                         "name": SERVER_NAME,
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Beep mesh companion. Every Beep chat and coding agent thread is a session: use list_sessions (or list_agents) with optional project or machine to list live threads with their title, status, machine, and id, and read_session_transcript (pass assistant_only: true and last: 1 for only the latest assistant output) to read messages. Companions can control any live session on online machines: send_to_agent sends a follow-up prompt (pass wait: true when you need the agent's reply before answering the user; it waits via push updates and returns status plus last_message), stop_agent cancels a running turn (turn_only: true) or closes the session, start_agent opens a new thread, agent_status and wait_for_session wait or inspect progress with last_message, and review runs a read-only diff review. To see what an agent changed, use work_diff with its session, and list_files and read_file for the files themselves; each also takes a project. Use list_machines, machine_status, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, remote_run*, sync_project, send_files, device_*, beep_settings, and beep_status/beep_logs/beep_metrics/beep_report for mesh control and diagnostics. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines. Confirm with the user before beep_settings set or beep_report. Companions cannot approve agent permission prompts (alert_waiting or a session question), so notify the user to answer in Beep Desktop or mobile.",
+                    "instructions": "Beep mesh companion. Every Beep chat and coding agent thread is a session: use list_sessions (or list_agents) with optional project or machine to list live threads with their title, status, machine, and id, and read_session_transcript (pass assistant_only: true and last: 1 for only the latest assistant output) to read messages. Companions can control any live session on online machines: send_to_agent sends a follow-up prompt (pass wait: true when you need the agent's reply before answering the user; it waits via push updates and returns status plus last_message), stop_agent cancels a running turn (turn_only: true) or closes the session, start_agent opens a new thread in a project (add a missing one first with projects_found and projects_import, projects_clone or projects_create, on the machines the user wants) and needs a harness (machine_status lists them) and a model (harness_info lists them, or \"default\"), agent_status and wait_for_session wait or inspect progress with last_message, and review runs a read-only diff review. To see what an agent changed, use work_diff with its session, and list_files and read_file for the files themselves; each also takes a project. Use list_machines, machine_status, list_projects, projects_hosts/projects_create/projects_clone/projects_found/projects_import, remote_run*, sync_project, send_files, device_*, beep_settings, and beep_status/beep_logs/beep_metrics/beep_report for mesh control and diagnostics. Use wait_for_event and read_events (or logging/setLevel and resources/subscribe on beep://events) to react to session_settled, alert_waiting, and machine changes across all machines. Confirm with the user before beep_settings set or beep_report. Companions cannot approve agent permission prompts (alert_waiting or a session question), so notify the user to answer in Beep Desktop or mobile.",
                 }),
             )
         }
@@ -1053,7 +1053,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             #[serde(deny_unknown_fields)]
             struct Args {
                 name: String,
-                #[serde(default)]
                 machines: Vec<String>,
                 folder: Option<String>,
                 repository: Option<NewRepoArgs>,
@@ -1080,7 +1079,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             #[serde(deny_unknown_fields)]
             struct Args {
                 url: String,
-                #[serde(default)]
                 machines: Vec<String>,
                 name: Option<String>,
                 folder: Option<String>,
@@ -1123,7 +1121,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             #[serde(deny_unknown_fields)]
             struct Args {
                 projects: Vec<String>,
-                #[serde(default)]
                 machines: Vec<String>,
             }
             let Args { projects, machines } = match parse_args(args) {
@@ -1139,15 +1136,20 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Args {
-                machine: Option<String>,
+                machine: String,
                 harness: String,
+                search: Option<String>,
             }
-            let Args { machine, harness } = match parse_args(args) {
+            let Args {
+                machine,
+                harness,
+                search,
+            } = match parse_args(args) {
                 Ok(parsed) => parsed,
                 Err(reply) => return reply,
             };
             match companion
-                .harness_info_on(machine.as_deref(), &harness)
+                .harness_info(&machine, &harness, search.as_deref())
                 .await
             {
                 Ok(info) => json_result(&info),
@@ -1185,12 +1187,11 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
             #[serde(deny_unknown_fields)]
             struct Args {
                 machine: String,
-                harness: Option<String>,
+                harness: String,
                 prompt: String,
-                project: Option<String>,
-                cwd: Option<String>,
+                project: String,
                 worktree: Option<String>,
-                model: Option<String>,
+                model: String,
                 title: Option<String>,
                 persona: Option<String>,
                 account: Option<String>,
@@ -1209,7 +1210,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                 harness: parsed.harness,
                 prompt: parsed.prompt,
                 project: parsed.project,
-                cwd: parsed.cwd,
                 worktree: parsed.worktree,
                 model: parsed.model,
                 title: parsed.title,
@@ -1230,7 +1230,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                 id: Option<String>,
                 session: Option<String>,
                 project: Option<String>,
-                cwd: Option<String>,
                 base: Option<String>,
                 focus: Option<String>,
                 harness: Option<String>,
@@ -1246,7 +1245,6 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                     id: parsed.id,
                     session: parsed.session,
                     project: parsed.project,
-                    cwd: parsed.cwd,
                     base: parsed.base,
                     focus: parsed.focus,
                     harness: parsed.harness,
@@ -2364,7 +2362,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "machine_status",
             Class::Read,
-            "Fetch live OS, hardware, tools, agents, and resource stats for one online machine.",
+            "Fetch live OS, hardware, tools, resource stats, and the coding harnesses it can start (harnesses) for one online machine.",
             json!({
                 "type": "object",
                 "required": ["machine"],
@@ -2401,10 +2399,10 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             "Create a project on machines in Beep Desktop, optionally creating a new repository on a host and owner from projects_hosts. The name takes letters, digits, '-', '_' and '.', and no '/': the owner is added.",
             json!({
                 "type": "object",
-                "required": ["name"],
+                "required": ["name", "machines"],
                 "properties": {
                     "name": { "type": "string" },
-                    "machines": { "type": "array", "items": { "type": "string" } },
+                    "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" },
                     "folder": { "type": "string" },
                     "repository": {
                         "type": "object",
@@ -2426,10 +2424,10 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
             "Clone a repository URL as a Beep project on one or more machines.",
             json!({
                 "type": "object",
-                "required": ["url"],
+                "required": ["url", "machines"],
                 "properties": {
                     "url": { "type": "string" },
-                    "machines": { "type": "array", "items": { "type": "string" } },
+                    "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" },
                     "name": { "type": "string" },
                     "folder": { "type": "string" }
                 },
@@ -2451,13 +2449,13 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "projects_import",
             Class::Control,
-            "Import checkouts returned by projects_found into Beep, optionally restricted to specific machines.",
+            "Import checkouts into Beep from the machines given. Call projects_found first: it finds them.",
             json!({
                 "type": "object",
-                "required": ["projects"],
+                "required": ["projects", "machines"],
                 "properties": {
                     "projects": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-                    "machines": { "type": "array", "items": { "type": "string" } }
+                    "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" }
                 },
                 "additionalProperties": false
             }),
@@ -2465,13 +2463,14 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "harness_info",
             Class::Read,
-            "Inspect available models and thinking levels for a coding harness on a machine (or the first online host when machine is omitted).",
+            "Inspect available models and thinking levels for a coding harness on a machine. Some harnesses list hundreds of models: give search to find one.",
             json!({
                 "type": "object",
-                "required": ["harness"],
+                "required": ["machine", "harness"],
                 "properties": {
                     "machine": { "type": "string" },
-                    "harness": { "type": "string", "description": "Coding harness name (e.g. claude, codex, agy, pi, flsh)" }
+                    "harness": { "type": "string", "description": "One of the harnesses machine_status lists for the machine (e.g. claude, codex, flsh)" },
+                    "search": { "type": "string", "description": "Only the models with each of these words in their id or name, e.g. \"deepseek flash\"" }
                 },
                 "additionalProperties": false
             }),
@@ -2507,18 +2506,17 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "start_agent",
             Class::Control,
-            "Start a new Beep chat or coding agent session (thread) on a mesh machine.",
+            "Start a new Beep chat or coding agent session (thread) in a project on a mesh machine. When the project is not in list_projects, or not on that machine, add it first: projects_found then projects_import, projects_clone, or projects_create, with the machines to have it on.",
             json!({
                 "type": "object",
-                "required": ["machine", "prompt"],
+                "required": ["machine", "project", "harness", "model", "prompt"],
                 "properties": {
                     "machine": { "type": "string" },
-                    "harness": { "type": "string", "description": "Optional harness name; defaults to persona's or target machine's default harness" },
+                    "harness": { "type": "string", "description": "One of the harnesses machine_status lists for the machine (e.g. claude, codex, flsh)" },
+                    "model": { "type": "string", "description": "A model id from harness_info for this harness and machine, or \"default\" for its default model. Give the model the user named, if any" },
                     "prompt": { "type": "string" },
-                    "project": { "type": "string", "description": "Mesh project name (mutually exclusive with cwd)" },
-                    "cwd": { "type": "string", "description": "Working directory on target machine (mutually exclusive with project)" },
+                    "project": { "type": "string", "description": "Project name from list_projects, with a checkout on the machine" },
                     "worktree": { "type": "string", "description": "Optional branch name for a new git worktree" },
-                    "model": { "type": "string" },
                     "title": { "type": "string" },
                     "persona": { "type": "string", "description": "Optional custom agent persona name on the target machine" },
                     "account": { "type": "string", "description": "Optional named harness account on the target machine" },
@@ -2531,7 +2529,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "review",
             Class::Control,
-            "Start or poll a read-only diff review agent on a machine's session, project, or working folder.",
+            "Start or poll a read-only diff review agent on a machine's session or project. A project needs harness and model.",
             json!({
                 "type": "object",
                 "required": ["machine"],
@@ -2539,12 +2537,11 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
                     "machine": { "type": "string" },
                     "id": { "type": "string", "description": "Review id from an earlier review call to poll" },
                     "session": { "type": "string", "description": "Session id whose checkout and default harness to review" },
-                    "project": { "type": "string", "description": "Mesh project name (mutually exclusive with cwd)" },
-                    "cwd": { "type": "string", "description": "Checkout folder on target machine" },
+                    "project": { "type": "string", "description": "Project name from list_projects, with a checkout on the machine" },
                     "base": { "type": "string", "description": "Branch or commit to compare against; HEAD for uncommitted changes only" },
                     "focus": { "type": "string", "description": "What the reviewer should focus on" },
-                    "harness": { "type": "string" },
-                    "model": { "type": "string" }
+                    "harness": { "type": "string", "description": "One of the harnesses machine_status lists for the machine. Needed with project; default for a session: its own" },
+                    "model": { "type": "string", "description": "A model id from harness_info, or \"default\". Needed with project; default for a session: its own on the same harness" }
                 },
                 "additionalProperties": false
             }),

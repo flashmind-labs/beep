@@ -37,8 +37,8 @@ const INSTRUCTIONS: &str = "Beep runs coding agents on the owner's computers. A 
 computer. A project is a code folder or repository, checked out on one or more machines. A \
 session is one agent conversation on a machine, with an id, a status and messages.\n\
 Start with list_machines, then list_projects (where each project is) and list_sessions.\n\
-To have work done: start_agent {machine, project or cwd, harness, prompt} (harness_info \
-lists a harness's models), then wait_for_session {machine, session}, then \
+To have work done: start_agent {machine, project, harness, model, prompt} (machine_status \
+lists a machine's harnesses, harness_info a harness's models), then wait_for_session {machine, session}, then \
 read_session_transcript {machine, session, assistant_only: true, last: 1} for the answer. \
 send_to_agent with wait: true continues a session. To look at a project yourself: \
 project_status, list_files, read_file, work_diff and git_history. You cannot answer an agent's permission \

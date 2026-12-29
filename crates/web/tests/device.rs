@@ -403,9 +403,9 @@ async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
     assert!(failed && why.contains("allow Control"), "{why}");
 
     let control = web.assistant("control").await;
-    let work = TempDir::new().expect("a folder");
     let start = json!({
-        "machine": NAME, "harness": "opencode", "cwd": work.path(), "prompt": "go",
+        "machine": NAME, "project": created["project"], "harness": "opencode",
+        "model": "default", "prompt": "go",
     });
     let (failed, started) = tool(&web.browser, &control, "start_agent", start).await;
     assert!(!failed, "{started}");

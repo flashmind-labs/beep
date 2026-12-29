@@ -11,7 +11,9 @@ use beep_proto::node::{
     agent::{SessionsReply, SessionsRequest, WORK_PROTOCOL},
     mesh_state::{Place, ProjectRecord, StateValue},
 };
-use beep_sdk::{AgentView, Companion, CompanionEvent, DeviceAction, RemoteRun, StartAgent, mcp};
+use beep_sdk::{
+    AgentView, Companion, CompanionEvent, DEFAULT_MODEL, DeviceAction, RemoteRun, StartAgent, mcp,
+};
 use iroh::{Endpoint, SecretKey, endpoint::presets, protocol::Router};
 use iroh_tickets::Ticket;
 use serde_json::{Value, json};
@@ -93,16 +95,19 @@ async fn start_mesh_and_node() -> Harness {
     }
 }
 
-/// A node with one agent, which needs no model.
+/// A node with a scripted agent, which needs no model, under a name Beep
+/// does not know and one it does.
 fn scripted_agent(dir: &Path) -> Offers {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../node/testdata/fake_acp.py");
     let parts = Parts {
-        kinds: vec![AgentKind {
-            name: "fake".to_owned(),
-            program: "python3".to_owned(),
-            args: vec![script.to_owned()],
-            ..AgentKind::default()
-        }],
+        kinds: ["fake", "flsh"]
+            .map(|name| AgentKind {
+                name: name.to_owned(),
+                program: "python3".to_owned(),
+                args: vec![script.to_owned()],
+                ..AgentKind::default()
+            })
+            .into(),
         ..Parts::default()
     };
 
@@ -228,7 +233,7 @@ async fn companion_pairs_reads_mesh_runs_commands_and_cannot_mutate_mesh() {
         .await
         .expect("machine status");
     assert_eq!(detail.id, harness.node_id);
-    assert!(!detail.protocols.is_empty());
+    assert_eq!(detail.harnesses, ["flsh"]);
 
     let output = companion
         .remote_run(RemoteRun {
@@ -453,17 +458,36 @@ async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
     let (text, failed) = ask("work_diff", json!({ "project": project })).await;
     assert!(!failed && text.contains("+by hand"), "{text}");
 
+    // A start names its project, harness and model: none falls back unseen.
+    let start = json!({
+        "machine": "build-box", "project": project, "harness": "fake", "model": DEFAULT_MODEL,
+        "prompt": "hello",
+    });
+    for missing in ["project", "harness", "model"] {
+        let mut start = start.clone();
+        start.as_object_mut().expect("object").remove(missing);
+        let (text, failed) = ask("start_agent", start).await;
+        assert!(failed && text.contains(missing), "{text}");
+    }
+    let mut elsewhere = start.clone();
+    elsewhere["cwd"] = json!("/tmp");
+    let (text, failed) = ask("start_agent", elsewhere).await;
+    assert!(failed && text.contains("cwd"), "{text}");
+    let mut unknown = start;
+    unknown["project"] = json!("org/unknown");
+    let (text, failed) = ask("start_agent", unknown).await;
+    assert!(failed && text.contains("projects_import"), "{text}");
+
     // A session runs in the checkout and is read where it works: the worktree made at its start,
     // then the one its agent was last seen in.
     let started = companion
         .start_agent(StartAgent {
             machine: "build-box".to_owned(),
-            harness: Some("fake".to_owned()),
+            harness: "fake".to_owned(),
+            model: DEFAULT_MODEL.to_owned(),
             prompt: "hello".to_owned(),
-            project: Some(project.to_owned()),
+            project: project.to_owned(),
             worktree: Some("at-start".to_owned()),
-            cwd: None,
-            model: None,
             title: None,
             persona: None,
             account: None,
@@ -1046,6 +1070,10 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         .await
         .expect("projects_import");
     assert_eq!(imported["imported"][0], "org/found-app");
+    companion
+        .projects_import(vec!["org/found-app".into()], Vec::new())
+        .await
+        .expect_err("an import names its machines");
     assert_eq!(fake_tools.project_calls.lock().unwrap().len(), 5);
 
     // 2. Settings `get` reads replicated mesh settings; `set` validates locally and writes via Desktop.
@@ -1100,24 +1128,61 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
             ..ReviewArgs::default()
         })
         .await
-        .expect_err("review requires session, project, cwd, or id");
-    assert!(
-        missing_target
-            .to_string()
-            .contains("session, project, or cwd")
-    );
+        .expect_err("review requires session, project or id");
+    assert!(missing_target.to_string().contains("session or project"));
 
+    let place = Place {
+        folder: "/tmp".to_owned(),
+        imported_ms: 1,
+        fork: None,
+    };
+    let place_key = Key::Project(format!("org/reviewed/{node_id}"));
+    let record = ProjectRecord::default();
+    for (key, value) in [
+        (Key::Project("org/reviewed".to_owned()), record.to_bytes()),
+        (place_key.clone(), place.to_bytes()),
+    ] {
+        let value = Some(value.expect("encodes"));
+        desktop_mesh.set(key, value).await.expect("saved");
+    }
+    wait_until(companion.mesh(), |mesh| mesh.get(&place_key).is_some()).await;
+    let of_project = ReviewArgs {
+        machine: "build-box".into(),
+        project: Some("org/reviewed".into()),
+        ..ReviewArgs::default()
+    };
+    let unnamed = companion
+        .review(of_project.clone())
+        .await
+        .expect_err("a project's review names its harness and model");
+    assert!(
+        unnamed.to_string().contains("harness and model"),
+        "{unnamed}"
+    );
     let no_agents = companion
         .review(ReviewArgs {
-            machine: "build-box".into(),
-            cwd: Some("/tmp".into()),
-            ..ReviewArgs::default()
+            harness: Some("codex".into()),
+            model: Some(DEFAULT_MODEL.into()),
+            ..of_project.clone()
         })
         .await
         .expect_err("node with no harnesses refuses review cleanly");
     assert!(
-        no_agents.to_string().contains("no coding agents"),
+        no_agents.to_string().contains("no codex agent"),
         "{no_agents}"
+    );
+
+    // A project that is on another machine alone says where it is.
+    let not_there = companion
+        .review(ReviewArgs {
+            machine: "studio-desktop".into(),
+            ..of_project
+        })
+        .await
+        .expect_err("the project is not there");
+    assert!(
+        not_there.to_string().contains("It is on: build-box"),
+        "{not_there}"
     );
 
     // 5. MCP `initialize` instructions and `list_agents` alias work over JSON-RPC.

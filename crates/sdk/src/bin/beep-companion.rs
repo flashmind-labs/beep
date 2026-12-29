@@ -124,7 +124,7 @@ enum Command {
     /// Create a project on one or more machines in Beep Desktop (`projects_create`).
     ProjectsCreate {
         name: String,
-        #[arg(long = "machine")]
+        #[arg(long = "machine", required = true)]
         machines: Vec<String>,
         #[arg(long)]
         folder: Option<String>,
@@ -139,7 +139,7 @@ enum Command {
     /// Clone a repository URL as a Beep project on one or more machines (`projects_clone`).
     ProjectsClone {
         url: String,
-        #[arg(long = "machine")]
+        #[arg(long = "machine", required = true)]
         machines: Vec<String>,
         #[arg(long)]
         name: Option<String>,
@@ -155,15 +155,16 @@ enum Command {
     ProjectsImport {
         #[arg(required = true)]
         projects: Vec<String>,
-        #[arg(long = "machine")]
+        #[arg(long = "machine", required = true)]
         machines: Vec<String>,
     },
-    /// Inspect available models for a coding harness (`harnesses <machine> <harness>` or `harnesses <harness> [--machine <m>]`).
+    /// Inspect available models for a coding harness on a machine (`harness_info`).
     Harnesses {
-        first: String,
-        second: Option<String>,
+        machine: String,
+        harness: String,
+        /// Only the models with each of these words in their id or name.
         #[arg(long)]
-        machine: Option<String>,
+        search: Option<String>,
     },
     /// List active Beep chats and coding agent sessions across one or all online machines.
     #[command(visible_alias = "agents")]
@@ -176,19 +177,19 @@ enum Command {
     /// Start a new Beep chat or coding agent session on a machine.
     Start {
         machine: String,
-        /// Coding harness name (defaults to persona's or target machine's default harness).
+        /// Coding harness name, one of `harnesses` in `machine-status`.
         #[arg(long)]
-        harness: Option<String>,
+        harness: String,
+        /// Model id from the `harnesses` command, or `default` for the harness's default model.
+        #[arg(long)]
+        model: String,
         #[arg(long)]
         prompt: String,
+        /// Project name with a checkout on the machine, as `projects` lists it.
         #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        cwd: Option<String>,
+        project: String,
         #[arg(long)]
         worktree: Option<String>,
-        #[arg(long)]
-        model: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]
@@ -286,12 +287,9 @@ enum Command {
         /// Session id whose checkout and default harness to review.
         #[arg(long)]
         session: Option<String>,
-        /// Mesh project name to review (mutually exclusive with `--cwd`).
+        /// Project to review; needs `--harness` and `--model`.
         #[arg(long)]
         project: Option<String>,
-        /// Working directory on target machine to review.
-        #[arg(long)]
-        cwd: Option<String>,
         /// Base branch or commit (`HEAD` for uncommitted changes only).
         #[arg(long)]
         base: Option<String>,
@@ -956,19 +954,12 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 print_json(&imported)?;
             }
             Command::Harnesses {
-                first,
-                second,
                 machine,
+                harness,
+                search,
             } => {
-                let (target_machine, harness) = match (second, machine) {
-                    (Some(h), None) => (Some(first), h),
-                    (None, m) => (m, first),
-                    (Some(_), Some(_)) => {
-                        anyhow::bail!("use either `harnesses <machine> <harness>` or `harnesses <harness> --machine <machine>`")
-                    }
-                };
                 let info = companion
-                    .harness_info_on(target_machine.as_deref(), &harness)
+                    .harness_info(&machine, &harness, search.as_deref())
                     .await?;
                 print_json(&info)?;
             }
@@ -996,7 +987,6 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 harness,
                 prompt,
                 project,
-                cwd,
                 worktree,
                 model,
                 title,
@@ -1010,7 +1000,6 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                         harness,
                         prompt,
                         project,
-                        cwd,
                         worktree,
                         model,
                         title,
@@ -1137,7 +1126,6 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 id,
                 session,
                 project,
-                cwd,
                 base,
                 focus,
                 harness,
@@ -1149,7 +1137,6 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                         id,
                         session,
                         project,
-                        cwd,
                         base,
                         focus,
                         harness,

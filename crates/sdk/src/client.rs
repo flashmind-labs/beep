@@ -4,10 +4,10 @@ use crate::error::{CompanionError, Result};
 use crate::events::{EventStream, READ_TIMEOUT, open_agents_watch};
 use crate::identity::{self, BlobGrants, Runtime};
 use crate::types::{
-    AgentView, CloneProjectArgs, CompanionPaths, CreateProjectArgs, DeviceAction, DeviceResult,
-    EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo, MetricsQueryArgs,
-    ProjectInfo, RemoteRun, ReviewArgs, ReviewView, SessionSummary, StartAgent, TranscriptEntry,
-    TranscriptPage, code_hosts_of, machines_of, projects_of, slug_name,
+    AgentView, CloneProjectArgs, CompanionPaths, CreateProjectArgs, DEFAULT_MODEL, DeviceAction,
+    DeviceResult, EventFilter, LogsQuery, MachineDetail, MachineDevices, MachineInfo,
+    MetricsQueryArgs, ProjectInfo, RemoteRun, ReviewArgs, ReviewView, SessionSummary, StartAgent,
+    TranscriptEntry, TranscriptPage, code_hosts_of, machines_of, projects_of, slug_name,
 };
 use anyhow::Context;
 use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
@@ -15,7 +15,7 @@ use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{
         Detail, EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status,
-        valid_branch, valid_model,
+        agent_of, valid_branch, valid_model,
     },
     device::{
         self, DeviceState, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT,
@@ -400,41 +400,37 @@ impl Companion {
             }
         }
 
+        let harnesses = protocols
+            .iter()
+            .filter_map(|protocol| agent_of(protocol))
+            .map(str::to_owned)
+            .collect();
+
         Ok(MachineDetail {
             id: target.id,
             name: target.name,
             protocols,
+            harnesses,
             env,
             stats,
         })
     }
 
-    /// Queries a coding harness's available models and thinking levels on `machine`.
-    pub async fn harness_info(&self, machine: &str, harness: &str) -> Result<Value> {
-        self.harness_info_on(Some(machine), harness).await
-    }
-
-    /// Queries a coding harness's available models and thinking levels on `machine`,
-    /// or on the first online code host when `machine` is `None`.
-    pub async fn harness_info_on(&self, machine: Option<&str>, harness: &str) -> Result<Value> {
+    /// Queries a coding harness's available models and thinking levels on `machine`. With
+    /// `search`, only the models whose id or name has each of its words.
+    pub async fn harness_info(
+        &self,
+        machine: &str,
+        harness: &str,
+        search: Option<&str>,
+    ) -> Result<Value> {
         let harness = harness.trim();
         if harness.is_empty() {
             return Err(CompanionError::InvalidArgument(
                 "harness must not be empty".into(),
             ));
         }
-        let target = match machine.map(str::trim).filter(|m| !m.is_empty()) {
-            Some(name) => self.resolve_online_machine(name).await?,
-            None => {
-                if !self.has_online_host() && !self.code_hosts().is_empty() {
-                    let _ = self.wait_online(Duration::from_secs(5)).await;
-                }
-                self.code_hosts()
-                    .into_iter()
-                    .find(|host| host.online)
-                    .ok_or_else(|| CompanionError::MachineOffline("no online code host".into()))?
-            }
-        };
+        let target = self.resolve_online_machine(machine).await?;
         let text = self
             .call_tool(
                 target.id,
@@ -443,9 +439,16 @@ impl Companion {
                 Duration::from_secs(60),
             )
             .await?;
-        serde_json::from_str(&text)
+        let mut info: Value = serde_json::from_str(&text)
             .context("invalid JSON returned by harness_info")
-            .map_err(CompanionError::Other)
+            .map_err(CompanionError::Other)?;
+        if let Some(search) = search
+            && let Some(models) = info["models"].as_array_mut()
+        {
+            models.retain(|model| model_matches(model, search));
+        }
+
+        Ok(info)
     }
 
     /// Lists active sessions (Beep chats and coding agent threads) across one machine
@@ -582,11 +585,16 @@ impl Companion {
                 "prompt must not be empty".into(),
             ));
         }
-        if let Some(model) = &args.model
-            && !valid_model(model)
-        {
+        let harness = args.harness.trim();
+        if harness.is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "harness must not be empty; machine_status lists a machine's harnesses".into(),
+            ));
+        }
+        let model = args.model.trim();
+        if !valid_model(model) {
             return Err(CompanionError::InvalidArgument(format!(
-                "invalid model {model:?}"
+                "invalid model {model:?}; harness_info lists a harness's models, or give {DEFAULT_MODEL:?}"
             )));
         }
         if let Some(branch) = &args.worktree
@@ -598,15 +606,7 @@ impl Companion {
         }
 
         let target = self.resolve_online_machine(&args.machine).await?;
-        let cwd = match (&args.project, &args.cwd) {
-            (Some(_), Some(_)) => {
-                return Err(CompanionError::InvalidArgument(
-                    "give either project or cwd, not both".into(),
-                ));
-            }
-            (Some(project), None) => Some(self.resolve_project_folder(project, target.id)?),
-            (None, cwd) => cwd.clone(),
-        };
+        let cwd = self.resolve_project_folder(&args.project, &target)?;
 
         let tool = if args
             .worktree
@@ -621,12 +621,11 @@ impl Companion {
         // `parent.session` intentionally differs from `ToolRequest.session` ("companion"):
         // updated nodes take the `is_companion && standalone` branch cleanly, while older
         // nodes (which ignore `standalone`) hit `same_link` and refuse before starting anything.
-        let harness = args.harness.as_deref().map(str::trim).unwrap_or_default();
         let order = json!({
             "harness": harness,
             "prompt": args.prompt,
             "cwd": cwd,
-            "model": args.model,
+            "model": (model != DEFAULT_MODEL).then_some(model),
             "parent": ParentLink {
                 machine: Some(self.me()),
                 session: SessionId::from("standalone"),
@@ -683,48 +682,46 @@ impl Companion {
             let raw_id = parse_session_id(id, &target)?;
             json!({ "id": raw_id })
         } else {
-            if let Some(model) = args
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
+            let given = |value: &Option<String>| {
+                value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            let harness = given(&args.harness);
+            let model = given(&args.model);
+            if let Some(model) = &model
                 && !valid_model(model)
             {
                 return Err(CompanionError::InvalidArgument(format!(
                     "invalid model {model:?}"
                 )));
             }
-            let cwd = match (&args.project, &args.cwd) {
-                (Some(_), Some(_)) => {
-                    return Err(CompanionError::InvalidArgument(
-                        "give either project or cwd, not both".into(),
-                    ));
-                }
-                (Some(project), None) => Some(self.resolve_project_folder(project, target.id)?),
-                (None, cwd) => cwd.clone(),
-            };
-            let session = match args
-                .session
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) => Some(parse_session_id(raw, &target)?.to_owned()),
-                None => None,
-            };
-            if session.is_none() && cwd.as_deref().map(str::trim).unwrap_or_default().is_empty() {
+            let session = given(&args.session)
+                .map(|raw| parse_session_id(&raw, &target).map(str::to_owned))
+                .transpose()?;
+            let cwd = given(&args.project)
+                .map(|project| self.resolve_project_folder(&project, &target))
+                .transpose()?;
+            if session.is_none() && cwd.is_none() {
                 return Err(CompanionError::InvalidArgument(
-                    "give session, project, or cwd to review (or id to check a running review)"
-                        .into(),
+                    "give session or project to review (or id to check a running review)".into(),
                 ));
+            }
+            if session.is_none() && (harness.is_none() || model.is_none()) {
+                return Err(CompanionError::InvalidArgument(format!(
+                    "give the harness and model to review a project with; machine_status lists a \
+                     machine's harnesses, and harness_info a harness's models, or give {DEFAULT_MODEL:?}"
+                )));
             }
             json!({
                 "session": session,
                 "cwd": cwd,
                 "base": args.base,
                 "focus": args.focus,
-                "harness": args.harness,
-                "model": args.model,
+                "harness": harness,
+                "model": model.filter(|model| model != DEFAULT_MODEL),
             })
         };
 
@@ -1965,22 +1962,44 @@ impl Companion {
                         .as_deref()
                         .is_some_and(|label| label.eq_ignore_ascii_case(wanted))
             })
-            .ok_or_else(|| CompanionError::InvalidArgument(format!("unknown project {project:?}")))
-    }
-
-    fn resolve_project_folder(&self, project: &str, machine: EndpointId) -> Result<String> {
-        let found = self.resolve_project(project)?;
-        found
-            .checkouts
-            .into_iter()
-            .find(|checkout| checkout.machine_id == machine)
-            .map(|checkout| checkout.folder)
             .ok_or_else(|| {
                 CompanionError::InvalidArgument(format!(
-                    "project {} has no checkout on that machine",
-                    found.name
+                    "unknown project {project:?}. list_projects shows the projects. To add one, \
+                     choose its machines, then use projects_found and projects_import for a \
+                     checkout already there, projects_clone for a repository, or projects_create \
+                     for a new one"
                 ))
             })
+    }
+
+    /// The folder of `project` on `machine`.
+    fn resolve_project_folder(&self, project: &str, machine: &MachineInfo) -> Result<String> {
+        let found = self.resolve_project(project)?;
+        if let Some(checkout) = found
+            .checkouts
+            .iter()
+            .find(|checkout| checkout.machine_id == machine.id)
+        {
+            return Ok(checkout.folder.clone());
+        }
+
+        let mut holders: Vec<&str> = found
+            .checkouts
+            .iter()
+            .map(|checkout| checkout.machine_name.as_str())
+            .collect();
+        holders.sort_unstable();
+        let holders = if holders.is_empty() {
+            "no machine".to_owned()
+        } else {
+            holders.join(", ")
+        };
+
+        Err(CompanionError::InvalidArgument(format!(
+            "project {} has no checkout on {}. It is on: {holders}. Use one of those, or add it to \
+             {} with projects_found and projects_import, or with projects_clone",
+            found.name, machine.name, machine.name
+        )))
     }
 
     async fn call_tool(
@@ -2012,6 +2031,21 @@ impl Companion {
             ))),
         }
     }
+}
+
+/// Whether `model`, of `harness_info`, has each word of `search` in its id or name.
+fn model_matches(model: &Value, search: &str) -> bool {
+    let text = format!(
+        "{} {}",
+        model["id"].as_str().unwrap_or_default(),
+        model["name"].as_str().unwrap_or_default()
+    )
+    .to_lowercase();
+
+    search
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
 }
 
 fn match_device<'a>(
@@ -2358,3 +2392,7 @@ fn is_executable(meta: &fs::Metadata) -> bool {
 fn is_executable(_meta: &fs::Metadata) -> bool {
     false
 }
+
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;

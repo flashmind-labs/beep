@@ -111,12 +111,24 @@ pub(crate) async fn projects_hosts(mesh: &Mesh) -> Result<Value> {
     call_desktop_projects(mesh, json!({ "action": "hosts" })).await
 }
 
+/// Refuses a call that names no machine: Beep Desktop would pick one unseen.
+fn named_machines(machines: &[String]) -> Result<()> {
+    if machines.iter().all(|machine| machine.trim().is_empty()) {
+        return Err(CompanionError::InvalidArgument(
+            "give at least one of the machines list_machines shows".into(),
+        ));
+    }
+
+    Ok(())
+}
+
 pub(crate) async fn projects_create(mesh: &Mesh, args: CreateProjectArgs) -> Result<Value> {
     if args.name.trim().is_empty() {
         return Err(CompanionError::InvalidArgument(
             "project name must not be empty".into(),
         ));
     }
+    named_machines(&args.machines)?;
     let mut payload = json!({
         "action": "create",
         "name": args.name.trim(),
@@ -149,6 +161,7 @@ pub(crate) async fn projects_clone(mesh: &Mesh, args: CloneProjectArgs) -> Resul
             "repository url must not be empty".into(),
         ));
     }
+    named_machines(&args.machines)?;
     let mut payload = json!({
         "action": "clone",
         "url": args.url.trim(),
@@ -189,6 +202,7 @@ pub(crate) async fn projects_import(
             "give at least one project name to import".into(),
         ));
     }
+    named_machines(&machines)?;
     call_desktop_projects(
         mesh,
         json!({
