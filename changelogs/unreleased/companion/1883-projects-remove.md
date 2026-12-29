@@ -4,4 +4,4 @@
 
 ### Changed
 
-- Companion: `projects_create` and `projects_clone` now say that `folder` is the parent folder, and which tools add a checkout that is already on a machine.
+- Companion: `projects_create` and `projects_clone` now say where in `folder` the project goes, and which tools add a checkout that is already on a machine.

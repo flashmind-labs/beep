@@ -93,6 +93,6 @@ A companion state directory holds an exclusive lock (`companion.lock`). If you r
 
 ## Permissions and boundaries
 
-- Companions can manage projects through an online Beep Desktop, start/inspect/message/review/stop coding agent sessions across all online nodes, read transcripts, files and changes, run shell commands, sync projects, send files, control devices, inspect redacted Beep diagnostics, and read or update Beep user settings (confirm with the user before `settings set` or `beep-report`).
+- Companions can manage projects through an online Beep Desktop, start/inspect/message/review/stop coding agent sessions across all online nodes, read transcripts, files and changes, run shell commands, sync projects, send files, control devices, inspect redacted Beep diagnostics, and read or update Beep user settings (confirm with the user before `projects-remove`, `settings set` or `beep-report`).
 - Companions cannot add or remove machines, export saved API credentials, join or message teams, use skill sync protocols, or approve agent permission prompts (when `alert_waiting` fires, notify the user to answer in Beep Desktop or mobile).
 - A desktop only accepts companion tool calls and agent starts when "Let Beep use this computer" is enabled.

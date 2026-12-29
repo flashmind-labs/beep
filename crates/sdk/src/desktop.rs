@@ -21,6 +21,10 @@ const SETTINGS_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_DESKTOP: &str =
     "No Beep desktop is online. Open Beep on a desktop to manage projects or write settings.";
 
+/// How a desktop refuses a project action it does not let companions run, which is how one from
+/// before the action answers it.
+const ACTION_REFUSED: &str = "Companions do not have mesh-admin";
+
 #[derive(Clone)]
 struct DesktopPeer {
     id: EndpointId,
@@ -100,6 +104,12 @@ async fn call_desktop_projects(mesh: &Mesh, payload: Value) -> Result<Value> {
         } => serde_json::from_str(&text)
             .with_context(|| format!("invalid JSON returned by desktop {}", desktop.name))
             .map_err(CompanionError::Other),
+        ToolReply::Done { text, .. } if text.starts_with(ACTION_REFUSED) => {
+            Err(CompanionError::NodeRefused(format!(
+                "Beep on {} is too old for this. Update it, then call again.",
+                desktop.name
+            )))
+        }
         ToolReply::Done { text, failed: true } => Err(CompanionError::NodeRefused(text)),
         other => Err(CompanionError::Other(anyhow::anyhow!(
             "unexpected desktop project reply: {other:?}"

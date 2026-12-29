@@ -144,7 +144,7 @@ enum Command {
         machines: Vec<String>,
         #[arg(long)]
         name: Option<String>,
-        /// The parent folder: the project goes in a new folder with its name there.
+        /// The parent folder: the clone goes in `<folder>/<owner>/<repository>`.
         #[arg(long)]
         folder: Option<String>,
     },
