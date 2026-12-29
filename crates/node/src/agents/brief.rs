@@ -101,9 +101,10 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
              shares compiled crates between Git worktrees. Run plain `cargo` with each worktree's \
              own `target/`: do not share `CARGO_TARGET_DIR`, set `RUSTC_WRAPPER` or run \
              `cargo clean`. Other features, profiles or `RUSTFLAGS` compile the crates again. \
-             Set `KACHE_PRESERVE_INCREMENTAL=1` on every build in a worktree where you edit and \
-             test, so the first edit is incremental too. Leave it unset to build a worktree only \
-             once. When a build is slow, run `kache stats --last-build` and \
+             You decide when to set `KACHE_PRESERVE_INCREMENTAL=1`: it makes the first edit in a \
+             worktree rebuild faster, but the project's own crates then compile in full first and \
+             stay out of the cache for other worktrees. Without it, kache compiles incrementally \
+             from the second edit on. When a build is slow, run `kache stats --last-build` and \
              `kache explain <crate>` (`build.rustc-wrapper` in the Cargo config has the path of \
              `kache` when it is not on `PATH`). All projects share the cache: do not clear it, \
              stop its daemon, run `kache init` or change the global Cargo config unless asked.",

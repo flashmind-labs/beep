@@ -47,9 +47,11 @@ commit `apps/desktop/src-tauri/gen/`.
 
 - Give each worktree its own `target/`. In a shell that sets
   `CARGO_TARGET_DIR`, set it to `$PWD/target`.
-- Prefix your own `cargo build`, `test` and `clippy` with
-  `KACHE_PRESERVE_INCREMENTAL=1` while you edit. `just test` sets it. Leave it
-  unset to build a worktree only once.
+- Decide yourself when to set `KACHE_PRESERVE_INCREMENTAL=1`. In a new
+  worktree, `cargo build` of `beep-node` plus a first edit takes 122 s with it
+  and 76 s without, a test build plus an edit 147 s with it and 172 s without.
+  Later edits take 20 s both ways. Our crates built with it stay out of the
+  cache for other worktrees. `just test` sets it.
 - Keep the default features and profile. Never run `cargo clean` or clear the
   cache to fix a build: run `kache explain <crate>` first.
 
