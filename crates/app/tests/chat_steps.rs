@@ -16,6 +16,8 @@ use uuid::Uuid;
 /// runs two more around a third, which go on until a line comes on the pipe.
 const AGENT: &str = r#"#!/bin/sh
 [ "$1" = acp ] || exit 0
+# Held open: opened anew for each wait, it could end with the line before.
+exec 3<> "$GATE"
 id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
 update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":%s}}\n' "$1"; }
@@ -28,9 +30,9 @@ while read -r line; do
     *'"session/prompt"'*retry-now*)
       say retrying
       call five in_progress
-      read -r _ < "$GATE"
+      read -r _ <&3
       call six failed
-      read -r _ < "$GATE"
+      read -r _ <&3
       reply '{"stopReason":"end_turn"}' ;;
     *'"session/prompt"'*)
       say looking
@@ -40,7 +42,7 @@ while read -r line; do
       call three in_progress
       say and
       call four in_progress
-      read -r _ < "$GATE"
+      read -r _ <&3
       update '{"sessionUpdate":"tool_call_update","toolCallId":"three","status":"completed"}'
       update '{"sessionUpdate":"tool_call_update","toolCallId":"four","status":"completed"}'
       say finished
@@ -350,10 +352,11 @@ fn a_chat_opens_turn_by_turn() {
                 call(&app, &view, &quiet, "agent_open_running", open).await;
             }
 
-            back.until("its output", |rows, _| {
-                text(&rows[at]).contains(&format!("{step}-mark"))
-            })
-            .await;
+            // The first update can hold it already, and then no other comes.
+            let shown = |rows: &[Value], _: &str| text(&rows[at]).contains(&format!("{step}-mark"));
+            if !shown(&back.entries, "") {
+                back.until("its output", shown).await;
+            }
             // A follow that failed would have ended by now.
             call(
                 &app,
