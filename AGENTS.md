@@ -40,6 +40,19 @@ Keep shared dependency versions in the root `[workspace.dependencies]`.
 Generate the iOS and Android projects with `scripts/tauri-init.sh`. Never
 commit `apps/desktop/src-tauri/gen/`.
 
+### Build cache
+
+`kache` shares compiled crates between worktrees: a new one builds
+`beep-node` in seconds, not two minutes.
+
+- Give each worktree its own `target/`. In a shell that sets
+  `CARGO_TARGET_DIR`, set it to `$PWD/target`.
+- Prefix your own `cargo build`, `test` and `clippy` with
+  `KACHE_PRESERVE_INCREMENTAL=1` while you edit. `just test` sets it. Leave it
+  unset to build a worktree only once.
+- Keep the default features and profile. Never run `cargo clean` or clear the
+  cache to fix a build: run `kache explain <crate>` first.
+
 ### Tests
 
 - Test end to end first: a real `beep-node` process, real mesh streams, the

@@ -97,8 +97,16 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
 
     if cx.rust_or_c {
         out.push_str(
-            "\n- **Build caching**: Cargo uses `kache` through the Cargo config when installed; do \
-             not change the user's global configuration unless asked.",
+            "\n- **Rust builds**: Cargo uses `kache` through the Cargo config when installed. It \
+             shares compiled crates between Git worktrees. Run plain `cargo` with each worktree's \
+             own `target/`: do not share `CARGO_TARGET_DIR`, set `RUSTC_WRAPPER` or run \
+             `cargo clean`. Other features, profiles or `RUSTFLAGS` compile the crates again. \
+             Set `KACHE_PRESERVE_INCREMENTAL=1` on every build in a worktree where you edit and \
+             test, so the first edit is incremental too. Leave it unset to build a worktree only \
+             once. When a build is slow, run `kache stats --last-build` and \
+             `kache explain <crate>` (`build.rustc-wrapper` in the Cargo config has the path of \
+             `kache` when it is not on `PATH`). All projects share the cache: do not clear it, \
+             stop its daemon, run `kache init` or change the global Cargo config unless asked.",
         );
     }
 
