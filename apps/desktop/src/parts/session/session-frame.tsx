@@ -13,6 +13,8 @@ import { selectedText } from "../../stores/agents/copy-markdown.ts";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { RunningPages } from "./running-view.tsx";
 import { RoutinesLine } from "./routines-view.tsx";
+import { paneModel } from "./media-layout.ts";
+import { WorktreeMenu } from "./worktree-view.tsx";
 import { MoveBar, MoveBox, MoveHere } from "./move-view.tsx";
 import { FieldAttachments, FieldControl, FieldMenu, FieldQueue, modelPickHost, StopButton, useFieldDrop, WorkLine } from "./composer-ui.tsx";
 import { cancelContinue, continuing } from "./continue-here.ts";
@@ -79,11 +81,20 @@ function ContextMeter({ context }: { context: NonNullable<SessionUsage["context"
   return <span className="ctx" data-level={context.percent >= 90 ? "full" : context.percent >= 70 ? "high" : undefined}><i style={fill} /><b>{context.percent}%</b><em>of {context.size}</em></span>;
 }
 
-/// Under the message field on a desktop: the machine, which opens the move menu, the branch and the context used.
+/// The branch the session works on. With more worktrees it is the menu that picks which one Files and
+/// Changes show, and says so while that is not the session's.
+function PlaceBranch({ moveKey, branch }: { moveKey: string; branch: string }) {
+  const menu = useStore(paneModel, state => state.worktrees?.key === moveKey ? state.worktrees : null);
+  if (!menu) return branch && <span className="br" title={branch}><Icon name="branch" size={13} /><span>{branch}</span></span>;
+
+  return <span className="wt agwtw"><Icon name="branch" size={13} />{!menu.follow && branch && menu.label !== branch && <span>viewing</span>}<WorktreeMenu {...menu} /></span>;
+}
+
+/// Under the message field on a desktop: the machine, which opens the move menu, the branch or worktree menu and the context used.
 export function FieldPlaceStrip({ moveKey, machine, branch, usage }: FieldPlace) {
   return <div className="agplace">
     <span className="on"><Icon name="tabMachines" size={13} /><MoveHere moveKey={moveKey} machine={machine} /></span>
-    {branch && <span className="br" title={branch}><Icon name="branch" size={13} /><span>{branch}</span></span>}
+    <PlaceBranch moveKey={moveKey} branch={branch} />
     {usage?.context && <span className="aguse" title="Context used"><ContextMeter context={usage.context} /></span>}
   </div>;
 }

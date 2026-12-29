@@ -1,15 +1,20 @@
+import { Icon } from "../../ui/icons.tsx";
 import { Checkbox, NO_AUTO } from "../../ui/kit.tsx";
+
 interface Item { path: string; title: string; name: string; sub: string; visible: boolean }
 export interface WorktreeMenuModel {
+  /// The session it belongs to (`agentKey`).
+  key: string;
   label: string; items: Item[]; shown: string; follow: boolean; open: boolean; search: string;
   /// Every worktree of the repository is listed, not only the session's.
   all: boolean;
   pick(path: string | null): void; searchChanged(value: string): void; showAll(all: boolean): void; toggle(): void;
 }
 
+/// The worktree Files and Changes show: under the message field, or in a dock's head where no strip shows.
 export function WorktreeMenu(p: WorktreeMenuModel) {
   return <>
-    <button className="agpbtn agwt" aria-haspopup="menu" aria-expanded={p.open} title="The worktree Files and Changes show" onClick={p.toggle}><code>{p.label}</code><span aria-hidden="true">▾</span></button>
+    <button className="agpbtn agwt" aria-haspopup="menu" aria-expanded={p.open} title="The worktree Files and Changes show" onClick={p.toggle}><code>{p.label}</code><Icon name="caretDown" size={10} /></button>
     {p.open && <div className="agwtm" role="menu">
       <button role="menuitemcheckbox" aria-checked={p.follow} data-wt="follow" onClick={() => p.pick(null)}><b>Follow the agent</b></button>
       <hr />

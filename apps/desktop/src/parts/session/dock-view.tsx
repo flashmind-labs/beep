@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useStore } from "zustand";
 import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { Icon } from "../../ui/icons.tsx";
-import { Button } from "../../ui/kit.tsx";
+import { Button, useMobileLayout } from "../../ui/kit.tsx";
 import { dragHandle } from "../../ui/drag.ts";
 import type { Dock } from "../../stores/agentpane/media-state.ts";
 import { type DockView, type DropIconKind, dockOf, mainRef, openTabs, paneModel, paneRefs, rightRef, shellRef, stripRefs } from "./media-layout.ts";
@@ -122,13 +122,16 @@ const sessionLinks = (): SessionTabLinks => ({ feed, keptTranscript, sendOnce, r
 
 /// Dock `dock`: its pane with its head and views, and (for horizontal docks
 /// `bottom` and `rightBottom`) its divider and folded strip.
-export function PaneDock({ dock }: { dock: Dock }) {
+/// `placed` says the strip under the message field shows, which then holds the worktree menu.
+export function PaneDock({ dock, placed }: { dock: Dock; placed: boolean }) {
   const model = useStore(paneModel, s => dockModel(s, dock));
   const { shown, strip, size } = useStore(paneModel, s => s.places[dock]);
   const rightTopShown = useStore(paneModel, s => s.places.right.shown);
   const rightBottomShown = useStore(paneModel, s => s.places.rightBottom.shown);
   const on = useStore(paneModel, s => s.on[dock]);
   const zoomed = useStore(paneModel, s => s.zoomed === dock);
+  const covered = useStore(paneModel, s => s.zoomed !== null);
+  const phone = useMobileLayout();
   const resizing = useStore(paneModel, s => s.resizing === dock);
   const dragging = useStore(paneModel, s => s.drag?.item.id ?? null);
   const stripOver = useStore(paneModel, s => s.drag?.target?.stripDock === dock);
@@ -145,6 +148,8 @@ export function PaneDock({ dock }: { dock: Dock }) {
 
   const bottom = dock === "bottom";
   const hidden = !shown;
+  // A phone has no strip, and a zoomed dock covers it.
+  const worktrees = placed && !phone && !covered ? null : model?.worktrees ?? null;
   const canSplit = dock === "right" && (model?.tabs.length ?? 0) >= 2 && !rightBottomShown;
   const canMerge = dock === "rightBottom" && rightTopShown;
 
@@ -167,7 +172,7 @@ export function PaneDock({ dock }: { dock: Dock }) {
       onPointerDownCapture={event => { const pane = event.currentTarget; if (!pane.contains(document.activeElement)) pane.focus({ preventScroll: true }); }}>
       <div className="agpane-content"><div className={`agphead${stripOver ? " strip-over" : ""}`} data-strip-dock={dock}>
         {model ? <PaneTabStrip tabs={model.tabs} selected={on} dragging={dragging} actions={ACTIONS[dock]} /> : <div className="agtabs" role="tablist" />}
-        <span className="agwtw" hidden={!model?.worktrees}>{model?.worktrees && <WorktreeMenu {...model.worktrees} />}</span>
+        {worktrees && <span className="agwtw"><WorktreeMenu {...worktrees} /></span>}
         <Button look="plain" className="agpbtn agaddterm" aria-label="+ Terminal" data-pact="term" title="New terminal in this folder (⌃`)" onClick={() => newTerminal(dock)}><Icon name="plus" /></Button>
         {canSplit && <button className="agpbtn" data-pact="split" title="Split active tab down" onClick={splitActiveDown}><span style={{ display: "contents" }}>{SPLIT_DOWN}</span></button>}
         {canMerge && <button className="agpbtn" data-pact="merge" title="Merge into top pane" onClick={mergeRightDocks}><span style={{ display: "contents" }}>{MERGE_UP}</span></button>}

@@ -4,7 +4,6 @@ import { HintView } from "../bar/hints-view.tsx";
 import { FieldPlaceStrip } from "./session-frame.tsx";
 import { StashIndicator } from "./stash-hints.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
-import { SceneFloor } from "../../ui/painted-art.tsx";
 import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { PaneDock, PaneDropZone, PaneMain, PaneRight, PaneShell } from "./dock-view.tsx";
 import { onLogDrawn, promptMarks, revealLogUnit } from "./logwindow.tsx";
@@ -14,16 +13,18 @@ import type { AgentHintsModel, FrameState } from "../../stores/agents/session-fr
 /// The bar's session page, drawn from its frame's store. Each slot subscribes to
 /// its own slice so head or hints updates leave the log, composer and pane alone.
 export function SessionFrame({ store }: { store: StoreApi<FrameState> }) {
+  const placed = useStore(store, state => state.frame.place !== null);
+
   return <>
     <SessionHeadSlot store={store} />
     <PaneShell>
       <PaneMain>
         <SessionConversation store={store} />
-        <PaneDock dock="bottom" />
+        <PaneDock dock="bottom" placed={placed} />
       </PaneMain>
       <PaneRight>
-        <PaneDock dock="right" />
-        <PaneDock dock="rightBottom" />
+        <PaneDock dock="right" placed={placed} />
+        <PaneDock dock="rightBottom" placed={placed} />
       </PaneRight>
       <PaneDropZone />
     </PaneShell>
@@ -38,8 +39,7 @@ const SessionHeadSlot = memo(function SessionHeadSlot({ store }: { store: StoreA
 const SessionConversation = memo(function SessionConversation({ store }: { store: StoreApi<FrameState> }) {
   const body = useStore(store, state => state.frame.body);
   const field = useStore(store, state => state.frame.field);
-  const project = useStore(store, state => state.frame.hints.project);
-  return <div className="agconv" id="agconv">{project !== null && <SceneFloor project={project} />}<BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
+  return <div className="agconv" id="agconv"><BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
 });
 
 const FieldPlaceSlot = memo(function FieldPlaceSlot({ store }: { store: StoreApi<FrameState> }) {

@@ -115,8 +115,6 @@ body.cbody
             div#agshell.agshell
               div#agmain.agmain
                 div#agconv.agconv
-                  div.scene-floor
-                    img.bridge.floor-scene [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
                   div.agbodyw
                     div#agbody.dbody
                       div.dagmain

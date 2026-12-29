@@ -4,7 +4,7 @@ import { exampleSession, openDesktop, openExample } from "./harness.ts";
 test("the worktree picker can pause following and search branches or paths", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await openDesktop(page, true);
+  await openDesktop(page, true, { agent_places: { kind: "found", places: [{ folder: "/srv/project", main: "/srv/project", linked: false, branch: "main", origin: "" }] } });
   await page.evaluate(() => {
     window.__navigation.worktrees([
       {path: "/srv/project", branch: "main", head: "abc1234", own: true, created: false},
@@ -16,7 +16,10 @@ test("the worktree picker can pause following and search branches or paths", asy
     }});
   });
   await page.getByRole("tab", { name: "Files", exact: true }).click();
-  const picker = page.locator(".agwt:visible");
+  // Under the message field, so the panel's tabs keep their room.
+  const picker = page.locator(".agplace .agwt");
+  await expect(picker).toHaveText("main");
+  await expect(page.locator(".agphead .agwt")).toHaveCount(0);
   await picker.click();
   const follow = page.getByRole("menuitemcheckbox", {name: "Follow the agent"});
   await expect(follow).toBeChecked();
@@ -35,6 +38,17 @@ test("the worktree picker can pause following and search branches or paths", asy
   await expect(page.locator(".agwtm:visible").getByText("No matching worktrees", {exact: true})).toBeVisible();
   await search.fill("");
   await expect(page.getByRole("menuitemradio")).toHaveCount(2);
+  await page.getByRole("menuitemradio", { name: /fix-login/ }).click();
+  await expect(picker).toHaveText("fix-login");
+  await expect(page.locator(".agplace")).toContainText("viewing");
+
+  // A zoomed panel covers the strip, so it holds the menu itself.
+  await page.locator("#agpane-right").focus();
+  await page.keyboard.press("Shift+Escape");
+  await expect(page.locator("#agpane-right .agphead .agwt")).toBeVisible();
+  await page.keyboard.press("Shift+Escape");
+  await expect(page.locator(".agphead .agwt")).toHaveCount(0);
+  await picker.click();
   await follow.click();
   await picker.click();
   await expect(follow).toBeChecked();

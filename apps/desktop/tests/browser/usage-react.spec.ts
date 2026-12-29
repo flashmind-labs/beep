@@ -37,6 +37,9 @@ const subscribed = (() => {
         window(300, 12, "Gemini Models"), window(300, 0, "Claude and GPT models"),
         window(10_080, 4, "Gemini Models"), window(10_080, 0, "Claude and GPT models"),
       ], credits: [] },
+      { agent: "flsh", account: null, plan: null, machine_name: "build-box", as_of: Date.now(), windows: [], credits: [
+        { provider: "openrouter", scope: "account", unit: "usd", remaining: "622.32", used: "377.68", total: "1000", remaining_short: "$622", remaining_full: "$622.32", used_full: "$377.68", total_full: "$1000.00", resets: null },
+      ] },
     ],
     historical: [{ first: "2026-03-03", last: "2026-03-04", project: "acme/legacy", agent: "flsh", cost_usd: 3.25, tokens: 7000 }],
     today: period, week: period, month: period,
@@ -57,6 +60,10 @@ test("the desktop pill leads with longer-window usage and labels the five-hour r
   await expect(pill.locator(".us-plan").last().locator("image")).toHaveAttribute("href", "antigravity.svg");
   await expect(pill.locator(".bar")).toHaveCount(0);
   await expect(pill.locator("b.warn")).toHaveText("76%");
+  // What is left of a balance is current use too.
+  await expect(pill.locator(".us-x")).toHaveText(["$622 left"]);
+  await expect(pill.locator(".us-x")).toHaveAttribute("title", "OpenRouter: $622.32 remaining");
+  await expect(pill.locator(".us-x")).toBeInViewport({ ratio: 1 });
   expect(await pill.ariaSnapshot()).toMatchSnapshot("plan-usage-bar.txt");
 
   await pill.click();

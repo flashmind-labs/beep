@@ -33,3 +33,21 @@ test("a project lists the routines of its chats, opens one and cancels it", asyn
   await lines.nth(1).click({ position: { x: 60, y: 10 } });
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().some(call => call.command === "agent_view" && call.args.session === "notice-one"))).toBe(true);
 });
+
+test("Settings lists every chat's routines by project, each project apart from the next", async ({ page }) => {
+  await openDesktop(page, false, { settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false }, list_machines: [], list_credentials: [], list_github_accounts: [], cli_logins: { github: { state: "missing" }, forgejo: [] } });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Routines", exact: true }).click();
+
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  const rows = [routine("a1b2c3", "every 5h", "check logs and CI", soon), { ...routine("d4e5f6", "cron 0 9 * * mon", "weekly summary", soon + 86400 * 3), session: "elsewhere", cwd: "/srv/elsewhere" }];
+  await followsTopic(page, "routine-list.*");
+  await page.evaluate(data => window.__navigation.publish("routine-list.*", null, data, "build-box"), push(rows));
+
+  const groups = settings.locator(".cc-routines > div");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.nth(1)).toContainText("No project");
+  const [first, second] = [await groups.first().boundingBox(), await groups.nth(1).boundingBox()];
+  expect((second?.y ?? 0) - ((first?.y ?? 0) + (first?.height ?? 0))).toBeGreaterThanOrEqual(20);
+});

@@ -6,6 +6,7 @@
 // State is per session and kept in memory.
 
 import { type Entry, type Tree, bare, follow, followSteps, matchesTree, removedCheckout, reportedRoot, rootOf, treeName } from "./worktree-state.ts";
+import { agentKey } from "../agents/conversation-state.ts";
 import { onPlaces, placeOf, takePlaces } from "../agents/place.ts";
 import { type WorkPlace, placeName } from "../agents/place-state.ts";
 import { baseName } from "./media-state.ts";
@@ -314,7 +315,7 @@ export function worktreeMenu(): WorktreeMenuModel | null {
     return { path, title: t.path, name: treeName(t), sub: sub + (current.seen === path ? " · agent here" : ""), visible: matchesTree(t, view.search) };
   });
   return {
-    label, items, shown: current.shown, follow: current.follow, open: view.open, search: view.search, all: showAll,
+    key: agentKey(p), label, items, shown: current.shown, follow: current.follow, open: view.open, search: view.search, all: showAll,
     pick: pickRoot, showAll: (all: boolean) => { showAll = all; view.changed(false); }, searchChanged: (value: string) => { view.search = value; view.changed(false); },
     toggle: () => { view.open = !view.open; view.search = ""; view.changed(false); },
   };

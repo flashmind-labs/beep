@@ -406,7 +406,6 @@ test("agent session transcript", async ({ page }) => {
   const marker = page.getByText("Context summarized", { exact: true });
   await expect(marker).toBeVisible();
   await expect(page.getByText(summary, { exact: true })).toBeHidden();
-  await expect(page.locator("#agconv .floor-scene")).toBeVisible();
   await baseline(page, "agent-transcript");
   await marker.click();
   await expect(page.getByText(summary, { exact: true })).toBeVisible();

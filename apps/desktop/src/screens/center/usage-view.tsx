@@ -138,7 +138,11 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
     const readings = plan.windows.map(window => `${windowUsed(window)}% used (${windowName(window)})`);
     return { ...plan, label: `${name} ${readings.join(", ")}` };
   });
-  const label = plans.length ? `Plan usage: ${plans.map(plan => plan.label).join(" · ")}` : `Cost today: ${todayLine(view.today)}`;
+  const balances = view.limits.flatMap(plan => plan.credits ?? []).filter(credit => credit.remaining != null).map(credit => ({
+    provider: credit.provider, short: credit.remaining_short ?? creditAmount(credit, credit.remaining),
+    label: `${providerName(credit.provider)}: ${credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining`,
+  }));
+  const label = plans.length ? `Plan usage: ${[...plans, ...balances].map(({ label }) => label).join(" · ")}` : `Cost today: ${todayLine(view.today)}`;
   // The pop moves back inside the window when its edge would leave it, and scrolls when taller than the room below.
   const [place, setPlace] = useState({ shift: 0, maxHeight: 0 });
   useLayoutEffect(() => {
@@ -161,9 +165,9 @@ export function UsageWidget({ view, open, period, allProjects, filter, narrow, t
           </span>;
         })}</span>
       </span>)}
-      {/* Without a plan there is no share used to show: the balances and today's spend stand in. */}
+      {balances.map((balance, n) => <span className="us-x" key={n} title={balance.label}><Provider provider={balance.provider} /><span><b>{balance.short}</b> left</span></span>)}
+      {/* Without a plan there is no share used to show: the voice account and today's spend stand in. */}
       {!plans.length && <>
-        {view.limits.flatMap(plan => plan.credits ?? []).map((credit, n) => credit.remaining != null && <span className="us-x" key={n} title={`${providerName(credit.provider)}: ${credit.remaining_full ?? creditAmount(credit, credit.remaining)} remaining`}><Provider provider={credit.provider} /><span><b>{credit.remaining_short ?? creditAmount(credit, credit.remaining)}</b> left</span></span>)}
         {view.voice?.characters && <span className="us-x" title={voiceTitle(view.voice.provider, view.voice.characters, Date.now())}><Provider provider={view.voice.provider} /><span><b>{charactersLeft(view.voice.characters)}</b> left</span></span>}
         <span className="us-x"><span><b>{todayLine(view.today)}</b> today</span></span>
       </>}
