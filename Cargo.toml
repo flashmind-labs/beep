@@ -95,8 +95,8 @@ hyper-util = "0.1"
 ignore = "0.4"
 image = { version = "0.25", default-features = false }
 # Lean for the phone; a node turns on the defaults.
-iroh = { version = "1.5.0", default-features = false, features = ["tls-ring", "fast-apple-datapath", "metrics", "unstable-net-report"] }
-iroh-base = { version = "1.5.0", default-features = false }
+iroh = { version = "1.6.0", default-features = false, features = ["tls-ring", "fast-apple-datapath", "metrics", "unstable-net-report"] }
+iroh-base = { version = "1.6.0", default-features = false }
 iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }
 iroh-metrics = "1"
 iroh-tickets = "1"
@@ -244,7 +244,13 @@ opt-level = 3
 [profile.dev.package.zlib-rs]
 opt-level = 3
 
-# netwatch 0.20.2 plus a retry after a failed UDP rebind (#1706). Drop it once
-# iroh pulls a release with n0-computer/net-tools#200 fixed.
 [patch.crates-io]
+# iroh 1.6 with a replaceable network monitor (n0-computer/iroh#4712), which hides
+# VPN addresses from it. The other iroh crates come along, so there is one copy of each.
+iroh = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
+iroh-base = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
+iroh-dns = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
+iroh-relay = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
+# netwatch 0.20.3 plus a retry after a failed UDP rebind (#1706). Drop it once
+# iroh pulls a release with n0-computer/net-tools#200 fixed.
 netwatch = { path = "patches/netwatch" }

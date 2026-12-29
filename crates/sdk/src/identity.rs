@@ -5,6 +5,7 @@ use crate::error::{CompanionError, Result};
 use crate::types::CompanionPaths;
 use anyhow::Context;
 use beep_mesh::{Invitation, Mesh, PEER_ALPN, router, transport_config};
+use beep_proto::port::PhysicalNetwork;
 use iroh::{
     Endpoint, EndpointId, SecretKey,
     endpoint::{Connection, presets},
@@ -273,10 +274,15 @@ async fn bind_endpoint(key: SecretKey) -> Result<Endpoint> {
             .map_err(CompanionError::Other);
     }
 
+    let network = PhysicalNetwork::watch()
+        .await
+        .context("failed to watch the network")?;
+
     Endpoint::builder(presets::N0)
         .secret_key(key)
         .dns_resolver(beep_proto::dns::resolver())
         .transport_config(transport_config())
+        .network_monitor(network)
         .bind()
         .await
         .context("failed to bind iroh endpoint")

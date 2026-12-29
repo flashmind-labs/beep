@@ -21,6 +21,7 @@ use crate::{
     watchdog,
 };
 use anyhow::Result;
+use beep_proto::port::{PhysicalNetwork, bind_on};
 use iroh::{Endpoint, endpoint::presets};
 use std::{
     collections::BTreeSet,
@@ -58,6 +59,7 @@ pub async fn serve(
         );
     }
 
+    let network = PhysicalNetwork::watch().await?;
     let builder = || {
         // Tests run nodes side by side on one machine, without relays.
         let preset = if under_test {
@@ -69,8 +71,9 @@ pub async fn serve(
             .secret_key(state.key.clone())
             .transport_config(beep_mesh::transport_config())
             .hooks(traffic.clone())
+            .network_monitor(network.clone())
     };
-    let endpoint = beep_proto::port::bind_on(builder, state.port).await?;
+    let endpoint = bind_on(builder, state.port).await?;
     traffic.measure_endpoint(endpoint.metrics().clone());
     let diagnostics = super::diagnostics::install().and_then(|recorder| {
         super::diagnostics::start(recorder, &endpoint, &state.dir.join("metrics.log"))
