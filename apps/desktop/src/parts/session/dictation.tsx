@@ -12,6 +12,7 @@ import { reason } from "../../ui/format.ts";
 import { APPLE, onPhone } from "../../ui/platform.ts";
 import { motionAllowed } from "../../ui/motion.ts";
 import { Icon } from "../../ui/icons.tsx";
+import { openDialogs } from "../../ui/parts.tsx";
 import { CELL_W, drawMound, micEnergy, MOUND_COLS_MAX, themeColors } from "../../ui/mound.ts";
 import { applyTranscript, classifyMicError, createDictationSettings, elapsed, HOLD_OPTION_MS, IDLE, isBareOptionDown, MIC_AVAILABLE, micButtonNote, nextTurn, parseEvent, parseMicStatus, pausePlayingMedia, reanchorDraft, resumePausedMedia, startDraft, type DictationDraft, type MicStatus, type Turn } from "../../stores/chat/dictation-state.ts";
 import { openMic, pcmChunks, type Mic } from "../../stores/chat/mic.ts";
@@ -453,6 +454,8 @@ function canHoldTarget(field: HTMLTextAreaElement | null, box: HTMLElement | nul
   if (rect.width <= 0 || rect.height <= 0 || getComputedStyle(box).visibility === "hidden") return false;
   const openDialog = document.querySelector("dialog[open]");
   if (openDialog && !openDialog.contains(box)) return false;
+  // A sheet, such as Settings, covers what is behind it.
+  if (openDialogs().some(dialog => !dialog.contains(box))) return false;
 
   const active = document.activeElement;
   if (active === field) return true;

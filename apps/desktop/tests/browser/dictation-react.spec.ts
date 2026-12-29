@@ -115,6 +115,24 @@ test("holding Option on screen runs push-to-talk and stops on release, while tap
   await expect(input).toHaveValue("push to talk works");
 });
 
+test("holding Option in Settings does not dictate into the session behind it", async ({ page }) => {
+  await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null }, settings: { name: "build-box", version: "0.1", autostart: false, agent_notices: false }, list_machines: [] });
+  await fakeDictation(page);
+  await openExample(page, { title: "Example" });
+  await sessionSettled(page);
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  // Out of the search field, which keeps the key for itself.
+  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+
+  await page.clock.install();
+  await page.keyboard.down("Alt");
+  await page.clock.runFor(300);
+  await page.keyboard.up("Alt");
+  expect(await page.evaluate(() => window.__navigation.calls().some(call => call.command === "dictation_start"))).toBe(false);
+  await expect(page.locator("#agmsg")).not.toBeFocused();
+});
+
 test("pauses playing audio before opening the mic and resumes it only after leaving call mode", async ({ page }) => {
   await openDesktop(page, false, { agent_hosts: hosts, dictation_settings_get: { enabled: true, model: null } });
   await fakeDictation(page);
