@@ -710,7 +710,6 @@ body:not(.mobile) .horizon-art::after { content: ""; position: absolute; inset: 
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art { opacity: .36 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="light"] { opacity: .22 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="busy"] { opacity: .1 }
-:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) .pj-scene { opacity: .2 }
 /* The scene along the foot of Home and, fainter, of a new conversation (src/ui/painted-art.tsx).
    Home scrolls, so its strip sticks to the bottom and takes no room. */
 body:not(.mobile) .scene-floor { display: var(--paintings); position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none }
@@ -796,11 +795,7 @@ body:not(.mobile) .needs-list .need-cmd ~ * { grid-area: 1 / 3 }
   body:not(.mobile) .needs-list .cc-row > .r:has(> .need-cmd:not(.long)) { display: flex; align-items: center; justify-content: flex-end; gap: 10px; grid-area: 1 / 3 }
   body:not(.mobile) .needs-list .need-cmd:not(.long) { flex: none; white-space: nowrap }
 }
-body:not(.mobile) .pj-org { gap: 12px; margin-bottom: 22px }
-/* A card's conversations: a line each, ruled, over the sidebar row's skin rules. */
-body:not(.mobile) .pj-box .chats > .cc-si:is(.cc-conv, .more) { min-height: 39px; padding: 0 16px 0 27px; border-top: 1px solid var(--line); border-radius: 0 }
-body:not(.mobile) .pj-box .chats > .cc-si:is(.cc-conv, .more):last-child { border-radius: 0 0 var(--radius) var(--radius) }
-body:not(.mobile) .pj-box .chats > .cc-si.more { padding-left: 50px }
+body:not(.mobile) .pj-org { gap: 6px; margin-bottom: 18px }
 body:not(.mobile) :is(.pj-org h3, .bd-projects .cc-sec h4) { font-family: var(--chrome); font-size: 11.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--muted) }
 body:not(.mobile) .pj-org ~ .pj-add { display: none }
 /* A machine card's actions show when it is pointed at or focused. */

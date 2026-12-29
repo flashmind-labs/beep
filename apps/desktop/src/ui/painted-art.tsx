@@ -63,7 +63,7 @@ function projectHash(project: string): number {
   return [...project].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7);
 }
 
-/// The scene a project keeps, on its board and in lists.
+/// The scene a project keeps, on its board and where its conversations start.
 const horizonOf = (project: string) => HORIZON_SCENES[projectHash(project) % HORIZON_SCENES.length];
 
 /// A project's own portrait pixel art in the sidebar rail, picked by its name so projects differ
@@ -170,17 +170,12 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
   </div>;
 }
 
-/// The same scene, still and small, for a list of projects.
-export function ProjectScene({ project }: { project: string }) {
-  return <StillScene scene={horizonOf(project)} className="pj-scene" />;
-}
-
 /// A still scene along the foot of a desktop's page, behind what it lists: the project's own, or the day's.
 export function SceneFloor({ project }: { project: string | null }) {
-  return useMobileLayout() ? null : <div className="scene-floor"><StillScene scene={project === null ? ofTheDay(HORIZON_SCENES) : horizonOf(project)} className="floor-scene" /></div>;
+  return useMobileLayout() ? null : <div className="scene-floor"><StillScene scene={project === null ? ofTheDay(HORIZON_SCENES) : horizonOf(project)} /></div>;
 }
 
-function StillScene({ scene, className }: { scene: Horizon; className: string }) {
+function StillScene({ scene }: { scene: Horizon }) {
   const [picture, setPicture] = useState<{ scene: Horizon; url: string } | null>(null);
   useLayoutEffect(() => {
     let gone = false;
@@ -188,7 +183,7 @@ function StillScene({ scene, className }: { scene: Horizon; className: string })
     return () => { gone = true; };
   }, [scene]);
 
-  return picture?.scene === scene ? <img className={`${className} ${scene}`} src={picture.url} alt="" aria-hidden="true" draggable={false} /> : null;
+  return picture?.scene === scene ? <img className={`floor-scene ${scene}`} src={picture.url} alt="" aria-hidden="true" draggable={false} /> : null;
 }
 
 /// When each scene began to land and how long it takes. A scene drawn again, on another
@@ -1168,7 +1163,7 @@ async function drawn(svg: string, width: number, height: number) {
   return canvas;
 }
 
-/// Each horizon as one picture, which every card that shows it shares.
+/// Each horizon as one picture, which every page that shows it shares.
 const pictures = new Map<Horizon, Promise<string | null>>();
 
 function loadPicture(scene: Horizon): Promise<string | null> {

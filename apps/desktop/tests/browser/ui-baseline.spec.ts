@@ -236,7 +236,6 @@ test("projects overview grouped", async ({ page }) => {
   await openDesktop(page, false, { center_home: home, project_groups: groups });
   await page.evaluate(() => window.__navigation.open({ projects: { project: null } }));
   await expect(page.locator(".pj-box")).toHaveCount(3);
-  await expect(page.locator(".pj-scene")).toHaveCount(3);
   await baseline(page, "projects-grouped");
 });
 
