@@ -7,6 +7,12 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.40] - 2026-12-29
+
+### Fixed
+
+- On macOS, closing Settings with Esc could leave an empty gray window until you moved the pointer. The page now shows at once, and Settings is solid instead of slightly see-through, including with the Glass skins.
+
 ## [0.11.39] - 2026-12-29
 
 ### Changed

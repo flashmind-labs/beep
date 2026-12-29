@@ -2,6 +2,44 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.24] - 2026-12-29
+
+### Added
+
+- `beep-node restored`: run it after you put a machine back from a backup, before the node starts. Its new file changes then reach your other machines again, and their newer changes win.
+- Paired companions can now read the files and changes of projects and sessions on this machine, while it is shared with other devices.
+
+### Changed
+
+- An agent splits a request with separate pieces into one agent per piece, each in its own worktree, and reports what is ready.
+- "Delete the folder" deletes only when another online machine surely has all of its files. An older desktop app can no longer delete a folder on an updated machine: update the app.
+
+### Fixed
+
+- A project that did not run when it was removed now syncs again when you add it again.
+- A project whose name is written in two ways (accounts from the old server) keeps its sync.
+- When you take a project off this machine with "delete the folder", the folder is now deleted and does not come back after a restart.
+- A project removed from this machine does not start to sync again from an old change of another device.
+- A first Git copy that was interrupted now continues, and it never writes over a repository that is already complete.
+- On Linux, macOS and Windows, `beep-node mesh join` now works when the desktop that made the ticket has only just started. Before, it could fail with "No addressing information available".
+- On Linux, macOS and Windows, `beep-node mesh join` no longer ends in "timed out" after the ticket is used up when the desktop that made it was slow to be found.
+- On Linux, macOS and Windows, running `beep-node mesh join` again while the first run is still at work now waits for it and says the node already belongs to a mesh, instead of "ticket not valid".
+- `beep-node mesh leave` run while a join is still under way now waits for it and leaves. Before, it answered "left" and the node then joined.
+- Beep on your desktop or phone can now read the files and changes of a project on a Linux, macOS or Windows machine, even before an agent has worked in its folder.
+- A new machine now starts to sync its projects at once. Before, it waited until Beep had downloaded its tools, which took minutes on a slow connection.
+- Ctrl+C and other keys reach a terminal on a slow connection while it prints without a stop.
+- A new terminal on Windows now shows in the list at once, not only after the next terminal change.
+- On Linux and macOS, terminals now open when the path of the node's folder is too long for a Unix socket.
+- Android phones: Beep no longer leaves background `adb` processes running after it is force-quit or crashes, on macOS, Linux and Windows.
+- Node: chats of Codex sessions read from their saved file show each command of a grouped run with its own output.
+- A deleted session no longer comes back in the saved sessions when the machine crashes or loses power right after.
+- Beep Node now detects newly installed coding agents when starting an agent or review, or checking harness information.
+
+### Performance
+
+- Node: an updated Beep app gets only what a chat shows. The node sends steps and command output when you open them.
+- On Linux, a node with synced projects no longer reads every open file on the machine each time a folder is added or removed.
+
 ## [0.9.23] - 2026-12-23
 
 ### Fixed
