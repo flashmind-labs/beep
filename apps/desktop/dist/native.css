@@ -49,13 +49,13 @@ body:not(.mobile) .agplace { display: flex; align-items: center; gap: 16px; widt
 body:not(.mobile) .agplace > :is(.on, .br, .wt) { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap }
 body:not(.mobile) .agplace > .on { position: relative; flex: none }
 body:not(.mobile) .agplace > .wt { flex: 0 1 auto; margin-left: 0 }
-body:not(.mobile) .agplace .agwt { min-width: 0; max-width: 260px; height: 20px; padding: 0 3px }
+body:not(.mobile) .agplace .agwt { flex: 0 1 auto; min-width: 0; max-width: 260px; height: 20px; padding: 0 3px }
 body:not(.mobile) .agplace .agwt code { font: inherit }
 body:not(.mobile) .agplace > .br > span { overflow: hidden; text-overflow: ellipsis }
 body:not(.mobile) .agplace svg { flex: none }
 body:not(.mobile) .agplace > .aguse { flex: none; margin-left: auto; font-variant-numeric: tabular-nums }
 body:not(.mobile) .agplace .mvb { margin-left: 0; padding: 0 3px }
-body:not(.mobile) .agplace .agwtm { border-color: var(--border-hi); left: 0; right: auto; top: auto; bottom: calc(100% + 6px); max-width: none }
+body:not(.mobile) .agplace .agwtm { border-color: var(--border-hi); left: 0; right: auto; top: auto; bottom: calc(100% + 6px); max-width: none; transform-origin: bottom left }
 /* The header leaves out what the strip says. */
 body:not(.mobile) .aglocation.placed > :not(.agfolder, .th-persona), body:not(.mobile) .aglocation.placed #agbranch, body:not(.mobile) .dhead .aguse.placed { display: none }
 .agfield-grip { display: none }
@@ -713,7 +713,7 @@ body:not(.mobile) .horizon-art::after { content: ""; position: absolute; inset: 
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="light"] { opacity: .22 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="busy"] { opacity: .1 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) .pj-scene { opacity: .2 }
-/* The scene along the foot of Home and of a new conversation (src/ui/painted-art.tsx).
+/* The scene along the foot of Home and, fainter, of a new conversation (src/ui/painted-art.tsx).
    Home scrolls, so its strip sticks to the bottom and takes no room. */
 body:not(.mobile) .scene-floor { display: var(--paintings); position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none }
 body:not(.mobile) .cc-view > .scene-floor { position: sticky; inset: 100% 0 auto; height: 0; margin-bottom: -14px }
@@ -722,11 +722,13 @@ body:not(.mobile) .cc-view:has(> .painted-empty) > .scene-floor { display: none 
 /* Home's cards keep their words clear of the scene; a light skin's already do. */
 :root:not([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .cc-view:has(> .scene-floor) { --card: color-mix(in srgb, color-mix(in srgb, var(--fg) 1.6%, var(--ink)) 88%, transparent); --card-fill: color-mix(in srgb, color-mix(in srgb, var(--fg) 4%, var(--ink)) 92%, transparent) }
 html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"]) body:not(.mobile) .cc-view:has(> .scene-floor) { --card: color-mix(in srgb, var(--surface) var(--glass-card), transparent); --card-fill: color-mix(in srgb, var(--elev) var(--glass-card), transparent) }
-body:not(.mobile) .dbar:has(.agc-wrap) { position: relative; isolation: isolate }
+body:not(.mobile) :is(.agconv:has(> .scene-floor), .dbar:has(.agc-wrap)) { position: relative; isolation: isolate }
 /* A new conversation shows the day's painting in the skins that keep it there. */
-html[data-skin]:not([data-skin="cursor"]) body:not(.mobile) .dbar:has(.agc-intro) .scene-floor { display: none }
+html[data-skin]:not([data-skin="cursor"]) body:not(.mobile) :is(.dbar, .agconv):has(.agc-intro) .scene-floor { display: none }
 .floor-scene { position: absolute; left: 0; bottom: 0; width: 100%; height: min(420px, 48vh); object-fit: cover; object-position: 50% 100%; image-rendering: pixelated; opacity: .5; -webkit-mask-image: linear-gradient(transparent, #000 55%, #000 72%, rgb(0 0 0 / .35)); mask-image: linear-gradient(transparent, #000 55%, #000 72%, rgb(0 0 0 / .35)) }
+:is(.agconv, .dbar) .floor-scene { opacity: .26 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) .floor-scene { opacity: .2 }
+:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) :is(.agconv, .dbar) .floor-scene { opacity: .12 }
 /* Sparse project board: omit empty lanes, keep Done today pinned right, and soften card corners. */
 body:not(.mobile) .pj-board .bd-lane.empty { display: none }
 body:not(.mobile) .pj-board .bd-lane.log { margin-left: auto }

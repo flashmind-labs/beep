@@ -46,6 +46,7 @@ test("the worktree picker can pause following and search branches or paths", asy
   await page.locator("#agpane-right").focus();
   await page.keyboard.press("Shift+Escape");
   await expect(page.locator("#agpane-right .agphead .agwt")).toBeVisible();
+  await expect(picker).toHaveCount(0);
   await page.keyboard.press("Shift+Escape");
   await expect(page.locator(".agphead .agwt")).toHaveCount(0);
   await picker.click();
@@ -59,6 +60,16 @@ test("the worktree picker can pause following and search branches or paths", asy
   await page.getByRole("tab", { name: "Files", exact: true }).click();
   await page.locator(".agwt:visible").click();
   await expect(page.getByRole("menuitemcheckbox", { name: "Follow the agent" })).toBeChecked();
+  await page.keyboard.press("Escape");
+
+  // In a small window the menu stays whole, inside the conversation that clips it.
+  await page.setViewportSize({ width: 760, height: 240 });
+  await picker.click();
+  const inside = () => page.locator(".agplace .agwtm").evaluate(menu => {
+    const box = menu.getBoundingClientRect(), around = menu.closest(".agconv")?.getBoundingClientRect();
+    return !!around && box.top >= around.top && box.right <= around.right;
+  });
+  await expect.poll(inside).toBe(true);
   expect(errors).toEqual([]);
 });
 

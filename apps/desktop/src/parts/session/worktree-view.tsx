@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../../ui/icons.tsx";
 import { Checkbox, NO_AUTO } from "../../ui/kit.tsx";
 
@@ -12,10 +13,20 @@ export interface WorktreeMenuModel {
 }
 
 /// The worktree Files and Changes show: under the message field, or in a dock's head where no strip shows.
-export function WorktreeMenu(p: WorktreeMenuModel) {
+/// Under the field it opens `upward`, kept inside the conversation, which clips it.
+export function WorktreeMenu({ upward = false, ...p }: WorktreeMenuModel & { upward?: boolean }) {
+  const menu = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<{ left: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = menu.current, around = el?.closest(".agconv")?.getBoundingClientRect(), anchor = el?.parentElement?.getBoundingClientRect();
+    if (!upward || !el || !around || !anchor) return;
+    const gap = 8;
+    setFit({ left: Math.min(0, around.right - gap - el.offsetWidth - anchor.left), maxHeight: Math.min(560, anchor.top - around.top - 2 * gap) });
+  }, [upward, p.open]);
+
   return <>
     <button className="agpbtn agwt" aria-haspopup="menu" aria-expanded={p.open} title="The worktree Files and Changes show" onClick={p.toggle}><code>{p.label}</code><Icon name="caretDown" size={10} /></button>
-    {p.open && <div className="agwtm" role="menu">
+    {p.open && <div ref={menu} className="agwtm" role="menu" style={upward && fit ? fit : undefined}>
       <button role="menuitemcheckbox" aria-checked={p.follow} data-wt="follow" onClick={() => p.pick(null)}><b>Follow the agent</b></button>
       <hr />
       <div className="agwt-find">

@@ -84,10 +84,10 @@ function ContextMeter({ context }: { context: NonNullable<SessionUsage["context"
 /// The branch the session works on. With more worktrees it is the menu that picks which one Files and
 /// Changes show, and says so while that is not the session's.
 function PlaceBranch({ moveKey, branch }: { moveKey: string; branch: string }) {
-  const menu = useStore(paneModel, state => state.worktrees?.key === moveKey ? state.worktrees : null);
+  const menu = useStore(paneModel, state => state.zoomed === null && state.worktrees?.key === moveKey ? state.worktrees : null);
   if (!menu) return branch && <span className="br" title={branch}><Icon name="branch" size={13} /><span>{branch}</span></span>;
 
-  return <span className="wt agwtw"><Icon name="branch" size={13} />{!menu.follow && branch && menu.label !== branch && <span>viewing</span>}<WorktreeMenu {...menu} /></span>;
+  return <span className="wt agwtw"><Icon name="branch" size={13} />{!menu.follow && branch && menu.label !== branch && <span>viewing</span>}<WorktreeMenu {...menu} upward /></span>;
 }
 
 /// Under the message field on a desktop: the machine, which opens the move menu, the branch or worktree menu and the context used.
