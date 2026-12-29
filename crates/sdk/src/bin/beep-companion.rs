@@ -126,6 +126,7 @@ enum Command {
         name: String,
         #[arg(long = "machine", required = true)]
         machines: Vec<String>,
+        /// The parent folder: the project goes in a new folder with its name there.
         #[arg(long)]
         folder: Option<String>,
         #[arg(long)]
@@ -143,6 +144,7 @@ enum Command {
         machines: Vec<String>,
         #[arg(long)]
         name: Option<String>,
+        /// The parent folder: the project goes in a new folder with its name there.
         #[arg(long)]
         folder: Option<String>,
     },

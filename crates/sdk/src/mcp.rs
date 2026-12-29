@@ -2469,7 +2469,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
                 "properties": {
                     "name": { "type": "string" },
                     "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" },
-                    "folder": { "type": "string" },
+                    "folder": { "type": "string", "description": "The parent folder: the project goes in a new folder with its name there. For a checkout that is already on the machine, use projects_found and projects_import instead" },
                     "repository": {
                         "type": "object",
                         "required": ["host", "owner"],
@@ -2495,7 +2495,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
                     "url": { "type": "string" },
                     "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" },
                     "name": { "type": "string" },
-                    "folder": { "type": "string" }
+                    "folder": { "type": "string", "description": "The parent folder: the project goes in a new folder with its name there. For a checkout that is already on the machine, use projects_found and projects_import instead" }
                 },
                 "additionalProperties": false
             }),
