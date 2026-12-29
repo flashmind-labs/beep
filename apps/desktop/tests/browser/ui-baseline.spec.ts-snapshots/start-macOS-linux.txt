@@ -157,6 +157,8 @@ body.cbody
                         button.dbtn [type="button"] "Machines settings"
             div.agkeys
               span.prompt-stash-slot [data-stash-project="example/widget"]
+            div.scene-floor
+              img.bridge.floor-scene [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
     nav#mb-tabs.mb-tabs [aria-label="Sections"]
       button [type="button"] "Home"
         span.ic

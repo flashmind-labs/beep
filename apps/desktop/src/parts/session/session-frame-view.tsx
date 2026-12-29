@@ -4,6 +4,7 @@ import { HintView } from "../bar/hints-view.tsx";
 import { FieldPlaceStrip } from "./session-frame.tsx";
 import { StashIndicator } from "./stash-hints.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
+import { SceneFloor } from "../../ui/painted-art.tsx";
 import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { PaneDock, PaneDropZone, PaneMain, PaneRight, PaneShell } from "./dock-view.tsx";
 import { onLogDrawn, promptMarks, revealLogUnit } from "./logwindow.tsx";
@@ -37,7 +38,8 @@ const SessionHeadSlot = memo(function SessionHeadSlot({ store }: { store: StoreA
 const SessionConversation = memo(function SessionConversation({ store }: { store: StoreApi<FrameState> }) {
   const body = useStore(store, state => state.frame.body);
   const field = useStore(store, state => state.frame.field);
-  return <div className="agconv" id="agconv"><BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
+  const project = useStore(store, state => state.frame.hints.project);
+  return <div className="agconv" id="agconv">{project !== null && <SceneFloor project={project} />}<BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
 });
 
 const FieldPlaceSlot = memo(function FieldPlaceSlot({ store }: { store: StoreApi<FrameState> }) {

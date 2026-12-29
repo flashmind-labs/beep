@@ -112,6 +112,8 @@ body.cbody
       div#home-box.cc-box
         div#view.cc-view
           canvas.haze.painted-art [aria-hidden="true"]
+          div.scene-floor
+            img.desert.floor-scene [alt aria-hidden="true" draggable="false" src="blob:https://app.test/<id>"]
           div.cc-tabbar
             div.cc-tabs [role="tablist"]
               button [aria-selected="true" role="tab" type="button"] "Board"

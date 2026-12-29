@@ -57,3 +57,17 @@ test("a full lane scrolls on its own and Home fits the window", async ({ page })
   for (const deltaY of [90, 80, 60, 40, 20]) await lane.dispatchEvent("wheel", { deltaY });
   expect(await lane.evaluate(el => el.scrollTop)).toBeCloseTo(stride, 0);
 });
+
+test("in a narrow window Review scrolls Home a card at a time, each to rest under the tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const working = Array.from({ length: 12 }, (_, index) => row(`busy-${index}`, `Running turn ${index}`, "working"));
+  await openDesktop(page, false, { center_home: { ...home, running: [...working, row("done", "Finished turn", "idle")] }, projects_sessions: [] });
+  await page.locator(".hv-seg button", { hasText: "Review" }).click();
+  const view = page.locator("#view"), first = view.locator(".bd-card").first();
+  await expect(first).toBeVisible();
+  await view.dispatchEvent("wheel", { deltaY: 90 });
+  const under = async () => ((await first.boundingBox())?.y ?? 0) - ((await page.locator(".cc-tabbar").boundingBox())?.y ?? 0);
+  expect(await under()).toBeGreaterThan(0);
+  expect(await under()).toBeLessThan(100);
+});

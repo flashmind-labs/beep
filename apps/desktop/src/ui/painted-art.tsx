@@ -17,6 +17,7 @@
 // lists and stays still, and with Reduce motion on every scene is drawn finished and still.
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { onFocusChange, onShownChange, pageShown, windowFocused } from "./active.ts";
+import { useMobileLayout } from "./kit.tsx";
 import haystacks from "./scenes/haystacks.svg";
 import haze from "./scenes/haze.svg";
 import lilies from "./scenes/lilies.svg";
@@ -37,7 +38,7 @@ export function HazeArt() {
 /// The day is read when the screen opens, so a painting on show never changes. `quick` lands
 /// it in a blink, for a screen opened to type in.
 export function DailyArt({ quick = false }: { quick?: boolean }) {
-  const [scene] = useState(() => DAILY[Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000) % DAILY.length]);
+  const [scene] = useState(() => ofTheDay(DAILY));
   return <PaintedArt scene={scene} quick={quick} />;
 }
 
@@ -50,6 +51,11 @@ type Scene = "sunrise" | "haze" | "haystacks" | "lilies" | "parliament";
 const DAILY: readonly Scene[] = ["sunrise", "haystacks", "lilies", "parliament"];
 const RAIL_SCENES = ["sunrise", "haystacks", "lilies", "parliament", "wanderer"] as const;
 const HORIZON_SCENES = ["harbor", "observatory", "station", "hut", "cabin", "canal", "desert", "cliff", "windmill", "village", "rooftops", "campfire", "bridge"] as const;
+
+/// One of these scenes a day, by this computer's date.
+function ofTheDay<T>(scenes: readonly T[]): T {
+  return scenes[Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000) % scenes.length];
+}
 
 export type HorizonDensity = "sparse" | "light" | "busy";
 
@@ -166,14 +172,23 @@ export function HorizonArt({ project, density }: { project: string; density: Hor
 
 /// The same scene, still and small, for a list of projects.
 export function ProjectScene({ project }: { project: string }) {
-  const scene = horizonOf(project), [picture, setPicture] = useState<{ scene: Horizon; url: string } | null>(null);
+  return <StillScene scene={horizonOf(project)} className="pj-scene" />;
+}
+
+/// A still scene along the foot of a desktop's page, behind what it lists: the project's own, or the day's.
+export function SceneFloor({ project }: { project: string | null }) {
+  return useMobileLayout() ? null : <div className="scene-floor"><StillScene scene={project === null ? ofTheDay(HORIZON_SCENES) : horizonOf(project)} className="floor-scene" /></div>;
+}
+
+function StillScene({ scene, className }: { scene: Horizon; className: string }) {
+  const [picture, setPicture] = useState<{ scene: Horizon; url: string } | null>(null);
   useLayoutEffect(() => {
     let gone = false;
     void loadPicture(scene).then(url => { if (!gone && url) setPicture({ scene, url }); });
     return () => { gone = true; };
   }, [scene]);
 
-  return picture?.scene === scene ? <img className={`pj-scene ${scene}`} src={picture.url} alt="" aria-hidden="true" draggable={false} /> : null;
+  return picture?.scene === scene ? <img className={`${className} ${scene}`} src={picture.url} alt="" aria-hidden="true" draggable={false} /> : null;
 }
 
 /// When each scene began to land and how long it takes. A scene drawn again, on another

@@ -132,6 +132,7 @@ function serializeDom(selector: string): string {
 /// snapshot and a screenshot against the baselines named `name`.
 async function baseline(page: Page, name: string, root = "body") {
   await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator(".scene-floor:empty")).toHaveCount(0);
   let previous = "";
   await expect.poll(async () => {
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -176,6 +177,7 @@ const gitItems = [
 test("home overview", async ({ page }) => {
   await openDesktop(page, false, { center_home: home });
   await expect(page.locator("#sec-running .bd-card").first()).toBeVisible();
+  await expect(page.locator("#view .floor-scene")).toBeVisible();
   await baseline(page, "home-overview");
 });
 
@@ -201,6 +203,7 @@ test("start screen", async ({ page }) => {
   await page.evaluate(() => { Math.random = () => 0; });
   await openStartForm(page);
   await expect(page.locator(".cc-pjc.centered .agc-intro h3")).toBeVisible();
+  await expect(page.locator("#pane-box .floor-scene")).toBeVisible();
   await baseline(page, "start");
 });
 
@@ -403,6 +406,7 @@ test("agent session transcript", async ({ page }) => {
   const marker = page.getByText("Context summarized", { exact: true });
   await expect(marker).toBeVisible();
   await expect(page.getByText(summary, { exact: true })).toBeHidden();
+  await expect(page.locator("#agconv .floor-scene")).toBeVisible();
   await baseline(page, "agent-transcript");
   await marker.click();
   await expect(page.getByText(summary, { exact: true })).toBeVisible();

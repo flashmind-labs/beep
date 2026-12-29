@@ -464,7 +464,7 @@ function inset(list: HTMLElement) {
   for (const child of list.children) {
     if (!(child instanceof HTMLElement)) continue;
     const own = getComputedStyle(child);
-    if (own.position === "sticky") covered = Math.max(covered, (Number.parseFloat(own.top) || 0) + child.offsetHeight + (Number.parseFloat(style.rowGap) || 0));
+    if (own.position === "sticky" && child.offsetHeight) covered = Math.max(covered, (Number.parseFloat(own.top) || 0) + child.offsetHeight + (Number.parseFloat(style.rowGap) || 0));
   }
 
   return covered || Number.parseFloat(style.paddingTop) || 0;

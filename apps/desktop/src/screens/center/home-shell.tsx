@@ -2,7 +2,7 @@ import { useRef, type ReactNode } from "react";
 import { plural } from "../../ui/format.ts";
 import { machineDisk, machineDot, type MachineCard, type MacRow } from "../../parts/machines/machine-state.ts";
 import { Button, markFade, useEdgeFade, useMobileLayout } from "../../ui/kit.tsx";
-import { HazeArt } from "../../ui/painted-art.tsx";
+import { HazeArt, SceneFloor } from "../../ui/painted-art.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
 export type HomeTab = "overview" | "prs" | "issues" | "machines";
@@ -45,6 +45,7 @@ export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailabl
 
   return <>
     <HazeArt />
+    <SceneFloor project={null} />
     {/* A phone has the machines over the tabs, a computer in the tabs' row. */}
     {mobile && strip}
     <div className="cc-tabbar">

@@ -443,7 +443,7 @@ body:not(.mobile) .cc-rail:has(> .rail-scroll[data-clear]) > .painted-art { opac
 body:not(.mobile) .rail-card > .rail-card-li { font-family: var(--body); font-size: 12.5px }
 body:not(.mobile) .cc-side > .painted-art { display: var(--paintings); position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; opacity: .5; pointer-events: none; -webkit-mask-image: linear-gradient(#000, transparent 82%); mask-image: linear-gradient(#000, transparent 82%) }
 
-/* Calm and Cursor keep the paintings to empty screens and project boards. */
+/* Calm and Cursor keep the brush paintings to empty screens. */
 html:is(:not([data-skin]), [data-skin="cursor"]) body:not(.mobile) :is(.cc-side, .cc-rail, .agc-intro, .cc-view) > .painted-art:not(.painted-empty > *), html:is(:not([data-skin]), [data-skin="cursor"]) body:not(.mobile) .cc-view .painted-art.haze { display: none }
 
 /* ----- The start screen: the day's painting behind the headline (src/ui/painted-art.tsx), with the
@@ -710,6 +710,22 @@ body:not(.mobile) .horizon-art::after { content: ""; position: absolute; inset: 
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="light"] { opacity: .22 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .horizon-art[data-density="busy"] { opacity: .1 }
 :root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) .pj-scene { opacity: .2 }
+/* The scene along the foot of Home and of a chat (src/ui/painted-art.tsx), fainter behind a chat's text.
+   Home scrolls, so its strip sticks to the bottom and takes no room. */
+body:not(.mobile) .scene-floor { display: var(--paintings); position: absolute; z-index: -1; inset: auto 0 0; pointer-events: none }
+body:not(.mobile) .cc-view > .scene-floor { position: sticky; inset: 100% 0 auto; height: 0; margin-bottom: -14px }
+.cc-view > .scene-floor > .floor-scene { left: -16px; bottom: -16px; width: calc(100% + 32px) }
+body:not(.mobile) .cc-view:has(> .painted-empty) > .scene-floor { display: none }
+/* Home's cards keep their words clear of the scene; a light skin's already do. */
+:root:not([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) body:not(.mobile) .cc-view:has(> .scene-floor) { --card: color-mix(in srgb, color-mix(in srgb, var(--fg) 1.6%, var(--ink)) 88%, transparent); --card-fill: color-mix(in srgb, color-mix(in srgb, var(--fg) 4%, var(--ink)) 92%, transparent) }
+html[data-material="vibrant"]:is([data-skin="glass"], [data-skin="glass-clear"]) body:not(.mobile) .cc-view:has(> .scene-floor) { --card: color-mix(in srgb, var(--surface) var(--glass-card), transparent); --card-fill: color-mix(in srgb, var(--elev) var(--glass-card), transparent) }
+body:not(.mobile) :is(.agconv:has(> .scene-floor), .dbar:has(.agc-wrap)) { position: relative; isolation: isolate }
+/* A new conversation shows the day's painting in the skins that keep it there. */
+html[data-skin]:not([data-skin="cursor"]) body:not(.mobile) :is(.dbar, .agconv):has(.agc-intro) .scene-floor { display: none }
+.floor-scene { position: absolute; left: 0; bottom: 0; width: 100%; height: min(420px, 48vh); object-fit: cover; object-position: 50% 100%; image-rendering: pixelated; opacity: .5; -webkit-mask-image: linear-gradient(transparent, #000 55%, #000 72%, rgb(0 0 0 / .35)); mask-image: linear-gradient(transparent, #000 55%, #000 72%, rgb(0 0 0 / .35)) }
+:is(.agconv, .dbar) .floor-scene { opacity: .26 }
+:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) .floor-scene { opacity: .2 }
+:root:is([data-skin="paper"], [data-skin="solarized"], [data-skin="macos"], [data-skin="glass-light"], [data-skin="warm"]) :is(.agconv, .dbar) .floor-scene { opacity: .12 }
 /* Sparse project board: omit empty lanes, keep Done today pinned right, and soften card corners. */
 body:not(.mobile) .pj-board .bd-lane.empty { display: none }
 body:not(.mobile) .pj-board .bd-lane.log { margin-left: auto }
