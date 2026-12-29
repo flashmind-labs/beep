@@ -32,7 +32,7 @@ use std::{
 };
 use tokio::{
     sync::{Notify, watch},
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 /// How long resumed sessions wait for the user's agent settings before
@@ -173,6 +173,12 @@ impl Installs {
 /// Runs agent detection and returns what it found.
 pub(super) type Detector = Arc<dyn Fn() -> Detection + Send + Sync>;
 
+pub(super) enum Scan<'a> {
+    Refresh,
+    /// Recheck a named agent, or any agent when the tool chose Auto.
+    Missing(Option<&'a str>),
+}
+
 #[derive(Default)]
 pub struct Catalog {
     /// The agents it can start, replaced when detection finds others.
@@ -181,8 +187,8 @@ pub struct Catalog {
     /// agents, as in tests.
     pub(super) detector: Mutex<Option<Detector>>,
     /// Serializes detection passes so an older detection never overwrites a
-    /// newer one.
-    pub(super) detecting: crate::AsyncMutex<()>,
+    /// newer one. Records when a miss last left the catalog unchanged.
+    pub(super) detecting: crate::AsyncMutex<Option<Instant>>,
     /// The adapters the node installs itself.
     pub(super) adapters: Installs,
     /// The models each agent offers, found lately.
@@ -291,7 +297,7 @@ impl Catalog {
     /// release of its npm package is installed, and nothing else.
     pub(crate) async fn update_harness(&self, agent: &str, pin: Option<&str>) -> Result<()> {
         harnesses::update(&self.kinds(), &self.latest, agent, pin).await?;
-        self.redetect().await;
+        self.redetect(Scan::Refresh).await;
         self.install_adapters_now();
         crate::machine::env::changed();
         Ok(())
@@ -313,7 +319,7 @@ impl Catalog {
         find: impl Fn(&str) -> Option<PathBuf> + Sync,
     ) -> HarnessReport {
         if refresh {
-            self.redetect().await;
+            self.redetect(Scan::Refresh).await;
         }
         let kinds = self.kinds();
 
@@ -424,9 +430,23 @@ impl Catalog {
     /// has no such agent.
     pub(crate) async fn models(&self, name: &str) -> Option<ModelList> {
         let kind = self.configured(name)?;
-        let list = self.models.get(name, models::find(kind.clone())).await;
+        Some(self.models_for(kind).await)
+    }
 
-        Some(with_default(&kind, list))
+    /// A tool must not probe an agent the user turned off.
+    pub(crate) async fn harness_models(&self, name: &str) -> Result<ModelList, String> {
+        let kind = self.resolve_harness(name).await?;
+        let kind = self.settings.configured(&kind).map_err(|e| e.to_string())?;
+        Ok(self.models_for(kind).await)
+    }
+
+    async fn models_for(&self, kind: AgentKind) -> ModelList {
+        let list = self
+            .models
+            .get(&kind.name, models::find(kind.clone()))
+            .await;
+
+        with_default(&kind, list)
     }
 
     /// The agent `name` with the user's settings, when this node has it.
@@ -512,6 +532,26 @@ impl Catalog {
     /// The agent called `name`, when this node has it.
     pub(crate) fn named(&self, name: &str) -> Option<AgentKind> {
         self.kinds().iter().find(|kind| kind.name == name).cloned()
+    }
+
+    /// A tool can be the first request after a CLI was installed.
+    pub(crate) async fn resolve_harness(&self, name: &str) -> Result<AgentKind, String> {
+        if let Some(kind) = self.named(name) {
+            return Ok(kind);
+        }
+
+        self.redetect(Scan::Missing(Some(name))).await;
+        self.kind_or_refusal(name)
+    }
+
+    pub(crate) async fn auto_or_refusal(&self) -> Result<String, String> {
+        if self.kinds().is_empty() {
+            self.redetect(Scan::Missing(None)).await;
+        }
+
+        self.auto_harness()
+            .map(|kind| kind.name)
+            .ok_or_else(|| "This machine has no coding agents available.".to_owned())
     }
 
     /// The agent called `name`, or why this node cannot start it.

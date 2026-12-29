@@ -108,15 +108,14 @@ async fn desktop() -> Member {
 
 /// A node-kind member in this process, to play another node.
 async fn peer_node(from: &Member) -> Member {
-    joined(from, DeviceKind::Node, "other node").await
+    joined(&from.ticket(DeviceKind::Node).await, "other node").await
 }
 
-/// A member in this process that joined the mesh of `from` as `kind`.
-async fn joined(from: &Member, kind: DeviceKind, name: &str) -> Member {
-    let ticket = from.ticket(kind).await;
+/// A member in this process that joined with `ticket`.
+async fn joined(ticket: &JoinTicket, name: &str) -> Member {
     let dir = TempDir::new().expect("a temp folder");
     let endpoint = bind(&SecretKey::generate()).await;
-    let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, name)
+    let mesh = Mesh::join(dir.path(), endpoint.clone(), ticket, name)
         .await
         .expect("the member joins");
     Member {
@@ -548,6 +547,73 @@ async fn a_stranger_gets_no_shell() {
     }
     // A member still gets in.
     assert!(desktop.mesh.peer(node.id).is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_companion_starts_an_agent_installed_after_the_node_started() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let desktop = desktop().await;
+    let ticket = desktop
+        .mesh
+        .invite_companion(LIMIT)
+        .await
+        .expect("a companion ticket");
+    let companion = joined(&ticket, "companion").await;
+    let node = Node::start(Config::default()).await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let conn = companion.reach(node.id).await;
+    let mut status = ready(&conn, STATUS).await;
+    let Some(Report::Offers(offers)) = status.rx.recv().await.expect("offers") else {
+        panic!("no offers");
+    };
+    assert!(
+        !offers
+            .iter()
+            .any(|name| beep_proto::node::agent::agent_of(name).is_some())
+    );
+
+    let bin = node.home.path().join(".local/bin");
+    fs::create_dir_all(&bin).expect("a bin folder");
+    let install = |name: &str, script: &str| {
+        let cli = bin.join(name);
+        fs::write(&cli, format!("#!/bin/sh\n{script}")).expect("a scripted agent");
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("an executable CLI");
+    };
+    install(
+        "opencode",
+        &format!("set -- \"$HOME/sent\" own\n{TURNS_ADAPTER}"),
+    );
+
+    let start = json!({
+        "harness": "", "prompt": "go", "cwd": node.home.path(), "standalone": true,
+        "parent": { "session": "companion", "root": "companion", "depth": 0 }
+    });
+    let Reply::Done { text, failed } = tool(&conn, Tool::StartAgent, start).await else {
+        panic!("no start reply");
+    };
+    assert!(!failed, "{text}");
+    let session: serde_json::Value = serde_json::from_str(&text).expect("a session");
+    assert_eq!(session["harness"], "opencode");
+
+    // A named miss also refreshes a nonempty catalog. A hit keeps the cached models.
+    install("flsh", "echo example/model");
+    let info = json!({ "harness": "flsh" });
+    let Reply::Done { text, failed } = tool(&conn, Tool::HarnessInfo, info.clone()).await else {
+        panic!("no harness reply");
+    };
+    assert!(!failed && text.contains("example/model"), "{text}");
+    fs::remove_file(bin.join("flsh")).expect("remove the CLI");
+    assert!(matches!(tool(&conn, Tool::HarnessInfo, info).await,
+        Reply::Done { failed: false, text: cached } if cached == text));
+
+    let review = json!({ "harness": "missing", "cwd": node.home.path() });
+    let Reply::Done { text, failed } = tool(&conn, Tool::Review, review).await else {
+        panic!("no review reply");
+    };
+    assert!(failed);
+    assert_eq!(text, "This machine has no missing agent. It has: opencode.");
 }
 
 #[tokio::test]
@@ -2589,7 +2655,7 @@ async fn a_question_reaches_two_desktops_and_the_first_answer_ends_it() {
     })
     .await;
     node.join(&first.ticket(DeviceKind::Node).await).await;
-    let second = joined(&first, DeviceKind::Desktop, "second").await;
+    let second = joined(&first.ticket(DeviceKind::Desktop).await, "second").await;
     let conn = first.reach(node.id).await;
     let other = second.reach(node.id).await;
     let session = started(&conn, work.path()).await.expect("it starts");

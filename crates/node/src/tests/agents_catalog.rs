@@ -116,3 +116,50 @@ async fn follow_settings_writes_flsh_and_pi_configs_on_arrival_and_detection() {
 
     drop(follower);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_rediscovered_agent_stays_turned_off() {
+    use beep_proto::node::harness::HarnessConfig;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let catalog = Catalog::default();
+    catalog.set_settings(AgentSettings {
+        harnesses: vec![HarnessConfig {
+            enabled: false,
+            ..HarnessConfig::new("flsh")
+        }],
+        ..AgentSettings::default()
+    });
+
+    let scans = Arc::new(AtomicUsize::new(0));
+    let count = scans.clone();
+    *crate::lock(&catalog.detector) = Some(Arc::new(move || {
+        // The CLI is absent on the first scan and installed by the next.
+        let installed = count.fetch_add(1, Ordering::Relaxed) > 0;
+        Detection {
+            kinds: if installed {
+                vec![kind("flsh")]
+            } else {
+                Vec::new()
+            },
+            lacking: Vec::new(),
+            on_own_node: Vec::new(),
+        }
+    }));
+
+    let (named, auto) = tokio::join!(catalog.harness_models("flsh"), catalog.auto_or_refusal());
+    assert_eq!(
+        named.unwrap_err(),
+        "This machine has no flsh agent. It has: ."
+    );
+    assert_eq!(
+        auto.unwrap_err(),
+        "This machine has no coding agents available."
+    );
+    assert_eq!(scans.load(Ordering::Relaxed), 1);
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let refused = catalog.harness_models("flsh").await.unwrap_err();
+    assert_eq!(refused, "flsh is turned off on this machine");
+    assert_eq!(scans.load(Ordering::Relaxed), 2);
+}

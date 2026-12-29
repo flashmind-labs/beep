@@ -51,7 +51,7 @@ impl Starter {
         order: ReviewOrder,
         peer: Option<iroh::EndpointId>,
     ) -> Result<ReviewRun, String> {
-        self.catalog.kind_or_refusal(&order.agent)?;
+        let kind = self.catalog.resolve_harness(&order.agent).await?;
 
         let (cwd, base, harness) = (order.cwd.clone(), order.base.clone(), order.agent.clone());
         let house = tokio::task::spawn_blocking(move || find(Path::new(&cwd), &base, &harness))
@@ -89,10 +89,6 @@ impl Starter {
                 (child, Some(who), Some(parent.id.clone()))
             }
             None => {
-                let kind = self
-                    .catalog
-                    .named(&order.agent)
-                    .ok_or_else(|| format!("This machine has no {} agent.", order.agent))?;
                 let begin = Begin {
                     prompt: Some(prompt),
                     model,
