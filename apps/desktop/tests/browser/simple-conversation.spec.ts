@@ -57,3 +57,15 @@ test("the header follows what the conversation costs, and shows nothing without 
   await report(null);
   await expect(cost).toHaveCount(0);
 });
+
+test("a long title gives way to the whole cost in a narrow header", async ({ page }) => {
+  const long = { ...row, title: "Fix the login redirect that loses the query string after the session cookie is set again" };
+  await page.setViewportSize({ width: 900, height: 800 });
+  await openDesktop(page, false, { center_home: home(null), agent_view: { ...view(10_000), session: long, usage: { context: null, tokens: 54_000, cost_usd: 134.9 } } });
+  await open(page);
+  await expect(page.locator("#aguse")).toHaveText("$134.90");
+
+  await page.setViewportSize({ width: 700, height: 800 });
+  const cut = await page.locator("#aguse").evaluate(usage => usage.getBoundingClientRect().left - (usage.querySelector("b")?.getBoundingClientRect().left ?? 0));
+  expect(cut).toBeLessThanOrEqual(0);
+});
