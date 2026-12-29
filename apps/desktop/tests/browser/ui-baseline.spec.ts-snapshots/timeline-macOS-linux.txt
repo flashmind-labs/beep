@@ -209,7 +209,6 @@ body.cbody
                 b#agtitle [aria-label="Rename session: Fix the login redirect" role="button" tabindex="0" title="Fix the login redirect Double-click to rename (Enter)"] "Fix the login redirect"
               button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
                 svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
-              small#aguse.aguse.placed [title="Context used / capacity · session tokens · session spend / remaining credits"]
               span#agstate
                 span.dstate.run "Working"
               span#agedit.agedit

@@ -66,14 +66,21 @@ export function SessionHead({ agent, title, folder, color, branch, persona, open
   const phone = useMobileLayout();
   const place = <small className={placed ? "aglocation placed" : "aglocation"} title={cwd}><span className="agfolder">{!phone && color && <span className="cc-pdot" style={{ background: color }} />}{openProject ? <Button look="plain" className="agproj" id="agproj" {...windowProps?.clicks} {...windowProps?.menu} onClick={openProject}>{folder}</Button> : <span id="agproj">{folder}</span>}<span id="agbranch">{branch}</span></span><span>@</span><MoveHere id="aghere" moveKey={moveKey} machine={machine} /><PersonaTag persona={persona} /></small>;
   const more = <Button look="quiet" small className="aghead-more" title="More" aria-label="More" aria-haspopup="menu" onClick={menu}><Icon name="more" size={16} /></Button>;
-  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt">{!phone && <>{place}<span className="agsep" aria-hidden="true">/</span></>}<SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} />{phone && place}</span>{!phone && more}<SessionHeaderSlot machine={machineId} session={session} /><small id="aguse" className={placed ? "aguse placed" : "aguse"} title="Context used / capacity · session tokens · session spend / remaining credits">{usage && <UsageBits usage={usage} />}</small>{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span>{phone && more}</>;
+  return <><HarnessIcon agent={agent} className="dapp dcoderav" /><span className="tt">{!phone && <>{place}<span className="agsep" aria-hidden="true">/</span></>}<SessionTitle sessionKey={moveKey} title={title} save={fixedTitle(title) ? null : saveTitle} />{phone && place}</span>{!phone && more}<SessionHeaderSlot machine={machineId} session={session} />{usage && (phone ? <PhoneUsage usage={usage} /> : <HeadUsage usage={usage} placed={placed} />)}{!!(changes?.additions || changes?.deletions) && <Button look="quiet" small className="aghead-diff" aria-label="Show changes" onClick={showChanges}><LineCounts changes={changes} /></Button>}<span id="agstate"><FieldControl slot="state" /></span><span id="agedit" className="agedit"><SessionEditors /></span>{phone && more}</>;
 }
 
-/// A session's usage in its header: a meter of the context, then the tokens and the spend. A
-/// desktop shows the meter alone, once the context runs full: its menu has the rest.
-function UsageBits({ usage }: { usage: SessionUsage }) {
-  const { context, tokens, spend } = usage;
-  return <>{context && <ContextMeter context={context} />}{tokens && <span><b>{tokens}</b><em>tokens</em></span>}{spend && <span><b>{spend}</b></span>}</>;
+/// A session's usage in a phone's header: a meter of the context, then the tokens and the spend.
+function PhoneUsage({ usage: { context, tokens, spend } }: { usage: SessionUsage }) {
+  return <small id="aguse" className="aguse">{context && <ContextMeter context={context} />}{tokens && <span><b>{tokens}</b><em>tokens</em></span>}{spend && <span><b>{spend}</b></span>}</small>;
+}
+
+/// A session's usage in a desktop's header: its cost, after a meter of the context once that runs
+/// full and no strip under the message field shows it. The header's menu has the rest.
+function HeadUsage({ usage: { context, cost }, placed }: { usage: SessionUsage; placed: boolean }) {
+  const full = !placed && context && context.percent >= 70 ? context : null;
+  if (!full && !cost) return null;
+
+  return <small id="aguse" className="aguse">{full && <ContextMeter context={full} />}{cost && <span title="This conversation's cost at API prices"><b>{cost}</b></span>}</small>;
 }
 
 function ContextMeter({ context }: { context: NonNullable<SessionUsage["context"]> }) {

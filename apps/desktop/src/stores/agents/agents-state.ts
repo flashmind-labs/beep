@@ -207,10 +207,12 @@ const sessionTokens = new Intl.NumberFormat("en-US", { notation: "compact", maxi
 const contextTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
 
 /// What the session header shows of a session's usage: how full the context
-/// is, the tokens it spent, and its spend with the credit left when known.
+/// is, the tokens it spent, its cost, and that cost with the credit left when known.
 export interface SessionUsage {
   context: { percent: number; size: string } | null;
   tokens: string | null;
+  /// At API prices; null for an agent that reports no cost.
+  cost: string | null;
   spend: string | null;
 }
 
@@ -218,14 +220,14 @@ export function sessionUsage(u: AgentUsage): SessionUsage {
   const context = u.context?.size ? { percent: Math.round((u.context.used * 100) / u.context.size), size: contextTokens.format(u.context.size).replace("K", "k") } : null;
   const tokens = u.tokens ? sessionTokens.format(u.tokens).replace("K", "k") : null;
   const credit = u.credits?.find(c => c.unit === "usd");
-  const spent = u.cost_usd == null ? "?" : money(u.cost_usd);
+  const cost = u.cost_usd == null ? null : money(u.cost_usd);
 
   if (credit) {
     const remaining = credit.remaining == null ? NaN : Number(credit.remaining);
-    return { context, tokens, spend: `${spent} / ${Number.isFinite(remaining) ? money(remaining) : "?"}` };
+    return { context, tokens, cost, spend: `${cost ?? "?"} / ${Number.isFinite(remaining) ? money(remaining) : "?"}` };
   }
 
-  return { context, tokens, spend: u.cost_usd == null ? null : spent };
+  return { context, tokens, cost, spend: cost };
 }
 
 /// A session `agent_start` or `agent_resume` started, or the one `agent_begin` keeps a start as, and

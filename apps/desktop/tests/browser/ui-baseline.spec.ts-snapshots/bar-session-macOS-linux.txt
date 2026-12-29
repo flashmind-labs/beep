@@ -15,15 +15,8 @@ body
           b#agtitle [aria-label="Rename session: Asks a question" role="button" tabindex="0" title="Asks a question Double-click to rename (Enter)"] "Asks a question"
         button.aghead-more.dbtn.quiet.small [aria-haspopup="menu" aria-label="More" title="More" type="button"]
           svg [fill="currentColor" height="16" viewBox="0 0 24 24" width="16"]
-        small#aguse.aguse.placed [title="Context used / capacity · session tokens · session spend / remaining credits"]
-          span.ctx
-            i style(--pct)
-            b "25 %"
-            em "of 1M"
-          span
-            b "54.2M"
-            em "tokens"
-          span
+        small#aguse.aguse
+          span [title="This conversation's cost at API prices"]
             b "$34.90"
         span#agstate
           span.ask.dstate "Waiting for you"

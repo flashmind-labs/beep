@@ -57,7 +57,7 @@ body:not(.mobile) .agplace > .aguse { flex: none; margin-left: auto; font-varian
 body:not(.mobile) .agplace .mvb { margin-left: 0; padding: 0 3px }
 body:not(.mobile) .agplace .agwtm { border-color: var(--border-hi); left: 0; right: auto; top: auto; bottom: calc(100% + 6px); max-width: none; transform-origin: bottom left }
 /* The header leaves out what the strip says. */
-body:not(.mobile) .aglocation.placed > :not(.agfolder, .th-persona), body:not(.mobile) .aglocation.placed #agbranch, body:not(.mobile) .dhead .aguse.placed { display: none }
+body:not(.mobile) .aglocation.placed > :not(.agfolder, .th-persona), body:not(.mobile) .aglocation.placed #agbranch { display: none }
 .agfield-grip { display: none }
 body:not(.mobile) .agfield-grip { display: block; position: absolute; inset: -4px 0 auto; height: 8px; cursor: row-resize; z-index: 1 }
 body:not(.mobile) .agfield-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 28px; height: 2px; margin-left: -14px; border-radius: 1px; background: var(--muted); opacity: 0; transition: opacity var(--dur-press) var(--ease-out) }
@@ -558,10 +558,9 @@ body:not(.mobile) .dmach + .dmach { border-top-color: color-mix(in srgb, var(--f
 body:not(.mobile) :is(.dmnv, .dmag) { border-color: transparent; background: var(--ctl-fill) }
 body:not(.mobile) .dmt-t { border-radius: var(--radius-sm); background: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 9%, transparent) }
 
-/* ----- The end of the header: the lines changed, the context once it runs full, and a menu with the rest ----- */
+/* ----- The end of the header: the cost, the lines changed, the context once it runs full, and a menu with the rest ----- */
 body:not(.mobile) :is(.aghead-diff, .aghead-more) { display: inline-flex; flex: none; font-family: var(--chrome) }
 body:not(.mobile) .aghead-more { width: 26px; padding: 0; justify-content: center; color: var(--muted) }
-body:not(.mobile) .dhead .aguse > span:not(.ctx[data-level]) { display: none }
 /* The start page's heading names the project, so its header stays empty. */
 body:not(.mobile) .ag-head :is(.tt.agdraft-at, .agdraft-at ~ .agedit) { display: none }
 body:not(.mobile) .aghead-diff .rail-diff { display: inline-flex; gap: 6px }

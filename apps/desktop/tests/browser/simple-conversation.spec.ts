@@ -39,3 +39,21 @@ test("the header menu closes when another conversation opens", async ({ page }) 
   await page.evaluate(session => window.__navigation.open({ agent: { ...session, id: "two", title: "Other" } as never }), row);
   await expect(page.getByRole("menuitem")).toHaveCount(0);
 });
+
+test("the header follows what the conversation costs, and shows nothing without a reported cost", async ({ page }) => {
+  await openDesktop(page, true, { center_home: home(null) });
+  await open(page);
+  const cost = page.locator("#aguse");
+  const report = (cost_usd: number | null) => page.evaluate(usd => window.__navigation.sessionUsage("one", { context: { used: 10_000, size: 100_000 }, tokens: 54_000, cost_usd: usd, credits: [{ provider: "openrouter", unit: "usd", remaining: "1134" }] as never }), cost_usd);
+  await expect(page.locator("#agfield")).toBeVisible();
+
+  // The credit left stays in the menu.
+  await report(4.2);
+  await expect(cost).toHaveText("$4.20");
+  await expect(cost).toBeVisible();
+  await report(5.1);
+  await expect(cost).toHaveText("$5.10");
+
+  await report(null);
+  await expect(cost).toHaveCount(0);
+});
