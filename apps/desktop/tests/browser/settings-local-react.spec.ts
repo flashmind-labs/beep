@@ -73,6 +73,28 @@ test("pointing at a skin previews it without keeping it, and the page's sections
   expect(await skin()).toBeNull();
 });
 
+// macOS once left the window unpainted after Settings had hidden it: nothing may hide it.
+test("Settings covers the macOS window without hiding it, on the glass skins too", async ({ page }) => {
+  await openDesktop(page, false, responses);
+  await page.evaluate(() => { document.documentElement.dataset.material = "vibrant"; });
+  const home = page.locator("#side").getByRole("button", { name: "Home", exact: true });
+  await page.locator("#side").getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await expect(settings.getByRole("searchbox")).toBeVisible();
+
+  for (const skin of [null, "glass", "glass-light"]) {
+    await page.evaluate(id => { if (id) document.documentElement.dataset.skin = id; else delete document.documentElement.dataset.skin; }, skin);
+    await expect(home).toBeVisible();
+    const shown = await settings.screenshot({ animations: "disabled", caret: "hide" });
+    const alone = await settings.screenshot({ animations: "disabled", caret: "hide", style: ".cwin { visibility: hidden !important }" });
+    expect(shown.equals(alone), `the window shows through Settings on ${skin ?? "the default skin"}`).toBe(true);
+  }
+
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(home).toBeVisible();
+});
+
 test("Session panel layout in Appearance moves the open panel, applies to new sessions, and keeps per-session overrides", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 960 });
   const makeSession = (id: string, title: string) => ({
