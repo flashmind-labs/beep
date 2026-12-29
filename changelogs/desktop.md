@@ -7,6 +7,72 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.38] - 2026-12-29
+
+### Added
+
+- Paired companions can now read the files and changes of projects and sessions on this computer, while "Let Beep use this computer" is on.
+- Settings on the desktop has a Usage page. It shows tokens over today, this week or this month, split by project, harness or model, with spend and shares.
+- The Limits tab on the desktop Usage page shows how much of each plan, credit balance and voice quota you use.
+- Desktop: added the Cursor skin in Settings -> Appearance: a flat dark look with your messages in a bubble at the right, quiet tool lines, a rounded message field, a light band that sweeps the live line and a stepping dot spinner.
+
+### Changed
+
+- On desktop, "delete the folder" deletes only when another online machine has all of the files, and for a Git project the commits that sync carries. If not, the project is taken off, the folder stays, and Beep says why.
+- Before the delete, Beep lists what only that machine has (changed, untracked and ignored files, stashes, worktrees, branches, files that sync leaves out). You must then choose "Delete anyway".
+- The sheet says what it did not check, and what became of the folder also after you closed it. A long delete is no longer reported as "no answer".
+- A Git project with many branches is compared correctly. A partial or shallow clone does not count as a copy. Large files (LFS) are listed as not checked.
+- A machine that runs an older Beep cannot say what it has, so its folder stays. Update it first. An older desktop app can no longer delete a folder on an updated machine.
+- Desktop: when a coding agent finishes a turn, its steps fold into one summary line, such as "Worked for 4m 0s, 12 commands, 3 edits", above the final answer. Open the summary to see the agent's messages and groups of commands. Open a command to see its input and output. Questions, errors, subagents, pictures and anything you opened stay visible.
+- Desktop: Find also searches the messages inside folded turns.
+- Desktop: Cmd+Y opens or folds all turns and commands.
+- Tabs, switches and buttons on the desktop share one calmer outlined style, with one filled button per group.
+- Session and project cards on the desktop have a thin line instead of a gray fill.
+- "Needs you" on the desktop Home is as tall as what it holds, up to three rows.
+- Settings on the desktop keep each group of rows in a card.
+- The message box on the desktop has your text on top and its controls below. A strip under it shows the machine, the branch and the context used.
+- The usage button in the desktop top bar shows only how much of each plan you use. Click it for the limits, and use Open usage for the rest.
+- Home on the desktop has one toolbar row, three equal lanes and compact cards.
+- Project cards on the desktop start with the project's face, machine and last use. Each conversation has its own row.
+- Each project card on the desktop shows the pixel scene of its project's page, faint behind the text.
+- Home on the desktop shows a pixel scene along its foot, a new one each day. A conversation shows its project's scene.
+- A conversation header on the desktop is one line. Its steps name the file edited, with the lines added and removed.
+- Tables in a reply on the desktop have an outline.
+- Files and changes sit beside the conversation on the desktop, on one surface.
+- Settings on the desktop fills the window, lists the sections of the open page, and shows machines as a table.
+- Skins on the desktop are small pictures of the window. Point at one to try it.
+- On the desktop, pages and pictures an agent makes now show up to 50 MB, before 5 MB. Markdown stays at 5 MB.
+- Desktop: every painting now appears pixel by pixel, like a project board's scene, instead of filling slowly from the top down: in about half a second behind a new conversation and in 2.6 seconds on empty screens. The sunrise no longer takes nine seconds.
+
+### Fixed
+
+- On Windows, Ctrl+Enter now imports the picked projects and saves a project group.
+- A machine that has no checkout of a project no longer shows in its file sync.
+- Adding or creating a project in a folder that holds only Beep's sync mark works.
+- "Delete the folder" now works when you take a project off a machine, and the folder does not come back after that machine restarts.
+- On desktop, joining your devices no longer fails when another program holds a file of the
+  setup this computer had before.
+- Joining another desktop's mesh now works when the desktop that made the ticket has only just started. Before, it could fail with "No addressing information available".
+- Joining no longer ends in "timed out" after the ticket is used up when the desktop that made it was slow to be found.
+- On desktop, a ticket for a node or a companion pasted into "Join your devices" or "Link
+  another desktop" now says to make a Desktop ticket. Before, this computer joined as a node and
+  could not be linked again. A computer left like that keeps working as a node until you join it
+  with a desktop ticket.
+- On desktop, a computer renamed while Beep runs now joins your devices under its new name.
+- A new machine now starts to sync its projects at once. Before, it waited until Beep had downloaded its tools, which took minutes on a slow connection.
+- Ctrl+C and other keys reach a terminal on a slow connection while it prints without a stop.
+- On desktop, a message sent while its picture was still loading no longer blocks its conversation
+  when the window reloads or closes. It shows as not sent, and you can edit it to get its words back.
+- On desktop, a message that waits behind such a message for an ended session now resumes the
+  session, also after Beep starts again.
+- On desktop, Escape over the usage popover now only closes it. On a Projects page it no longer goes up a page too.
+- Android phones: Beep no longer leaves background `adb` processes running after it is force-quit or crashes, on macOS, Linux and Windows.
+- Picking OpenRouter routing in the Settings search now opens the tab that shows it.
+
+### Performance
+
+- Desktop: chats open with much less data. Steps and command output load when you open them. This needs an updated Beep node on the machine.
+
 ## [0.11.37] - 2026-12-27
 
 ### Fixed
