@@ -1,17 +1,19 @@
 //! The project tools of the Beep MCP server (`projects_hosts`,
-//! `projects_create`...), as this desktop answers them for the home assistant: the Git hosts, making and cloning projects, and making
-//! projects of the checkouts the machines have. Each action does what the
-//! Add a project and New project sheets do.
+//! `projects_create`...), as this desktop answers them for the home assistant: the Git hosts, making and cloning projects, making
+//! projects of the checkouts the machines have, and removing one. Each action
+//! does what the Add a project, New project and Remove project sheets do.
 
 use crate::host::App;
 use crate::{
+    error::DesktopError,
     fleet::{Fleet, projects::desk},
     machines::list::MachineLists,
 };
 use beep_fleet::{Desk, ImportJob, Imported, Session};
 use beep_node::tools::{ProjectTools, command_name};
 use beep_proto::{
-    ApiKey, CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository, ProjectFolder,
+    ApiError, ApiKey, CreateProject, FoundPlace, FoundProject, ImportedProject, NewRepository,
+    ProjectFolder,
     node::tools::{ImportKeysArgs, ImportPiSettingsArgs, Reply},
     settings::Settings,
 };
@@ -62,6 +64,9 @@ enum Action {
         projects: Vec<String>,
         #[serde(default)]
         machines: Vec<String>,
+    },
+    Remove {
+        project: String,
     },
     JoinTeam {
         ticket: String,
@@ -361,6 +366,18 @@ async fn run(app: &App, args: &str) -> Result<Value, String> {
             };
 
             Ok(import_found(&found, &projects, &ids, import).await)
+        }
+        Action::Remove { project } => {
+            super::list::remove_project(app.clone(), session, project.clone())
+                .await
+                .map_err(|e| match e {
+                    DesktopError::Api(ApiError::NotFound {}) => {
+                        format!("There is no project {project}: see list_projects.")
+                    }
+                    e => e.to_string(),
+                })?;
+
+            Ok(json!({ "removed": project }))
         }
         Action::JoinTeam {
             ticket,

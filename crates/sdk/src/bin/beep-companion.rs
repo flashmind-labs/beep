@@ -158,6 +158,8 @@ enum Command {
         #[arg(long = "machine", required = true)]
         machines: Vec<String>,
     },
+    /// Remove a project from Beep; its files and Git repository stay (`projects_remove`).
+    ProjectsRemove { project: String },
     /// Inspect available models for a coding harness on a machine (`harness_info`).
     Harnesses {
         machine: String,
@@ -952,6 +954,10 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
             Command::ProjectsImport { projects, machines } => {
                 let imported = companion.projects_import(projects, machines).await?;
                 print_json(&imported)?;
+            }
+            Command::ProjectsRemove { project } => {
+                let removed = companion.projects_remove(&project).await?;
+                print_json(&removed)?;
             }
             Command::Harnesses {
                 machine,

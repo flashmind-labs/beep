@@ -214,6 +214,16 @@ pub(crate) async fn projects_import(
     .await
 }
 
+pub(crate) async fn projects_remove(mesh: &Mesh, project: &str) -> Result<Value> {
+    let project = project.trim();
+    if project.is_empty() {
+        return Err(CompanionError::InvalidArgument(
+            "project name must not be empty".into(),
+        ));
+    }
+    call_desktop_projects(mesh, json!({ "action": "remove", "project": project })).await
+}
+
 fn general_prefix(prefix: &str) -> String {
     let Some(rest) = prefix.strip_prefix("harness.") else {
         return prefix.to_owned();

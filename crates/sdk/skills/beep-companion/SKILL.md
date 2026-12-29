@@ -22,7 +22,7 @@ description: Use when connecting an external AI assistant, voice agent, or bot t
 Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the mesh connection warm and serves both tools and live push events:
 
 - **Discovery**: `list_machines`, `machine_status`, `list_projects`, `harness_info`, `list_sessions` (and `list_agents`)
-- **Project management**: `projects_hosts`, `projects_create`, `projects_clone`, `projects_found`, `projects_import`, `sync_project`
+- **Project management**: `projects_hosts`, `projects_create`, `projects_clone`, `projects_found`, `projects_import`, `projects_remove`, `sync_project`
 - **Agent & review control**: `start_agent` (`project`, `harness` and `model` required; optional `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
 - **Files & changes** (read-only, by `session` or `project`): `work_diff`, `list_files`, `read_file`
 - **Multi-session events**: `read_events`, `wait_for_event`

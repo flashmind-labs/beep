@@ -1209,6 +1209,12 @@ impl Companion {
         crate::desktop::projects_import(&self.inner.mesh, projects, machines).await
     }
 
+    /// Has Beep forget a project and stop syncing it (`projects_remove`). Its files stay on
+    /// every machine, and so does its Git repository.
+    pub async fn projects_remove(&self, project: &str) -> Result<Value> {
+        crate::desktop::projects_remove(&self.inner.mesh, project).await
+    }
+
     /// Reads Beep settings and their key descriptions from the mesh (`beep_settings` `get`).
     pub fn settings_get(&self, key: Option<&str>) -> Result<Value> {
         crate::desktop::settings_get(&self.inner.mesh, key)

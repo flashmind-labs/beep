@@ -263,7 +263,7 @@ async fn a_companion_is_refused_controller_admin_and_team_tools() {
     }
 
     // `join_team` smuggled inside `Tool::Projects` is refused for companions, while
-    // safe project actions (`hosts`, `create`, `clone`, `found`, `import`) reach `project_tools`.
+    // safe project actions (`hosts`, `create`, `clone`, `found`, `import`, `remove`) reach `project_tools`.
     let join_smuggle = Request {
         session: SessionId::from("companion"),
         tool: Tool::Projects,

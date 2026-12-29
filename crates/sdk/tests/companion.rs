@@ -926,6 +926,7 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
                     json!([{ "project": "org/found-app", "remote": "https://example.test/org/found-app.git" }])
                 }
                 "import" => json!({ "imported": parsed["projects"], "skipped": [], "failed": [] }),
+                "remove" => json!({ "removed": parsed["project"] }),
                 other => {
                     let text = format!("unexpected action {other}");
                     return Box::pin(async move { ToolReply::Done { text, failed: true } });
@@ -1100,7 +1101,13 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         .projects_import(vec!["org/found-app".into()], Vec::new())
         .await
         .expect_err("an import names its machines");
-    assert_eq!(fake_tools.project_calls.lock().unwrap().len(), 5);
+
+    let removed = companion
+        .projects_remove("org/found-app")
+        .await
+        .expect("projects_remove");
+    assert_eq!(removed["removed"], "org/found-app");
+    assert_eq!(fake_tools.project_calls.lock().unwrap().len(), 6);
 
     // 2. Settings `get` reads replicated mesh settings; `set` validates locally and writes via Desktop.
     let got = companion

@@ -361,6 +361,32 @@ async fn tool(browser: &Browser, token: &str, name: &str, args: Value) -> (bool,
 }
 
 #[tokio::test]
+async fn an_assistant_removes_a_project_and_leaves_its_files() {
+    let mut web = Web::start().await;
+    let token = web.assistant("control").await;
+    let (_, machines) = tool(&web.browser, &token, "list_machines", json!({})).await;
+    let machines: Vec<Value> = serde_json::from_str(&machines).expect("JSON");
+    let id = &named(&machines, NAME).expect("the web")["id"];
+    let create = json!({ "name": "notes", "repository": null, "machineIds": [id] });
+    let created = web.call("create_project", create).await.expect("created");
+
+    let remove = json!({ "project": created["project"] });
+    let (failed, removed) = tool(&web.browser, &token, "projects_remove", remove.clone()).await;
+    assert!(!failed, "{removed}");
+    // The assistant's copy of the mesh hears of it a moment later.
+    timeout(LIMIT, async {
+        let list = || tool(&web.browser, &token, "list_projects", json!({}));
+        while list().await != (false, "[]".to_owned()) {}
+    })
+    .await
+    .expect("the project leaves the list");
+    assert!(web.folders.root.path().join("home/notes/.git").exists());
+
+    let (failed, why) = tool(&web.browser, &token, "projects_remove", remove).await;
+    assert!(failed && why.contains("There is no project"), "{why}");
+}
+
+#[tokio::test]
 async fn an_assistant_uses_the_mesh_as_far_as_it_was_allowed() {
     let desktop = Desktop::new().await;
     let mut web = Web::start().await;

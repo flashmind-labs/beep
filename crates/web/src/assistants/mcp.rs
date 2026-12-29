@@ -121,7 +121,9 @@ fn next_step(error: &str) -> Option<&'static str> {
 fn goes_on(tool: &str) -> Option<&'static str> {
     match tool {
         "sync_project" | "add_project_to_machine" => Some("project_status"),
-        "projects_create" | "projects_clone" | "projects_import" => Some("list_projects"),
+        "projects_create" | "projects_clone" | "projects_import" | "projects_remove" => {
+            Some("list_projects")
+        }
         "send_files" => Some("remote_run, listing the folder they go to,"),
         _ => None,
     }

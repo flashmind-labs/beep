@@ -1169,6 +1169,21 @@ async fn call_tool(tools: &Tools, name: &str, args: Value) -> Value {
                 Err(err) => err_result(err),
             }
         }
+        "projects_remove" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                project: String,
+            }
+            let Args { project } = match parse_args(args) {
+                Ok(parsed) => parsed,
+                Err(reply) => return reply,
+            };
+            match companion.projects_remove(&project).await {
+                Ok(removed) => json_result(&removed),
+                Err(err) => err_result(err),
+            }
+        }
         "harness_info" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -2507,6 +2522,19 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
                 "properties": {
                     "projects": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     "machines": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Machines to have it on, by name in list_machines. Ask the user when it is not clear which" }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "projects_remove",
+            Class::Control,
+            "Remove a project from Beep: Beep forgets it on every machine and stops syncing it. Its files and its Git repository stay. Ask the user first, unless they asked for it.",
+            json!({
+                "type": "object",
+                "required": ["project"],
+                "properties": {
+                    "project": { "type": "string", "description": "Its exact name in list_projects, such as owner/name" }
                 },
                 "additionalProperties": false
             }),
