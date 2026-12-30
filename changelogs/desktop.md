@@ -7,6 +7,21 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.44] - 2026-12-30
+
+### Changed
+
+- Desktop, phone and web: Type `@` in the composer to mention models across all harnesses on the machine, files, and other chats in one sectioned menu (`Models`, `Files`, `Chats`) with multi-word search (#1927).
+- Desktop, phone and web: `@` replaces the `#` chat trigger so `#` stays free for issue numbers, CSS selectors, and Markdown headings (#1927).
+- Desktop, phone and web: Picked `@` mentions highlight and edit as atomic tags in the composer and stay highlighted and clickable in sent messages (#1927).
+- Desktop, phone and web: Keep running tool progress groups collapsed by default in main chats so only the summary header and active step row show, and replace the bottom arrow button under expanded groups with a quiet inline `Hide steps` control (#1928).
+- Desktop, phone and web: Use native system monospace fonts (`ui-monospace`, `SF Mono`) by default for commands, inline code, and monospace chrome across skins except `classic` (#1928).
+
+### Fixed
+
+- Desktop: collapsing a turn's step summary ("Worked for ...") keeps all agent messages in that turn visible and hides only tool calls and thoughts (#1926).
+- Desktop: Pictures attached to a message show as images again in reopened and older chats, not as file names.
+
 ## [0.11.43] - 2026-12-30
 
 ### Added

@@ -2,6 +2,18 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.28] - 2026-12-30
+
+### Changed
+
+- Node: Coding agents recognize `beep://model/<harness>/<model>` mentions from the `@` menu so they pass exact harness and model IDs directly to `review` and `start_agent` without calling `harness_info`, and session auto-titles strip `beep://` mention URLs (#1927).
+
+### Fixed
+
+- Node: finished turns keep all agent messages outside step folds (#1926).
+- Node: Coding sessions on macOS, Linux, and Windows use the saved GitHub account for their repository when available and receive all saved GitHub account tokens (#1929).
+- Node: Antigravity, Codex and pi chats read from their own files keep the pictures sent with each message.
+
 ## [0.9.27] - 2026-12-30
 
 ### Added
