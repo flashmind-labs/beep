@@ -65,7 +65,8 @@ export function UsageChart({ lines, days, range, now, colorOf, by, onZoom }: {
   const x = (i: number) => LEFT + gap * i, y = (tokens: number) => floor - tall * tokens / (step * STEPS);
   const paths = values.map(points => curve(points.map(y), LEFT, gap));
   const every = TICK_HOURS.find(every => every >= size && every / size * gap >= TICK_GAP) ?? 168;
-  const ticks = Array.from({ length: count }, (_, i) => range.from + i * size).filter(hour => hour % every === 0);
+  const firstTick = Math.ceil(range.from / every) * every;
+  const ticks = Array.from({ length: Math.max(0, Math.ceil((range.to - firstTick) / every)) }, (_, i) => firstTick + i * every);
   const hoursOf = (from: number, to: number) => ({ from: range.from + from * size, to: Math.min(range.to, range.from + (to + 1) * size) });
 
   const near = (clientX: number) => {

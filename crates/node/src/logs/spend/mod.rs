@@ -1,5 +1,6 @@
 //! What the agents' logs say sessions spent: one reader for each agent's
-//! log (`scan`), the prices (`billing`) and the ledger of what was read.
+//! log (`scan`), the prices (`billing`) and the record of what was spent
+//! (`store`).
 
 use crate::logs::prices::Tokens;
 use beep_proto::{SessionId, node::usage::Billing};
@@ -12,6 +13,7 @@ pub(crate) mod databases;
 pub(crate) mod ledger;
 mod pi;
 pub(crate) mod scan;
+pub(crate) mod store;
 
 pub(crate) use pi::session_cost as pi_session_cost;
 pub(crate) use scan::Roots;

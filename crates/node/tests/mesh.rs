@@ -38,6 +38,7 @@ use beep_proto::{
         EnvSecret,
         mesh_state::{Credential, Place, SessionMove, StateValue, SyncSpec},
         sync::{PROTOCOL as SYNC, Reply as SyncReply, Request as SyncRequest},
+        usage::SpendCursor,
     },
 };
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
@@ -3136,4 +3137,77 @@ mod topic_streams {
             }
         }
     }
+}
+
+/// The next report on a usage stream: its session, tokens and place.
+async fn next_spend(usage: &mut Stream) -> (String, u64, SpendCursor) {
+    loop {
+        if let SessionsReply::SessionSpend { usage, at } = sessions_reply(usage).await {
+            let tokens = usage.hours.iter().map(|hour| hour.tokens()).sum();
+            return (
+                usage.session.to_string(),
+                tokens,
+                at.expect("the node keeps a record"),
+            );
+        }
+    }
+}
+
+async fn follow_usage(conn: &Link, after: SpendCursor) -> Stream {
+    let mut usage = ready(conn, SESSIONS_PROTOCOL).await;
+    usage
+        .tx
+        .send(&SessionsRequest::FollowUsage {
+            history: true,
+            after: Some(after),
+        })
+        .await
+        .expect("the node takes it");
+    usage
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_outlives_the_logs_and_goes_on_from_where_the_caller_was() {
+    let desktop = desktop().await;
+    let node = Node::start(Config::default()).await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let project = node.home.path().join(".claude/projects/-srv-widget");
+    fs::create_dir_all(&project).expect("a project folder");
+    let turn = |session: &str, message: &str, tokens: u64| {
+        let line = json!({
+            "type": "assistant", "sessionId": session, "cwd": "/srv/widget",
+            "timestamp": "2026-03-06T09:10:00.000Z", "requestId": message,
+            "message": { "id": message, "model": "claude-opus-5-6", "usage": { "input_tokens": tokens, "output_tokens": 0 } },
+        });
+        format!("{line}\n")
+    };
+    let (gone, kept) = (project.join("s1.jsonl"), project.join("s2.jsonl"));
+    fs::write(&gone, turn("s1", "m1", 100)).expect("a log");
+    fs::write(&kept, turn("s2", "m2", 20)).expect("a log");
+
+    let conn = desktop.reach(node.id).await;
+    let mut usage = follow_usage(&conn, SpendCursor::default()).await;
+    let first = next_spend(&mut usage).await;
+    let last = next_spend(&mut usage).await;
+    let mut seen = [(first.0, first.1), (last.0, last.1)];
+    seen.sort();
+    assert_eq!(seen, [("s1".to_owned(), 100), ("s2".to_owned(), 20)]);
+
+    let id = node.id;
+    let link = desktop.mesh.peer(id).expect("a link");
+    let stopped = node.stop().await;
+    // Now, rather than once the dead process is given up on.
+    link.close(0u32.into(), b"stopped");
+    fs::remove_file(&gone).expect("the agent deletes a log");
+    fs::write(&kept, turn("s2", "m2", 20) + &turn("s2", "m3", 5)).expect("a log");
+    let _node = stopped.start().await;
+    let conn = desktop.reach(id).await;
+    let mut usage = follow_usage(&conn, last.2).await;
+    let next = next_spend(&mut usage).await;
+    assert_eq!((next.0.as_str(), next.1), ("s2", 25));
+    // Another caller still hears of the session whose log is gone.
+    let mut usage = follow_usage(&conn, SpendCursor::default()).await;
+    let old = next_spend(&mut usage).await;
+    assert_eq!((old.0.as_str(), old.1), ("s1", 100));
 }

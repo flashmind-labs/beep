@@ -17,7 +17,7 @@ use beep_proto::{
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
-/// The most rows one database gives in a pass.
+/// The most rows read of one database.
 const MAX_ROWS: i64 = 50_000;
 
 /// Each assistant message's `message.data`: `modelID`, `tokens` (`input`
@@ -33,9 +33,10 @@ const OPENCODE: &str = "SELECT m.session_id, s.directory, (m.time_created / 3600
         SUM(COALESCE(json_extract(m.data, '$.cost'), 0)),
         COALESCE(json_extract(m.data, '$.providerID'), '')
      FROM message m JOIN session s ON s.id = m.session_id
-     WHERE m.time_created >= ?1 AND json_extract(m.data, '$.role') = 'assistant'
+     WHERE json_extract(m.data, '$.role') = 'assistant'
      GROUP BY 1, 2, 3, 4, 10
-     LIMIT ?2";
+     ORDER BY 1
+     LIMIT ?1";
 
 /// Each session's totals, `session_meta.total_usage` (`input_tokens`
 /// counting cached input, `total_cost` a decimal string), with the
@@ -45,8 +46,7 @@ const FLSH: &str = "SELECT m.chat_key, m.working_dir, COALESCE(m.model, ''), m.t
         (SELECT MIN(s.created_at) FROM sessions s WHERE s.chat_key = m.chat_key)
      FROM session_meta m
      WHERE m.total_usage IS NOT NULL AND m.working_dir IS NOT NULL AND m.working_dir != ''
-       AND last >= ?1
-     LIMIT ?2";
+     LIMIT ?1";
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -62,24 +62,25 @@ fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// What each OpenCode session in `database` spent from `since` (Unix
-/// seconds) on, by session.
+/// What each OpenCode session in `database` spent, by session.
 pub(crate) fn opencode(
     database: &Path,
-    since: u64,
     accounts: &mut Accounts,
 ) -> rusqlite::Result<BTreeMap<SessionId, Part>> {
     let conn = open_database(database)?;
     let mut statement = conn.prepare(OPENCODE)?;
-    let since_ms = i64::try_from(since.saturating_mul(1000)).unwrap_or(i64::MAX);
-    let mut rows = statement.query([since_ms, MAX_ROWS])?;
+    let mut rows = statement.query([MAX_ROWS])?;
     let mut parts: BTreeMap<SessionId, Part> = BTreeMap::new();
+    let mut read = 0;
+    let mut last = None;
 
     while let Some(row) = rows.next()? {
+        read += 1;
         let session = Into::<SessionId>::into(row.get::<_, String>(0)?);
         let cwd: String = row.get(1)?;
         let hour = count(row.get(2)?);
         let model: String = row.get(3)?;
+        last = Some(session.clone());
         let tokens = Tokens {
             input: count(row.get(4)?),
             output: count(row.get(5)?),
@@ -117,21 +118,30 @@ pub(crate) fn opencode(
             .add(&model, &tokens, Some(cost));
     }
 
+    // The last session's rows may go on past the bound: a part of it would
+    // replace the whole that was kept.
+    if read == MAX_ROWS
+        && let Some(last) = last
+    {
+        log::warn!(
+            "OpenCode usage cut at its row bound; path={}",
+            database.display()
+        );
+        parts.remove(&last);
+    }
+
     Ok(parts)
 }
 
-/// What each flsh session in `database` active from `since` (Unix
-/// seconds) on spent, by session. A database from before flsh kept usage
-/// has no `total_usage` and fails.
+/// What each flsh session in `database` spent, by session. A database from
+/// before flsh kept usage has no `total_usage` and fails.
 pub(crate) fn flsh(
     database: &Path,
-    since: u64,
     accounts: &mut Accounts,
 ) -> rusqlite::Result<BTreeMap<SessionId, Part>> {
     let conn = open_database(database)?;
     let mut statement = conn.prepare(FLSH)?;
-    let since = i64::try_from(since).unwrap_or(i64::MAX);
-    let mut rows = statement.query([since, MAX_ROWS])?;
+    let mut rows = statement.query([MAX_ROWS])?;
     let mut parts: BTreeMap<SessionId, Part> = BTreeMap::new();
 
     while let Some(row) = rows.next()? {

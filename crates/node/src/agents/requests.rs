@@ -4,7 +4,6 @@ use super::{
     Agents, AlertHub,
     limits::{MAX_IMAGE, PLAN_EVERY, PLAN_REFRESH_GAP},
     media_file, reach,
-    spend::Reports,
     transcripts::Transcripts,
     transcripts::ending_at,
     uploads, work_folder, worktrees,
@@ -15,6 +14,7 @@ use anyhow::{Context, Result};
 use beep_mesh::machine::thumb::{Picture, thumb_of};
 use beep_proto::SessionId;
 use beep_proto::media_mime;
+use beep_proto::node::usage::SpendCursor;
 use beep_proto::node::{
     LinkRx, LinkTx,
     agent::{self, Detail, DiffAsk, SessionsReply, SessionsRequest},
@@ -314,7 +314,7 @@ pub async fn serve_sessions(
                 }))
                 .await;
         }
-        SessionsRequest::FollowUsage { history } => {
+        SessionsRequest::FollowUsage { history, after } => {
             return trace
                 .stream(send_usage(
                     tx,
@@ -322,6 +322,7 @@ pub async fn serve_sessions(
                     &agents.usage,
                     &agents.bridge,
                     history,
+                    after,
                     caller,
                 ))
                 .await;
@@ -1133,13 +1134,16 @@ async fn send_alerts<T: Clone>(
 /// usage, reading the plans every `PLAN_EVERY` for all such streams, after
 /// each finished turn and when the caller asks, until the caller closes the
 /// stream. With `history`, also what sessions
-/// spent as the agents' logs tell it, read for all such streams together.
+/// spent as the agents' logs tell it, read for all such streams together:
+/// the sessions that changed after `after`, or without it those of the last
+/// weeks, then each one again as it changes.
 async fn send_usage(
     mut tx: LinkTx,
     mut rx: LinkRx,
     usage: &Arc<Usage>,
     bridge: &Arc<EventBridge>,
     history: bool,
+    after: Option<SpendCursor>,
     caller: EndpointId,
 ) -> Result<()> {
     let turns = usage.hub.turns.follow(caller);
@@ -1193,8 +1197,8 @@ async fn send_usage(
     });
     // When this stream last asked for a read, which runs beside it.
     let mut last_read: Option<Instant> = None;
-    // The node's one scan of the logs runs while this stream holds it. The
-    // reports so far go out at once, the later ones as the scan changes them.
+    // The node's one scan of the logs runs while this stream holds it. What
+    // the record has goes out at once, the rest as the scan changes it.
     let (_scan, mut spend) = match history {
         true => {
             let (scan, mut spend) = usage.spend.follow(bridge.log_changes().await?);
@@ -1203,7 +1207,9 @@ async fn send_usage(
         }
         false => (None, None),
     };
-    let mut told = Reports::new();
+    // A caller that keeps nothing hears of the last weeks only.
+    let recent = after.is_none();
+    let mut reported = after;
     let mut spend_primed = false;
 
     loop {
@@ -1220,21 +1226,36 @@ async fn send_usage(
                 }
                 sent = now;
             }
-            Some(now) = async {
+            Some(()) = async {
                 match spend.as_mut() {
                     Some(spend) => {
                         spend.changed().await.ok()?;
-                        Some(watched::read_and_update(spend, Clone::clone))
+                        Some(())
                     }
                     None => std::future::pending().await,
                 }
             } => {
                 let mut changed = false;
-                for (_, report) in now.iter().filter(|(of, report)| told.get(*of) != Some(*report)) {
-                    tx.send(&SessionsReply::SessionSpend { usage: report.clone() }).await?;
-                    changed = true;
+
+                loop {
+                    let spend = usage.spend.clone();
+                    let from = reported.clone();
+                    let batch = spawn_blocking(move || spend.reports(from.as_ref(), recent)).await?;
+                    let batch = batch.unwrap_or_else(|e| {
+                        log::warn!("agent usage not read; error={e:#}");
+                        Vec::new()
+                    });
+
+                    if batch.is_empty() {
+                        break;
+                    }
+
+                    for (at, report) in batch {
+                        reported = Some(at.clone());
+                        tx.send(&SessionsReply::SessionSpend { usage: report, at: Some(at) }).await?;
+                        changed = true;
+                    }
                 }
-                told = now;
 
                 if spend_primed && changed {
                     usage.hub.note_activity();

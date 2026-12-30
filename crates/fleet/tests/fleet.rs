@@ -941,6 +941,22 @@ async fn usage_sums_every_machine_and_keeps_it() {
     .expect("it asks in time")
     .expect("the machine is there");
     following.abort();
+
+    // The same computer paired again, with a new key, sends its sessions again: they count once.
+    f.studio
+        .mesh
+        .remove(second.id)
+        .await
+        .expect("it is removed");
+    let again = join(&f.studio, DeviceKind::Node, "mac-box").await;
+    until(&f.studio.mesh, |m| online(m, again.id)).await;
+    let newer = Arc::new(FakeNode {
+        usage: vec![spend("b", 2.0, 50, None), spend("c", 0.5, 5, None)],
+        ..FakeNode::default()
+    });
+    let once = |report: &SpendReport| report.today.metered_tokens == 155;
+    let bill = usage_until(&session(&[(&f.build, &build), (&again, &newer)]), once).await;
+    assert_eq!(bill.historical.len(), 3);
 }
 
 #[tokio::test]

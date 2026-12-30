@@ -18,7 +18,7 @@ use prost::Message;
 use rusqlite::OptionalExtension;
 use std::{collections::BTreeMap, path::Path};
 
-/// The most model requests one conversation gives in a pass.
+/// The most model requests read of one conversation.
 const MAX_ROWS: i64 = 50_000;
 
 const GENERATIONS: &str = "SELECT data FROM gen_metadata ORDER BY idx LIMIT ?1 OFFSET ?2";
@@ -31,12 +31,10 @@ pub(crate) fn requests(database: &Path) -> rusqlite::Result<u64> {
     Ok(u64::try_from(count).unwrap_or(0))
 }
 
-/// What the conversation in `database` spent from `since` (Unix seconds) on,
-/// under its root session: the file's name, or the session that started it.
+/// What the conversation in `database` spent, under its root session: the file's name, or the session that started it.
 /// The first `skipped` model requests were counted elsewhere.
 pub(crate) fn conversation(
     database: &Path,
-    since: u64,
     skipped: u64,
     accounts: &mut Accounts,
 ) -> rusqlite::Result<BTreeMap<SessionId, Part>> {
@@ -92,10 +90,6 @@ pub(crate) fn conversation(
         let Ok(at) = u64::try_from(at) else {
             continue;
         };
-
-        if at < since {
-            continue;
-        }
 
         let session = request
             .label("root_cascade_id")

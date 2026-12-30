@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { agentLabel } from "../../stores/project/projects-state.ts";
-import { allHours, cellsIn, chartLines, dailyRows, filterOptions, hasUsage, hourNow, hoursName, NO_FILTER, NO_PROJECT, planName, resetName, REST, settleFilter, shares, spanDays, spanName, tightest, windowName, windowUsed, WARN_USED, type PlanLimits, type UsageShare, type UsageSpan, type UsageSplit, type UsageView } from "../../stores/center/usage-state.ts";
+import { allHours, cellsIn, chartLines, dailyRows, filterOptions, hourNow, hoursName, NO_FILTER, NO_PROJECT, planName, resetName, REST, settleFilter, shares, spanDays, spanName, tightest, windowName, windowUsed, WARN_USED, type PlanLimits, type UsageShare, type UsageSpan, type UsageSplit, type UsageView } from "../../stores/center/usage-state.ts";
 import { readPeriod, readUsage, usagePage, usagePeriod, usageReport, type UsageTab } from "../../stores/center/usage-store.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
@@ -30,7 +30,7 @@ export function UsagePage() {
   const { view, loaded, error } = useStore(usageReport), tab = useStore(usagePage, page => page.tab);
   useEffect(() => { void readUsage(true); }, []);
 
-  if (!hasUsage(view)) return <EmptyPanel spin={!loaded && !error} error={!!error} text={error ? `Could not read the usage: ${error}` : loaded ? "Nothing used yet. What your coding agents use shows here." : "Reading usage…"} />;
+  if (!view) return <EmptyPanel spin={!loaded && !error} error={!!error} text={error ? `Could not read the usage: ${error}` : loaded ? "Nothing used yet. What your coding agents use shows here." : "Reading usage…"} />;
   return <div className="us-page">{tab === "limits"
     ? <LimitsTab view={view} />
     : <UsageTabView view={view} />}</div>;
@@ -63,7 +63,7 @@ function lineColors(lines: UsageShare[], by: UsageSplit, order: readonly string[
 
 /// The period shown, with the way to those before it, or the hours of it picked in the chart.
 function PeriodPicker({ today }: { today: string }) {
-  const { span, back, zoom } = useStore(usagePage), days = spanDays(span, back, today);
+  const { span, back, zoom: held } = useStore(usagePage), days = spanDays(span, back, today), zoom = held?.first === days.first ? held : null;
   const go = (back: number) => usagePage.setState({ back });
 
   return <div className="us-period">
@@ -90,7 +90,7 @@ function UsageTabView({ view }: { view: UsageView }) {
   if (!period) return <><div className="us-bar"><PeriodPicker today={view.clock.day} /></div><EmptyPanel spin={!error} error={!!error} text={error ? `Could not read the usage: ${error}` : "Reading usage…"} /></>;
 
   // While another period is read, the one before it still shows, whole.
-  const { days, cells: whole } = period, picked = days.first === first && days.last === last ? zoom : null, range = picked ?? allHours(days);
+  const { days, cells: whole } = period, picked = days.first === first && zoom?.first === first ? zoom : null, range = picked ?? allHours(days);
   const cells = picked ? cellsIn(whole, picked) : whole;
   const filter = settleFilter(whole, wanted), { agents, projects } = filterOptions(whole, filter), narrowed = filter.agent !== null || filter.project !== null;
   const all = shares(cells, split, filter), lines = chartLines(all), order = shares(whole, split, NO_FILTER).map(share => share.key);
@@ -118,7 +118,7 @@ function UsageTabView({ view }: { view: UsageView }) {
       ? <EmptyPanel text={narrowed ? "Nothing used with this filter." : "Nothing used in this period."} />
       : <>
         <section>
-          <UsageChart lines={lines} days={days} range={range} now={hourNow(days, view.clock)} colorOf={colorOf} by={splitName.toLowerCase()} onZoom={zoom => usagePage.setState({ zoom })} /></section>
+          <UsageChart lines={lines} days={days} range={range} now={hourNow(days, view.clock)} colorOf={colorOf} by={splitName.toLowerCase()} onZoom={range => usagePage.setState({ zoom: range && { ...range, first: days.first } })} /></section>
         <section><h5>By {splitName.toLowerCase()}</h5>
           <table className="us-table us-shares" aria-label={`By ${splitName.toLowerCase()}`}>
             <thead><tr><th scope="col">{splitName}</th><th scope="col" className="num">Share</th><th scope="col" className="num">Spend</th><th scope="col" className="num">Tokens</th></tr></thead>

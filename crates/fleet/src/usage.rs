@@ -12,12 +12,14 @@ use crate::{
 use beep_mesh::{Mesh, MeshError, RETRY};
 use beep_projects::imports::records::{ImportRow, imported_project_of};
 use beep_proto::{
-    AccountName, AgentSlug, AgentTokens, HarnessBill, ModelId, ModelSpend, PlanLimits, ProjectBill,
-    SpendCell, SpendHour, SpendPeriod, SpendReport, UsageTableRow,
+    AgentSlug, AgentTokens, HarnessBill, ModelId, ModelSpend, ProjectBill, SpendCell, SpendHour,
+    SpendPeriod, SpendReport, UsageTableRow,
     node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
     watched,
 };
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Timelike};
+use chrono::{
+    DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeDelta, TimeZone, Timelike,
+};
 use iroh::EndpointId;
 use std::{
     cmp::Ordering,
@@ -163,7 +165,14 @@ async fn stream_machine(
                         }
                     }
                     SessionsReply::SessionSpend { usage, at } => {
-                        let absorb = move |store: &UsageStore| store.absorb(id, &usage, at.as_ref());
+                        let members: Vec<EndpointId> = mesh
+                            .code_hosts()
+                            .into_iter()
+                            .map(|status| status.device.id)
+                            .collect();
+                        let absorb = move |store: &UsageStore| {
+                            store.absorb(id, &usage, at.as_ref(), &members)
+                        };
 
                         if store.run(absorb).await? {
                             dirty.notify_one();
@@ -222,12 +231,16 @@ fn periods(today: NaiveDate) -> (NaiveDate, NaiveDate, NaiveDate) {
     (today, monday, first)
 }
 
+/// The first moment of `day` here: past midnight where the clock skips it.
 fn start(day: NaiveDate) -> i64 {
-    let midnight = day.and_hms_opt(0, 0, 0).unwrap_or_default();
-    Local.from_local_datetime(&midnight).earliest().map_or_else(
-        || midnight.and_utc().timestamp(),
-        |at: DateTime<Local>| at.timestamp(),
-    )
+    let midnight = day.and_time(NaiveTime::MIN);
+    (0..3)
+        .find_map(|hours| {
+            Local
+                .from_local_datetime(&(midnight + TimeDelta::hours(hours)))
+                .earliest()
+        })
+        .map_or_else(|| midnight.and_utc().timestamp(), |at| at.timestamp())
 }
 
 fn signed(at: u64) -> i64 {
@@ -349,37 +362,6 @@ fn daily_rows(rows: &[&Row]) -> Vec<UsageTableRow> {
             },
         )
         .collect()
-}
-
-/// The freshest report of each agent's account: Claude Code, then Codex, then the others, each
-/// default account before its named ones.
-pub(crate) fn freshest(plans: impl IntoIterator<Item = PlanLimits>) -> Vec<PlanLimits> {
-    let mut by_agent: BTreeMap<(AgentSlug, Option<AccountName>), PlanLimits> = BTreeMap::new();
-
-    for plan in plans {
-        let key = (plan.agent.clone(), plan.account.clone());
-
-        if by_agent
-            .get(&key)
-            .is_none_or(|held| plan.as_of >= held.as_of)
-        {
-            by_agent.insert(key, plan);
-        }
-    }
-
-    let rank = |agent: &AgentSlug| match agent {
-        a if *a == AgentSlug::CLAUDE => 0,
-        a if *a == AgentSlug::CODEX => 1,
-        _ => 2,
-    };
-    let mut plans: Vec<PlanLimits> = by_agent.into_values().collect();
-    plans.sort_by(|a, b| {
-        rank(&a.agent)
-            .cmp(&rank(&b.agent))
-            .then_with(|| a.agent.cmp(&b.agent))
-            .then_with(|| a.account.cmp(&b.account))
-    });
-    plans
 }
 
 fn cmp_cost(a: f64, b: f64) -> Ordering {

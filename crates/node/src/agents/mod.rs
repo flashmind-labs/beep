@@ -313,7 +313,7 @@ impl Agents {
             sessions: sessions.clone(),
             occupancy: parts.occupancy.clone(),
             mesh,
-            node_dir,
+            node_dir: node_dir.clone(),
         });
 
         let listings = Arc::new(listings::Listings {
@@ -381,7 +381,7 @@ impl Agents {
             family.clone(),
         ));
 
-        let usage = Arc::new(usage::Usage::new(catalog.clone()));
+        let usage = Arc::new(usage::Usage::new(catalog.clone(), node_dir.as_deref()));
         let alerts = Arc::<AlertHub>::default();
         let checkouts = Arc::<checkouts::Checkouts>::default();
         let starter = Arc::new(running::Starter {

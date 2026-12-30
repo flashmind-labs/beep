@@ -2,15 +2,16 @@
 //! machine sends only what changed since the cursor kept here, a machine that is offline still
 //! counts, and any period reads without asking one.
 
-use crate::{error::FleetError, usage::freshest};
+use crate::error::FleetError;
 use anyhow::{Context, Result, ensure};
 use beep_proto::{
-    AgentSlug, ModelId, PlanLimits, PlanWindow, SessionId,
+    AccountName, AgentSlug, ModelId, PlanLimits, PlanWindow, SessionId,
     node::usage::{Billing, HistoricalSpend, PlanUsage, SessionSpend, SpendCursor},
 };
 use iroh::EndpointId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, UNIX_EPOCH},
@@ -127,11 +128,13 @@ impl UsageStore {
 
     /// Takes in a report, which replaces the session's hours from `since` on. Whether it changed
     /// anything: a node from before it kept a record sends all of its reports on every stream.
+    /// `members` are the machines of the mesh.
     pub(crate) fn absorb(
         &self,
         machine: EndpointId,
         usage: &SessionSpend,
         at: Option<&SpendCursor>,
+        members: &[EndpointId],
     ) -> Result<bool> {
         let machine = machine.to_string();
         let mut db = self.db();
@@ -147,6 +150,7 @@ impl UsageStore {
 
         if changed {
             replace(&tx, key, since, usage)?;
+            drop_copies(&tx, usage, members)?;
         }
 
         tx.commit()?;
@@ -390,6 +394,52 @@ fn replace(tx: &Transaction<'_>, key: i64, since: i64, usage: &SessionSpend) -> 
     Ok(())
 }
 
+/// Drops the hours of `usage` held of the same session on a machine that left the mesh: the same
+/// computer, paired again with a new key, read its logs again. A session that moved from a machine
+/// that left keeps what it spent there, which the report does not have.
+fn drop_copies(tx: &Transaction<'_>, usage: &SessionSpend, members: &[EndpointId]) -> Result<()> {
+    let members: Vec<String> = members.iter().map(ToString::to_string).collect();
+    let left: Vec<i64> = tx
+        .prepare("SELECT key, machine FROM session WHERE agent = ?1 AND id = ?2")?
+        .query_map([usage.agent.as_ref(), usage.session.as_ref()], |row| {
+            Ok((row.get(0)?, row.get::<_, String>(1)?))
+        })?
+        .filter_map(|row| match row {
+            Ok((_, machine)) if members.contains(&machine) => None,
+            row => Some(row.map(|(key, _)| key)),
+        })
+        .collect::<rusqlite::Result<_>>()?;
+
+    for key in left {
+        for hour in &usage.hours {
+            tx.execute(
+                "DELETE FROM spent WHERE session = ?1 AND hour = ?2 AND model = ?3
+                     AND billing = ?4 AND tokens <= ?5",
+                params![
+                    key,
+                    signed(hour.hour)?,
+                    hour.model.as_ref(),
+                    hour.billing.as_ref(),
+                    signed(hour.tokens())?
+                ],
+            )?;
+        }
+
+        for total in &usage.historical {
+            tx.execute(
+                "DELETE FROM undated WHERE session = ?1 AND first IS ?2 AND last IS ?3",
+                params![
+                    key,
+                    total.first.map(signed).transpose()?,
+                    total.last.map(signed).transpose()?
+                ],
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 /// The first three columns of a row: machine, agent and folder.
 fn ran(row: &rusqlite::Row<'_>) -> Result<Ran> {
     Ok(Ran {
@@ -436,6 +486,37 @@ fn plan_limits(machine: &str, plan: &PlanUsage) -> Option<PlanLimits> {
         credits: plan.credits.clone(),
         account: plan.account.clone(),
     })
+}
+
+/// The freshest report of each agent's account: Claude Code, then Codex, then the others, each
+/// default account before its named ones.
+fn freshest(plans: impl IntoIterator<Item = PlanLimits>) -> Vec<PlanLimits> {
+    let mut by_agent: BTreeMap<(AgentSlug, Option<AccountName>), PlanLimits> = BTreeMap::new();
+
+    for plan in plans {
+        let key = (plan.agent.clone(), plan.account.clone());
+
+        if by_agent
+            .get(&key)
+            .is_none_or(|held| plan.as_of >= held.as_of)
+        {
+            by_agent.insert(key, plan);
+        }
+    }
+
+    let rank = |agent: &AgentSlug| match agent {
+        a if *a == AgentSlug::CLAUDE => 0,
+        a if *a == AgentSlug::CODEX => 1,
+        _ => 2,
+    };
+    let mut plans: Vec<PlanLimits> = by_agent.into_values().collect();
+    plans.sort_by(|a, b| {
+        rank(&a.agent)
+            .cmp(&rank(&b.agent))
+            .then_with(|| a.agent.cmp(&b.agent))
+            .then_with(|| a.account.cmp(&b.account))
+    });
+    plans
 }
 
 /// Whether two plan lists carry the same visible values (ignoring read timestamps).

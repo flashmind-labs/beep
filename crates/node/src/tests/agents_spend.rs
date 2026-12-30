@@ -4,9 +4,6 @@ use super::*;
 use crate::logs::spend::billing;
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
-/// 2026-11-03T09:00:00Z.
-const NOW: u64 = 1_793_696_400;
-
 fn claude_line(session: &str, message: &str, at: &str, input: u64) -> String {
     format!(
         "{{\"type\":\"assistant\",\"sessionId\":\"{session}\",\"cwd\":\"/srv/project\",\"timestamp\":\"{at}\",\"requestId\":\"req_{message}\",\"message\":{{\"id\":\"{message}\",\"model\":\"claude-opus-5\",\"usage\":{{\"input_tokens\":{input},\"output_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}}}}\n"
@@ -29,8 +26,19 @@ fn append(path: &Path, text: &str) {
 struct Fixture {
     _dir: tempfile::TempDir,
     roots: Roots,
-    ledger: PathBuf,
+    store: PathBuf,
+    old_ledger: PathBuf,
     claude_main: PathBuf,
+}
+
+impl Fixture {
+    fn spend(&self) -> Spend {
+        Spend::at(
+            self.roots.clone(),
+            self.store.clone(),
+            self.old_ledger.clone(),
+        )
+    }
 }
 
 /// Logs of Claude Code (a session and its subagent), Codex, pi and
@@ -78,9 +86,30 @@ fn fixture() -> Fixture {
             agy: None,
             accounts: billing::AccountFiles::default(),
         },
-        ledger: root.join("cache/agent-spend.json"),
+        store: root.join("node/spend.sqlite"),
+        old_ledger: root.join("cache/agent-spend.json"),
         claude_main,
         _dir: dir,
+    }
+}
+
+/// Reads the logs until none are left, then every session changed after
+/// `cursor`, which moves to the last one.
+fn heard(spend: &Spend, cursor: &mut Option<SpendCursor>) -> Vec<SessionSpend> {
+    while spend.pass().expect("a pass").more {}
+    let mut reports = Vec::new();
+
+    loop {
+        let batch = spend.reports(cursor.as_ref(), false).expect("reports");
+
+        if batch.is_empty() {
+            return reports;
+        }
+
+        for (at, report) in batch {
+            *cursor = Some(at);
+            reports.push(report);
+        }
     }
 }
 
@@ -98,29 +127,30 @@ fn cost(report: &SessionSpend) -> f64 {
 #[test]
 fn every_session_is_reported_once_and_again_only_when_it_changed() {
     let fixture = fixture();
-    let spend = Spend::at(fixture.roots.clone(), fixture.ledger.clone());
-    let mut heard = Heard::default();
-    let reports = spend.pass(NOW, &mut heard);
+    let spend = fixture.spend();
+    let mut cursor = None;
+    let reports = heard(&spend, &mut cursor);
     let sessions = by_session(&reports);
-    let names: Vec<(&str, &str)> = sessions
-        .values()
+    let mut names: Vec<(&str, &str)> = reports
+        .iter()
         .map(|report| (report.agent.as_ref(), report.session.as_ref()))
         .collect();
+    names.sort_unstable();
     assert_eq!(
         names,
         [
-            ("pi", "p1"),
             ("claude", "s1"),
+            ("codex", "t1"),
             ("opencode", "ses_a"),
             ("opencode", "ses_b"),
-            ("codex", "t1")
+            ("pi", "p1"),
         ]
     );
     // One copy of 1M input at $5, and the subagent's 0.2M.
     let claude = sessions["s1"];
     assert!((cost(claude) - 6.0).abs() < 1e-9, "{claude:?}");
     assert_eq!(claude.cwd, "/srv/project");
-    assert_eq!(claude.since, NOW - WINDOW_SECS);
+    assert_eq!(claude.since, 0);
     // The repeated count once, at $2 a million.
     let codex = sessions["t1"];
     assert!((cost(codex) - 2.0).abs() < 1e-9, "{codex:?}");
@@ -128,40 +158,79 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
     assert_eq!(codex.hours[0].model, "gpt-6.1-sol");
     assert_eq!(codex.hours[0].hour, 1_793_692_800);
     assert!((cost(sessions["p1"]) - 0.5).abs() < 1e-9);
-    // The newest first.
-    assert_eq!(reports[0].hours[0].hour, 1_793_692_800);
+    // However old.
+    assert!((cost(sessions["ses_b"]) - 9.25).abs() < 1e-9);
 
-    assert!(spend.pass(NOW, &mut heard).is_empty(), "nothing changed");
+    assert!(heard(&spend, &mut cursor).is_empty(), "nothing changed");
 
     append(
         &fixture.claude_main,
         &claude_line("s1", "m3", "2026-11-03T08:30:00.000Z", 1_000_000),
     );
-    let reports = spend.pass(NOW, &mut heard);
+    let reports = heard(&spend, &mut cursor);
     assert_eq!(reports.len(), 1);
     // The whole session, not just the new line: 1M + 0.2M + 1M at $5.
     assert!((cost(&reports[0]) - 11.0).abs() < 1e-9);
-    assert!(spend.pass(NOW, &mut heard).is_empty());
 
-    // A restart keeps what was read, and a stream after it hears every session.
-    let again = Spend::at(fixture.roots.clone(), fixture.ledger.clone());
-    let mut heard = Heard::default();
-    let first = again.pass(NOW, &mut heard);
-    assert!((cost(by_session(&first)["s1"]) - 11.0).abs() < 1e-9);
-    assert!(again.pass(NOW, &mut heard).is_empty());
+    // A restart keeps the record and what each caller heard of it.
+    let again = fixture.spend();
+    assert!(heard(&again, &mut cursor).is_empty());
+    let mut other = cursor.clone().map(|mut cursor| {
+        cursor.epoch = "another".into();
+        cursor
+    });
+    let all = heard(&again, &mut other);
+    assert_eq!(all.len(), 5, "another record's cursor starts over");
     append(
         &fixture.claude_main,
         &claude_line("s1", "m4", "2026-11-03T08:40:00.000Z", 1_000_000),
     );
-    let reports = again.pass(NOW, &mut heard);
+    let reports = heard(&again, &mut cursor);
     assert_eq!(reports.len(), 1);
     assert!((cost(&reports[0]) - 16.0).abs() < 1e-9);
 }
 
 #[test]
+fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
+    let fixture = fixture();
+    let projects = fixture.roots.claude.clone().expect("a claude root");
+
+    for n in 0..600 {
+        let session = format!("many{n}");
+        append(
+            &projects.join(format!("-srv-many/{session}.jsonl")),
+            &claude_line(&session, &session, "2026-11-03T08:10:00.000Z", 1_000_000),
+        );
+    }
+
+    let spend = fixture.spend();
+    assert!(spend.pass().expect("a pass").more, "a pass is bounded");
+    let mut cursor = None;
+    assert_eq!(heard(&spend, &mut cursor).len(), 605);
+
+    fs::remove_file(projects.join("-srv-many/many0.jsonl")).expect("deleted");
+    fs::create_dir_all(projects.join("-srv-moved")).expect("folders");
+    fs::rename(
+        projects.join("-srv-many/many1.jsonl"),
+        projects.join("-srv-moved/many1.jsonl"),
+    )
+    .expect("moved");
+    let again = fixture.spend();
+    assert!(heard(&again, &mut cursor).is_empty());
+    let all = heard(&again, &mut None);
+    assert_eq!(all.len(), 605);
+    let sessions = by_session(&all);
+
+    for session in ["many0", "many1"] {
+        let report = sessions[session];
+        assert!((cost(report) - 5.0).abs() < 1e-9, "{report:?}");
+    }
+}
+
+#[test]
 fn a_session_that_comes_back_keeps_what_it_spent_here_before() {
     let fixture = fixture();
-    let spend = Spend::at(fixture.roots.clone(), fixture.ledger.clone());
+    let spend = fixture.spend();
     let path = fixture
         .roots
         .claude
@@ -170,7 +239,7 @@ fn a_session_that_comes_back_keeps_what_it_spent_here_before() {
         .join("-work-app/s9.jsonl");
     let first = claude_line("s9", "m9", "2026-11-03T08:30:00.000Z", 1_000_000);
     append(&path, &first);
-    let before = spend.pass(NOW, &mut Heard::default());
+    let before = heard(&spend, &mut None);
     assert!(
         (cost(by_session(&before)["s9"]) - 5.0).abs() < 1e-9,
         "{before:?}"
@@ -186,7 +255,7 @@ fn a_session_that_comes_back_keeps_what_it_spent_here_before() {
     spend
         .mark_counted(Agent::Claude, &SessionId::from("s9"), &path)
         .expect("marked");
-    let after = spend.pass(NOW, &mut Heard::default());
+    let after = heard(&spend, &mut None);
     assert!(
         (cost(by_session(&after)["s9"]) - 5.0).abs() < 1e-9,
         "the hours it spent here stay, and the turn run elsewhere is not added: {after:?}"
@@ -195,9 +264,67 @@ fn a_session_that_comes_back_keeps_what_it_spent_here_before() {
         &path,
         &claude_line("s9", "m11", "2026-11-03T08:50:00.000Z", 100_000),
     );
-    let reports = spend.pass(NOW, &mut Heard::default());
+    let reports = heard(&spend, &mut None);
     assert!(
         (cost(by_session(&reports)["s9"]) - 5.5).abs() < 1e-9,
         "{reports:?}"
     );
+}
+
+#[test]
+fn the_old_ledger_s_marks_survive_being_taken_in() {
+    let fixture = fixture();
+    // A session that moved here: its log is marked read, and nothing of it
+    // was spent on this machine but an hour before it left.
+    let path = fixture
+        .roots
+        .claude
+        .clone()
+        .expect("a claude root")
+        .join("-work-app/s9.jsonl");
+    let moved = claude_line("s9", "m9", "2026-11-03T08:30:00.000Z", 1_000_000);
+    append(&path, &moved);
+    let stamp = Stamp::of(&path).expect("a stamp");
+    let part = |usd: f64| {
+        serde_json::json!({"cwd": "/srv/project", "buckets": [[
+            {"hour": 1_793_692_800_u64, "model": "claude-opus-5", "billing": "metered"},
+            {"tokens": {"input": 1, "output": 0, "cache_read": 0, "cache_write": 0,
+                "cache_write_long": 0}, "cost_usd": usd, "unpriced": 0},
+        ]]})
+    };
+    // Read before its model had a price.
+    let unpriced = serde_json::json!([
+        {"hour": 1_793_692_800_u64, "model": "claude-opus-5-6", "billing": "metered"},
+        {"tokens": {"input": 500_000, "output": 0, "cache_read": 0, "cache_write": 0,
+            "cache_write_long": 0}, "cost_usd": 0.0, "unpriced": 500_000},
+    ]);
+    let mut here = part(1.0);
+    here["buckets"]
+        .as_array_mut()
+        .expect("buckets")
+        .push(unpriced);
+    let old = serde_json::json!({
+        "version": 1,
+        "logs": {path.to_str().expect("text"): {
+            "agent": "claude", "stamp": stamp, "read": stamp.len, "session": "s9",
+            "cwd": null, "model": null, "total": null, "recent": [],
+            "parts": {"s9": here},
+        }},
+        "databases": {"/gone/conversation.db": {
+            "agent": "agy", "stamp": stamp, "parts": {}, "skipped": 3,
+            "earlier": {"g1": part(2.0)},
+        }},
+    });
+    append(&fixture.old_ledger, &old.to_string());
+    let spend = fixture.spend();
+    let reports = heard(&spend, &mut None);
+    assert!((cost(by_session(&reports)["s9"]) - 3.0).abs() < 1e-9);
+    assert!((cost(by_session(&reports)["g1"]) - 2.0).abs() < 1e-9);
+
+    append(
+        &path,
+        &claude_line("s9", "m10", "2026-11-03T08:40:00.000Z", 200_000),
+    );
+    let reports = heard(&spend, &mut None);
+    assert!((cost(by_session(&reports)["s9"]) - 4.0).abs() < 1e-9);
 }

@@ -11,8 +11,8 @@ export type UsageTab = "usage" | "limits";
 export const usageReport = create<{ view: UsageView | null; loaded: boolean; /** Why the last read failed. */ error: string | null }>(() => ({ view: null, loaded: false, error: null }));
 
 /// What the Usage page shows, kept while the app runs. The period is `back` spans before the one
-/// today is in, and `zoom` the hours of it picked in the chart.
-export const usagePage = create<{ tab: UsageTab; span: UsageSpan; back: number; zoom: HourRange | null; split: UsageSplit; filter: UsageFilter }>(() => ({ tab: "usage", span: "week", back: 0, zoom: null, split: "project", filter: NO_FILTER }));
+/// today is in, and `zoom` the hours picked in the chart of the period that starts on `first`.
+export const usagePage = create<{ tab: UsageTab; span: UsageSpan; back: number; zoom: HourRange & { first: string } | null; split: UsageSplit; filter: UsageFilter }>(() => ({ tab: "usage", span: "week", back: 0, zoom: null, split: "project", filter: NO_FILTER }));
 
 /// The period of the Usage page read last, with its hours.
 export const usagePeriod = create<{ period: { days: UsageDays; cells: HourlyCell[] } | null; error: string | null }>(() => ({ period: null, error: null }));

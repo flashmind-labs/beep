@@ -1,22 +1,21 @@
-//! What the agents' logs said so far (`Ledger`): per log file how far it was
-//! read, what each session spent by hour and model, and which changed. Kept
-//! in one JSON file so a restart reads only what was written since.
+//! What the agents' logs say: how far each log and database was read, and
+//! what a session spent by hour and model. `store` keeps it.
 
 use super::{Line, billing::Accounts};
 use crate::{
     logs::found::Agent,
-    logs::prices::{self, Tokens},
+    logs::prices::{self, Price, Tokens},
 };
 use beep_proto::SessionId;
 use beep_proto::{
-    AgentSlug, ModelId,
-    node::usage::{Billing, HistoricalSpend, HourSpend, MAX_SESSION_HOURS, SessionSpend},
+    ModelId,
+    node::usage::{Billing, HistoricalSpend},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     time::UNIX_EPOCH,
 };
 
@@ -25,17 +24,6 @@ use std::{
 const RECENT_KEYS: usize = 64;
 /// The model of a request whose log does not name one.
 pub(crate) const UNKNOWN_MODEL: &str = "unknown";
-/// The ledger's shape: one saved in another is dropped and the logs read
-/// again. 1 marks each bucket's billing.
-const VERSION: u32 = 1;
-
-/// A session, by its agent and the agent's own id for it.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) struct SessionKey {
-    pub(crate) agent: Agent,
-    pub(crate) session: SessionId,
-}
-
 /// One hour of one model, paid for one way.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct BucketKey {
@@ -69,6 +57,14 @@ impl Bucket {
         }
     }
 
+    /// Costs the unpriced tokens at `price`. Only their number is known, so
+    /// they are taken to be mixed as the bucket's tokens are.
+    pub(crate) fn cost_unpriced(&mut self, price: &Price) {
+        let share = self.unpriced as f64 / self.tokens.total().max(1) as f64;
+        self.cost_usd += price.cost(&self.tokens) * share;
+        self.unpriced = 0;
+    }
+
     pub(crate) fn merge(&mut self, other: &Bucket) {
         self.tokens.add(&other.tokens);
         self.cost_usd += other.cost_usd;
@@ -76,7 +72,7 @@ impl Bucket {
     }
 }
 
-/// What one session spent in one log.
+/// What one session spent in one log or database.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Part {
     #[serde(default)]
@@ -123,6 +119,7 @@ impl Stamp {
 
 /// How far one JSONL log was read and what it said.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct LogFile {
     pub(crate) agent: Option<Agent>,
     pub(crate) stamp: Stamp,
@@ -134,15 +131,16 @@ pub(crate) struct LogFile {
     /// The model the next requests run on, for Codex.
     pub(crate) model: Option<String>,
     /// The provider its header named, for Codex.
-    #[serde(default)]
     pub(crate) provider: Option<String>,
     /// Codex's running total, to drop a count it repeats.
     pub(crate) total: Option<u64>,
     /// The latest message keys, to drop Claude Code's copies.
     pub(crate) recent: VecDeque<u64>,
+    /// What was read since it was last saved. Only the old ledger has it
+    /// saved.
+    #[serde(skip_serializing)]
     pub(crate) parts: BTreeMap<SessionId, Part>,
     /// When it was forked from another session, in Unix seconds, for pi.
-    #[serde(default)]
     pub(crate) forked_at: Option<u64>,
 }
 
@@ -240,28 +238,21 @@ impl LogFile {
     }
 }
 
-/// What one database said when it last changed.
+/// How one database stood when it was last read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Database {
     pub(crate) agent: Option<Agent>,
     pub(crate) stamp: Stamp,
-    #[serde(default)]
     pub(crate) billed_stamp: Option<Stamp>,
-    /// Older flsh caches used file modification time for undated turns.
-    #[serde(default)]
-    pub(crate) separates_historical_usage: bool,
-    pub(crate) parts: BTreeMap<SessionId, Part>,
     /// For a flsh session file that moved here: what it had spent on the
     /// machine it came from.
-    #[serde(default)]
     pub(crate) counted: Option<Counted>,
     /// For an Antigravity conversation that moved here: how many of its
     /// model requests were counted on the machine it came from.
-    #[serde(default)]
     pub(crate) skipped: u64,
     /// What it spent here before it left and came back, which the requests
     /// after `skipped` are added to.
-    #[serde(default)]
     pub(crate) earlier: BTreeMap<SessionId, Part>,
 }
 
@@ -292,174 +283,6 @@ impl Counted {
         self.cached += other.cached;
         self.output += other.output;
         self.cost += other.cost;
-    }
-}
-
-/// Everything read so far.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(crate) struct Ledger {
-    /// `VERSION` when saved; 0 from before it was kept.
-    #[serde(default)]
-    pub(crate) version: u32,
-    pub(crate) logs: BTreeMap<PathBuf, LogFile>,
-    pub(crate) databases: BTreeMap<PathBuf, Database>,
-    /// When each session last changed, as a number from `revision`. A
-    /// stream that heard a session at that number has it as it stands.
-    #[serde(skip)]
-    pub(crate) touched: BTreeMap<SessionKey, u64>,
-    /// The number the latest change got.
-    #[serde(skip)]
-    revision: u64,
-    /// Whether it changed since it was saved.
-    #[serde(skip)]
-    pub(crate) changed: bool,
-}
-
-impl Ledger {
-    /// The ledger saved at `path`; an empty one when there is none or it
-    /// cannot be read, which only means reading the logs again.
-    pub(crate) fn load(path: &Path) -> Self {
-        let read = fs::read(path)
-            .and_then(|bytes| serde_json::from_slice::<Ledger>(&bytes).map_err(io::Error::other));
-        match read {
-            Ok(ledger) if ledger.version == VERSION => ledger,
-            Ok(_) => {
-                log::info!("agent usage ledger from another version; reading the logs again");
-                Self::default()
-            }
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound {
-                    log::warn!(
-                        "agent usage ledger not read; reading the logs again; path={} error={e}",
-                        path.display()
-                    );
-                }
-
-                Self::default()
-            }
-        }
-    }
-
-    /// Saves it at `path` when it changed, whole or not at all.
-    pub(crate) fn save(&mut self, path: &Path) -> io::Result<()> {
-        if !self.changed {
-            return Ok(());
-        }
-
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-
-        self.version = VERSION;
-        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
-        let partial = path.with_extension("json.partial");
-        fs::write(&partial, bytes)?;
-        fs::rename(&partial, path)?;
-        self.changed = false;
-        Ok(())
-    }
-
-    fn all_parts(&self) -> impl Iterator<Item = (Option<Agent>, &BTreeMap<SessionId, Part>)> {
-        let logs = self.logs.values().map(|log| (log.agent, &log.parts));
-        let databases = self.databases.values().flat_map(|database| {
-            [&database.parts, &database.earlier]
-                .into_iter()
-                .map(|parts| (database.agent, parts))
-        });
-        logs.chain(databases)
-    }
-
-    /// The session `key` as the caller should keep it from `since` on:
-    /// every log's and database's part of it together.
-    pub(crate) fn report(&self, key: &SessionKey, since: u64) -> Option<SessionSpend> {
-        let parts = self
-            .all_parts()
-            .filter(|(agent, _)| *agent == Some(key.agent))
-            .filter_map(|(_, parts)| parts.get(&key.session));
-        let mut cwd = String::new();
-        let mut buckets: BTreeMap<&BucketKey, Bucket> = BTreeMap::new();
-        let mut historical = Vec::new();
-        let mut any = false;
-
-        for part in parts {
-            any = true;
-            historical.extend(part.historical.iter().cloned());
-
-            if cwd.is_empty() {
-                cwd.clone_from(&part.cwd);
-            }
-
-            for (bucket, spent) in &part.buckets {
-                buckets.entry(bucket).or_default().merge(spent);
-            }
-        }
-
-        if !any {
-            return None;
-        }
-        // The newest hours when there are too many.
-        let skip = buckets.len().saturating_sub(MAX_SESSION_HOURS);
-        let hours = buckets
-            .into_iter()
-            .skip(skip)
-            .map(|(bucket, spent)| HourSpend {
-                hour: bucket.hour,
-                model: bucket.model.clone(),
-                input_tokens: spent.tokens.input,
-                output_tokens: spent.tokens.output,
-                cache_read_tokens: spent.tokens.cache_read,
-                cache_write_tokens: spent
-                    .tokens
-                    .cache_write
-                    .saturating_add(spent.tokens.cache_write_long),
-                cost_usd: spent.cost_usd,
-                unpriced_tokens: spent.unpriced,
-                billing: bucket.billing,
-            })
-            .collect();
-        Some(SessionSpend {
-            agent: Into::<AgentSlug>::into(key.agent),
-            session: key.session.clone(),
-            cwd,
-            since,
-            hours,
-            historical,
-        })
-    }
-
-    /// Every session read so far.
-    pub(crate) fn sessions(&self) -> BTreeSet<SessionKey> {
-        self.all_parts()
-            .filter_map(|(agent, parts)| Some((agent?, parts)))
-            .flat_map(|(agent, parts)| {
-                parts.keys().map(move |session| SessionKey {
-                    agent,
-                    session: session.clone(),
-                })
-            })
-            .collect()
-    }
-
-    /// Notes that `session` of `agent` changed.
-    pub(crate) fn touch(&mut self, agent: Agent, session: SessionId) {
-        self.revision += 1;
-        self.touched
-            .insert(SessionKey { agent, session }, self.revision);
-    }
-
-    /// The latest hour `key` spent in, to send the newest sessions first.
-    pub(crate) fn last_hour(&self, key: &SessionKey) -> u64 {
-        self.all_parts()
-            .filter_map(|(_, parts)| parts.get(&key.session))
-            .filter_map(|part| {
-                part.buckets
-                    .keys()
-                    .next_back()
-                    .map(|key| key.hour)
-                    .max(part.historical.as_ref().and_then(|usage| usage.last))
-            })
-            .max()
-            .unwrap_or(0)
     }
 }
 

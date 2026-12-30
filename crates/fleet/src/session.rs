@@ -573,6 +573,8 @@ impl Session {
                 continue;
             };
 
+            // A read before the mesh opened failed: what is kept shows now.
+            let _ = self.changes.send(Changed::Usage);
             let dirty = Arc::new(Notify::new());
             let follow = usage::follow_mesh(
                 self.machines.clone(),
