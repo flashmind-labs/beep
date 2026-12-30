@@ -2,7 +2,7 @@
 
 use super::{
     backlog::Backlog,
-    begin::{ImportedTranscript, prompt_history},
+    begin::{ImportedTranscript, prompt_history, remove_sqlite_files},
     types::{Answered, Command, EVENTS, NODE_STOPPED, Order, STDERR_LINES},
 };
 use crate::agents::{
@@ -218,6 +218,8 @@ pub(super) struct Opening {
     pub(super) subagents: bool,
     /// The system prompt sent on resume, kept for an `agy` fallback to `session/new`.
     pub(super) system: Option<(acp::SystemPromptFormat, String)>,
+    /// The title present before `session/load` started, restored if fallback scrubs a partial replay.
+    pub(super) initial_title: Option<String>,
 }
 
 /// What resuming the session again takes, kept from when it opened.
@@ -348,6 +350,8 @@ pub(super) struct Actor {
     pub(super) standing: Option<String>,
     /// Quoted continuation history attached to the next prompt after a failed `agy` import.
     pub(super) continuation_context: Option<String>,
+    /// Rejected SQLite import files still locked while the agent ran, retried once it stops.
+    pub(super) stale_imports: Vec<PathBuf>,
     /// Questions waiting, the first one shown.
     pub(super) asked: VecDeque<Asked>,
     pub(super) next_question: u32,
@@ -584,7 +588,16 @@ impl Actor {
                             .then(|| Prompt::from(crate::tags::context(super::types::CONTINUE))),
                     }
                 });
-                again.into_iter().chain(self.backlog.drain()).collect()
+                let mut held: Vec<Prompt> = again.into_iter().chain(self.backlog.drain()).collect();
+                if let (Some(history), Some(first)) =
+                    (self.continuation_context.take(), held.first_mut())
+                {
+                    first.context = Some(match first.context.take() {
+                        Some(existing) => format!("{history}\n{existing}"),
+                        None => history,
+                    });
+                }
+                held
             }
             Ok(End::Unstoppable(_)) => self.backlog.drain().collect(),
             _ => Vec::new(),
@@ -613,6 +626,10 @@ impl Actor {
         self.asked.clear();
         processes.close().await;
         running.stop(STOP_GRACE).await;
+
+        for path in self.stale_imports.drain(..) {
+            remove_sqlite_files(&path);
+        }
 
         if closed && by_user {
             let info = watched::read_sent(&self.live, |live| live.info.clone());
@@ -1256,8 +1273,11 @@ impl Actor {
                 Err(e) => self.note(&format!("Could not stop the task {task}: {e}")),
             },
             Reply::Resumed(_, Err(e), mut opening) => {
-                if self.agent == "agy" && opening.import.take().is_some() {
-                    return Ok(self.fallback_agy_import(cx, &e, opening));
+                if self.agent == "agy"
+                    && e.code != agent_client_protocol::ErrorCode::AUTH_REQUIRED
+                    && let Some(import) = opening.import.take()
+                {
+                    return Ok(self.fallback_agy_import(cx, &e.to_string(), import, opening));
                 }
                 return Ok(Some(End::Failed(format!(
                     "the agent could not resume the session: {e}"
@@ -1389,18 +1409,30 @@ impl Actor {
             recovery.system = system_format.zip(system.clone());
         }
         let session = SessionId::from(String::from(session));
-        let Some(method) = method else {
-            return Some(End::Failed("the agent cannot resume a session".into()));
-        };
-        if method == acp::ResumeMethod::Resume && !opening.earlier.is_empty() {
-            let earlier = std::mem::take(&mut opening.earlier);
-            self.live.send_modify(|live| live.restore(earlier));
-        }
-
         let fallback = self.agent == "agy" && opening.import.is_some();
         if fallback {
             opening.system = system_format.zip(system.clone());
         }
+        let Some(method) = method else {
+            if fallback && let Some(import) = opening.import.take() {
+                return self.fallback_agy_import(
+                    cx,
+                    "the agent cannot resume a session",
+                    import,
+                    opening,
+                );
+            }
+            return Some(End::Failed("the agent cannot resume a session".into()));
+        };
+        if method == acp::ResumeMethod::Resume && !opening.earlier.is_empty() {
+            let earlier = if fallback {
+                opening.earlier.clone()
+            } else {
+                std::mem::take(&mut opening.earlier)
+            };
+            self.live.send_modify(|live| live.restore(earlier));
+        }
+
         let mcp_servers = if fallback {
             opening.mcp_servers.clone()
         } else {
@@ -1432,18 +1464,29 @@ impl Actor {
     fn fallback_agy_import(
         &mut self,
         cx: &ConnectionTo<Agent>,
-        error: &agent_client_protocol::Error,
+        reason: &str,
+        import: ImportedTranscript,
         mut opening: Opening,
     ) -> Option<End> {
         log::warn!(
-            "agy rejected imported continuation; falling back to quoted history; error={error}"
+            "agy rejected imported continuation; falling back to quoted history; error={reason}"
         );
+        if let Some(leftover) = import.discard() {
+            self.stale_imports.push(leftover);
+        }
+        if let Some(history) = &self.history
+            && let Ok(mut cached) = history.try_lock()
+        {
+            *cached = Some(super::Lined::Unbacked);
+        }
+        self.running.clear();
         self.replays = false;
         let earlier = std::mem::take(&mut opening.earlier);
         if !earlier.is_empty() {
-            self.continuation_context = Some(prompt_history(&earlier));
-            self.live.send_modify(|live| live.replace_replay(earlier));
+            self.continuation_context = self.backlog.prepend_context(prompt_history(&earlier));
         }
+        self.live
+            .send_modify(|live| live.replace_replay(earlier, opening.initial_title.clone()));
 
         let system = opening.system.take();
         match acp::new_session(

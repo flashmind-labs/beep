@@ -711,6 +711,9 @@ impl Listings {
         if session.id != id && dropped == 0 {
             return None;
         }
+        if matches!(cached.as_ref(), Some(Lined::Unbacked)) {
+            return None;
+        }
         if let Some(Lined::Failed {
             session: failed,
             dropped: at,

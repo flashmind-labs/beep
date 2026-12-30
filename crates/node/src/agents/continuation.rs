@@ -41,7 +41,10 @@ impl Begin {
         };
 
         let cwd = cwd.to_owned();
-        let entries = std::mem::take(&mut self.earlier);
+        let mut entries = std::mem::take(&mut self.earlier);
+        if agent == Agent::Agy {
+            entries = coalesce_same_role(entries);
+        }
         let (id, file, entries) = tokio::task::spawn_blocking(move || {
             write_history(agent, &root, &cwd, &entries).map(|(id, file)| (id, file, entries))
         })
@@ -85,42 +88,104 @@ fn destination(kind: &AgentKind) -> Option<(Agent, PathBuf)> {
 
 fn agy_conversations_dir(kind: &AgentKind) -> Option<PathBuf> {
     let home = || {
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         kind.env
-            .get("HOME")
+            .get(var)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(dirs::home_dir)
     };
-    let gemini = match flag_value(&kind.args, "--gemini-dir", "--gemini_dir") {
-        Some(dir) if Path::new(dir).is_absolute() => PathBuf::from(dir),
-        Some(dir) => home()?.join(dir),
+    let app_data =
+        flag_value(&kind.args, "app-data-dir", "app_data_dir").unwrap_or("antigravity-cli");
+    let app_path = Path::new(app_data);
+    if app_path.is_absolute()
+        || app_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    let gemini = match flag_value(&kind.args, "gemini-dir", "gemini_dir") {
+        Some(dir) => expand_home(dir, home)?,
         None => home()?.join(".gemini"),
     };
-    let app_data =
-        flag_value(&kind.args, "--app-data-dir", "--app_data_dir").unwrap_or("antigravity-cli");
-    let app_root = if Path::new(app_data).is_absolute() {
-        PathBuf::from(app_data)
+    let gemini = if gemini.is_absolute() {
+        gemini
     } else {
-        gemini.join(app_data)
+        home()?.join(gemini)
     };
-    Some(app_root.join("conversations"))
+    Some(gemini.join(app_path).join("conversations"))
 }
 
+fn expand_home(raw: &str, home: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if raw == "~" {
+        return home();
+    }
+    if let Some(rest) = raw
+        .strip_prefix("~/")
+        .or_else(|| cfg!(windows).then(|| raw.strip_prefix(r"~\")).flatten())
+    {
+        return Some(home()?.join(rest));
+    }
+    Some(PathBuf::from(raw))
+}
+
+/// Parses a Go `flag.FlagSet`-style flag (`-name`, `--name`, `=value`, last match wins, stops at `--`).
 fn flag_value<'a>(args: &'a [String], dashed: &str, underscored: &str) -> Option<&'a str> {
+    let mut found = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == dashed || arg == underscored {
-            return iter.next().map(String::as_str).filter(|s| !s.is_empty());
+        if arg == "--" {
+            break;
         }
-        for flag in [dashed, underscored] {
-            if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('='))
+        let Some(stripped) = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-')) else {
+            continue;
+        };
+        if stripped == dashed || stripped == underscored {
+            if let Some(val) = iter.next().map(String::as_str).filter(|s| !s.is_empty()) {
+                found = Some(val);
+            }
+            continue;
+        }
+        for name in [dashed, underscored] {
+            if let Some(rest) = stripped
+                .strip_prefix(name)
+                .and_then(|s| s.strip_prefix('='))
                 && !rest.is_empty()
             {
-                return Some(rest);
+                found = Some(rest);
             }
         }
     }
-    None
+    found
+}
+
+/// Merges consecutive same-role entries with `\n\n` so `agy` replay chunks never glue
+/// adjacent turns together without a separator and `restore_times` stays aligned 1-to-1.
+fn coalesce_same_role(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut merged: Vec<Entry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(prev) = merged.last_mut()
+            && prev.kind == entry.kind
+        {
+            if !prev.text.is_empty() && !entry.text.is_empty() {
+                prev.text.push_str("\n\n");
+            }
+            prev.text.push_str(&entry.text);
+            prev.sent_at = match (prev.sent_at, entry.sent_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        } else {
+            merged.push(entry);
+        }
+    }
+    merged
 }
 
 fn role(entry: &Entry) -> &'static str {
@@ -331,6 +396,7 @@ impl History<'_> {
 /// Field numbers and schema match what `agy` reads on `session/load` (`PRAGMA user_version = 1`).
 mod agy {
     use super::ImportedTranscript;
+    use crate::logs::found::agy::file_uri;
     use anyhow::{Context, Result};
     use beep_proto::{
         SessionId,
@@ -339,7 +405,7 @@ mod agy {
     use chrono::{DateTime, Utc};
     use prost::Message;
     use rusqlite::{Connection, params};
-    use std::{fmt::Write as _, fs, path::Path};
+    use std::{fs, path::Path};
     use tempfile::{NamedTempFile, TempPath};
     use uuid::Uuid;
 
@@ -393,7 +459,7 @@ mod agy {
             PRIMARY KEY (idx)
         );
         CREATE TABLE trajectory_metadata_blob (
-            id text DEFAULT "main",
+            id text DEFAULT 'main',
             data blob,
             PRIMARY KEY (id)
         );
@@ -494,8 +560,9 @@ mod agy {
         let file = NamedTempFile::new_in(dir)?;
         let uri = file_uri(cwd);
         let created = entries
-            .first()
-            .and_then(|entry| entry.sent_at)
+            .iter()
+            .filter_map(|entry| entry.sent_at)
+            .min()
             .and_then(|s| i64::try_from(s).ok())
             .unwrap_or_else(|| now.timestamp());
 
@@ -592,34 +659,6 @@ mod agy {
             TempPath::try_from_path(path)?,
             true,
         ))
-    }
-
-    /// Formats `path` as a `file://` URI matching Antigravity's convention on Unix and Windows.
-    fn file_uri(path: &Path) -> String {
-        let slashed = path.to_string_lossy().replace('\\', "/");
-        let bytes = slashed.as_bytes();
-        let is_drive = bytes.len() >= 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes.get(2).is_none_or(|next| *next == b'/');
-        if is_drive {
-            let letter = slashed[..1].to_ascii_lowercase();
-            format!("file:///{letter}%3A{}", encode(&slashed[2..]))
-        } else {
-            format!("file://{}", encode(&slashed))
-        }
-    }
-
-    fn encode(path: &str) -> String {
-        let mut out = String::with_capacity(path.len());
-        for byte in path.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
-                out.push(char::from(byte));
-            } else {
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-        out
     }
 }
 

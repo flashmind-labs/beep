@@ -13,20 +13,61 @@ use tempfile::TempPath;
 use tokio::sync::watch;
 
 /// A converted session file waiting for its agent to accept it.
-/// Dropping it before `keep` removes the file and any SQLite WAL/SHM sidecars.
+/// Dropping it before `keep` removes the file first, then any SQLite sidecars.
 pub(crate) struct ImportedTranscript {
-    path: TempPath,
+    path: Option<TempPath>,
     sqlite: bool,
 }
 
 impl ImportedTranscript {
     pub(crate) fn new(path: TempPath, sqlite: bool) -> Self {
-        Self { path, sqlite }
+        Self {
+            path: Some(path),
+            sqlite,
+        }
     }
 
     pub(crate) fn keep(&mut self) {
         self.sqlite = false;
-        self.path.disable_cleanup(true);
+        if let Some(path) = &mut self.path {
+            path.disable_cleanup(true);
+        }
+    }
+
+    /// Removes the imported file (and any SQLite sidecars) now.
+    /// Returns the path if the main file still exists on disk (e.g. locked on Windows).
+    pub(crate) fn discard(mut self) -> Option<PathBuf> {
+        let kept = self.cleanup();
+        kept.filter(|path| path.exists())
+    }
+
+    fn cleanup(&mut self) -> Option<PathBuf> {
+        let path = self.path.take()?;
+        let disk_path = path.to_path_buf();
+        let sqlite = self.sqlite;
+        self.sqlite = false;
+        // Unlink the database first so concurrent SQLite readers get ENOENT
+        // instead of recreating -wal/-shm before the main file is gone.
+        drop(path);
+        if sqlite {
+            remove_sqlite_sidecars(&disk_path);
+        }
+        Some(disk_path)
+    }
+}
+
+/// Removes a SQLite database and its WAL/SHM/rollback-journal sidecars.
+pub(crate) fn remove_sqlite_files(path: &Path) {
+    let _ = fs::remove_file(path);
+    remove_sqlite_sidecars(path);
+}
+
+fn remove_sqlite_sidecars(path: &Path) {
+    let base = path.as_os_str();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = base.to_owned();
+        sidecar.push(suffix);
+        let _ = fs::remove_file(sidecar);
     }
 }
 
@@ -34,26 +75,21 @@ impl std::ops::Deref for ImportedTranscript {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        self.path.as_ref()
+        self.path
+            .as_deref()
+            .expect("ImportedTranscript path is present until dropped")
     }
 }
 
 impl AsRef<Path> for ImportedTranscript {
     fn as_ref(&self) -> &Path {
-        self.path.as_ref()
+        self
     }
 }
 
 impl Drop for ImportedTranscript {
     fn drop(&mut self) {
-        if self.sqlite {
-            let base = self.path.as_os_str();
-            for suffix in ["-wal", "-shm"] {
-                let mut sidecar = base.to_owned();
-                sidecar.push(suffix);
-                let _ = fs::remove_file(sidecar);
-            }
-        }
+        let _ = self.cleanup();
     }
 }
 
@@ -139,6 +175,9 @@ pub(in crate::agents) enum Lined {
         dropped: u64,
         len: usize,
     },
+    /// The live transcript holds restored continuation history that the agent's
+    /// disk file lacks, so never line it up against disk or drop it on shutdown.
+    Unbacked,
 }
 
 /// How a session begins: on a prompt, and as a new session (on a model

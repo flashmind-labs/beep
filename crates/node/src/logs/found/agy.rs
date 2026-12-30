@@ -23,6 +23,7 @@ use prost::Message;
 use rusqlite::OptionalExtension;
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -106,6 +107,78 @@ pub(crate) fn sessions(root: &Path, memos: &Memos) -> Vec<Seen> {
 /// The database of conversation `id` in the conversations folder `root`.
 pub(crate) fn database(root: &Path, id: &SessionId) -> PathBuf {
     root.join(format!("{}.db", id.as_ref()))
+}
+
+/// Formats `path` as a `file://` URI matching Antigravity's convention on Unix
+/// and Windows (including drive roots, UNC shares, and verbatim `\\?\` paths).
+pub(crate) fn file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let simplified = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    let slashed = simplified.replace('\\', "/");
+
+    if let Some(unc) = slashed.strip_prefix("//") {
+        let unc = unc.trim_start_matches('/');
+        let (host, rest) = unc.split_once('/').unwrap_or((unc, ""));
+        let rest = rest.trim_end_matches('/');
+        let encoded_host = encode_host(host);
+        return if rest.is_empty() {
+            format!("file://{encoded_host}/")
+        } else {
+            format!("file://{encoded_host}/{}", encode_uri_path(rest))
+        };
+    }
+
+    let bytes = slashed.as_bytes();
+    let is_drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2).is_none_or(|next| *next == b'/');
+    if is_drive {
+        let letter = slashed[..1].to_ascii_lowercase();
+        let rest = slashed[2..].trim_end_matches('/');
+        return if rest.is_empty() {
+            format!("file:///{letter}%3A/")
+        } else {
+            format!("file:///{letter}%3A{}", encode_uri_path(rest))
+        };
+    }
+
+    let trimmed = slashed.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "file:///".to_owned()
+    } else {
+        format!("file://{}", encode_uri_path(trimmed))
+    }
+}
+
+fn encode_host(host: &str) -> String {
+    let mut out = String::with_capacity(host.len());
+    for byte in host.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'$') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn encode_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 const MAX_CARD_STEPS: usize = 40;

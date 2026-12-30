@@ -458,6 +458,7 @@ impl Actor {
             mcp_servers: Vec::new(),
             subagents: recovery.subagents,
             system: None,
+            initial_title: None,
         }))
     }
 

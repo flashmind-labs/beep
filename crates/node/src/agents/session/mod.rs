@@ -439,6 +439,7 @@ impl Session {
             first.agent_session = resume.clone();
         }
         first.root_pid = agent.running.pid();
+        let initial_title = first.info.title.clone();
         let (live_tx, live) = watch::channel(first);
         let (orders, orders_rx) = crate::actor::channel("session", ORDERS);
         let history: Option<Arc<crate::AsyncMutex<Option<Lined>>>> =
@@ -476,6 +477,7 @@ impl Session {
             brief,
             standing,
             continuation_context: None,
+            stale_imports: Vec::new(),
             left_plan_for: None,
             returning: None,
             compactor: Compactor::new(route, policy).with_models(kind.compact_models.clone()),
@@ -496,6 +498,7 @@ impl Session {
             mcp_servers: mcp.into_iter().collect(),
             subagents: !assistant,
             system: None,
+            initial_title,
         };
         let guard = follows.map(|parent| {
             AbortOnDropHandle::new(tokio::spawn(follow_parent(parent, orders.clone())))

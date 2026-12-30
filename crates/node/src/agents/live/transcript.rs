@@ -449,14 +449,28 @@ impl Live {
     }
 
     /// Replaces any partial replay from a failed `session/load` with `earlier`,
-    /// preserving any leading system note pushed before loading began.
-    pub(crate) fn replace_replay(&mut self, earlier: Vec<Entry>) {
-        let keep = self
-            .transcript
-            .iter()
-            .take_while(|entry| entry.kind == EntryKind::Other)
-            .count();
+    /// preserving any leading startup note pushed before loading began and
+    /// keeping the longer live history cap because the fallback disk file lacks `earlier`.
+    pub(crate) fn replace_replay(&mut self, earlier: Vec<Entry>, initial_title: Option<String>) {
+        let keep = if self.dropped == 0 {
+            self.transcript
+                .iter()
+                .take_while(|entry| entry.kind == EntryKind::Other && entry.sent_at.is_none())
+                .count()
+        } else {
+            0
+        };
         self.transcript.truncate(keep);
+        self.dropped = 0;
+        self.keep_longer();
+        self.info.title = initial_title;
+        self.info.last_message.clear();
+        self.info.state.subagents = 0;
+        self.info.state.summary.clear();
+        self.info.state.plan.clear();
+        self.compacted = false;
+        self.turn_links.clear();
+        self.turn_images.clear();
         self.tools.clear();
         self.compactions.clear();
         self.open_thought = None;

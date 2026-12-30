@@ -47,6 +47,7 @@ fn actor() -> Actor {
         brief: None,
         standing: None,
         continuation_context: None,
+        stale_imports: Vec::new(),
         asked: VecDeque::new(),
         next_question: 1,
         stderr: VecDeque::new(),

@@ -65,6 +65,16 @@ impl Backlog {
         self.queued.push_front(prompt);
     }
 
+    /// Prepends `history` to the first queued prompt's context, returning it if no prompt is queued.
+    pub(super) fn prepend_context(&mut self, history: String) -> Option<String> {
+        let prompt = self.queued.front_mut()?;
+        prompt.context = Some(match prompt.context.take() {
+            Some(existing) => format!("{history}\n{existing}"),
+            None => history,
+        });
+        None
+    }
+
     pub(super) fn push_front_steer(&mut self, prompt: Prompt) {
         self.steers.push_front(prompt);
     }
