@@ -7,6 +7,20 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.43] - 2026-12-30
+
+### Added
+
+- On desktop, continuing a conversation from another agent into Antigravity (`agy`) writes a native Antigravity session database instead of pasting quoted history into the first prompt, with automatic fallback to quoted history if Antigravity rejects the database.
+- Desktop: sign out of coding agent harnesses per machine (via the row button or click menu) and on all machines at once in Settings -> Agent accounts, and from signed-in harnesses in Coding agents (#1920).
+
+### Changed
+
+- Desktop: running agent turns show grouped progress sections expanded by default, with manual collapse and auto-folding when finished.
+- Desktop: native subagent sessions without a user prompt show a collapsible Brief header at the top.
+- Desktop: active subagent cards stay at the bottom of the active turn while running, and return to chronological order when done.
+- Desktop: tool names and file paths in activity rows are classified and cleaned by removing the session working directory prefix.
+
 ## [0.11.42] - 2026-12-30
 
 ### Added

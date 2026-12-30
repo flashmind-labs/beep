@@ -2,6 +2,21 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.27] - 2026-12-30
+
+### Added
+
+- Continuing a conversation from another agent into Antigravity (`agy`) now writes a native Antigravity session database instead of pasting quoted history into the first prompt, with automatic fallback to quoted history if Antigravity rejects the database.
+- beep-node: remote sign-out for Claude Code, Codex, Antigravity and OpenCode over `sign-in/1` (#1920).
+
+### Changed
+
+- Node: tool names in agent events are classified from snake_case identifiers such as read_file and run_command across node and apps.
+
+### Fixed
+
+- beep-node: remote Antigravity sign-in now runs `agy login --no-browser` so it works with Antigravity CLI 1.6.6 (#1919).
+
 ## [0.9.26] - 2026-12-30
 
 ### Added
