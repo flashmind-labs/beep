@@ -61,12 +61,12 @@ setting() {
     printf '%s' "${value:-$2}"
 }
 
-# Whether a Beep web answers where the settings say, by its /api/login.
-answer() {
+# Asks the server where the settings say for /api/login. "$@" goes to curl.
+ask() {
     listen=$(setting BEEP_WEB_LISTEN 127.0.0.1:47130)
     host=${listen%:*}
     case "$host" in 0.0.0.0 | '[::]') host=127.0.0.1 ;; esac
-    curl -fsS --noproxy '*' -m 5 -H 'Host: localhost' "http://$host:${listen##*:}/api/login" 2> /dev/null
+    curl -s --noproxy '*' -m 5 -H 'Host: localhost' "$@" "http://$host:${listen##*:}/api/login"
 }
 
 # Waits until the new version answers, and prints where, with the setup code while there is
@@ -74,7 +74,7 @@ answer() {
 show_address() {
     waited=0
 
-    until state=$(answer); do
+    until state=$(ask -f); do
         waited=$((waited + 1))
         [ "$waited" -lt 60 ] || fail "it does not answer. See: journalctl --user -u beep-web"
         sleep 1
@@ -112,8 +112,8 @@ main() {
     chmod 700 "$root" "${settings%/*}"
 
     # Another server there would answer in the new one's place.
-    if ! systemctl --user is-active --quiet beep-web.service && answer > /dev/null; then
-        fail "another Beep web, perhaps in Docker, has this port. Put BEEP_WEB_LISTEN=127.0.0.1:47131 in $settings, then run this again"
+    if ! systemctl --user is-active --quiet beep-web.service && ask -o /dev/null; then
+        fail "another program has this port, perhaps Beep web in Docker. Put BEEP_WEB_LISTEN=127.0.0.1:47131 in $settings, then run this again"
     fi
 
     tmp=$(mktemp -d "$root/.install.XXXXXX")
@@ -158,7 +158,8 @@ main() {
     systemctl --user restart beep-web.service || fail "could not start. See: journalctl --user -u beep-web"
 
     user=$(id -un)
-    if ! loginctl --no-ask-password enable-linger "$user" > /dev/null 2>&1; then
+    if [ "$(loginctl show-user "$user" --property=Linger --value 2> /dev/null)" != yes ] &&
+        ! loginctl --no-ask-password enable-linger "$user" > /dev/null 2>&1; then
         say ""
         say "The service stops when you log out. To keep it running, run once:"
         say "  sudo loginctl enable-linger $user"
