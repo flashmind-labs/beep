@@ -214,7 +214,6 @@ sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
 [ -f "$CONV_DIR/$sid.db" ] || { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"missing db"}}\n' "$(id)"; exit 1; }
 if [ "$MODE" = auth ]; then
     printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}\n' "$(id)"
-    exit 0
 elif [ "$MODE" = reject ]; then
     : > "$CONV_DIR/$sid.db-wal"
     : > "$CONV_DIR/$sid.db-shm"
