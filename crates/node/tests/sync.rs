@@ -634,9 +634,11 @@ async fn a_project_the_server_sets_outside_the_shared_folders_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_synced_folder_syncthing_takes_over_stops_and_deletes_nothing() {
+async fn a_synced_folder_syncthing_takes_over_stops_until_it_is_handed_back_and_deletes_nothing() {
     let (a, b) = pair().await;
     synced_file(&a, &b).await;
+    let ignores = a.shared.path().join(".stignore");
+    write(&ignores, "*.tmp\n");
 
     a.mark_syncthing(true);
     a.running().transfers.syncs().check_syncthing().await;
@@ -655,8 +657,27 @@ async fn a_synced_folder_syncthing_takes_over_stops_and_deletes_nothing() {
 
     // What changes while Syncthing has it is not Beep's to carry.
     empty_folder(&a);
-    a.mark_syncthing(false);
-    a.running().transfers.syncs().check_syncthing().await;
+
+    // Handed over and back while Syncthing's API cannot be asked. Markers do not say which
+    // share is still synced, so the project leaves the outer one too.
+    fs::create_dir_all(a.path(".stfolder")).unwrap();
+    let rule = format!("\n/{PROJECT}\n");
+
+    for enabled in [false, true, false] {
+        let files = a
+            .running()
+            .transfers
+            .syncs()
+            .syncthing_files(&a.folder().to_string_lossy(), Some(enabled))
+            .await
+            .unwrap();
+        assert!(files.available && files.enabled == enabled, "{files:?}");
+        assert_eq!(a.status().state == State::Failed, enabled);
+        let ignores = fs::read_to_string(&ignores).unwrap();
+        assert_eq!(ignores.contains(&rule), !enabled, "{ignores}");
+        assert!(ignores.ends_with("\n*.tmp\n"), "{ignores}");
+    }
+
     nothing_deleted(&a, &b).await;
 }
 

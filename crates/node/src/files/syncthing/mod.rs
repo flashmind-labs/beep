@@ -12,8 +12,10 @@ use beep_proto::node::sync::HELD_BY_SYNCTHING;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
     fs,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
+use stignore::STIGNORE;
 use tokio::{
     task::spawn_blocking,
     time::{sleep, timeout},
@@ -169,27 +171,33 @@ const LOCAL_GIT: &str =
     "// Beep: Git metadata and worktrees stay on this machine.\n.git\n.worktrees\n";
 
 fn protect_checkout(root: &Path) -> Result<()> {
-    use std::io::{ErrorKind, Write};
-
-    let path = root.join(".stignore");
-    let old = match fs::read_to_string(&path) {
-        Ok(old) => old,
-        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("reading Syncthing ignore rules"),
-    };
-    let text = old.trim_start_matches('\u{feff}');
+    let text = read_ignores(root)?;
 
     if text.starts_with(LOCAL_GIT) {
         return Ok(());
     }
 
+    write_ignores(root, &format!("{LOCAL_GIT}{text}"))
+}
+
+/// The share's ignore rules; empty when it has none.
+fn read_ignores(root: &Path) -> Result<String> {
+    match fs::read_to_string(root.join(STIGNORE)) {
+        Ok(text) => Ok(text.trim_start_matches('\u{feff}').to_owned()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e).context("reading Syncthing ignore rules"),
+    }
+}
+
+/// Replaces the share's ignore rules in one step, keeping the file's permissions.
+fn write_ignores(root: &Path, text: &str) -> Result<()> {
+    let path = root.join(STIGNORE);
     let mut temp = tempfile::NamedTempFile::new_in(root)?;
 
     if let Ok(meta) = fs::metadata(&path) {
         temp.as_file().set_permissions(meta.permissions())?;
     }
 
-    temp.write_all(LOCAL_GIT.as_bytes())?;
     temp.write_all(text.as_bytes())?;
     temp.as_file().sync_all()?;
     temp.persist(&path)
@@ -210,27 +218,32 @@ fn holding(listed: &[SyncthingFolder], folder: &Path) -> Option<Managed> {
         })
 }
 
-/// The folder at or above `folder`, up to `home`, that holds a marker.
+/// The nearest folder at or above `folder`, up to `home`, that holds a marker.
 fn marked(folder: &Path, home: Option<&Path>) -> Option<Managed> {
-    for dir in folder.ancestors() {
-        if dir.join(MARKER).exists() {
-            let label = dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-            return Some(Managed {
-                id: None,
-                label,
-                root: dir.to_owned(),
-            });
-        }
+    let dir = *marked_roots(folder, home).first()?;
+    let label = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
 
-        if home == Some(dir) {
-            break;
-        }
-    }
+    Some(Managed {
+        id: None,
+        label,
+        root: dir.to_owned(),
+    })
+}
 
-    None
+/// Every folder at or above `folder`, up to `home`, that holds a marker, nearest first.
+fn marked_roots<'a>(folder: &'a Path, home: Option<&Path>) -> Vec<&'a Path> {
+    let below_home = home
+        .and_then(|home| folder.ancestors().position(|dir| dir == home))
+        .map_or(usize::MAX, |at| at + 1);
+
+    folder
+        .ancestors()
+        .take(below_home)
+        .filter(|dir| dir.join(MARKER).exists())
+        .collect()
 }
 
 #[cfg(test)]
