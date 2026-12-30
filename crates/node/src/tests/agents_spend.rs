@@ -73,6 +73,15 @@ fn fixture() -> Fixture {
             "{\"type\":\"message\",\"timestamp\":\"2026-11-03T08:05:00.000Z\",\"message\":{\"role\":\"assistant\",\"model\":\"example/model\",\"usage\":{\"input\":100,\"output\":10,\"cacheRead\":0,\"cacheWrite\":0,\"cost\":{\"total\":0.5}}}}\n",
         ),
     );
+    append(
+        &root.join("flsh/project/f1.jsonl"),
+        concat!(
+            "{\"type\":\"system\",\"sessionId\":\"f1\",\"metadata\":{\"model\":\"example/model\",\"working_dir\":\"/srv/project\",",
+            "\"total_usage\":{\"input_tokens\":300,\"cached_input_tokens\":0,\"output_tokens\":0,\"total_cost\":\"0.8\"},\"usage_log\":[",
+            "{\"at\":1793692900,\"model\":\"example/model\",\"input_tokens\":100,\"cached_input_tokens\":0,\"output_tokens\":0,\"cost\":\"0.1\",\"cost_known\":true},",
+            "{\"at\":1793693000,\"model\":\"example/model\",\"input_tokens\":200,\"cached_input_tokens\":0,\"output_tokens\":0,\"cost\":\"0.7\",\"cost_known\":true}]}}\n",
+        ),
+    );
     let opencode = root.join("opencode/opencode.db");
     fs::create_dir_all(opencode.parent().expect("a folder")).expect("folders");
     databases::tests::opencode_database(&opencode);
@@ -81,7 +90,7 @@ fn fixture() -> Fixture {
             claude: Some(root.join("claude/projects")),
             codex: Some(root.join("codex/sessions")),
             pi: Some(root.join("pi")),
-            flsh: None,
+            flsh: Some(root.join("flsh")),
             opencode: Some(root.join("opencode")),
             agy: None,
             accounts: billing::AccountFiles::default(),
@@ -141,6 +150,7 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
         [
             ("claude", "s1"),
             ("codex", "t1"),
+            ("flsh", "f1"),
             ("opencode", "ses_a"),
             ("opencode", "ses_b"),
             ("pi", "p1"),
@@ -158,6 +168,10 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
     assert_eq!(codex.hours[0].model, "gpt-6.1-sol");
     assert_eq!(codex.hours[0].hour, 1_793_692_800);
     assert!((cost(sessions["p1"]) - 0.5).abs() < 1e-9);
+    // 0.1 and 0.7 add up to a little less than the total of 0.8, and no turn is missing.
+    let flsh = sessions["f1"];
+    assert!((cost(flsh) - 0.8).abs() < 1e-9, "{flsh:?}");
+    assert!(flsh.historical.is_empty(), "{flsh:?}");
     // However old.
     assert!((cost(sessions["ses_b"]) - 9.25).abs() < 1e-9);
 
@@ -180,7 +194,7 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
         cursor
     });
     let all = heard(&again, &mut other);
-    assert_eq!(all.len(), 5, "another record's cursor starts over");
+    assert_eq!(all.len(), 6, "another record's cursor starts over");
     append(
         &fixture.claude_main,
         &claude_line("s1", "m4", "2026-11-03T08:40:00.000Z", 1_000_000),
@@ -206,7 +220,7 @@ fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
     let spend = fixture.spend();
     assert!(spend.pass().expect("a pass").more, "a pass is bounded");
     let mut cursor = None;
-    assert_eq!(heard(&spend, &mut cursor).len(), 605);
+    assert_eq!(heard(&spend, &mut cursor).len(), 606);
 
     fs::remove_file(projects.join("-srv-many/many0.jsonl")).expect("deleted");
     fs::create_dir_all(projects.join("-srv-moved")).expect("folders");
@@ -218,7 +232,7 @@ fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
     let again = fixture.spend();
     assert!(heard(&again, &mut cursor).is_empty());
     let all = heard(&again, &mut None);
-    assert_eq!(all.len(), 605);
+    assert_eq!(all.len(), 606);
     let sessions = by_session(&all);
 
     for session in ["many0", "many1"] {

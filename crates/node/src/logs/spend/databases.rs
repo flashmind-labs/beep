@@ -19,6 +19,8 @@ use std::{collections::BTreeMap, path::Path};
 
 /// The most rows read of one database.
 const MAX_ROWS: i64 = 50_000;
+/// What a session's total and the sum of its turns may differ by without a turn missing.
+const ROUNDING_USD: f64 = 1e-9;
 
 /// Each assistant message's `message.data`: `modelID`, `tokens` (`input`
 /// read fresh), `cost` (zero on a subscription) and `providerID`, which
@@ -421,7 +423,7 @@ fn add_flsh(
     let (legacy, mut before) = earlier.beyond(counted.copied().unwrap_or_default());
     let part = parts.entry(id.clone()).or_default();
     part.cwd.clone_from(&cwd);
-    if legacy.input != 0 || legacy.output != 0 || legacy.cost > 0.0 {
+    if legacy.input != 0 || legacy.output != 0 || legacy.cost > ROUNDING_USD {
         part.historical = Some(HistoricalSpend {
             first,
             last: turns.iter().map(|turn| turn.at).min().or(last),
