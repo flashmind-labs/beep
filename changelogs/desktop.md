@@ -7,6 +7,19 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.42] - 2026-12-30
+
+### Added
+
+- The Usage page on desktop steps back through earlier days, weeks and months, such as last week.
+- Drag across the usage chart on desktop to zoom in on a range. The totals and tables follow it, and one click shows the whole period again.
+
+### Changed
+
+- The usage chart on desktop shows tokens by the hour with a smooth line. When a period is too wide for that, one point covers a few hours, and the heading says how many.
+- Usage on desktop still counts machines that are offline, from what they reported last.
+- On desktop, the Add a machine sheet is easier to read. It has one row to choose the kind of machine, numbered steps, and one install command at a time, for macOS and Linux or for Windows. "Node" is now called "Server" there.
+
 ## [0.11.41] - 2026-12-30
 
 ### Added
