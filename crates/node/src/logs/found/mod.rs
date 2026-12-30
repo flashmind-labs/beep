@@ -437,6 +437,12 @@ impl Stores {
             ..Self::default()
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_agy(mut self, agy: Option<&Path>) -> Self {
+        self.agy = agy.map(Path::to_owned);
+        self
+    }
 }
 
 /// Where Codex, pi, flsh and OpenCode keep their sessions here, for

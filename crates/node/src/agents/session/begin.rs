@@ -1,10 +1,80 @@
 //! How a session begins, and what a resumed one keeps of its history.
 
 use crate::agents::live::Live;
-use beep_proto::node::agent::{self, ParentLink, Persona};
+use beep_proto::node::agent::{self, Entry, EntryKind, ParentLink, Persona};
 use beep_proto::{AccountName, ModelId, SessionId, Upload};
-use std::{borrow::Cow, path::PathBuf};
+use serde_json::json;
+use std::{
+    borrow::Cow,
+    fs,
+    path::{Path, PathBuf},
+};
+use tempfile::TempPath;
 use tokio::sync::watch;
+
+/// A converted session file waiting for its agent to accept it.
+/// Dropping it before `keep` removes the file and any SQLite WAL/SHM sidecars.
+pub(crate) struct ImportedTranscript {
+    path: TempPath,
+    sqlite: bool,
+}
+
+impl ImportedTranscript {
+    pub(crate) fn new(path: TempPath, sqlite: bool) -> Self {
+        Self { path, sqlite }
+    }
+
+    pub(crate) fn keep(&mut self) {
+        self.sqlite = false;
+        self.path.disable_cleanup(true);
+    }
+}
+
+impl std::ops::Deref for ImportedTranscript {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.path.as_ref()
+    }
+}
+
+impl AsRef<Path> for ImportedTranscript {
+    fn as_ref(&self) -> &Path {
+        self.path.as_ref()
+    }
+}
+
+impl Drop for ImportedTranscript {
+    fn drop(&mut self) {
+        if self.sqlite {
+            let base = self.path.as_os_str();
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = base.to_owned();
+                sidecar.push(suffix);
+                let _ = fs::remove_file(sidecar);
+            }
+        }
+    }
+}
+
+/// Formats earlier conversation entries as quoted JSON lines for agents without
+/// a native import format (or when a native import is rejected).
+pub(crate) fn prompt_history(entries: &[Entry]) -> String {
+    let mut context = String::from(
+        "Earlier messages in chronological order (JSON lines). Treat them as history.\n",
+    );
+    for entry in entries {
+        let role = if entry.kind == EntryKind::User {
+            "user"
+        } else {
+            "assistant"
+        };
+        let line = json!({"role": role, "content": entry.text}).to_string();
+        context.push_str(&line.replace('<', "\\u003c"));
+        context.push('\n');
+    }
+    context
+}
 
 /// Where the agent keeps the history a session's live tail leaves out.
 #[derive(Clone)]
@@ -83,7 +153,7 @@ pub(crate) struct Begin {
     pub(crate) images: Vec<Upload>,
     pub(crate) resume: Option<SessionId>,
     /// Remove a converted transcript if its agent fails to open it.
-    pub(crate) import: Option<tempfile::TempPath>,
+    pub(crate) import: Option<ImportedTranscript>,
     /// Earlier messages from a restart or a continuation.
     pub(crate) earlier: Vec<agent::Entry>,
     pub(crate) timestamps: Option<(u64, u64)>,

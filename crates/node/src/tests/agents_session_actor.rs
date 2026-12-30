@@ -46,6 +46,7 @@ fn actor() -> Actor {
         running: HashSet::new(),
         brief: None,
         standing: None,
+        continuation_context: None,
         asked: VecDeque::new(),
         next_question: 1,
         stderr: VecDeque::new(),

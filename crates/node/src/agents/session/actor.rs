@@ -2,6 +2,7 @@
 
 use super::{
     backlog::Backlog,
+    begin::{ImportedTranscript, prompt_history},
     types::{Answered, Command, EVENTS, NODE_STOPPED, Order, STDERR_LINES},
 };
 use crate::agents::{
@@ -199,7 +200,7 @@ pub(super) struct Opening {
     pub(super) cwd: PathBuf,
     /// The agent's id of an earlier session to resume.
     pub(super) resume: Option<beep_proto::SessionId>,
-    pub(super) import: Option<tempfile::TempPath>,
+    pub(super) import: Option<ImportedTranscript>,
     /// The transcript the resumed session had before the node restarted,
     /// shown again when the agent resumes without replaying it.
     pub(super) earlier: Vec<Entry>,
@@ -215,6 +216,8 @@ pub(super) struct Opening {
     /// Whether the agent may start subagents of its own harness; the home
     /// assistant starts threads instead.
     pub(super) subagents: bool,
+    /// The system prompt sent on resume, kept for an `agy` fallback to `session/new`.
+    pub(super) system: Option<(acp::SystemPromptFormat, String)>,
 }
 
 /// What resuming the session again takes, kept from when it opened.
@@ -343,6 +346,8 @@ pub(super) struct Actor {
     /// the system prompt when supported, or with the first prompt and again
     /// after the agent compacts.
     pub(super) standing: Option<String>,
+    /// Quoted continuation history attached to the next prompt after a failed `agy` import.
+    pub(super) continuation_context: Option<String>,
     /// Questions waiting, the first one shown.
     pub(super) asked: VecDeque<Asked>,
     pub(super) next_question: u32,
@@ -1250,7 +1255,10 @@ impl Actor {
                 Ok(_) => {}
                 Err(e) => self.note(&format!("Could not stop the task {task}: {e}")),
             },
-            Reply::Resumed(_, Err(e), _) => {
+            Reply::Resumed(_, Err(e), mut opening) => {
+                if self.agent == "agy" && opening.import.take().is_some() {
+                    return Ok(self.fallback_agy_import(cx, &e, opening));
+                }
                 return Ok(Some(End::Failed(format!(
                     "the agent could not resume the session: {e}"
                 ))));
@@ -1389,11 +1397,21 @@ impl Actor {
             self.live.send_modify(|live| live.restore(earlier));
         }
 
+        let fallback = self.agent == "agy" && opening.import.is_some();
+        if fallback {
+            opening.system = system_format.zip(system.clone());
+        }
+        let mcp_servers = if fallback {
+            opening.mcp_servers.clone()
+        } else {
+            std::mem::take(&mut opening.mcp_servers)
+        };
+
         match acp::resume_session(
             method,
             session.clone(),
             &opening.cwd,
-            std::mem::take(&mut opening.mcp_servers),
+            mcp_servers,
             system.as_deref().and_then(append),
             opening.subagents,
         ) {
@@ -1407,6 +1425,39 @@ impl Actor {
             }
         }
         None
+    }
+
+    /// Falls back to a fresh `agy` session with quoted history when `agy`
+    /// rejects an imported continuation database (for example after a schema change).
+    fn fallback_agy_import(
+        &mut self,
+        cx: &ConnectionTo<Agent>,
+        error: &agent_client_protocol::Error,
+        mut opening: Opening,
+    ) -> Option<End> {
+        log::warn!(
+            "agy rejected imported continuation; falling back to quoted history; error={error}"
+        );
+        self.replays = false;
+        let earlier = std::mem::take(&mut opening.earlier);
+        if !earlier.is_empty() {
+            self.continuation_context = Some(prompt_history(&earlier));
+            self.live.send_modify(|live| live.replace_replay(earlier));
+        }
+
+        let system = opening.system.take();
+        match acp::new_session(
+            &opening.cwd,
+            std::mem::take(&mut opening.mcp_servers),
+            system.as_ref().map(|(format, text)| format.append(text)),
+            opening.subagents,
+        ) {
+            Ok(request) => {
+                self.send(cx, request, |result| Reply::NewSession(result, opening));
+                None
+            }
+            Err(e) => Some(End::Failed(format!("the agent did not start: {e}"))),
+        }
     }
 
     /// pi's adapter reports no cost: reads what the session spent from pi's
@@ -1463,7 +1514,7 @@ impl Actor {
         mut opening: Opening,
     ) -> Option<End> {
         if let Some(mut file) = opening.import.take() {
-            file.disable_cleanup(true);
+            file.keep();
         }
         let earlier = std::mem::take(&mut opening.earlier);
         self.live.send_modify(|live| {

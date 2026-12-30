@@ -18,7 +18,13 @@ fn converted_sessions_round_trip_through_each_native_reader() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path();
     let expected = history();
-    for agent in [Agent::Claude, Agent::Codex, Agent::Pi, Agent::Flsh] {
+    for agent in [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::Pi,
+        Agent::Flsh,
+        Agent::Agy,
+    ] {
         let root = cwd.join(agent.as_ref());
         let (id, file) = write_history(agent, &root, cwd, &expected).unwrap();
         let actual = if agent == Agent::Claude {
@@ -29,6 +35,7 @@ fn converted_sessions_round_trip_through_each_native_reader() {
                 Some(&cwd.join("pi")),
                 Some(&cwd.join("flsh")),
             )
+            .with_agy(Some(&cwd.join("agy")))
             .transcript(&id, 100, None)
             .unwrap()
             .unwrap_or_else(|| panic!("no transcript for {agent}"))
@@ -42,8 +49,16 @@ fn converted_sessions_round_trip_through_each_native_reader() {
         };
         assert_eq!(messages(&actual), messages(&expected), "{agent}");
         let path = file.to_path_buf();
+        if agent == Agent::Agy {
+            fs::write(format!("{}-wal", path.display()), b"wal").unwrap();
+            fs::write(format!("{}-shm", path.display()), b"shm").unwrap();
+        }
         drop(file);
         assert!(!path.exists());
+        if agent == Agent::Agy {
+            assert!(!PathBuf::from(format!("{}-wal", path.display())).exists());
+            assert!(!PathBuf::from(format!("{}-shm", path.display())).exists());
+        }
     }
 }
 
@@ -120,6 +135,104 @@ done
         let requests = fs::read_to_string(&log).unwrap();
         assert!(requests.contains("session/resume"));
         assert!(!requests.contains("First question"));
+        session.close().await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_continuation_loads_natively_and_falls_back_on_rejection() {
+    use crate::agents::{Agents, tests::script};
+    use beep_proto::{node::agent::Status, watched};
+    use std::time::Duration;
+
+    let adapter = r#"
+read -r line
+reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"load":{},"resume":{}}}}'
+read -r line; log "$1"
+sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+if [ "$REJECT" = yes ]; then
+    : > "$CONV_DIR/$sid.db-wal"
+    : > "$CONV_DIR/$sid.db-shm"
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Partial replay"}}}}\n' "$sid"
+    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"schema mismatch"}}\n' "$(id)"
+    read -r line; log "$1"
+    reply '{"sessionId":"fallback-session"}'
+else
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"First question"}}}}\n' "$sid"
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A \"quoted\" answer\\non two lines."}}}}\n' "$sid"
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Next question"}}}}\n' "$sid"
+    printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Last answer"}}}}\n' "$sid"
+    reply '{}'
+fi
+while read -r line; do
+    log "$1"
+    reply '{"stopReason":"end_turn"}'
+done
+"#;
+    for reject in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini = dir.path().join("gemini");
+        let conv_dir = gemini.join("antigravity-cli").join("conversations");
+        let log = dir.path().join("requests");
+        let mut kind = script("agy", adapter, &log);
+        kind.args
+            .extend(["--gemini-dir".into(), gemini.display().to_string()]);
+        kind.env
+            .insert("CONV_DIR".into(), conv_dir.display().to_string());
+        if reject {
+            kind.env.insert("REJECT".into(), "yes".into());
+        }
+        let agents = Agents::default();
+        let session = agents
+            .starter
+            .start(
+                &kind,
+                dir.path().to_str(),
+                Begin {
+                    continues: Some("source".into()),
+                    earlier: history(),
+                    prompt: Some("Next step".into()),
+                    ..Begin::default()
+                },
+            )
+            .await
+            .unwrap();
+        let info = tokio::time::timeout(Duration::from_secs(10), session.named_info())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut live = session.live.clone();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            watched::wait_for(&mut live, |live| {
+                live.status() == Status::Idle && live.info.turns > 0
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let files = Stores::at(None, None, None).with_agy(Some(&conv_dir));
+        let requests = fs::read_to_string(&log).unwrap();
+        let messages = agents.transcripts.conversation(&info.id).await.unwrap();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[0].text, "First question");
+        assert_eq!(messages[4].text, "Next step");
+
+        if reject {
+            assert_eq!(info.id.as_ref(), "fallback-session");
+            assert!(files.sessions(Some(Agent::Agy)).is_empty());
+            assert_eq!(fs::read_dir(&conv_dir).unwrap().count(), 0);
+            assert!(requests.contains("session/load"));
+            assert!(requests.contains("session/new"));
+            assert!(requests.contains("First question"));
+        } else {
+            assert_eq!(files.sessions(Some(Agent::Agy))[0].id, info.id);
+            assert!(requests.contains("session/load"));
+            assert!(!requests.contains("session/new"));
+            assert!(!requests.contains("First question"));
+        }
         session.close().await;
     }
 }

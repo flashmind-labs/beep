@@ -61,7 +61,7 @@ const ORDER_WAIT: Duration = Duration::from_secs(20);
 /// the agent itself. Agents answer `session/cancel` within a second or two;
 /// one that has not after this is not going to.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
-pub(crate) use begin::Begin;
+pub(crate) use begin::{Begin, ImportedTranscript, prompt_history};
 pub(in crate::agents) use begin::{History, Lined, Source};
 pub(crate) use types::{Answered, Asking};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
@@ -475,6 +475,7 @@ impl Session {
             running: HashSet::new(),
             brief,
             standing,
+            continuation_context: None,
             left_plan_for: None,
             returning: None,
             compactor: Compactor::new(route, policy).with_models(kind.compact_models.clone()),
@@ -494,6 +495,7 @@ impl Session {
             first_mode: mode,
             mcp_servers: mcp.into_iter().collect(),
             subagents: !assistant,
+            system: None,
         };
         let guard = follows.map(|parent| {
             AbortOnDropHandle::new(tokio::spawn(follow_parent(parent, orders.clone())))

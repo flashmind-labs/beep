@@ -457,6 +457,7 @@ impl Actor {
             first_mode: live.info.mode.clone(),
             mcp_servers: Vec::new(),
             subagents: recovery.subagents,
+            system: None,
         }))
     }
 
@@ -944,6 +945,13 @@ impl Actor {
         let Some(mut prompt) = self.backlog.next() else {
             return;
         };
+
+        if let Some(history) = self.continuation_context.take() {
+            prompt.context = Some(match prompt.context.take() {
+                Some(existing) => format!("{history}\n{existing}"),
+                None => history,
+            });
+        }
 
         if self.standing.is_some() {
             // The agent compacted on its own since the last prompt.

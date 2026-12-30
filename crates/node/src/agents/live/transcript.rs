@@ -448,6 +448,23 @@ impl Live {
         }
     }
 
+    /// Replaces any partial replay from a failed `session/load` with `earlier`,
+    /// preserving any leading system note pushed before loading began.
+    pub(crate) fn replace_replay(&mut self, earlier: Vec<Entry>) {
+        let keep = self
+            .transcript
+            .iter()
+            .take_while(|entry| entry.kind == EntryKind::Other)
+            .count();
+        self.transcript.truncate(keep);
+        self.tools.clear();
+        self.compactions.clear();
+        self.open_thought = None;
+        self.message_id = None;
+        self.naming = false;
+        self.restore(earlier);
+    }
+
     pub(super) fn entry_mut(&mut self, at: u64) -> Option<&mut Entry> {
         let index = usize::try_from(at.checked_sub(self.dropped)?).ok()?;
         self.transcript.get_mut(index)
