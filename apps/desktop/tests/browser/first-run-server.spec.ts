@@ -30,3 +30,25 @@ test("a server's first run offers to join the user's devices, and a failed join 
   await expect(card).toHaveCount(0);
   expect(await joins(page)).toEqual(["ticket-one", "ticket-two"]);
 });
+
+test("a server that is alone offers to link the user's desktop, until another machine is linked", async ({ page }) => {
+  const web = { id: "web", name: "web-box", online: true, agents: 0, connecting: false, stats: null, gpus: [], apps: [], capabilities: [] };
+  const home = { machines: [web], projects: [], running: [], needs_you: [] };
+  await openDesktop(page, false, { build_capabilities: server, list_machines: [web], center_home: home });
+  const link = page.getByRole("button", { name: "Link your desktop" });
+  // On Home and in the left panel.
+  await expect(link).toHaveCount(2);
+
+  await link.first().click();
+  const sheet = page.getByRole("dialog", { name: "Link your desktop" });
+  await sheet.getByLabel("Desktop ticket").fill("ticket-one");
+  await sheet.getByRole("button", { name: "Link" }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(await joins(page)).toEqual(["ticket-one"]);
+
+  await page.evaluate(next => {
+    window.__navigation.respond("center_home", next);
+    window.__navigation.notify("home");
+  }, { ...home, machines: [web, { ...web, id: "laptop", name: "laptop" }] });
+  await expect(link).toHaveCount(0);
+});

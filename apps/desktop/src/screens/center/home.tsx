@@ -30,6 +30,7 @@ import { glide, glideTo } from "../../ui/motion.ts";
 import { ItemRun, RepoGroups, type HomeRepo } from "../project/outside-lists.tsx";
 import { HomeShell, type HomeTab } from "./home-shell.tsx";
 import { HomeOverview, projectColor } from "./home-overview.tsx";
+import { openJoinTicket, unlinkedServer } from "../machines/jointicket.tsx";
 import { HomeMachines } from "../machines/home-machines-view.tsx";
 
 const SORT_KEY = "beep.git.sort";
@@ -160,7 +161,7 @@ function page(home: HomeView) {
 
   return { machines, mac: machines ? thisMacRow(MACHINES.mac, machines, hostName() === "this server" ? "This server" : "This computer") : null, jump,
     menu: (machine: NonNullable<typeof machines>[number], event: MouseEvent) => showMachineMenu(machine, () => [], event),
-    useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low,
+    useMac: () => { void useThisMac(); }, error: state.error, unavailable: !machines && !running, offline, lowDisk: low, link: unlinkedServer(machines) ? () => openJoinTicket() : null,
     // The board's switch shows while a session is open: without one there is nothing to review.
     tools: tab.key === "overview" && running?.length ? <Segmented label="Lay out sessions" options={GROUPINGS} value={grouping} onChange={changeGrouping}/> : null,
     content: tab.key === "overview" ? <HomeOverview home={home} review={!!running?.length && grouping === "review"} />

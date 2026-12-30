@@ -37,11 +37,11 @@ export type TicketKind = "node" | "container" | "desktop" | "phone" | "companion
 
 /// The kinds the sheet offers, in order, with their one line.
 export const KINDS: readonly { kind: TicketKind; title: string; sub: string }[] = [
-  { kind: "node", title: "Node", sub: "A server or any always-on box" },
-  { kind: "container", title: "Container", sub: "Removed after a day offline" },
-  { kind: "desktop", title: "Desktop", sub: "macOS or Windows" },
-  { kind: "phone", title: "Phone", sub: "Observe projects and agents" },
-  { kind: "companion", title: "Companion", sub: "External assistant or SDK" },
+  { kind: "node", title: "Server", sub: "A computer that is always on. It runs commands and coding agents." },
+  { kind: "container", title: "Container", sub: "Like a server, and removed after a day offline." },
+  { kind: "desktop", title: "Desktop", sub: "Another computer with the Beep app, or Beep in a browser." },
+  { kind: "phone", title: "Phone", sub: "Watch and answer your agents. It runs no code." },
+  { kind: "companion", title: "Companion", sub: "Your own assistant or program. It can start agents and run commands on your machines." },
 ];
 
 /// What `mesh_invite` takes for a ticket of `kind`.

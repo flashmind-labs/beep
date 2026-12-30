@@ -1,7 +1,7 @@
 // The "Add a machine" sheet.
 import { ensureMac, ensureMachines, MACHINES, machinesChanged, takeMac } from "../../stores/machines/machine-store.ts";
 import { latest, onShownChange, STALE } from "../../ui/active.ts";
-import { buildCapabilities, invoke, hostName } from "../../ui/tauri.ts";
+import { buildCapabilities, invoke } from "../../ui/tauri.ts";
 import { subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
 import { START, next, machineById, inviteArgs } from "../../stores/machines/addmachine-state.ts";
@@ -185,7 +185,7 @@ function update(event: AddEvent) {
 function draw(focus = true) {
   if (!sheet || !render) return;
   const box = sheet, show = render;
-  flushSync(() => show(<AddMachineBody server={hostName() === "this server"}
+  flushSync(() => show(<AddMachineBody
     state={state} kind={kind} mac={mac} macAsked={macAsked} now={Date.now()} machines={MACHINES.list ?? []}
     selectKind={(selected: TicketKind) => { if (kind !== selected) { kind = selected; void start(); } }}
     useThisMac={() => { void useThisMac(); }} start={() => { void start(); }} close={closeAddMachine}

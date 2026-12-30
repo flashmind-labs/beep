@@ -2,9 +2,12 @@ import { plural, spoken } from "../../ui/format.ts";
 import { jump } from "../center/home.tsx";
 import { machineDot, type MachineCard, type MacRow } from "../../parts/machines/machine-state.ts";
 import { showMachineMenu, useThisMac } from "./table.ts";
+import { openJoinTicket } from "./jointicket.tsx";
+import { Icon } from "../../ui/icons.tsx";
 import { Button } from "../../ui/kit.tsx";
 
-export function SidebarMachine({ machine }: { machine: MachineCard | { thisMac: MacRow } }) {
+export function SidebarMachine({ machine }: { machine: MachineCard | { thisMac: MacRow } | { link: string } }) {
+  if ("link" in machine) return <button type="button" className="cc-si" onClick={() => openJoinTicket()}><Icon name="laptop" size={13} /><span className="tt">{machine.link}</span></button>;
   if ("thisMac" in machine) {
     const mac = machine.thisMac, title = `${mac.name}: ${mac.title}`;
     if (mac.action) return <div className="cc-si" title={title} onClick={() => jump("m-this-mac")}><span className="ddot off" /><span className="tt">{mac.name}</span><Button look="quiet" small className="mac-add" onClick={event => { event.stopPropagation(); void useThisMac(); }}>{mac.action}</Button></div>;

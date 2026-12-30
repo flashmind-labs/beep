@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Segmented } from "../../ui/aria-kit.tsx";
 import { Button, CopyButton, NO_AUTO, SheetHead, Spinner } from "../../ui/kit.tsx";
 import { HOME_SEARCH, INSTALL, INSTALL_COMPANION, INSTALL_COMPANION_WINDOWS, INSTALL_WINDOWS, KINDS, describeMachine, macOption, timeLeft, withSearch, type AddState, type MacSeen, type TicketKind } from "../../stores/machines/addmachine-state.ts";
 import type { SetupMachine } from "../../stores/machines/setup-state.ts";
@@ -7,8 +8,6 @@ import { AddMachineSetup } from "./setup-view.tsx";
 interface AddMachineBodyProps {
   state: AddState; kind: TicketKind; mac: MacSeen | null; macAsked: boolean; now: number;
   machines?: readonly SetupMachine[];
-  /// The app runs on a server, which a new one joins as a desktop does.
-  server?: boolean;
   selectKind: (kind: TicketKind) => void; useThisMac: () => void; start: () => void; close: () => void;
 }
 
@@ -18,9 +17,11 @@ export function AddMachineBody(p: AddMachineBodyProps) {
   const done = p.state.step === "linked" || p.state.step === "paired" || p.state.step === "expired";
   return <>
     <SheetHead title="Add a machine" />
-    {!done && <div className="am-kinds" role="radiogroup" aria-label="Kind of machine">{KINDS.map(k => <Button key={k.kind} className="am-kind" role="radio" aria-checked={p.kind === k.kind} onClick={() => p.selectKind(k.kind)}><b>{k.title}</b><span>{k.kind === "desktop" && p.server ? "macOS, Windows or a server" : k.sub}</span></Button>)}</div>}
     {option && <div className="am-mac"><div className="am-label">This computer</div>{option.button ? <div className="am-line"><div className="am-mac-text">{option.text}</div><Button look="primary" onClick={p.useThisMac}>{option.button}</Button></div> : option.busy ? <div className="am-wait"><Spinner />{option.text}</div> : <div className={`am-msg${option.bad ? " bad" : ""}`}>{option.done && <><span className="ddot" /> </>}{option.text}</div>}</div>}
-    {option && p.state.step !== "linked" && p.state.step !== "paired" && <div className="am-label am-other">Another machine</div>}
+    {!done && <div className="am-kinds">
+      <Segmented label="Kind of machine" options={KINDS.map(k => ({ id: k.kind, label: k.title }))} value={p.kind} onChange={p.selectKind} />
+      <div className="am-os">{KINDS.find(k => k.kind === p.kind)?.sub}</div>
+    </div>}
     <Body {...p} search={search} setSearch={setSearch} />
   </>;
 }
@@ -30,11 +31,12 @@ function Body(p: AddMachineBodyProps & { search: string; setSearch: (text: strin
   switch (state.step) {
     case "loading": return <div className="am-wait"><Spinner />Making a ticket</div>;
     case "waiting": {
-      const status = <div className="am-status am-wait"><Spinner />Waiting for {kind === "phone" ? "the phone" : kind === "companion" ? "the companion" : kind === "desktop" ? "the other desktop" : "the machine"} · works once, <span className="left">{timeLeft(state.expiresAt, p.now)} left</span><span className="end"><Button look="quiet" onClick={p.close}>Cancel</Button></span></div>;
-      if (kind === "phone" && state.qrSvg) return <><div className="am-label">Scan with your phone</div><div className="am-phone-qr" aria-label="Phone pairing QR code" dangerouslySetInnerHTML={{ __html: state.qrSvg }} /><div className="am-os">In Beep on your phone, open Linked devices, tap Link workspace, then scan this code. It works once and expires in 5 minutes.</div><details className="am-phone-manual"><summary>Copy ticket instead</summary><CodeLine text={state.command} /></details>{status}</>;
-      if (kind === "companion") return <><div className="am-label">1. Install beep-companion</div><div className="am-os">macOS or Linux</div><CodeLine text={INSTALL_COMPANION} /><div className="am-os">Windows, in PowerShell</div><CodeLine text={INSTALL_COMPANION_WINDOWS} /><div className="am-label">2. Run where your companion runs</div><CodeLine text={state.command} command /><div className="am-os">Pairs a companion that can start, message, and stop coding agents, run commands, read transcripts, and control devices on your machines. It cannot add or remove machines, edit settings or credentials, or approve prompts. Works once and expires in 5 minutes. Revoke it anytime under Machines.</div>{status}</>;
-      if (kind === "desktop" || kind === "phone") return <><div className="am-label">Ticket</div><CodeLine text={state.command} /><div className="am-os">{kind === "phone" ? "On your phone, open Devices and paste this ticket. It proves the phone may join, works once and expires in 5 minutes. Keep it private." : "On the other desktop, open Machines, then Link another desktop, and paste this ticket."}</div>{status}</>;
-      return <><div className="am-line"><span className="am-label am-search-label">Search for projects in</span><input className="am-code am-search" aria-label="Search for projects in" {...NO_AUTO} value={p.search} onChange={e => p.setSearch(e.currentTarget.value)} /></div><div className="am-label">1. Install beep-node on the machine</div><div className="am-os">macOS or Linux</div><CodeLine text={INSTALL} /><div className="am-os">Windows, in PowerShell</div><CodeLine text={INSTALL_WINDOWS} /><div className="am-label">2. Run this there</div><CodeLine text={withSearch(state.command, p.search)} command />{status}</>;
+      const status = <div className="am-status am-wait"><Spinner />Waiting for {kind === "phone" ? "the phone" : kind === "companion" ? "the companion" : kind === "desktop" ? "the other computer" : "the machine"} · <span className="left">{timeLeft(state.expiresAt, p.now)} left</span><span className="end"><Button look="quiet" onClick={p.close}>Cancel</Button></span></div>;
+      if (kind === "phone" && state.qrSvg) return <><div className="am-phone-qr" aria-label="Phone pairing QR code" dangerouslySetInnerHTML={{ __html: state.qrSvg }} /><div className="am-os">In Beep on your phone, open Linked devices, tap Link workspace, then scan this code.</div><details className="am-phone-manual"><summary>Copy ticket instead</summary><CodeLine text={state.command} /></details>{status}</>;
+      if (kind === "phone") return <><Step title="Paste this ticket in Beep on your phone, under Devices"><CodeLine text={state.command} /></Step>{status}</>;
+      if (kind === "desktop") return <><Step n={1} title="Copy this ticket"><CodeLine text={state.command} /></Step><Step n={2} title="On the other computer, open Settings, Machines"><div className="am-os">Select Link another desktop, or Link your desktop in a browser. Then paste the ticket.</div></Step>{status}</>;
+      if (kind === "companion") return <><Install n={1} title="Install beep-companion" unix={INSTALL_COMPANION} windows={INSTALL_COMPANION_WINDOWS} /><Step n={2} title="Run this where your companion runs"><CodeLine text={state.command} /></Step><div className="am-os">It cannot add or remove machines, edit settings or credentials, or approve prompts. Remove it anytime under Machines.</div>{status}</>;
+      return <><Install n={1} title="Install beep-node on the machine" unix={INSTALL} windows={INSTALL_WINDOWS} /><Step n={2} title="Run this on it"><CodeLine text={withSearch(state.command, p.search)} /><label className="am-search">Look for projects in<input className="am-code" {...NO_AUTO} value={p.search} onChange={e => p.setSearch(e.currentTarget.value)} /></label></Step>{status}</>;
     }
     case "paired": return kind === "companion"
       ? <><div className="am-done"><span className="ddot" /><b>Companion paired</b></div><div className="am-sub">Your companion can start agents and run tools on your online nodes, without mesh-admin rights or hosting projects.</div><Button look="primary" onClick={p.close}>Done</Button></>
@@ -63,6 +65,22 @@ function Body(p: AddMachineBodyProps & { search: string; setSearch: (text: strin
   }
 }
 
-function CodeLine({ text, command = false }: { text: string; command?: boolean }) {
-  return <div className={`am-line${command ? " am-cmd" : ""}`}><div className="am-code">{text}</div><CopyButton text={text} /></div>;
+function Step({ n, title, end, children }: { n?: number; title: string; end?: ReactNode; children: ReactNode }) {
+  return <div className="am-step"><div className="am-step-head">{n && <span className="n">{n}</span>}<b>{title}</b>{end}</div>{children}</div>;
+}
+
+type System = "unix" | "windows";
+const SYSTEMS: readonly { id: System; label: string }[] = [{ id: "unix", label: "macOS, Linux" }, { id: "windows", label: "Windows" }];
+
+/// The command that installs a program, for the system the machine runs.
+function Install({ n, title, unix, windows }: { n: number; title: string; unix: string; windows: string }) {
+  const [system, setSystem] = useState<System>("unix");
+  return <Step n={n} title={title} end={<Segmented label="System" options={SYSTEMS} value={system} onChange={id => setSystem(id)} />}>
+    <CodeLine text={system === "unix" ? unix : windows} />
+    {system === "windows" && <div className="am-os">In PowerShell</div>}
+  </Step>;
+}
+
+function CodeLine({ text }: { text: string }) {
+  return <div className="am-copy"><code>{text}</code><CopyButton text={text} look="quiet" icon /></div>;
 }

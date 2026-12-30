@@ -5,8 +5,10 @@ import { JSDOM } from "jsdom";
 test("a late invitation from a closed sheet cannot replace the new ticket", async t => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const dom = new JSDOM("<!doctype html><body></body>", { url: "https://app.test" });
+  // React Aria checks what it is given against these.
+  const elements = Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(dom.window)).filter(([name]) => /(Element|Observer)$/.test(name)).map(([name, { value }]) => [name, value]));
   const previous = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) {
+  for (const [key, value] of Object.entries({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, CSS: { escape: String }, ...elements, IS_REACT_ACT_ENVIRONMENT: true })) {
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   }

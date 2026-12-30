@@ -3,6 +3,7 @@ import { plural } from "../../ui/format.ts";
 import { machineDisk, machineDot, type MachineCard, type MacRow } from "../../parts/machines/machine-state.ts";
 import { Button, markFade, useEdgeFade, useMobileLayout } from "../../ui/kit.tsx";
 import { HazeArt, SceneFloor } from "../../ui/painted-art.tsx";
+import { Icon } from "../../ui/icons.tsx";
 import { useBuildCapabilities } from "../../ui/tauri.ts";
 
 export type HomeTab = "overview" | "prs" | "issues" | "machines";
@@ -18,6 +19,8 @@ interface HomeShellProps {
   offline: string[];
   /// Machines whose disk is almost full.
   lowDisk: { id: string; text: string }[];
+  /// Links this server to the user's desktop, while nothing is linked to it.
+  link: (() => void) | null;
   content: ReactNode;
   tabs: { key: HomeTab; label: string; count: number | null }[];
   selected: HomeTab;
@@ -33,7 +36,7 @@ function MachineStrip({ content, children }: { content: unknown; children: React
   return <div ref={strip} className="cc-mstrip" onScroll={event => markFade(event.currentTarget)}>{children}</div>;
 }
 
-export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailable, offline, lowDisk, content, tabs, selected, open, tools }: HomeShellProps) {
+export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailable, offline, lowDisk, link, content, tabs, selected, open, tools }: HomeShellProps) {
   const capabilities = useBuildCapabilities();
   const mobile = useMobileLayout();
   const strip = machines && <MachineStrip content={machines}>{machines.map(machine => {
@@ -59,6 +62,7 @@ export function HomeShell({ machines, mac, jump, menu, useMac, error, unavailabl
     {error && <div className="cc-note"><span className="ddot bad" /><span className="cc-err">Could not refresh: {error}</span></div>}
     {unavailable ? <div className="cc-note"><span className="ddot off" /><span>Machines and running sessions could not be read.</span></div> : !!offline.length && <div className="cc-note"><span className="ddot bad" /><span><b>{offline.join(", ")} {offline.length === 1 ? "is" : "are"} offline.</b> Their sessions left Running now. They come back when beep-node runs there again.</span></div>}
     {lowDisk.map(disk => <div key={disk.id} className="cc-note"><span className="ddot warn" /><span><b>{disk.text}.</b> Agent sessions fail when the disk is full.</span></div>)}
+    {link && <div className="cc-note"><Icon name="laptop" /><span><b>Only this server is linked.</b> Link your desktop to use its machines, projects and keys here.</span><Button look="primary" small onClick={link}>Link your desktop</Button></div>}
     {content}
   </>;
 }

@@ -33,9 +33,9 @@ export function JoinTicketFields({ done, join, back, backLabel }: { done: () => 
   </>;
 }
 
-export function JoinTicketSheet({ done, join }: { done: () => void; join: JoinTicket }) {
-  return <><SheetHead title="Link another desktop" />
-    <div className="am-os">On the other desktop, open Machines, then Add a machine, choose Desktop and copy the ticket. Paste it here to share its machines, projects and keys.</div>
+export function JoinTicketSheet({ title, server, done, join }: { title: string; server: boolean; done: () => void; join: JoinTicket }) {
+  return <><SheetHead title={title} />
+    <div className="am-os">On {server ? "your" : "the other"} desktop, open Settings, Machines, select Add a machine, then Desktop, and copy the ticket. Paste it here to share its machines, projects and keys{server ? " with this server" : ""}.</div>
     <JoinTicketFields done={done} join={join} back={done} backLabel="Cancel" />
   </>;
 }

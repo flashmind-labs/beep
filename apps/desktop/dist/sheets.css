@@ -47,10 +47,9 @@
 .wsl-rows { display: grid; gap: 10px }
 .wsl-rows .am-line { margin: 0 }
 .am-mac-text { flex: 1; min-width: 0; font-size: 13px }
-.am-other { font-weight: 500; color: var(--fg) }
 .am-os { font-size: 12px; color: var(--muted); margin-bottom: 4px }
-.am-search-label { margin-bottom: 0; white-space: nowrap }
-.am-search { color: var(--fg); outline: none; padding: 6px 10px }
+.am-search { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); white-space: nowrap }
+.am-sheet .am-search input.am-code { margin: 0; padding: 5px 10px; color: var(--fg) }
 /* Fields shared by the sheets. */
 .ip-field, .ip-path, .gp-field { flex: 1; min-width: 0; padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--deep); color: var(--fg); font: inherit; font-size: 13px; outline: 0; caret-color: var(--accent); -webkit-user-select: text; user-select: text }
 .ip-path, .gp-field { font-family: var(--mono); font-size: 12.5px }
@@ -140,10 +139,18 @@
 .ip-branch code { font-family: var(--mono) }
 .ip-branch .m { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .ip-branch .lbl { margin-left: auto; color: var(--muted); font-size: 11.5px }
-.am-kinds { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 14px }
-.am-kind { display: grid; gap: 2px; text-align: left; height: auto; padding: 9px 12px }
-.am-kind span { font-size: 12px; color: var(--muted); font-weight: 400 }
-.am-kind[aria-checked="true"] { border-color: var(--accent) }
+.am-kinds { display: grid; gap: 10px; margin-bottom: 20px }
+.am-kinds .hv-seg button { flex: 1; text-align: center }
+.am-step { margin-bottom: 20px }
+.am-step-head { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-bottom: 8px; font-size: 13px }
+.am-step-head b { flex: 1; min-width: 0; font-weight: 500 }
+.am-step-head .n { flex: none; width: 18px; border: 1px solid var(--border); border-radius: 50%; font-size: 11px; line-height: 16px; text-align: center; color: var(--muted) }
+.am-copy { display: flex; align-items: flex-start; gap: 6px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--deep) }
+.am-copy code { flex: 1; min-width: 0; max-height: 110px; overflow-y: auto; padding: 5px 0; font: 12px/18px var(--mono); overflow-wrap: anywhere }
+.am-os:has(+ input.am-code) { margin-bottom: 14px }
+.am-step + .am-os { margin-bottom: 14px }
+.am-copy + .am-os { margin: 6px 0 0 }
+.am-status { padding-top: 12px; border-top: 1px solid var(--border) }
 .am-sheet input.am-code { width: 100%; box-sizing: border-box; margin-bottom: 12px; color: inherit }
 /* First run: the painted sunrise fills the window; the words sit on a glass card beside the sun,
    whose blur is on a layer behind it. */

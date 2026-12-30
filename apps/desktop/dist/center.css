@@ -79,6 +79,9 @@ html[data-tab] .cc-head { display: none }
 .sw-spin { vertical-align: middle }
 .cc-note { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--elev); font-size: 12.5px; line-height: 18px; color: color-mix(in srgb, var(--fg) 90%, transparent) }
 .cc-note .ddot { margin-top: 1px }
+.cc-note > svg { flex: none }
+.cc-note:has(> .dbtn) { flex-wrap: wrap }
+.cc-note:has(> .dbtn) > span { flex: 1 1 200px }
 /* A project's swatch: its colour laid down in a few strokes. */
 .pj-swatch { flex: none; width: 14px; height: 12px; border-radius: 2px; background: linear-gradient(172deg, color-mix(in srgb, var(--c) 68%, #fff) 0 22%, var(--c) 22% 47%, color-mix(in srgb, var(--c) 60%, #000) 47% 68%, color-mix(in srgb, var(--c) 84%, #fff) 68% 85%, color-mix(in srgb, var(--c) 48%, #000) 85%) }
 /* Marks an item whose project already has its own window open. */

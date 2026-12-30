@@ -33,6 +33,7 @@ import { AG } from "../../stores/agents/agents-state.ts";
 import { projectChanged } from "../../stores/project/barstate.ts";
 import { useBuildCapabilities, hostName, ownsKeys } from "../../ui/tauri.ts";
 import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
+import { linkLabel, unlinkedServer } from "../../screens/machines/jointicket.tsx";
 import { SidebarMachine } from "../../screens/machines/sidebar-machine-view.tsx";
 import { jump } from "../../screens/center/home.tsx";
 import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
@@ -258,7 +259,7 @@ registerSidebarGroup("projects", {
 
 // The machines Home lists, each with its online dot. It shows once Home has
 // loaded, empty or not.
-registerSidebarGroup<MachineCard | { thisMac: MacRow }>("machines", {
+registerSidebarGroup<MachineCard | { thisMac: MacRow } | { link: string }>("machines", {
   order: 5.5,
   title: "Machines",
   onTitle: () => jump("sec-machines"),
@@ -268,9 +269,9 @@ registerSidebarGroup<MachineCard | { thisMac: MacRow }>("machines", {
     const machines = state.home?.machines;
     if (!machines) return null;
     const mac = useBuildCapabilities.getState().local_host ? thisMacRow(MACHINES.mac, machines, hostName() === "this server" ? "This server" : "This computer") : null;
-    return mac ? [...machines, { thisMac: mac }] : machines;
+    return [...machines, ...mac ? [{ thisMac: mac }] : [], ...unlinkedServer(machines) ? [{ link: linkLabel() }] : []];
   },
-  key: m => "thisMac" in m ? "this-mac" : m.id,
+  key: m => "link" in m ? "link" : "thisMac" in m ? "this-mac" : m.id,
   render: m => <SidebarMachine machine={m} />,
 });
 
