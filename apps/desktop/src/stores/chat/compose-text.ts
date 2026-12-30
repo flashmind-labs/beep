@@ -75,12 +75,16 @@ export function quoteAppend(existing: string, selected: string): { from: number;
 const MARK = "⁠", ZERO = "​", ONE = "‌";
 const PILL = /⁠Pasted text · (\d+) lines?⁠([​‌]+)⁠/g;
 
-/// A pill in a field's text, `start` to `end`.
-export interface Pill {
-  id: number;
-  lines: number;
+/// A range in a field's text, `start` to `end`, edited and selected as one unit.
+export interface Span {
   start: number;
   end: number;
+}
+
+/// A pill in a field's text, `start` to `end`.
+export interface Pill extends Span {
+  id: number;
+  lines: number;
 }
 
 /// The text a pill stands for, by id.
@@ -174,19 +178,19 @@ export function fenceSpans(value: string, pastes: Pick<Pastes, "get">) {
   return spans;
 }
 
-/// A caret at `pos`, moved out of any pill it fell into: past it when it
-/// came from before the pill, else in front of it.
-export function snapCaret(pills: readonly Pill[], pos: number, prev: number) {
-  const p = pills.find(p => pos > p.start && pos < p.end);
+/// A caret at `pos`, moved out of any atomic span it fell into: past it when it
+/// came from before the span, else in front of it.
+export function snapCaret(spans: readonly Span[], pos: number, prev: number) {
+  const p = spans.find(p => pos > p.start && pos < p.end);
   if (!p) return pos;
   if (prev <= p.start) return p.end;
   if (prev >= p.end) return p.start;
   return pos - p.start < p.end - pos ? p.start : p.end;
 }
 
-/// A selection widened to hold every pill it touches whole.
-export function snapSelection(pills: readonly Pill[], start: number, end: number) {
-  for (const p of pills) {
+/// A selection widened to hold every atomic span it touches whole.
+export function snapSelection(spans: readonly Span[], start: number, end: number) {
+  for (const p of spans) {
     if (start > p.start && start < p.end) start = p.start;
     if (end > p.start && end < p.end) end = p.end;
   }
@@ -194,9 +198,9 @@ export function snapSelection(pills: readonly Pill[], start: number, end: number
   return { start, end };
 }
 
-/// The pill a Backspace (`back`) or Delete at caret `pos` removes whole.
-export function pillAt(pills: readonly Pill[], pos: number, back: boolean) {
-  return pills.find(p => (back ? p.end : p.start) === pos) ?? null;
+/// The atomic span a Backspace (`back`) or Delete at caret `pos` removes whole.
+export function pillAt<T extends Span>(spans: readonly T[], pos: number, back: boolean): T | null {
+  return spans.find(p => (back ? p.end : p.start) === pos) ?? null;
 }
 
 // ----- Pasted picture paths -----

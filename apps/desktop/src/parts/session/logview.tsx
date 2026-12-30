@@ -727,7 +727,12 @@ function userRows(en: AgentEntry, at: number): (PromptRow | ContextRow)[] {
   // The user's words come as Markdown HTML, its pasted blocks folded;
   // the ones the reader opened stay open.
   // A message just sent has no HTML until the next read: its text shows meanwhile.
-  const html = en.html ?? (words ? words.split(/\n\s*\n/).map(part => `<p>${esc(part).replace(/\n/g, "<br>")}</p>`).join("") : "");
+  const fallbackParagraph = (part: string) =>
+    esc(part)
+      .replace(/\[((?:\\.|[^[\]])+)\]\((beep:\/\/(?:model|session)\/[^)\s&]+)(?: &quot;(?:\\.|[^&])*&quot;)?\)/g,
+        (_, rawLabel: string, href: string) => `<a href="${href}">${rawLabel.replace(/\\([\\[\]])/g, "$1")}</a>`)
+      .replace(/\n/g, "<br>");
+  const html = en.html ?? (words ? words.split(/\n\s*\n/).map(part => `<p>${fallbackParagraph(part)}</p>`).join("") : "");
   const said = html.replace(/data-paste="(\d+)"/g, (m, i) => AG.opened.has(`${at}:${i}`) ? `${m} open` : m);
   const attachments = promptAttachments(said);
   const originals = attachmentPictures(attachments.files, names.length);

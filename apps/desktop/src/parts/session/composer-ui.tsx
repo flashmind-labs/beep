@@ -1,14 +1,14 @@
 import { useDialogRef } from "../../ui/parts.tsx";
-import { createRef, isValidElement, useLayoutEffect, useRef, useState, useEffect, lazy, Suspense, type MouseEvent, type ReactElement, type ReactNode } from "react";
+import { createRef, Fragment, isValidElement, useLayoutEffect, useRef, useState, useEffect, lazy, Suspense, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createStore, useStore } from "zustand";
 import { closeMove } from "./move.ts";
 import { AgentStopFace } from "./mode-view.tsx";
 import { heldMessage, outboxBusy, outboxNote, type OutboxRow } from "../../stores/agents/agentqueue.ts";
-import type { Row } from "../../stores/agents/mention-state.ts";
+import { matchRange, readableMentions, type MentionSection, type Row } from "../../stores/agents/mention-state.ts";
 import { promptParts, sessionMessageTitle } from "../../stores/agents/promptparts-state.ts";
 import { Button, IconButton, Spinner } from "../../ui/kit.tsx";
-import { Icon } from "../../ui/icons.tsx";
+import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { plural } from "../../ui/format.ts";
 import { openViewer } from "./media.tsx";
 
@@ -23,14 +23,17 @@ function AgentQueue({ items, edit, outbox, editOutbox }: {
     const from = promptParts(text).find(part => part.kind === "session");
     const label = from ? sessionMessageTitle(from.name) || "Other session" : "Steer";
     const { words, names } = heldMessage(text);
-    return <div key={`${nth}:${text}`} className={from ? "it steer from" : "it steer"}><span className="lbl" title={label}>{label}</span><span className="t" title={from ? from.text : text}>{from ? from.text : words}</span>
+    const shownText = readableMentions(from ? from.text : text);
+    const shownWords = readableMentions(words);
+    return <div key={`${nth}:${text}`} className={from ? "it steer from" : "it steer"}><span className="lbl" title={label}>{label}</span><span className="t" title={shownText}>{from ? shownText : shownWords}</span>
       {names.map((name, i) => <span className="qatt" title={name} key={i}>{name}</span>)}
       <span className="w">after the current step</span>
       <button data-agq={index} data-act="edit" aria-label="Edit" title="Edit" onClick={() => edit(index, true)}><Icon name="edit" /></button><button data-agq={index} aria-label="Remove" onClick={() => edit(index, false)}><Icon name="x" /></button>
     </div>;
   })}{outbox.map(row => {
     const busy = outboxBusy(row);
-    return <div key={`out-${row.id}`} className={`it out ${row.state}`} data-outbox={row.id}><span className="lbl">Queued</span><span className="t" title={row.text}>{row.text}</span>
+    const shown = readableMentions(row.text);
+    return <div key={`out-${row.id}`} className={`it out ${row.state}`} data-outbox={row.id}><span className="lbl">Queued</span><span className="t" title={shown}>{shown}</span>
       {row.images.map((name, i) => <span className="qatt" title={name} key={i}>{name}</span>)}
       <span className="w">{(row.state === "uploading" || row.state === "resuming") && <Spinner />}{outboxNote(row)}</span>
       <button data-act="edit" aria-label="Edit" title="Edit" disabled={busy} onClick={() => editOutbox(row.id, true)}><Icon name="edit" /></button><button aria-label="Remove" disabled={busy} onClick={() => editOutbox(row.id, false)}><Icon name="x" /></button>
@@ -227,10 +230,46 @@ export function FieldMenu() {
   return <div className="cm-menu" role="listbox" hidden={!menu.rows.length}>{menu.rows.length > 0 && <MenuRows {...menu} />}</div>;
 }
 
+const SECTION_LABELS: Record<MentionSection, string> = {
+  model: "Models",
+  file: "Files",
+  chat: "Chats",
+};
+
+function MarkedLabel({ label, query }: { label: string; query?: string }) {
+  const hit = query ? matchRange(label, query) : null;
+  if (!hit) return <>{label}</>;
+  return <>{label.slice(0, hit.start)}<mark>{label.slice(hit.start, hit.start + hit.length)}</mark>{label.slice(hit.start + hit.length)}</>;
+}
+
+function RowIcon({ row }: { row: Row }) {
+  if (row.section === "model" && row.harness) return <span className="cm-ic"><HarnessIcon agent={row.harness} className="cm-ag" /></span>;
+  if (row.section === "file") return <span className="cm-ic"><Icon name="doc" size={14} /></span>;
+  if (row.section === "chat") return <span className="cm-ic"><Icon name="chat" size={14} /></span>;
+  return null;
+}
+
 function MenuRows({ rows, index, pick }: Menu) {
   const selected = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { selected.current?.scrollIntoView({ block: "nearest" }); }, [index]);
-  return <>{rows.map((row, i) => <div key={`${row.insert}:${i}`} ref={i === index ? selected : null} className={`cm-row${i === index ? " on" : ""}`} role="option" aria-selected={i === index} data-i={i} onMouseDown={event => { event.preventDefault(); pick(i); }}><span className="n">{row.label}</span><span className="d">{row.detail}</span>{row.hint && <small>{row.hint}</small>}</div>)}</>;
+  return <>{rows.map((row, i) => {
+    const head = row.section && row.section !== rows[i - 1]?.section
+      ? <div key={`sec-${row.section}-${i}`} className="cm-sec" role="presentation">{SECTION_LABELS[row.section]}</div>
+      : null;
+    return <Fragment key={`${row.section ?? "cmd"}:${row.harness ?? ""}:${row.insert}:${i}`}>
+      {head}
+      <div ref={i === index ? selected : null} className={`cm-row${i === index ? " on" : ""}`} data-kind={row.section} role="option" aria-selected={i === index} data-i={i} onMouseDown={event => { event.preventDefault(); pick(i); }}>
+        <RowIcon row={row} />
+        <span className="n"><MarkedLabel label={row.label} query={row.query} /></span>
+        <span className="d">{row.detail}</span>
+        {row.hint && <small>{row.hint}</small>}
+        {(row.harness || row.badge) && <span className="cm-tags">
+          {row.harness && <span className="cm-badge harness">{row.harness}</span>}
+          {row.badge && <span className={row.badgeOk ? "cm-badge ok" : "cm-badge"}>{row.badge}</span>}
+        </span>}
+      </div>
+    </Fragment>;
+  })}</>;
 }
 
 export function StopButton({ stop }: { stop(): void }) {

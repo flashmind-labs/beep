@@ -2,7 +2,7 @@ import "./keys.ts";
 import { baseName, linkedPath } from "../../stores/agentpane/media-state.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { AG } from "../../stores/agents/agents-state.ts";
-import { linkedSession } from "../../stores/agents/nesting-state.ts";
+import { linkedModel, linkedSession } from "../../stores/agents/nesting-state.ts";
 import { bar, PANE, S } from "../../stores/bar/core.ts";
 import { openViewer } from "../../parts/session/media.tsx";
 import { drawAgentBody } from "../../parts/session/logview.tsx";
@@ -41,7 +41,7 @@ bar.addEventListener("click", e => {
   e.preventDefault();
   // A link to a file or another session, not a web address: the session view opens it.
   const href = a.getAttribute("href")!;
-  if (linkedPath(href) || linkedSession(href)) return;
+  if (linkedPath(href) || linkedSession(href) || linkedModel(href)) return;
   const open = S.view === "agent" ? AG.open : null;
   const machineId = open?.machine_id ?? (S.view === "agent" ? paneSession()?.machine_id : null);
   void openMachineUrl(machineId, a.href, message => {

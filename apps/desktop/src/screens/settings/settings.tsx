@@ -309,6 +309,12 @@ export function showSettingsMachine(id: string) {
   goTo(path);
 }
 
+export function showSettingsAgent(id: string) {
+  const path = openSub({ kind: "agent", id });
+  rememberPath(store(), path);
+  goTo(path);
+}
+
 /// The open sheet shows `page`, such as "machines".
 export function showSettingsPage(page: string) {
   if (!isPage(page)) return;

@@ -35,4 +35,12 @@ fn a_teammates_words_arrive_as_written_but_cannot_close_their_tag() {
         };
         assert_eq!(*text, kept);
     }
+
+    assert_eq!(
+        title(
+            r#"Ask [@Google Gemini 4 Neon](beep://model/agy/Gemini%20Neon%20%28High%29 "harness=agy model=Gemini Neon (High)") about [@Fix sync](beep://session/s1@build-box)"#
+        )
+        .as_deref(),
+        Some("Ask @Google Gemini 4 Neon about @Fix sync")
+    );
 }

@@ -54,7 +54,7 @@ import { pa, projectChanged } from "../../stores/project/barstate.ts";
 import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
 import { debugWithAgent, markCenterReady, readPending, showPending } from "./pane.tsx";
 import { homeCached, refresh } from "../../parts/center/refresh.ts";
-import { openSettings, embedView, unembedView, closeSettings, openMachineSettings } from "../settings/sheet.ts";
+import { openSettings, embedView, unembedView, closeSettings, openMachineSettings, openAgentSettings } from "../settings/sheet.ts";
 import { openProjectSkills } from "../../screens/project/project-skills.tsx";
 import { followSkin, frontLayout } from "../../ui/skin.ts";
 import { guardClicks } from "../../ui/clickguard.ts";
@@ -261,6 +261,7 @@ windowRequests.follow(request => {
     case "embed": return embedView(request.name, request.root, request.arg, request.token);
     case "unembed": return unembedView(request.token);
     case "machine-settings": return openMachineSettings(request.id);
+    case "agent-settings": return openAgentSettings(request.id);
     case "open-agent": return;
     case "open-session": return void go("pane", { agent: request.agent });
     case "open-session-link": return;

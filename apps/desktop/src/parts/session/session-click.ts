@@ -8,7 +8,7 @@ import { atBottom } from "../../stores/agents/logscroll.ts";
 import { copyCode } from "./turnrows.ts";
 import { AG, type AgentRow, type AgentSession, openOf, where } from "../../stores/agents/agents-state.ts";
 import { fullPic } from "./images.tsx";
-import { childRow, findLinkedSession, linkedSession, parseSessionRef, type SessionLinkRef } from "../../stores/agents/nesting-state.ts";
+import { childRow, findLinkedSession, linkedModel, linkedSession, parseSessionRef, type SessionLinkRef } from "../../stores/agents/nesting-state.ts";
 import { parentSession, keepNativeSession, nextSessions, sessions } from "../../stores/agents/sessions.ts";
 import { showChanges } from "./changes.ts";
 import { turnsOf, clickedRow, drawAgentBody, jumpToLatest, closeSub } from "./logview.tsx";
@@ -171,6 +171,8 @@ export function agentClick(e: MouseEvent) {
   const sessionAnchor = inLogOrPane<HTMLAnchorElement>("a[href]");
   const linkedSess = sessionAnchor && linkedSession(sessionAnchor.getAttribute("href") ?? "");
   if (linkedSess) { void openSessionLink(linkedSess, primaryModifier(e)); return; }
+  const linkedMod = sessionAnchor && linkedModel(sessionAnchor.getAttribute("href") ?? "");
+  if (linkedMod) { windowRequests.notify({ kind: "agent-settings", id: linkedMod.agent }); return; }
   // Inline code that names a known session opens it the same way.
   const sessionCode = inLogOrSub("code.fref[data-session]");
   const codeSess = sessionCode && parseSessionRef(sessionCode.dataset.session ?? "");

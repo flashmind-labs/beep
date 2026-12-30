@@ -6,6 +6,7 @@ import { type Attached, attachOf, heldMessage, outboxBusy, type Extras, type Out
 import { canContinueElsewhere } from "../../stores/agents/continue-state.ts";
 import { imageLines, sentText } from "../../stores/agents/agentlog.ts";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
+import { mentionPicks } from "../../stores/agents/mention-state.ts";
 import { composeMessage, prependDraft } from "./compose.tsx";
 import { conversationKey } from "../../stores/agents/conversation-state.ts";
 import { S } from "../../stores/bar/core.ts";
@@ -112,7 +113,8 @@ export type Draft = Pick<Waiting, "typed" | "paths" | "images" | "files"> & { le
 
 function backInField(q: Draft, sep = "\n") {
   const input = agentMessage.current;
-  if (input && q.typed) input.value = input.value ? `${q.typed}${sep}${input.value}` : q.typed;
+  const typed = mentionPicks.restore(q.typed);
+  if (input && typed) input.value = input.value ? `${typed}${sep}${input.value}` : typed;
   MN.paths = [...q.paths, ...MN.paths.filter(p => !q.paths.includes(p))];
   for (const { path, file } of q.files ?? []) MN.files.set(path, file);
   setAttached([...q.images, ...AG.att]);
@@ -132,7 +134,7 @@ export function restoreDraft(draft: Draft, state: MentionState, session: OpenAge
   state.paths = [...draft.paths, ...state.paths.filter(path => !draft.paths.includes(path))];
   for (const { path, file } of draft.files ?? []) state.files.set(path, file);
   setMentionImages(state, [...draft.images, ...mentionImages(state)]);
-  if (target && draft.typed) prependDraft(conversationKey(target), draft.typed);
+  if (target && draft.typed) prependDraft(conversationKey(target), mentionPicks.restore(draft.typed));
 }
 
 /// Keeps a message the machine refused after the user left session `o`: it is in the field

@@ -126,6 +126,10 @@ pub(crate) fn chat(image_titling: bool) -> String {
          - **Session links**: link another Beep session as `[title](beep://session/<id>)`, \
          optionally `<id>@<machine>`; clicking opens it in Beep. When the user's message links a \
          session, read it with `read_session_transcript`.\n\
+         - **Model mentions**: when the user's message links a model as \
+         `[@Name](beep://model/<harness>/<model> \"harness=<harness> model=<model>\")`, pass \
+         those exact `harness` and `model` IDs directly to `review` or `start_agent` without \
+         calling `harness_info`.\n\
          - **Media & artifacts**: save previews, reports and images as files inside the \
          session folder (not harness-private or temp folders) and link them by relative path. \
          HTML and Markdown open as rendered previews (HTML scripts are sandboxed; prefer a \

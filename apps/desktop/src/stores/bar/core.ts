@@ -60,6 +60,8 @@ export type WindowRequest =
   | { kind: "unembed"; token: object }
   /// Opens machine `id`'s page in Settings.
   | { kind: "machine-settings"; id: string }
+  /// Opens coding agent `id`'s page in Settings.
+  | { kind: "agent-settings"; id: string }
   /// Shows the agent view of `agent` in the pane.
   | { kind: "open-agent"; agent: AgentRow }
   /// Opens `agent` through window navigation so history, sidebar and detached windows stay in sync.

@@ -82,6 +82,14 @@ export function openMachineSettings(id: string) {
   });
 }
 
+/// Opens Settings on coding agent `id`'s page.
+export function openAgentSettings(id: string) {
+  void ensureSettingsMod().then(m => {
+    m.showSettingsAgent(id);
+    openSettings();
+  });
+}
+
 /// A window view temporarily mounted in the Settings sheet, by the request that mounted it.
 /// Unmounting the sheet restores it only when the underlying page still shows that view.
 let embedded: { name: ViewName; token: object } | null = null;

@@ -1,9 +1,9 @@
-// The `/`, `@` and `#` menus of a session's composer and of the start fields: the
-// agent's commands and skills while the message starts with `/`, the folder's
-// files after an `@`, other chats after a `#`. The commands are asked of the machine when a menu
-// opens, the files are read once and kept
-// until their folder says it changed. What opens a menu, what it lists
-// and what its keys do is in mention-state.ts.
+// The `/` and `@` menus of a session's composer and of the start fields: the
+// agent's commands and skills while the message starts with `/`, and models,
+// files and other chats after an `@`. The commands and models are asked of the
+// machine when a menu opens; the files are read once and kept until their
+// folder says it changed. What opens a menu, what it lists and what its keys
+// do is in mention-state.ts.
 import { type Tree, isTree, mergeTree, unreadFolders, type Listing } from "../../stores/agentpane/files-state.ts";
 import { onLeaveWorktrees, paneRoot, watchRoot } from "../../stores/agentpane/worktree.ts";
 import { mentioned } from "../../stores/agentpane/worktree-state.ts";
@@ -13,12 +13,14 @@ import { paneShown } from "../../ui/active.ts";
 import { pushedEach } from "../../ui/snapshot-state.ts";
 import { getItem, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
-import { AG, type AgentSession } from "../../stores/agents/agents-state.ts";
-import { sessions } from "../../stores/agents/sessions.ts";
+import { AG, ensureAgentHosts, type AgentSession } from "../../stores/agents/agents-state.ts";
+import { harnessesOn } from "../../stores/agents/agentpick.ts";
+import { modelsOn } from "../../stores/agents/model-store.ts";
+import { ensureSessions, sessions } from "../../stores/agents/sessions.ts";
 import { state } from "../../stores/center/state.ts";
 import {
   type AgentCommand, type FileIndex, type Row, type Trigger,
-  filePaths, filterChats, filterCommands, filterFiles, indexFiles, menuKey, parseRemembered, picked, triggerAt,
+  filePaths, filterCommands, filterMentions, indexFiles, menuKey, parseRemembered, picked, triggerAt,
 } from "../../stores/agents/mention-state.ts";
 
 /// A list of commands this old is asked for again when a menu opens.
@@ -189,9 +191,10 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
   let trigger: Trigger | null = null;
   let index = 0;
   let composing = false;
-  // Set once the user closed the menu or left the field, until they type again:
-  // files or commands read later must not open it by themselves.
-  let dismissed = false;
+  // Set once the user closed the menu, by trigger offset, or left the field:
+  // late async reads must not reopen a dismissed trigger by themselves.
+  let blurred = false;
+  let dismissedAt: number | null = null;
 
   const refresh = () => { open = rows.length > 0; showAgentMenu(rows, index, pick); };
   const close = () => {
@@ -206,16 +209,21 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     light(same ? Math.min(index, found.length - 1) : 0);
   };
 
-  const dismiss = () => { dismissed = true; close(); };
-  const again = () => { if (!dismissed) update(); };
-  const typed = () => { dismissed = false; update(); };
+  const dismiss = () => { dismissedAt = trigger?.start ?? null; close(); };
+  const leave = () => { blurred = true; close(); };
+  const again = () => { if (!blurred) update(); };
+  const typed = () => { blurred = false; update(); };
 
   const update = () => {
     if (!field.isConnected) return;
     const at = place();
     const t = composing || !at ? null : triggerAt(field.value, field.selectionStart);
-    if (!t || !at) return close();
-    const opening = !open || trigger?.kind !== t.kind;
+    if (!t || !at) { dismissedAt = null; return close(); }
+    if (dismissedAt !== null) {
+      if (t.start === dismissedAt) return close();
+      dismissedAt = null;
+    }
+    const opening = !open || trigger?.kind !== t.kind || trigger?.start !== t.start;
 
     if (t.kind === "command") {
       const from = at.commands;
@@ -229,16 +237,25 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
       return found.length ? draw(found, t) : close();
     }
 
-    if (t.kind === "chat") {
-      const own = { machine_id: at.session?.machine ?? at.machine, id: at.session?.id ?? "", cwd: at.cwd };
-      const found = filterChats(sessions, own, state.home?.projects ?? [], t.query);
-      return found.length ? draw(found, t) : close();
-    }
-
     const { machine, root, cwd } = at;
-    const key = `${machine}\n${root}`;
-    if (opening && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, again);
-    const found = files?.key === key ? filterFiles(files.value, t.query, path => mentioned(root, cwd, path)) : [];
+    const key = root ? `${machine}\n${root}` : "";
+    if (opening && key && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, again);
+    if (opening && !AG.hosts) void ensureAgentHosts().then(again);
+    if (opening && !sessions.length) void ensureSessions().then(again);
+    const offered = harnessesOn(AG.hosts, machine || null, null);
+    const agents = offered.length ? offered : at.commands?.agent ? [at.commands.agent] : [];
+    const models = machine
+      ? agents.map(agent => ({ agent, list: modelsOn(machine, agent, again) }))
+      : [];
+    const own = { machine_id: at.session?.machine ?? machine, id: at.session?.id ?? "", cwd };
+    const found = filterMentions({
+      models,
+      files: key && files?.key === key ? files.value : null,
+      shownPath: path => mentioned(root, cwd, path),
+      chats: sessions,
+      currentChat: own,
+      projects: state.home?.projects ?? [],
+    }, t.query);
     return found.length ? draw(found, t) : close();
   };
 
@@ -246,6 +263,7 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
     const row = rows[i], t = trigger;
     if (!row || !t) return;
     const done = picked(field.value, field.selectionStart, t, row);
+    dismissedAt = null;
     close();
     field.value = done.text;
     field.setSelectionRange(done.caret, done.caret);
@@ -253,9 +271,10 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
   };
 
   field.addEventListener("input", typed);
+  field.addEventListener("click", typed);
   field.addEventListener("compositionstart", () => { composing = true; });
   field.addEventListener("compositionend", () => { composing = false; typed(); });
-  field.addEventListener("blur", dismiss);
+  field.addEventListener("blur", leave);
   field.addEventListener("keydown", e => {
     if (!open) return;
     const act = menuKey(rows.length, index, e.key, { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, composing: composing || e.isComposing || e.keyCode === 229 });

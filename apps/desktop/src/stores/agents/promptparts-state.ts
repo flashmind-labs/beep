@@ -6,6 +6,8 @@
 // (<cross-session-message from=".." from-name="..">) or one of its agents
 // (<agent-message from="..">) count as another session's.
 
+import { linkedModel, linkedSession } from "./nesting-state.ts";
+
 export type PromptPart =
   | { kind: "user"; text: string }
   | { kind: "context"; text: string }
@@ -69,16 +71,17 @@ export function sessionMessageTitle(name: string): string {
 const PICTURE = /\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
 
 /// A prompt's Markdown HTML without its standalone file-reference
-/// paragraphs, and the files they named. The stored prompt is unchanged.
+/// paragraphs, with inline `@` mentions marked as clickable chips, and the
+/// standalone files they named. The stored prompt is unchanged.
 export function promptAttachments(html: string): { html: string; files: string[] } {
-  if (!html.includes("@")) return { html, files: [] };
+  if (!html.includes("@") && !html.includes("beep://")) return { html, files: [] };
 
   const template = document.createElement("template");
   template.innerHTML = html;
   const files: string[] = [];
 
   for (const paragraph of template.content.querySelectorAll("p")) {
-    if (paragraph.closest("pre, code, details, blockquote") || paragraph.querySelector("code, img")) continue;
+    if (paragraph.closest("pre, code, details, blockquote") || paragraph.querySelector("code, img, a")) continue;
     const text = paragraph.textContent?.trim() ?? "";
     const references = [...text.matchAll(/@(?:"([^"\n]+)"|([^\s"]+))/g)];
     if (!references.length || text.replace(/@(?:"[^"\n]+"|[^\s"]+)/g, "").trim()) continue;
@@ -88,7 +91,63 @@ export function promptAttachments(html: string): { html: string; files: string[]
     paragraph.remove();
   }
 
+  markPromptMentions(template.content);
   return { html: template.innerHTML, files };
+}
+
+function markPromptMentions(root: DocumentFragment) {
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    const href = anchor.getAttribute("href") ?? "";
+    const model = linkedModel(href);
+    if (model) {
+      anchor.classList.add("dmention-ref");
+      anchor.dataset.kind = "model";
+      anchor.dataset.harness = model.agent;
+      if (!anchor.getAttribute("title")) anchor.setAttribute("title", `${model.agent} · ${model.model}`);
+    } else if (linkedSession(href)) {
+      anchor.classList.add("dmention-ref");
+      anchor.dataset.kind = "chat";
+    }
+  }
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const textNodes: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node instanceof Text && node.nodeValue?.includes("@") && !node.parentElement?.closest("code, pre, a, button")) {
+      textNodes.push(node);
+    }
+  }
+
+  for (const textNode of textNodes) {
+    const text = textNode.nodeValue ?? "";
+    const matches = [...text.matchAll(/(^|[\s([{"'“‘])(@(?:"([^"\n]+)"|([^\s"<>()[\]]+)))/g)];
+    if (!matches.length) continue;
+    const fragment = document.createDocumentFragment();
+    let at = 0, changed = false;
+
+    for (const match of matches) {
+      const lead = match[1], quoted = match[3], bare = match[4];
+      const trimmedBare = bare ? bare.replace(/[.,;:!?]+$/, "") : "";
+      const path = quoted ?? trimmedBare;
+      if (!path || !/[\\/.]/.test(path)) continue;
+      const tokenStart = match.index + lead.length;
+      const tokenLen = quoted !== undefined ? 3 + quoted.length : 1 + trimmedBare.length;
+      if (tokenStart > at) fragment.append(text.slice(at, tokenStart));
+      const anchor = document.createElement("a");
+      anchor.className = "dmention-ref";
+      anchor.dataset.kind = "file";
+      anchor.setAttribute("href", encodeURI(path));
+      anchor.setAttribute("title", path);
+      anchor.textContent = text.slice(tokenStart, tokenStart + tokenLen);
+      fragment.append(anchor);
+      at = tokenStart + tokenLen;
+      changed = true;
+    }
+
+    if (!changed) continue;
+    if (at < text.length) fragment.append(text.slice(at));
+    textNode.replaceWith(fragment);
+  }
 }
 
 /// Only pair pictures with file references when every picture has a path.

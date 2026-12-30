@@ -891,6 +891,12 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .dcoderen.user { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--elev); font-size: 13.5px; line-height: 20px }
 .dcoderen.user b { font-size: 11.5px; font-weight: 600; color: var(--muted) }
 .dcoderen.user a { color: var(--accent); overflow-wrap: anywhere }
+.dcoderen.user a.dmention-ref { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--link) 34%, transparent); background: color-mix(in srgb, var(--link) 14%, transparent); color: var(--fg); font-weight: 500; font-size: 12.5px; line-height: 18px; text-decoration: none; vertical-align: baseline }
+.dcoderen.user a.dmention-ref[data-kind="file"] { font-family: var(--mono); font-size: 12px }
+.dcoderen.user a.dmention-ref[data-harness]::after { content: attr(data-harness); font: 500 10.5px/1 var(--mono); color: var(--muted) }
+@media (hover: hover) and (pointer: fine) {
+  .dcoderen.user a.dmention-ref:hover { background: color-mix(in srgb, var(--link) 22%, transparent); border-color: color-mix(in srgb, var(--link) 55%, transparent) }
+}
 /* Session messages keep attribution separate from their content. */
 .dcoderen.sessioncard { display: grid; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); white-space: normal }
 .sessioncard .kh { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 16px; color: var(--muted); text-align: left }
@@ -1158,6 +1164,7 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .cx-field { position: relative; z-index: 1 }
 .cx-layer { position: absolute; z-index: 0; box-sizing: border-box; margin: 0; border: 0; overflow: hidden; pointer-events: none; color: transparent; white-space: pre-wrap; overflow-wrap: break-word; word-break: normal }
 .cx-pill { border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent) }
+.cx-mention { border-radius: var(--radius-sm); background: color-mix(in srgb, var(--link) 20%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--link) 38%, transparent); box-decoration-break: clone; -webkit-box-decoration-break: clone }
 .cx-code { position: absolute; left: 2px; right: 2px; border: 1px dashed color-mix(in srgb, var(--fg) 16%, transparent); border-radius: var(--radius-sm) }
 .cx-code::after { content: "sends as code"; position: absolute; right: 8px; top: -8px; padding: 0 4px; background: var(--surface); color: var(--dim); font-size: 10.5px; line-height: 14px }
 .cx-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 20; width: min(480px, 100%); border: 1px solid var(--border); border-radius: var(--radius); background: var(--elev); box-shadow: 0 10px 30px color-mix(in srgb, var(--shade) 35%, transparent); font-size: 12.5px; line-height: 18px; color: var(--muted) }
@@ -1344,12 +1351,25 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .agwtm code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .agwtm small { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .agwtm hr { border: 0; border-top: 1px solid var(--border); margin: 3px 0 }
-.cm-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; max-height: 264px; overflow: auto; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--elev); box-shadow: 0 10px 30px color-mix(in srgb, var(--shade) 35%, transparent); font-size: 13px; line-height: 18px; scrollbar-width: thin; transform-origin: bottom left }
-.cm-row { display: flex; align-items: baseline; gap: 10px; padding: 4px 8px; border-radius: var(--radius); cursor: default; min-width: 0 }
-.cm-row.on { background: color-mix(in srgb, var(--accent) 16%, transparent) }
-.cm-row .n { flex: none; color: var(--fg); font-weight: 500 }
-.cm-row .d { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.cm-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20; isolation: isolate; max-height: 296px; overflow: auto; padding: 4px; border: 1px solid var(--border-hi); border-top-color: var(--lit-edge); border-radius: var(--radius); box-shadow: 0 12px 34px color-mix(in srgb, var(--shade) 42%, transparent); font-size: 13px; line-height: 18px; scrollbar-width: thin; transform-origin: bottom left }
+.cm-menu::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: color-mix(in srgb, var(--elev) max(86%, var(--glass-solid)), transparent); backdrop-filter: var(--glass) }
+.cm-sec { padding: 5px 8px 2px; font-family: var(--chrome); font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
+.cm-row + .cm-sec { margin-top: 3px; padding-top: 6px; border-top: 1px solid var(--border) }
+.cm-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: var(--radius-sm); cursor: default; min-width: 0 }
+.cm-row.on { background: color-mix(in srgb, var(--link) 16%, transparent) }
+.cm-ic { flex: none; width: 15px; height: 15px; display: grid; place-items: center; color: var(--muted) }
+.cm-ic .cm-ag { width: 14px; height: 14px; display: grid; place-items: center; font: 600 9px/1 var(--mono) }
+.cm-ic .cm-ag svg, .cm-ic .cm-ag img { width: 14px; height: 14px; display: block }
+.cm-row .n { flex: 0 1 auto; color: var(--fg); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.cm-row[data-kind="file"] .n { font-family: var(--mono); font-size: 12.5px }
+.cm-row .n mark { background: none; color: var(--link); font-weight: 600 }
+.cm-row .d { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.cm-row[data-kind="file"] .d { font-family: var(--mono); font-size: 11.5px }
 .cm-row small { flex: none; color: var(--dim); font-size: 11.5px }
+.cm-tags { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 5px }
+.cm-badge { padding: 0 6px; border-radius: 4px; background: var(--ctl-fill-hi); color: var(--muted); font: 500 10.5px/16px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap }
+.cm-badge.harness { background: var(--ink); border: 1px solid var(--border); color: var(--fg) }
+.cm-badge.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok) }
 
 /* Moving a session to another machine: the machine menu in the head, the steps above the composer. */
 .mvb { all: unset; cursor: default; display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; margin-left: -5px; border-radius: var(--radius-sm); font-size: 12px; color: var(--muted) }
@@ -1550,7 +1570,7 @@ mark.chat-match.current { background:#f0c14b;color:#181818 }
   .ag-tasks:hover, .ag-plan:hover, .ag-steps button.it:hover, .prompt-stash-count:hover, .dagfold:hover { color: var(--fg) }
   .ag-page button:hover { text-decoration: underline }
   .agwtm button:hover, .dropdown-option[data-hovered] { background: color-mix(in srgb, var(--fg) 8%, transparent) }
-  .cm-row:hover { background: color-mix(in srgb, var(--accent) 16%, transparent) }
+  .cm-row:hover { background: color-mix(in srgb, var(--link) 16%, transparent) }
   .mvb:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg) }
   .agtr.note:hover, .mvm button[disabled]:hover { background: none }
   .agrunningrow .t .ports a:hover { color: var(--fg); text-decoration: underline }

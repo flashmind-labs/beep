@@ -110,6 +110,34 @@ export function sessionHref(session: Pick<AgentSession, "id" | "machine_name">):
   return host ? `beep://session/${encodeURI(session.id)}@${encodeURI(host)}` : `beep://session/${encodeURI(session.id)}`;
 }
 
+/// A model and its harness named by a `beep://model/<harness>/<model>` link.
+export interface ModelLinkRef {
+  agent: string;
+  model: string;
+}
+
+const encodeUrlToken = (text: string) =>
+  encodeURIComponent(text).replace(/[()]/g, ch => ch === "(" ? "%28" : "%29");
+
+/// The canonical `beep://model/<harness>/<model>` URL for `agent` and `model`.
+export function modelHref(agent: string, model: string): string {
+  return `beep://model/${encodeUrlToken(agent)}/${encodeUrlToken(model)}`;
+}
+
+/// The harness and model ID a `beep://model/<harness>/<model>` link points at, or null.
+export function linkedModel(href: string): ModelLinkRef | null {
+  const match = /^beep:\/\/model\/([^/?#]+)\/([^?#]+?)\/?(?:[?#].*)?$/i.exec(href.trim());
+  if (!match) return null;
+
+  try {
+    const agent = decodeURIComponent(match[1]).trim();
+    const model = decodeURIComponent(match[2]).trim();
+    return agent && model ? { agent, model } : null;
+  } catch {
+    return null;
+  }
+}
+
 /// The session in `rows` matching `ref`, preferring `preferMachineId` when `ref.machine` is unset.
 export function findLinkedSession<T extends Pick<AgentSession, "id" | "machine_id" | "machine_name">>(
   rows: readonly T[],

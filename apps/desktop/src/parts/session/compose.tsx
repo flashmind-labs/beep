@@ -3,7 +3,8 @@ import { draftKeyOf } from "../../stores/agents/conversation-state.ts";
 import { NO_AUTO } from "../../ui/kit.tsx";
 import { onPhone } from "../../ui/platform.ts";
 import { ComposeOverlay, ComposePopup } from "./compose-overlay.tsx";
-import { composeMessage as compose, expandPills, fenceSpans, hasOverlay, imagePath, lineCount, normalizeNewlines, PASTE_PILL_LINES, pillAt, pillsIn, Pastes, quoteAppend, snapCaret, snapSelection } from "../../stores/chat/compose-text.ts";
+import { composeMessage as compose, expandPills, fenceSpans, hasOverlay, imagePath, lineCount, normalizeNewlines, PASTE_PILL_LINES, pillAt, pillsIn, Pastes, quoteAppend, snapCaret, snapSelection, type Span } from "../../stores/chat/compose-text.ts";
+import { mentionPicks } from "../../stores/agents/mention-state.ts";
 import { bytesOf } from "../../stores/agentpane/media-state.ts";
 import { getItem, removeItem, setItem } from "../../ui/storage.ts";
 import { invoke, nativeFiles } from "../../ui/tauri.ts";
@@ -33,9 +34,22 @@ const pastes = new Pastes();
 /// The editable draft, including the full text behind paste pills.
 export function draftText(value: string) { return expandPills(value, pastes); }
 
-/// What a composer sends for what is in its field: pills expanded, then fenced.
+/// What a composer sends for what is in its field: `@` mentions resolved, pills expanded, then fenced.
 export function composeMessage(value: string) {
-  return compose(value, pastes);
+  const skipped = [...fenceSpans(value, pastes), ...pillsIn(value)];
+  return compose(mentionPicks.expand(value, skipped), pastes);
+}
+
+function needsComposeOverlay(value: string): boolean {
+  return hasOverlay(value) || (value.includes("@") && mentionPicks.spans(value).length > 0);
+}
+
+function atomicSpans(value: string): { pills: ReturnType<typeof pillsIn>; mentions: Span[]; tokens: Span[] } {
+  const pills = pillsIn(value);
+  const mentions = value.includes("@")
+    ? mentionPicks.spans(value).filter(m => !pills.some(p => m.start < p.end && m.end > p.start))
+    : [];
+  return { pills, mentions, tokens: [...pills, ...mentions] };
 }
 
 interface ComposeOptions {
@@ -102,7 +116,7 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
   const draftKey = draft === undefined ? null : draftKeyOf(draft);
   const [initial] = useState(() => keptDraft(draftKey));
   const valueRef = useRef(initial);
-  const [overlayValue, setOverlayValue] = useState(() => hasOverlay(initial) ? initial : "");
+  const [overlayValue, setOverlayValue] = useState(() => needsComposeOverlay(initial) ? initial : "");
   const [box, setBox] = useState<CSSProperties | null>(null);
   const [size, setSize] = useState(0);
   const [pop, setPop] = useState<number | null>(null);
@@ -113,7 +127,8 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
   const activeDraftKey = useRef<string | null>(draftKey);
   const growRef = useRef(grow);
   growRef.current = grow;
-  const pills = overlayValue ? pillsIn(overlayValue) : [], fences = overlayValue ? fenceSpans(overlayValue, pastes) : [], shown = pills.length > 0 || fences.length > 0;
+  const { pills, mentions } = overlayValue ? atomicSpans(overlayValue) : { pills: [], mentions: [] };
+  const fences = overlayValue ? fenceSpans(overlayValue, pastes) : [], shown = pills.length > 0 || mentions.length > 0 || fences.length > 0;
 
   const writeDraftTo = useCallback((key: string | null, text: string) => {
     if (!key) return;
@@ -212,7 +227,7 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
     if (node && VALUE?.set) VALUE.set.call(node, next);
     setPop(null);
     caret.current = next.length;
-    const nextOverlay = hasOverlay(next) ? next : "";
+    const nextOverlay = needsComposeOverlay(next) ? next : "";
     setOverlayValue(prev => prev === nextOverlay ? prev : nextOverlay);
     if (node) fitHeight(node, next, true);
   }, [draftKey, flushDraft, fitHeight]);
@@ -222,7 +237,7 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
   const changed = useCallback((text: string, immediate = true) => {
     valueRef.current = text;
     scheduleDraft(text, immediate);
-    const nextOverlay = hasOverlay(text) ? text : "";
+    const nextOverlay = needsComposeOverlay(text) ? text : "";
     setOverlayValue(prev => prev === nextOverlay ? prev : nextOverlay);
     if (field.current) fitHeight(field.current, text, false);
   }, [scheduleDraft, fitHeight]);
@@ -283,7 +298,7 @@ export function ComposeField({ draft, images, grow, removeLast, ref, className, 
   };
 
   return <>
-    <div ref={layer} className="cx-layer" aria-hidden="true" hidden={!shown} style={box ?? undefined}>{shown && <ComposeOverlay value={overlayValue} pills={pills} fences={fences} pillNode={(id, node) => { if (node) pillNodes.current.set(id, node); else pillNodes.current.delete(id); }} />}</div>
+    <div ref={layer} className="cx-layer" aria-hidden="true" hidden={!shown} style={box ?? undefined}>{shown && <ComposeOverlay value={overlayValue} pills={pills} mentions={mentions} fences={fences} pillNode={(id, node) => { if (node) pillNodes.current.set(id, node); else pillNodes.current.delete(id); }} />}</div>
     <textarea ref={attach} defaultValue={initial} className={className ? `${className} cx-field` : "cx-field"} {...(onPhone() ? PHONE_TYPING : NO_AUTO)} {...rest}
       onInput={event => { changed(event.currentTarget.value, false); setPop(null); onInput?.(event); }}
       onFocus={event => { if (shown || measured.current.height === null) setSize(n => n + 1); onFocus?.(event); }}
@@ -389,6 +404,14 @@ function paste(field: HTMLTextAreaElement, e: ClipboardEvent, images: ComposeOpt
   }
 
   const whole = normalizeNewlines(text);
+  if (whole.includes("](beep://") && lineCount(whole) <= PASTE_PILL_LINES) {
+    const restored = mentionPicks.restore(whole);
+    if (restored !== whole) {
+      e.preventDefault();
+      insert(field, restored);
+      return;
+    }
+  }
   if (lineCount(whole) <= PASTE_PILL_LINES) return;
   e.preventDefault();
   const before = field.value[field.selectionStart - 1], after = field.value[field.selectionEnd];
@@ -401,11 +424,11 @@ async function readImage(path: string) {
   return new File([bytesOf(got.data)], got.name, { type: got.mime });
 }
 
-/// Steps over a pill, or removes it whole. Returns where the caret is.
+/// Steps over a pill or mention tag, or removes it whole. Returns where the caret is.
 function key(field: HTMLTextAreaElement, e: KeyboardEvent, caret: number, removeLast: ComposeOptions["removeLast"]) {
   if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey) {
     const at = field.selectionStart, back = e.key === "ArrowLeft";
-    const p = at === field.selectionEnd ? pillAt(pillsIn(field.value), at, back) : null;
+    const p = at === field.selectionEnd ? pillAt(atomicSpans(field.value).tokens, at, back) : null;
     if (!p) return caret;
     e.preventDefault();
     const to = back ? p.start : p.end;
@@ -422,7 +445,7 @@ function key(field: HTMLTextAreaElement, e: KeyboardEvent, caret: number, remove
     return caret;
   }
 
-  const p = pillAt(pillsIn(field.value), at, e.key === "Backspace");
+  const p = pillAt(atomicSpans(field.value).tokens, at, e.key === "Backspace");
   if (!p) return caret;
   e.preventDefault();
   field.setSelectionRange(p.start, p.end);
@@ -430,18 +453,18 @@ function key(field: HTMLTextAreaElement, e: KeyboardEvent, caret: number, remove
   return caret;
 }
 
-/// The caret never stops inside a pill, and a selection holds pills whole.
+/// The caret never stops inside a pill or mention tag, and a selection holds them whole.
 /// Returns where the caret is.
 function snap(field: HTMLTextAreaElement, caret: number) {
-  const a = field.selectionStart, b = field.selectionEnd, pills = pillsIn(field.value);
+  const a = field.selectionStart, b = field.selectionEnd, { tokens } = atomicSpans(field.value);
 
   if (a === b) {
-    const to = snapCaret(pills, a, caret);
+    const to = snapCaret(tokens, a, caret);
     if (to !== a) field.setSelectionRange(to, to);
     return to;
   }
 
-  const s = snapSelection(pills, a, b);
+  const s = snapSelection(tokens, a, b);
   if (s.start !== a || s.end !== b) field.setSelectionRange(s.start, s.end, field.selectionDirection);
   return caret;
 }

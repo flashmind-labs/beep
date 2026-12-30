@@ -1,6 +1,7 @@
 import { agentMessage } from "../../stores/agents/session-frame-state.ts";
 import { showFieldDrop } from "./composer-ui.tsx";
 import { hideDropOverlay, PATH_TYPE, SESSION_TYPE, showDropOverlay } from "./drop-overlay.tsx";
+import { mentionPicks } from "../../stores/agents/mention-state.ts";
 import { pastedFiles } from "../../stores/chat/pics.ts";
 import { paneSession } from "../../stores/agentpane/pane-state.ts";
 import { addMention } from "../../stores/agents/mentions.ts";
@@ -65,7 +66,7 @@ bar.addEventListener("drop", e => {
 
   if (field && link && e.target instanceof Element && e.target.closest("#agconv")) {
     e.preventDefault();
-    insertAtCaret(field, link);
+    insertAtCaret(field, mentionPicks.restore(link));
     return;
   }
 
