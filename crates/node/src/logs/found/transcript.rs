@@ -4,6 +4,7 @@
 use super::common::{Agent, CodexTranscript, Launches, Seen, unix_millis};
 use super::{Stores, agy, codex_calls, codex_run};
 use crate::calls::Tool as BeepTool;
+use crate::logs::picture::{each_picture, image_line};
 use crate::logs::subagent::Subagent;
 use crate::logs::subagent::{
     Conversation, Run as SubagentRun, RunStep, flsh_agent_key, flsh_conversation, flsh_spawned,
@@ -23,6 +24,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -293,7 +295,8 @@ fn codex_relevant(line: &[u8]) -> bool {
 }
 
 /// A prompt's text from its `content`, a bare brief Beep sent ahead of it
-/// tagged as Beep's context (`tags`).
+/// tagged as Beep's context (`tags`), then a line for each picture or file
+/// sent with it (`attached`).
 fn prompt_of(content: &Value) -> String {
     match content {
         Value::String(text) => tags::untagged(text),
@@ -301,10 +304,39 @@ fn prompt_of(content: &Value) -> String {
             .iter()
             .filter_map(|part| part["text"].as_str())
             .map(tags::bare_block)
+            .chain(
+                parts
+                    .iter()
+                    .filter(|part| part["text"].is_null())
+                    .flat_map(attached),
+            )
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The lines of a picture or file sent with a prompt: a picture by its key,
+/// which the node finds again in the session's file, and a local picture
+/// Codex read by its path, in a paragraph of its own.
+fn attached(part: &Value) -> Vec<String> {
+    if part["type"] == "local_image" {
+        return part["path"]
+            .as_str()
+            .map(|path| match path.contains(char::is_whitespace) {
+                true => format!("\n@\"{path}\""),
+                false => format!("\n@{path}"),
+            })
+            .into_iter()
+            .collect();
+    }
+
+    let mut lines = Vec::new();
+    let _: ControlFlow<()> = each_picture(part, &mut |picture| {
+        lines.push(image_line(&picture.data));
+        ControlFlow::Continue(())
+    });
+    lines
 }
 
 /// A Codex rollout: prompts from `user_message` events (the `response_item`
@@ -1025,3 +1057,7 @@ fn flsh_scan(path: &Path) -> io::Result<(HashSet<usize>, String)> {
 
     Ok((undone, session))
 }
+
+#[cfg(test)]
+#[path = "../../tests/logs_found_transcript.rs"]
+mod tests;

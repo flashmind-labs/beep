@@ -126,6 +126,25 @@ test("saved prompts open original uploads instead of degraded transcript images"
   expect(reads).toEqual([path]);
 });
 
+test("a prompt read back from the agent's file shows the pictures it names by path", async ({ page }) => {
+  const named = "/srv/project/.beep/uploads/screen shot #2.png";
+  await openSession(page, [{ kind: "user", text: `Read this.\n\n@${path} @"${named}"\n\n@/srv/project/notes.txt` }], {
+    agent_file: { size: Buffer.from(tiny, "base64").length, mime: "image/png", data: tiny },
+  });
+  const tiles = page.locator(".dcoderen.user img.pic");
+  await expect(tiles).toHaveCount(2);
+  await expect(tiles.first()).toHaveAttribute("src", `data:image/png;base64,${tiny}`);
+  await expect(tiles.last()).toHaveAttribute("src", `data:image/png;base64,${tiny}`);
+  // Only the file that is not a picture stays a file.
+  await expect(page.locator(".dcoderen.user .attachment-file")).toHaveText(["notes.txt"]);
+  const reads = await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_file").map(call => call.args.path));
+  expect(reads.sort()).toEqual([named, path].sort());
+
+  await tiles.last().click();
+  await expect(page.locator("#viewer .vi img")).toHaveAttribute("src", `data:image/png;base64,${tiny}`);
+  await expect(page.locator("#viewer .vt .tt b")).toHaveText("screen shot #2.png");
+});
+
 test("inline images in agent replies open in the viewer with copy and save actions", async ({ page }) => {
   const dataUrl = `data:image/png;base64,${tiny}`;
   await openSession(page, [

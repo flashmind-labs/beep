@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { attachmentPictures, promptAttachments } from "../../stores/agents/promptparts-state.ts";
+import { attachmentPictures, isPicture, promptAttachments } from "../../stores/agents/promptparts-state.ts";
 // A coding agent session's log as the bar draws it: turns, tool steps,
 // thoughts, subagents and questions, and where it scrolls.
 import { answeredQuestions, exitCode, imageLines, linkCodeFiles, linkCodeSessions, linkImagePaths, markWarnings, mediaPaths, parseTool, sentFiles, subagent, tailLines } from "../../stores/agents/agentlog.ts";
@@ -28,7 +28,7 @@ import type { Loading } from "../../stores/agents/opened-state.ts";
 import { fillLog, pinEnd, type Unit, type TranscriptRow } from "./logwindow.tsx";
 import { answerHtml, blockedReply } from "./turnrows.ts";
 import { stepMark, tickClocks, turnHeading } from "./turn-heading-view.tsx";
-import { type AgentEntry, type AgentPage, AG, openModes, openTasks, openOf, agentPics, agentThumbs, AGENT_ACTIVE } from "../../stores/agents/agents-state.ts";
+import { type AgentEntry, type AgentPage, AG, openModes, openTasks, openOf, agentPics, agentThumbs, AGENT_ACTIVE, AGENT_MAX_IMAGES } from "../../stores/agents/agents-state.ts";
 import { sessionRuns } from "../../stores/agents/running-state.ts";
 import { agentKind, folderName } from "../../stores/agents/agent-kind.ts";
 import { continuedFrom, continuedIn, continuedLine } from "../../stores/agents/continue-state.ts";
@@ -664,6 +664,13 @@ function entryPic(n: string, original: string | null = null) {
   return picTile(n, sent, key ? agentThumbs.get(key) : undefined, original);
 }
 
+/// A picture a prompt names by its path on the session's machine, read from
+/// there (`fillInlineImages`). The path is encoded so `:` and `#` stay in it.
+function pathPic(path: string) {
+  const name = esc(baseName(path));
+  return `<img class="pic" src="${esc(path.split("/").map(encodeURIComponent).join("/"))}" alt="${name}" title="${name}">`;
+}
+
 /// The thought still arriving, by its place, which shows "Thinking"; set
 /// by each draw of the turns.
 let liveAt: number | null = null;
@@ -736,7 +743,13 @@ function userRows(en: AgentEntry, at: number): (PromptRow | ContextRow)[] {
   const said = html.replace(/data-paste="(\d+)"/g, (m, i) => AG.opened.has(`${at}:${i}`) ? `${m} open` : m);
   const attachments = promptAttachments(said);
   const originals = attachmentPictures(attachments.files, names.length);
-  const prompt: PromptRow = { sentAt: en.sent_at ?? null, kind: "prompt", row: String(at), html: attachments.html, files: attachments.files.filter(path => !originals.includes(path)), pictures: names.map((name, i) => entryPic(name, originals[i] ?? null)).join("") };
+  // A prompt read back from the agent's own file names its pictures by path
+  // only. As many as a message carries show; a larger batch stays a list.
+  const named = names.length ? [] : attachments.files.filter(isPicture);
+  const byPath = named.length <= AGENT_MAX_IMAGES ? named : [];
+  const files = attachments.files.filter(path => !originals.includes(path) && !byPath.includes(path));
+  const pictures = names.map((name, i) => entryPic(name, originals[i] ?? null)).join("") + byPath.map(pathPic).join("");
+  const prompt: PromptRow = { sentAt: en.sent_at ?? null, kind: "prompt", row: String(at), html: attachments.html, files, pictures };
   return [...others, prompt];
 }
 

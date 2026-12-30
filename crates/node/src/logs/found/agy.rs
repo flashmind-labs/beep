@@ -312,10 +312,8 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
 
         match kind {
             USER => {
-                let text = UserStep::decode(data).ok().and_then(|step| step.user);
-                let text = text
-                    .map(|user| tags::untagged(&user.text))
-                    .unwrap_or_default();
+                let user = UserStep::decode(data).ok().and_then(|step| step.user);
+                let text = user.map(|user| user.shown()).unwrap_or_default();
                 entries.extend(entry(EntryKind::User, &text));
             }
             REPLY => {
@@ -665,6 +663,55 @@ pub(crate) struct StepMeta {
 pub(crate) struct UserInput {
     #[prost(string, tag = "2")]
     pub(crate) text: String,
+    /// What came with the message: Antigravity's own copy of each picture.
+    #[prost(message, repeated, tag = "9")]
+    pub(crate) media: Vec<Media>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct Media {
+    #[prost(string, tag = "1")]
+    pub(crate) mime: String,
+    #[prost(string, tag = "5")]
+    pub(crate) path: String,
+}
+
+impl UserInput {
+    /// The message as the transcript shows it. A picture pasted into it is
+    /// only in Antigravity's copy, which a line of its own names, as Beep
+    /// names an upload. When the text names pictures, those are the uploads
+    /// of these copies, which are left out.
+    fn shown(&self) -> String {
+        let text = tags::untagged(&self.text);
+        let names_picture = text
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix('@'))
+            .any(|path| is_picture(path.trim_matches('"')));
+        let attached: String = self
+            .media
+            .iter()
+            .filter(|media| !names_picture && media.mime.starts_with("image/"))
+            .filter(|media| !media.path.is_empty())
+            .map(|media| match media.path.contains(char::is_whitespace) {
+                true => format!("\n\n@\"{}\"", media.path),
+                false => format!("\n\n@{}", media.path),
+            })
+            .collect();
+
+        cut(text.trim(), MAX_ENTRY.saturating_sub(attached.len())) + &attached
+    }
+}
+
+fn is_picture(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff",
+            ]
+            .contains(&ext.to_ascii_lowercase().as_str())
+        })
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -751,3 +798,7 @@ pub(crate) struct Time {
     #[prost(int64, tag = "1")]
     pub(crate) seconds: i64,
 }
+
+#[cfg(test)]
+#[path = "../../tests/logs_found_agy.rs"]
+mod tests;

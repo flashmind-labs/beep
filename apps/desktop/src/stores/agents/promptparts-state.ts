@@ -70,6 +70,8 @@ export function sessionMessageTitle(name: string): string {
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
 
+export const isPicture = (path: string) => PICTURE.test(path);
+
 /// A prompt's Markdown HTML without its standalone file-reference
 /// paragraphs, with inline `@` mentions marked as clickable chips, and the
 /// standalone files they named. The stored prompt is unchanged.
@@ -153,6 +155,6 @@ function markPromptMentions(root: DocumentFragment) {
 /// Only pair pictures with file references when every picture has a path.
 /// Otherwise keep the files visible instead of guessing which one to open.
 export function attachmentPictures(files: string[], count: number): string[] {
-  const pictures = files.filter(path => PICTURE.test(path));
+  const pictures = files.filter(isPicture);
   return pictures.length === count ? pictures : [];
 }
