@@ -14,12 +14,21 @@ const view = (row = session) => ({
 test("opening a transcript reads earlier messages until the view is full, then as the reader nears the top", async ({ page }) => {
   const active = { ...session, status: "idle", external: false };
   const entries = [{ kind: "other", text: "[conversation compacted]\nEarlier context." }, { kind: "agent", text: "Latest reply" }];
-  await openDesktop(page, false, { agent_view: { ...view(active), entries, earlier: 202 } });
-  await page.evaluate(() => {
-    window.__navigation.holdNext("agent_older");
+  await openDesktop(page, false, { agent_older: { earlier: 202, entries: [], at_start: false } });
+  await page.evaluate(({ loading, active }) => {
     const invoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = <T>(command: string, args?: Record<string, unknown>) => {
-      if (command === "agent_older") {
+      if (command === "agent_follow") {
+        const channel = args?.onEvent as { onmessage(value: unknown): void };
+        const push = (page: unknown, fingerprint: string) => channel.onmessage({ kind: "snapshot", resumed: false, cursor: { start: 202, next: 204, fingerprint }, page, modes: null, tasks: [] });
+        push(loading, "loading");
+        Reflect.set(window, "loaded", () => {
+          Reflect.set(window, "older", true);
+          push(active, "loaded");
+        });
+        return new Promise<T>(() => {});
+      }
+      if (command === "agent_older" && Reflect.get(window, "older")) {
         const batch = args?.before === 202
           ? { earlier: 2, entries: Array.from({ length: 200 }, (_, i) => ({ kind: i % 2 ? "agent" : "user", text: `Earlier ${i}\n${"Conversation text. ".repeat(30)}` })) }
           : { earlier: 0, entries: [{ kind: "user", text: "First prompt" }, { kind: "agent", text: "First reply" }] };
@@ -27,7 +36,7 @@ test("opening a transcript reads earlier messages until the view is full, then a
       }
       return invoke<T>(command, args);
     };
-  });
+  }, { loading: { ...view({ ...active, status: "starting" }), entries, earlier: 202 }, active: { ...view(active), entries, earlier: 202 } });
   await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), active);
   const body = page.locator("#agbody");
   const reads = () => page.evaluate(() => window.__navigation.calls().filter(c => c.command === "agent_older").map(c => c.args.before));
@@ -35,15 +44,21 @@ test("opening a transcript reads earlier messages until the view is full, then a
   expect(await body.evaluate(b => b.scrollHeight === b.clientHeight)).toBe(true);
   await expect.poll(reads).toEqual([202]);
 
+  // The session was still loading and had none to give: they are asked for again once it has loaded.
+  await frames(page, 10);
+  await expect(body).not.toContainText("no longer keeps");
+  await page.evaluate(() => { window.__navigation.holdNext("agent_older"); Reflect.get(window, "loaded")(); });
+  await expect.poll(reads).toEqual([202, 202]);
+
   // One page fills the view with room above it: no more is read until the reader nears the top.
   await page.evaluate(() => window.__navigation.release("agent_older"));
   await expect(body).toContainText("Latest reply");
   await expect.poll(() => body.evaluate(b => b.scrollTop)).toBeGreaterThan(900);
   await frames(page, 10);
-  expect(await reads()).toEqual([202]);
+  expect(await reads()).toEqual([202, 202]);
 
   await body.evaluate(b => { b.scrollTop = 0; });
-  await expect.poll(reads).toEqual([202, 2]);
+  await expect.poll(reads).toEqual([202, 202, 2]);
   await expect(body).toContainText("First prompt");
   await body.evaluate(b => { b.scrollTop = b.scrollHeight; });
   await body.getByText("Context summarized", { exact: true }).click();

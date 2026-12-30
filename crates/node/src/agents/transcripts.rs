@@ -12,7 +12,7 @@ use super::{
 use crate::logs::found::wal_path;
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{Detail, Entry, EntryKind, SessionSource};
+use beep_proto::node::agent::{Detail, Entry, EntryKind, SessionSource, Status};
 use beep_proto::watched;
 use std::{
     collections::VecDeque,
@@ -69,6 +69,10 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> TranscriptPage {
+        if let Some(page) = self.loading_page(session, last, before).await {
+            return page;
+        }
+
         let history = self.listings.history(session, last, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
@@ -178,6 +182,34 @@ impl Transcripts {
             earlier: start,
             at_start: start == 0,
         }
+    }
+
+    /// A page of a session its agent still loads, from the agent's file: the
+    /// live tail holds only what was replayed so far, and drops the oldest of
+    /// a long chat before it can be lined up with the file. `None` once the
+    /// session has loaded, and for one with nothing in a file.
+    async fn loading_page(
+        &self,
+        session: &Session,
+        last: usize,
+        before: Option<u64>,
+    ) -> Option<TranscriptPage> {
+        let id = watched::read(&session.live, |live| {
+            live.agent_session
+                .clone()
+                .filter(|_| live.status() == Status::Starting)
+        })?;
+        let mut page = self
+            .listings
+            .found_transcript(&id, last, before, None, false)
+            .await
+            .inspect_err(|error| log::warn!("the file of a loading session not read: {error:#}"))
+            .ok()
+            .flatten()
+            .filter(|page| !page.entries.is_empty())?;
+        child_reach::show_children(&self.family, session, &mut page.entries);
+
+        Some(page)
     }
 
     pub(crate) async fn transcript_window(

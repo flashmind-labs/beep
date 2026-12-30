@@ -446,6 +446,7 @@ reply '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
 read -r line
 update user_message_chunk yes
 update agent_message_chunk 'Recent answer'
+read -r _ < GATE
 reply '{}'
 while read -r line; do
   case "$line" in
@@ -459,6 +460,11 @@ done
         } else {
             script.to_owned()
         };
+        // Holds the load until the test writes to it.
+        let gate = root.path().join("gate");
+        let made = std::process::Command::new("mkfifo").arg(&gate).status();
+        assert!(made.unwrap().success());
+        let script = script.replace("GATE", &format!("'{}'", gate.display()));
         let session = agents
             .starter
             .start(
@@ -471,7 +477,27 @@ done
             )
             .await
             .unwrap();
+        // While the agent still loads, a reader gets the entries it asks for
+        // from the file, not only those replayed so far.
         let mut live = session.live.clone();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            watched::wait_for(&mut live, |live| live.retained_range().1 == 2),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(session.info().state.status, Status::Starting);
+        let end = if compacted { 4 } else { 2 };
+        let loading = agents
+            .transcripts
+            .live_transcript(&session, 1, Some(end))
+            .await;
+        assert_eq!((loading.earlier, loading.entries.len()), (end - 1, 1));
+        let loading = agents.transcripts.live_transcript(&session, 20, None).await;
+        assert_eq!((loading.earlier, loading.at_start), (0, true));
+        assert_eq!(loading.entries.len() as u64, end + 2);
+        tokio::fs::write(&gate, "go\n").await.unwrap();
         tokio::time::timeout(
             Duration::from_secs(10),
             watched::wait_for(&mut live, |live| live.status() == Status::Idle),

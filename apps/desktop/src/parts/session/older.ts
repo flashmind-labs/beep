@@ -57,12 +57,16 @@ async function readOlder(open: OpenAgent, older: typeof AG.older) {
         return;
       }
 
+      // A session its agent still loads may not have its older entries yet.
+      const loading = AG.page.session.status === "starting";
       const got = await invoke<Run>("agent_older", { ...where(open), last: OLDER_PAGE, before, full: readsWhole(open) });
       if (S.view !== "agent" || AG.open !== open || !AG.page) return;
       // A fresh snapshot can move the start while this read is in flight.
       if (AG.page.earlier !== before) continue;
 
       const taken = takeOlder(AG.page, got);
+      // Its next update asks again.
+      if (loading && taken.run === AG.page && taken.stop !== "start") return;
       older.stop = taken.stop;
       if (taken.run === AG.page) {
         older.all = false;
