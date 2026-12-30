@@ -65,8 +65,13 @@ async function readOlder(open: OpenAgent, older: typeof AG.older) {
       if (AG.page.earlier !== before) continue;
 
       const taken = takeOlder(AG.page, got);
-      // Its next update asks again.
-      if (loading && taken.run === AG.page && taken.stop !== "start") return;
+      if (loading && taken.run === AG.page && taken.stop !== "start") {
+        // It loaded while this read was in flight: no other update may come.
+        if (AG.page.session.status !== "starting") continue;
+        // Its next update asks again.
+        older.all = false;
+        return;
+      }
       older.stop = taken.stop;
       if (taken.run === AG.page) {
         older.all = false;

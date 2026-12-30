@@ -194,6 +194,8 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> Option<TranscriptPage> {
+        // An agent without a readable file has only the live tail.
+        session.history.as_ref()?;
         let id = watched::read(&session.live, |live| {
             live.agent_session
                 .clone()
