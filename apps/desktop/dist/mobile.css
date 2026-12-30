@@ -320,3 +320,5 @@ html[data-tab] body.mobile .fr-item-state { flex-wrap: wrap }
 html[data-tab] body.mobile .dgit .l1 { flex-wrap: wrap }
 html[data-tab] body.mobile .fr-foot { flex-wrap: wrap }
 html[data-tab] body.mobile .fr-foot .fr-note { flex: 1 1 100%; order: 1 }
+body.mobile .am-kinds .hv-seg { flex-wrap: wrap }
+body.mobile .am-kinds .hv-seg button { flex: 1 0 calc(33% - 26px) }

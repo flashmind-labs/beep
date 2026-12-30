@@ -85,14 +85,15 @@ address, set `BEEP_WEB_URL` there and put your own proxy in front: see
 Its agents have a home folder of their own, `~/.local/share/beep-web/home`. SSH
 keys are the exception: SSH uses those of your user.
 
-To remove it, stop the service, then delete its files. The last line deletes the
+To remove it, close its terminals in Beep, stop the service, then delete its
+files. The last line deletes the
 key to your machines and every project copy there. Then remove the device on a
 desktop.
 
 ```sh
 systemctl --user disable --now beep-web
 rm ~/.config/systemd/user/beep-web.service ~/.local/bin/beep-web
-rm -r ~/.local/share/beep-web ~/.config/beep-web
+rm -rf ~/.local/share/beep-web ~/.config/beep-web
 ```
 
 ## First login
@@ -194,7 +195,8 @@ device to your mesh for them.
 
 The GitHub and Forgejo tokens, API keys and agent accounts in **Settings,
 Credentials** reach this device through the mesh. SSH keys, your Git name and
-an agent's own sign-in do not. Set them here.
+an agent's own sign-in do not. Set them here. Without Docker, run the commands
+after `beep` in a terminal that Beep opens on this device.
 
 Make a key, and print its public part to add at your Git host:
 
@@ -258,9 +260,12 @@ docker compose up -d
 
 With tools of your own, run `docker compose build --pull` in place of the first
 command. Without Docker, run the [install command](#without-docker) again. An
-update ends the agents and terminals that run there.
+update ends the agents that run there. Open terminals end too with Docker, and
+stay open without it.
 
-`BEEP_WEB_VERSION=0.1.1` in `.env` keeps one version.
+`BEEP_WEB_VERSION=0.1.1` in `.env` keeps one version. Without Docker, put it in
+front of `sh` in the install command. An update that does not start puts the
+version from before back.
 
 ## Build it yourself
 
@@ -275,7 +280,8 @@ Give both `-f` files to each later command.
 ## Backup
 
 This is for Docker. Without it, stop the service, copy `~/.local/share/beep-web`,
-and start it again.
+and start it again. To restore, stop the service, put the copy back, run
+`beep-web restored`, and start it.
 
 A backup is as sensitive as the volume. These commands write it to your home
 folder, readable by you only. Keep it out of the repository. Where Caddy runs,

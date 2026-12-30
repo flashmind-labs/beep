@@ -18,8 +18,20 @@ tmp=""
 say() { printf '%s\n' "$*"; }
 fail() { printf 'beep-web install: %s\n' "$*" >&2; exit 1; }
 
+# Also after a failure or a signal: an update that did not work leaves the old version.
 cleanup() {
-    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+    [ -n "$tmp" ] || return 0
+
+    if [ -d "$tmp/old" ]; then
+        rm -rf "$root/app"
+        mv "$tmp/old" "$root/app"
+        cp "$root/app/beep-web.service" "$unit"
+        systemctl --user daemon-reload
+        systemctl --user restart beep-web.service || true
+        say "The version from before is back."
+    fi
+
+    rm -rf "$tmp"
 }
 
 fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
@@ -49,30 +61,36 @@ setting() {
     printf '%s' "${value:-$2}"
 }
 
-# Prints the setup code once the service answers, while there is no password.
+# Whether a Beep web answers where the settings say, by its /api/login.
+answer() {
+    listen=$(setting BEEP_WEB_LISTEN 127.0.0.1:47130)
+    host=${listen%:*}
+    case "$host" in 0.0.0.0 | '[::]') host=127.0.0.1 ;; esac
+    curl -fsS --noproxy '*' -m 5 -H 'Host: localhost' "http://$host:${listen##*:}/api/login" 2> /dev/null
+}
+
+# Waits until the new version answers, and prints where, with the setup code while there is
+# no password.
 show_address() {
-    port=$(setting BEEP_WEB_LISTEN 127.0.0.1:47130)
-    port=${port##*:}
-    address=$(setting BEEP_WEB_URL "http://localhost:$port")
     waited=0
 
-    until state=$(curl -fsS --noproxy '*' "http://127.0.0.1:$port/api/login" 2> /dev/null); do
+    until state=$(answer); do
         waited=$((waited + 1))
-        [ "$waited" -lt 60 ] || fail "installed, but it does not answer. See: journalctl --user -u beep-web"
+        [ "$waited" -lt 60 ] || fail "it does not answer. See: journalctl --user -u beep-web"
         sleep 1
     done
 
+    # It works: the version from before may go.
+    rm -rf "$tmp/old"
     say ""
-    say "Beep web runs on $address"
+    say "Beep web runs on $(setting BEEP_WEB_URL "http://localhost:$(setting BEEP_WEB_LISTEN 127.0.0.1:47130 | sed 's/.*://')")"
 
     case "$state" in
         *'"setup":true'*)
             code=$(journalctl --user -u beep-web -o cat --no-pager 2> /dev/null | sed -n 's/.*setup code: //p' | tail -n 1)
-            if [ -n "$code" ]; then
-                say "Setup code: $code"
-            else
-                say "Its log has the setup code: journalctl --user -u beep-web | grep 'setup code'"
-            fi
+            # A journal kept in memory only has none for a user. This makes a new code.
+            [ -n "$code" ] || code=$("$root/app/beep-web" reset-login | sed -n 's/.*Setup code: //p')
+            say "Setup code: $code"
             ;;
     esac
 }
@@ -89,16 +107,15 @@ main() {
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
 
-    # Another server there would answer in the new one's place.
-    listen=$(setting BEEP_WEB_LISTEN 127.0.0.1:47130)
-    if ! systemctl --user is-active --quiet beep-web.service &&
-        curl -sS --noproxy '*' -m 5 -o /dev/null "http://127.0.0.1:${listen##*:}" 2> /dev/null; then
-        fail "port ${listen##*:} is taken, perhaps by Beep web in Docker. Put another in $settings, such as BEEP_WEB_LISTEN=127.0.0.1:47131, then run this again"
-    fi
-
     mkdir -p "$root" "$HOME/.local/bin" "${unit%/*}" "${settings%/*}"
     # The data holds the key to the user's machines.
     chmod 700 "$root" "${settings%/*}"
+
+    # Another server there would answer in the new one's place.
+    if ! systemctl --user is-active --quiet beep-web.service && answer > /dev/null; then
+        fail "another Beep web, perhaps in Docker, has this port. Put BEEP_WEB_LISTEN=127.0.0.1:47131 in $settings, then run this again"
+    fi
+
     tmp=$(mktemp -d "$root/.install.XXXXXX")
 
     version=${BEEP_WEB_VERSION:-}
@@ -124,6 +141,10 @@ main() {
 
     mkdir "$tmp/app"
     tar -xzf "$tmp/$archive" -C "$tmp/app"
+
+    if ldd "$tmp/app/beep-web" 2>&1 | grep -q 'not found'; then
+        fail "this system is too old: it needs glibc 2.28 or later. Use the container instead"
+    fi
 
     # The running server keeps the old program and pages until it restarts.
     if [ -d "$root/app" ]; then mv "$root/app" "$tmp/old"; fi

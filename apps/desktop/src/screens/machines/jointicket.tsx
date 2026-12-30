@@ -14,7 +14,7 @@ export const linkLabel = () => hostName() === "this server" ? "Link your desktop
 
 /// Whether this is a server that no other machine is linked to, so its page offers the link.
 export const unlinkedServer = (machines: readonly { companion?: boolean }[] | null) =>
-  hostName() === "this server" && !!machines && machines.filter(machine => !machine.companion).length <= 1;
+  hostName() === "this server" && machines?.filter(machine => !machine.companion).length === 1;
 
 /// Opens the sheet over the window. `options.onClose` runs once it closes.
 export function openJoinTicket(options: { onClose?: () => void } = {}) {
