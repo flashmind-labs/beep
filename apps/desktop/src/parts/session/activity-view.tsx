@@ -213,7 +213,7 @@ function ToolOutput({ output }: { output: string }) {
 
 function Note({ row }: { row: Extract<ActivityRow, { kind: "note" }> }) {
   const note = row.value;
-  if (note.kind === "collapse") return <div><button className="dprogress-collapse" data-turn={row.at} data-collapse aria-label="Collapse activity" title="Collapse activity" aria-expanded="true"><Icon name="chev" /></button></div>;
+  if (note.kind === "collapse") return <div className="dprogress-foot"><button type="button" className="dprogress-collapse" data-turn={row.at} data-collapse aria-expanded="true"><Icon name="chev" /><span>Hide steps</span></button></div>;
   if (note.kind === "other") return <div className="dcoderen other" data-row={row.at}>{note.text}</div>;
   if (note.kind === "compacted" && note.summary) return <details className="dcoderen beepctx" data-row={row.at}><summary>Context summarized</summary><pre>{note.summary}</pre></details>;
   if (note.kind === "compacted") return <div className="dcoderen compacted" data-row={row.at}><span>Conversation compacted</span></div>;

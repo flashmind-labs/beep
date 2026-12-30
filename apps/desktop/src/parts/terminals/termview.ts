@@ -84,7 +84,7 @@ export function makeScreen(el: HTMLElement = document.createElement("div")): Scr
   el.append(canvas, keys);
 
   const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
-  const font: FontSpec = { family: withSymbols(mono || "'IBM Plex Mono', ui-monospace, monospace"), size: FONT_SIZE, lineHeight: LINE_HEIGHT };
+  const font: FontSpec = { family: withSymbols(mono || "ui-monospace, SFMono-Regular, Menlo, 'IBM Plex Mono', monospace"), size: FONT_SIZE, lineHeight: LINE_HEIGHT };
 
   let parts: Engine | null = null;
   let renderer: GridRenderer | null = null;

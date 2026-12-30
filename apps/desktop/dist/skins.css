@@ -21,7 +21,7 @@
   --lit-peak: color-mix(in srgb, var(--accent) 60%, var(--fg));
   --radius-sm: calc(var(--radius) * .75);
   --display: var(--body);
-  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "IBM Plex Mono", monospace;
   --chrome: var(--mono);
   --shade: #000;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
@@ -83,6 +83,7 @@
   --ok: #6FCF97; --err: #E8685A; --warn: #E9B949; --link: #9DC3F0; --deep: #0B100E; --border-hi: #3A4A41;
   --body: "Rubik", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   --display: "Bricolage Grotesque", ui-rounded, -apple-system, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
   --radius: 11px; --radius-sm: 8px; --label-case: uppercase; --label-track: .07em; --label-size: 10.5px;
 }
 :is(:root, .dskin-art)[data-skin="quiet"] {
@@ -149,7 +150,7 @@
   --ink: #000; --surface: #0a0a0a; --elev: #1a1a1a; --border: #262626;
   --fg: #ededed; --muted: #8f8f8f; --accent: #ededed; --on-accent: #000; --hot: #ff990a;
   --ok: #ededed; --err: #ff6166; --warn: #ffb224; --link: #ededed; --deep: #000;
-  --body: Geist, Inter, -apple-system, sans-serif; --mono: "Geist Mono", "IBM Plex Mono", ui-monospace, monospace;
+  --body: Geist, Inter, -apple-system, sans-serif; --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --radius: 6px;
 }
 :is(:root, .dskin-art)[data-skin="mono"] {

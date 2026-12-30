@@ -1093,6 +1093,9 @@ function toolRead(en: AgentEntry) {
 /// A manager's session: an assistant chat in a project's own folder. The phone keeps tool rows.
 const managerSession = (s: AgentPage["session"]) => !onPhone() && isManagerChat(s, state.home?.projects ?? []);
 
+/// A subagent or child session: shows grouped live tool progress expanded by default.
+export const subagentSession = (s: AgentPage["session"]) => isNativeSession(s.id) || !!s.parent || !!parentSession(s);
+
 const BARE = { target: "", status: "", output: "", description: null, diffs: [], child: null, background: false, review: false, beep: null } as const;
 const REVIEW_TOOL = /^(?:mcp__beep__)?review$/i;
 
@@ -1208,7 +1211,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   thinking = false;
   turnStarts.clear();
   const turns = splitTurns(p.entries, p.earlier), lastTurn = turns.at(-1);
-  const manager = managerSession(s);
+  const manager = managerSession(s), subSession = subagentSession(s);
   const base = manager ? forgeLinks(projectOf(s, state.home?.projects ?? [])?.url, null)[0]?.url ?? null : null;
   const mlog = manager ? managerLog(p, turns, sessionId) : null;
   const rows = (at: number) => entryRows(p.entries[at - p.earlier], at);
@@ -1323,7 +1326,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
         : [];
       const work = log ? log.rows : [
         ...sections.flatMap<TranscriptRow>(section => section.progress
-          ? progressRows(section.ats, latestTool != null && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null, find, false, true)
+          ? progressRows(section.ats, latestTool != null && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null, find, false, subSession)
           : rowsOf(p, section.ats, find ? null : section.ats[0])),
         ...subRows,
       ];

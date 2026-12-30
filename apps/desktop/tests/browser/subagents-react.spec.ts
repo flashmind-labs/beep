@@ -127,5 +127,6 @@ test("running native subagent opens with brief and grouped steps, and stays at b
   await page.locator(".dsubgrp [data-native]").click();
   await expect(page.locator(".dbrief")).toContainText("Audit wire fields in crates/proto and report gaps.");
   await expect(page.locator('button[data-run="0"]')).toContainText("Read 2 files");
+  await expect(page.locator(".dprogress-collapse[data-collapse]")).toHaveText("Hide steps");
   await expect(page.locator(".dcoderen.tool.running")).toContainText("MessagePack");
 });

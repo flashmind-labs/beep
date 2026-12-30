@@ -5,7 +5,7 @@ import { parseTool } from "../../stores/agents/agentlog.ts";
 import { splitTurns, stepOpen, turnMark, turnSections } from "./agentturns.ts";
 import { commandRows, thoughtRows } from "./logkeys-state.ts";
 import { AG, type AgentPage } from "../../stores/agents/agents-state.ts";
-import { drawAgentBody, loadStep, newestStep, rowInView, turnsOf } from "./logview.tsx";
+import { drawAgentBody, loadStep, newestStep, rowInView, subagentSession, turnsOf } from "./logview.tsx";
 import { cancelOpen, openAt, opening, watchRunning } from "../../stores/agents/opened-state.ts";
 
 /// Whether the command at `at` shows open now.
@@ -32,6 +32,7 @@ function steps(p: AgentPage, kind: StepKind) {
 /// turn that works is open already, and its mark would move with each entry.
 function around(p: AgentPage, m: ReturnType<typeof turnsOf>, ats: number[]) {
   const wanted = new Set(ats), marks: number[] = [], sections: number[] = [], liveSections: number[] = [];
+  const defaultOpen = subagentSession(p.session);
 
   for (const turn of splitTurns(p.entries, p.earlier)) {
     let holds = false;
@@ -40,7 +41,7 @@ function around(p: AgentPage, m: ReturnType<typeof turnsOf>, ats: number[]) {
     for (const section of turnSections(p.entries, turn, p.earlier)) {
       if (!section.ats.some(at => wanted.has(at))) continue;
       holds = true;
-      if (section.progress) (live ? liveSections : sections).push(section.ats[0]);
+      if (section.progress) (live && defaultOpen ? liveSections : sections).push(section.ats[0]);
     }
 
     if (holds && !live) marks.push(turnMark(p.entries, turn, p.earlier));
