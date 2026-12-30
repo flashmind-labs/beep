@@ -2,6 +2,24 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.25] - 2026-12-30
+
+### Changed
+
+- Agents in Rust projects are told how to build with kache: how to keep builds in new worktrees fast, and how to find out why one is slow.
+
+### Fixed
+
+- Node: Saving a folder that holds a link to a place outside it, or a broken link, no longer stops with an error. The link is left out.
+- Node: direct connections no longer use the address Tailscale or Rayfish gives a machine. Before, Beep could open and close a direct path and a VPN path to the same machine several times a second. Update your other machines too: one on an older version still offers its VPN address.
+- Node: when you continue a long chat that had ended, its older messages load again. Before, the start of the chat could go missing while the agent loaded.
+- A project inside a Syncthing folder now syncs with Beep when Beep cannot reach Syncthing, such as after its config is lost or when its page takes HTTPS only. It stayed on "waiting for Syncthing" before.
+- A Claude Code session keeps showing as working while its background subagents run, also after you send it another message. It showed as idle before.
+
+### Performance
+
+- Rust builds in a new Git worktree reuse the largest crates of another worktree instead of compiling them again. The node now installs kache 2.6.1, which also fixes cases where the cache restored a wrong or old object. A kache you installed yourself stays yours to update.
+
 ## [0.9.24] - 2026-12-29
 
 ### Added

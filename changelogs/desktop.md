@@ -7,6 +7,34 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.41] - 2026-12-30
+
+### Added
+
+- Assistants connected to Beep web and paired companions can remove a project from Beep on the desktop. Beep stops syncing it, and the files on every machine and the Git repository stay.
+
+### Changed
+
+- Live voice ends after 15 minutes without a word, so a session left open stops costing money (macOS, Windows and Linux).
+- Agents in Rust projects are told how to build with kache: how to keep builds in new worktrees fast, and how to find out why one is slow.
+- On desktop, the conversation header shows what the open conversation has cost at API prices, and updates it while the agent works. Agents that report no cost, such as Codex, show nothing.
+- On desktop, the Projects page stacks its cards without blank space and has no pixel scene behind them.
+- On desktop, a project with no open conversations takes one line on the Projects page. Each section shows eight of them and a button for the rest. Search still finds every project, and pinned projects always show.
+
+### Fixed
+
+- Dictation on this computer frees its model from memory after a cancelled dictation too (macOS, Windows and Linux).
+- Desktop: Saving a folder that holds a link to a place outside it, or a broken link, no longer stops with an error. The link is left out.
+- On macOS, Windows and Linux, a second window no longer removes what plugins show in another window.
+- Desktop: direct connections no longer use the address Tailscale or Rayfish gives a machine. Before, Beep could open and close a direct path and a VPN path to the same machine several times a second. Update your other machines too: one on an older version still offers its VPN address.
+- Desktop (macOS, Windows, Linux): a long chat you continue after it ended no longer stops partway with "The agent no longer keeps the entries before this one." Older messages load once the agent has started, also from a machine with an older Beep.
+- On desktop, a message that you retry after a failed turn no longer appears twice in the conversation.
+- Desktop: The "Add a project" button on the empty Projects page now uses the app's button style. It was grey text on grey.
+
+### Performance
+
+- Rust builds in a new Git worktree on this computer reuse the largest crates of another worktree instead of compiling them again. Beep now installs kache 2.6.1, which also fixes cases where the cache restored a wrong or old object. A kache you installed yourself stays yours to update.
+
 ## [0.11.40] - 2026-12-29
 
 ### Fixed
