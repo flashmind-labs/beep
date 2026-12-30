@@ -166,7 +166,7 @@ async fn stream_machine(
                     }
                     SessionsReply::SessionSpend { usage, at } => {
                         let members: Vec<EndpointId> = mesh
-                            .code_hosts()
+                            .devices()
                             .into_iter()
                             .map(|status| status.device.id)
                             .collect();

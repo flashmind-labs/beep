@@ -11,7 +11,7 @@ use beep_proto::{
 use iroh::EndpointId;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, UNIX_EPOCH},
@@ -394,46 +394,39 @@ fn replace(tx: &Transaction<'_>, key: i64, since: i64, usage: &SessionSpend) -> 
     Ok(())
 }
 
-/// Drops the hours of `usage` held of the same session on a machine that left the mesh: the same
+/// Drops the same session held of a machine that left the mesh when `usage` has all of it: the same
 /// computer, paired again with a new key, read its logs again. A session that moved from a machine
 /// that left keeps what it spent there, which the report does not have.
 fn drop_copies(tx: &Transaction<'_>, usage: &SessionSpend, members: &[EndpointId]) -> Result<()> {
-    let members: Vec<String> = members.iter().map(ToString::to_string).collect();
-    let left: Vec<i64> = tx
+    let held: Vec<(i64, String)> = tx
         .prepare("SELECT key, machine FROM session WHERE agent = ?1 AND id = ?2")?
         .query_map([usage.agent.as_ref(), usage.session.as_ref()], |row| {
-            Ok((row.get(0)?, row.get::<_, String>(1)?))
+            Ok((row.get(0)?, row.get(1)?))
         })?
-        .filter_map(|row| match row {
-            Ok((_, machine)) if members.contains(&machine) => None,
-            row => Some(row.map(|(key, _)| key)),
-        })
         .collect::<rusqlite::Result<_>>()?;
+    let reported: HashMap<(i64, &str), u64> = usage
+        .hours
+        .iter()
+        .map(|hour| Ok(((signed(hour.hour)?, hour.model.as_ref()), hour.tokens())))
+        .collect::<Result<_>>()?;
 
-    for key in left {
-        for hour in &usage.hours {
-            tx.execute(
-                "DELETE FROM spent WHERE session = ?1 AND hour = ?2 AND model = ?3
-                     AND billing = ?4 AND tokens <= ?5",
-                params![
-                    key,
-                    signed(hour.hour)?,
-                    hour.model.as_ref(),
-                    hour.billing.as_ref(),
-                    signed(hour.tokens())?
-                ],
-            )?;
+    for (key, machine) in held {
+        if members.iter().any(|member| member.to_string() == machine) {
+            continue;
         }
 
-        for total in &usage.historical {
-            tx.execute(
-                "DELETE FROM undated WHERE session = ?1 AND first IS ?2 AND last IS ?3",
-                params![
-                    key,
-                    total.first.map(signed).transpose()?,
-                    total.last.map(signed).transpose()?
-                ],
-            )?;
+        let hours: Vec<(i64, String, i64)> = tx
+            .prepare("SELECT hour, model, tokens FROM spent WHERE session = ?1")?
+            .query_map([key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let copied = hours.iter().all(|(hour, model, tokens)| {
+            reported
+                .get(&(*hour, model.as_str()))
+                .is_some_and(|reported| *reported >= count(*tokens))
+        });
+
+        if copied {
+            tx.execute("DELETE FROM session WHERE key = ?1", [key])?;
         }
     }
 

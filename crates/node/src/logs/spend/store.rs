@@ -7,12 +7,12 @@ use crate::{
     logs::found::Agent,
     logs::prices::{self, Tokens},
 };
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use beep_proto::{
     AgentSlug, ModelId, SessionId,
     node::usage::{Billing, HourSpend, MAX_SESSION_HOURS, SessionSpend},
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,9 +52,9 @@ pub(crate) enum Write {
     },
     /// A log found under another path.
     Moved { from: PathBuf, to: PathBuf },
-    /// A database whose sessions are in other files now: what was read of it
-    /// is dropped, or it would count twice.
-    Imported { path: PathBuf },
+    /// A log or database whose sessions are in other files now: what was read
+    /// of it is dropped, or it would count twice.
+    Dropped { path: PathBuf },
 }
 
 pub(crate) struct Store {
@@ -67,6 +67,23 @@ impl Store {
     /// the JSON ledger at `old_ledger`, which stays: another node on this
     /// computer may have use for it.
     pub(crate) fn open(path: Option<&Path>, old_ledger: Option<&Path>) -> Result<Self> {
+        let opened = Self::open_file(path, old_ledger);
+
+        match (opened, path) {
+            (Err(e), Some(path)) if unusable(&e) => {
+                let aside = path.with_extension("sqlite.unusable");
+                log::warn!(
+                    "usage record not usable, starting another; aside={} error={e:#}",
+                    aside.display()
+                );
+                fs::rename(path, aside)?;
+                Self::open_file(Some(path), old_ledger)
+            }
+            (opened, _) => opened,
+        }
+    }
+
+    fn open_file(path: Option<&Path>, old_ledger: Option<&Path>) -> Result<Self> {
         let mut db = match path {
             Some(path) => {
                 if let Some(dir) = path.parent() {
@@ -80,7 +97,7 @@ impl Store {
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
         if version > SCHEMA {
-            bail!("the spend record uses a newer schema");
+            return Err(NewerSchema.into());
         }
 
         if version == 0 {
@@ -92,12 +109,17 @@ impl Store {
                 [format!("{:016x}", fastrand::u64(..))],
             )?;
 
-            if let Some(writes) = &old {
-                write(&tx, writes).context("the old usage ledger was not taken in")?;
-            }
-
             tx.pragma_update(None, "user_version", SCHEMA)?;
             tx.commit()?;
+
+            if let Some(writes) = old {
+                let tx = db.transaction()?;
+
+                match write(&tx, &writes) {
+                    Ok(()) => tx.commit()?,
+                    Err(e) => log::warn!("the old usage ledger was not taken in: {e:#}"),
+                }
+            }
         }
 
         price_unpriced(&mut db)?;
@@ -243,7 +265,7 @@ impl Store {
              ORDER BY hour DESC, model DESC, billing DESC LIMIT ?2",
         )?;
         let mut hours = spent
-            .query_map(params![key, signed(MAX_SESSION_HOURS as u64)], |row| {
+            .query_map(params![key, signed(MAX_SESSION_HOURS as u64 + 1)], |row| {
                 Ok(HourSpend {
                     hour: count(row, 0)?,
                     model: ModelId::new(row.get::<_, String>(1)?.as_str()),
@@ -258,17 +280,40 @@ impl Store {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         hours.reverse();
+        let mut since = 0;
+
+        // From the first hour that is whole: the caller keeps those before.
+        if hours.len() > MAX_SESSION_HOURS {
+            since = hours[0].hour + 3600;
+            hours.retain(|hour| hour.hour >= since);
+        }
 
         Ok(SessionSpend {
             agent,
             session,
             cwd,
-            // The record has all the session ever spent here.
-            since: 0,
+            since,
             hours,
             historical,
         })
     }
+}
+
+/// A newer node made the record.
+#[derive(Debug, thiserror::Error)]
+#[error("the usage record uses a newer schema")]
+struct NewerSchema;
+
+/// Whether `error` says no node of this version can ever read the record,
+/// rather than that it could not just now.
+fn unusable(error: &anyhow::Error) -> bool {
+    error.is::<NewerSchema>()
+        || matches!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+        )
 }
 
 /// The JSON file that kept all this before the store.
@@ -329,7 +374,7 @@ fn old_writes(path: &Path) -> Option<Vec<Write>> {
         logs.chain(databases)
             .filter(|write| match write {
                 Write::Log { path, .. } | Write::Database { path, .. } => path.to_str().is_some(),
-                Write::Moved { .. } | Write::Imported { .. } => true,
+                Write::Moved { .. } | Write::Dropped { .. } => true,
             })
             .collect(),
     )
@@ -368,9 +413,13 @@ fn write(tx: &Transaction, writes: &[Write]) -> Result<()> {
                 let source = save_source(tx, path, *agent, &serde_json::to_string(database)?)?;
 
                 for (session, part) in parts {
-                    let (session, part) = (session_key(tx, *agent, session)?, priced(part));
+                    let (session, mut part) = (session_key(tx, *agent, session)?, priced(part));
+                    let before = stored_part(tx, source, session)?;
 
-                    if stored_part(tx, source, session)?.as_ref() == Some(&part) {
+                    if let Some(before) = &before {
+                        part.keep_billing(before);
+                    }
+                    if before.as_ref() == Some(&part) {
                         continue;
                     }
 
@@ -390,7 +439,7 @@ fn write(tx: &Transaction, writes: &[Write]) -> Result<()> {
                     [text(from)?, text(to)?],
                 )?;
             }
-            Write::Imported { path } => {
+            Write::Dropped { path } => {
                 let source: Option<i64> = tx
                     .query_row(
                         "SELECT key FROM sources WHERE path = ?1",

@@ -102,17 +102,54 @@ pub(crate) fn pass(mut sources: BTreeMap<PathBuf, Source>, roots: &Roots) -> (Ve
     let whole = databases
         .iter()
         .map(|(agent, path)| (*agent, path.as_path()));
-    follow_moved(&mut sources, logs.chain(whole), &mut writes);
-    let mut changed: Vec<(Listed, LogFile)> = listed
-        .into_iter()
-        .filter_map(|log| {
-            let entry = match sources.get(&log.path) {
-                Some(source) => saved::<LogFile>(&log.path, source)?,
-                None => LogFile::new(log.agent),
-            };
-            (entry.stamp != log.stamp).then_some((log, entry))
-        })
-        .collect();
+    let mut moved = follow_moved(&mut sources, logs.chain(whole));
+    let mut changed: Vec<(Listed, LogFile)> = Vec::new();
+
+    for log in listed {
+        let mut entry = match sources.get(&log.path) {
+            Some(source) => match saved::<LogFile>(&log.path, source) {
+                Some(entry) => entry,
+                None => continue,
+            },
+            None => LogFile::new(log.agent),
+        };
+
+        if entry.stamp == log.stamp {
+            continue;
+        }
+
+        // Refiled in another folder, which is written on its every line: how
+        // far it was read says nothing now. One another machine counted stays
+        // as it is, and any other is read as a new log.
+        if let Some(from) = moved.remove(&log.path) {
+            if entry.arrived {
+                entry.stamp = log.stamp;
+                entry.read = log.stamp.len;
+                writes.push(Write::Moved {
+                    from,
+                    to: log.path.clone(),
+                });
+                writes.push(Write::Log {
+                    path: log.path,
+                    agent: log.agent,
+                    log: entry,
+                    rewritten: false,
+                });
+                continue;
+            }
+
+            writes.push(Write::Dropped { path: from });
+            entry = LogFile::new(log.agent);
+        }
+
+        changed.push((log, entry));
+    }
+
+    writes.extend(
+        moved
+            .into_iter()
+            .map(|(to, from)| Write::Moved { from, to }),
+    );
     changed.sort_by_key(|(log, _)| Reverse(log.stamp.modified_ns));
     let mut budget = MAX_BYTES;
     let mut files = 0;
@@ -161,23 +198,25 @@ fn names_session(agent: Agent, path: &Path) -> bool {
     match agent {
         Agent::Claude | Agent::Codex | Agent::Agy => true,
         Agent::Flsh => is_jsonl(path),
-        _ => false,
+        // A subagent's run is always `session.jsonl`.
+        Agent::Pi => path.file_name() != Some(OsStr::new("session.jsonl")),
+        Agent::OpenCode => false,
     }
 }
 
 /// Keeps what was read of a file that moved, such as a log Codex archived,
-/// so it is not read, and counted, from its start again.
+/// so it is not read, and counted, from its start again. Where each came
+/// from, by its path now.
 fn follow_moved<'a>(
     sources: &mut BTreeMap<PathBuf, Source>,
     listed: impl Iterator<Item = (Agent, &'a Path)>,
-    writes: &mut Vec<Write>,
-) {
+) -> BTreeMap<PathBuf, PathBuf> {
     let new: Vec<(Agent, &Path)> = listed
         .filter(|(agent, path)| names_session(*agent, path) && !sources.contains_key(*path))
         .collect();
 
     if new.is_empty() {
-        return;
+        return BTreeMap::new();
     }
 
     let mut named: HashMap<(Agent, &OsStr), Vec<&Path>> = HashMap::new();
@@ -204,12 +243,16 @@ fn follow_moved<'a>(
         }
     }
 
+    let mut moved = BTreeMap::new();
+
     for (from, to) in moves {
         if let Some(source) = sources.remove(&from) {
             sources.insert(to.clone(), source);
-            writes.push(Write::Moved { from, to });
+            moved.insert(to, from);
         }
     }
+
+    moved
 }
 
 /// Every log of every agent.
@@ -234,15 +277,21 @@ fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
         }
     }
 
+    let claude = out.len();
+
     if let Some(root) = &roots.codex {
-        collect(Agent::Codex, root, 3, &is_rollout, &mut out);
+        let mut logs = Vec::new();
+        collect(Agent::Codex, root, 3, &is_rollout, &mut logs);
         // Codex moves a session it archives out of `sessions`, flat.
         let archived = root.with_file_name(ARCHIVED);
-        collect(Agent::Codex, &archived, 0, &is_rollout, &mut out);
+        collect(Agent::Codex, &archived, 0, &is_rollout, &mut logs);
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
     }
 
     if let Some(root) = &roots.pi {
-        collect(Agent::Pi, root, 1, &is_jsonl, &mut out);
+        let mut logs = Vec::new();
+        collect(Agent::Pi, root, 1, &is_jsonl, &mut logs);
 
         // A session's subagents: `<time>_<id>/forks/<child>.jsonl` and
         // `<time>_<id>/<run>/run-<n>/session.jsonl`.
@@ -251,12 +300,15 @@ fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
             .flat_map(|project| subfolders(project))
         {
             for depth in 1..=2 {
-                collect(Agent::Pi, &session, depth, &is_jsonl, &mut out);
+                collect(Agent::Pi, &session, depth, &is_jsonl, &mut logs);
             }
         }
+
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
     }
 
-    done.truncated |= out.len() >= MAX_LISTED;
+    done.truncated |= claude >= MAX_LISTED;
     out
 }
 
@@ -479,7 +531,7 @@ fn read_databases(
             && path.file_name() == Some(OsStr::new("sessions.db"))
             && path.with_file_name(".sqlite-imported").exists()
     });
-    writes.extend(imported.map(|(path, _)| Write::Imported { path: path.clone() }));
+    writes.extend(imported.map(|(path, _)| Write::Dropped { path: path.clone() }));
 
     for (agent, path) in databases {
         let Ok(stamp) = database_stamp(&path) else {
@@ -512,16 +564,9 @@ fn read_databases(
 
         let read = match agent {
             Agent::OpenCode => databases::opencode(&path, accounts).map_err(|e| e.to_string()),
-            Agent::Agy => agy::conversation(&path, previous.skipped, accounts)
-                .map(|mut parts| {
-                    for (session, part) in &mut parts {
-                        if let Some(earlier) = previous.earlier.get(session) {
-                            part.absorb(earlier);
-                        }
-                    }
-                    parts
-                })
-                .map_err(|e| e.to_string()),
+            Agent::Agy => {
+                agy::conversation(&path, previous.skipped, accounts).map_err(|e| e.to_string())
+            }
             _ if flsh_file => databases::flsh_file(&path, previous.counted.as_ref(), accounts)
                 .map_err(|e| e.to_string()),
             _ => databases::flsh(&path, accounts).map_err(|e| e.to_string()),
@@ -529,17 +574,26 @@ fn read_databases(
 
         match read {
             // Only now: a database that was locked is read on the next pass.
-            Ok(parts) => writes.push(Write::Database {
-                path,
-                agent,
-                database: Database {
-                    agent: Some(agent),
-                    stamp,
-                    billed_stamp,
-                    ..previous
-                },
-                parts,
-            }),
+            Ok(mut parts) => {
+                // What it spent here before it left and came back.
+                for (session, part) in &mut parts {
+                    if let Some(earlier) = previous.earlier.get(session) {
+                        part.absorb(earlier);
+                    }
+                }
+
+                writes.push(Write::Database {
+                    path,
+                    agent,
+                    database: Database {
+                        agent: Some(agent),
+                        stamp,
+                        billed_stamp,
+                        ..previous
+                    },
+                    parts,
+                });
+            }
             Err(e) => log::debug!("agent database not read; path={} error={e}", path.display()),
         }
     }

@@ -88,6 +88,7 @@ impl Price {
 /// December 2026.
 const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-2", Price::anthropic(8.0, 40.0, 0.2)),
+    ("claude-mythos-5-2", Price::anthropic(8.0, 40.0, 0.2)),
     ("claude-fable-5-1", Price::anthropic(10.0, 50.0, 0.25)),
     ("claude-mythos-5-1", Price::anthropic(10.0, 50.0, 0.25)),
     ("claude-fable-5", Price::anthropic(10.0, 50.0, 1.0)),

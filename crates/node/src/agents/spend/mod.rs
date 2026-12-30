@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 use tokio::{
     sync::{
@@ -33,6 +34,9 @@ use crate::{agents::limits::SPEND_GAP, events::Change, lock, logs::found::Agent,
 
 /// How far back a caller that keeps nothing is told of: a month and a bit.
 const RECENT_SECS: u64 = 35 * 24 * 3600;
+/// The rest between passes while logs are left to read, for a session that
+/// arrives meanwhile to be marked.
+const MORE_GAP: Duration = Duration::from_millis(200);
 /// The most sessions read from the store at once.
 const BATCH: usize = 64;
 
@@ -167,7 +171,7 @@ impl Spend {
             }
 
             if more {
-                next = Instant::now();
+                next = Instant::now() + MORE_GAP;
             } else {
                 logs.changed().await;
             }
@@ -264,6 +268,8 @@ impl Spend {
             database.agent = Some(agent);
             database.stamp = stamp;
             database.counted = counted;
+            // What it spent here before is kept beside what it spends now.
+            database.earlier = self.with_store(|store| store.parts(path))?;
             return self.save(&[Write::Database {
                 path: path.to_owned(),
                 agent,
@@ -305,6 +311,7 @@ impl Spend {
         log.provider = header.provider.or(log.provider.take());
         log.total = header.total;
         log.recent = header.recent;
+        log.arrived = true;
 
         self.save(&[Write::Log {
             path: path.to_owned(),

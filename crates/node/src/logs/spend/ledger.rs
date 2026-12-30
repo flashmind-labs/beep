@@ -93,6 +93,42 @@ impl Part {
         for (key, spent) in &other.buckets {
             self.buckets.entry(key.clone()).or_default().merge(spent);
         }
+
+        match (&mut self.historical, &other.historical) {
+            (Some(own), Some(other)) => {
+                own.first = own.first.min(other.first);
+                own.last = own.last.max(other.last);
+                own.tokens = own.tokens.saturating_add(other.tokens);
+                own.cost_usd += other.cost_usd;
+            }
+            (own @ None, other) => own.clone_from(other),
+            (Some(_), None) => {}
+        }
+    }
+
+    /// Bills the buckets whose tokens are those of `before` as they were
+    /// then: a database is read again by how the agent signs in now.
+    pub(crate) fn keep_billing(&mut self, before: &Part) {
+        for (key, spent) in &before.buckets {
+            if self.buckets.contains_key(key) {
+                continue;
+            }
+
+            let now = self
+                .buckets
+                .iter()
+                .find(|(new, bucket)| {
+                    new.hour == key.hour
+                        && new.model == key.model
+                        && !before.buckets.contains_key(new)
+                        && bucket.tokens == spent.tokens
+                })
+                .map(|(new, _)| new.clone());
+
+            if let Some(bucket) = now.and_then(|now| self.buckets.remove(&now)) {
+                self.buckets.insert(key.clone(), bucket);
+            }
+        }
     }
 }
 
@@ -142,6 +178,8 @@ pub(crate) struct LogFile {
     pub(crate) parts: BTreeMap<SessionId, Part>,
     /// When it was forked from another session, in Unix seconds, for pi.
     pub(crate) forked_at: Option<u64>,
+    /// Whether it came from another machine, which counted what it held then.
+    pub(crate) arrived: bool,
 }
 
 impl LogFile {

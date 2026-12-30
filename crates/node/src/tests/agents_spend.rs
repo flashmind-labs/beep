@@ -228,6 +228,45 @@ fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
 }
 
 #[test]
+fn a_session_refiled_in_another_folder_counts_once_and_there() {
+    let fixture = fixture();
+    let claude = fixture.roots.claude.clone().expect("a claude root");
+    let pi = fixture.roots.pi.clone().expect("a pi root");
+    let long = "/srv/project-with-a-longer-name";
+    // More than the latest messages kept to tell copies.
+    let lines: String = (0..2_000)
+        .map(|n| {
+            let message = format!("long{n}");
+            claude_line("s8", &message, "2026-11-03T08:10:00.000Z", 1_000)
+        })
+        .collect();
+    append(&claude.join("-srv-project/s8.jsonl"), &lines);
+    let spend = fixture.spend();
+    let before = heard(&spend, &mut None);
+    let refile = |from: PathBuf, to: PathBuf| {
+        let text = fs::read_to_string(&from).expect("a log");
+        append(&to, &text.replace("/srv/project", long));
+        fs::remove_file(from).expect("the old log goes");
+    };
+    refile(
+        claude.join("-srv-project/s8.jsonl"),
+        claude.join("-srv-project-with-a-longer-name/s8.jsonl"),
+    );
+    let name = "2026-11-03T08-00-00-000Z_p1.jsonl";
+    refile(
+        pi.join("--srv-project--").join(name),
+        pi.join("--srv-project-with-a-longer-name--").join(name),
+    );
+    let after = heard(&spend, &mut None);
+
+    for session in ["s8", "p1"] {
+        let (before, after) = (by_session(&before)[session], by_session(&after)[session]);
+        assert!((cost(before) - cost(after)).abs() < 1e-9, "{after:?}");
+        assert_eq!(after.cwd, long);
+    }
+}
+
+#[test]
 fn a_session_that_comes_back_keeps_what_it_spent_here_before() {
     let fixture = fixture();
     let spend = fixture.spend();
