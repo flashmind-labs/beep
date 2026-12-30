@@ -242,7 +242,3 @@ pub(crate) fn detail(args: &Value) -> Option<String> {
         _ => None,
     })
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_codex_run.rs"]
-mod tests;

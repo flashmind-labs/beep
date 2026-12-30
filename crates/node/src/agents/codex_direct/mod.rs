@@ -5,12 +5,7 @@
 
 mod ask;
 mod bridge;
-mod items;
 mod server;
 mod settings;
 
 pub(in crate::agents) use bridge::serve;
-
-#[cfg(test)]
-#[path = "../../tests/agents_codex_direct.rs"]
-mod tests;

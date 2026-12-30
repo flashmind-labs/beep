@@ -735,11 +735,7 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
                 {
                     persona.harness.as_ref().to_owned()
                 }
-                (None, _) => agents
-                    .catalog
-                    .auto_harness()
-                    .map(|kind| kind.name)
-                    .ok_or_else(|| "This machine has no coding agents available.".to_owned())?,
+                (None, _) => agents.catalog.auto_or_refusal().await?,
             };
             let start = ChildStart {
                 harness,
@@ -915,6 +911,6 @@ fn folder_on(specs: &[SyncSpec], me: EndpointId, cwd: &Path, target: EndpointId)
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/tools_children.rs"]
 mod tests;

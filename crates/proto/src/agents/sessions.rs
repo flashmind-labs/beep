@@ -200,6 +200,9 @@ wire_structs! {
         pub tool: Option<AgentToolCall>,
         #[serde(default)]
         pub sent_at: Option<u64>,
+        /// What this entry stands for, on a `Folded` one.
+        #[serde(default)]
+        pub fold: Option<Fold>,
     }
 
     /// The actual tool call, kept separately from its display title. JSON
@@ -211,7 +214,63 @@ wire_structs! {
         pub input_truncated: bool,
         pub result: Option<String>,
         pub result_truncated: bool,
+        /// The node cut something from this call before it sent it.
+        #[serde(default)]
+        pub omitted: bool,
+        /// A hash of the agent's own id for this call, to check that what is
+        /// loaded later is this call. 0 means unknown: it matches no call,
+        /// another 0 among them.
+        #[serde(default)]
+        pub call: u32,
     }
+
+    /// A fold's calls of one kind.
+    #[derive(Default, Copy, Eq)]
+    pub struct Calls {
+        pub calls: u32,
+        /// Distinct files for edits and reads, else the same as `calls`.
+        pub files: u32,
+        pub failed: u32,
+    }
+
+    /// What one folded entry stands for: the counts its summary line needs.
+    #[derive(Default, Eq)]
+    pub struct Fold {
+        pub kind: FoldKind,
+        /// The positions it stands for, itself included.
+        pub len: u32,
+        /// `AgentToolCall::call` of the first tool call in it, 0 for none.
+        pub first: u32,
+        /// Its calls of each kind, as `toolKind` in the apps names them.
+        pub commands: Calls,
+        pub edits: Calls,
+        pub reads: Calls,
+        pub searches: Calls,
+        pub web: Calls,
+        pub beep: Calls,
+        pub mcp: Calls,
+        pub other: Calls,
+        pub messages: u32,
+        pub thoughts: u32,
+        pub thought_ms: u64,
+        /// The last folders its calls named, at most 8, oldest first. A
+        /// relative one is in the session's folder.
+        pub folders: Vec<String>,
+        /// The last folder an edit in it touched, written as in `folders`.
+        pub edited: Option<String>,
+        pub started_at: Option<u64>,
+        pub ended_at: Option<u64>,
+    }
+}
+
+/// The two levels of a fold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FoldKind {
+    /// Tools and thoughts in a row.
+    #[default]
+    Run,
+    /// The steps of a turn that hold messages: those and its runs.
+    Turn,
 }
 
 wire_enum! {
@@ -228,6 +287,7 @@ wire_enum! {
         3 Question {}
         4 Other {}
         5 Thought { ms: Option<u64> }
+        6 Folded {}
     }
 }
 

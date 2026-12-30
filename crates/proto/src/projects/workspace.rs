@@ -46,6 +46,9 @@ wire_structs! {
         pub ignored: bool,
         /// What git sees changed in it, or anywhere under a folder.
         pub change: Option<GitChange>,
+        /// A link that leads out of the session's folder, or nowhere, so it cannot be read.
+        #[serde(default)]
+        pub outside: bool,
     }
 }
 

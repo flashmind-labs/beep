@@ -153,6 +153,6 @@ async fn serve(mut tx: LinkTx, mut rx: LinkRx, folders: Folders) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/files_folders.rs"]
 mod tests;

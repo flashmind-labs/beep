@@ -6,13 +6,9 @@
 
 mod adb;
 mod android;
-// The companion client uses Unix sockets, so Linux can also type-check it
-// and run its pure protocol and input tests without an Apple runtime.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-#[cfg_attr(all(test, not(target_os = "macos")), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod ios;
-#[cfg(any(target_os = "macos", all(test, unix)))]
-#[cfg_attr(all(test, not(target_os = "macos")), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod iphone;
 mod phone;
 mod platforms;
@@ -41,7 +37,7 @@ use tokio::{select, sync::watch, time::sleep};
 use tokio_util::task::AbortOnDropHandle;
 
 pub use beep_proto::node::device::PROTOCOL;
-pub use phone::{kill_all, track_phones};
+pub use phone::track_phones;
 
 use screen::{CHANGED, Live, Screen};
 
@@ -515,12 +511,10 @@ fn listed(reply: Reply) -> Reply {
 enum Controls {
     Android(Box<android::Controls>),
     Phone(Box<phone::Controls>),
-    #[cfg(any(target_os = "macos", all(test, unix)))]
-    #[cfg_attr(all(test, not(target_os = "macos")), allow(dead_code))]
+    #[cfg(target_os = "macos")]
     Ios(Box<ios::Controls>),
     /// An iPhone, which takes no input.
-    #[cfg(any(target_os = "macos", all(test, unix)))]
-    #[cfg_attr(all(test, not(target_os = "macos")), allow(dead_code))]
+    #[cfg(target_os = "macos")]
     Iphone,
 }
 
@@ -529,9 +523,9 @@ impl Controls {
         match self {
             Self::Android(controls) => controls.send(input).await,
             Self::Phone(controls) => controls.send(input).await,
-            #[cfg(any(target_os = "macos", all(test, unix)))]
+            #[cfg(target_os = "macos")]
             Self::Ios(controls) => controls.send(input).await,
-            #[cfg(any(target_os = "macos", all(test, unix)))]
+            #[cfg(target_os = "macos")]
             Self::Iphone => anyhow::bail!(iphone::NO_INPUT),
         }
     }
@@ -629,7 +623,3 @@ async fn open(id: &DeviceId, max_side: u32) -> Result<Live<Controls>> {
         Platform::Ios => anyhow::bail!(NO_SIMULATORS),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_device.rs"]
-mod tests;

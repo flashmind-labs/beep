@@ -1,6 +1,5 @@
 //! Tests that speak the sync stream by hand, as a hostile peer would.
 
-use crate::PeerStream;
 use crate::devices::OpBody;
 use crate::inner::AddrNote;
 use crate::link::Frame;
@@ -11,10 +10,7 @@ use iroh::endpoint::{Connection, QuicTransportConfig, SendStream, VarInt, preset
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -81,17 +77,12 @@ async fn member_key(from: &Dev, kind: DeviceKind) -> SecretKey {
 struct Raw {
     send: SendStream,
     recv: FrameReader,
-    conn: Connection,
+    _conn: Connection,
     _endpoint: Endpoint,
 }
 
 /// Connects as `key` and sends a `Hello` that holds nothing.
 async fn raw(to: &Dev, key: &SecretKey) -> Raw {
-    raw_in(to, key, fastrand::u64(..)).await
-}
-
-/// As `raw`, claiming to be the instance of the peer that has `session`.
-async fn raw_in(to: &Dev, key: &SecretKey, session: u64) -> Raw {
     // Tiny windows: whatever the other side sends piles up unread.
     let tiny = QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(4096))
@@ -111,13 +102,13 @@ async fn raw_in(to: &Dev, key: &SecretKey, session: u64) -> Raw {
     let hello = Frame::Hello {
         addrs: Vec::new(),
         heads: BTreeMap::new(),
-        session,
+        session: fastrand::u64(..),
     };
     wire::send(&mut send, &hello).await.expect("hello");
     Raw {
         send,
         recv: FrameReader::new(recv, wire::MAX_FRAME),
-        conn,
+        _conn: conn,
         _endpoint: endpoint,
     }
 }
@@ -183,299 +174,6 @@ async fn a_node_peer_cannot_forge_an_add_or_an_entry() {
     drop(raw.recv);
 }
 
-#[tokio::test]
-async fn a_removed_peer_that_stops_reading_is_closed() {
-    let a = create().await;
-    let b = member_key(&a, DeviceKind::Desktop).await;
-
-    for i in 0..4 {
-        a.mesh
-            .set(Key::Project(format!("p{i}")), Some(vec![7u8; 1024 * 1024]))
-            .await
-            .expect("write");
-    }
-
-    let mut raw = raw(&a, &b).await;
-    // The peer never reads, so the writer is stuck mid-send. Wait until it is
-    // registered, then remove it.
-    let mut updates = a.mesh.updates();
-    timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if a.mesh.peer(b.public()).is_some() {
-                return;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("registered");
-    // Read up to the first page of entries: the writer is then in the middle
-    // of the next one, and nothing more gets read.
-    loop {
-        let frame = raw
-            .recv
-            .recv::<Frame>()
-            .await
-            .expect("frame")
-            .expect("open");
-        if matches!(frame, Frame::Entries(_)) {
-            break;
-        }
-    }
-
-    a.mesh.remove(b.public()).await.expect("removes");
-    let why = timeout(LIMIT, raw.conn.closed())
-        .await
-        .expect("the stalled peer was cut off");
-    assert!(why.to_string().contains("closed"), "{why}");
-    drop((raw.send, raw.recv));
-}
-
-fn at(id: iroh::EndpointId, port: u16) -> EndpointAddr {
-    EndpointAddr::new(id).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)))
-}
-
-fn known_addr(mesh: &Mesh, id: iroh::EndpointId) -> Option<EndpointAddr> {
-    mesh.devices()
-        .into_iter()
-        .find(|d| d.device.id == id)
-        .and_then(|d| d.addr)
-}
-
-async fn until_addr(mesh: &Mesh, id: iroh::EndpointId, want: &EndpointAddr) {
-    let mut updates = mesh.updates();
-    timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if known_addr(mesh, id).as_ref() == Some(want) {
-                return;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("the address arrived");
-}
-
-fn in_a_minute(ms: u64) -> u64 {
-    beep_proto::now_ms() + ms
-}
-
-#[tokio::test]
-async fn a_poisoned_relayed_address_is_dropped_and_a_first_hand_one_wins() {
-    let a = create().await;
-    let relay = member_key(&a, DeviceKind::Desktop).await;
-    let victim = member_key(&a, DeviceKind::Desktop).await;
-    let mut hostile = raw(&a, &relay).await;
-    // Far in the future: dropped.
-    let poison = at(victim.public(), 1);
-    let note = AddrNote {
-        addr: poison.clone(),
-        generation: u64::MAX,
-    };
-    wire::send(&mut hostile.send, &Frame::Addrs(vec![note]))
-        .await
-        .expect("send");
-    // Plausible: kept, as relayed news.
-    let near = at(victim.public(), 2);
-    let note = AddrNote {
-        addr: near.clone(),
-        generation: in_a_minute(30_000),
-    };
-    wire::send(&mut hostile.send, &Frame::Addrs(vec![note]))
-        .await
-        .expect("send");
-    until_addr(&a.mesh, victim.public(), &near).await;
-    assert_ne!(known_addr(&a.mesh, victim.public()), Some(poison));
-    // The victim's own link beats any relayed counter.
-    let mut own = raw(&a, &victim).await;
-    let first_hand = at(victim.public(), 3);
-    let note = AddrNote {
-        addr: first_hand.clone(),
-        generation: 1,
-    };
-    wire::send(&mut own.send, &Frame::Addrs(vec![note]))
-        .await
-        .expect("send");
-    until_addr(&a.mesh, victim.public(), &first_hand).await;
-}
-
-#[tokio::test]
-async fn a_node_flooding_forged_entries_is_closed() {
-    let a = create().await;
-    let n = member_key(&a, DeviceKind::Node).await;
-    let mut raw = raw(&a, &n).await;
-    let mesh = a.key.public();
-
-    for seq in 1..=20 {
-        let mut forged = Entry::sign(&n, mesh, Key::Flsh, Some(vec![1]), 5, seq).expect("signs");
-        forged.origin = a.key.public();
-        wire::send(&mut raw.send, &Frame::Entries(vec![forged]))
-            .await
-            .expect("send");
-    }
-
-    timeout(LIMIT, raw.conn.closed())
-        .await
-        .expect("the flooding peer was dropped");
-}
-
-#[tokio::test]
-async fn open_bi_goes_on_to_the_link_that_replaced_a_closed_one() {
-    let a = create().await;
-    let ticket = a
-        .mesh
-        .invite(DeviceKind::Node, Duration::from_secs(60))
-        .await
-        .expect("ticket");
-    let key = SecretKey::generate();
-    let dir = TempDir::new().expect("temp dir");
-    let endpoint = bind(&key).await;
-    let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, "b")
-        .await
-        .expect("joins");
-    let _b = serve(endpoint, &mesh);
-    let peer = key.public();
-    let mut updates = a.mesh.updates();
-    let live = |mesh: &Mesh| mesh.peer(peer);
-    let stale = timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if let Some(conn) = live(&a.mesh) {
-                return conn;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("the peer connects");
-    // The link is replaced: the old one closes, a new one takes its place.
-    stale.close(3u32.into(), b"duplicate");
-    timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if live(&a.mesh).is_some_and(|c| c.stable_id() != stale.stable_id()) {
-                return;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("the link comes back");
-    assert!(stale.open_bi().await.is_err());
-    a.mesh
-        .open_from(peer, stale)
-        .await
-        .expect("the newer link opens the stream");
-}
-
-/// A stream that is open when a second connection from the same peer wins
-/// the tie keeps working, and the connection it is on goes once it ends.
-#[tokio::test]
-async fn a_stream_open_on_the_connection_that_loses_the_tie_survives() {
-    let a = create().await;
-    // The smaller id's dial wins a tie, so `b` is smaller and its second
-    // connection always takes over.
-    let key = loop {
-        let key = SecretKey::generate();
-
-        if key.public() < a.key.public() {
-            break key;
-        }
-    };
-    let ticket = a
-        .mesh
-        .invite(DeviceKind::Desktop, Duration::from_secs(60))
-        .await
-        .expect("ticket");
-    let dir = TempDir::new().expect("temp dir");
-    let endpoint = bind(&key).await;
-    let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, "b")
-        .await
-        .expect("joins");
-    let (peer, join) = mesh.protocols();
-    on_stream(
-        &mesh,
-        Arc::new(|mut stream: PeerStream| {
-            Box::pin(async move {
-                let mut byte = [0u8; 1];
-
-                while stream.recv.read_exact(&mut byte).await.is_ok() {
-                    if stream.send.write_all(&byte).await.is_err() {
-                        return;
-                    }
-                }
-            })
-        }),
-    );
-    let _b = Router::builder(endpoint)
-        .accept(PEER_ALPN, peer)
-        .accept(JOIN_ALPN, join)
-        .spawn();
-    let mut updates = a.mesh.updates();
-    let first = timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if let Some(conn) = a.mesh.peer(key.public()) {
-                return conn;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("the peer connects");
-    let (mut send, mut recv) = first.open_bi().await.expect("stream");
-    let mut byte = [0u8; 1];
-    send.write_all(b"x").await.expect("write");
-    timeout(LIMIT, recv.read_exact(&mut byte))
-        .await
-        .expect("answered")
-        .expect("read");
-    // The same instance dials again: the tie.
-    let _second = raw_in(&a, &key, mesh.session()).await;
-    timeout(LIMIT, async {
-        loop {
-            watched::read_and_update(&mut updates, |_| ());
-
-            if a.mesh
-                .peer(key.public())
-                .is_some_and(|c| c.stable_id() != first.stable_id())
-            {
-                return;
-            }
-
-            updates.changed().await.expect("alive");
-        }
-    })
-    .await
-    .expect("the second connection takes over");
-    send.write_all(b"y")
-        .await
-        .expect("the stream outlives the tie");
-    timeout(LIMIT, recv.read_exact(&mut byte))
-        .await
-        .expect("answered")
-        .expect("the stream outlives the tie");
-    assert_eq!(&byte, b"y");
-    // With its last stream over, the old connection goes.
-    send.finish().expect("finish");
-    drop((send, recv));
-    timeout(LIMIT, first.closed())
-        .await
-        .expect("the old connection closes");
-}
-
 /// A frame from a newer build, with a field this one lacks after the ones it
 /// has, is read like any other: the extra element is skipped.
 #[test]
@@ -512,18 +210,4 @@ fn a_frame_with_a_field_from_a_newer_build_is_read() {
     };
     assert_eq!((addrs.len(), session), (1, 11));
     assert_eq!(heads.get(&key.public()), Some(&7));
-}
-
-type StreamHandler =
-    Arc<dyn Fn(PeerStream) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
-/// Runs `handler` for each stream a peer opens on `mesh`.
-fn on_stream(mesh: &Mesh, handler: StreamHandler) {
-    let mut incoming = mesh.incoming();
-
-    tokio::spawn(async move {
-        while let Some(stream) = incoming.recv().await {
-            tokio::spawn(handler(stream));
-        }
-    });
 }

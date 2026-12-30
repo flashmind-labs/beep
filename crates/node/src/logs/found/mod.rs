@@ -24,6 +24,7 @@ pub(crate) use common::{
 pub(crate) use memo::wal_path;
 pub(crate) mod agy;
 pub(crate) mod codex;
+mod codex_calls;
 mod codex_run;
 mod delete;
 mod disk;
@@ -55,8 +56,6 @@ const MAX_LOOKUPS: usize = 400;
 /// `spawn_blocking`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Stores {
-    #[cfg(test)]
-    pub(crate) scans: Arc<std::sync::atomic::AtomicUsize>,
     codex: Option<PathBuf>,
     pi: Option<PathBuf>,
     flsh: Option<PathBuf>,
@@ -111,8 +110,6 @@ impl Stores {
             opencode: opencode::configured(),
             opencode_file: opencode::configured_file(),
             agy: agy::conversations_dir(),
-            #[cfg(test)]
-            scans: Arc::default(),
             memos: Arc::default(),
             in_wsl: false,
         }
@@ -133,8 +130,6 @@ impl Stores {
             opencode: Some(home.join(".local").join("share").join("opencode")),
             opencode_file: false,
             agy: Some(agy::root(home).join("conversations")),
-            #[cfg(test)]
-            scans: Arc::default(),
             memos: Arc::default(),
             in_wsl: true,
         }
@@ -184,10 +179,6 @@ impl Stores {
 
     /// Every session in the stores, `agent`'s only when given.
     pub(crate) fn sessions(&self, agent: Option<Agent>) -> Vec<Seen> {
-        #[cfg(test)]
-        self.scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-
         let wants = |one: Agent| agent.is_none_or(|agent| agent == one);
         let mut seen = Vec::new();
         let memos = &self.memos;
@@ -448,11 +439,9 @@ impl Stores {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_agy(self, conversations: &Path) -> Self {
-        Self {
-            agy: Some(conversations.to_owned()),
-            ..self
-        }
+    pub(crate) fn with_agy(mut self, agy: Option<&Path>) -> Self {
+        self.agy = agy.map(Path::to_owned);
+        self
     }
 }
 
@@ -753,7 +742,3 @@ fn describe(seen: Seen, now: SystemTime) -> ExternalSession {
         ..ExternalSession::default()
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found.rs"]
-mod tests;

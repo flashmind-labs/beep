@@ -279,6 +279,7 @@ impl Starter {
             timeline,
             alerts,
             checkouts: self.checkouts.clone(),
+            claude: self.listings.external().clone(),
             stopping: self.sessions.stopping.clone(),
             running: Some(running),
             docker,
@@ -461,7 +462,7 @@ impl Starter {
             return Err(family::too_deep());
         }
 
-        let kind = self.catalog.kind_or_refusal(&start.harness)?;
+        let kind = self.catalog.resolve_harness(&start.harness).await?;
         let mode = start
             .review
             .as_ref()
@@ -519,7 +520,7 @@ impl Starter {
         companion: iroh::EndpointId,
         start: ChildStart,
     ) -> Result<Arc<Session>, String> {
-        let kind = self.catalog.kind_or_refusal(&start.harness)?;
+        let kind = self.catalog.resolve_harness(&start.harness).await?;
         let title = start.title.filter(|title| !title.trim().is_empty());
         let begin = Begin {
             prompt: Some(start.prompt),

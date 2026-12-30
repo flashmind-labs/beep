@@ -2,6 +2,7 @@
 //! server, and the sessions devices of the mesh open, until it stops.
 
 use crate::{
+    AsyncMutex,
     agents::{Parts, detect, skills::Skills},
     files::Folders,
     files::transfer::Transfers,
@@ -20,6 +21,7 @@ use crate::{
     watchdog,
 };
 use anyhow::Result;
+use beep_proto::port::{PhysicalNetwork, bind_on};
 use iroh::{Endpoint, endpoint::presets};
 use std::{
     collections::BTreeSet,
@@ -32,9 +34,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_util::task::AbortOnDropHandle;
 
-/// Set, the node binds with no relay and no discovery service. For tests
-/// that run nodes side by side; a real node must not set it.
-const NO_RELAY: &str = "BEEP_NODE_NO_RELAY";
 /// How long a stopping node waits for its agent sessions to close. The stop
 /// steps add up to under the 10 s the command line gives a stop before it
 /// exits anyway.
@@ -51,16 +50,19 @@ pub async fn serve(
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let traffic = Traffic::default();
-    let relays_off = std::env::var_os(NO_RELAY).is_some();
+    let under_test = crate::under_test();
     crate::agents::watch_ports();
 
-    if relays_off {
-        log::warn!("{NO_RELAY} is set: no relay, no discovery (for tests only)");
+    if under_test {
+        log::warn!(
+            "BEEP_NODE_TEST is set: no relay, discovery, downloads or disk flush (for tests only)"
+        );
     }
 
+    let network = PhysicalNetwork::watch().await?;
     let builder = || {
         // Tests run nodes side by side on one machine, without relays.
-        let preset = if relays_off {
+        let preset = if under_test {
             Endpoint::builder(presets::Minimal)
         } else {
             Endpoint::builder(presets::N0).dns_resolver(beep_proto::dns::resolver())
@@ -69,8 +71,9 @@ pub async fn serve(
             .secret_key(state.key.clone())
             .transport_config(beep_mesh::transport_config())
             .hooks(traffic.clone())
+            .network_monitor(network.clone())
     };
-    let endpoint = beep_proto::port::bind_on(builder, state.port).await?;
+    let endpoint = bind_on(builder, state.port).await?;
     traffic.measure_endpoint(endpoint.metrics().clone());
     let diagnostics = super::diagnostics::install().and_then(|recorder| {
         super::diagnostics::start(recorder, &endpoint, &state.dir.join("metrics.log"))
@@ -313,6 +316,7 @@ impl Peers {
         let inner = Arc::new(Inner {
             own,
             team,
+            joining: AsyncMutex::new(()),
             offers: Mutex::new(offers),
             later: watch::channel(BTreeSet::new()).0,
             follower: Mutex::new(None),

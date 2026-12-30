@@ -35,6 +35,7 @@ pub use mesh::{
 pub use snapshots::{Followed, Heard, Hold, LINGER, Snapshots};
 pub use state::Key;
 pub(crate) use state::{Applied, Entry, Heads, State};
+pub use store::Held;
 pub use team::{TeamTicket, TeamWrites, keep_contacts, secret_hash, take_roster};
 pub use ticket::{Invitation, JoinSecret, JoinTicket, ShortTicket, TicketError};
 pub use timeouts::{OPEN_TIMEOUT, RETRY};

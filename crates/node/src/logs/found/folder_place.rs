@@ -60,7 +60,3 @@ pub(crate) fn call_folder(
     };
     Some(dir)
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_place.rs"]
-mod tests;

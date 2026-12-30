@@ -1,51 +1,54 @@
 use super::*;
-use std::{cell::Cell, convert::Infallible, fs::File};
+use std::{io::Write, time::Instant};
 
-fn counted(memo: &Memo<String>, path: &Path, reads: &Cell<u32>) -> String {
-    let read = || {
-        reads.set(reads.get() + 1);
-        Ok::<_, Infallible>(fs::read_to_string(path).expect("the file"))
+#[test]
+fn one_thread_reads_a_growing_file_and_a_failed_read_keeps_the_last() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("rollout.jsonl");
+    std::fs::write(&path, "a\n").unwrap();
+    let memo: Memo<Vec<String>> = Memo::new(4);
+    let parses = Mutex::new(Vec::new());
+    // Reads on after the lines it has, and notes how many it took.
+    let read = |lines: &mut Vec<String>| -> std::io::Result<()> {
+        let text = std::fs::read_to_string(&path)?;
+        let new: Vec<String> = text.lines().skip(lines.len()).map(str::to_owned).collect();
+        lock(&parses).push(new.len());
+        lines.extend(new);
+        Ok(())
     };
-    memo.read(path, read).expect("infallible")
-}
+    memo.update(&path, read).unwrap();
 
-#[test]
-fn an_unchanged_file_is_read_once_and_a_changed_one_again() {
-    let root = tempfile::tempdir().expect("a temp folder");
-    let path = root.path().join("a.jsonl");
-    fs::write(&path, "one").expect("a file");
-    let memo = Memo::new(8);
-    let reads = Cell::new(0);
-    assert_eq!(counted(&memo, &path, &reads), "one");
-    assert_eq!(counted(&memo, &path, &reads), "one");
-    assert_eq!(reads.get(), 1);
-    fs::write(&path, "three").expect("a longer file");
-    assert_eq!(counted(&memo, &path, &reads), "three");
-    assert_eq!(reads.get(), 2);
-}
+    let mut file = std::fs::File::options().append(true).open(&path).unwrap();
+    writeln!(file, "b").unwrap();
 
-#[test]
-fn a_failed_read_is_not_kept() {
-    let root = tempfile::tempdir().expect("a temp folder");
-    let path = root.path().join("a.db");
-    fs::write(&path, "x").expect("a file");
-    let memo: Memo<u32> = Memo::new(8);
-    assert_eq!(memo.read(&path, || Err("locked")), Err("locked"));
-    assert_eq!(memo.read(&path, || Ok::<_, &str>(7)), Ok(7));
-    assert_eq!(memo.read(&path, || Err("locked")), Ok(7));
-}
+    std::thread::scope(|scope| {
+        let mut second = None;
+        let first = memo.update(&path, |lines| {
+            let other = scope.spawn(|| memo.update(&path, read).unwrap());
+            // Until the other one waits for this read, or is through without it.
+            let limit = Instant::now() + std::time::Duration::from_secs(4);
+            let waits = || {
+                let kept = lock(&memo.kept);
+                kept.reading
+                    .get(&path)
+                    .is_some_and(|gate| Arc::strong_count(gate) > 2)
+            };
+            while !waits() && !other.is_finished() {
+                assert!(Instant::now() < limit, "the second reader never came");
+                std::thread::yield_now();
+            }
+            second = Some(other);
+            read(lines)
+        });
+        assert_eq!(first.unwrap(), ["a", "b"]);
+        assert_eq!(second.unwrap().join().unwrap(), ["a", "b"]);
+    });
+    // The first line once, then the new one once.
+    assert_eq!(*lock(&parses), [1, 1]);
 
-#[test]
-fn only_a_non_empty_wal_file_counts_as_a_change() {
-    let root = tempfile::tempdir().expect("a temp folder");
-    let db = root.path().join("s.db");
-    let wal = root.path().join("s.db-wal");
-    fs::write(&db, "x").expect("a database");
-    let memo: Memo<u32> = Memo::new(8);
-    assert_eq!(memo.read_database(&db, || Ok::<_, Infallible>(1)), Ok(1));
-    assert_eq!(memo.read_database(&db, || Ok::<_, Infallible>(2)), Ok(1));
-    File::create(&wal).expect("an empty wal");
-    assert_eq!(memo.read_database(&db, || Ok::<_, Infallible>(3)), Ok(1));
-    fs::write(&wal, "frames").expect("a non-empty wal");
-    assert_eq!(memo.read_database(&db, || Ok::<_, Infallible>(4)), Ok(4));
+    writeln!(file, "c").unwrap();
+    let failed = memo.update(&path, |_| Err(std::io::Error::other("unreadable")));
+    assert!(failed.is_err());
+    assert_eq!(memo.update(&path, read).unwrap(), ["a", "b", "c"]);
+    assert_eq!(*lock(&parses), [1, 1, 1]);
 }

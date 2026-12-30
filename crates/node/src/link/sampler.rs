@@ -105,7 +105,3 @@ async fn sampling(shared: Arc<Shared>, measure: Measure, counted: Counted) {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/link_sampler.rs"]
-mod tests;

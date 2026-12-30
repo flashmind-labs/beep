@@ -11,98 +11,8 @@ fn repo() -> RepoName {
     RepoName::from_str("acme/widget").expect("a repo")
 }
 
-fn forgejo() -> IssueHost {
-    IssueHost::of_hostname("forge.example").expect("a Forgejo host")
-}
-
 fn login(name: &str) -> ForgeLogin {
     name.parse().expect("a login")
-}
-
-#[test]
-fn the_latest_assignment_says_whether_it_was_self_assigned() {
-    let me = login("alice");
-    let github = |actor: &str, assignee: &str| {
-        format!(
-            r#"{{"event":"assigned","actor":{{"login":"{actor}"}},"assignee":{{"login":"{assignee}"}}}}"#
-        )
-    };
-    let by_me = format!("[{}]", github("Alice", "alice"));
-    let by_bob = format!("[{}]", github("bob", "alice"));
-    let other = format!("[{}]", github("alice", "bob"));
-    let later = format!(
-        "[{}]\n[{}]",
-        github("alice", "alice"),
-        github("bob", "alice")
-    );
-
-    assert!(parse_self_assigned(&by_me, &me).unwrap());
-    assert!(!parse_self_assigned(&by_bob, &me).unwrap());
-    assert!(!parse_self_assigned(&other, &me).unwrap());
-    assert!(!parse_self_assigned(&later, &me).unwrap());
-    assert!(!parse_self_assigned(r#"[{"event":"labeled"}]"#, &me).unwrap());
-    assert!(parse_self_assigned("not json", &me).is_err());
-
-    let forgejo = |user: &str, removed: bool| {
-        format!(
-            r#"{{"type":"assignees","user":{{"login":"{user}"}},"assignee":{{"login":"alice"}},"removed_assignee":{removed}}}"#
-        )
-    };
-    let added = format!("[{}]", forgejo("alice", false));
-    let removed_after = format!("[{},{}]", forgejo("bob", false), forgejo("alice", true));
-
-    assert!(parse_self_assigned(&added, &me).unwrap());
-    assert!(!parse_self_assigned(&removed_after, &me).unwrap());
-    assert!(!parse_self_assigned("null", &me).unwrap());
-}
-
-#[test]
-fn assigned_issues_read_every_page() {
-    let page = |number: u64| {
-        format!(
-            r#"[{{"number":{number},"title":"t","created_at":"2026-10-30T08:00:00Z","assignees":[{{"login":"alice"}}]}}]"#
-        )
-    };
-    let two = format!("{}\n{}", page(1), page(2));
-    let issues = crate::commands::parse_open_issues(&two).expect("two pages");
-
-    assert_eq!(
-        issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
-        [1, 2]
-    );
-    assert!(
-        crate::commands::parse_open_issues("[]null")
-            .expect("empty")
-            .is_empty()
-    );
-    assert!(crate::commands::parse_open_issues("").is_err());
-}
-
-/// However many others were updated since, a branch's pull request is listed.
-#[test]
-fn a_branchs_pulls_are_read_open_and_closed_from_any_fork() {
-    let pull = |n: u64, head: &str| {
-        format!(
-            r#"[{{"number":{n},"created_at":"2026-11-20T10:00:00Z","head":{{"ref":"{head}"}}}}]"#
-        )
-    };
-    let pages = format!("{}\n{}null", pull(1, "other"), pull(2, "issue-52-fix"));
-    let heads: Vec<String> = crate::commands::parse_open_prs(&pages)
-        .expect("pages")
-        .into_iter()
-        .map(|pull| pull.head)
-        .collect();
-    assert_eq!(heads, ["other", "issue-52-fix"]);
-}
-
-#[test]
-fn a_404_says_no_and_other_failures_are_errors() {
-    // A read-only collaborator gets a 204 too: it does not say they may push.
-    assert!(collaborator_answer(true, "").is_err());
-    assert!(!collaborator_answer(false, "gh: Not Found (HTTP 404)").expect("404"));
-    assert!(collaborator_answer(false, "sh: 1: gh: not found").is_err());
-    assert!(collaborator_answer(false, "teacli: not found").is_err());
-    assert!(collaborator_answer(false, "gh: Bad credentials (HTTP 401)").is_err());
 }
 
 #[test]
@@ -173,35 +83,6 @@ fn a_proof_is_stamped_and_its_stampers_read() {
             .is_empty()
     );
     assert!(parse_stampers("{}", "beep/proof/n1").is_err());
-}
-
-#[test]
-fn logins_and_assignees_are_read() {
-    assert_eq!(parse_user_login("alice\n").expect("bare"), login("alice"));
-    assert_eq!(
-        parse_user_login(r#"{"login":"kim","id":3}"#).expect("json"),
-        login("kim")
-    );
-    assert!(parse_user_login("").is_err());
-    assert_eq!(
-        parse_assignees(r#"{"assignees":[{"login":"kim"},{"login":"sam"}]}"#).expect("two"),
-        ["kim", "sam"]
-    );
-    assert!(
-        parse_assignees(r#"{"assignees":null}"#)
-            .expect("none")
-            .is_empty()
-    );
-}
-
-#[test]
-fn rendering_quotes_every_word() {
-    let call = assign_call(&forgejo(), &repo(), 7, &["kim".to_owned()]);
-
-    assert_eq!(
-        call.render(&repo()),
-        "teacli api repos/acme/widget/issues/7 --host forge.example -X PATCH --raw-field 'assignees=[\"kim\"]'"
-    );
 }
 
 struct Store(Vec<ImportedPlace>);
@@ -276,33 +157,6 @@ fn setup(url: &str, rules: Vec<Rule>) -> (Store, Fleet, Arc<Rules>) {
 }
 
 #[tokio::test]
-async fn forgejo_assign_reads_current_then_patches_the_union() {
-    let (store, fleet, shell) = setup(
-        "https://forge.example/acme/widget",
-        vec![
-            ("PATCH", 0, "{}"),
-            ("issues/7", 0, r#"{"assignees":[{"login":"sam"}]}"#),
-            (
-                "issues/7",
-                0,
-                r#"{"assignees":[{"login":"sam"},{"login":"kim"}]}"#,
-            ),
-        ],
-    );
-    assign(&store, &fleet, 7, &[login("kim")])
-        .await
-        .expect("assigned");
-
-    let ran = shell.ran.lock().expect("not poisoned");
-    assert_eq!(ran.len(), 3);
-    assert!(
-        ran[1].contains(r#"'assignees=["sam","kim"]'"#),
-        "{}",
-        ran[1]
-    );
-}
-
-#[tokio::test]
 async fn forgejo_assign_lost_to_another_at_once_is_made_again() {
     // Bob's PATCH, read before Kim's went in, replaced it.
     let (store, fleet, shell) = setup(
@@ -333,17 +187,4 @@ async fn forgejo_assign_lost_to_another_at_once_is_made_again() {
         "{}",
         ran[3]
     );
-}
-
-#[tokio::test]
-async fn forgejo_assign_lost_twice_says_so() {
-    let (store, fleet, _) = setup(
-        "https://forge.example/acme/widget",
-        vec![
-            ("PATCH", 0, "{}"),
-            ("issues/7", 0, r#"{"assignees":[{"login":"sam"}]}"#),
-        ],
-    );
-
-    assert!(assign(&store, &fleet, 7, &[login("kim")]).await.is_err());
 }

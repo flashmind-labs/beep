@@ -35,7 +35,7 @@ const JOIN_LIMIT: Duration = Duration::from_secs(60);
 /// How long the inviter takes for a whole join. It starts after the joiner
 /// dialed and sent `Join`, and is shorter than `JOIN_LIMIT`, which starts
 /// at the dial: the inviter never admits a joiner who gave up. Short in tests.
-const ADMIT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 50 });
+const ADMIT_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 50 });
 /// How long the inviter waits for `Proved`.
 const PROVE_LIMIT: Duration = Duration::from_secs(45);
 /// How long one git command of the proof may take.

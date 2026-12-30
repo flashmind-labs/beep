@@ -10,20 +10,20 @@ use crate::{
     error::{FleetError, Result},
     machines::{Machines, MeshState},
 };
-use crate::{usage::freshest, usage_cache::PlanFollow};
+use crate::{usage, usage_store::UsageStore};
 use beep_proto::watched;
 use beep_proto::{
-    HostedRuns, LabeledProjectLists, PlanLimits, ProjectRunDetail, SpendReport, WorkflowRun,
+    HostedRuns, LabeledProjectLists, ProjectRunDetail, SpendPeriod, SpendReport, WorkflowRun,
 };
+use chrono::NaiveDate;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     hash::Hash,
-    io,
-    path::{Path, PathBuf},
+    ops::RangeInclusive,
+    path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -45,8 +45,6 @@ const USAGE_DEBOUNCE: Duration = Duration::from_millis(250);
 const MESH_WAIT: Duration = Duration::from_secs(5);
 /// Background reads at once, over every project.
 const READS_AT_ONCE: usize = 4;
-/// Machines' streams kept open at once for the plans they owe.
-const PLAN_FOLLOWS: usize = 16;
 /// How long a run list with a run still going is fresh, so its progress moves on the page's
 /// poll; while the host's rate limit is low it keeps `Options::fresh`.
 const GOING_FRESH: Duration = Duration::from_secs(5);
@@ -170,13 +168,6 @@ impl<K: Hash + Eq + Clone, T: Clone> Cache<K, T> {
             .insert(key.clone())
     }
 
-    fn is_reading(&self, key: &K) -> bool {
-        self.reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(key)
-    }
-
     fn end(&self, key: &K) {
         self.reading
             .lock()
@@ -218,84 +209,29 @@ fn same_run(a: &WorkflowRun, b: &WorkflowRun) -> bool {
 /// What a session is set up with; the default is what the app uses.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// How long a node may be quiet before a usage read takes what it said as all of it.
-    pub settle: Duration,
+    /// Whether the first desk names every checkout in its sync, for the projects imported
+    /// before that was the rule. Not on a device that joined after it: with no one asking,
+    /// it could name a machine that is being removed.
+    pub sync_checkouts_at_start: bool,
     /// Where GitHub's API is, when it is not github.com.
     pub github_api: Option<String>,
     /// How long a read stays fresh.
     pub fresh: Duration,
     /// How long a call waits for the mesh to open.
     pub mesh_wait: Duration,
-    /// Where the last usage report is kept, so the next run shows it at once.
+    /// Where the usage of every machine is kept; in memory without one.
     pub usage_file: Option<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            settle: crate::usage_cache::SETTLE,
+            sync_checkouts_at_start: true,
             github_api: None,
             fresh: FRESH,
             mesh_wait: MESH_WAIT,
             usage_file: None,
         }
-    }
-}
-
-/// The last spend report and the plans heard since, which are written to disk for the next run.
-struct Spent {
-    report: Cache<(), SpendReport>,
-    /// The freshest plan of each agent any read heard, which `spend` gives: a machine's stream
-    /// that still owes a plan adds it when the node sends it.
-    plans: watch::Sender<Vec<PlanLimits>>,
-    /// One write of `usage_file` at a time.
-    saving: Mutex<()>,
-}
-
-impl Spent {
-    /// Holds the report kept from the last run, if any.
-    fn new(saved: Option<SpendReport>) -> Self {
-        let report = Cache::default();
-        let plans = saved.as_ref().map(|saved| saved.limits.clone());
-
-        if let Some(saved) = saved {
-            report.hold((), saved, None);
-        }
-
-        Self {
-            report,
-            plans: watch::Sender::new(plans.unwrap_or_default()),
-            saving: Mutex::new(()),
-        }
-    }
-
-    /// The plans heard so far.
-    fn limits(&self) -> Vec<PlanLimits> {
-        watched::read_sent(&self.plans, Clone::clone)
-    }
-
-    /// Takes the freshest of `plans` and those held; true when any visible plan field changed.
-    fn hear(&self, plans: Vec<PlanLimits>) -> bool {
-        self.plans.send_if_modified(|held| {
-            let merged = freshest(held.iter().cloned().chain(plans));
-            let changed = !same_limits(held, &merged);
-            *held = merged;
-            changed
-        })
-    }
-
-    /// Writes what is held when the write starts, one write at a time, so the last one written
-    /// is the newest.
-    fn write(&self, path: &Path) -> io::Result<()> {
-        let _one = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some((mut report, _)) = self.report.get(&(), Duration::ZERO) else {
-            return Ok(());
-        };
-        report.limits = self.limits();
-        let bytes = rmp_serde::to_vec_named(&report).map_err(io::Error::other)?;
-        let part = path.with_extension("part");
-        fs::write(&part, bytes)?;
-        fs::rename(&part, path)
     }
 }
 
@@ -311,15 +247,10 @@ pub struct Session {
     run_reads: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     /// Runs opened, by project, host and run id.
     run_details: Cache<(String, Option<String>, u64), ProjectRunDetail>,
-    spent: Spent,
-    /// True once a cold `spend(false)` already waited its initial fast window on a slow machine.
-    spend_waited: AtomicBool,
-    /// True while persistent `FollowUsage` streams are active across online code hosts.
-    usage_following: AtomicBool,
+    /// What the machines' sessions spent and the plans heard last.
+    usage: Arc<UsageStore>,
     /// Bumped on explicit refresh to send `RefreshPlanUsage` on every open usage stream.
     refresh_plans: watch::Sender<u64>,
-    /// The machines' streams kept for the plans they owe.
-    following: AtomicUsize,
     /// Rises when what was read may no longer be what a read would give, so a read that started
     /// before is not kept.
     epoch: AtomicU64,
@@ -342,7 +273,7 @@ impl Session {
 
     /// A session over `machines`. [`Session::changes`] tells of each background read that finished.
     pub fn new(machines: Arc<Machines>, options: Options) -> Result<Arc<Self>> {
-        let saved = options.usage_file.as_deref().and_then(load_spend);
+        let usage = Arc::new(UsageStore::open(options.usage_file.as_deref())?);
         let (changes, follower) = mpsc::unbounded_channel();
         Ok(Arc::new(Self {
             options,
@@ -354,11 +285,8 @@ impl Session {
             runs: Cache::default(),
             run_reads: Mutex::default(),
             run_details: Cache::default(),
-            spent: Spent::new(saved),
-            spend_waited: AtomicBool::new(false),
-            usage_following: AtomicBool::new(false),
+            usage,
             refresh_plans: watch::channel(0).0,
-            following: AtomicUsize::new(0),
             epoch: AtomicU64::new(0),
             limit: Arc::new(Semaphore::new(READS_AT_ONCE)),
             tasks: Mutex::default(),
@@ -366,16 +294,17 @@ impl Session {
         }))
     }
 
-    /// A desk over the mesh, waiting a few seconds for it to open.
+    /// A desk over the mesh, waiting a few seconds for it to open. The session's first puts
+    /// the imported projects in sync, unless its options say not to.
     pub async fn desk(&self) -> Result<Desk> {
         let opened = Desk::with(self.machines.clone(), self.hosts.clone());
         let mut desk = timeout(self.options.mesh_wait, opened)
             .await
             .map_err(|_| FleetError::NoMesh("still opening".into()))??;
-        desk.settle = self.options.settle;
         desk.github_api.clone_from(&self.options.github_api);
 
-        if !self.checkouts_synced.swap(true, Ordering::Relaxed)
+        if self.options.sync_checkouts_at_start
+            && !self.checkouts_synced.swap(true, Ordering::Relaxed)
             && let Err(e) = desk.sync_all_checkouts().await
         {
             // The next session writes them; the desk is good without.
@@ -626,8 +555,7 @@ impl Session {
     }
 
     /// Follows usage continuously from every online code host while `active` is true, keeping
-    /// the cached spend report and plan limits current and emitting [`Changed::Usage`] whenever
-    /// visible values change.
+    /// what they say and emitting [`Changed::Usage`] whenever visible values change.
     pub async fn follow_usage(self: Arc<Self>, mut active: watch::Receiver<bool>) {
         let mut opened = self.machines.opened();
 
@@ -645,12 +573,13 @@ impl Session {
                 continue;
             };
 
-            let _guard = FollowingGuard::new(&self.usage_following);
+            // A read before the mesh opened failed: what is kept shows now.
+            let _ = self.changes.send(Changed::Usage);
             let dirty = Arc::new(Notify::new());
-            let follow = crate::usage::follow_mesh(
+            let follow = usage::follow_mesh(
                 self.machines.clone(),
                 mesh,
-                self.hosts.usage.clone(),
+                self.usage.clone(),
                 dirty.clone(),
                 self.refresh_plans.subscribe(),
             );
@@ -669,204 +598,30 @@ impl Session {
         loop {
             dirty.notified().await;
             tokio::time::sleep(USAGE_DEBOUNCE).await;
-
-            if let Ok(desk) = self.desk().await {
-                let updated = desk.spend_from_cache();
-                if self.keep_spend(updated, Vec::new()) {
-                    let _ = self.changes.send(Changed::Usage);
-                }
-            }
+            let _ = self.changes.send(Changed::Usage);
         }
     }
 
-    /// What the agents cost and how much of their plans is left: the last report at once, the
-    /// one kept from the last run included. While [`Session::follow_usage`] runs, persistent
-    /// `FollowUsage` streams keep the report current and `refresh` asks every connected node to
-    /// reread its plans. Otherwise, a stale read collects a new one in the background and
-    /// `refresh` waits for one.
-    pub async fn spend(self: &Arc<Self>, refresh: bool) -> Result<SpendReport> {
-        if self.usage_following.load(Ordering::Acquire) {
-            if refresh {
-                self.refresh_plans.send_modify(|n| *n = n.wrapping_add(1));
-            }
-
-            let mut report = self
-                .spent
-                .report
-                .get(&(), Duration::ZERO)
-                .map(|(held, _)| held)
-                .unwrap_or_default();
-            report.limits = self.spent.limits();
-            return Ok(report);
+    /// What the agents cost and how much of their plans is left, as the machines said it last.
+    /// While [`Session::follow_usage`] runs, `refresh` has every connected node read its plans
+    /// again, and what they answer comes as a change.
+    pub async fn spend(&self, refresh: bool) -> Result<SpendReport> {
+        if refresh {
+            self.refresh_plans.send_modify(|n| *n = n.wrapping_add(1));
         }
 
-        let mut report = match self.spent.report.get(&(), self.options.fresh / 2) {
-            Some((held, stale)) if !refresh => {
-                if stale {
-                    self.read_spend_later();
-                }
-
-                held
-            }
-            None if !refresh => {
-                if self.spend_waited.load(Ordering::Acquire) && self.spent.report.is_reading(&()) {
-                    SpendReport::default()
-                } else {
-                    self.read_cold_spend().await?
-                }
-            }
-            _ => {
-                let (read, follows) = self.desk().await?.spend_and_follow().await?;
-                self.keep_spend(read.clone(), follows);
-                read
-            }
-        };
-        report.limits = self.spent.limits();
-        Ok(report)
+        let imports = self.desk().await?.import_rows();
+        self.usage
+            .run(move |store| usage::report(store, &imports))
+            .await
     }
 
-    async fn read_cold_spend(self: &Arc<Self>) -> Result<SpendReport> {
-        let cold_wait = self.options.settle + Duration::from_millis(800);
-        if !self.spent.report.begin(&()) {
-            return Ok(self
-                .spent
-                .report
-                .get(&(), self.options.fresh)
-                .map_or_else(SpendReport::default, |(held, _)| held));
-        }
-
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let this = self.clone();
-        self.spawn(async move {
-            let result = async { this.desk().await?.spend_and_follow().await }.await;
-            let waited = this.spend_waited.swap(false, Ordering::AcqRel);
-            let out = match result {
-                Ok((read, follows)) => {
-                    this.keep_spend(read.clone(), follows);
-                    if waited {
-                        let _ = this.changes.send(Changed::Usage);
-                    }
-                    Ok(read)
-                }
-                Err(e) => {
-                    log::info!("the usage did not read on start: {e}");
-                    Err(e)
-                }
-            };
-            this.spent.report.end(&());
-            let _ = tx.send(out);
-        });
-
-        match timeout(cold_wait, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Ok(SpendReport::default()),
-            Err(_) => {
-                self.spend_waited.store(true, Ordering::Release);
-                Ok(SpendReport::default())
-            }
-        }
-    }
-
-    fn read_spend_later(self: &Arc<Self>) {
-        if !self.spent.report.begin(&()) {
-            return;
-        }
-
-        let this = self.clone();
-        self.spawn(async move {
-            let _slot = this.limit.acquire().await;
-
-            match async { this.desk().await?.spend_and_follow().await }.await {
-                Ok((read, follows)) => {
-                    this.spend_waited.store(false, Ordering::Release);
-                    if this.keep_spend(read, follows) {
-                        let _ = this.changes.send(Changed::Usage);
-                    }
-                }
-                Err(e) => {
-                    log::info!("the usage did not read again: {e}");
-                    this.spent.report.touch(&());
-                }
-            }
-
-            this.spent.report.end(&());
-        });
-    }
-
-    /// Keeps `read` and its plans, and listens on for the plans `follows` owe.
-    /// Returns whether the cached spend or visible plan limits changed.
-    fn keep_spend(self: &Arc<Self>, read: SpendReport, follows: Vec<PlanFollow>) -> bool {
-        let previous = self
-            .spent
-            .report
-            .get(&(), Duration::ZERO)
-            .map(|(held, _)| held);
-        let limits_changed = self.spent.hear(read.limits.clone());
-        let report_changed = previous
-            .as_ref()
-            .is_none_or(|before| !same_spend(before, &read));
-        self.spent.report.put((), read);
-        if limits_changed || report_changed {
-            self.save_spend();
-        }
-
-        // A plan shown already is waited for too: it may be one kept from the last run, and over a
-        // slow link the newer reading comes after every read went quiet.
-        for follow in follows {
-            if self.following.fetch_add(1, Ordering::Relaxed) >= PLAN_FOLLOWS {
-                self.following.fetch_sub(1, Ordering::Relaxed);
-                continue;
-            }
-
-            let this = self.clone();
-            self.spawn(async move {
-                let late_spend = Arc::new(AtomicBool::new(false));
-                let flag = late_spend.clone();
-                follow
-                    .run(
-                        |plan| {
-                            if this.spent.hear(vec![plan]) {
-                                this.save_spend();
-                                let _ = this.changes.send(Changed::Usage);
-                            }
-                        },
-                        move || {
-                            flag.store(true, Ordering::Release);
-                        },
-                    )
-                    .await;
-
-                if late_spend.load(Ordering::Acquire)
-                    && let Ok(desk) = this.desk().await
-                {
-                    let updated = desk.spend_from_cache();
-                    if this.keep_spend(updated, Vec::new()) {
-                        let _ = this.changes.send(Changed::Usage);
-                    }
-                }
-
-                this.following.fetch_sub(1, Ordering::Relaxed);
-            });
-        }
-
-        limits_changed || report_changed
-    }
-
-    /// Writes the report held and its plans to `usage_file`, off the async workers.
-    fn save_spend(self: &Arc<Self>) {
-        let Some(path) = self.options.usage_file.clone() else {
-            return;
-        };
-        let this = self.clone();
-        self.spawn(async move {
-            let saved = tokio::task::spawn_blocking(move || this.spent.write(&path)).await;
-
-            match saved {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => log::warn!("the usage was not kept for the next run: {e}"),
-                Err(e) => log::warn!("keeping the usage stopped: {e}"),
-            }
-        });
+    /// What the agents spent on `days` of this computer's calendar, hour by hour.
+    pub async fn spend_on(&self, days: RangeInclusive<NaiveDate>) -> Result<SpendPeriod> {
+        let imports = self.desk().await?.import_rows();
+        self.usage
+            .run(move |store| usage::period(store, &imports, days))
+            .await
     }
 
     /// Drops what was read, for a project that was removed or a credential that changed, so the
@@ -892,39 +647,6 @@ impl Session {
             std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner));
         while reads.join_next().await.is_some() {}
     }
-}
-
-struct FollowingGuard<'a>(&'a AtomicBool);
-
-impl<'a> FollowingGuard<'a> {
-    fn new(flag: &'a AtomicBool) -> Self {
-        flag.store(true, Ordering::Release);
-        Self(flag)
-    }
-}
-
-impl Drop for FollowingGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
-/// Whether two plan lists carry the same visible values (ignoring read timestamps).
-fn same_limits(a: &[PlanLimits], b: &[PlanLimits]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(left, right)| {
-            left.agent == right.agent
-                && left.account == right.account
-                && left.plan == right.plan
-                && left.machine_name == right.machine_name
-                && left.windows == right.windows
-                && left.credits == right.credits
-        })
-}
-
-/// Whether two spend reports carry the same spend totals and history (limits are checked via `same_limits`).
-fn same_spend(a: &SpendReport, b: &SpendReport) -> bool {
-    a.today == b.today && a.week == b.week && a.month == b.month && a.historical == b.historical
 }
 
 /// Whether the host's rate limit is low at `now`, by what a read said.
@@ -961,22 +683,3 @@ fn run_fresh(detail: &ProjectRunDetail, fresh: Duration, now: SystemTime) -> Dur
         RUN_GOING_FRESH.min(fresh)
     }
 }
-
-/// The report the last run kept at `path`; `None` without one.
-fn load_spend(path: &Path) -> Option<SpendReport> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            log::warn!("the usage kept by the last run was not read: {e}");
-            return None;
-        }
-    };
-    rmp_serde::from_slice(&bytes)
-        .inspect_err(|e| log::warn!("the usage kept by the last run did not decode: {e}"))
-        .ok()
-}
-
-#[cfg(test)]
-#[path = "tests/session.rs"]
-mod tests;

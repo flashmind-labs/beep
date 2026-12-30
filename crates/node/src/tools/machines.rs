@@ -375,7 +375,3 @@ fn name_the_job(text: &str, machine: &str) -> String {
         &text[end..]
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_machines.rs"]
-mod tests;

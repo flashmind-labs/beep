@@ -28,7 +28,7 @@ use beep_proto::{
 };
 use iroh::{EndpointAddr, EndpointId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
     time::Instant,
 };
@@ -275,6 +275,8 @@ struct Applied {
     sync_set: Option<SyncSet>,
     /// The last spec of each project that read, for a key that stops reading.
     specs: BTreeMap<Key, SyncSpec>,
+    /// The machines a spec names without a checkout, as logged: each is told once.
+    unplaced: BTreeSet<(String, EndpointId)>,
 }
 
 impl Applied {
@@ -308,6 +310,15 @@ impl Applied {
 
         if let Some(transfers) = offers.transfers.get() {
             let projects = projects(mesh, me, &mut self.specs);
+
+            for (name, machine) in unplaced(mesh, &self.specs) {
+                if self.unplaced.insert((name.clone(), machine)) {
+                    log::info!(
+                        "from the mesh: {name} names {machine}, which has no checkout of it: \
+                         left out"
+                    );
+                }
+            }
 
             if self.projects.as_ref() != Some(&projects) {
                 // The set applies on its own task: credentials and settings
@@ -451,9 +462,12 @@ fn harnesses_for(me: &str, named: Vec<(String, HarnessConfig)>) -> Vec<HarnessCo
     shared
 }
 
-/// The projects this device syncs: those whose spec names it, with the
-/// other devices of the spec that are in the mesh now. A spec that stops
-/// reading keeps the last one that did, in `specs`.
+/// The projects this device syncs: those whose spec names it and that it has a checkout of,
+/// with the other devices of the spec that are in the mesh now and have one. A removal takes
+/// the machine out of the spec and then deletes its checkout record; the spec is one value, so
+/// a write made before the removal can name the machine again while its folder is deleted. The
+/// checkout record stays gone. A spec that stops reading keeps the last one that did, in
+/// `specs`.
 fn projects(mesh: &Mesh, me: EndpointId, specs: &mut BTreeMap<Key, SyncSpec>) -> Vec<Project> {
     let devices = mesh.code_hosts();
     let sync_enabled = membership::project_sync_settings(mesh).enabled;
@@ -473,6 +487,7 @@ fn projects(mesh: &Mesh, me: EndpointId, specs: &mut BTreeMap<Key, SyncSpec>) ->
         }
     }
     *specs = now;
+    let places = places(mesh);
 
     specs
         .iter()
@@ -480,11 +495,12 @@ fn projects(mesh: &Mesh, me: EndpointId, specs: &mut BTreeMap<Key, SyncSpec>) ->
             let Key::Sync(name) = key else {
                 return None;
             };
-            let folder = spec.folders.get(&me)?.clone();
+            let placed = |id: EndpointId| places.contains(&(name.to_ascii_lowercase(), id));
+            let folder = spec.folders.get(&me).filter(|_| placed(me))?.clone();
             let peers = spec
                 .folders
                 .keys()
-                .filter(|id| **id != me)
+                .filter(|id| **id != me && placed(**id))
                 .filter_map(|id| {
                     let device = devices.iter().find(|status| status.device.id == *id)?;
                     Some(
@@ -524,6 +540,38 @@ fn projects(mesh: &Mesh, me: EndpointId, specs: &mut BTreeMap<Key, SyncSpec>) ->
             Some(all)
         })
         .flatten()
+        .collect()
+}
+
+/// Every checkout the records have, by the project's name in lower case: accounts moved from
+/// the old server can spell it in two ways.
+fn places(mesh: &Mesh) -> BTreeSet<(String, EndpointId)> {
+    mesh.scan("project/")
+        .into_iter()
+        .filter_map(|(key, _)| {
+            let Key::Project(name) = key else {
+                return None;
+            };
+            // A checkout's key ends in its machine; a project's own ends in its name.
+            let (project, machine) = name.rsplit_once('/')?;
+
+            Some((project.to_ascii_lowercase(), machine.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The machines `specs` name that have no checkout of the project.
+fn unplaced(mesh: &Mesh, specs: &BTreeMap<Key, SyncSpec>) -> Vec<(String, EndpointId)> {
+    let places = places(mesh);
+
+    specs
+        .iter()
+        .filter_map(|(key, spec)| match key {
+            Key::Sync(name) => Some((name, spec)),
+            _ => None,
+        })
+        .flat_map(|(name, spec)| spec.folders.keys().map(move |id| (name.clone(), *id)))
+        .filter(|(name, id)| !places.contains(&(name.to_ascii_lowercase(), *id)))
         .collect()
 }
 

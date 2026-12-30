@@ -55,6 +55,3 @@ pub use peers::{Bound, Offers};
 pub use serve::serve;
 #[cfg(feature = "host")]
 pub use traffic::Traffic;
-
-#[cfg(all(test, unix, feature = "host"))]
-pub(crate) use events::serve as serve_events;

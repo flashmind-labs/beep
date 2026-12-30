@@ -400,7 +400,3 @@ pub(super) fn launch(
         Launch::Ready(kind)
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_kinds.rs"]
-mod tests;

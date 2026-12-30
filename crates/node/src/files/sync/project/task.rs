@@ -1,18 +1,15 @@
 //! The project's task: its loop, and how it saves and publishes its state.
 
-use super::{
-    fetch::{Fetcher, RETRY},
-    shared::Shared,
-};
+use super::{fetch::Fetcher, shared::Shared};
 use crate::files::sync::{
-    parts::Parts,
+    parts::{Pace, Parts},
     peer::{self, SyncPool},
     progress::Meter,
     watch::{Key, Mode, RESCAN, Watcher},
 };
 use crate::membership::Membership;
 use anyhow::Result;
-use beep_proto::node::sync::State as SyncState;
+use beep_proto::node::sync::{Held, State as SyncState};
 use beep_proto::watched;
 use iroh::EndpointAddr;
 use iroh_blobs::{BlobFormat, Hash, hashseq::HashSeq};
@@ -30,22 +27,9 @@ use tokio::{
 
 /// What [`Task::fail`] calls a Git check that did not pass.
 pub(super) const WAITING_FOR_GIT: &str = "waiting for Git";
-/// How long the folder must be quiet after a change before it is scanned.
-pub(super) const SETTLE: Duration = Duration::from_secs(10);
-pub(super) const MAX_SETTLE: Duration = Duration::from_secs(30);
-/// How long the folder must be quiet before files a scan found missing are
-/// sent as deletes. Deleting the whole folder (`rm -rf`, Finder) removes
-/// its files first, and the folder itself last; the watcher reports each
-/// removal as it happens, so the window only has to outlast a pause in
-/// that stream (a slow disk, a descheduled `rm`), not the whole deletion.
-/// Five seconds is well past such pauses and still sends an ordinary
-/// delete within seconds.
-pub(super) const DELETE_SETTLE: Duration = Duration::from_secs(5);
 /// The longest wait before trying failed files again: each retry that
-/// leaves files failing doubles the wait from `RETRY` up to this.
+/// leaves files failing doubles the wait from `Pace::retry` up to this.
 const MAX_RETRY: Duration = Duration::from_secs(10 * 60);
-/// How often a changing state is saved; it is saved on stop as well.
-const SAVE_EVERY: Duration = Duration::from_secs(2);
 
 /// Why a scan ran, as the scan metric labels it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, strum::IntoStaticStr)]
@@ -101,37 +85,54 @@ pub(super) struct Task {
     pub(super) held: BTreeSet<String>,
     /// The paths the last round could not bring, tried again later.
     pub(super) waiting: Vec<String>,
+    /// A file a scan could not read, which what it saw does not cover until a full scan
+    /// reads every file.
+    pub(super) unread: Option<String>,
 }
 
 /// When held deletes are due: once the folder was quiet for
-/// `DELETE_SETTLE`. Times are passed in, so it runs on any clock.
-#[derive(Debug, Default)]
+/// `Pace::delete_settle`. Times are passed in, so it runs on any clock.
+#[derive(Debug)]
 pub(super) struct DeleteTimer {
+    pace: Pace,
     pub(super) due: Option<Instant>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ChangeTimer {
+    pace: Pace,
     first: Option<Instant>,
     pub(super) due: Option<Instant>,
 }
 
 impl ChangeTimer {
+    pub(super) fn new(pace: Pace) -> Self {
+        Self {
+            pace,
+            first: None,
+            due: None,
+        }
+    }
+
     pub(super) fn changed(&mut self, now: Instant) {
         let first = *self.first.get_or_insert(now);
-        self.due = Some((now + SETTLE).min(first + MAX_SETTLE));
+        self.due = Some((now + self.pace.settle).min(first + self.pace.max_settle));
     }
 
     fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self::new(self.pace);
     }
 }
 
 impl DeleteTimer {
+    pub(super) fn new(pace: Pace) -> Self {
+        Self { pace, due: None }
+    }
+
     /// The folder changed at `now`: held deletes wait again.
     pub(super) fn changed(&mut self, now: Instant) {
         if let Some(due) = &mut self.due {
-            *due = now + DELETE_SETTLE;
+            *due = now + self.pace.delete_settle;
         }
     }
 
@@ -140,18 +141,18 @@ impl DeleteTimer {
         if !holds {
             self.due = None;
         } else if self.due.is_none() {
-            self.due = Some(now + DELETE_SETTLE);
+            self.due = Some(now + self.pace.delete_settle);
         }
     }
 }
 
 /// Next retry wait after a scan finishes: backs off up to `MAX_RETRY` while
-/// scanning still fails, and resets to `RETRY` once a scan succeeds.
-pub(super) fn next_scan_retry(retry: Duration, scan_failed: bool) -> Duration {
+/// scanning still fails, and resets to `first` once a scan succeeds.
+pub(super) fn next_scan_retry(retry: Duration, first: Duration, scan_failed: bool) -> Duration {
     if scan_failed {
         (retry * 2).min(MAX_RETRY)
     } else {
-        RETRY
+        first
     }
 }
 
@@ -166,6 +167,7 @@ pub(in crate::files::sync) async fn run(
     pool: SyncPool,
     mesh: Membership,
 ) {
+    let pace = parts.pace;
     let (wake, mut woken) = mpsc::channel(1);
     watcher.add(shared.key, shared.root(), shared.rules.clone(), wake);
     // The folder itself is watched before the first walk, so a change
@@ -189,15 +191,15 @@ pub(in crate::files::sync) async fn run(
         start_pulls(&mut pulls, &shared, &task.parts, &pool, &mesh, &current);
     }
 
-    let mut settle = ChangeTimer::default();
+    let mut settle = ChangeTimer::new(pace);
     let mut full = false;
-    let mut deletes = DeleteTimer::default();
+    let mut deletes = DeleteTimer::new(pace);
     deletes.scanned(!task.held.is_empty(), Instant::now());
     if deletes.due.is_none() && task.pending == 0 {
         shared.evict_state();
     }
     let mut last_scan = Instant::now();
-    let mut retry = RETRY;
+    let mut retry = pace.retry;
 
     loop {
         if watched::read_and_update(&mut paused, |paused| *paused) {
@@ -206,7 +208,7 @@ pub(in crate::files::sync) async fn run(
             pulls = JoinSet::new();
             settle.clear();
             full = false;
-            deletes = DeleteTimer::default();
+            deletes = DeleteTimer::new(pace);
             task.publish_status(None);
             task.save(true).await;
             shared.evict_state();
@@ -233,7 +235,7 @@ pub(in crate::files::sync) async fn run(
 
         let mut apply = false;
         let mut forced = false;
-        // A change waiting to be saved is saved once `SAVE_EVERY` passed.
+        // A change waiting to be saved is saved once `Pace::save_every` passed.
         let unsaved = shared.unsaved();
         tokio::select! {
             () = shared.stop.cancelled() => break,
@@ -297,6 +299,7 @@ pub(in crate::files::sync) async fn run(
                 apply = true;
                 forced = true;
             }
+            () = shared.counting.notified() => {}
             () = shared.matching.notified() => {
                 settle.clear();
                 let changes = watcher.take_changes(shared.key);
@@ -313,13 +316,13 @@ pub(in crate::files::sync) async fn run(
                 // While only a change clears a Git wait, a merge that left
                 // the list as it was cannot; a broken root still waits on its scan.
                 if !task.scan_failed && (!task.waits_for_change() || list.has_changed().unwrap_or(true)) {
-                    retry = RETRY;
+                    retry = pace.retry;
                     apply = true;
                 }
             }
             Ok(()) = peer_commits.changed() => {
                 if !task.scan_failed {
-                    retry = RETRY;
+                    retry = pace.retry;
                     apply = true;
                 }
             }
@@ -332,12 +335,12 @@ pub(in crate::files::sync) async fn run(
             () = sleep_until(last_scan + retry), if task.scan_failed && !task.waits_for_marker() => {
                 task.scan(Reason::Retry).await;
                 last_scan = Instant::now();
-                retry = next_scan_retry(retry, task.scan_failed);
+                retry = next_scan_retry(retry, pace.retry, task.scan_failed);
                 if !task.scan_failed {
                     apply = true;
                 }
             }
-            () = sleep_until(task.saved_at + SAVE_EVERY), if unsaved => {}
+            () = sleep_until(task.saved_at + pace.save_every), if unsaved => {}
             changed = peers.changed() => {
                 if changed.is_err() {
                     break;
@@ -347,7 +350,7 @@ pub(in crate::files::sync) async fn run(
                 let current = watched::read_and_update(&mut peers, Clone::clone);
                 start_pulls(&mut pulls, &shared, &task.parts, &pool, &mesh, &current);
                 if !task.scan_failed {
-                    retry = RETRY;
+                    retry = pace.retry;
                     apply = true;
                 }
             }
@@ -363,7 +366,7 @@ pub(in crate::files::sync) async fn run(
             task.apply().await;
 
             if task.pending == 0 && !task.scan_failed {
-                retry = RETRY;
+                retry = pace.retry;
             }
             // Pulls that failed on the Git wait dial again now, not after
             // their pause.
@@ -373,6 +376,11 @@ pub(in crate::files::sync) async fn run(
         }
 
         task.save(false).await;
+        // Counted only while someone asks, after whatever this turn changed.
+        if shared.counted.receiver_count() > 0 {
+            let said = task.holding(settle.due.is_some()).await;
+            shared.counted.send_replace(Some(said));
+        }
         if settle.due.is_none() && deletes.due.is_none() && task.pending == 0 && !shared.unsaved() {
             shared.evict_state();
         }
@@ -401,6 +409,7 @@ fn start_pulls(
             pool.clone(),
             mesh.clone(),
             peer.clone(),
+            parts.pace,
         ));
     }
 }
@@ -425,6 +434,7 @@ impl Task {
             saved_at: Instant::now(),
             held: BTreeSet::new(),
             waiting: Vec::new(),
+            unread: None,
         }
     }
 
@@ -490,11 +500,11 @@ impl Task {
         Ok(())
     }
 
-    /// Saves the state when it changed and the last save is `SAVE_EVERY`
+    /// Saves the state when it changed and the last save is `Pace::save_every`
     /// old, or now when `now`. The state is copied under its lock and
     /// written outside it.
     pub(super) async fn save(&mut self, now: bool) -> bool {
-        if !now && self.saved_at.elapsed() < SAVE_EVERY {
+        if !now && self.saved_at.elapsed() < self.parts.pace.save_every {
             return true;
         }
 
@@ -530,6 +540,37 @@ impl Task {
             true
         });
         true
+    }
+
+    /// What the folder holds as the last scan saw it, or why that cannot be said for sure:
+    /// another machine's folder may be deleted on it. `changed` while a change waits to be
+    /// scanned.
+    pub(super) async fn holding(&self, changed: bool) -> Result<Held, String> {
+        if self.shared.is_paused() {
+            return Err("sync is paused there".to_owned());
+        }
+
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+
+        if let Some(path) = &self.unread {
+            return Err(format!("{path} could not be read there"));
+        }
+
+        if self.shared.copy_under_way() {
+            return Err("its first Git copy is still arriving".to_owned());
+        }
+
+        if self.scan_failed || self.pending > 0 || !self.shared.heard_all() {
+            return Err("it is still syncing".to_owned());
+        }
+
+        if changed || !self.held.is_empty() {
+            return Err("files changed there a moment ago".to_owned());
+        }
+
+        self.shared.held().await.map_err(|e| format!("{e:#}"))
     }
 
     /// Publishes how far the round is, and what still waits.

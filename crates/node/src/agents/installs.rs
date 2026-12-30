@@ -4,7 +4,7 @@
 
 use super::{
     adapters::{install, layout, prune},
-    catalog::{Catalog, Install},
+    catalog::{Catalog, Install, Scan},
     kinds::{AgentKind, Detection},
     models,
 };
@@ -21,12 +21,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, task::spawn_blocking};
+use tokio::{sync::watch, task::spawn_blocking, time::Instant};
 use tokio_util::task::AbortOnDropHandle;
 
-/// How long the node waits between two detections, and so before it tries
-/// a failed install again.
+/// Time between scheduled detections.
 const RECHECK: Duration = Duration::from_secs(60 * 60);
+
+/// Share an unchanged result across a burst of requests for missing agents.
+const MISS_RETRY: Duration = Duration::from_secs(1);
 
 impl Catalog {
     /// Installs the adapters the agents found here lack into the node's
@@ -65,9 +67,20 @@ impl Catalog {
 
     /// Runs one detection off the async workers, updates adapter states and
     /// offered agents, and returns any known agents still lacking an adapter.
-    pub(super) async fn detect_now(&self) -> Option<Vec<&'static Known>> {
+    async fn detect_now(&self, scan: Scan<'_>) -> Option<Vec<&'static Known>> {
         let detector = crate::lock(&self.detector).clone()?;
-        let _one = self.detecting.lock().await;
+        let mut last_miss = self.detecting.lock().await;
+        // A scan ahead of us may already have found the agent.
+        if let Scan::Missing(name) = scan
+            && (last_miss.is_some_and(|at| at.elapsed() < MISS_RETRY)
+                || self
+                    .kinds()
+                    .iter()
+                    .any(|kind| name.is_none_or(|name| kind.name == name)))
+        {
+            return None;
+        }
+
         let detection = match spawn_blocking(move || detector()).await {
             Ok(detection) => detection,
             Err(e) => {
@@ -78,7 +91,10 @@ impl Catalog {
         let (lacking, changed) = self.apply(detection);
 
         if changed {
+            *last_miss = None;
             crate::machine::env::changed();
+        } else if matches!(scan, Scan::Missing(_)) {
+            *last_miss = Some(Instant::now());
         }
 
         Some(lacking)
@@ -86,8 +102,8 @@ impl Catalog {
 
     /// Re-runs agent detection now and wakes the adapter installer if any
     /// newly found agent lacks an adapter.
-    pub(crate) async fn redetect(&self) {
-        if let Some(lacking) = self.detect_now().await
+    pub(super) async fn redetect(&self, scan: Scan<'_>) {
+        if let Some(lacking) = self.detect_now(scan).await
             && !lacking.is_empty()
         {
             self.adapters.again.notify_one();
@@ -96,7 +112,7 @@ impl Catalog {
 
     /// One detection, and the installs it calls for, one at a time.
     async fn keep_adapters(&self, node_dir: &Path) {
-        let Some(lacking) = self.detect_now().await else {
+        let Some(lacking) = self.detect_now(Scan::Refresh).await else {
             return;
         };
 
@@ -123,7 +139,7 @@ impl Catalog {
                         installed.script.display()
                     );
                     self.adapters.set(known.name, Install::Done);
-                    self.detect_now().await;
+                    self.detect_now(Scan::Refresh).await;
                 }
                 Err(e) => {
                     log::warn!(
@@ -191,7 +207,7 @@ impl Catalog {
                     known.name,
                     installed.script.display()
                 );
-                self.detect_now().await;
+                self.detect_now(Scan::Refresh).await;
                 self.refresh_models(known.name).await;
             }
             Err(e) => log::warn!("{} adapter not updated: {e:#}", known.name),
@@ -260,7 +276,3 @@ impl Catalog {
         self.adapters.states.subscribe()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_adapters_worker.rs"]
-mod tests;

@@ -24,6 +24,9 @@ pub const CONTROLS: &str = "sync-controls/1";
 /// Offered beside `PROTOCOL` by a node that takes `Request::Rescan`.
 pub const RESCAN: &str = "sync-rescan/1";
 
+/// How a node's error starts for a project Syncthing holds there.
+pub const HELD_BY_SYNCTHING: &str = "Already synced by Syncthing";
+
 /// How `ProjectStatus::error` starts while the project's folder is not there.
 /// The node makes it again and fills it from its peers.
 pub const FOLDER_MISSING: &str = "The project's folder is missing";
@@ -83,6 +86,21 @@ pub enum Request {
     /// folder is scanned from nothing, fetches what it misses and deletes
     /// nothing on other machines. Answered with `StartedOver`.
     StartOver { project: String },
+    /// The sender is taking `project` off this node to delete its folder, and saw that
+    /// another machine has every file of it: the node may drop it from its list at once.
+    /// Sent after the records are written; it counts for one drop, or not at all after a
+    /// short while. Without it a dropped project stays listed for longer than a desktop that
+    /// does not check waits for it to go, so that such a desktop leaves the folder. Answered
+    /// with `DeleteNoted`; an older node ends the stream instead.
+    DeleteIsSafe { project: String },
+    /// What `project` and its ignored folders hold, asked before a folder of it is deleted:
+    /// answered with `Holdings` once each dataset is sure of its files and, with `expect`,
+    /// holds what that says, or after a while with what it can say then. Call `Rescan` first.
+    /// An older node ends the stream instead.
+    Holdings {
+        project: String,
+        expect: Vec<Holding>,
+    },
 }
 
 /// Which side of a conflict `Request::Resolve` keeps.
@@ -148,6 +166,11 @@ pub enum Reply {
     HandoffApplied {},
     /// `Request::StartOver` is done; the project syncs again.
     StartedOver {},
+    /// `Request::DeleteIsSafe` is noted.
+    DeleteNoted {},
+    Holdings {
+        datasets: Vec<Holding>,
+    },
 }
 
 /// Uncommitted edits against one exact commit. Edits arrive unstaged.
@@ -202,6 +225,25 @@ pub struct ProjectStatus {
     /// Git owns the working tree; only explicit handoffs carry uncommitted edits.
     #[serde(default)]
     pub git_only: bool,
+}
+
+/// What one dataset of a project (the project, or one of its ignored folders) holds on a
+/// node, for whoever must know that one machine has everything another has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holding {
+    pub name: String,
+    /// `None` when the node cannot say for sure; `why` then says why.
+    pub held: Option<Held>,
+    pub why: Option<String>,
+}
+
+/// The files a node's last scan saw on disk, `.git` aside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// Of every path with its content's hash, in path order.
+    #[serde(with = "serde_bytes")]
+    pub digest: [u8; 32],
+    pub files: u64,
 }
 
 /// How far a node is through one round of bringing files in line.

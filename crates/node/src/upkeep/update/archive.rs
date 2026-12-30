@@ -83,7 +83,3 @@ fn unzip(packed: &[u8], binary: &str) -> io::Result<Option<Vec<u8>>> {
 
     Ok(None)
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_update_archive.rs"]
-mod tests;

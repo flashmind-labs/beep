@@ -20,7 +20,8 @@ const STABLE: Duration = Duration::from_secs(5);
 /// change ends the pause early and resets it to `RETRY`.
 const MAX_RETRY: Duration = Duration::from_secs(300);
 /// A removed peer's link may take this long to deliver the news before it is cut.
-const GRACE: Duration = Duration::from_secs(3);
+/// Short in tests.
+const GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 /// The larger id lets the smaller dial first, so one dial does the work.
 const HEAD_START: Duration = Duration::from_millis(300);
 /// How often the sleep watch reads the clocks.

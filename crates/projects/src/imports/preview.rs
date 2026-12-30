@@ -305,7 +305,3 @@ pub async fn checkout_for_worktree(
         .await?;
     Ok(Some(found.folder))
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_preview.rs"]
-mod tests;

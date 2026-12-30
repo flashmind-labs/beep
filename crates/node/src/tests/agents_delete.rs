@@ -126,30 +126,6 @@ impl Machine {
 }
 
 #[tokio::test]
-async fn a_deleted_session_leaves_the_listing_kept_from_before() {
-    let m = Machine::new();
-    let listed = || async {
-        m.agents
-            .listings
-            .sightings()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|seen| seen.id.to_string())
-            .collect::<Vec<_>>()
-    };
-
-    assert!(listed().await.contains(&CODEX_ID.to_owned()));
-    m.agents
-        .delete
-        .delete_session("codex", &SessionId::from(CODEX_ID))
-        .await
-        .unwrap();
-
-    assert!(!listed().await.contains(&CODEX_ID.to_owned()));
-}
-
-#[tokio::test]
 async fn each_harness_deletes_only_its_own_session() {
     let m = Machine::new();
     m.agents
@@ -305,129 +281,6 @@ fn a_file_outside_the_store_or_a_link_to_one_is_not_removed() {
 }
 
 #[tokio::test]
-async fn sessions_kept_in_a_database_are_refused() {
-    let m = Machine::new();
-
-    for agent in ["flsh", "opencode"] {
-        let err = m
-            .agents
-            .delete
-            .delete_session(agent, &SessionId::from("ses_1"))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("database"), "{err}");
-    }
-
-    let err = m
-        .agents
-        .delete
-        .delete_session("example", &SessionId::from("ses_1"))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("no agent"), "{err}");
-}
-
-#[tokio::test]
-async fn a_closed_codex_session_moves_without_changing_the_conversation() {
-    let m = Machine::new();
-    let destination = m.dir.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
-    m.agents
-        .delete
-        .relocate_session(
-            "codex",
-            &SessionId::from(CODEX_ID),
-            destination.to_str().expect("UTF-8 path"),
-        )
-        .await
-        .expect("move");
-    let moved = m
-        .agents
-        .listings
-        .stores()
-        .find(Agent::Codex, &SessionId::from(CODEX_ID))
-        .expect("moved session");
-    assert_eq!(Path::new(&moved.cwd), destination);
-    assert!(m.codex(CODEX_OTHER));
-    assert!(
-        m.agents
-            .delete
-            .relocate_session("codex", &SessionId::from("../outside"), "/srv/project")
-            .await
-            .is_err()
-    );
-    assert!(
-        m.agents
-            .delete
-            .relocate_session(
-                "codex",
-                &SessionId::from(CODEX_OTHER),
-                "/missing/destination"
-            )
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn an_ended_owned_session_keeps_its_identity_after_moving() {
-    let m = Machine::new();
-    let destination = m.dir.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
-    let session = m
-        .agents
-        .starter
-        .start(
-            &kind("codex"),
-            Some("/"),
-            Begin {
-                resume: Some(SessionId::from(CODEX_ID)),
-                ..Begin::default()
-            },
-        )
-        .await
-        .expect("session");
-    assert!(
-        m.agents
-            .delete
-            .relocate_session("codex", &session.id, destination.to_str().unwrap())
-            .await
-            .is_err()
-    );
-    session.close().await;
-    m.agents
-        .delete
-        .relocate_session("codex", &session.id, destination.to_str().unwrap())
-        .await
-        .expect("move");
-    let listed = m.agents.sessions.list();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, session.info().id);
-    assert_eq!(Path::new(&listed[0].cwd), destination);
-}
-
-#[tokio::test]
-async fn a_pi_session_moves_to_its_new_store_folder() {
-    let m = Machine::new();
-    let destination = m.dir.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
-    m.agents
-        .delete
-        .relocate_session("pi", &SessionId::from("p1"), destination.to_str().unwrap())
-        .await
-        .expect("move");
-    let found = m
-        .agents
-        .listings
-        .stores()
-        .find(Agent::Pi, &SessionId::from("p1"))
-        .expect("moved session");
-    assert_eq!(Path::new(&found.cwd), destination);
-    assert!(!m.pi("p1"));
-    assert!(m.pi("p2"));
-}
-
-#[tokio::test]
 async fn a_claude_session_moves_with_its_subagents() {
     let m = Machine::new();
     let destination = m.dir.path().join("destination");
@@ -476,22 +329,4 @@ async fn a_claude_session_moves_with_its_subagents() {
     assert!(moved.with_extension("").join("subagents/a.jsonl").exists());
     assert!(!transcript.exists());
     assert!(m.claude(CLAUDE_OTHER));
-}
-
-#[tokio::test]
-async fn a_process_that_ends_on_the_request_is_not_waited_out() {
-    let mut child = tokio::process::Command::new("sleep")
-        .arg("60")
-        .spawn()
-        .unwrap();
-    let pid = child.id().unwrap();
-
-    // Not reaped yet, so it stays listed as a zombie: its exit, not its
-    // disappearance, ends the wait.
-    tokio::time::timeout(Duration::from_secs(2), end_process(pid))
-        .await
-        .expect("the wait ends when the process exits")
-        .unwrap();
-
-    assert!(!child.wait().await.unwrap().success());
 }

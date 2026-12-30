@@ -22,7 +22,8 @@ pub(crate) fn presence_path(dir: &Path) -> PathBuf {
     path_for_named(dir, "presence.sock")
 }
 
-fn path_for_named(dir: &Path, name: &str) -> PathBuf {
+/// The socket `name` of the node in `dir`.
+pub(crate) fn path_for_named(dir: &Path, name: &str) -> PathBuf {
     #[cfg(unix)]
     {
         let tmp = std::env::var_os("TMPDIR").map(PathBuf::from);
@@ -38,14 +39,6 @@ fn path_for_named(dir: &Path, name: &str) -> PathBuf {
         // A named pipe's name has no such limit.
         dir.join(name)
     }
-}
-
-/// The socket for `dir`: in it when that fits, else a short one named by a
-/// hash of `dir` (so two nodes never share it) in `beep-<uid>` under `tmp`,
-/// or under `/tmp` when `tmp` is long too.
-#[cfg(all(test, unix))]
-fn choose(dir: &Path, tmp: Option<&Path>, uid: u32) -> PathBuf {
-    choose_named(dir, tmp, uid, SOCKET)
 }
 
 #[cfg(unix)]

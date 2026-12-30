@@ -132,7 +132,3 @@ pub fn start(
         }
     })))
 }
-
-#[cfg(test)]
-#[path = "../tests/link_diagnostics.rs"]
-mod tests;

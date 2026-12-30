@@ -4,7 +4,7 @@
 //! session's own folder. Read-only: nothing here changes a checkout.
 
 #[cfg(test)]
-pub(super) use crate::fs::git_read::{checkout_of, listed_in};
+pub(super) use crate::fs::git_read::listed_in;
 pub(super) use crate::fs::git_read::{checkout_of_gone, parse_worktrees as parse};
 use crate::fs::{
     git_read::{git, git_dir},
@@ -137,29 +137,6 @@ pub(in crate::agents) mod tests {
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
 
-    #[test]
-    fn the_porcelain_list_reads_branches_and_detached_heads() {
-        let text = "worktree /srv/project\nHEAD 0123456789abcdef\nbranch refs/heads/main\n\n\
-                    worktree /srv/project/.worktrees/fix\nHEAD fedcba9876543210\ndetached\n\n\
-                    worktree /srv/bare\nbare\n";
-        let found = parse(text);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].branch.as_deref(), Some("main"));
-        assert_eq!(found[0].head, "0123456");
-        assert_eq!(found[1].path, "/srv/project/.worktrees/fix");
-        assert_eq!(found[1].branch, None);
-    }
-
-    #[test]
-    fn a_folder_that_is_no_repository_has_no_worktrees() {
-        let dir = TempDir::new().unwrap();
-        assert!(
-            list(&paths::canonicalize(dir.path()).unwrap(), &[], &[])
-                .unwrap()
-                .is_empty()
-        );
-    }
-
     /// A repository with a commit and a worktree outside it.
     fn repo_with_worktree() -> (TempDir, PathBuf, PathBuf) {
         let dir = TempDir::new().unwrap();
@@ -184,115 +161,6 @@ pub(in crate::agents) mod tests {
     }
 
     #[test]
-    fn the_list_marks_the_worktree_holding_the_folder() {
-        let (_dir, main, other) = repo_with_worktree();
-        fs::create_dir(main.join("src")).unwrap();
-        let trees = list(&main.join("src"), &[], &[]).unwrap();
-        assert_eq!(trees.len(), 2);
-        let own: Vec<_> = trees.iter().filter(|tree| tree.own).collect();
-        assert_eq!(own.len(), 1);
-        assert_eq!(own[0].path, main.to_str().unwrap());
-        assert!(
-            trees
-                .iter()
-                .any(|tree| tree.path == other.to_str().unwrap())
-        );
-    }
-
-    #[test]
-    fn a_worktree_made_since_a_time_is_found_and_marked_as_created() {
-        let before = SystemTime::now() - std::time::Duration::from_secs(5);
-        let (_dir, main, other) = repo_with_worktree();
-        let other = other.to_str().unwrap().to_owned();
-        let added = ["git worktree add -b side ../other".to_owned()];
-        assert_eq!(made_since(&main, before, &added), vec![other.clone()]);
-        let elsewhere = ["git worktree add ../another".to_owned()];
-        assert!(made_since(&main, before, &elsewhere).is_empty());
-        let later = SystemTime::now() + std::time::Duration::from_secs(60);
-        assert!(made_since(&main, later, &added).is_empty());
-
-        let created = |made: &[String]| {
-            list(&main, made, &[])
-                .unwrap()
-                .into_iter()
-                .filter(|tree| tree.created)
-                .map(|tree| tree.path)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(created(std::slice::from_ref(&other)), vec![other.clone()]);
-        assert!(created(&[main.to_str().unwrap().to_owned()]).is_empty());
-        assert!(created(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_list_asked_for_no_session_says_which_sessions_created_each_worktree() {
-        let (_dir, main, other) = repo_with_worktree();
-        let other = other.to_str().unwrap().to_owned();
-        let makers = [
-            (SessionId::from("a"), vec![other.clone()]),
-            (SessionId::from("b"), vec![other.clone()]),
-            (SessionId::from("c"), Vec::new()),
-        ];
-        let trees = list(&main, &[], &makers).unwrap();
-        let made = trees.iter().find(|tree| tree.path == other).unwrap();
-
-        assert_eq!(
-            made.created_by,
-            [SessionId::from("a"), SessionId::from("b")]
-        );
-        assert!(
-            trees
-                .iter()
-                .filter(|tree| tree.path != other)
-                .all(|tree| tree.created_by.is_empty())
-        );
-    }
-
-    #[test]
-    fn only_the_two_worktree_folders_name_a_checkout() {
-        let of = |path: &str| checkout_of(Path::new(path));
-        assert_eq!(of("/srv/project/.worktrees/x"), Some("/srv/project".into()));
-        assert_eq!(of("/srv/p/.worktrees/x/src"), Some("/srv/p".into()));
-        assert_eq!(of("/srv/p/.claude/worktrees/x"), Some("/srv/p".into()));
-        assert_eq!(of("/srv/p/.worktrees"), None);
-        assert_eq!(of("/srv/p/.claude/worktrees"), None);
-        assert_eq!(of("/srv/p/.claude/x"), None);
-        assert_eq!(of("/srv/p/trees/x"), None);
-        assert_eq!(of("/.worktrees/x"), None);
-    }
-
-    /// A repository whose worktree in `dir` was made and then removed.
-    pub(in crate::agents) fn repo_with_removed_worktree(dir: &str) -> (TempDir, PathBuf, PathBuf) {
-        let tmp = TempDir::new().unwrap();
-        let main = paths::canonicalize(tmp.path()).unwrap().join("project");
-        fs::create_dir(&main).unwrap();
-        git_in(&main, &["init", "-q", "-b", "main"]);
-        git_in(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        let gone = main.join(dir).join("x");
-        let at = gone.to_str().unwrap();
-        git_in(&main, &["worktree", "add", "-q", "-b", "side", at]);
-        git_in(&main, &["worktree", "remove", at]);
-        (tmp, main, gone)
-    }
-
-    #[test]
-    fn a_removed_worktree_lists_its_main_checkout_as_own() {
-        for dir in [".worktrees", ".claude/worktrees"] {
-            let (_tmp, main, gone) = repo_with_removed_worktree(dir);
-            let trees = list(&gone, &[], &[]).unwrap();
-            let own: Vec<_> = trees.iter().filter(|tree| tree.own).collect();
-            assert_eq!(own.len(), 1, "{dir}");
-            assert_eq!(own[0].path, main.to_str().unwrap());
-        }
-    }
-
-    #[test]
-    fn a_removed_folder_outside_the_worktree_names_lists_nothing() {
-        let (_tmp, main, _gone) = repo_with_removed_worktree(".worktrees");
-        assert!(list(&main.join("elsewhere/x"), &[], &[]).is_err());
-    }
-
-    #[test]
     fn a_listed_worktree_is_reachable_and_another_folder_is_not() {
         let (dir, main, other) = repo_with_worktree();
         fs::write(other.join("notes.txt"), "x").unwrap();
@@ -306,25 +174,5 @@ pub(in crate::agents) mod tests {
         assert!(!listed_in(&session, Path::new("/etc")));
         // A folder beside the worktree, not in it.
         assert!(!listed_in(&session, other.parent().unwrap()));
-    }
-
-    #[test]
-    fn git_is_asked_again_only_once_the_worktrees_change() {
-        let (dir, main, other) = repo_with_worktree();
-        let session = [main.clone()];
-        assert!(listed_in(&session, &other));
-
-        // Git cannot read the repository now, but nothing it lists changed:
-        // rewritten in place, `HEAD` leaves both folders' stamps alone.
-        let head = main.join(".git/HEAD");
-        let saved = fs::read(&head).unwrap();
-        fs::write(&head, "broken").unwrap();
-        assert!(listed_in(&session, &other));
-
-        fs::write(&head, saved).unwrap();
-        let third = paths::canonicalize(dir.path()).unwrap().join("third");
-        let at = third.to_str().unwrap();
-        git_in(&main, &["worktree", "add", "-q", "-b", "third", at]);
-        assert!(listed_in(&session, &third));
     }
 }

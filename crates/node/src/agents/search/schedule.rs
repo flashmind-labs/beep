@@ -118,7 +118,3 @@ impl Pacer {
         self.last = Some(Instant::now());
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_search_schedule.rs"]
-mod tests;

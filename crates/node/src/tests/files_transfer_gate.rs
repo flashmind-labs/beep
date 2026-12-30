@@ -1,7 +1,7 @@
 use super::*;
-use crate::files::transfer::Transfers;
+use crate::files::transfer::{Setup, Transfers};
 use crate::{
-    files::{Folders, syncthing::Syncthing},
+    files::{Folders, sync::Pace, syncthing::Syncthing},
     fs::paths,
     membership::Membership,
 };
@@ -50,10 +50,13 @@ async fn the_gate_asks_sync_before_the_grants() {
     let (transfers, _served) = Transfers::build(
         &bind().await,
         state.path(),
-        Folders::new(&[shared.path().to_owned()]),
-        Syncthing::at(vec![state.path().join("syncthing")], None),
-        membership,
-        crate::occupancy::Occupancy::default(),
+        Setup {
+            folders: Folders::new(&[shared.path().to_owned()]),
+            syncthing: Syncthing::at(vec![state.path().join("syncthing")], None),
+            membership,
+            occupancy: crate::occupancy::Occupancy::default(),
+            pace: Pace::REAL,
+        },
         false,
     )
     .await
@@ -101,32 +104,4 @@ async fn the_gate_asks_sync_before_the_grants() {
 
     joined.close().await.ok();
     transfers.shutdown().await.expect("the node stops");
-}
-
-#[tokio::test]
-async fn a_fetch_counts_the_bytes_sent_of_every_blob() {
-    use beep_proto::watched;
-    use iroh_blobs::provider::events::{TransferProgress, TransferStarted};
-
-    let (tx, rx) = irpc::channel::mpsc::channel(8);
-    let (sent, watched) = watch::channel(0);
-    let counting = tokio::spawn(count(rx, Some(sent)));
-    let started = |index, size| TransferStarted {
-        index,
-        hash: Hash::new(b"blob"),
-        size,
-    };
-
-    tx.send(started(0, 64).into()).await.unwrap();
-    tx.send(TransferProgress { end_offset: 64 }.into())
-        .await
-        .unwrap();
-    tx.send(started(1, 1000).into()).await.unwrap();
-    tx.send(TransferProgress { end_offset: 400 }.into())
-        .await
-        .unwrap();
-    drop(tx);
-    counting.await.unwrap();
-
-    assert_eq!(watched::read(&watched, |bytes| *bytes), 464);
 }

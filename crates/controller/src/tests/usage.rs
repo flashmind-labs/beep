@@ -545,6 +545,7 @@ fn period_detail_populates_cells_daily_models_and_subscription_estimates() {
                 subscription: false,
                 cost_usd: 24.68,
                 tokens: 685_000,
+                hours: Vec::new(),
             },
             SpendCell {
                 project: Some("acme/api".to_owned()),
@@ -553,6 +554,7 @@ fn period_detail_populates_cells_daily_models_and_subscription_estimates() {
                 subscription: true,
                 cost_usd: 26.50,
                 tokens: 2_720_000,
+                hours: Vec::new(),
             },
             SpendCell {
                 project: Some("acme/web".to_owned()),
@@ -561,6 +563,7 @@ fn period_detail_populates_cells_daily_models_and_subscription_estimates() {
                 subscription: true,
                 cost_usd: 12.60,
                 tokens: 1_800_000,
+                hours: Vec::new(),
             },
         ],
         ..SpendPeriod::default()

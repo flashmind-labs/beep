@@ -267,6 +267,12 @@ pub fn title(text: &str) -> Option<String> {
         line
     };
 
+    let cleaned = strip_beep_links(line);
+    let line = cleaned.trim();
+    if line.is_empty() {
+        return None;
+    }
+
     if line.chars().count() <= MAX_CHARS {
         return Some(line.to_owned());
     }
@@ -362,6 +368,62 @@ fn push_user<'a>(parts: &mut Vec<Part<'a>>, text: &'a str) {
     if !text.is_empty() {
         parts.push(Part::User(text));
     }
+}
+
+/// Replaces `[label](beep://...)` Markdown links with `label` for session titles.
+fn strip_beep_links(line: &str) -> std::borrow::Cow<'_, str> {
+    const MID: &str = "](beep://";
+    if !line.contains(MID) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+
+    while let Some(mid) = rest.find(MID) {
+        let Some(open) = rest[..mid].rfind('[') else {
+            out.push_str(&rest[..mid + 2]);
+            rest = &rest[mid + 2..];
+            continue;
+        };
+        let tail = &rest[mid + 2..];
+        let mut in_quotes = false;
+        let mut escaped = false;
+        let mut close = None;
+
+        for (idx, ch) in tail.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = !in_quotes;
+            } else if ch == ')' && !in_quotes {
+                close = Some(idx);
+                break;
+            }
+        }
+
+        let Some(close) = close else {
+            out.push_str(&rest[..mid + 2]);
+            rest = &rest[mid + 2..];
+            continue;
+        };
+
+        out.push_str(&rest[..open]);
+        out.push_str(
+            &rest[open + 1..mid]
+                .replace("\\[", "[")
+                .replace("\\]", "]")
+                .replace("\\\\", "\\"),
+        );
+        rest = &tail[close + 1..];
+    }
+
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
 }
 
 /// The value of `name="..."` in a tag's head; empty when missing.

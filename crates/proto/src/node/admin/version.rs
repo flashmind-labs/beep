@@ -43,7 +43,3 @@ pub fn clock_offset_ms(before_ms: u64, after_ms: u64, remote_ms: u64) -> Option<
 pub fn clock_is_off(offset_ms: i64) -> bool {
     offset_ms.unsigned_abs() >= WARN_OFFSET_MS.unsigned_abs()
 }
-
-#[cfg(test)]
-#[path = "../../tests/node_admin_version.rs"]
-mod tests;

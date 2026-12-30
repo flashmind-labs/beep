@@ -2,8 +2,8 @@
 //! and the names of the protocols each agent speaks.
 
 use super::{
-    Activity, Entry, ExternalSession, LiveStatus, ModelList, Question, ReviewOrder, ReviewRun,
-    RoutineView, SessionFolder, SessionInfo, Steer, StopReason,
+    Activity, Detail, Entry, ExternalSession, LiveStatus, ModelList, Question, ReviewOrder,
+    ReviewRun, RoutineView, SessionFolder, SessionInfo, Steer, StopReason,
 };
 use crate::{RoutineId, SessionId};
 use iroh::{EndpointAddr, EndpointId};
@@ -33,6 +33,15 @@ pub enum SessionsRequest {
         /// entries not ending at `before`.
         #[serde(default)]
         before: Option<u64>,
+        /// How much of each entry to send. A node from before it sends
+        /// everything.
+        #[serde(default)]
+        detail: Detail,
+        /// The call the page must hold, as `AgentToolCall::call`; 0 for
+        /// any. At `Full`, when the page asked for does not hold it, the node
+        /// answers with the call's entry, numbered to end at `before`.
+        #[serde(default)]
+        call: u32,
     },
     /// Sessions of `agent` started outside Beep, newest first: at most
     /// `limit`, or only `session` when given.
@@ -100,11 +109,16 @@ pub enum SessionsRequest {
     /// its goodbye.
     FollowUsage {
         /// Also sends what sessions spent as the agents' own logs on the
-        /// node tell it, as `SessionSpend` replies: the last weeks first,
-        /// then each session again as it changes. A node from before it
-        /// sends none.
+        /// node tell it, as `SessionSpend` replies, then each session again
+        /// as it changes. A node from before it sends none.
         #[serde(default)]
         history: bool,
+        /// The last `SessionSpend::at` the caller keeps: only the sessions
+        /// that changed after it are sent, or all of them when its epoch is
+        /// not the node's. `None` from a caller that keeps nothing, which
+        /// gets the sessions of the last weeks.
+        #[serde(default)]
+        after: Option<crate::node::usage::SpendCursor>,
     },
     /// Sent on a `FollowUsage` stream: reads the plans' usage again now,
     /// rather than at the next check.
@@ -818,6 +832,11 @@ pub enum SessionsReply {
     /// `FollowUsage` stream that asked for `history`.
     SessionSpend {
         usage: crate::node::usage::SessionSpend,
+        /// Where the report is in the node's record. A stream sends them in
+        /// this order, so a caller that keeps one has all before it. `None`
+        /// from a node from before it kept a record.
+        #[serde(default)]
+        at: Option<crate::node::usage::SpendCursor>,
     },
     /// The answer to `File`: the whole file's `size` and its MIME type,
     /// with the bytes from the asked offset, empty at or past the end.
@@ -1162,6 +1181,10 @@ const VERSION: &str = "1";
 
 /// Lists sessions and reads transcripts.
 pub const SESSIONS_PROTOCOL: &str = "agents/1";
+
+/// Folder, file and diff reads for a paired companion: one `Folder`, `ReadFile` or `Diff` of
+/// `SessionsRequest` each, answered as on [`SESSIONS_PROTOCOL`].
+pub const WORK_PROTOCOL: &str = "agent-work/1";
 
 /// The app's blobs for `FetchUpload`: iroh-blobs on an ALPN of its own, as
 /// a desktop's endpoint already serves its node's store on the standard one.

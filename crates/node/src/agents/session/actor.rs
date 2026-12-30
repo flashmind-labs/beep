@@ -2,6 +2,7 @@
 
 use super::{
     backlog::Backlog,
+    begin::{ImportedTranscript, prompt_history, remove_sqlite_files},
     types::{Answered, Command, EVENTS, NODE_STOPPED, Order, STDERR_LINES},
 };
 use crate::agents::{
@@ -14,6 +15,7 @@ use crate::agents::{
     made_files,
 };
 use crate::known::known;
+use crate::logs::claude;
 use crate::logs::found::folder_place::of_session;
 use crate::logs::picture::Picture;
 use crate::process::STOP_GRACE;
@@ -149,6 +151,8 @@ pub(super) enum Reply {
         entry: Option<u64>,
         pictures: Vec<Picture>,
     },
+    /// The calls whose background subagents ended.
+    SubagentsEnded(Vec<ToolCallId>),
     /// The checkout the session's working folder is in.
     Placed(Option<WorkPlace>),
     /// The files a finished turn's commands made, relative to its folder.
@@ -196,7 +200,7 @@ pub(super) struct Opening {
     pub(super) cwd: PathBuf,
     /// The agent's id of an earlier session to resume.
     pub(super) resume: Option<beep_proto::SessionId>,
-    pub(super) import: Option<tempfile::TempPath>,
+    pub(super) import: Option<ImportedTranscript>,
     /// The transcript the resumed session had before the node restarted,
     /// shown again when the agent resumes without replaying it.
     pub(super) earlier: Vec<Entry>,
@@ -212,6 +216,10 @@ pub(super) struct Opening {
     /// Whether the agent may start subagents of its own harness; the home
     /// assistant starts threads instead.
     pub(super) subagents: bool,
+    /// The system prompt sent on resume, kept for an `agy` fallback to `session/new`.
+    pub(super) system: Option<(acp::SystemPromptFormat, String)>,
+    /// The title present before `session/load` started, restored if fallback scrubs a partial replay.
+    pub(super) initial_title: Option<String>,
 }
 
 /// What resuming the session again takes, kept from when it opened.
@@ -272,6 +280,8 @@ pub(super) struct Actor {
     pub(super) alerts: Arc<AlertHub>,
     /// What git says of the folder it works in.
     pub(super) checkouts: Arc<Checkouts>,
+    /// Claude Code's files, which say when its background subagents end.
+    pub(super) claude: claude::Store,
     /// Set once the node is stopping.
     pub(super) node_stopping: Arc<AtomicBool>,
     /// The folder the session runs in, marked to Git sync until it ends.
@@ -338,6 +348,10 @@ pub(super) struct Actor {
     /// the system prompt when supported, or with the first prompt and again
     /// after the agent compacts.
     pub(super) standing: Option<String>,
+    /// Quoted continuation history attached to the next prompt after a failed `agy` import.
+    pub(super) continuation_context: Option<String>,
+    /// Rejected SQLite import files still locked while the agent ran, retried once it stops.
+    pub(super) stale_imports: Vec<PathBuf>,
     /// Questions waiting, the first one shown.
     pub(super) asked: VecDeque<Asked>,
     pub(super) next_question: u32,
@@ -574,7 +588,16 @@ impl Actor {
                             .then(|| Prompt::from(crate::tags::context(super::types::CONTINUE))),
                     }
                 });
-                again.into_iter().chain(self.backlog.drain()).collect()
+                let mut held: Vec<Prompt> = again.into_iter().chain(self.backlog.drain()).collect();
+                if let (Some(history), Some(first)) =
+                    (self.continuation_context.take(), held.first_mut())
+                {
+                    first.context = Some(match first.context.take() {
+                        Some(existing) => format!("{history}\n{existing}"),
+                        None => history,
+                    });
+                }
+                held
             }
             Ok(End::Unstoppable(_)) => self.backlog.drain().collect(),
             _ => Vec::new(),
@@ -603,6 +626,10 @@ impl Actor {
         self.asked.clear();
         processes.close().await;
         running.stop(STOP_GRACE).await;
+
+        for path in self.stale_imports.drain(..) {
+            remove_sqlite_files(&path);
+        }
 
         if closed && by_user {
             let info = watched::read_sent(&self.live, |live| live.info.clone());
@@ -1025,7 +1052,15 @@ impl Actor {
                 self.subagents_moved();
             }
             Event::Task(task) => {
+                // Claude Code works on its own once a background subagent
+                // reports, and the end of that work is a state update.
+                let moved = matches!(task, AsyncTask::StateUpdate { .. });
                 self.live.send_if_modified(|live| live.apply_task(task));
+
+                if moved {
+                    self.check_background_subagents();
+                }
+
                 self.subagents_moved();
                 if self.backlog.has_prompts() {
                     self.next_prompt(cx);
@@ -1237,7 +1272,13 @@ impl Actor {
                 Ok(_) => {}
                 Err(e) => self.note(&format!("Could not stop the task {task}: {e}")),
             },
-            Reply::Resumed(_, Err(e), _) => {
+            Reply::Resumed(_, Err(e), mut opening) => {
+                if self.agent == "agy"
+                    && e.code != agent_client_protocol::ErrorCode::AUTH_REQUIRED
+                    && let Some(import) = opening.import.take()
+                {
+                    return Ok(self.fallback_agy_import(cx, &e.to_string(), import, opening));
+                }
                 return Ok(Some(End::Failed(format!(
                     "the agent could not resume the session: {e}"
                 ))));
@@ -1272,6 +1313,13 @@ impl Actor {
                 if !pictures.is_empty() {
                     self.live
                         .send_modify(|live| live.show_files(entry, pictures));
+                }
+            }
+            Reply::SubagentsEnded(ended) => {
+                if !ended.is_empty() {
+                    self.live
+                        .send_modify(|live| live.end_background_subagents(&ended));
+                    self.subagents_moved();
                 }
             }
             Reply::Worktrees(trees) => {
@@ -1361,19 +1409,41 @@ impl Actor {
             recovery.system = system_format.zip(system.clone());
         }
         let session = SessionId::from(String::from(session));
+        let fallback = self.agent == "agy" && opening.import.is_some();
+        if fallback {
+            opening.system = system_format.zip(system.clone());
+        }
         let Some(method) = method else {
+            if fallback && let Some(import) = opening.import.take() {
+                return self.fallback_agy_import(
+                    cx,
+                    "the agent cannot resume a session",
+                    import,
+                    opening,
+                );
+            }
             return Some(End::Failed("the agent cannot resume a session".into()));
         };
         if method == acp::ResumeMethod::Resume && !opening.earlier.is_empty() {
-            let earlier = std::mem::take(&mut opening.earlier);
+            let earlier = if fallback {
+                opening.earlier.clone()
+            } else {
+                std::mem::take(&mut opening.earlier)
+            };
             self.live.send_modify(|live| live.restore(earlier));
         }
+
+        let mcp_servers = if fallback {
+            opening.mcp_servers.clone()
+        } else {
+            std::mem::take(&mut opening.mcp_servers)
+        };
 
         match acp::resume_session(
             method,
             session.clone(),
             &opening.cwd,
-            std::mem::take(&mut opening.mcp_servers),
+            mcp_servers,
             system.as_deref().and_then(append),
             opening.subagents,
         ) {
@@ -1387,6 +1457,50 @@ impl Actor {
             }
         }
         None
+    }
+
+    /// Falls back to a fresh `agy` session with quoted history when `agy`
+    /// rejects an imported continuation database (for example after a schema change).
+    fn fallback_agy_import(
+        &mut self,
+        cx: &ConnectionTo<Agent>,
+        reason: &str,
+        import: ImportedTranscript,
+        mut opening: Opening,
+    ) -> Option<End> {
+        log::warn!(
+            "agy rejected imported continuation; falling back to quoted history; error={reason}"
+        );
+        if let Some(leftover) = import.discard() {
+            self.stale_imports.push(leftover);
+        }
+        if let Some(history) = &self.history
+            && let Ok(mut cached) = history.try_lock()
+        {
+            *cached = Some(super::Lined::Unbacked);
+        }
+        self.running.clear();
+        self.replays = false;
+        let earlier = std::mem::take(&mut opening.earlier);
+        if !earlier.is_empty() {
+            self.continuation_context = self.backlog.prepend_context(prompt_history(&earlier));
+        }
+        self.live
+            .send_modify(|live| live.replace_replay(earlier, opening.initial_title.clone()));
+
+        let system = opening.system.take();
+        match acp::new_session(
+            &opening.cwd,
+            std::mem::take(&mut opening.mcp_servers),
+            system.as_ref().map(|(format, text)| format.append(text)),
+            opening.subagents,
+        ) {
+            Ok(request) => {
+                self.send(cx, request, |result| Reply::NewSession(result, opening));
+                None
+            }
+            Err(e) => Some(End::Failed(format!("the agent did not start: {e}"))),
+        }
     }
 
     /// pi's adapter reports no cost: reads what the session spent from pi's
@@ -1443,7 +1557,7 @@ impl Actor {
         mut opening: Opening,
     ) -> Option<End> {
         if let Some(mut file) = opening.import.take() {
-            file.disable_cleanup(true);
+            file.keep();
         }
         let earlier = std::mem::take(&mut opening.earlier);
         self.live.send_modify(|live| {

@@ -1120,15 +1120,16 @@ async fn read_value(offers: Offers, caller: iroh::EndpointId, read: Read) -> Res
                 list.context("terminal list closed without state")?,
             ))
         }
-        Read::SyncList => Ok(Value::Sync(Box::new(
-            beep_proto::node::sync::Reply::Status {
-                projects: offers
-                    .transfers
-                    .get()
-                    .map(|t| t.syncs().status())
-                    .unwrap_or_default(),
-            },
-        ))),
+        // An empty list says every project is gone, so a node that cannot say gives an error.
+        Read::SyncList => {
+            let transfers = offers.transfers.get().context("sync is not started here")?;
+
+            Ok(Value::Sync(Box::new(
+                beep_proto::node::sync::Reply::Status {
+                    projects: transfers.syncs().listed()?,
+                },
+            )))
+        }
     }
 }
 

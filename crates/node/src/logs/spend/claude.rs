@@ -113,7 +113,3 @@ pub(crate) fn line(text: &str) -> Option<Line> {
         billing,
     }))
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_spend_claude.rs"]
-mod tests;

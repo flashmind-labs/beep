@@ -187,7 +187,3 @@ pub async fn log(
         truncated: cut.truncated || tail.cut,
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/repo_watch_runs.rs"]
-mod tests;

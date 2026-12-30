@@ -416,7 +416,3 @@ fn clean_line(line: &str) -> String {
 
     out
 }
-
-#[cfg(test)]
-#[path = "../../tests/repo_watch_actions.rs"]
-mod tests;

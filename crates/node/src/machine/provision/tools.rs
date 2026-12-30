@@ -105,7 +105,7 @@ const TEACLI: Pinned = Pinned {
 pub(super) const PINNED: &[Pinned] = &[GH, TEACLI];
 
 /// The version of `KACHE`.
-pub(super) const KACHE_VERSION: &str = "2.5.0";
+pub(super) const KACHE_VERSION: &str = "2.6.1";
 
 /// kache, a Rust compiler cache, from <https://github.com/kunobi-ninja/kache/releases>.
 pub(super) const KACHE: Pinned = Pinned {
@@ -116,43 +116,43 @@ pub(super) const KACHE: Pinned = Pinned {
         Asset {
             os: "linux",
             arch: "x86_64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-unknown-linux-musl.tar.gz",
-            sha256: "483ddab1e0453cdf2c28285383e4ca16551fcd58ac6faed88c112edc44d3dca3",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-x86_64-unknown-linux-musl.tar.gz",
+            sha256: "3a7632357b7eaa6f470bd6ed157cab92be81681c56999d5a966d721c390a9e03",
             members: &["kache-engine", "kache"],
         },
         Asset {
             os: "linux",
             arch: "aarch64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-unknown-linux-musl.tar.gz",
-            sha256: "c785a59884b10ce3d5f0468f697456effc70e2657bcad615933ddcbf508c65c0",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-aarch64-unknown-linux-musl.tar.gz",
+            sha256: "7ca3eb864b2ae61a72d4ee1067c512002d77380300b14360d3bd8b942a9e63bd",
             members: &["kache-engine", "kache"],
         },
         Asset {
             os: "macos",
             arch: "x86_64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-apple-darwin.tar.gz",
-            sha256: "fbb1111b16fab93fd841717b0d0dbd0bdcab0f6bb3944edba613f51a81e0a928",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-x86_64-apple-darwin.tar.gz",
+            sha256: "b4271f86d6551b25a62334e5ba866649919864959881914ec6a76e837fe00314",
             members: &["kache-engine", "kache"],
         },
         Asset {
             os: "macos",
             arch: "aarch64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-apple-darwin.tar.gz",
-            sha256: "7dd1919c113afeb84a09aeb79de14f79b6ed60139da304872d2857a3fd92ed97",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-aarch64-apple-darwin.tar.gz",
+            sha256: "4c5aa2cd45593a492ac9c31dcd671285e67861dab977b274daef8b392abca9da",
             members: &["kache-engine", "kache"],
         },
         Asset {
             os: "windows",
             arch: "x86_64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-x86_64-pc-windows-msvc.zip",
-            sha256: "d34a084f1e34172a41477bdab6ae444986a8008cd1114dd864a33564631ed04c",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-x86_64-pc-windows-msvc.zip",
+            sha256: "3bba1fa01998af2652bfef6fec93772ef44959511eef723d516c3ea30ffa45c1",
             members: &["kache-engine.exe", "kache.exe"],
         },
         Asset {
             os: "windows",
             arch: "aarch64",
-            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.5.0/kache-aarch64-pc-windows-msvc.zip",
-            sha256: "c49eed9e8506e754b42da4d3862f3289e250a2a3b8ef26ddb0d8e90fcb884b6c",
+            url: "https://github.com/kunobi-ninja/kache/releases/download/v2.6.1/kache-aarch64-pc-windows-msvc.zip",
+            sha256: "0455e89be70d6a7b2fd1c5a2ed9068b568c27ee309b394d4b7dc91836c955454",
             members: &["kache-engine.exe", "kache.exe"],
         },
     ],

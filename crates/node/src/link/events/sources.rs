@@ -56,9 +56,6 @@ pub(crate) struct Source {
     install: AsyncMutex<()>,
     /// When a root bound without Git metadata last asked Git again.
     tried: Mutex<Option<Instant>>,
-    /// For a test: the next lookup says it is done, then waits to be released.
-    #[cfg(test)]
-    after_lookup: Mutex<Option<Gate>>,
     _agent_sources: Option<Arc<crate::agents::follow::Sources>>,
     _processes: Option<crate::agents::ProcessDemand>,
     _devices: Option<crate::run::device::Follow>,
@@ -83,8 +80,6 @@ impl Source {
             watcher: Mutex::default(),
             install: AsyncMutex::default(),
             tried: Mutex::default(),
-            #[cfg(test)]
-            after_lookup: Mutex::default(),
             _agent_sources: agent_sources,
             _processes: crate::agents::ProcessDemand::for_topic(topic),
             _devices: matches!(
@@ -106,15 +101,6 @@ impl Source {
     async fn resolve(&self, offers: &Offers) -> Result<()> {
         let ticket = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
         let wanted = resolve(offers, std::slice::from_ref(&self.topic)).await?;
-        #[cfg(test)]
-        {
-            let gate = crate::lock(&self.after_lookup).take();
-
-            if let Some(gate) = gate {
-                let _ = gate.reached.send(());
-                let _ = gate.release.await;
-            }
-        }
 
         let mut roots = crate::lock(&self.roots);
 
@@ -142,21 +128,6 @@ impl Source {
         let wanted = crate::lock(&self.roots).clone();
         let current = held(crate::lock(&self.watcher).as_deref());
         let bindings = git_bindings(&wanted, &current).await;
-        #[cfg(test)]
-        {
-            let gate = {
-                let mut gates = crate::lock(&offers.bind_gates);
-                gates
-                    .iter()
-                    .position(|gate| wanted.values().any(|root| *root == gate.root))
-                    .map(|at| gates.remove(at))
-            };
-
-            if let Some(gate) = gate {
-                let _ = gate.reached.send(());
-                let _ = gate.release.await;
-            }
-        }
 
         let _install = self.install.lock().await;
 
@@ -325,14 +296,6 @@ async fn git_bindings(wanted: &BTreeMap<Topic, PathBuf>, held: &FileBindings) ->
         .buffer_unordered(8)
         .collect()
         .await
-}
-
-/// Holds a bind or a lookup, for a test: it says it is there, then waits.
-#[cfg(test)]
-pub(crate) struct Gate {
-    pub(crate) root: PathBuf,
-    pub(crate) reached: tokio::sync::oneshot::Sender<()>,
-    pub(crate) release: tokio::sync::oneshot::Receiver<()>,
 }
 
 pub(super) struct Subscription {
@@ -543,7 +506,3 @@ fn source_roots(sources: &[Arc<Source>]) -> BTreeMap<Topic, PathBuf> {
         .flat_map(|source| crate::lock(&source.roots).clone())
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../../tests/link_events_sources.rs"]
-mod tests;

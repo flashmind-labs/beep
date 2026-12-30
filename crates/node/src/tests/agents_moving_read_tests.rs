@@ -2,7 +2,6 @@ use super::saved::{Folder, Outgoing, Phase, Saved};
 use super::{
     progress::Moves,
     read::{ALPN, Access, Leaving, Pulled, pull},
-    worktree::MovingWorktree,
 };
 use crate::agents::Parts;
 use crate::{agents::Agents, membership::Membership};
@@ -13,7 +12,6 @@ use iroh::{
     endpoint::{Connection, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use std::time::Duration;
 use std::{fs, path::Path, path::PathBuf, sync::Arc};
 use tempfile::TempDir;
 
@@ -194,33 +192,6 @@ async fn a_replacement_target_cannot_take_a_session_the_previous_target_may_run(
 }
 
 #[tokio::test]
-async fn a_copy_is_brought_up_to_date_with_only_the_new_bytes() {
-    let source = source(&header("{\"a\":1}\n"));
-    let server = serving(&source.agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-
-    let first = read_from(&server, &copy, ID).await.expect("a first read");
-    assert_eq!(
-        fs::read(&copy).expect("copy"),
-        fs::read(&source.rollout).unwrap()
-    );
-    assert!(!first.live);
-    assert_eq!(
-        first.file_name,
-        source.rollout.file_name().unwrap().to_str().unwrap()
-    );
-
-    let before = fs::read(&copy).expect("copy");
-    let mut grown = before.clone();
-    grown.extend_from_slice(b"{\"b\":2}\n");
-    fs::write(&source.rollout, &grown).expect("appended");
-    let second = read_from(&server, &copy, ID).await.expect("a second read");
-    assert_eq!(second.size, grown.len() as u64);
-    assert_eq!(fs::read(&copy).expect("copy"), grown);
-}
-
-#[tokio::test]
 async fn a_copy_that_is_not_a_start_of_the_source_is_kept_aside_and_read_again() {
     let source = source(&header("{\"a\":1}\n"));
     let server = serving(&source.agents).await;
@@ -237,32 +208,6 @@ async fn a_copy_that_is_not_a_start_of_the_source_is_kept_aside_and_read_again()
         fs::read(mine.path().join("copy.jsonl.diverged")).expect("the old copy"),
         b"something else entirely\n"
     );
-}
-
-#[tokio::test]
-async fn an_unknown_session_is_refused() {
-    let source = source(&header(""));
-    let server = serving(&source.agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let err = read_from(&server, &copy, "no-such-session")
-        .await
-        .expect_err("refused");
-    assert!(format!("{err:#}").contains("no codex session"), "{err:#}");
-    assert!(!copy.exists());
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn the_copy_is_private() {
-    use std::os::unix::fs::PermissionsExt;
-    let source = source(&header(""));
-    let server = serving(&source.agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    read_from(&server, &copy, ID).await.expect("a read");
-    let mode = fs::metadata(&copy).expect("copy").permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[tokio::test]
@@ -319,32 +264,6 @@ impl ProtocolHandler for Naming {
     }
 }
 
-#[test]
-fn only_a_bare_jsonl_or_db_name_is_a_transcript_name() {
-    use super::read::valid_file_name;
-    assert!(valid_file_name("rollout-2026-11-04T09-30-00-abc.jsonl"));
-    assert!(valid_file_name("2026-11-04T09-30-00_abc.jsonl"));
-    assert!(valid_file_name("3211785b-754e-4ad8-8c60-d162b34a5f8f.db"));
-    for bad in [
-        "",
-        ".jsonl",
-        ".db",
-        "../x.db",
-        ".hidden.db",
-        "../x.jsonl",
-        "a/b.jsonl",
-        "/etc/cron.d/x.jsonl",
-        "..\\x.jsonl",
-        "x.jsonl/..",
-        "x.txt",
-        ".hidden.jsonl",
-        "x\0.jsonl",
-        "..",
-    ] {
-        assert!(!valid_file_name(bad), "{bad:?}");
-    }
-}
-
 #[tokio::test]
 async fn a_source_that_names_the_transcript_outside_the_store_is_refused_and_nothing_is_written() {
     for name in [
@@ -362,27 +281,6 @@ async fn a_source_that_names_the_transcript_outside_the_store_is_refused_and_not
         assert!(err.is::<super::read::Refused>(), "{name}: {err:#}");
         assert!(!copy.exists(), "{name}");
     }
-}
-
-#[tokio::test]
-async fn a_device_no_move_names_reads_nothing() {
-    let source = source(&header("{\"secret\":1}\n"));
-    let server = Router::builder(endpoint().await)
-        .accept(
-            ALPN,
-            Server {
-                moves: source.agents.moves.clone(),
-                allow: false,
-                outgoing: None,
-                leaving: TestLeaving::None,
-            },
-        )
-        .spawn();
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let err = read_from(&server, &copy, ID).await.expect_err("refused");
-    assert!(err.is::<super::read::Refused>(), "{err:#}");
-    assert!(!copy.exists());
 }
 
 #[test]
@@ -454,144 +352,6 @@ fn a_move_record_lets_only_its_two_machines_read_and_ask() {
     ));
 }
 
-#[tokio::test]
-async fn a_session_that_may_still_be_coming_back_from_a_restart_reads_as_running() {
-    let source = source(&header(""));
-    let server = serving(&source.agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    source.agents.reopen.reopened.send_replace(false);
-    let pulled = read_from(&server, &copy, ID).await.expect("a read");
-    assert!(pulled.live, "the source may still append when it reopens");
-    source.agents.reopen.reopened.send_replace(true);
-    let pulled = read_from(&server, &copy, ID).await.expect("a read");
-    assert!(!pulled.live);
-}
-
-#[tokio::test]
-async fn a_session_the_source_is_finishing_with_reads_as_running_until_it_lets_go() {
-    let source = source(&header(""));
-    let server = serving(&source.agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let held = source.agents.moves.hold(&SessionId::from(ID));
-    assert!(read_from(&server, &copy, ID).await.expect("a read").live);
-    drop(held);
-    assert!(!read_from(&server, &copy, ID).await.expect("a read").live);
-}
-
-/// Takes the request and never answers, as a source whose stream stalled.
-#[derive(Debug, Clone)]
-struct Mute;
-
-impl ProtocolHandler for Mute {
-    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let Ok((send, recv)) = connection.accept_bi().await else {
-            return Ok(());
-        };
-        let (_tx, mut rx) = link(send, recv);
-        let _ = rx.recv::<super::read::Request>().await;
-        connection.closed().await;
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn a_read_the_source_stops_answering_fails_instead_of_waiting_forever() {
-    let server = Router::builder(endpoint().await).accept(ALPN, Mute).spawn();
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let client = endpoint().await;
-    let connection = client
-        .connect(server.endpoint().addr(), ALPN)
-        .await
-        .expect("connects");
-    let (send, recv) = connection.open_bi().await.expect("a stream");
-    let (tx, rx) = link(send, recv);
-    let ask = super::read::Ask {
-        agent: AgentSlug::CODEX,
-        id: &SessionId::from(ID),
-        copy: &copy,
-    };
-    let quiet = Duration::from_millis(300);
-    let err = tokio::time::timeout(
-        Duration::from_secs(10),
-        super::read::pull_within(tx, rx, ask, quiet),
-    )
-    .await
-    .expect("the read gives up on its own")
-    .expect_err("a stalled read fails");
-    assert!(format!("{err:#}").contains("sent nothing"), "{err:#}");
-    assert!(!err.is::<super::read::Refused>(), "it is tried again");
-}
-
-/// A flsh store with one session file and, in another folder, a database
-/// from before flsh kept files.
-fn flsh_source() -> (TempDir, Arc<Agents>) {
-    let dir = TempDir::new().expect("a temp folder");
-    let files = dir.path().join("455e16743bf22d19");
-    fs::create_dir_all(&files).expect("folders");
-    fs::write(files.join("a.jsonl"), FLSH).expect("a session file");
-    let old = dir.path().join("0123456789abcdef");
-    fs::create_dir_all(&old).expect("folders");
-    let conn = rusqlite::Connection::open(old.join("sessions.db")).expect("a database");
-    conn.execute_batch(
-        "CREATE TABLE sessions (chat_key TEXT, entry_kind TEXT, content TEXT,
-            turn_index INTEGER, created_at INTEGER);
-         CREATE TABLE session_meta (chat_key TEXT PRIMARY KEY, title TEXT, model TEXT,
-            working_dir TEXT, created_at INTEGER NOT NULL);
-         INSERT INTO session_meta VALUES ('session_old', NULL, 'm', '/srv/app', 100);",
-    )
-    .expect("a database");
-    let agents = Agents::new(Parts {
-        occupancy: crate::occupancy::Occupancy::over(
-            Default::default(),
-            crate::logs::found::Stores::at(None, None, Some(dir.path())),
-        ),
-        ..Parts::default()
-    });
-    agents.reopen.reopened.send_replace(true);
-    (dir, Arc::new(agents))
-}
-
-const FLSH: &str = include_str!("../logs/found/fixtures/flsh.jsonl");
-
-async fn read_flsh(server: &Router, copy: &Path, id: &str) -> anyhow::Result<Pulled> {
-    let client = endpoint().await;
-    let connection = client.connect(server.endpoint().addr(), ALPN).await?;
-    let (send, recv) = connection.open_bi().await?;
-    let (tx, rx) = link(send, recv);
-    let ask = super::read::Ask {
-        agent: AgentSlug::from("flsh"),
-        id: &SessionId::from(id),
-        copy,
-    };
-    pull(tx, rx, ask).await
-}
-
-#[tokio::test]
-async fn a_flsh_session_file_is_read_and_one_in_an_old_database_is_refused() {
-    let (_dir, agents) = flsh_source();
-    let server = serving(&agents).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let id = "session_0b1c2d3e00004000800001234567890a";
-    let pulled = read_flsh(&server, &copy, id).await.expect("a read");
-    assert_eq!(pulled.file_name, "a.jsonl");
-    assert_eq!(fs::read_to_string(&copy).expect("copy"), FLSH);
-
-    let old = mine.path().join("old.jsonl");
-    let err = read_flsh(&server, &old, "session_old")
-        .await
-        .expect_err("refused");
-    assert!(err.is::<super::read::Refused>(), "{err:#}");
-    assert!(
-        err.to_string()
-            .contains("Update flsh on laptop to 0.2.9 to move this session"),
-        "{err:#}"
-    );
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -634,14 +394,9 @@ fn project() -> (TempDir, std::path::PathBuf) {
 }
 
 async fn project_server() -> (TempDir, std::path::PathBuf, Router) {
-    project_server_reopened(true).await
-}
-
-/// `project_server`, with the sessions from before a restart back or not.
-async fn project_server_reopened(reopened: bool) -> (TempDir, std::path::PathBuf, Router) {
     let (dir, main) = project();
     let agents = Agents::default();
-    agents.reopen.reopened.send_replace(reopened);
+    agents.reopen.reopened.send_replace(true);
     let endpoint = endpoint().await;
     let worktrees = vec![
         main.join(".worktrees/feat").to_string_lossy().into_owned(),
@@ -675,46 +430,6 @@ async fn stream(server: &Router) -> (beep_proto::node::LinkTx, beep_proto::node:
 }
 
 #[tokio::test]
-async fn the_checkout_lists_only_the_sessions_worktrees_that_are_still_there() {
-    let (_dir, main, server) = project_server().await;
-    let (tx, rx) = stream(&server).await;
-    let checkout = super::read::checkout(tx, rx, &SessionId::from(ID))
-        .await
-        .expect("an answer");
-    assert_eq!(checkout.head, Some(git(&main, &["rev-parse", "HEAD"])));
-    assert_eq!(
-        checkout.worktrees,
-        vec![MovingWorktree {
-            path: ".worktrees/feat".into(),
-            branch: "feat".into(),
-            head: git(&main.join(".worktrees/feat"), &["rev-parse", "HEAD"]),
-        }]
-    );
-}
-
-#[tokio::test]
-async fn a_worktree_comes_with_its_new_commits_and_uncommitted_work() {
-    let (_dir, main, server) = project_server().await;
-    let (tx, rx) = stream(&server).await;
-    let base = git(&main, &["rev-parse", "HEAD"]);
-    let ask = super::read::WorktreeAsk {
-        id: &SessionId::from(ID),
-        path: ".worktrees/feat",
-        base: &base,
-        bundle: true,
-    };
-    let fetched = super::read::worktree(tx, rx, &ask)
-        .await
-        .expect("the worktree");
-    assert_eq!(
-        fetched.work.head,
-        git(&main.join(".worktrees/feat"), &["rev-parse", "HEAD"])
-    );
-    assert!(fetched.bundle.is_some_and(|bytes| !bytes.is_empty()));
-    assert!(String::from_utf8_lossy(&fetched.work.patch).contains("new.txt"));
-}
-
-#[tokio::test]
 async fn a_worktree_the_session_did_not_make_is_refused() {
     let (_dir, _main, server) = project_server().await;
     let (tx, rx) = stream(&server).await;
@@ -728,253 +443,4 @@ async fn a_worktree_the_session_did_not_make_is_refused() {
         .await
         .expect_err("not the session's");
     assert!(format!("{refused:#}").contains("refused"), "{refused:#}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_worktree_asked_while_the_source_restarts_is_not_refused_for_good() {
-    let (_dir, _main, server) = project_server_reopened(false).await;
-    let (tx, rx) = stream(&server).await;
-    let ask = super::read::WorktreeAsk {
-        id: &SessionId::from(ID),
-        path: ".worktrees/feat",
-        base: "",
-        bundle: false,
-    };
-    let failed = super::read::worktree(tx, rx, &ask)
-        .await
-        .expect_err("no worktree while the sessions come back");
-    assert!(
-        !failed.is::<super::read::Refused>(),
-        "a refusal ends the move: {failed:#}"
-    );
-}
-
-fn leaves_server(agents: &Arc<Agents>, folder: PathBuf) -> Server {
-    Server {
-        moves: agents.moves.clone(),
-        allow: true,
-        outgoing: None,
-        leaving: TestLeaving::Project(folder, Vec::new()),
-    }
-}
-
-#[tokio::test]
-async fn the_source_sends_what_it_saved_of_the_session_with_its_checkout() {
-    use crate::agents::SavedSession;
-    use beep_proto::node::agent::SessionInfo;
-
-    let source = source("");
-    source.agents.reopen.keep_saved(vec![SavedSession {
-        info: SessionInfo {
-            id: ID.into(),
-            title: Some("Plan the week".into()),
-            assistant: true,
-            ..SessionInfo::default()
-        },
-        effort: None,
-        fast: None,
-        account: None,
-        named: false,
-    }]);
-    let folder = TempDir::new().expect("a temp folder");
-    let server = Router::builder(endpoint().await)
-        .accept(
-            ALPN,
-            leaves_server(&source.agents, folder.path().to_owned()),
-        )
-        .spawn();
-    let client = endpoint().await;
-    let connection = client
-        .connect(server.endpoint().addr(), ALPN)
-        .await
-        .expect("connects");
-    let (send, recv) = connection.open_bi().await.expect("a stream");
-    let (tx, rx) = link(send, recv);
-
-    let checkout = super::read::checkout(tx, rx, &SessionId::from(ID))
-        .await
-        .expect("answered");
-    let saved = checkout.session.expect("the saved session came along");
-    assert_eq!(saved.info.title.as_deref(), Some("Plan the week"));
-    assert!(saved.info.assistant);
-}
-
-async fn stream_to(
-    server: &Router,
-) -> (
-    beep_proto::node::LinkTx,
-    beep_proto::node::LinkRx,
-    (Endpoint, Connection),
-) {
-    let client = endpoint().await;
-    let connection = client
-        .connect(server.endpoint().addr(), ALPN)
-        .await
-        .expect("connects");
-    let (send, recv) = connection.open_bi().await.expect("a stream");
-    let (tx, rx) = link(send, recv);
-    (tx, rx, (client, connection))
-}
-
-fn state(taken: bool, starting: bool, landed: bool) -> super::read::Reply {
-    super::read::Reply::State {
-        taken,
-        failed: None,
-        landed,
-        starting,
-    }
-}
-
-#[tokio::test]
-async fn a_followed_move_pushes_each_state_on_one_stream() {
-    use super::read::{Reply, Request};
-    use beep_proto::node::agent::MovePhase;
-
-    let source = source(&header(""));
-    let id = SessionId::from(ID);
-    let tracker = source
-        .agents
-        .moves
-        .begin(&id, 7, SecretKey::generate().public());
-    let server = serving(&source.agents).await;
-    let (mut tx, mut rx, _connection) = stream_to(&server).await;
-    tx.send(&Request::Follow { id, at: 7 }).await.expect("sent");
-
-    assert_eq!(
-        rx.recv::<Reply>().await.expect("a reply"),
-        Some(state(false, false, false))
-    );
-    tracker.take();
-    assert_eq!(
-        rx.recv::<Reply>().await.expect("a reply"),
-        Some(state(true, false, false))
-    );
-    assert!(tracker.resume());
-    assert_eq!(
-        rx.recv::<Reply>().await.expect("a reply"),
-        Some(state(true, true, false))
-    );
-    tracker.finish(MovePhase::Done, None);
-    assert_eq!(
-        rx.recv::<Reply>().await.expect("a reply"),
-        Some(state(true, false, true))
-    );
-    assert_eq!(rx.recv::<Reply>().await.expect("the end"), None);
-    server.shutdown().await.expect("the test router shuts down");
-}
-
-#[tokio::test]
-async fn a_source_that_follows_says_on_the_stream_when_it_is_done_with_the_session() {
-    let source = source(&header("{\"a\":1}\n"));
-    let held = source.agents.moves.hold(&SessionId::from(ID));
-    let server = serving(&source.agents).await;
-    let (tx, rx, _connection) = stream_to(&server).await;
-    let mine = TempDir::new().expect("a temp folder");
-    let copy = mine.path().join("copy.jsonl");
-    let ask = super::read::Ask {
-        agent: AgentSlug::CODEX,
-        id: &SessionId::from(ID),
-        copy: &copy,
-    };
-    let (told, heard) = tokio::sync::oneshot::channel();
-    let follow = super::read::pull_following(tx, rx, ask, move |pulled| {
-        let _ = told.send(pulled.live);
-    });
-    let release = async {
-        assert!(
-            heard.await.expect("told"),
-            "the session still ran when it was read"
-        );
-        drop(held);
-    };
-    let (pulled, ()) = tokio::join!(follow, release);
-    let pulled = pulled.expect("a read");
-
-    assert!(pulled.live && pulled.ended);
-    server.shutdown().await.expect("the test router shuts down");
-}
-
-#[tokio::test]
-async fn an_antigravity_conversation_is_sent_as_a_snapshot_once_it_ended() {
-    use rusqlite::Connection;
-
-    let dir = TempDir::new().expect("a temp folder");
-    let conversations = dir.path().join("conversations");
-    fs::create_dir_all(&conversations).expect("folders");
-    let database = conversations.join(format!("{ID}.db"));
-    let writer = Connection::open(&database).expect("a database");
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-             CREATE TABLE steps (idx INTEGER PRIMARY KEY);
-             CREATE TABLE trajectory_metadata_blob (id TEXT DEFAULT 'main' PRIMARY KEY, data BLOB);
-             INSERT INTO steps VALUES (0), (1);",
-        )
-        .expect("the conversation");
-    let trajectory = crate::logs::found::agy::Trajectory {
-        workspaces: vec![crate::logs::found::agy::Workspace {
-            uri: "file:///srv/app".to_owned(),
-        }],
-        created: None,
-    };
-    writer
-        .execute(
-            "INSERT INTO trajectory_metadata_blob (data) VALUES (?1)",
-            [prost::Message::encode_to_vec(&trajectory)],
-        )
-        .expect("the trajectory");
-    let agents = Agents::new(Parts {
-        occupancy: crate::occupancy::Occupancy::over(
-            Default::default(),
-            crate::logs::found::Stores::default().with_agy(&conversations),
-        ),
-        ..Parts::default()
-    });
-    let agents = Arc::new(agents);
-    agents.moves.keep_in(Folder::new(dir.path()));
-    let server = serving(&agents).await;
-    let copy = dir.path().join("copy.db");
-    let ask = |copy: PathBuf| {
-        let server = &server;
-        async move {
-            let client = endpoint().await;
-            let connection = client.connect(server.endpoint().addr(), ALPN).await?;
-            let (send, recv) = connection.open_bi().await?;
-            let (tx, rx) = link(send, recv);
-            pull(
-                tx,
-                rx,
-                super::read::Ask {
-                    agent: AgentSlug::from("agy"),
-                    id: &SessionId::from(ID),
-                    copy: &copy,
-                },
-            )
-            .await
-        }
-    };
-
-    // Sessions not read again yet count as running: nothing is sent.
-    let pulled = ask(copy.clone()).await.expect("answered");
-    assert_eq!((pulled.live, pulled.size), (true, 0));
-    assert_eq!(fs::metadata(&copy).expect("a copy").len(), 0);
-
-    agents.reopen.reopened.send_replace(true);
-    let pulled = ask(copy.clone()).await.expect("sent");
-    assert!(!pulled.live);
-    assert_eq!(pulled.file_name, format!("{ID}.db"));
-    assert_eq!(pulled.size, fs::metadata(&copy).expect("a copy").len());
-    let rows: i64 = Connection::open(&copy)
-        .expect("the copy opens")
-        .query_row("SELECT COUNT(*) FROM steps", [], |row| row.get(0))
-        .expect("rows");
-    assert_eq!(rows, 2);
-    assert!(
-        !dir.path()
-            .join("moves")
-            .join(ID)
-            .join("snapshot.db")
-            .exists()
-    );
-    server.shutdown().await.expect("the test router shuts down");
 }

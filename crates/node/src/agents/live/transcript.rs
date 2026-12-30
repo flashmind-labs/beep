@@ -261,12 +261,6 @@ impl Live {
         self.images.keep(&self.info.id, picture);
     }
 
-    /// The kept picture `key` of this session.
-    #[cfg(test)]
-    pub(crate) fn picture(&self, key: &str) -> Option<Arc<Picture>> {
-        self.images.get(&self.info.id, key)
-    }
-
     pub(crate) fn status(&self) -> Status {
         self.info.state.status
     }
@@ -316,7 +310,7 @@ impl Live {
     }
 
     /// The last `last` entries and how many came before them.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn transcript(&self, last: usize) -> (Vec<Entry>, u64) {
         self.transcript_before(last, None)
     }
@@ -454,11 +448,45 @@ impl Live {
         }
     }
 
+    /// Replaces any partial replay from a failed `session/load` with `earlier`,
+    /// preserving any leading startup note pushed before loading began and
+    /// keeping the longer live history cap because the fallback disk file lacks `earlier`.
+    pub(crate) fn replace_replay(&mut self, earlier: Vec<Entry>, initial_title: Option<String>) {
+        let keep = if self.dropped == 0 {
+            self.transcript
+                .iter()
+                .take_while(|entry| entry.kind == EntryKind::Other && entry.sent_at.is_none())
+                .count()
+        } else {
+            0
+        };
+        self.transcript.truncate(keep);
+        self.dropped = 0;
+        self.keep_longer();
+        self.info.title = initial_title;
+        self.info.last_message.clear();
+        self.info.state.subagents = 0;
+        self.info.state.summary.clear();
+        self.info.state.plan.clear();
+        self.compacted = false;
+        self.turn_links.clear();
+        self.turn_images.clear();
+        self.tools.clear();
+        self.compactions.clear();
+        self.open_thought = None;
+        self.message_id = None;
+        self.naming = false;
+        self.restore(earlier);
+    }
+
     pub(super) fn entry_mut(&mut self, at: u64) -> Option<&mut Entry> {
         let index = usize::try_from(at.checked_sub(self.dropped)?).ok()?;
         self.transcript.get_mut(index)
     }
 
+    /// The agent opened its session: background subagents a replay shows ran
+    /// in an earlier process, which ended them.
+    ///
     /// Older Claude adapters send a compaction summary as ordinary user chunks.
     /// Wait for all chunks before removing the adapter's context wrapper.
     pub(crate) fn finish_replay(&mut self) {
@@ -466,6 +494,9 @@ impl Live {
         if self.info.agent != "claude" {
             return;
         }
+
+        self.end_background_subagents(&self.background_subagents());
+
         for entry in &mut self.transcript {
             if entry.kind != EntryKind::User {
                 continue;

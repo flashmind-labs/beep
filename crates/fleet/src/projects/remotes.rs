@@ -655,7 +655,3 @@ fn aggregate_remotes(scanned: &[MachineRemotes], saved_url: &str) -> Vec<Project
     rows.sort_by(|a, b| (a.name != "origin", &a.name).cmp(&(b.name != "origin", &b.name)));
     rows
 }
-
-#[cfg(test)]
-#[path = "../tests/project_remotes.rs"]
-mod tests;

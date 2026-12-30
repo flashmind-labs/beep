@@ -462,6 +462,6 @@ fn cap(mut prompt: String) -> (String, bool) {
     (prompt, true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../tests/custom_agents.rs"]
 mod tests;

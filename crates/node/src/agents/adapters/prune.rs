@@ -49,7 +49,3 @@ fn remove(path: &Path, removed: std::io::Result<()>) {
         Err(e) => log::info!("kept {} for now: {e}", path.display()),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_adapters_prune.rs"]
-mod tests;

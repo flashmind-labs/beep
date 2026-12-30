@@ -1,9 +1,10 @@
 //! A transcript read from the files Codex, pi, flsh and Antigravity keep (`Stores::transcript`):
 //! the last entries as the node answers a transcript request with them.
 
-use super::common::{Agent, CodexTranscript, Launches, unix_millis};
-use super::{Stores, agy, codex_run};
+use super::common::{Agent, CodexTranscript, Launches, Seen, unix_millis};
+use super::{Stores, agy, codex_calls, codex_run};
 use crate::calls::Tool as BeepTool;
+use crate::logs::picture::{each_picture, image_line};
 use crate::logs::subagent::Subagent;
 use crate::logs::subagent::{
     Conversation, Run as SubagentRun, RunStep, flsh_agent_key, flsh_conversation, flsh_spawned,
@@ -11,7 +12,7 @@ use crate::logs::subagent::{
 use crate::logs::window::Excerpt;
 use crate::logs::window::{
     MAX_ENTRY, MAX_HEAD, MAX_LINE_BYTES, STARTED_AGENT, append_started_child, contains_bytes,
-    content_text, entry, finish_tool_call, read_jsonl_line, titled_call, window,
+    content_text, entry, finish_tool_call, of_call, read_jsonl_line, titled_call, window,
 };
 use crate::tags;
 use crate::text::cut;
@@ -23,6 +24,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    ops::ControlFlow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -101,12 +103,78 @@ impl Stores {
             }));
         }
 
-        let mut entries = match (seen.agent, &seen.file) {
+        let kept = self.kept(id, &seen)?;
+        let (start, entries) = codex_calls::page(
+            &kept.entries,
+            &kept.cards,
+            &kept.children,
+            &kept.running,
+            last,
+            before,
+        );
+        Ok(Some(Excerpt {
+            earlier: start as u64,
+            entries,
+        }))
+    }
+
+    /// The file or database session `id` is read from.
+    pub(crate) fn session_file(&self, id: &SessionId) -> Option<PathBuf> {
+        self.seen(None, id)?.file
+    }
+
+    /// Every entry of session `id`, without the subagents' work on their
+    /// cards, shared with the memo where nothing is added: to line a replay
+    /// up with. Blocks, as `transcript`.
+    pub(crate) fn whole_transcript(&self, id: &SessionId) -> Result<Option<Arc<Vec<Entry>>>> {
+        let Some(seen) = self.seen(None, id) else {
+            return Ok(None);
+        };
+        if seen.agent == Agent::Agy {
+            let read = self.transcript(id, usize::MAX, None)?;
+            return Ok(read.map(|read| Arc::new(read.entries)));
+        }
+
+        let Kept {
+            mut entries,
+            cards,
+            children,
+            running,
+        } = self.kept(id, &seen)?;
+        let unshown = children
+            .iter()
+            .filter(|run| {
+                run.session
+                    .as_ref()
+                    .is_none_or(|session| cards.get(session.as_ref()).is_none_or(|&call| call == 0))
+            })
+            .map(SubagentRun::entry);
+        let added: Vec<Entry> = running
+            .into_iter()
+            .map(|(_, call)| call)
+            .chain(unshown)
+            .collect();
+        if !added.is_empty() {
+            Arc::make_mut(&mut entries).extend(added);
+        }
+
+        Ok(Some(entries))
+    }
+
+    /// The entries of the file `seen` as the memo keeps them, and what a
+    /// Codex session's subagents add.
+    fn kept(&self, id: &SessionId, seen: &Seen) -> Result<Kept> {
+        let mut cards = Arc::default();
+        let mut running = Vec::new();
+        let entries = match (seen.agent, &seen.file) {
             (Agent::Codex, Some(file)) => {
-                self.memos
+                let read = self
+                    .memos
                     .codex_transcripts
-                    .read_since(file, |prior| codex_since(file, prior))?
-                    .entries
+                    .update(file, |reading| codex_since(file, reading))?;
+                cards = read.cards;
+                running = read.running;
+                read.entries
             }
             (Agent::Pi, Some(file)) => self
                 .memos
@@ -121,24 +189,32 @@ impl Stores {
                 agent.as_ref()
             ),
         };
-        if seen.agent == Agent::Codex {
+        let children = if seen.agent == Agent::Codex {
             let parent = id
                 .as_ref()
                 .strip_prefix("subagent:codex:")
                 .map_or_else(|| id.clone(), Into::<SessionId>::into);
-            let children = self.codex_children(&parent);
-            if !children.is_empty() {
-                Arc::make_mut(&mut entries)
-                    .extend(children.iter().map(crate::logs::subagent::Run::entry));
-            }
-        }
+            self.codex_children(&parent)
+        } else {
+            Vec::new()
+        };
 
-        let range = window(0, entries.len(), last, before);
-        Ok(Some(Excerpt {
-            earlier: range.start as u64,
-            entries: entries[range].to_vec(),
-        }))
+        Ok(Kept {
+            entries,
+            cards,
+            children,
+            running,
+        })
     }
+}
+
+/// A file's entries and what a Codex session's subagents add to them.
+struct Kept {
+    entries: Arc<Vec<Entry>>,
+    cards: Arc<HashMap<String, u32>>,
+    children: Vec<SubagentRun>,
+    /// The calls with no output yet, by id.
+    running: Vec<(String, Entry)>,
 }
 
 impl Stores {
@@ -214,12 +290,13 @@ fn prefix_hash(head: &[u8], offset: u64) -> [u8; 32] {
 fn codex_relevant(line: &[u8]) -> bool {
     contains_bytes(line, b"response_item")
         || contains_bytes(line, b"user_message")
-        || contains_bytes(line, b"UserMessage")
+        || contains_bytes(line, b"item_completed")
         || contains_bytes(line, b"compacted")
 }
 
 /// A prompt's text from its `content`, a bare brief Beep sent ahead of it
-/// tagged as Beep's context (`tags`).
+/// tagged as Beep's context (`tags`), then a line for each picture or file
+/// sent with it (`attached`).
 fn prompt_of(content: &Value) -> String {
     match content {
         Value::String(text) => tags::untagged(text),
@@ -227,45 +304,76 @@ fn prompt_of(content: &Value) -> String {
             .iter()
             .filter_map(|part| part["text"].as_str())
             .map(tags::bare_block)
+            .chain(
+                parts
+                    .iter()
+                    .filter(|part| part["text"].is_null())
+                    .flat_map(attached),
+            )
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
     }
 }
 
+/// The lines of a picture or file sent with a prompt: a picture by its key,
+/// which the node finds again in the session's file, and a local picture
+/// Codex read by its path, in a paragraph of its own.
+fn attached(part: &Value) -> Vec<String> {
+    if part["type"] == "local_image" {
+        return part["path"]
+            .as_str()
+            .map(|path| match path.contains(char::is_whitespace) {
+                true => format!("\n@\"{path}\""),
+                false => format!("\n@{path}"),
+            })
+            .into_iter()
+            .collect();
+    }
+
+    let mut lines = Vec::new();
+    let _: ControlFlow<()> = each_picture(part, &mut |picture| {
+        lines.push(image_line(&picture.data));
+        ControlFlow::Continue(())
+    });
+    lines
+}
+
 /// A Codex rollout: prompts from `user_message` events (the `response_item`
 /// ones also hold the context Codex adds), its replies, reasoning summaries
-/// and calls, named as a subagent's steps are (`codex_run::call_title`).
-/// Incrementally advances from `prior` when the file grows by append.
-fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexTranscript> {
+/// and calls, named as a subagent's steps are (`codex_run::call_title`). A
+/// paginated rollout saves each call as an item instead (`codex_calls`).
+/// Reads on in `state` when the file grew by append. When a read fails,
+/// `state` holds what was read before it.
+fn codex_since(path: &Path, state: &mut CodexTranscript) -> io::Result<()> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let head = head_prefix(&mut file)?;
-    let mut state = match prior {
-        Some(prior)
-            if prior.offset > 0
-                && prior.offset <= file_len
-                && prefix_hash(&head, prior.offset) == prior.head_hash =>
-        {
-            prior
-        }
-        _ => CodexTranscript::default(),
-    };
+    let grew = state.offset > 0
+        && state.offset <= file_len
+        && prefix_hash(&head, state.offset) == state.head_hash;
+    if !grew {
+        *state = CodexTranscript::default();
+    }
 
     file.seek(SeekFrom::Start(state.offset))?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut entries: Option<Vec<Entry>> = None;
-    let mut calls: Option<HashMap<String, usize>> = None;
+    let mut log: Option<codex_calls::Log> = None;
 
     // Forked threads start with copied parent history. Count original lines,
     // including malformed ones, before parsing only the child's own entries.
-    while let Some(raw) = read_jsonl_line(&mut reader, &mut line, MAX_LINE_BYTES)? {
+    let failed = loop {
+        let raw = match read_jsonl_line(&mut reader, &mut line, MAX_LINE_BYTES) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        };
         let at = state.line_count;
 
         if raw.oversized {
             if !raw.complete {
-                break;
+                break None;
             }
             state.offset += raw.consumed as u64;
             state.line_count += 1;
@@ -280,7 +388,7 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
 
         let parsed = serde_json::from_slice::<Value>(&line);
         if !raw.complete && !matches!(parsed, Ok(Value::Object(_))) {
-            break;
+            break None;
         }
 
         state.offset += raw.consumed as u64;
@@ -292,6 +400,8 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
 
         if at == 0 && value["type"] == "session_meta" {
             state.native = value["payload"]["source"].is_object();
+            state.paginated = value["payload"]["history_mode"] == "paginated";
+            state.cwd = value["payload"]["cwd"].as_str().unwrap_or_default().into();
             state.skip = value["payload"]["subagent_history_start_ordinal"]
                 .as_u64()
                 .unwrap_or(0);
@@ -302,25 +412,27 @@ fn codex_since(path: &Path, prior: Option<CodexTranscript>) -> io::Result<CodexT
             continue;
         }
 
-        let entries_mut = entries.get_or_insert_with(|| (*state.entries).clone());
-        let calls_mut = calls.get_or_insert_with(|| (*state.calls).clone());
-        codex_line(&value, state.native, entries_mut, calls_mut);
-    }
+        let log = log.get_or_insert_with(|| codex_calls::Log::of(state));
 
-    if let Some(entries) = entries {
-        state.entries = Arc::new(entries);
-    }
-    if let Some(calls) = calls {
-        state.calls = Arc::new(calls);
+        if state.paginated && log.item(&value, &state.cwd) {
+            continue;
+        }
+
+        codex_line(
+            &value,
+            state.native,
+            Arc::make_mut(&mut log.entries),
+            Arc::make_mut(&mut state.calls),
+        );
+        log.stamp(&value);
+    };
+
+    if let Some(log) = log {
+        log.save(state);
     }
     state.head_hash = prefix_hash(&head, state.offset);
 
-    Ok(state)
-}
-
-#[cfg(test)]
-fn codex(path: &Path) -> io::Result<Vec<Entry>> {
-    Ok((*codex_since(path, None)?.entries).clone())
+    failed.map_or(Ok(()), Err)
 }
 
 fn codex_line(
@@ -376,16 +488,18 @@ fn codex_line(
             {
                 calls.insert(id.to_owned(), entries.len());
             }
-            title.and_then(|title| {
-                entry(
-                    EntryKind::Tool,
-                    &if native {
-                        format!("{title} [in_progress]")
-                    } else {
-                        title
-                    },
-                )
-            })
+            title
+                .and_then(|title| {
+                    entry(
+                        EntryKind::Tool,
+                        &if native {
+                            format!("{title} [in_progress]")
+                        } else {
+                            title
+                        },
+                    )
+                })
+                .map(|made| of_call(made, payload["call_id"].as_str().unwrap_or_default()))
         }
         (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
             if let Some(call) = payload["call_id"]
@@ -447,6 +561,7 @@ fn call_title(call: &Value) -> String {
 /// A tool call entry for `pi` or `flsh`: a subagent card (and what it shows
 /// of the subagent) when the call starts one, else its Beep or tool title.
 fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
+    let id = call["id"].as_str().unwrap_or_default();
     let name = call["name"].as_str().unwrap_or("tool");
     if let Some(sub) = Subagent::of_call(Some(name), name, Some(&call["arguments"]), None) {
         let run = SubagentRun {
@@ -456,10 +571,11 @@ fn tool_call_entry(call: &Value) -> (Option<SubagentRun>, Option<Entry>) {
             ..Default::default()
         };
         let card = run.entry();
-        return (Some(run), Some(card));
+        return (Some(run), Some(of_call(card, id)));
     }
 
-    (None, entry(EntryKind::Tool, &call_title(call)))
+    let made = entry(EntryKind::Tool, &call_title(call));
+    (None, made.map(|made| of_call(made, id)))
 }
 
 /// A subagent card among a parsed transcript's entries, shown again once

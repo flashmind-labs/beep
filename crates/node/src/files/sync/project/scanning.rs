@@ -138,6 +138,9 @@ impl Task {
 
     async fn try_scan(&mut self, paths: Option<BTreeSet<PathBuf>>) -> Result<()> {
         self.unmarked_missing = false;
+        if paths.is_none() {
+            self.unread = None;
+        }
         self.shared.check_ignored().await?;
         let checked = self.check_root().await?;
         let root = self.shared.root().to_owned();
@@ -173,7 +176,7 @@ impl Task {
         }
         // A repository created locally before any donor was selected is
         // already owned by Git and must never receive a raw Git copy.
-        if root.join(gitdir::GIT).exists() {
+        if root.join(gitdir::GIT).exists() && !gitdir::is_copying(&root) {
             let mut state = self.shared.lock();
             if matches!(state.saved.git_copy, Some(GitCopy::Pending { peer: None })) {
                 state.saved.git_copy = Some(GitCopy::Finished);
@@ -376,7 +379,10 @@ impl Task {
                         tags.push(tag);
                     }
                     // Changed while it was hashed: the next scan sees it again.
-                    Err(e) => log::debug!("{}: {e:#}", self.shared.name),
+                    Err(e) => {
+                        self.unread = Some(found.path.clone());
+                        log::debug!("{}: {e:#}", self.shared.name);
+                    }
                 }
             }
         }
@@ -543,7 +549,7 @@ impl Task {
 
     /// Records the deletes the last scan held, once the folder is still
     /// the one synced before, marker and all. Called after the folder was
-    /// quiet for `DELETE_SETTLE` and scanned again; a folder that went
+    /// quiet for `Pace::delete_settle` and scanned again; a folder that went
     /// away or changed meanwhile sends none and stops syncing.
     pub(super) async fn send_deletes(&mut self) {
         let held = mem::take(&mut self.held);

@@ -489,6 +489,7 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
             text: "Fix build error".to_owned(),
             tool: None,
             sent_at: Some(1_700_000_000),
+            fold: None,
         },
         AgentEntry {
             kind: AgentEntryKind::Tool {},
@@ -499,18 +500,21 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
                 ..Default::default()
             }),
             sent_at: None,
+            fold: None,
         },
         AgentEntry {
             kind: AgentEntryKind::Agent {},
             text: "Updated the dependency feature list.".to_owned(),
             tool: None,
             sent_at: Some(1_700_000_010),
+            fold: None,
         },
         AgentEntry {
             kind: AgentEntryKind::Tool {},
             text: "cargo check [failed]\nmissing symbol".to_owned(),
             tool: None,
             sent_at: None,
+            fold: None,
         },
     ];
 
@@ -1102,6 +1106,7 @@ fn flatten_work_tree_orders_remote_entries_depth_first() {
                         size: 0,
                         ignored: false,
                         change: None,
+                        outside: false,
                     },
                     WorkEntry {
                         name: "Cargo.toml".to_owned(),
@@ -1109,6 +1114,7 @@ fn flatten_work_tree_orders_remote_entries_depth_first() {
                         size: 120,
                         ignored: false,
                         change: None,
+                        outside: false,
                     },
                 ],
                 more: 0,
@@ -1122,6 +1128,7 @@ fn flatten_work_tree_orders_remote_entries_depth_first() {
                     size: 48,
                     ignored: false,
                     change: None,
+                    outside: false,
                 }],
                 more: 0,
                 git: true,

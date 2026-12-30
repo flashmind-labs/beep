@@ -103,7 +103,3 @@ pub fn choose(candidates: &[Candidate<'_>], wanted: Option<&str>) -> Result<usiz
         )),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_place.rs"]
-mod tests;

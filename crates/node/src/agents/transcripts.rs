@@ -1,14 +1,38 @@
 //! A session's transcript as the apps and the search index read it.
 
 use super::{
-    Session, child_reach, family::Family, found_sessions::TranscriptPage, limits::MAX_TRANSCRIPT,
-    listings::Listings, sessions::Sessions,
+    Session, child_reach,
+    detail::{End, project, source_runs, turn_runs},
+    family::Family,
+    found_sessions::TranscriptPage,
+    limits::MAX_TRANSCRIPT,
+    listings::Listings,
+    sessions::Sessions,
 };
+use crate::logs::found::wal_path;
 use anyhow::{Result, ensure};
 use beep_proto::SessionId;
-use beep_proto::node::agent::{Entry, EntryKind};
+use beep_proto::node::agent::{Detail, Entry, EntryKind, SessionSource, Status};
 use beep_proto::watched;
-use std::sync::Arc;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
+use tokio::task::spawn_blocking;
+
+/// The entries one step of a search for a call reads.
+const SEARCH_PAGE: usize = 2000;
+/// The most calls not found that are remembered.
+const MISSES_KEPT: usize = 256;
+
+/// What a session had when a call was looked for in it: what the live tail
+/// had dropped, and its file and the file's journal, by time and length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Version {
+    dropped: u64,
+    files: [Option<(SystemTime, u64)>; 2],
+}
 
 /// A session's transcript as the apps and the search index read it: the
 /// live entries with their child cards while it runs here, else the file
@@ -17,6 +41,9 @@ pub(crate) struct Transcripts {
     sessions: Arc<Sessions>,
     listings: Arc<Listings>,
     family: Arc<Family>,
+    /// Calls a search did not find, the newest last: not looked for again
+    /// while the session's version stands.
+    misses: Mutex<VecDeque<(SessionId, u32, Version)>>,
 }
 
 impl Transcripts {
@@ -29,6 +56,7 @@ impl Transcripts {
             sessions,
             listings,
             family,
+            misses: Mutex::default(),
         }
     }
 
@@ -41,6 +69,10 @@ impl Transcripts {
         last: usize,
         before: Option<u64>,
     ) -> TranscriptPage {
+        if let Some(page) = self.loading_page(session, last, before).await {
+            return page;
+        }
+
         let history = self.listings.history(session, last, before).await;
         let (native, dropped) = history.as_ref().map_or((0, 0), |h| (h.native, h.dropped));
         let live_before = before.map(|end| end.saturating_sub(native).saturating_add(dropped));
@@ -152,6 +184,36 @@ impl Transcripts {
         }
     }
 
+    /// A page of a session its agent still loads, from the agent's file: the
+    /// live tail holds only what was replayed so far, and drops the oldest of
+    /// a long chat before it can be lined up with the file. `None` once the
+    /// session has loaded, and for one with nothing in a file.
+    async fn loading_page(
+        &self,
+        session: &Session,
+        last: usize,
+        before: Option<u64>,
+    ) -> Option<TranscriptPage> {
+        // An agent without a readable file has only the live tail.
+        session.history.as_ref()?;
+        let id = watched::read(&session.live, |live| {
+            live.agent_session
+                .clone()
+                .filter(|_| live.status() == Status::Starting)
+        })?;
+        let mut page = self
+            .listings
+            .found_transcript(&id, last, before, None, false)
+            .await
+            .inspect_err(|error| log::warn!("the file of a loading session not read: {error:#}"))
+            .ok()
+            .flatten()
+            .filter(|page| !page.entries.is_empty())?;
+        child_reach::show_children(&self.family, session, &mut page.entries);
+
+        Some(page)
+    }
+
     pub(crate) async fn transcript_window(
         &self,
         session: &SessionId,
@@ -167,6 +229,71 @@ impl Transcripts {
         self.listings
             .found_transcript(session, last, before, followed, false)
             .await
+    }
+
+    /// `entries`, a page from position `earlier`, at `detail`, projected with
+    /// what comes after it in its last turn.
+    pub(super) async fn projected(
+        &self,
+        session: &SessionId,
+        entries: Vec<Entry>,
+        earlier: u64,
+        detail: Detail,
+    ) -> Vec<Entry> {
+        // Only folds depend on what follows.
+        if detail < Detail::Runs {
+            return project(&entries, End::Done, detail);
+        }
+
+        let running = match self.sessions.get(session) {
+            Some(found) => watched::read(&found.live, |live| turn_runs(&live.info.state)),
+            None => self
+                .listings
+                .outside(session)
+                .await
+                .is_some_and(|found| source_runs(&SessionSource::External(Box::new(found)))),
+        };
+        let at = earlier.saturating_add(entries.len() as u64);
+        let rest = self.following(session, at).await;
+        let turn = rest
+            .iter()
+            .position(|entry| entry.kind == EntryKind::User)
+            .unwrap_or(rest.len());
+        let end = if turn == 0 {
+            // Nothing follows, or the next turn does.
+            if running && rest.is_empty() {
+                End::Running
+            } else {
+                End::Done
+            }
+        } else {
+            let turn = &rest[..turn];
+            End::Cut {
+                call: turn.iter().any(|entry| entry.kind == EntryKind::Tool),
+            }
+        };
+
+        project(&entries, end, detail)
+    }
+
+    /// The entries from position `at` on, at most a page of them.
+    async fn following(&self, session: &SessionId, at: u64) -> Vec<Entry> {
+        let page = u64::from(MAX_TRANSCRIPT);
+        let mut read = self.read_transcript(session, MAX_TRANSCRIPT, None).await;
+
+        // The tail starts past `at`, so a page from `at` ends within it.
+        if matches!(&read, Ok(Some(tail)) if tail.earlier > at) {
+            read = self
+                .read_transcript(session, MAX_TRANSCRIPT, Some(at + page))
+                .await;
+        }
+
+        let Ok(Some(mut read)) = read else {
+            return Vec::new();
+        };
+        let skip = usize::try_from(at.saturating_sub(read.earlier)).unwrap_or(usize::MAX);
+        read.entries.drain(..skip.min(read.entries.len()));
+        read.entries
     }
 
     /// The visible conversation in chronological order for a different agent.
@@ -222,6 +349,138 @@ impl Transcripts {
         Ok(entries)
     }
 
+    /// The page that answers for `call` when `read`, the one asked for, does
+    /// not hold it: positions move when a file reading puts a late call where
+    /// it started. It is the call's entry, numbered where it is now. `None`
+    /// keeps `read`: it holds the call, or the session has no such call.
+    pub(super) async fn page_of_call(
+        &self,
+        session: &SessionId,
+        read: &TranscriptPage,
+        call: u32,
+        before: Option<u64>,
+    ) -> Option<TranscriptPage> {
+        if read.entries.iter().any(|entry| holds(entry, call)) {
+            return None;
+        }
+
+        let at = self.search(session, call, before).await?;
+        let mut page = self.page(session, 1, Some(at.saturating_add(1))).await?;
+        let skip = usize::try_from(at.saturating_sub(page.earlier))
+            .unwrap_or(usize::MAX)
+            .min(page.entries.len());
+        page.entries.drain(..skip);
+        page.earlier += skip as u64;
+        page.at_start &= skip == 0;
+
+        page.entries
+            .iter()
+            .any(|entry| holds(entry, call))
+            .then_some(page)
+    }
+
+    async fn page(
+        &self,
+        session: &SessionId,
+        last: usize,
+        before: Option<u64>,
+    ) -> Option<TranscriptPage> {
+        self.transcript_window(session, last, before, None, false)
+            .await
+            .inspect_err(|e| log::debug!("a call was not looked for: {e:#}"))
+            .ok()?
+    }
+
+    /// `find_call`, but not again for a call it did not find in the session
+    /// as it is.
+    async fn search(&self, session: &SessionId, call: u32, before: Option<u64>) -> Option<u64> {
+        // Read ahead of the search: a change during it asks for another.
+        let version = self.version(session).await;
+        let missed = |(id, hash, seen): &(SessionId, u32, Version)| {
+            id == session && *hash == call && *seen == version
+        };
+        if crate::lock(&self.misses).iter().any(missed) {
+            return None;
+        }
+
+        let found = self.find_call(session, call, before).await?;
+        if found.is_none() {
+            let mut misses = crate::lock(&self.misses);
+            misses.retain(|(id, hash, _)| id != session || *hash != call);
+            misses.push_back((session.clone(), call, version));
+            if misses.len() > MISSES_KEPT {
+                misses.pop_front();
+            }
+        }
+
+        found
+    }
+
+    async fn version(&self, session: &SessionId) -> Version {
+        let live = self.sessions.get(session).map(|found| {
+            watched::read(&found.live, |live| {
+                (live.retained_range().0, live.agent_session.clone())
+            })
+        });
+        let (dropped, agent_session) = live.unwrap_or_default();
+        let id = agent_session.unwrap_or_else(|| session.clone());
+        let claude = self.listings.external().file(&id).await.ok().flatten();
+        let stores = self.listings.stores().clone();
+        let files = spawn_blocking(move || {
+            let Some(file) = claude.or_else(|| stores.session_file(&id)) else {
+                return [None; 2];
+            };
+            [wal_path(&file), file].map(|file| {
+                let meta = std::fs::metadata(file).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
+        })
+        .await
+        .unwrap_or_default();
+
+        Version { dropped, files }
+    }
+
+    /// Where `call` is, the nearest to `before` when it is there more than
+    /// once: the live entries first, then the agent's file, a page at a time
+    /// from the end. `None` when a read failed, `Some(None)` when the call is
+    /// not there.
+    async fn find_call(
+        &self,
+        session: &SessionId,
+        call: u32,
+        before: Option<u64>,
+    ) -> Option<Option<u64>> {
+        let asked = before.unwrap_or(u64::MAX);
+        let mut cursor = None;
+        let mut found: Option<u64> = None;
+
+        loop {
+            let page = self.page(session, SEARCH_PAGE, cursor).await?;
+            for (at, entry) in (page.earlier..).zip(&page.entries) {
+                if holds(entry, call)
+                    && found.is_none_or(|best| at.abs_diff(asked) < best.abs_diff(asked))
+                {
+                    found = Some(at);
+                }
+            }
+
+            // Every entry still to read is farther than this one.
+            let near =
+                found.is_some_and(|at| at.abs_diff(asked) <= asked.saturating_sub(page.earlier));
+            let done = page.at_start
+                || page.earlier == 0
+                || page.entries.is_empty()
+                || cursor.is_some_and(|cursor| page.earlier >= cursor);
+
+            if near || done {
+                return Some(found);
+            }
+
+            cursor = Some(page.earlier);
+        }
+    }
+
     /// The last `last` entries of a session before entry `before`, with how
     /// many come earlier: `None` for a session this node does not have.
     pub(crate) async fn read_transcript(
@@ -236,17 +495,18 @@ impl Transcripts {
     }
 }
 
+/// Whether `entry` is the call `call` names.
+fn holds(entry: &Entry, call: u32) -> bool {
+    entry.kind == EntryKind::Tool && entry.tool.as_ref().is_some_and(|tool| tool.call == call)
+}
+
 /// Where a page of `len` entries starting at `earlier` is numbered so that it
 /// ends at `before`, when that was asked: a client takes a page that ends
 /// elsewhere for no answer and asks no more. Lining the history up again can
 /// move the numbering under a client that holds the old one.
-fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
+pub(super) fn ending_at(before: Option<u64>, earlier: u64, len: usize) -> u64 {
     match before {
         Some(at) if earlier.saturating_add(len as u64) != at => at.saturating_sub(len as u64),
         _ => earlier,
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_transcripts.rs"]
-mod tests;

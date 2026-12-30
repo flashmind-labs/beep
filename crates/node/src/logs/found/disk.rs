@@ -192,7 +192,3 @@ fn walked(entry: &DirEntry) -> bool {
             .parent()
             .is_none_or(|parent| !parent.join(".git").exists())
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_disk.rs"]
-mod tests;

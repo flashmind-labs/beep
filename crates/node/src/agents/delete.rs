@@ -160,6 +160,8 @@ impl Delete {
                 .map(|(key, _)| key.clone())
                 .collect::<Vec<_>>(),
         );
+        // The restart note is written again without it.
+        crate::events::open_changed();
         self.routines.forget(&indexed);
 
         for (key, _) in &records {

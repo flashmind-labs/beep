@@ -4,7 +4,7 @@
 
 use crate::{
     files::Folders,
-    files::sync::{self, PeerHandler, Syncs},
+    files::sync::{self, Pace, PeerHandler, Syncs},
     files::syncthing::Syncthing,
     membership::Membership,
     protocol::{Protocol, Session},
@@ -319,6 +319,15 @@ impl Served {
     }
 }
 
+/// What the transfers and the synced projects work with.
+pub(crate) struct Setup {
+    pub(crate) folders: Folders,
+    pub(crate) syncthing: Syncthing,
+    pub(crate) membership: Membership,
+    pub(crate) occupancy: Occupancy,
+    pub(crate) pace: Pace,
+}
+
 impl Transfers {
     /// Opens the store in `dir`, removes partial transfers a stopped node
     /// left, starts the synced projects kept in `dir/sync`, and serves the
@@ -330,20 +339,17 @@ impl Transfers {
         dir: &Path,
         folders: Folders,
         syncthing: Syncthing,
+        pace: Pace,
     ) -> Result<Self> {
-        let membership = Membership::default();
-
-        Ok(Self::build(
-            endpoint,
-            dir,
+        let setup = Setup {
             folders,
             syncthing,
-            membership,
-            Occupancy::default(),
-            true,
-        )
-        .await?
-        .0)
+            membership: Membership::default(),
+            occupancy: Occupancy::default(),
+            pace,
+        };
+
+        Ok(Self::build(endpoint, dir, setup, true).await?.0)
     }
 
     /// `start`, but the blobs and sync protocols are left to the caller's
@@ -356,27 +362,29 @@ impl Transfers {
         membership: Membership,
         occupancy: Occupancy,
     ) -> Result<(Self, Served)> {
-        Self::build(
-            endpoint,
-            dir,
+        let setup = Setup {
             folders,
-            Syncthing::local(),
+            syncthing: Syncthing::local(),
             membership,
             occupancy,
-            false,
-        )
-        .await
+            pace: Pace::of_this_process(),
+        };
+        Self::build(endpoint, dir, setup, false).await
     }
 
     async fn build(
         endpoint: &Endpoint,
         dir: &Path,
-        folders: Folders,
-        syncthing: Syncthing,
-        membership: Membership,
-        occupancy: Occupancy,
+        setup: Setup,
         own_router: bool,
     ) -> Result<(Self, Served)> {
+        let Setup {
+            folders,
+            syncthing,
+            membership,
+            occupancy,
+            pace,
+        } = setup;
         let collect = Arc::new(Notify::new());
         let mut options = Options::new(dir);
         // Neither small files nor outboards are inlined into `blobs.db`, which
@@ -403,11 +411,12 @@ impl Transfers {
             journal,
             room,
             scans: Arc::new(Semaphore::new(sync::MAX_CONCURRENT_SCANS)),
+            pace,
         };
         let syncs = Syncs::start(
             parts.clone(),
             folders.clone(),
-            dir.join("sync"),
+            dir.join(sync::STATES),
             syncthing,
             membership,
             occupancy,

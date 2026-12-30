@@ -183,6 +183,10 @@ enum Command {
         #[arg(long, value_name = "TEXT")]
         message: Option<String>,
     },
+    /// Says that this machine was put back from a backup. Run it after the restore
+    /// and before the node starts: it then takes what the other machines did since
+    /// the backup, and sends them what it does from now on.
+    Restored,
     /// Prints the version.
     Version,
 }
@@ -609,6 +613,17 @@ async fn run(cli: Cli) -> Result<()> {
             yes,
             message,
         } => cli::report::run(&dir, period, yes, message).await,
+        Command::Restored => {
+            // A node that ran since the restore may hold edits the others' older files replace.
+            anyhow::ensure!(
+                !peers::is_running(&dir),
+                "A node runs from {}. Stop the node first.",
+                dir.display()
+            );
+            beep_node::files::sync::mark_restored(&dir.join("blobs"), "`--dir`")?;
+            println!("Marked. The next start of the node takes it as restored.");
+            Ok(())
+        }
         Command::Version => {
             println!("beep-node {}", cli::status::VERSION);
             Ok(())

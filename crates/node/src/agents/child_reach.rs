@@ -241,7 +241,3 @@ fn child_entry(call: &str, view: &ChildView) -> String {
 
     text
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_child_reach.rs"]
-mod tests;

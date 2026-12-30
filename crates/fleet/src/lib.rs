@@ -8,6 +8,7 @@ mod direct_syncs;
 mod error;
 mod git_board;
 mod issues;
+mod last_copy;
 mod left_folder;
 mod machines;
 mod moves;
@@ -27,7 +28,7 @@ mod sync;
 mod team;
 pub mod temporary;
 mod usage;
-mod usage_cache;
+mod usage_store;
 
 pub use alerts::{project_at, project_holding};
 pub use beep_mesh::machine::sessions::MoveState;
@@ -47,9 +48,10 @@ pub use notice_read::{Read, digest, mark_read, read_marks};
 pub use observer::{observe, phone_ticket};
 pub use peer::PeerShell;
 pub use projects::{
-    ImportJob, ProjectRemote, ProjectRemotes, PushOutcome, RemoteConflict, RemoteMachineOutcome,
-    RemoteOutcomeStatus, RemoteSource, RenameRepositoryTarget, RepositoryRename,
-    RepositoryRenameResult, SaveRemoteRequest, SaveRemoteResult,
+    AddFailed, Added, Candidate, ImportJob, ProjectRemote, ProjectRemotes, PushOutcome,
+    RemoteConflict, RemoteMachineOutcome, RemoteOutcomeStatus, RemoteSource,
+    RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult, SaveRemoteRequest,
+    SaveRemoteResult, SyncHere, Waiting,
 };
 pub use session::{Options, Session};
 pub use settings::PiImported;

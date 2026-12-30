@@ -98,6 +98,17 @@ wire_structs! {
         pub subscription: bool,
         pub cost_usd: f64,
         pub tokens: u64,
+        /// The hours that used any, in order.
+        #[serde(default)]
+        pub hours: Vec<SpendHour>,
+    }
+
+    /// What a cell spent in one hour of its period.
+    pub struct SpendHour {
+        /// Hours from the period's first midnight on the local clock, 24 to every day.
+        pub at: u32,
+        pub tokens: u64,
+        pub cost_usd: f64,
     }
 
     /// A daily project total or an undated session balance with known local dates.

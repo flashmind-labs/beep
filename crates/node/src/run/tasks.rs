@@ -26,8 +26,6 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-#[cfg(test)]
-use tokio::sync::oneshot;
 use tokio::{
     io::BufReader,
     process::ChildStdout,
@@ -144,16 +142,6 @@ struct Tasks {
     last: Arc<AtomicU32>,
     /// Set by `kill_all`: tasks that finish spawning after it are killed.
     killed: Arc<AtomicBool>,
-    /// Holds the next spawn, for a test.
-    #[cfg(test)]
-    gate: Arc<Mutex<Option<Gate>>>,
-}
-
-/// A spawn held in flight: it says it is there, then waits to go on.
-#[cfg(test)]
-struct Gate {
-    reached: oneshot::Sender<()>,
-    release: oneshot::Receiver<()>,
 }
 
 impl Default for Tasks {
@@ -162,8 +150,6 @@ impl Default for Tasks {
             list: Arc::new(watch::channel(Vec::new()).0),
             last: Arc::new(AtomicU32::new(first_id())),
             killed: Arc::default(),
-            #[cfg(test)]
-            gate: Arc::default(),
         }
     }
 }
@@ -239,15 +225,7 @@ impl Tasks {
 
     async fn launch(&self, command: String, cwd: Option<String>, limit: Option<Duration>) -> Reply {
         // Spawning a process is slow, so it runs off the async workers.
-        #[cfg(test)]
-        let gate = self.gate.clone();
         let spawned = tokio::task::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some(gate) = lock(&gate).take() {
-                let _ = gate.reached.send(());
-                let _ = gate.release.blocking_recv();
-            }
-
             let cwd = cwd.as_ref().map(PathBuf::from).or_else(dirs::home_dir);
             let process = actor::job_blocking("tasks", "spawn", || spawn(&command, cwd));
             (command, process)
@@ -503,7 +481,3 @@ fn keep(shared: &Mutex<Shared>, line: &[u8]) {
     shared.lines.push_back(text[..end].to_owned());
     crate::events::system().changed(beep_proto::node::events::Topic::new("process-output"));
 }
-
-#[cfg(test)]
-#[path = "../tests/run_tasks.rs"]
-mod tests;

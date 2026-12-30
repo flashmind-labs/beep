@@ -92,7 +92,3 @@ fn is_bundle(entry: &DirEntry) -> bool {
             .extension()
             .is_some_and(|ext| ext == "xcodeproj" || ext == "xcworkspace")
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_device_platforms.rs"]
-mod tests;

@@ -235,17 +235,20 @@ impl Drop for RequestTrace {
     }
 }
 
-/// A log file that starts afresh each day (UTC): `beep.log` is moved to
-/// `beep.<date>.log`, and only the newest `keep` of those stay.
+/// A log file that starts afresh each day (UTC), and at `max_bytes` when one is set:
+/// `beep.log` is moved to `beep.<date>.log`, and only the newest `keep` of those stay.
 pub struct RollingFile {
     current: PathBuf,
     keep: usize,
+    max_bytes: u64,
     open: Mutex<Open>,
 }
 
 struct Open {
     file: File,
     day: i64,
+    /// The bytes of the file.
+    bytes: u64,
 }
 
 impl RollingFile {
@@ -262,9 +265,11 @@ impl RollingFile {
         let mut rolling = Self {
             current: path.to_owned(),
             keep,
+            max_bytes: u64::MAX,
             open: Mutex::new(Open {
                 file: append(path)?,
                 day: today,
+                bytes: 0,
             }),
         };
         let written = fs::metadata(path)
@@ -283,7 +288,21 @@ impl RollingFile {
             }
         }
 
+        let bytes = fs::metadata(path).map_or(0, |metadata| metadata.len());
+
+        match rolling.open.get_mut() {
+            Ok(open) => open.bytes = bytes,
+            Err(poisoned) => poisoned.into_inner().bytes = bytes,
+        }
+
         Ok(rolling)
+    }
+
+    /// The file also starts afresh rather than grow past `max_bytes`.
+    #[must_use]
+    pub fn max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
     }
 
     /// Moves the current file to its dated name, removes the oldest dated
@@ -361,7 +380,9 @@ impl Write for &RollingFile {
             .map_err(|_| io::Error::other("the log lock is poisoned"))?;
         let today = day(SystemTime::now());
 
-        if today > open.day {
+        let full = open.bytes > 0 && open.bytes.saturating_add(buf.len() as u64) > self.max_bytes;
+
+        if today > open.day || full {
             match self.roll(open.day) {
                 Ok(file) => open.file = file,
                 // Keep writing to the old file rather than lose lines.
@@ -369,9 +390,13 @@ impl Write for &RollingFile {
             }
 
             open.day = today;
+            open.bytes = 0;
         }
 
-        open.file.write(buf)
+        let written = open.file.write(buf)?;
+        open.bytes = open.bytes.saturating_add(written as u64);
+
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -413,7 +438,3 @@ fn date(day: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
 }
-
-#[cfg(test)]
-#[path = "tests/logging.rs"]
-mod tests;

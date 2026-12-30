@@ -703,7 +703,3 @@ fn find_subslice_ascii_ci(haystack: &[u8], lower_needle: &[u8]) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_work_folder_csv.rs"]
-mod tests;

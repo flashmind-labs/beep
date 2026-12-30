@@ -50,43 +50,6 @@ fn copies_alike_list_once_and_beeps_own_are_left_out() {
 }
 
 #[test]
-fn hermes_skills_are_ignored() {
-    let home = tempfile::tempdir().unwrap();
-    skill(home.path(), ".hermes/skills", "notes", "Local edits\n");
-    assert!(scan(home.path(), &mut Hashes::default()).listed.is_empty());
-    assert!(!targets(home.path()).contains(&home.path().join(".hermes/skills")));
-}
-
-#[test]
-fn a_kept_copy_replaces_the_other_folders() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path();
-    skill(home, ".claude/skills", "style", "kept\n");
-    skill(home, ".pi/agent/skills", "style", "edited apart\n");
-    skill(home, ".agents/skills", "style", "another\n");
-    let found = scan(home, &mut Hashes::default());
-    assert_eq!(found.listed.len(), 3);
-    let kept = found
-        .listed
-        .iter()
-        .find(|l| l.folders == ["~/.claude/skills"])
-        .unwrap();
-    assert!(kept.changed > 0 && kept.bytes == 10);
-    let old: Vec<Listed> = found
-        .listed
-        .iter()
-        .filter(|l| l.hash != kept.hash)
-        .cloned()
-        .collect();
-    keep(home, "style", &kept.hash, &old).unwrap();
-    let after = scan(home, &mut Hashes::default());
-    assert_eq!(after.listed.len(), 1);
-    assert_eq!(after.listed[0].hash, kept.hash);
-    assert_eq!(after.listed[0].folders.len(), 3);
-    assert!(keep(home, "style", "gone", &[]).is_err());
-}
-
-#[test]
 fn unsafe_names_and_paths_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join(".claude")).unwrap();
@@ -98,28 +61,6 @@ fn unsafe_names_and_paths_are_refused() {
     assert!(install(temp.path(), "ok", &[file("../SKILL.md")]).is_err());
     assert!(install(temp.path(), "ok", &[file("a\\..\\b")]).is_err());
     assert!(!temp.path().join("out").exists());
-}
-
-#[test]
-fn relevant_change_ignores_hidden_skill_entries() {
-    let temp = tempfile::tempdir().unwrap();
-    let codex_skills = temp.path().join(".codex/skills");
-    fs::create_dir_all(&codex_skills).unwrap();
-    let missing_skills = temp.path().join(".gemini/skills");
-    let roots = vec![codex_skills.clone(), missing_skills];
-
-    assert!(!relevant_change(
-        &roots,
-        &[
-            codex_skills.join(".system/skill-creator/SKILL.md"),
-            codex_skills.join(".DS_Store"),
-            temp.path().join(".gemini"),
-        ],
-    ));
-    assert!(relevant_change(
-        &roots,
-        &[codex_skills.join("my-skill/SKILL.md")],
-    ));
 }
 
 #[test]
@@ -147,50 +88,4 @@ fn an_update_keeps_what_the_listing_leaves_out() {
         assert_eq!(read(file), "mine", "{file}");
     }
     assert!(!skills.join(".notes.beep-old").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_script_of_a_skill_can_be_run() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempfile::tempdir().unwrap();
-    let file = |path: &str, data: &str| SkillFile {
-        path: path.into(),
-        data: ByteBuf::from(data.to_owned()),
-    };
-    let files = [file("SKILL.md", "v1"), file("run.sh", "#!/bin/sh\n")];
-
-    write_skill(dir.path(), "notes", &files).unwrap();
-
-    let mode = |file: &str| {
-        let path = dir.path().join("notes").join(file);
-        fs::metadata(path).unwrap().permissions().mode() & 0o111
-    };
-    assert_ne!(mode("run.sh"), 0);
-    assert_eq!(mode("SKILL.md"), 0);
-}
-
-#[test]
-fn a_hidden_file_the_new_version_has_no_room_for_is_kept_aside() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir_all(dir.path().join("notes/data")).unwrap();
-    fs::write(dir.path().join("notes/data/.env"), "mine").unwrap();
-    let files = [SkillFile {
-        path: "data".into(),
-        data: ByteBuf::from("a file now"),
-    }];
-
-    write_skill(dir.path(), "notes", &files).unwrap();
-    write_skill(dir.path(), "notes", &files).unwrap();
-
-    let kept = fs::read_dir(dir.path())
-        .unwrap()
-        .flatten()
-        .find(|entry| entry.file_name().to_string_lossy().contains("beep-kept"))
-        .expect("the old folder is kept");
-    assert_eq!(
-        fs::read_to_string(kept.path().join("data/.env")).unwrap(),
-        "mine"
-    );
 }

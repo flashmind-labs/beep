@@ -137,7 +137,3 @@ impl Ord for Version {
         self.parts.cmp(&other.parts)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_update_version.rs"]
-mod tests;

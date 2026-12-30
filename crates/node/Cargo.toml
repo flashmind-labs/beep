@@ -1,6 +1,6 @@
 [package]
 name = "beep-node"
-version = "0.9.23"
+version = "0.9.28"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -66,6 +66,8 @@ host = [
     "dep:serde_json",
     "dep:serde_yaml",
     "dep:sha2",
+    "dep:shlex",
+    "dep:socket2",
     "dep:tokio-util",
     "dep:tracing",
     "dep:tempfile",
@@ -167,7 +169,9 @@ serde_bytes = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # Custom agent frontmatter; the same version the server reads personas with.
 serde_yaml = { workspace = true, optional = true }
+shlex = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
+socket2 = { workspace = true, optional = true }
 strum = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
@@ -216,16 +220,9 @@ windows-sys = { workspace = true, optional = true, features = [
 ] }
 
 [dev-dependencies]
-# The companion client is pure Rust over Unix sockets; type-check and test it on Linux too.
 hyper-util = { workspace = true, features = ["tokio"] }
-tower = { workspace = true, features = ["util"] }
 iroh-tickets.workspace = true
-# Checks that no process-wide crypto provider gets installed.
-rustls.workspace = true
-async-trait.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-# Captures the log lines the actor timing writes.
-tracing-subscriber = { workspace = true, features = ["fmt"] }
 # Reads what Beep writes to flsh's config with flsh's own types.
 flashmind-types.workspace = true
 

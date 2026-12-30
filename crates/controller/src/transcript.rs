@@ -269,8 +269,8 @@ pub(crate) fn chat_entries(
                     pending_tools.push(step);
                 }
             }
-            AgentEntryKind::Thought { .. } => {
-                // Thoughts are omitted from main transcript rows unless explicitly rendered.
+            AgentEntryKind::Thought { .. } | AgentEntryKind::Folded {} => {
+                // Thoughts and folded summaries are omitted when requesting full entries.
             }
             AgentEntryKind::Question {} | AgentEntryKind::Other {} => {
                 flush_pending_tools(&mut out, &mut pending_tools, agent, model);

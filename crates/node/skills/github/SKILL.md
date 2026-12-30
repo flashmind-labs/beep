@@ -1,9 +1,24 @@
 ---
 name: github
-description: Use when a task touches a project on GitHub, such as pull requests, issues, CI runs and checks, releases or forks, including repositories that are also hosted on Forgejo or Gitea.
+description: Use when a task touches GitHub or `gh` authentication, such as pull requests, issues, CI runs and checks, releases, forks or switching GitHub accounts, including repositories that are also hosted on Forgejo or Gitea.
 ---
 
 # GitHub with gh
+
+## Accounts
+
+Beep sets `GH_TOKEN` for this checkout's GitHub owner (or the user's default
+account) and puts every saved GitHub account and organization token in
+`BEEP_GH_TOKEN_<NAME>` (`-` becomes `_`, uppercased, such as
+`BEEP_GH_TOKEN_OCTO_TWO`). `gh auth status` shows only `GH_TOKEN` and local
+disk logins, not the other accounts saved in Beep.
+
+- List saved accounts and organizations without printing secrets:
+  `env | sed -n 's/^BEEP_GH_TOKEN_//p' | sort`
+- Run `gh` as another saved account or organization:
+  `GH_TOKEN="$BEEP_GH_TOKEN_<NAME>" gh ...`
+- Ask the user to sign in only when neither `GH_TOKEN` nor a matching
+  `BEEP_GH_TOKEN_<NAME>` is set.
 
 ## Which host does what
 

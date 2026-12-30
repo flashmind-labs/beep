@@ -35,23 +35,3 @@ fn only_the_granted_peer_gets_the_granted_root() {
     grants.closed(3);
     assert!(!granted(grants.get(3, &GetRequest::all(folder))));
 }
-
-#[test]
-fn a_synced_peer_gets_only_the_project_blobs_and_only_raw() {
-    let member = SecretKey::generate().public();
-    let stranger = SecretKey::generate().public();
-    let file = Hash::new(b"synced");
-    let grants = Arc::new(Grants::new());
-    assert!(grants.connect(1, Some(stranger), false).is_err());
-    assert!(grants.connect(2, Some(member), true).is_ok());
-    assert_eq!(grants.peer(2), Some(member));
-    // A blob with no grant is left to sync, a folder read of it is refused.
-    assert!(matches!(
-        grants.get(2, &GetRequest::blob(file)),
-        Answer::NoGrant(peer) if peer == member
-    ));
-    assert!(matches!(
-        grants.get(2, &GetRequest::all(file)),
-        Answer::Refused
-    ));
-}

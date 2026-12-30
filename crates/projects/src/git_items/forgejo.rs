@@ -155,7 +155,3 @@ fn item(host: &str, issue: &Issue) -> Found {
         opened_at: issue.created_at.map(SystemTime::from),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_forgejo.rs"]
-mod tests;

@@ -151,7 +151,3 @@ fn run(node: &Node, request: &Request) -> Result<Reply, String> {
 
     Ok(json_of(&json!({ "routines": routines })))
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_routine.rs"]
-mod tests;

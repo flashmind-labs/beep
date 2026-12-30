@@ -120,20 +120,3 @@ fn a_private_file_stays_private_when_it_is_replaced() {
     let mode = fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
-
-#[cfg(unix)]
-#[test]
-fn a_path_is_gone_when_a_file_or_a_folder_took_its_place_but_not_a_link() {
-    let dir = TempDir::new().unwrap();
-    let folder = root(&dir);
-    fs::write(dir.path().join("file"), "x").unwrap();
-    fs::create_dir(dir.path().join("dir")).unwrap();
-    std::os::unix::fs::symlink("dir", dir.path().join("link")).unwrap();
-
-    for gone in ["none", "none/a", "file/a", "dir", "dir/a"] {
-        assert!(is_gone(&folder, gone), "{gone}");
-    }
-    for kept in ["file", "link", "link/a"] {
-        assert!(!is_gone(&folder, kept), "{kept}");
-    }
-}

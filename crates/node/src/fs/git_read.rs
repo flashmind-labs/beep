@@ -568,7 +568,3 @@ fn listed_paths(folder: &Path) -> Vec<PathBuf> {
             .collect()
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/fs_git_read.rs"]
-pub(crate) mod tests;

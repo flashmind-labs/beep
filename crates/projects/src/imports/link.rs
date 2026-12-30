@@ -93,7 +93,3 @@ pub async fn link_fork(
         Err(e) => log::info!("link: could not reach {}: {e:#}", machine.name),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_link.rs"]
-mod tests;

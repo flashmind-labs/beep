@@ -205,6 +205,19 @@ wire_structs! {
         pub display_name: Option<String>,
     }
 
+    /// What deleting a project's folder on a machine would do, as asked before it is done.
+    #[derive(Default)]
+    #[serde(rename_all = "camelCase")]
+    pub struct FolderCheck {
+        /// Why the folder would stay, as one sentence; `None` when it may be deleted, as
+        /// another machine surely has its files.
+        pub stays: Option<String>,
+        /// What the folder holds that sync does not carry, a line each.
+        pub only_here: Vec<String>,
+        /// What the delete must be given to delete what `only_here` lists.
+        pub confirm: Option<String>,
+    }
+
     /// A git checkout the user's coding agents worked in.
     pub struct FoundProject {
         /// `org/repo` from its remote, else the remote as it is.
@@ -445,7 +458,3 @@ pub struct CreateProject {
     pub machine_ids: Vec<String>,
     pub folders: Vec<ProjectFolder>,
 }
-
-#[cfg(test)]
-#[path = "tests/projects_imported.rs"]
-mod imported_tests;

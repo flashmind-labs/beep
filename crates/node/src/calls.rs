@@ -404,7 +404,3 @@ fn arguments(input: &Value) -> &Value {
         },
     }
 }
-
-#[cfg(test)]
-#[path = "tests/calls.rs"]
-mod tests;

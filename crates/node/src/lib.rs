@@ -56,12 +56,26 @@ pub mod upkeep;
 #[cfg(feature = "host")]
 pub(crate) mod watchdog;
 
+/// Whether a test runs this node: it then binds with no relay and no
+/// discovery, downloads no tools, syncs with `files::sync::Pace::TEST` and
+/// does not wait for the disk.
+/// A real node must not set the variable.
+#[cfg(feature = "host")]
+pub(crate) fn under_test() -> bool {
+    cfg!(test) || std::env::var_os("BEEP_NODE_TEST").is_some()
+}
+
+/// How long to wait before another try at `real`'s pace; a tenth of it under a test.
+#[cfg(feature = "host")]
+pub(crate) fn pause(real: std::time::Duration) -> std::time::Duration {
+    if under_test() { real / 10 } else { real }
+}
+
 /// Kills every background task and terminal still running, at once. For
 /// a host about to exit, such as the Mac app: a process exit drops nothing,
 /// so they would outlive it.
 #[cfg(feature = "host")]
 pub fn kill_tasks() {
-    run::device::kill_all();
     run::tasks::kill_all();
     run::terminal::kill_all();
 }

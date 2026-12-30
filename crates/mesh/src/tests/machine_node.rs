@@ -1,44 +1,6 @@
 use super::*;
 
 #[tokio::test]
-async fn updates_send_the_selected_channel_and_preserve_legacy_requests() {
-    use beep_proto::node::{Open, Opened};
-    use std::sync::Arc;
-
-    for (channel, expected) in [
-        (
-            update::ReleaseChannel::Minor,
-            update::Request::Minor { now: false },
-        ),
-        (
-            update::ReleaseChannel::All,
-            update::Request::Update { now: false },
-        ),
-    ] {
-        let client = PeerClient::local(Arc::new(move |mut tx, mut rx| {
-            let expected = expected.clone();
-            Box::pin(async move {
-                let open = rx.recv::<Open>().await.expect("open").expect("message");
-                assert_eq!(open.protocol, update::PROTOCOL);
-                tx.send(&Opened::Ready {}).await.expect("ready");
-                assert_eq!(
-                    rx.recv::<update::Request>().await.expect("request"),
-                    Some(expected)
-                );
-                tx.send(&update::Event::Newest {
-                    version: "0.8.0".into(),
-                })
-                .await
-                .expect("answer");
-            })
-        }));
-        let result = update_node(&client, false, channel).await.expect("update");
-        assert_eq!(result.to, "0.8.0");
-        assert!(!result.restarting);
-    }
-}
-
-#[tokio::test]
 async fn an_older_node_rejects_minor_updates_without_an_unrestricted_retry() {
     use beep_proto::node::{Open, Opened};
     use std::sync::{

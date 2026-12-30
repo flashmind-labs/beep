@@ -61,6 +61,15 @@ const CLAUDE_ASKS: &str = "Paste code here if prompted >";
 
 /// Why the sign-in ended: the last line the agent printed in words.
 pub(super) fn failure(name: &str, output: &str) -> String {
+    action_failure(name, "sign in", output)
+}
+
+/// Why a sign-out failed: the last line the agent printed in words.
+pub(super) fn sign_out_failure(name: &str, output: &str) -> String {
+    action_failure(name, "sign out", output)
+}
+
+fn action_failure(name: &str, action: &str, output: &str) -> String {
     let text = plain(output);
     let last = text
         .lines()
@@ -72,11 +81,11 @@ pub(super) fn failure(name: &str, output: &str) -> String {
         .rfind(|line| !line.is_empty() && !line.starts_with("WARNING") && !line.starts_with('{'))
         .unwrap_or_default();
     if last.is_empty() {
-        return format!("{name} could not sign in.");
+        return format!("{name} could not {action}.");
     }
 
     let short: String = last.chars().take(REASON_CHARS).collect();
-    format!("{name} could not sign in: {short}")
+    format!("{name} could not {action}: {short}")
 }
 
 #[cfg(test)]

@@ -2,6 +2,10 @@
 
 use beep_proto::report::Receipt;
 use beep_report::{Answer, Period, read_manifest};
+#[cfg(unix)]
+use flate2::{Compression, write::GzEncoder};
+#[cfg(unix)]
+use sha2::{Digest, Sha256};
 use std::{
     io::{Cursor, ErrorKind, Read, Write},
     net::TcpListener,
@@ -10,29 +14,6 @@ use std::{
 };
 use tempfile::TempDir;
 use zip::ZipArchive;
-
-fn beep_node(args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_beep-node"))
-        .args(args)
-        .output()
-        .expect("beep-node runs");
-    assert!(
-        out.status.success(),
-        "beep-node {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).expect("text")
-}
-
-#[test]
-fn status_says_when_no_node_runs_and_how_to_start_one() {
-    let dir = TempDir::new().expect("a temp folder");
-    let dir = dir.path().to_str().expect("a utf-8 path");
-    let text = beep_node(&["status", "--dir", dir]);
-    assert!(text.contains("not running"), "{text}");
-    assert!(text.contains("beep-node run"), "{text}");
-    assert_eq!(beep_node(&["st", "--dir", dir]), text);
-}
 
 /// A node folder with a key and settings, as a first `run` leaves it.
 fn set_up_dir() -> TempDir {
@@ -96,6 +77,119 @@ fn take_one(listener: TcpListener) -> JoinHandle<Vec<u8>> {
         stream.write_all(&reply).expect("the reply writes");
         body
     })
+}
+
+/// Serves the release `latest`: its pointer, its archive holding `script` as
+/// the binary and the checksums, the archive's own when `right`.
+#[cfg(unix)]
+fn releases(latest: &'static str, script: &str, right: bool) -> String {
+    let mut tarball = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(script.len() as u64);
+    header.set_mode(0o755);
+    tarball
+        .append_data(&mut header, "beep-node", script.as_bytes())
+        .expect("the binary is packed");
+    let packed = tarball
+        .into_inner()
+        .and_then(GzEncoder::finish)
+        .expect("the archive is written");
+    let sum = if right {
+        hex::encode(Sha256::digest(&packed))
+    } else {
+        "0".repeat(64)
+    };
+    let (listener, url) = stand_in();
+    thread::spawn(move || {
+        let mut archive = String::new();
+
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a request comes");
+            let mut read = Vec::new();
+            let mut chunk = [0u8; 8192];
+
+            while !read.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut chunk).expect("the request reads");
+                assert!(n > 0, "the request ended before its headers");
+                read.extend_from_slice(&chunk[..n]);
+            }
+
+            let head = String::from_utf8_lossy(&read);
+            let path = head.split_whitespace().nth(1).expect("a path");
+            let name = path.rsplit('/').next().expect("a name");
+            let body = if name.ends_with(".tar.gz") {
+                archive = name.to_owned();
+                packed.clone()
+            } else if name == "SHA256SUMS" {
+                format!("{sum}  {archive}\n").into_bytes()
+            } else {
+                latest.as_bytes().to_vec()
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the reply writes");
+            stream.write_all(&body).expect("the reply writes");
+        }
+    });
+    url
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_with_a_wrong_sum_keeps_the_binary_and_a_good_one_replaces_it() {
+    use std::os::unix::fs::PermissionsExt;
+    // Under target, not /tmp: the copy of a debug binary is large.
+    let dir = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("a temp folder");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("a bin folder");
+    // A copy: the update replaces the binary that runs it.
+    let binary = bin.join("beep-node");
+    std::fs::copy(env!("CARGO_BIN_EXE_beep-node"), &binary).expect("the binary is copied");
+    let original = std::fs::read(&binary).expect("the copy reads");
+    let script = "#!/bin/sh\necho the new one\n";
+    let update = |url: String| {
+        Command::new(&binary)
+            .arg("--dir")
+            .arg(dir.path().join("node"))
+            .args(["update", "--now"])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("BEEP_NODE_BASE", url)
+            .env("BEEP_NODE_TEST", "1")
+            // No service of the user's is found, so none is restarted.
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .output()
+            .expect("the update runs")
+    };
+    let files = || {
+        std::fs::read_dir(&bin)
+            .expect("the folder reads")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect::<Vec<_>>()
+    };
+
+    let refused = update(releases("999.0.0", script, false));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("checksum"), "{stderr}");
+    assert!(
+        std::fs::read(&binary).expect("it is still there") == original,
+        "the binary changed"
+    );
+    assert_eq!(files(), ["beep-node"]);
+
+    let stdout = ran(&update(releases("999.0.0", script, true)));
+    assert!(stdout.contains("Installed"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&binary).expect("it reads"), script);
+    let mode = std::fs::metadata(&binary)
+        .expect("it exists")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111);
+    assert_eq!(files(), ["beep-node"]);
 }
 
 /// `beep-node report` on `dir`, sending to `url`, with a home of its own.
@@ -188,44 +282,4 @@ fn report_without_yes_sends_nothing_on_no() {
             .is_err_and(|e| e.kind() == ErrorKind::WouldBlock),
         "something was posted"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_github_issue_that_fails_after_sending_still_exits_zero() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = set_up_dir();
-    // A gh that is signed in but cannot open the issue.
-    let bin = dir.path().join("bin");
-    std::fs::create_dir(&bin).expect("a bin folder");
-    let gh = bin.join("gh");
-    std::fs::write(
-        &gh,
-        "#!/bin/sh\n[ \"$1\" = auth ] && exit 0\necho 'stand-in gh refuses' >&2\nexit 1\n",
-    )
-    .expect("the stand-in gh is written");
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))
-        .expect("the stand-in gh runs");
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))
-    .expect("a PATH");
-    let (listener, url) = stand_in();
-    let posted = take_one(listener);
-    let mut command = report_command(&dir, &url, &["--message", "it froze"]);
-    command.env("PATH", path);
-    let out = typed(command, "y\ny\n");
-    let stdout = ran(&out);
-    posted.join().expect("the report was posted");
-    assert!(stdout.contains("Sent. Reference: R-TEST"), "{stdout}");
-    assert!(
-        stdout.contains("Report it on GitHub too? [y/N]"),
-        "{stdout}"
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("the report was sent, but the GitHub issue did not open"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("stand-in gh refuses"), "{stderr}");
 }

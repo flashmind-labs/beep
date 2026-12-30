@@ -22,6 +22,15 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::warn;
 
+/// A key as it was read, for `Mesh::swap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// What it holds; `None` when it never did, or was deleted.
+    pub value: Option<Vec<u8>>,
+    /// When it was last written or deleted and by which device; `None` when never.
+    pub stamp: Option<(u64, EndpointId)>,
+}
+
 /// An address and the owner's counter for it. Higher replaces lower.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AddrNote {
@@ -35,6 +44,9 @@ pub(crate) const MAX_VALUE: usize = 1024 * 1024;
 const QUEUE: usize = 256;
 /// Where a mesh's files wait while another takes their place.
 const ASIDE: &str = "mesh2.old";
+/// A forgotten mesh's files while they are deleted, numbered while an earlier one could not
+/// be. Nothing reads them.
+const GONE: &str = "mesh2.gone";
 
 fn read_list<T: serde::de::DeserializeOwned>(dir: &Path, name: &str) -> Result<Vec<T>, MeshError> {
     match fs::read(dir.join(MESH_DIR).join(name)) {
@@ -48,6 +60,49 @@ fn remove_if_present(dir: &Path) -> Result<(), MeshError> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
+    }
+}
+
+/// A name for a forgotten mesh's files that nothing has yet.
+fn free_gone(dir: &Path) -> PathBuf {
+    let mut gone = dir.join(GONE);
+    for number in 1.. {
+        if !gone.exists() {
+            break;
+        }
+        gone = dir.join(format!("{GONE}.{number}"));
+    }
+
+    gone
+}
+
+/// Takes the mesh a swap left aside out of the way: deleted, or, when a file in it cannot be,
+/// moved among the forgotten ones. Left where it is, it would stop the next swap, or be put
+/// back in place of a mesh forgotten since.
+fn drop_aside(dir: &Path) -> Result<(), MeshError> {
+    let aside = dir.join(ASIDE);
+    if let Err(e) = remove_if_present(&aside) {
+        warn!("could not delete {}: {e}", aside.display());
+        fs::rename(&aside, free_gone(dir))?;
+    }
+
+    Ok(())
+}
+
+/// Deletes what forgotten meshes left. What cannot be deleted now, such as a file a scanner
+/// holds on Windows, stops nothing and stays for the next open.
+fn sweep_gone(dir: &Path) {
+    // With no folder to read there is nothing to delete.
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(GONE)
+            && let Err(e) = remove_if_present(&entry.path())
+        {
+            warn!("could not delete {}: {e}", entry.path().display());
+        }
     }
 }
 
@@ -117,6 +172,8 @@ impl Core {
     /// the old one is put back.
     pub(crate) fn recover(dir: &Path) -> Result<(), MeshError> {
         let (live, aside) = (dir.join(MESH_DIR), dir.join(ASIDE));
+        // What a `forget` cut short left.
+        sweep_gone(dir);
 
         if !aside.exists() {
             return Ok(());
@@ -125,12 +182,26 @@ impl Core {
         if !live.join("devices.bin").exists() {
             remove_if_present(&live)?;
             fs::rename(&aside, &live)?;
-        } else {
-            remove_if_present(&aside)?;
+        } else if let Err(e) = drop_aside(dir) {
+            warn!("an old mesh stays aside: {e}");
         }
 
         sync_dir(dir)?;
         Ok(())
+    }
+
+    /// An error while an old mesh is still aside, which `recover` could not take away.
+    pub(crate) fn nothing_aside(dir: &Path) -> Result<(), MeshError> {
+        let aside = dir.join(ASIDE);
+        if !aside.try_exists()? {
+            return Ok(());
+        }
+
+        Err(std::io::Error::other(format!(
+            "an old mesh cannot be moved from {}: close the program that holds its files, then join again",
+            aside.display()
+        ))
+        .into())
     }
 
     /// Starts a mesh in `dir` in place of the one there, which is kept
@@ -158,7 +229,10 @@ impl Core {
 
         match started {
             Ok(core) => {
-                remove_if_present(&aside)?;
+                // The new mesh is on disk: nothing here undoes the join.
+                if let Err(e) = drop_aside(dir) {
+                    warn!("an old mesh stays aside: {e}");
+                }
                 sync_dir(dir)?;
                 Ok(core)
             }
@@ -176,10 +250,25 @@ impl Core {
     /// Removes the mesh in `dir`, one a swap left aside, and the folder of a
     /// mesh from an older version, which holds credentials in plain text.
     pub(crate) fn forget(dir: &Path) -> Result<(), MeshError> {
-        remove_if_present(&dir.join(MESH_DIR))?;
+        // First, so a crash from here on cannot put one of them back.
         remove_if_present(&dir.join(OLD_MESH_DIR))?;
-        remove_if_present(&dir.join(ASIDE))?;
+        drop_aside(dir)?;
+        Self::retire(dir)?;
+        sweep_gone(dir);
         sync_dir(dir)?;
+        Ok(())
+    }
+
+    /// Takes the mesh out of use in one step: a folder half deleted would give its log to
+    /// the next mesh made here.
+    pub(crate) fn retire(dir: &Path) -> Result<(), MeshError> {
+        sweep_gone(dir);
+
+        match fs::rename(dir.join(MESH_DIR), free_gone(dir)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => sync_dir(dir)?,
+        }
+
         Ok(())
     }
 
@@ -510,6 +599,29 @@ impl Core {
         }
 
         self.set(key, Some(value))?;
+        Ok(true)
+    }
+
+    pub(crate) fn held(&self, key: &Key) -> Held {
+        Held {
+            value: self.state.get(key).map(<[u8]>::to_vec),
+            stamp: self.state.stamp(key),
+        }
+    }
+
+    /// Writes or deletes only while the last write of `key`, a delete included, has the stamp
+    /// `expected`, checked next to the write.
+    pub(crate) fn swap(
+        &mut self,
+        key: Key,
+        expected: Option<(u64, EndpointId)>,
+        value: Option<Vec<u8>>,
+    ) -> Result<bool, MeshError> {
+        if self.state.stamp(&key) != expected {
+            return Ok(false);
+        }
+
+        self.set(key, value)?;
         Ok(true)
     }
 

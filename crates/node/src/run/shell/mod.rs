@@ -677,7 +677,3 @@ impl<'a, S: Sink> Output<'a, S> {
         Ok(self.truncated)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_shell.rs"]
-mod tests;

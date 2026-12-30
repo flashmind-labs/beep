@@ -279,7 +279,3 @@ fn from_time(log: String, since: i64) -> String {
 
     String::new()
 }
-
-#[cfg(test)]
-#[path = "tests/collect.rs"]
-mod tests;

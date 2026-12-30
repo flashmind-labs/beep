@@ -262,7 +262,7 @@ fn companion_project_action_allowed(args: &str) -> bool {
     };
     matches!(
         parsed.get("action").and_then(serde_json::Value::as_str),
-        Some("hosts" | "create" | "clone" | "found" | "import")
+        Some("hosts" | "create" | "clone" | "found" | "import" | "remove")
     )
 }
 

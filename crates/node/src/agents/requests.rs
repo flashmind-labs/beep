@@ -4,8 +4,8 @@ use super::{
     Agents, AlertHub,
     limits::{MAX_IMAGE, PLAN_EVERY, PLAN_REFRESH_GAP},
     media_file, reach,
-    spend::Reports,
     transcripts::Transcripts,
+    transcripts::ending_at,
     uploads, work_folder, worktrees,
 };
 use super::{follow::sources::EventBridge, search::Opener, usage::Usage};
@@ -14,9 +14,10 @@ use anyhow::{Context, Result};
 use beep_mesh::machine::thumb::{Picture, thumb_of};
 use beep_proto::SessionId;
 use beep_proto::media_mime;
+use beep_proto::node::usage::SpendCursor;
 use beep_proto::node::{
     LinkRx, LinkTx,
-    agent::{self, SessionsReply, SessionsRequest},
+    agent::{self, Detail, DiffAsk, SessionsReply, SessionsRequest},
 };
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
@@ -50,11 +51,43 @@ pub(crate) async fn serve_transcripts(
             && session.as_ref().len() <= 512
             && (1..=50).contains(&last) =>
         {
-            transcript_reply(&agents.transcripts, &session, last, false, before).await
+            let detail = Detail::Full;
+            // No search for a call here: these reads stay bounded.
+            transcript_reply(
+                &agents.transcripts,
+                &session,
+                last,
+                false,
+                before,
+                detail,
+                0,
+            )
+            .await
         }
         _ => SessionsReply::Error {
             message: "Only bounded transcript reads are accepted.".into(),
         },
+    };
+    tx.send(&reply).await
+}
+
+/// Reads folders, files and changes for a companion: never a write or an agent control.
+pub(crate) async fn serve_work(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -> Result<()> {
+    let reply = match rx.recv::<SessionsRequest>().await? {
+        Some(SessionsRequest::Folder {
+            root,
+            path,
+            ignored,
+            depth,
+        }) => folder_reply(&agents, &root, path, ignored, depth).await,
+        Some(SessionsRequest::ReadFile {
+            root,
+            path,
+            offset,
+            len,
+        }) => read_reply(&agents, &root, path, offset, len).await,
+        Some(SessionsRequest::Diff { ask }) => diff_reply(&agents, ask).await,
+        _ => failed("Only folder, file and diff reads are accepted."),
     };
     tx.send(&reply).await
 }
@@ -68,15 +101,44 @@ pub(crate) async fn transcript_reply(
     last: u32,
     thoughts: bool,
     before: Option<u64>,
+    detail: Detail,
+    call: u32,
 ) -> SessionsReply {
-    let read = transcripts.read_transcript(session, last, before).await;
+    let mut read = transcripts.read_transcript(session, last, before).await;
+    // A page found by its call is numbered to end where it was asked to.
+    let mut moved = false;
+
+    // Only a call read whole is looked for: a reader of less checks what it
+    // got, and reads its page anew when rows moved.
+    if call != 0
+        && detail == Detail::Full
+        && let Ok(Some(page)) = &read
+        && let Some(found) = transcripts.page_of_call(session, page, call, before).await
+    {
+        read = Ok(Some(found));
+        moved = true;
+    }
 
     match read {
-        Ok(Some(page)) => SessionsReply::Transcript {
-            entries: shown_entries(page.entries, thoughts),
-            earlier: u32::try_from(page.earlier).unwrap_or(u32::MAX),
-            at_start: page.at_start,
-        },
+        Ok(Some(page)) => {
+            let earlier = match moved {
+                true => ending_at(before, page.earlier, page.entries.len()),
+                false => page.earlier,
+            };
+
+            SessionsReply::Transcript {
+                // Below `Full` every position is answered for, thoughts too.
+                entries: if detail == Detail::Full {
+                    shown_entries(page.entries, thoughts)
+                } else {
+                    transcripts
+                        .projected(session, page.entries, page.earlier, detail)
+                        .await
+                },
+                earlier: u32::try_from(earlier).unwrap_or(u32::MAX),
+                at_start: page.at_start,
+            }
+        }
         Ok(None) => SessionsReply::Error {
             message: format!("there is no session {session}"),
         },
@@ -182,7 +244,20 @@ pub async fn serve_sessions(
             last,
             thoughts,
             before,
-        } => transcript_reply(&agents.transcripts, &session, last, thoughts, before).await,
+            detail,
+            call,
+        } => {
+            transcript_reply(
+                &agents.transcripts,
+                &session,
+                last,
+                thoughts,
+                before,
+                detail,
+                call,
+            )
+            .await
+        }
         SessionsRequest::External {
             agent,
             limit,
@@ -239,7 +314,7 @@ pub async fn serve_sessions(
                 }))
                 .await;
         }
-        SessionsRequest::FollowUsage { history } => {
+        SessionsRequest::FollowUsage { history, after } => {
             return trace
                 .stream(send_usage(
                     tx,
@@ -247,6 +322,7 @@ pub async fn serve_sessions(
                     &agents.usage,
                     &agents.bridge,
                     history,
+                    after,
                     caller,
                 ))
                 .await;
@@ -312,16 +388,7 @@ pub async fn serve_sessions(
             path,
             offset,
             len,
-        } => {
-            work_request(&agents, &root, reach::Access::Read, move |real| {
-                let root = work_folder::WorkRoot::at(&real)?;
-                Ok(match work_folder::read(&root, &path, offset, len)? {
-                    Some(chunk) => file_reply(chunk),
-                    None => SessionsReply::NoFile {},
-                })
-            })
-            .await
-        }
+        } => read_reply(&agents, &root, path, offset, len).await,
         SessionsRequest::WriteFile {
             root,
             path,
@@ -442,22 +509,7 @@ pub async fn serve_sessions(
             })
             .await
         }
-        SessionsRequest::Diff { ask } => {
-            let read = async {
-                let real = agents
-                    .reach
-                    .reachable(&ask.root, reach::Access::Diff)
-                    .await?;
-                agents.checkouts.diff(real, ask).await
-            };
-
-            match read.await {
-                Ok(diff) => SessionsReply::Diff {
-                    diff: Arc::unwrap_or_clone(diff),
-                },
-                Err(e) => failed(e),
-            }
-        }
+        SessionsRequest::Diff { ask } => diff_reply(&agents, ask).await,
         SessionsRequest::Worktrees { folder, session } => {
             let created = session
                 .as_ref()
@@ -987,6 +1039,40 @@ async fn folder_reply(
     .await
 }
 
+async fn read_reply(
+    agents: &Agents,
+    root: &str,
+    path: String,
+    offset: u64,
+    len: u32,
+) -> SessionsReply {
+    work_request(agents, root, reach::Access::Read, move |real| {
+        let root = work_folder::WorkRoot::at(&real)?;
+        Ok(match work_folder::read(&root, &path, offset, len)? {
+            Some(chunk) => file_reply(chunk),
+            None => SessionsReply::NoFile {},
+        })
+    })
+    .await
+}
+
+async fn diff_reply(agents: &Agents, ask: DiffAsk) -> SessionsReply {
+    let read = async {
+        let real = agents
+            .reach
+            .reachable(&ask.root, reach::Access::Diff)
+            .await?;
+        agents.checkouts.diff(real, ask).await
+    };
+
+    match read.await {
+        Ok(diff) => SessionsReply::Diff {
+            diff: Arc::unwrap_or_clone(diff),
+        },
+        Err(e) => failed(e),
+    }
+}
+
 /// The reply carrying a chunk of a file.
 fn file_reply(chunk: media_file::Chunk) -> SessionsReply {
     SessionsReply::File {
@@ -1048,13 +1134,16 @@ async fn send_alerts<T: Clone>(
 /// usage, reading the plans every `PLAN_EVERY` for all such streams, after
 /// each finished turn and when the caller asks, until the caller closes the
 /// stream. With `history`, also what sessions
-/// spent as the agents' logs tell it, read for all such streams together.
+/// spent as the agents' logs tell it, read for all such streams together:
+/// the sessions that changed after `after`, or without it those of the last
+/// weeks, then each one again as it changes.
 async fn send_usage(
     mut tx: LinkTx,
     mut rx: LinkRx,
     usage: &Arc<Usage>,
     bridge: &Arc<EventBridge>,
     history: bool,
+    after: Option<SpendCursor>,
     caller: EndpointId,
 ) -> Result<()> {
     let turns = usage.hub.turns.follow(caller);
@@ -1108,8 +1197,8 @@ async fn send_usage(
     });
     // When this stream last asked for a read, which runs beside it.
     let mut last_read: Option<Instant> = None;
-    // The node's one scan of the logs runs while this stream holds it. The
-    // reports so far go out at once, the later ones as the scan changes them.
+    // The node's one scan of the logs runs while this stream holds it. What
+    // the record has goes out at once, the rest as the scan changes it.
     let (_scan, mut spend) = match history {
         true => {
             let (scan, mut spend) = usage.spend.follow(bridge.log_changes().await?);
@@ -1118,7 +1207,9 @@ async fn send_usage(
         }
         false => (None, None),
     };
-    let mut told = Reports::new();
+    // A caller that keeps nothing hears of the last weeks only.
+    let recent = after.is_none();
+    let mut reported = after;
     let mut spend_primed = false;
 
     loop {
@@ -1135,21 +1226,36 @@ async fn send_usage(
                 }
                 sent = now;
             }
-            Some(now) = async {
+            Some(()) = async {
                 match spend.as_mut() {
                     Some(spend) => {
                         spend.changed().await.ok()?;
-                        Some(watched::read_and_update(spend, Clone::clone))
+                        Some(())
                     }
                     None => std::future::pending().await,
                 }
             } => {
                 let mut changed = false;
-                for (_, report) in now.iter().filter(|(of, report)| told.get(*of) != Some(*report)) {
-                    tx.send(&SessionsReply::SessionSpend { usage: report.clone() }).await?;
-                    changed = true;
+
+                loop {
+                    let spend = usage.spend.clone();
+                    let from = reported.clone();
+                    let batch = spawn_blocking(move || spend.reports(from.as_ref(), recent)).await?;
+                    let batch = batch.unwrap_or_else(|e| {
+                        log::warn!("agent usage not read; error={e:#}");
+                        Vec::new()
+                    });
+
+                    if batch.is_empty() {
+                        break;
+                    }
+
+                    for (at, report) in batch {
+                        reported = Some(at.clone());
+                        tx.send(&SessionsReply::SessionSpend { usage: report, at: Some(at) }).await?;
+                        changed = true;
+                    }
                 }
-                told = now;
 
                 if spend_primed && changed {
                     usage.hub.note_activity();
@@ -1247,7 +1353,3 @@ async fn image_reply(agents: &Agents, session: &SessionId, key: &str) -> Session
         },
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_requests.rs"]
-mod tests;

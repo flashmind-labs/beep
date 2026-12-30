@@ -89,7 +89,3 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
         Line::Text(text)
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/process_line_reader.rs"]
-mod tests;

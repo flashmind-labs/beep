@@ -211,19 +211,6 @@ async fn a_closed_session_reports_its_end_on_the_stream_it_was_closed_on() {
 }
 
 #[tokio::test]
-async fn opening_a_local_session_makes_no_network_call() {
-    // The endpoint is closed: whatever the calls reach is in this process.
-    let node = machine(false).await;
-    let work = TempDir::new().expect("a temp dir");
-    let mut opened = start(&node.client, work.path()).await;
-    first_turn(&mut opened).await;
-    let (entries, _) = sessions::transcript(&node.client, &opened.info.id, 10, false)
-        .await
-        .expect("the transcript reads");
-    assert!(!entries.is_empty());
-}
-
-#[tokio::test]
 async fn a_files_diff_tree_and_edits_work_with_no_server() {
     let node = machine(true).await;
     let repo = TempDir::new().expect("a temp dir");

@@ -15,8 +15,6 @@ use beep_proto::{
     GitHost, GitHostKind, GitItem, GitItemKind, GitReview, LabeledProjectLists, ProjectPullRequest,
     Service,
 };
-#[cfg(test)]
-use beep_proto::{GitItems, LabeledGitItems};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -333,7 +331,3 @@ pub(crate) fn merge(
 
     OpenedItems::from_found(hosts, found)
 }
-
-#[cfg(test)]
-#[path = "tests/open_items.rs"]
-mod tests;

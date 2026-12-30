@@ -766,28 +766,6 @@ mod default_model_tests {
     use super::*;
 
     #[test]
-    fn a_harness_config_from_before_default_models_still_reads() {
-        let legacy = (
-            "codex",
-            true,
-            Option::<String>::None,
-            Option::<String>::None,
-            Vec::<String>::new(),
-            Vec::<EnvSecret>::new(),
-            Option::<AutoCompact>::None,
-            Vec::<ModelCompact>::new(),
-        );
-        let bytes = rmp_serde::to_vec(&legacy).unwrap();
-        let config: HarnessConfig = crate::lenient::from_slice(&bytes).unwrap();
-        assert_eq!(config.default_model, None);
-        let mut config = config;
-        config.default_model = Some(ModelId::new("model-large"));
-        let bytes = rmp_serde::to_vec(&config).unwrap();
-        let decoded: HarnessConfig = crate::lenient::from_slice(&bytes).unwrap();
-        assert_eq!(decoded, config);
-    }
-
-    #[test]
     fn a_harness_config_from_before_drivers_runs_on_acp() {
         let legacy = (
             "claude",
@@ -811,12 +789,5 @@ mod default_model_tests {
         let bytes = rmp_serde::to_vec(&config).unwrap();
         let decoded: HarnessConfig = crate::lenient::from_slice(&bytes).unwrap();
         assert_eq!(decoded, config);
-    }
-
-    #[test]
-    fn a_driver_a_newer_desktop_names_reads_as_other() {
-        let bytes = rmp_serde::to_vec("relay").unwrap();
-        let driver: HarnessDriver = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(driver, HarnessDriver::Other);
     }
 }

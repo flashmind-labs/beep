@@ -197,7 +197,3 @@ async fn confirm(input: &mut Lines<BufReader<Stdin>>, question: &str) -> Result<
     let answer = ask(input, question).await?;
     Ok(matches!(answer.to_lowercase().as_str(), "y" | "yes"))
 }
-
-#[cfg(test)]
-#[path = "../tests/cli_report.rs"]
-mod tests;

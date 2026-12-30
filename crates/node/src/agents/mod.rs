@@ -4,6 +4,8 @@
 
 mod work_diff;
 
+#[cfg(feature = "host")]
+pub use work_diff::local_diff;
 pub use work_diff::parse_git_patch;
 
 #[cfg(feature = "host")]
@@ -14,6 +16,8 @@ pub(crate) mod child_reach;
 pub(crate) mod child_view;
 #[cfg(feature = "host")]
 pub(crate) use crate::calls;
+#[cfg(feature = "host")]
+pub(crate) mod detail;
 #[cfg(feature = "host")]
 use crate::occupancy::Occupancy;
 #[cfg(feature = "host")]
@@ -141,8 +145,6 @@ pub(crate) mod start;
 #[cfg(feature = "host")]
 pub(crate) mod timeline;
 #[cfg(feature = "host")]
-mod tool_diff;
-#[cfg(feature = "host")]
 pub(crate) mod transcripts;
 #[cfg(feature = "host")]
 pub(crate) mod uploads;
@@ -178,7 +180,7 @@ pub(crate) use reopen::{OpenSession, SavedSession};
 #[cfg(feature = "host")]
 pub use requests::serve_sessions;
 #[cfg(feature = "host")]
-pub(crate) use requests::{TRANSCRIPT_PROTOCOL, serve_transcripts, transcript_reply};
+pub(crate) use requests::{TRANSCRIPT_PROTOCOL, serve_transcripts, serve_work, transcript_reply};
 #[cfg(feature = "host")]
 pub(crate) use search::follow as follow_search;
 #[cfg(feature = "host")]
@@ -224,7 +226,7 @@ pub struct Agents {
     lsp: lsp::Pool,
     /// The CI runs this node tells, and how it reaches the hosts.
     pub(crate) ci: Arc<ci::Ci>,
-    /// What file requests may reach: the shared folders and the sessions'.
+    /// What file requests may reach: the shared folders, the sessions' and the projects'.
     pub(crate) reach: Arc<reach::Reach>,
     /// The reviews reviewers handed in, and the reviewers running.
     pub(crate) reviews: Arc<reviews::kept::Reviews>,
@@ -285,6 +287,8 @@ impl Agents {
             events.clone(),
         ));
         let sessions = Arc::new(sessions::Sessions::default());
+        let node_dir = parts.node_dir.clone();
+        let mesh = parts.mesh.clone();
         let catalog = Arc::new(catalog::Catalog::new(
             parts.kinds,
             parts.node_dir,
@@ -308,6 +312,8 @@ impl Agents {
             folders: parts.folders,
             sessions: sessions.clone(),
             occupancy: parts.occupancy.clone(),
+            mesh,
+            node_dir: node_dir.clone(),
         });
 
         let listings = Arc::new(listings::Listings {
@@ -375,7 +381,7 @@ impl Agents {
             family.clone(),
         ));
 
-        let usage = Arc::new(usage::Usage::new(catalog.clone()));
+        let usage = Arc::new(usage::Usage::new(catalog.clone(), node_dir.as_deref()));
         let alerts = Arc::<AlertHub>::default();
         let checkouts = Arc::<checkouts::Checkouts>::default();
         let starter = Arc::new(running::Starter {

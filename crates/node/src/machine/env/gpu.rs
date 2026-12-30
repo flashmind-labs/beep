@@ -161,7 +161,3 @@ fn parse_lspci(text: &str) -> Vec<GpuInfo> {
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_env_gpu.rs"]
-mod tests;

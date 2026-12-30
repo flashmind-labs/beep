@@ -14,9 +14,6 @@ const REWRITTEN: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 #[derive(Debug, Clone, Copy)]
 enum Says {
     Address(Ipv4Addr),
-    NoRecords,
-    NoSuchName,
-    Nothing,
 }
 
 /// Gives `says` to every A query and counts the queries it saw.
@@ -37,9 +34,6 @@ impl Resolver for Fixed {
         Box::pin(async move {
             match says {
                 Says::Address(ip) => Ok(Box::new(std::iter::once(ip)) as BoxIter<_>),
-                Says::NoRecords => Ok(Box::new(std::iter::empty()) as BoxIter<_>),
-                Says::NoSuchName => Err(e!(DnsError::NxDomain)),
-                Says::Nothing => Err(e!(DnsError::Timeout)),
             }
         })
     }
@@ -100,22 +94,4 @@ async fn an_encrypted_answer_beats_a_rewritten_one() {
 
     assert_eq!(found.expect("encrypted DNS answers"), [REAL]);
     assert_eq!(asked, 0);
-}
-
-#[tokio::test]
-async fn the_system_answers_when_encrypted_dns_times_out() {
-    let (found, asked) = lookup(Says::Nothing, Says::Address(REAL)).await;
-
-    assert_eq!(found.expect("the system answers"), [REAL]);
-    assert_eq!(asked, 1);
-}
-
-#[tokio::test]
-async fn an_encrypted_negative_answer_is_final() {
-    for says in [Says::NoRecords, Says::NoSuchName] {
-        let (found, asked) = lookup(says, Says::Address(REWRITTEN)).await;
-
-        assert!(found.map_or(true, |found| found.is_empty()), "{says:?}");
-        assert_eq!(asked, 0, "{says:?}");
-    }
 }

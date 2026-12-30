@@ -187,6 +187,25 @@ pub fn save_search(dir: &Path, search: &Search) -> Result<()> {
     found::forget_checkouts(dir)
 }
 
+/// Saves `search` as where the node in `dir` looks for checkouts, when `dir` has no settings
+/// yet: a host that embeds the node chooses the folder once, and the user's choice stays. No key
+/// is made: the host has its own.
+pub fn start_search(dir: &Path, name: &str, search: &Search) -> Result<()> {
+    if dir.join(SETTINGS_FILE).exists() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let settings = Settings {
+        name: name.to_owned(),
+        agents: Vec::new(),
+        files: Vec::new(),
+        port: None,
+        search: search.0.clone(),
+    };
+    write_settings(dir, &settings)
+}
+
 /// Written whole or not at all: a node with half a `node.toml` does not start.
 fn write_settings(dir: &Path, settings: &Settings) -> Result<()> {
     let text = toml::to_string(settings)?;

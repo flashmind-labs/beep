@@ -56,9 +56,15 @@ pub(crate) fn block_picture(block: &Value) -> Option<Picture> {
     })
 }
 
-/// Whether a session file's line can hold a picture, before it is parsed.
+/// Whether a session file's line can hold a picture, before it is parsed:
+/// a data URL or Claude Code's block names base64, and pi's ACP block only
+/// its type.
 pub(crate) fn has_base64(line: &[u8]) -> bool {
+    const IMAGE_BLOCK: &[u8] = br#""type":"image""#;
     line.windows(6).any(|window| window == b"base64")
+        || line
+            .windows(IMAGE_BLOCK.len())
+            .any(|window| window == IMAGE_BLOCK)
 }
 
 /// The picture `key` anywhere in `value`.

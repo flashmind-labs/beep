@@ -111,7 +111,3 @@ fn is_artifact(path: &Path) -> bool {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| KINDS.iter().any(|kind| kind.eq_ignore_ascii_case(ext)))
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_made_files.rs"]
-mod tests;

@@ -5,8 +5,8 @@ use crate::{
 };
 use beep_proto::SessionId;
 use beep_proto::node::agent::{
-    Entry, ExternalAsk, ExternalSession, HistoryCursor, LiveStatus, ModelList, SessionFolder,
-    SessionInfo, SessionPage, SessionsReply, SessionsRequest, Steer, TimelineTurn,
+    Detail, Entry, ExternalAsk, ExternalSession, HistoryCursor, LiveStatus, ModelList,
+    SessionFolder, SessionInfo, SessionPage, SessionsReply, SessionsRequest, Steer, TimelineTurn,
 };
 
 /// Every agent session on the node.
@@ -39,25 +39,32 @@ pub async fn transcript(
     last: u32,
     thoughts: bool,
 ) -> Result<(Vec<Entry>, u32), MeshError> {
-    let page = transcript_before(node, session, last, thoughts, None).await?;
+    let page = transcript_before(node, session, last, thoughts, None, Detail::Full, 0).await?;
     Ok((page.entries, page.earlier))
 }
 
 /// As `transcript`, the `last` entries before entry `before` when given. A
 /// node from before `before` answers with the last entries: an answer whose
 /// `earlier` plus entries (thoughts kept) does not end at `before` is that.
+///
+/// `call` is the hash of a call the page must hold, 0 for any: a node whose
+/// entries moved answers with the page that holds it, numbered as asked.
 pub async fn transcript_before(
     node: &PeerClient,
     session: &SessionId,
     last: u32,
     thoughts: bool,
     before: Option<u64>,
+    detail: Detail,
+    call: u32,
 ) -> Result<TranscriptPage, MeshError> {
     let request = SessionsRequest::Transcript {
         session: session.clone(),
         last,
         thoughts,
         before,
+        detail,
+        call,
     };
     query_reply!(
         once(node, request).await?,

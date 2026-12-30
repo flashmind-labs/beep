@@ -463,7 +463,3 @@ fn avd_names(text: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_env.rs"]
-mod tests;

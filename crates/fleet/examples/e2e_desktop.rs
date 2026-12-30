@@ -31,7 +31,7 @@ use beep_mesh::{
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{DiffAsk, Event, Request},
-    mesh_state::{StateValue, SyncSpec},
+    mesh_state::{Place, StateValue, SyncSpec},
     process::TaskId,
     status::{self, Report},
     terminal::{Reply as TermReply, Request as TermRequest, Size},
@@ -343,7 +343,16 @@ impl Driver {
 
                 for place in places {
                     let (name, folder) = place.split_once('=').context("name=folder")?;
-                    spec.folders.insert(self.id_of(name)?, folder.to_owned());
+                    let machine = self.id_of(name)?;
+                    // A node acts on a sync record only where it has a checkout.
+                    let place = Place {
+                        folder: folder.to_owned(),
+                        imported_ms: 1,
+                        fork: None,
+                    };
+                    let key = Key::Project(format!("{project}/{machine}"));
+                    self.mesh.set(key, Some(place.to_bytes()?)).await?;
+                    spec.folders.insert(machine, folder.to_owned());
                 }
 
                 self.mesh

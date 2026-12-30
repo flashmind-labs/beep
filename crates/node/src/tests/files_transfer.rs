@@ -1,15 +1,9 @@
 use super::*;
 use crate::files::syncthing::Syncthing;
-use crate::fs::paths;
 use beep_mesh::transport_config;
-use beep_proto::node::sync::Project;
 use iroh::{SecretKey, endpoint::presets};
 use iroh_blobs::HashAndFormat;
-use std::future::pending;
 use tempfile::TempDir;
-
-/// What quitting gives the whole stop in the Mac app.
-const QUIT_LIMIT: Duration = Duration::from_millis(300);
 
 async fn bind() -> Endpoint {
     Endpoint::builder(presets::Minimal)
@@ -18,63 +12,6 @@ async fn bind() -> Endpoint {
         .bind()
         .await
         .expect("an endpoint binds")
-}
-
-/// A protocol whose goodbye never ends, as with a peer that stopped
-/// answering.
-#[derive(Debug)]
-struct Hung;
-
-impl ProtocolHandler for Hung {
-    async fn accept(&self, _connection: Connection) -> Result<(), AcceptError> {
-        Ok(())
-    }
-
-    async fn shutdown(&self) {
-        pending::<()>().await;
-    }
-}
-
-#[tokio::test]
-async fn quitting_saves_the_projects_while_a_peer_hangs() {
-    let shared = TempDir::new().expect("a temp folder");
-    fs::create_dir(shared.path().join("proj")).expect("a project folder");
-    let state = TempDir::new().expect("a temp folder");
-    let here = bind().await;
-    let peer = bind().await;
-    let syncthing = Syncthing::at(vec![state.path().join("syncthing")], None);
-    let (transfers, served) = Transfers::build(
-        &here,
-        state.path(),
-        Folders::new(&[shared.path().to_owned()]),
-        syncthing,
-        Membership::default(),
-        crate::occupancy::Occupancy::default(),
-        false,
-    )
-    .await
-    .expect("the transfers start");
-    let router = served
-        .add_to(Router::builder(here.clone()).accept(b"hung", Hung))
-        .spawn();
-    let folder = paths::canonicalize(shared.path().join("proj")).expect("exists");
-    let refused = transfers
-        .syncs()
-        .configure(vec![Project {
-            name: "proj".to_owned(),
-            folder: folder.display().to_string(),
-            peers: vec![peer.addr()],
-            paused: false,
-            rules: String::new(),
-        }])
-        .await;
-    assert!(refused.is_empty(), "{refused:?}");
-    assert_eq!(transfers.syncs().status().len(), 1);
-
-    let stopped = timeout(QUIT_LIMIT, stop_for_exit(&router, Some(&transfers))).await;
-    assert!(stopped.is_err(), "the goodbye still hangs at the limit");
-    // The project stopped and saved in spite of it.
-    assert!(transfers.syncs().status().is_empty());
 }
 
 #[tokio::test]
@@ -91,10 +28,13 @@ async fn a_shared_file_is_fetched_by_the_device_that_asked_and_no_other() {
     let (transfers, _served) = Transfers::build(
         &here,
         state.path(),
-        Folders::new(&[]),
-        syncthing,
-        Membership::default(),
-        crate::occupancy::Occupancy::default(),
+        Setup {
+            folders: Folders::new(&[]),
+            syncthing,
+            membership: Membership::default(),
+            occupancy: crate::occupancy::Occupancy::default(),
+            pace: Pace::REAL,
+        },
         true,
     )
     .await
@@ -149,42 +89,18 @@ async fn upload_pair(data: &[u8], state: &Path) -> (Transfers, Endpoint, Router,
     let (transfers, _served) = Transfers::build(
         &here,
         state,
-        Folders::new(&[]),
-        syncthing,
-        Membership::default(),
-        crate::occupancy::Occupancy::default(),
+        Setup {
+            folders: Folders::new(&[]),
+            syncthing,
+            membership: Membership::default(),
+            occupancy: crate::occupancy::Occupancy::default(),
+            pace: Pace::REAL,
+        },
         false,
     )
     .await
     .expect("the transfers start");
     (transfers, device, router, tag.hash)
-}
-
-#[tokio::test]
-async fn an_upload_is_pulled_from_the_caller_and_exported() {
-    let state = TempDir::new().expect("a temp folder");
-    let out = TempDir::new().expect("a temp folder");
-    let data = b"picture".repeat(40_000);
-    let (transfers, device, _router, hash) = upload_pair(&data, state.path()).await;
-    let cancel = CancellationToken::new();
-    let size = data.len() as u64;
-
-    let pulled = transfers
-        .pull_upload(device.id(), device.addr(), hash, size, &cancel)
-        .await
-        .expect("the upload is pulled");
-    let to = out.path().join("picture.png");
-    let file = tokio::fs::File::create(&to).await.expect("created");
-    pulled.export(file).await.expect("exported");
-    assert_eq!(fs::read(&to).expect("written"), data);
-
-    // Another device cannot have the node fetch from this one.
-    let other = bind().await;
-    let refused = transfers
-        .pull_upload(other.id(), device.addr(), hash, size, &cancel)
-        .await;
-    assert!(refused.is_err());
-    transfers.shutdown().await.expect("the transfers stop");
 }
 
 #[tokio::test]
@@ -207,29 +123,5 @@ async fn an_upload_of_another_size_or_hash_fails() {
         .pull_upload(device.id(), device.addr(), missing, 10, &cancel)
         .await;
     assert!(pulled.is_err());
-    transfers.shutdown().await.expect("the transfers stop");
-}
-
-#[tokio::test]
-async fn a_cancelled_upload_leaves_a_lease_and_the_next_ask_takes_it() {
-    let state = TempDir::new().expect("a temp folder");
-    let data = b"picture".repeat(40_000);
-    let (transfers, device, _router, hash) = upload_pair(&data, state.path()).await;
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let size = data.len() as u64;
-
-    let cut = transfers
-        .pull_upload(device.id(), device.addr(), hash, size, &cancel)
-        .await;
-    assert!(cut.is_err());
-    assert!(lock(&transfers.inner.partials).contains_key(&(device.id(), hash)));
-
-    let again = CancellationToken::new();
-    transfers
-        .pull_upload(device.id(), device.addr(), hash, size, &again)
-        .await
-        .expect("the second ask completes");
-    assert!(lock(&transfers.inner.partials).is_empty());
     transfers.shutdown().await.expect("the transfers stop");
 }

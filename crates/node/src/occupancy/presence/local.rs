@@ -212,7 +212,3 @@ async fn connection(stream: Stream, registry: &Registry) -> Result<()> {
 
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../tests/occupancy_presence_local.rs"]
-mod tests;

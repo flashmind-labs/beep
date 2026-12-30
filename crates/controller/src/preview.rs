@@ -306,6 +306,7 @@ fn preview_cell(
         subscription,
         cost_usd,
         tokens,
+        hours: Vec::new(),
     }
 }
 

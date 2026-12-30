@@ -336,6 +336,7 @@ fn a_transcript_grows_by_patches_and_older_pages() {
                     text: " it".into(),
                 },
             ],
+            fields: Vec::new(),
         })
         .expect("a patch");
     assert_eq!(touched, 5);
@@ -358,6 +359,7 @@ fn a_transcript_grows_by_patches_and_older_pages() {
         source: None,
         cursor: cursor(9),
         ops: Vec::new(),
+        fields: Vec::new(),
     };
     assert!(held.patch(wrong).is_err());
 }

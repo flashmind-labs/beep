@@ -1,27 +1,28 @@
 //! One pass over the logs: lists them, reads what each JSONL log gained
-//! since the last pass, and reads a database again when it changed. Every
-//! pass is bounded in files and bytes; what is left waits for the next.
+//! since the last pass, and reads a database again when it changed. A pass
+//! reads a bounded number of log files and bytes and says when some are left.
 
 use super::{
     Line, agy,
     billing::{AccountFiles, Accounts},
     claude, codex, databases,
-    ledger::{Database, Ledger, LogFile, Part, Stamp},
+    ledger::{Database, LogFile, Stamp},
     pi,
+    store::{Source, Write},
 };
 use crate::logs::found::{
     self, Agent, LogRoots, codex::is_rollout, is_jsonl, wal_path, walk_files,
 };
-use beep_proto::SessionId;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashMap},
+    ffi::OsStr,
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
-/// The most log files listed.
+/// The most log files, and the most databases of one agent, listed.
 const MAX_LISTED: usize = 20_000;
 /// The most log files read in one pass.
 const MAX_FILES: usize = 200;
@@ -29,8 +30,6 @@ const MAX_FILES: usize = 200;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// The longest line parsed; a longer one, a tool's output, is skipped.
 const MAX_LINE: u64 = 16 * 1024 * 1024;
-/// The most flsh databases looked at.
-const MAX_DATABASES: usize = 300;
 
 /// Where each agent's logs are.
 #[derive(Debug, Clone, Default)]
@@ -82,80 +81,189 @@ struct Listed {
     stamp: Stamp,
 }
 
-fn retain_paths<V>(map: &mut BTreeMap<PathBuf, V>, keep: &HashSet<&Path>, changed: &mut bool) {
-    let before = map.len();
-    map.retain(|path, _| keep.contains(path.as_path()));
-    *changed |= map.len() != before;
+/// What a pass left to do.
+#[derive(Debug, Default)]
+pub(crate) struct Pass {
+    /// Logs are still unread: another pass goes on without waiting for a
+    /// change.
+    pub(crate) more: bool,
+    /// A listing hit its bound, so some files are never read.
+    pub(crate) truncated: bool,
 }
 
-/// Keeps what was read of a Codex log that moved to the archive, so it is not read, and counted,
-/// from its start again.
-fn follow_archived(ledger: &mut Ledger, listed: &[Listed]) {
-    let archived = listed.iter().filter(|log| {
-        log.agent == Agent::Codex && log.path.parent().is_some_and(|dir| dir.ends_with(ARCHIVED))
-    });
+/// What changed since `sources` were read, as writes to the store.
+pub(crate) fn pass(mut sources: BTreeMap<PathBuf, Source>, roots: &Roots) -> (Vec<Write>, Pass) {
+    let accounts = &mut Accounts::read(&roots.accounts);
+    let mut done = Pass::default();
+    let mut writes = Vec::new();
+    let listed = list_logs(roots, &mut done);
+    let databases = list_databases(roots, &mut done);
+    let logs = listed.iter().map(|log| (log.agent, log.path.as_path()));
+    let whole = databases
+        .iter()
+        .map(|(agent, path)| (*agent, path.as_path()));
+    let mut moved = follow_moved(&mut sources, logs.chain(whole));
+    let mut changed: Vec<(Listed, LogFile)> = Vec::new();
 
-    for log in archived {
-        if ledger.logs.contains_key(&log.path) {
+    for log in listed {
+        let mut entry = match sources.get(&log.path) {
+            Some(source) => match saved::<LogFile>(&log.path, source) {
+                Some(entry) => entry,
+                None => continue,
+            },
+            None => LogFile::new(log.agent),
+        };
+
+        if entry.stamp == log.stamp {
             continue;
         }
 
-        let before = ledger
-            .logs
-            .keys()
-            .find(|path| path.file_name() == log.path.file_name())
-            .cloned();
-        if let Some(read) = before.and_then(|path| ledger.logs.remove(&path)) {
-            ledger.logs.insert(log.path.clone(), read);
-            ledger.changed = true;
+        // Refiled in another folder, which is written on its every line: how
+        // far it was read says nothing now. One another machine counted stays
+        // as it is, and any other is read as a new log.
+        if let Some(from) = moved.remove(&log.path) {
+            if entry.arrived {
+                entry.stamp = log.stamp;
+                entry.read = log.stamp.len;
+                writes.push(Write::Moved {
+                    from,
+                    to: log.path.clone(),
+                });
+                writes.push(Write::Log {
+                    path: log.path,
+                    agent: log.agent,
+                    log: entry,
+                    rewritten: false,
+                });
+                continue;
+            }
+
+            writes.push(Write::Dropped { path: from });
+            entry = LogFile::new(log.agent);
         }
+
+        changed.push((log, entry));
     }
-}
 
-/// Reads what changed, logs written since `since` (Unix seconds) only.
-pub(crate) fn pass(ledger: &mut Ledger, roots: &Roots, since: u64) {
-    let accounts = &mut Accounts::read(&roots.accounts);
-    let mut listed = list_logs(roots, since);
-    follow_archived(ledger, &listed);
-    let paths: HashSet<&Path> = listed.iter().map(|log| log.path.as_path()).collect();
-    retain_paths(&mut ledger.logs, &paths, &mut ledger.changed);
-    listed.retain(|log| ledger.logs.get(&log.path).map(|read| read.stamp) != Some(log.stamp));
-    listed.sort_by_key(|log| Reverse(log.stamp.modified_ns));
+    writes.extend(
+        moved
+            .into_iter()
+            .map(|(to, from)| Write::Moved { from, to }),
+    );
+    changed.sort_by_key(|(log, _)| Reverse(log.stamp.modified_ns));
     let mut budget = MAX_BYTES;
+    let mut files = 0;
 
-    for log in listed.into_iter().take(MAX_FILES) {
-        if budget == 0 {
+    for (log, mut entry) in changed {
+        if files == MAX_FILES || budget == 0 {
+            done.more = true;
             break;
         }
 
-        let entry = ledger
-            .logs
-            .entry(log.path.clone())
-            .or_insert_with(|| LogFile::new(log.agent));
-        match read_log(entry, &log, &mut budget, accounts) {
-            Ok(touched) => {
-                ledger.changed = true;
-
-                for session in touched {
-                    ledger.touch(log.agent, session);
-                }
+        // One that cannot be read takes none of the pass, so it never keeps
+        // the others waiting.
+        match read_log(&mut entry, &log, &mut budget, accounts) {
+            Ok(rewritten) => {
+                files += 1;
+                writes.push(Write::Log {
+                    path: log.path,
+                    agent: log.agent,
+                    log: entry,
+                    rewritten,
+                });
             }
             Err(e) => log::debug!("agent log not read; path={} error={e}", log.path.display()),
         }
     }
 
-    read_databases(ledger, roots, since, accounts);
+    done.more |= budget == 0;
+    read_databases(&sources, databases, accounts, &mut writes);
+    (writes, done)
 }
 
-/// Every log of every agent written since `since`.
-fn list_logs(roots: &Roots, since: u64) -> Vec<Listed> {
+/// The state saved of the source at `path`.
+fn saved<T: serde::de::DeserializeOwned>(path: &Path, source: &Source) -> Option<T> {
+    serde_json::from_str(&source.state)
+        .inspect_err(|e| {
+            log::warn!(
+                "agent log state not read; path={} error={e}",
+                path.display()
+            )
+        })
+        .ok()
+}
+
+/// Whether the name of the file at `path` is its session's alone.
+fn names_session(agent: Agent, path: &Path) -> bool {
+    match agent {
+        Agent::Claude | Agent::Codex | Agent::Agy => true,
+        Agent::Flsh => is_jsonl(path),
+        // A subagent's run is always `session.jsonl`.
+        Agent::Pi => path.file_name() != Some(OsStr::new("session.jsonl")),
+        Agent::OpenCode => false,
+    }
+}
+
+/// Keeps what was read of a file that moved, such as a log Codex archived,
+/// so it is not read, and counted, from its start again. Where each came
+/// from, by its path now.
+fn follow_moved<'a>(
+    sources: &mut BTreeMap<PathBuf, Source>,
+    listed: impl Iterator<Item = (Agent, &'a Path)>,
+) -> BTreeMap<PathBuf, PathBuf> {
+    let new: Vec<(Agent, &Path)> = listed
+        .filter(|(agent, path)| names_session(*agent, path) && !sources.contains_key(*path))
+        .collect();
+
+    if new.is_empty() {
+        return BTreeMap::new();
+    }
+
+    let mut named: HashMap<(Agent, &OsStr), Vec<&Path>> = HashMap::new();
+
+    for (path, source) in sources.iter() {
+        if let Some(name) = path.file_name() {
+            named.entry((source.agent, name)).or_default().push(path);
+        }
+    }
+
+    let mut moves = Vec::new();
+
+    for (agent, path) in new {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+
+        if let Some(before) = named.get_mut(&(agent, name))
+            && let Some(at) = before
+                .iter()
+                .position(|path| matches!(path.try_exists(), Ok(false)))
+        {
+            moves.push((before.remove(at).to_owned(), path.to_owned()));
+        }
+    }
+
+    let mut moved = BTreeMap::new();
+
+    for (from, to) in moves {
+        if let Some(source) = sources.remove(&from) {
+            sources.insert(to.clone(), source);
+            moved.insert(to, from);
+        }
+    }
+
+    moved
+}
+
+/// Every log of every agent.
+fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
     let mut out = Vec::new();
 
     if let Some(root) = &roots.claude {
         // `<project>/<session>.jsonl`, and a subagent's in
         // `<project>/<session>/subagents/`.
         for project in subfolders(root) {
-            collect(Agent::Claude, &project, 0, &is_jsonl, since, &mut out);
+            collect(Agent::Claude, &project, 0, &is_jsonl, &mut out);
 
             for session in subfolders(&project) {
                 collect(
@@ -163,22 +271,27 @@ fn list_logs(roots: &Roots, since: u64) -> Vec<Listed> {
                     &session.join("subagents"),
                     0,
                     &is_jsonl,
-                    since,
                     &mut out,
                 );
             }
         }
     }
 
+    let claude = out.len();
+
     if let Some(root) = &roots.codex {
-        collect(Agent::Codex, root, 3, &is_rollout, since, &mut out);
+        let mut logs = Vec::new();
+        collect(Agent::Codex, root, 3, &is_rollout, &mut logs);
         // Codex moves a session it archives out of `sessions`, flat.
         let archived = root.with_file_name(ARCHIVED);
-        collect(Agent::Codex, &archived, 0, &is_rollout, since, &mut out);
+        collect(Agent::Codex, &archived, 0, &is_rollout, &mut logs);
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
     }
 
     if let Some(root) = &roots.pi {
-        collect(Agent::Pi, root, 1, &is_jsonl, since, &mut out);
+        let mut logs = Vec::new();
+        collect(Agent::Pi, root, 1, &is_jsonl, &mut logs);
 
         // A session's subagents: `<time>_<id>/forks/<child>.jsonl` and
         // `<time>_<id>/<run>/run-<n>/session.jsonl`.
@@ -187,11 +300,15 @@ fn list_logs(roots: &Roots, since: u64) -> Vec<Listed> {
             .flat_map(|project| subfolders(project))
         {
             for depth in 1..=2 {
-                collect(Agent::Pi, &session, depth, &is_jsonl, since, &mut out);
+                collect(Agent::Pi, &session, depth, &is_jsonl, &mut logs);
             }
         }
+
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
     }
 
+    done.truncated |= claude >= MAX_LISTED;
     out
 }
 
@@ -206,22 +323,21 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The files under `dir`, `depth` folders down, that `wanted` takes and
-/// that were written since `since`.
+/// The files under `dir`, `depth` folders down, that `wanted` takes.
 fn collect(
     agent: Agent,
     dir: &Path,
     depth: usize,
     wanted: &dyn Fn(&Path) -> bool,
-    since: u64,
     out: &mut Vec<Listed>,
 ) {
     walk_files(dir, depth, wanted, &mut |_, path| {
         if out.len() >= MAX_LISTED {
             return false;
         }
-        if let Ok(stamp) = Stamp::of(&path)
-            && stamp.modified_ns / 1_000_000_000 >= u128::from(since)
+        // The store keeps paths as text.
+        if path.to_str().is_some()
+            && let Ok(stamp) = Stamp::of(&path)
         {
             out.push(Listed { agent, path, stamp });
         }
@@ -230,18 +346,18 @@ fn collect(
 }
 
 /// Reads what `log` gained since `entry` last read it, at most `budget`
-/// bytes, which it takes down. The sessions it added to.
+/// bytes, which it takes down. Whether it was rewritten and read again from
+/// its start.
 fn read_log(
     entry: &mut LogFile,
     log: &Listed,
     budget: &mut u64,
     accounts: &mut Accounts,
-) -> io::Result<BTreeSet<SessionId>> {
-    let mut touched = BTreeSet::new();
+) -> io::Result<bool> {
+    // Rewritten shorter: read it again from the start.
+    let rewritten = log.stamp.len < entry.read;
 
-    if log.stamp.len < entry.read {
-        // Rewritten shorter: read it again from the start.
-        touched.extend(entry.parts.keys().cloned());
+    if rewritten {
         *entry = LogFile::new(log.agent);
     }
 
@@ -253,7 +369,7 @@ fn read_log(
     loop {
         if *budget == 0 {
             // The rest waits; the stamp stays, so the next pass goes on.
-            return Ok(touched);
+            return Ok(rewritten);
         }
 
         line.clear();
@@ -287,15 +403,13 @@ fn read_log(
             continue;
         };
 
-        if let Some(parsed) = parse(log.agent, text)
-            && let Some(session) = entry.take(parsed, accounts)
-        {
-            touched.insert(session);
+        if let Some(parsed) = parse(log.agent, text) {
+            entry.take(parsed, accounts);
         }
     }
 
     entry.stamp = log.stamp;
-    Ok(touched)
+    Ok(rewritten)
 }
 
 /// What the log at `path` says of its session, with none of what it spent:
@@ -351,10 +465,9 @@ fn parse(agent: Agent, text: &str) -> Option<Line> {
 }
 
 /// The databases of OpenCode and flsh, and flsh's session files and
-/// Antigravity's conversations written since `since`, each read whole like
-/// a database. A database flsh has imported into session files is left
-/// out, so nothing counts twice.
-fn list_databases(roots: &Roots, since: u64) -> Vec<(Agent, PathBuf)> {
+/// Antigravity's conversations, each read whole like a database. A database
+/// flsh has imported into session files is left out, so nothing counts twice.
+fn list_databases(roots: &Roots, done: &mut Pass) -> Vec<(Agent, PathBuf)> {
     let mut out: Vec<(Agent, PathBuf)> = Vec::new();
 
     if let Some(root) = &roots.opencode {
@@ -366,13 +479,12 @@ fn list_databases(roots: &Roots, since: u64) -> Vec<(Agent, PathBuf)> {
     }
 
     if let Some(root) = &roots.flsh {
-        out.extend(
-            found::flsh::databases(root)
-                .take(MAX_DATABASES)
-                .map(|path| (Agent::Flsh, path)),
-        );
+        let databases: Vec<PathBuf> = found::flsh::databases(root).take(MAX_LISTED).collect();
+        done.truncated |= databases.len() >= MAX_LISTED;
+        out.extend(databases.into_iter().map(|path| (Agent::Flsh, path)));
         let mut files = Vec::new();
-        collect(Agent::Flsh, root, 1, &is_jsonl, since, &mut files);
+        collect(Agent::Flsh, root, 1, &is_jsonl, &mut files);
+        done.truncated |= files.len() >= MAX_LISTED;
         out.extend(files.into_iter().map(|file| (Agent::Flsh, file.path)));
     }
 
@@ -383,9 +495,9 @@ fn list_databases(roots: &Roots, since: u64) -> Vec<(Agent, PathBuf)> {
             root,
             0,
             &found::agy::is_conversation,
-            since,
             &mut files,
         );
+        done.truncated |= files.len() >= MAX_LISTED;
         out.extend(files.into_iter().map(|file| (Agent::Agy, file.path)));
     }
 
@@ -405,20 +517,30 @@ fn database_stamp(path: &Path) -> io::Result<Stamp> {
     })
 }
 
-/// Reads each database that changed again, whole from `since`.
-fn read_databases(ledger: &mut Ledger, roots: &Roots, since: u64, accounts: &mut Accounts) {
-    let listed = list_databases(roots, since);
-    let paths: HashSet<&Path> = listed.iter().map(|(_, path)| path.as_path()).collect();
-    retain_paths(&mut ledger.databases, &paths, &mut ledger.changed);
-    for (agent, path) in &listed {
-        let Ok(stamp) = database_stamp(path) else {
+/// Reads each of `databases` that changed again, whole.
+fn read_databases(
+    sources: &BTreeMap<PathBuf, Source>,
+    databases: Vec<(Agent, PathBuf)>,
+    accounts: &mut Accounts,
+    writes: &mut Vec<Write>,
+) {
+    // flsh imported it into session files, which are read: the marker says
+    // so, not the bounded listing.
+    let imported = sources.iter().filter(|(path, source)| {
+        source.agent == Agent::Flsh
+            && path.file_name() == Some(OsStr::new("sessions.db"))
+            && path.with_file_name(".sqlite-imported").exists()
+    });
+    writes.extend(imported.map(|(path, _)| Write::Dropped { path: path.clone() }));
+
+    for (agent, path) in databases {
+        let Ok(stamp) = database_stamp(&path) else {
             continue;
         };
 
-        let flsh_file = *agent == Agent::Flsh && is_jsonl(path);
-        let billed = path.with_extension("openrouter.json");
+        let flsh_file = agent == Agent::Flsh && is_jsonl(&path);
         let billed_stamp = if flsh_file {
-            match Stamp::of(&billed) {
+            match Stamp::of(&path.with_extension("openrouter.json")) {
                 Ok(stamp) => Some(stamp),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(_) => continue,
@@ -426,64 +548,53 @@ fn read_databases(ledger: &mut Ledger, roots: &Roots, since: u64, accounts: &mut
         } else {
             None
         };
-        let previous = ledger.databases.get(path);
-        if previous.is_some_and(|read| {
-            read.stamp == stamp
-                && read.billed_stamp == billed_stamp
-                && (*agent != Agent::Flsh || read.separates_historical_usage)
-        }) {
-            continue;
-        }
+        let previous = match sources.get(&path) {
+            Some(source) => match saved::<Database>(&path, source) {
+                Some(previous) => {
+                    if previous.stamp == stamp && previous.billed_stamp == billed_stamp {
+                        continue;
+                    }
+
+                    previous
+                }
+                None => continue,
+            },
+            None => Database::default(),
+        };
 
         let read = match agent {
-            Agent::OpenCode => {
-                databases::opencode(path, since, accounts).map_err(|e| e.to_string())
-            }
+            Agent::OpenCode => databases::opencode(&path, accounts).map_err(|e| e.to_string()),
             Agent::Agy => {
-                let skipped = previous.map_or(0, |entry| entry.skipped);
-                agy::conversation(path, since, skipped, accounts).map_err(|e| e.to_string())
+                agy::conversation(&path, previous.skipped, accounts).map_err(|e| e.to_string())
             }
-            _ if flsh_file => {
-                let counted = previous.and_then(|entry| entry.counted.as_ref());
-                databases::flsh_file(path, counted, accounts).map_err(|e| e.to_string())
-            }
-            _ => databases::flsh(path, since, accounts).map_err(|e| e.to_string()),
+            _ if flsh_file => databases::flsh_file(&path, previous.counted.as_ref(), accounts)
+                .map_err(|e| e.to_string()),
+            _ => databases::flsh(&path, accounts).map_err(|e| e.to_string()),
         };
-        let entry = ledger.databases.entry(path.clone()).or_insert(Database {
-            agent: Some(*agent),
-            ..Database::default()
-        });
-        ledger.changed = true;
 
         match read {
-            Ok(parts) => {
-                // Only now: a database that was locked is read on the next pass.
-                entry.stamp = stamp;
-                entry.billed_stamp = billed_stamp;
-                entry.separates_historical_usage = *agent == Agent::Flsh;
-                let changed = changed_sessions(&entry.parts, &parts);
-                entry.parts = parts;
-
-                for session in changed {
-                    ledger.touch(*agent, session);
+            // Only now: a database that was locked is read on the next pass.
+            Ok(mut parts) => {
+                // What it spent here before it left and came back.
+                for (session, part) in &mut parts {
+                    if let Some(earlier) = previous.earlier.get(session) {
+                        part.absorb(earlier);
+                    }
                 }
+
+                writes.push(Write::Database {
+                    path,
+                    agent,
+                    database: Database {
+                        agent: Some(agent),
+                        stamp,
+                        billed_stamp,
+                        ..previous
+                    },
+                    parts,
+                });
             }
             Err(e) => log::debug!("agent database not read; path={} error={e}", path.display()),
         }
     }
-}
-
-/// The sessions whose parts differ between `before` and `after`.
-fn changed_sessions(
-    before: &BTreeMap<SessionId, Part>,
-    after: &BTreeMap<SessionId, Part>,
-) -> Vec<SessionId> {
-    before
-        .keys()
-        .chain(after.keys())
-        .filter(|session| before.get(*session) != after.get(*session))
-        .cloned()
-        .collect::<BTreeSet<SessionId>>()
-        .into_iter()
-        .collect()
 }

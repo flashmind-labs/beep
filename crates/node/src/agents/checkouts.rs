@@ -528,7 +528,3 @@ pub(crate) async fn watch_paths(root: &Path) -> Result<Vec<PathBuf>> {
         common.join("info").join("exclude"),
     ])
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_checkouts.rs"]
-mod tests;

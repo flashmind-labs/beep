@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail};
 use beep_proto::node::{
     LinkRx, LinkTx,
     agent::{
-        Entry, EntryKind, EntryPatch, FollowControl, FollowSession, SessionCursor, SessionPatch,
-        SessionSnapshot, SessionSource, SessionUpdate, Status,
+        Detail, Entry, EntryKind, EntryPatch, FollowControl, FollowSession, SessionCursor,
+        SessionPatch, SessionSnapshot, SessionSource, SessionUpdate, Status,
     },
 };
 use beep_proto::watched;
@@ -53,9 +53,12 @@ const COALESCE_LIVE: Duration = Duration::from_millis(40);
 const COALESCE_FILE: Duration = Duration::from_millis(200);
 const COALESCE_BACKGROUND: Duration = Duration::from_secs(1);
 
+mod fields;
 pub(super) mod observers;
+mod sent;
 pub(super) mod sources;
 pub(crate) use observers::Sources;
+use sent::{Kept, Sent, entry_hash};
 
 pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -> Result<()> {
     let request: FollowSession = timeout(WRITE_WAIT, rx.recv())
@@ -64,6 +67,7 @@ pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -
     let reader = Reader::new();
     let started = Instant::now();
     let (shown_tx, shown_rx) = tokio::sync::watch::channel(!request.patches || request.shown);
+    let (open_tx, open_rx) = tokio::sync::watch::channel(Vec::new());
     let client_rx = async {
         if !request.patches {
             return match rx.recv::<serde_json::Value>().await {
@@ -82,6 +86,16 @@ pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -
                         changed
                     });
                 }
+                // A `Full` reader gets every entry whole, so has nothing to open.
+                Ok(Some(FollowControl::Open(open))) => {
+                    if request.detail > Detail::Full {
+                        open_tx.send_if_modified(|current| {
+                            let changed = *current != open;
+                            *current = open;
+                            changed
+                        });
+                    }
+                }
                 Ok(None) => return FollowEnd::ClientFinished,
                 Err(error) => return FollowEnd::ClientReadFailed(error),
             }
@@ -89,7 +103,7 @@ pub async fn serve_follow(mut tx: LinkTx, mut rx: LinkRx, agents: Arc<Agents>) -
     };
     // Dropping the reader cancels reads and writes too, including a blocked write.
     let end = tokio::select! {
-        result = follow(&mut tx, &agents, &request, &reader, shown_rx) => result,
+        result = follow(&mut tx, &agents, &request, &reader, shown_rx, open_rx) => result,
         reason = client_rx => Ok(reason),
     };
     let reason = end.as_ref().map_or("server_error", AsRef::as_ref);
@@ -133,7 +147,9 @@ async fn follow(
     request: &FollowSession,
     reader: &Reader,
     mut shown_rx: tokio::sync::watch::Receiver<bool>,
+    mut open_rx: tokio::sync::watch::Receiver<Vec<u64>>,
 ) -> Result<FollowEnd> {
+    let mut sent = (request.detail > Detail::Full).then(Sent::default);
     let mut presence = agents.occupancy.presence().subscribe();
     let mut events = agents.events.subscribe();
     let children_topic = beep_proto::node::events::Topic::keyed("agent-children", &request.session);
@@ -238,8 +254,9 @@ async fn follow(
 
         let prior = reader.take();
         let requested = request.clone();
+        let open = watched::read_and_update(&mut open_rx, |open| open.clone());
         let encoding = Instant::now();
-        let (window, update, changed) = spawn_blocking(move || {
+        let (window, updates, state) = spawn_blocking(move || {
             if tail_only {
                 extend_from_cached(&mut snapshot, prior.as_ref(), RETAINED_ENTRIES);
             }
@@ -247,12 +264,27 @@ async fn follow(
                 .as_ref()
                 .map(|prior| (prior.cursor.clone(), prior.source.clone()));
             let (window, update) = next_update(snapshot, prior, &requested)?;
-            let changed = held
-                .is_none_or(|(cursor, source)| cursor != window.cursor || source != window.source);
-            Ok::<_, anyhow::Error>((window, update, changed))
+            let updates = match &mut sent {
+                Some(sent) => {
+                    let update = sent.rewrite(update, window.kept(), requested.detail, &open)?;
+                    let owed = match &update {
+                        Some(update) => sent.owed(update, window.kept(), requested.detail)?,
+                        None => None,
+                    };
+                    update.into_iter().chain(owed).collect()
+                }
+                None => Vec::from_iter(
+                    held.is_none_or(|(cursor, source)| {
+                        cursor != window.cursor || source != window.source
+                    })
+                    .then_some(update),
+                ),
+            };
+            Ok::<_, anyhow::Error>((window, updates, sent))
         })
         .await
         .context("preparing transcript update")??;
+        sent = state;
         transcript_stage("encode", encoding.into_std());
         let deadline = match &window.source {
             SessionSource::External(session) => observers::recent_deadline(session),
@@ -262,7 +294,7 @@ async fn follow(
         held_next = Some(window.cursor.next);
         reader.keep(window);
 
-        if changed {
+        for update in updates {
             let sending = Instant::now();
             send(tx, &update).await?;
             transcript_stage("send", sending.into_std());
@@ -309,6 +341,9 @@ async fn follow(
                     stale.store(true, Ordering::Release);
                 },
                 changed = changes.recv() => if changed.is_none() { return Ok(FollowEnd::FileWatchClosed); },
+                changed = open_rx.changed() => {
+                    if changed.is_err() { return Ok(FollowEnd::ClientFinished); }
+                },
                 _ = async {
                     match &exit {
                         Some(exit) => exit.wait().await,
@@ -493,6 +528,15 @@ impl Window {
         self.starts.get(index).copied().unwrap_or(self.wire.len())
     }
 
+    fn kept(&self) -> Kept<'_> {
+        Kept {
+            earlier: self.earlier,
+            entries: &self.entries,
+            cursor: &self.cursor,
+            source: &self.source,
+        }
+    }
+
     fn entry_at(&self, position: u64) -> Option<&Entry> {
         let index = usize::try_from(position.checked_sub(self.earlier)?).ok()?;
         self.entries.get(index)
@@ -547,15 +591,9 @@ impl Window {
             cursor: self.cursor.clone(),
             resumed,
             controls,
+            detail: Detail::Full,
         }
     }
-}
-
-fn entry_hash(bytes: &[u8]) -> u64 {
-    let digest = blake3::hash(bytes);
-    let mut prefix = [0u8; 8];
-    prefix.copy_from_slice(&digest.as_bytes()[..8]);
-    u64::from_le_bytes(prefix)
 }
 
 fn append_text_suffix<'a>(old: &Entry, new: &'a Entry) -> Option<&'a str> {
@@ -563,6 +601,7 @@ fn append_text_suffix<'a>(old: &Entry, new: &'a Entry) -> Option<&'a str> {
         && old.ms == new.ms
         && old.tool == new.tool
         && old.sent_at == new.sent_at
+        && old.fold == new.fold
         && new.text.len() > old.text.len())
     .then(|| new.text.strip_prefix(&old.text))
     .flatten()
@@ -795,7 +834,6 @@ fn next_update(
     request: &FollowSession,
 ) -> Result<(Window, SessionUpdate)> {
     let (mut window, unchanged) = retain(snapshot, previous.as_mut())?;
-    let initial_start = initial_start(&window.entries, window.earlier, request.last);
 
     if let Some(prev) = previous {
         let held = prev.cursor.clone();
@@ -826,6 +864,7 @@ fn next_update(
                         source,
                         cursor: window.cursor.clone(),
                         ops: Vec::new(),
+                        fields: Vec::new(),
                     };
                     return Ok((window, SessionUpdate::Patch(Box::new(patch))));
                 }
@@ -882,6 +921,7 @@ fn next_update(
                     source,
                     cursor: window.cursor.clone(),
                     ops,
+                    fields: Vec::new(),
                 };
                 return Ok((window, SessionUpdate::Patch(Box::new(patch))));
             }
@@ -916,7 +956,13 @@ fn next_update(
         }
     }
 
-    window.hold(initial_start)?;
+    let start = if request.detail >= Detail::Runs {
+        let last = request.last.clamp(1, MAX_TRANSCRIPT);
+        sent::opening_start(window.kept(), request.detail, last as usize)
+    } else {
+        initial_start(&window.entries, window.earlier, request.last)
+    };
+    window.hold(start)?;
     window.known_from = window.cursor.start;
     let update = window.suffix(window.cursor.start, false, request.patches);
     Ok((window, SessionUpdate::Snapshot(Box::new(update))))
@@ -981,15 +1027,6 @@ struct Read<'a> {
     to: Option<u64>,
     /// Whether the reader still caches its retained entries in memory.
     cached: bool,
-}
-
-#[cfg(test)]
-async fn snapshot(
-    agents: &Agents,
-    request: &FollowSession,
-    read: Read<'_>,
-) -> Result<SessionSnapshot> {
-    Ok(snapshot_with_mode(agents, request, read).await?.0)
 }
 
 async fn snapshot_with_mode(
@@ -1124,6 +1161,7 @@ async fn snapshot_with_mode(
             },
             resumed: false,
             controls: false,
+            detail: Detail::Full,
         },
         tail_only,
     ))

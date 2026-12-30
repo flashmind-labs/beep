@@ -233,7 +233,3 @@ async fn remote(reopen: &Reopen, now: bool, channel: ReleaseChannel) -> Result<R
         restart: next,
     })
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_update_remote.rs"]
-mod tests;

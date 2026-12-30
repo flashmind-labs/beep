@@ -307,7 +307,3 @@ fn parse(host: &IssueHost, out: &str) -> Result<ThreadDetail> {
         linked_prs: Vec::new(),
     })
 }
-
-#[cfg(test)]
-#[path = "tests/thread_detail.rs"]
-mod tests;

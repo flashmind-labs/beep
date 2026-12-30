@@ -11,12 +11,12 @@ use crate::files::sync::{
     ignored::IgnoredRoot,
     map::{Changes, Entry, Replica, is_conflict, original_of, valid_path},
     rules::Rules,
-    scan::MAX_FILES,
+    scan::{self, MAX_FILES},
     watch::Key,
 };
 use crate::occupancy::Occupancy;
 use anyhow::{Context, Result, bail};
-use beep_proto::node::sync::{Keep, Project, ProjectStatus};
+use beep_proto::node::sync::{Held, Keep, MAX_SKIPPED, Project, ProjectStatus, Skipped};
 use beep_proto::watched;
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
@@ -69,6 +69,10 @@ pub(in crate::files::sync) struct Shared {
     pub(super) touched: Notify,
     /// Wakes the task to scan at once, for `rescan`.
     pub(super) forced: Notify,
+    /// Wakes the task to say what the folder holds.
+    pub(super) counting: Notify,
+    /// What it said last.
+    pub(super) counted: watch::Sender<Option<Result<Held, String>>>,
     /// Wakes the task to bring the list in line before a peer is matched.
     pub(super) matching: Notify,
     /// Raised when a peer's advertised commits or branch tips change.
@@ -106,14 +110,28 @@ impl Shared {
         let (mut saved, on_disk) = read_saved(&file, None)?;
         let migrated = saved.git_copy.is_none();
 
+        let mut copying = gitdir::is_copying(root.path());
+
+        // With no saved state, the mark alone does not say the copy was cut short: it can be
+        // left on a whole repository, whose work a copy going on would write over.
+        if migrated && copying && is_whole(root.path()) {
+            gitdir::end_copying(root.path())?;
+            copying = false;
+        }
+
         if migrated {
-            saved.git_copy = Some(if root.path().join(gitdir::GIT).exists() {
+            saved.git_copy = Some(if root.path().join(gitdir::GIT).exists() && !copying {
                 GitCopy::Finished
             } else {
                 GitCopy::Pending { peer: None }
             });
             // Existing indexes, including staged work, stay owned by Git.
             saved.index_stale = false;
+        }
+
+        // Saved as finished, and stopped before the mark went.
+        if copying && matches!(saved.git_copy, Some(GitCopy::Finished)) {
+            gitdir::end_copying(root.path())?;
         }
 
         let ignored = IgnoredRoot::parse(&project.name, root.path())?;
@@ -179,6 +197,8 @@ impl Shared {
             merged: Notify::new(),
             touched: Notify::new(),
             forced: Notify::new(),
+            counting: Notify::new(),
+            counted: watch::Sender::new(None),
             matching: Notify::new(),
             peer_commits: watch::Sender::new(0),
             rescans: watch::Sender::new(0),
@@ -388,11 +408,6 @@ impl Shared {
         watched::read_sent(&self.status, Clone::clone)
     }
 
-    #[cfg(test)]
-    pub(in crate::files::sync) fn watch_status(&self) -> watch::Receiver<ProjectStatus> {
-        self.status.subscribe()
-    }
-
     pub(in crate::files::sync) fn has_peer(&self, peer: &EndpointId) -> bool {
         watched::read_sent(&self.peers, |peers| {
             peers.iter().any(|addr| addr.id == *peer)
@@ -462,20 +477,6 @@ impl Shared {
         *crate::lock(&self.applied) = began;
         // Whoever waits for a round after a pull looks again.
         self.status.send_modify(|_| {});
-    }
-
-    /// Whether a pull that went through brought all `peer` had after
-    /// `since`, and a round of bringing the folder in line has come after
-    /// it. A peer that is out of reach never does. What the round could
-    /// not do yet is in the status.
-    #[cfg(test)]
-    pub(in crate::files::sync) fn caught_up_since(
-        &self,
-        peer: &EndpointId,
-        since: Instant,
-    ) -> bool {
-        let caught = crate::lock(&self.caught).get(peer).copied();
-        caught.is_some_and(|at| at >= since && *crate::lock(&self.applied) >= at)
     }
 
     /// Ends the pulls; each starts again and says what its peer has.
@@ -582,6 +583,60 @@ impl Shared {
         let root = self.root().to_owned();
         let head = spawn_blocking(move || Checkout::read(&root)).await?;
         Ok(head)
+    }
+
+    /// What the rules leave out of the folder, at most `limit` paths.
+    pub(in crate::files::sync) async fn skipped(&self, limit: u32) -> Result<Skipped> {
+        let (root, rules) = (self.root().to_owned(), self.rules.clone());
+        let limit = limit.min(MAX_SKIPPED) as usize;
+        let walked =
+            spawn_blocking(move || scan::walk(&root, &crate::read_lock(&rules), limit)).await??;
+
+        Ok(Skipped {
+            paths: walked.skipped,
+            through_git: 0,
+            truncated: walked.skipped_more,
+        })
+    }
+
+    /// The digest and count of the files the last scan saw, `.git` aside.
+    pub(super) async fn held(&self) -> Result<Held> {
+        self.ensure_loaded().await?;
+        let state = self.lock();
+        let mut hasher = blake3::Hasher::new();
+        let mut files = 0;
+
+        // In path order, which every machine agrees on.
+        for (path, seen) in &state.saved.seen {
+            if gitdir::in_git(path) {
+                continue;
+            }
+
+            hasher.update(&(path.len() as u64).to_le_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update(&seen.hash);
+            files += 1;
+        }
+
+        Ok(Held {
+            digest: *hasher.finalize().as_bytes(),
+            files,
+        })
+    }
+
+    /// Whether a first Git copy is coming in: a peer was chosen, or its mark is there.
+    /// `copies_git` is also true of a folder of plain files, which waits for no copy.
+    pub(super) fn copy_under_way(&self) -> bool {
+        let chosen = {
+            let guard = crate::lock(&self.state);
+            let copy = match guard.loaded.as_ref() {
+                Some(state) => &state.saved.git_copy,
+                None => &guard.summary.git_copy,
+            };
+            matches!(copy, Some(GitCopy::Pending { peer: Some(_) }))
+        };
+
+        chosen || gitdir::is_copying(self.root())
     }
 
     /// Whether this folder still needs its first Git copy.
@@ -861,6 +916,39 @@ impl Shared {
         });
     }
 
+    /// What the folder holds, once it is sure of it and, with `expect`, holds that; after
+    /// `limit` whatever it can say.
+    pub(in crate::files::sync) async fn holding(
+        &self,
+        expect: Option<Held>,
+        limit: Duration,
+    ) -> Result<Held, String> {
+        if self.is_paused() {
+            return Err("sync is paused there".to_owned());
+        }
+
+        let mut counted = self.counted.subscribe();
+        counted.mark_unchanged();
+        self.counting.notify_one();
+        let mut last = Err("it did not say in time".to_owned());
+        let wanted = async {
+            while counted.changed().await.is_ok() {
+                if let Some(said) = watched::read_and_update(&mut counted, Clone::clone) {
+                    last = said;
+                }
+
+                if let Ok(held) = &last
+                    && expect.is_none_or(|expect| expect == *held)
+                {
+                    return;
+                }
+            }
+        };
+        let _ = timeout(limit, wanted).await;
+
+        last
+    }
+
     /// Scans the folder now and brings it in line with what the peers
     /// sent, then says how the project stands. Waits at most `limit`.
     pub(in crate::files::sync) async fn rescan(&self, limit: Duration) -> Result<ProjectStatus> {
@@ -923,6 +1011,12 @@ impl Shared {
         self.touched.notify_one();
         Ok(())
     }
+}
+
+/// Whether the repository in `root` is one `finish_copy` would accept, and has an index:
+/// an unborn one with none is what a copy cut after `HEAD` leaves, which goes on.
+fn is_whole(root: &Path) -> bool {
+    Repo::open(root).is_some_and(|repo| !repo.has_no_index() && repo.finish_copy().unwrap_or(false))
 }
 
 /// Guard over the loaded [`State`], guaranteed present by [`Shared::lock`].

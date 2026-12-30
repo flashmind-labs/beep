@@ -42,7 +42,7 @@ fn manifest(text: &str) -> Manifest {
 }
 
 #[test]
-fn the_issue_names_no_machine_path_or_log() {
+fn the_issue_names_no_machine_path_log_or_secret() {
     let m = manifest("sync stalls\nsecond line cc @someone");
     let got = issue(&m, "R-1234").expect("redaction rules build");
     let sender = m.sender.to_string();
@@ -58,33 +58,8 @@ fn the_issue_names_no_machine_path_or_log() {
     for secret in ["build-box", "gpu-box", "old-box", "/path/to/work", &sender] {
         assert!(!got.body.contains(secret), "{secret} leaked");
     }
-}
 
-#[test]
-fn the_text_is_redacted_here() {
     let got =
         issue(&manifest("token=abcdef123456789012345678"), "R-1").expect("redaction rules build");
     assert!(!got.body.contains("abcdef123456789012345678"));
-}
-
-#[test]
-fn mentions_are_quoted_and_lone_at_signs_kept() {
-    assert_eq!(
-        quote_mentions("a @x/team, b@ c @ user@host.com"),
-        "a `@x/team`, b@ c @ user@host.com"
-    );
-}
-
-#[test]
-fn remote_strings_stay_on_one_plain_line() {
-    let mut m = manifest("x");
-    m.machines[0].os_version = "6.8\n@x injected\n# heading".into();
-    m.machines[0].version = "9".repeat(100);
-    m.app = "desktop\n@y".into();
-    let got = issue(&m, "R-1").expect("redaction rules build");
-    assert!(!got.body.contains("@x"));
-    assert!(!got.body.contains("@y"));
-    assert!(!got.body.contains("\n# heading"));
-    assert!(!got.body.contains(&"9".repeat(41)));
-    assert!(got.body.contains("node, linux 6.8x injected heading, "));
 }

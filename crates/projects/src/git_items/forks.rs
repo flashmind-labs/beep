@@ -218,7 +218,3 @@ fn branches_from(pulls: &[Pull], login: &str, fork: &RepoName) -> Vec<String> {
 
     branches
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_forks.rs"]
-mod tests;

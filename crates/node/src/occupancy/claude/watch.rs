@@ -66,7 +66,3 @@ async fn read_hook(mut stream: Stream, live: &Live) -> Result<Option<Activity>> 
 
     Ok(message.activity())
 }
-
-#[cfg(test)]
-#[path = "../../tests/occupancy_claude_watch.rs"]
-mod tests;

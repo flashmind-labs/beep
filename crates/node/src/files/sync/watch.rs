@@ -12,12 +12,13 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 /// How often a project the watcher cannot follow is rescanned.
 pub(super) const RESCAN: Duration = Duration::from_secs(5 * 60);
+const COUNT_AGE: Duration = Duration::from_secs(30);
 /// The share of the watch limit left to other programs, in percent, and
 /// at least `MIN_RESERVE` watches.
 const RESERVE_PERCENT: u64 = 10;
@@ -107,10 +108,25 @@ fn read_budget() -> Option<Budget> {
     Some(Budget::new(limit, others_watches()))
 }
 
-/// The inotify watches other processes of this user hold. Processes this
-/// node cannot read (other users') are not counted, and do not count
-/// against this user's limit either.
+/// The inotify watches other processes of this user hold, from a count at
+/// most `COUNT_AGE` old: a count reads every open file of every process.
 fn others_watches() -> u64 {
+    static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let mut last = lock(&LAST);
+
+    match *last {
+        Some((at, count)) if at.elapsed() < COUNT_AGE => count,
+        _ => {
+            let count = count_others_watches();
+            *last = Some((Instant::now(), count));
+            count
+        }
+    }
+}
+
+/// Processes this node cannot read (other users') are not counted, and do
+/// not count against this user's limit either.
+fn count_others_watches() -> u64 {
     let me = std::process::id().to_string();
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return 0;
@@ -477,11 +493,16 @@ fn watch_dirs(inner: &mut Inner, key: Key, watched: &mut Watched, dirs: &[PathBu
     let recount = inner.recount;
 
     if let Some(budget) = &mut inner.budget {
-        // Other programs come and go; count them again on each change.
+        // Other programs come and go.
         if wanted.len() != watched.dirs.len()
             && let Some(recount) = recount
         {
             budget.others = recount();
+        }
+
+        // An old count may still hold what another program let go since.
+        if !budget.admit(key, wanted.len() as u64) && recount.is_some() {
+            budget.others = count_others_watches();
         }
 
         if !budget.admit(key, wanted.len() as u64) {
@@ -524,7 +545,3 @@ fn watch_dirs(inner: &mut Inner, key: Key, watched: &mut Watched, dirs: &[PathBu
 
     Mode::Watching
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_watch.rs"]
-mod tests;

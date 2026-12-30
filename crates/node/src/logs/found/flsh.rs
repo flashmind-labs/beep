@@ -221,7 +221,3 @@ fn read(database: &Path) -> rusqlite::Result<Vec<Seen>> {
 fn seconds(at: Option<i64>) -> u64 {
     at.and_then(|at| u64::try_from(at).ok()).unwrap_or(0)
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_found_flsh.rs"]
-mod tests;

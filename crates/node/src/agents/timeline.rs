@@ -45,8 +45,6 @@ enum LogOp {
 enum WriteCmd {
     Append(Box<LogOp>),
     Compact(Vec<TimelineTurn>),
-    #[cfg(test)]
-    Flush(mpsc::Sender<()>),
 }
 
 /// Identifying metadata for a session turn when it starts.
@@ -374,17 +372,6 @@ impl TimelineLog {
         (matched, more)
     }
 
-    /// Waits for all queued writes to land on disk (used by tests).
-    #[cfg(test)]
-    pub(crate) fn flush(&self) {
-        if let Some(writer) = &self.writer {
-            let (tx, rx) = mpsc::channel();
-            if writer.send(WriteCmd::Flush(tx)).is_ok() {
-                let _ = rx.recv();
-            }
-        }
-    }
-
     fn persist_op(&self, guard: &mut Inner, op: LogOp) {
         let Some(writer) = &self.writer else {
             return;
@@ -609,10 +596,6 @@ fn spawn_writer(path: PathBuf, initial_compact: Option<Vec<TimelineTurn>>) -> Se
                     WriteCmd::Compact(turns) => {
                         let _ = write_compact(&path, &turns);
                     }
-                    #[cfg(test)]
-                    WriteCmd::Flush(done) => {
-                        let _ = done.send(());
-                    }
                 }
             }
         });
@@ -646,7 +629,3 @@ fn write_compact(path: &Path, turns: &[TimelineTurn]) -> std::io::Result<()> {
     fs::rename(tmp, path)?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_timeline.rs"]
-mod tests;

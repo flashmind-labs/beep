@@ -504,7 +504,3 @@ async fn export(
     file.flush().await?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_transfer_fetch.rs"]
-mod tests;

@@ -705,6 +705,7 @@ async fn follow_once(inner: &Arc<Inner>, chat: &mut Chat) -> Result<Refused> {
         after: chat.cursor.clone(),
         patches: true,
         shown: true,
+        detail: beep_proto::node::agent::Detail::Full,
     };
     let (_tx, mut rx) = client
         .open_sending(SESSION_FOLLOW_PROTOCOL, &request)
@@ -875,9 +876,17 @@ async fn full_transcript(client: &PeerClient, id: &SessionId) -> Result<Vec<Entr
     loop {
         // The mesh applies its read deadline to each page. The full history can take many round
         // trips.
-        let page = sessions::transcript_before(client, id, MAX_TRANSCRIPT_ENTRIES, true, before)
-            .await
-            .context("Could not read a session transcript page")?;
+        let page = sessions::transcript_before(
+            client,
+            id,
+            MAX_TRANSCRIPT_ENTRIES,
+            true,
+            before,
+            beep_proto::node::agent::Detail::Full,
+            0,
+        )
+        .await
+        .context("Could not read a session transcript page")?;
         let next = u64::from(page.earlier);
         // Older nodes can ignore the cursor and repeat the newest page.
         if before.is_some_and(|cursor| next >= cursor) || page.entries.is_empty() {
@@ -967,6 +976,8 @@ impl Chat {
                 MAX_TRANSCRIPT_ENTRIES,
                 true,
                 Some(before),
+                beep_proto::node::agent::Detail::Full,
+                0,
             )
             .await?)
         }))

@@ -1008,7 +1008,20 @@ impl SocketState {
             };
         }
 
-        match Self::bind(addr, configure) {
+        // A child process between its fork and its exec holds the old socket, and
+        // with it the port, for a moment.
+        let mut tries = 10;
+        let bound = loop {
+            match Self::bind(addr, configure.clone()) {
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse && tries > 0 => {
+                    tries -= 1;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                bound => break bound,
+            }
+        };
+
+        match bound {
             Ok(new_state) => {
                 *self = new_state;
                 Ok(())
@@ -1121,6 +1134,14 @@ impl std::fmt::Debug for UdpSender {
 impl UdpSender {
     fn new(socket: Arc<UdpSocket>) -> Self {
         Self { socket, fut: None }
+    }
+
+    /// The maximum number of segments that can be sent in a single [`noq_udp::Transmit`].
+    ///
+    /// Reads the underlying socket's current value, see [`UdpSocket::max_gso_segments`]. It can
+    /// drop after the sender is created, e.g. to 1 when the kernel refuses a segmented send.
+    pub fn max_transmit_segments(&self) -> NonZeroUsize {
+        self.socket.max_gso_segments()
     }
 
     /// Async sending

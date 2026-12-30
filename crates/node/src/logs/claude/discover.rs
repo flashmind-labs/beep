@@ -135,7 +135,7 @@ impl Store {
         self.root.join("projects")
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn at(root: &Path) -> Self {
         Self {
             root: root.to_owned(),

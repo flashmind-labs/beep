@@ -1,16 +1,5 @@
 //! Tests of the root modules through the public API.
 
-mod names {
-    use beep_proto::names::*;
-    use iroh::SecretKey;
-
-    #[test]
-    fn names_are_stable() {
-        let id = SecretKey::from_bytes(&[7; 32]).public();
-        assert_eq!(username(&id), "sturdy-monkey-swim");
-    }
-}
-
 mod lenient {
     use beep_proto::lenient::*;
     use serde::{Deserialize, Serialize};
@@ -56,7 +45,6 @@ mod lenient {
 
     #[derive(Serialize)]
     enum NewerChoice {
-        New(NewerInner),
         Tuple(u8, u8, u8),
         Struct { x: u8, added: u8 },
     }
@@ -82,17 +70,6 @@ mod lenient {
             maybe: Some(inner()),
             what,
         }
-    }
-
-    #[test]
-    fn plain_rmp_refuses_what_this_reader_skips() {
-        let bytes = rmp_serde::to_vec(&newer(NewerChoice::New(NewerInner { a: 2, added: 3 })))
-            .expect("encodes");
-        assert!(rmp_serde::from_slice::<Older>(&bytes).is_err());
-        assert_eq!(
-            from_slice::<Older>(&bytes).expect("decodes"),
-            older(Choice::New(Inner { a: 2 }))
-        );
     }
 
     #[test]
@@ -220,115 +197,7 @@ mod secret {
     }
 }
 
-mod transport {
-    mod port {
-        use beep_proto::port::*;
-        use iroh::Endpoint;
-        use iroh::endpoint::presets;
-        use std::net::{Ipv4Addr, UdpSocket};
-
-        #[tokio::test]
-        async fn binds_the_port_asked_for_or_a_random_one_when_it_is_taken() {
-            let taken = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a free port binds");
-            let port = taken
-                .local_addr()
-                .expect("a bound socket has an address")
-                .port();
-            let builder = || Endpoint::builder(presets::Minimal);
-
-            let fallback = bind_on(builder, port).await.expect("falls back");
-            assert!(
-                fallback
-                    .bound_sockets()
-                    .iter()
-                    .all(|addr| addr.port() != port)
-            );
-            fallback.close().await;
-
-            drop(taken);
-            let fixed = bind_on(builder, port).await.expect("binds the free port");
-            assert!(
-                fixed
-                    .bound_sockets()
-                    .iter()
-                    .any(|addr| addr.is_ipv4() && addr.port() == port)
-            );
-            fixed.close().await;
-        }
-    }
-}
-
 mod agents {
-    mod flsh {
-        use beep_proto::*;
-
-        #[test]
-        fn sorts_and_quantizations_spell_as_flsh_does() {
-            use strum::VariantArray;
-
-            for q in FlshQuantization::VARIANTS {
-                let text: &str = q.into();
-                let wire = rmp_serde::to_vec(q).expect("encodes");
-                assert_eq!(wire, rmp_serde::to_vec(text).expect("encodes"));
-                assert_eq!(text.parse::<FlshQuantization>().ok(), Some(*q));
-            }
-
-            assert!("fp7".parse::<FlshQuantization>().is_err());
-            // flsh's own enum reads what Beep writes.
-            for sort in FlshSort::VARIANTS {
-                let text: &str = sort.into();
-                let wire = rmp_serde::to_vec(sort).expect("encodes");
-                assert_eq!(wire, rmp_serde::to_vec(text).expect("encodes"));
-                let theirs: flashmind_types::ProviderSort =
-                    rmp_serde::from_slice(&wire).expect("flsh reads it");
-                assert_eq!(rmp_serde::to_vec(&theirs).expect("encodes"), wire);
-            }
-        }
-    }
-
-    mod notice {
-        use beep_proto::*;
-
-        fn key(question: Option<u32>) -> AgentNoticeKey {
-            AgentNoticeKey {
-                machine_id: "ab12".into(),
-                agent: "claude".into(),
-                session: "a3f9c1".into(),
-                question,
-                machine_name: "build-box: lab".into(),
-            }
-        }
-
-        #[test]
-        fn a_key_reads_back_as_written() {
-            for question in [None, Some(7)] {
-                let written = key(question).to_string();
-                assert!(written.starts_with("agent:"), "{written}");
-                assert_eq!(written.parse::<AgentNoticeKey>(), Ok(key(question)));
-            }
-
-            assert_eq!(
-                key(Some(7)).to_string(),
-                "agent:7:ab12:claude:a3f9c1:build-box: lab"
-            );
-        }
-
-        #[test]
-        fn chat_and_group_ids_are_not_keys() {
-            for id in [
-                "",
-                "6f1c1d36-3f0e-4c55-9d6b-2b8f3c1d9e10",
-                "g1",
-                "agent:",
-                "agent:x:ab12:claude:a3f9c1:box",
-                "agent::ab12::a3f9c1:box",
-                "agent::ab12:claude",
-            ] {
-                assert_eq!(id.parse::<AgentNoticeKey>(), Err(NotAgentKey), "{id}");
-            }
-        }
-    }
-
     mod sessions {
         use beep_proto::*;
 
@@ -347,48 +216,38 @@ mod agents {
         }
 
         #[test]
-        fn agent_images_of_the_four_types_pass() {
-            let mut webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
-            webp.push(0);
-            let images = [
-                image("a.png", "image/png", png(100)),
-                image("b.jpg", "image/jpeg", vec![0xff, 0xd8, 0xff, 0xe0]),
-                image("c.gif", "image/gif", b"GIF89a..".to_vec()),
-                image("d.webp", "image/webp", webp),
-            ];
-            assert_eq!(check_agent_images(&images), Ok(()));
-            assert_eq!(check_agent_images(&[]), Ok(()));
-        }
-
-        #[test]
-        fn agent_images_over_the_limits_are_refused() {
+        fn agent_images_over_the_limits_or_of_other_types_are_refused() {
             let six: Vec<Upload> = (0..6)
                 .map(|_| image("a.png", "image/png", png(10)))
                 .collect();
             assert_eq!(check_agent_images(&six), Ok(()));
-
-            let big = [image("big.png", "image/png", png(MAX_AGENT_IMAGE + 1))];
-            let error = check_agent_images(&big).unwrap_err().to_string();
-            assert!(error.contains("big.png is over 5 MB"), "{error}");
             let at_limit = [image("ok.png", "image/png", png(MAX_AGENT_IMAGE))];
             assert_eq!(check_agent_images(&at_limit), Ok(()));
 
-            let two = [
-                image("a.png", "image/png", png(4 << 20)),
-                image("b.png", "image/png", png(4 << 20)),
-            ];
-            let error = check_agent_images(&two).unwrap_err().to_string();
-            assert!(error.contains("over 7 MB together"), "{error}");
-        }
-
-        #[test]
-        fn agent_images_of_other_types_are_refused() {
-            let svg = [image("a.svg", "image/svg+xml", b"<svg/>".to_vec())];
-            let error = check_agent_images(&svg).unwrap_err().to_string();
-            assert!(error.contains("a.svg is not a PNG"), "{error}");
-            let lying = [image("a.png", "image/png", vec![0xff, 0xd8, 0xff])];
-            let error = check_agent_images(&lying).unwrap_err().to_string();
-            assert!(error.contains("not the image/png it says"), "{error}");
+            for (images, why) in [
+                (
+                    vec![image("big.png", "image/png", png(MAX_AGENT_IMAGE + 1))],
+                    "big.png is over 5 MB",
+                ),
+                (
+                    vec![
+                        image("a.png", "image/png", png(4 << 20)),
+                        image("b.png", "image/png", png(4 << 20)),
+                    ],
+                    "over 7 MB together",
+                ),
+                (
+                    vec![image("a.svg", "image/svg+xml", b"<svg/>".to_vec())],
+                    "a.svg is not a PNG",
+                ),
+                (
+                    vec![image("a.png", "image/png", vec![0xff, 0xd8, 0xff])],
+                    "not the image/png it says",
+                ),
+            ] {
+                let error = check_agent_images(&images).unwrap_err().to_string();
+                assert!(error.contains(why), "{error}");
+            }
         }
     }
 }

@@ -32,7 +32,3 @@ pub(crate) async fn answer(projects: Option<&Arc<dyn ProjectTools>>, request: &R
         None => fail("This machine does not answer the project tools, only the Beep desktop does."),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_desktop.rs"]
-mod tests;

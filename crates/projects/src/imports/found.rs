@@ -139,7 +139,3 @@ fn project(key: &str, mut row: Row, servers: &[ForgejoUrl]) -> FoundProject {
         last_activity: UNIX_EPOCH + Duration::from_secs(row.last_activity),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/imports_found.rs"]
-mod tests;

@@ -3,8 +3,9 @@
 //! members of one mesh. Waits ride on `updates()` and outer timeouts; nothing sleeps.
 
 use beep_fleet::{
-    Desk, FleetError, ImportJob, Machines, MeshState, Options, RemoteOutcomeStatus, RemoteSource,
-    RepositoryRename, RepositoryRenameResult, SaveRemoteRequest, Session, StandIn, project_id,
+    Added, Desk, FleetError, ImportJob, Machines, Options, RemoteOutcomeStatus, RemoteSource,
+    RepositoryRename, RepositoryRenameResult, SaveRemoteRequest, Session, StandIn, Waiting,
+    project_id,
 };
 use beep_mesh::{
     DeviceKind, JOIN_ALPN, Key, Mesh, PEER_ALPN, PeerClient, SessionFn, transport_config,
@@ -12,21 +13,23 @@ use beep_mesh::{
 use beep_proto::SessionId;
 use beep_proto::watched;
 use beep_proto::{
-    ApiKey, SecretText, Service, SyncStatus, WorkDiff,
+    SecretText, Service, SpendReport, SyncStatus, WorkDiff,
     node::{
         EnvReport, LinkRx, LinkTx, Open, Opened, SyncthingFolder, ToolInfo,
         agent::{DiffAsk, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
         harness::{AutoCompact, HarnessConfig, ModelCompact},
-        mesh_state::{Credential, SkillSync, StateValue, SyncSpec},
+        mesh_state::{Credential, Place, ProjectRecord, StateValue, SyncSpec},
+        search,
         shell::{self, Event, Request},
         skill_library,
         status::Report,
         sync::{self, FOLDER_MISSING, ProjectStatus, State as SyncState, SyncthingFiles},
-        usage::{HourSpend, PlanUsage, SessionSpend},
+        usage::{HourSpend, PlanUsage, SessionSpend, SpendCursor},
     },
 };
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -37,7 +40,7 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -84,12 +87,16 @@ async fn create(name: &str) -> Dev {
 }
 
 async fn join(from: &Dev, kind: DeviceKind, name: &str) -> Dev {
+    join_as(from, kind, name, SecretKey::generate()).await
+}
+
+/// [`join`] with a key of its own choosing, so that one machine can be in two meshes.
+async fn join_as(from: &Dev, kind: DeviceKind, name: &str, key: SecretKey) -> Dev {
     let ticket = from
         .mesh
         .invite(kind, Duration::from_secs(3600))
         .await
         .expect("ticket is minted");
-    let key = SecretKey::generate();
     let dir = TempDir::new().expect("temp dir");
     let endpoint = bind(&key).await;
     let mesh = Mesh::join(dir.path(), endpoint.clone(), &ticket, name)
@@ -139,22 +146,24 @@ struct FakeNode {
     prints: Vec<(&'static str, &'static str)>,
     /// What `FollowUsage` says.
     usage: Vec<SessionsReply>,
-    /// What `FollowUsage` says after `usage`, set by a test while the node runs.
-    later_usage: Mutex<Vec<SessionsReply>>,
-    /// Replies pushed on already-open `FollowUsage` streams while a test runs.
-    live_usage: Option<tokio::sync::broadcast::Sender<SessionsReply>>,
-    /// How many `RefreshPlanUsage` requests arrived on `FollowUsage` streams.
-    usage_refreshes: Mutex<usize>,
+    /// From where the last `FollowUsage` asked.
+    usage_after: watch::Sender<Option<SpendCursor>>,
     /// The tools its `status/1` reports.
     tools: Vec<&'static str>,
     /// The diffs it was asked for.
     diffed: Mutex<Vec<DiffAsk>>,
-    /// It knows session moves; a node from before them closes the stream.
-    moves: bool,
     /// The folders its Syncthing keeps in step.
     syncthing: Vec<SyncthingFolder>,
     /// What its `sync/1` says of the projects it syncs.
     synced: Vec<ProjectStatus>,
+    /// The folder its projects go in; without one it does not say.
+    projects_in: Option<&'static str>,
+    /// Set once it is told a folder may be deleted: it lists no project from then.
+    let_go: AtomicBool,
+    /// A node from before it could say how far it is: no versions, no `DeleteIsSafe`.
+    released: bool,
+    /// Once told, it has let go and answers only when the other such node was told too.
+    told: Option<Arc<tokio::sync::Barrier>>,
 }
 
 impl FakeNode {
@@ -169,20 +178,36 @@ impl FakeNode {
     /// What `command` prints: its line in `prints`, else a folder that is not there yet, else a
     /// clone that lands.
     fn prints_for(&self, command: &str) -> String {
+        // What looking before a delete runs: a mark made, and a folder that is there.
+        if command.contains("mark.tmp\" && printf") {
+            return "BEEP:end\t\n".to_owned();
+        }
+
+        if command.contains("BEEP:there") {
+            return "BEEP:there\n".to_owned();
+        }
+
         if let Some((_, out)) = self.prints.iter().find(|(word, _)| command.contains(word)) {
             return (*out).to_owned();
+        }
+
+        let asked = || {
+            let word = command.lines().find_map(|line| line.strip_prefix("d="));
+            word.unwrap_or_default()
+                .replace(['\'', '"'], "")
+                .replace("$HOME", "/home/user")
+        };
+
+        // A folder asked for before an add: not there yet, on a disk with room.
+        if command.contains("BEEP_AUTO:") {
+            return format!("BEEP_AUTO: free 100000000\nBEEP_AUTO: take {}\n", asked());
         }
 
         if !command.contains("BEEP_FOLDER:") {
             return "BEEP_IMPORT: cloned\n".to_owned();
         }
 
-        let word = command.lines().find_map(|line| line.strip_prefix("d="));
-        let path = word
-            .unwrap_or_default()
-            .replace(['\'', '"'], "")
-            .replace("$HOME", "/home/user");
-        format!("BEEP_FOLDER: missing {path}\n")
+        format!("BEEP_FOLDER: missing {}\n", asked())
     }
 
     async fn serve(&self, mut tx: LinkTx, mut rx: LinkRx) {
@@ -195,6 +220,15 @@ impl FakeNode {
         }
 
         match open.protocol.as_str() {
+            search::PROTOCOL => {
+                let (Ok(Some(search::Request::Get {})), Some(folder)) =
+                    (rx.recv::<search::Request>().await, self.projects_in)
+                else {
+                    return;
+                };
+                let folder = folder.to_owned();
+                tx.send(&search::Reply::Folder { folder }).await.ok();
+            }
             skill_library::PROTOCOL => {
                 let Some(reads) = &self.skill_reads else {
                     return;
@@ -256,10 +290,40 @@ impl FakeNode {
             }
             "sync/1" => match rx.recv::<sync::Request>().await {
                 Ok(Some(sync::Request::Status {})) => {
-                    let reply = sync::Reply::Status {
-                        projects: self.synced.clone(),
+                    let projects = match self.let_go.load(Ordering::SeqCst) {
+                        true => Vec::new(),
+                        false => self.synced.clone(),
                     };
-                    tx.send(&reply).await.ok();
+                    tx.send(&sync::Reply::Status { projects }).await.ok();
+                }
+                Ok(Some(sync::Request::Rescan { project })) => {
+                    let found = self.synced.clone().into_iter().find(|s| s.name == project);
+                    if let Some(status) = found {
+                        tx.send(&sync::Reply::Rescanned { status }).await.ok();
+                    }
+                }
+                Ok(Some(sync::Request::Holdings { project, .. })) if !self.released => {
+                    let datasets = vec![sync::Holding {
+                        name: project,
+                        held: Some(sync::Held {
+                            digest: [1; 32],
+                            files: 1,
+                        }),
+                        why: None,
+                    }];
+                    tx.send(&sync::Reply::Holdings { datasets }).await.ok();
+                }
+                Ok(Some(sync::Request::Skipped { .. })) => {
+                    let skipped = sync::Skipped::default();
+                    tx.send(&sync::Reply::Skipped { skipped }).await.ok();
+                }
+                Ok(Some(sync::Request::DeleteIsSafe { .. })) if !self.released => {
+                    self.let_go.store(true, Ordering::SeqCst);
+
+                    if let Some(both) = &self.told {
+                        both.wait().await;
+                    }
+                    tx.send(&sync::Reply::DeleteNoted {}).await.ok();
                 }
                 // Logged with the commands, so a test sees it came before the folder was made.
                 Ok(Some(sync::Request::SyncthingFiles { folder, enabled })) => {
@@ -295,50 +359,21 @@ impl FakeNode {
                     return;
                 }
 
-                if self.moves
-                    && let Ok(Some(SessionsRequest::MoveProgress { .. })) = first
-                {
-                    tx.send(&SessionsReply::Moving { progress: None })
-                        .await
-                        .ok();
-                    return;
-                }
-
-                let Ok(Some(SessionsRequest::FollowUsage { .. })) = first else {
+                let Ok(Some(SessionsRequest::FollowUsage { after, .. })) = first else {
                     return;
                 };
+                self.usage_after.send_replace(after);
 
-                let later = self.later_usage.lock().expect("later usage").clone();
-                for reply in self.usage.iter().chain(&later) {
+                for reply in &self.usage {
                     if tx.send(reply).await.is_err() {
                         return;
                     }
                 }
 
-                let mut live = self.live_usage.as_ref().map(|tx| tx.subscribe());
-                loop {
-                    tokio::select! {
-                        incoming = rx.recv::<SessionsRequest>() => match incoming {
-                            Ok(Some(SessionsRequest::RefreshPlanUsage {})) => {
-                                *self.usage_refreshes.lock().expect("usage refreshes") += 1;
-                            }
-                            _ => return,
-                        },
-                        reply = async {
-                            match live.as_mut() {
-                                Some(rx) => rx.recv().await.ok(),
-                                None => std::future::pending().await,
-                            }
-                        } => {
-                            let Some(reply) = reply else {
-                                return;
-                            };
-                            if tx.send(&reply).await.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                }
+                // Open until the reader goes.
+                while let Ok(Some(SessionsRequest::RefreshPlanUsage {})) =
+                    rx.recv::<SessionsRequest>().await
+                {}
             }
             _ => {}
         }
@@ -537,87 +572,6 @@ async fn one_controller_updates_due_skill_libraries_and_keeps_edits_made_during_
 }
 
 #[tokio::test]
-async fn an_existing_skill_library_retries_a_failed_check_and_stays_fresh_for_a_day() {
-    use beep_proto::node::mesh_state::{Pick, SkillLibrary};
-
-    let dev = create("desktop").await;
-    let (send, mut reads) = tokio::sync::mpsc::unbounded_channel();
-    let reader = Arc::new(FakeNode {
-        skill_reads: Some(send),
-        ..FakeNode::default()
-    });
-    let desk = desk(&dev, &[(&dev, &reader)]).await;
-    let library = SkillLibrary {
-        url: "https://example.org/tools.git".into(),
-        revision: "first".into(),
-        skills: Vec::new(),
-        global: Pick::All,
-        projects: Default::default(),
-        chats: Default::default(),
-    };
-    desk.set_skill_library("tools", &library).await.unwrap();
-    desk.check_skill_libraries().await.unwrap();
-    let checked = Key::SkillLibraryCheck("tools".into());
-
-    let (pass, ()) = tokio::join!(desk.check_skill_libraries(), async {
-        next_skill_read(&mut reads)
-            .await
-            .send(skill_library::Reply::Failed {
-                message: "Offline".into(),
-            })
-            .unwrap();
-    });
-    pass.unwrap();
-    assert!(dev.mesh.get(&checked).is_none());
-    assert_eq!(desk.skill_library("tools"), Some(library.clone()));
-
-    let (pass, ()) = tokio::join!(desk.check_skill_libraries(), async {
-        next_skill_read(&mut reads)
-            .await
-            .send(skill_library::Reply::Inspected {
-                revision: library.revision.clone(),
-                skills: Vec::new(),
-            })
-            .unwrap();
-    });
-    pass.unwrap();
-    assert!(dev.mesh.get(&checked).is_some());
-
-    let now = u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap();
-    for hours in [23, 24] {
-        let stamp = rmp_serde::to_vec(&(
-            &library.url,
-            &library.revision,
-            dev.id,
-            now - hours * 3_600_000,
-        ))
-        .unwrap();
-        dev.mesh.set(checked.clone(), Some(stamp)).await.unwrap();
-        if hours == 23 {
-            check_without_fetching(&desk, &mut reads).await;
-            continue;
-        }
-
-        let (pass, ()) = tokio::join!(desk.check_skill_libraries(), async {
-            next_skill_read(&mut reads)
-                .await
-                .send(skill_library::Reply::Inspected {
-                    revision: library.revision.clone(),
-                    skills: Vec::new(),
-                })
-                .unwrap();
-        });
-        pass.unwrap();
-    }
-}
-
-#[tokio::test]
 async fn a_project_imported_on_one_desktop_shows_on_the_other() {
     let f = fleet().await;
     let node = Arc::new(FakeNode::default());
@@ -727,7 +681,7 @@ async fn github() -> String {
 }
 
 #[tokio::test]
-async fn a_saved_github_token_reaches_every_node_and_no_log() {
+async fn a_saved_github_token_reaches_every_node_and_no_log_and_a_removed_one_leaves_them() {
     let lines = logged();
     let f = fleet().await;
     let api = github().await;
@@ -777,6 +731,17 @@ async fn a_saved_github_token_reaches_every_node_and_no_log() {
     assert_eq!(accounts.len(), 1);
     assert!(accounts[0].default);
     assert_eq!(accounts[0].orgs, ["acme"]);
+
+    studio
+        .remove_credential(&saved.id)
+        .await
+        .expect("it is removed");
+    until(&f.build.mesh, |m| m.scan("credential/").is_empty()).await;
+    assert!(studio.credentials().is_empty());
+    studio
+        .remove_credential(&saved.id)
+        .await
+        .expect_err("it is gone");
 
     for line in lines.lock().expect("log").iter() {
         assert!(!line.contains(SECRET), "{line}");
@@ -834,180 +799,30 @@ async fn issues_and_pull_requests_read_with_no_server() {
     assert!(!head.fork);
 }
 
-#[tokio::test]
-async fn home_lists_an_imported_projects_items_with_no_token() {
-    let f = fleet().await;
-    let node = widget_host();
-    let studio = desk(&f.studio, &[(&f.build, &node)]).await;
-    studio
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    let items = studio.git_items().await.expect("home's items read");
-    let rows = &items.items.found.items;
-    assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .any(|row| row.number == 7 && row.repo == "acme/widget")
-    );
-    assert!(rows.iter().any(|row| row.number == 9 && row.authored));
-    assert!(items.opened_at.iter().all(Option::is_some));
-    assert!(
-        items
-            .items
-            .found
-            .hosts
-            .iter()
-            .all(|host| host.error.is_none())
-    );
-}
+/// Follows usage until the report is as `ready` says, and gives it.
+async fn usage_until(session: &Arc<Session>, ready: impl Fn(&SpendReport) -> bool) -> SpendReport {
+    let mut changes = session.changes().expect("the feed is free");
+    let (_active, active) = watch::channel(true);
+    let following = tokio::spawn(session.clone().follow_usage(active));
+    let report = timeout(LIMIT, async {
+        loop {
+            let report = session.spend(false).await.expect("the report reads");
 
-/// Two desktops, a machine that has `repo` with another author's PR and the user's own, and a
-/// machine the mesh says is online that never answers a call and holds no project.
-async fn with_a_silent_machine(repo: &'static str) -> (Fleet, Desk) {
-    let f = fleet().await;
-    let ghost = join(&f.studio, DeviceKind::Node, "ghost").await;
-    until(&f.studio.mesh, |m| online(m, ghost.id)).await;
-    let other = Box::leak(pr_json(repo, 4, "kim").into_boxed_str());
-    let own = Box::leak(pr_json(repo, 9, "sam").into_boxed_str());
-    let node = shared_host("true\n", other, own);
-    desk(&f.studio, &[(&f.build, &node)])
-        .await
-        .import(ImportJob {
-            repo,
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    let studio = Desk::open(peering(&f.studio, &[(&f.build, &node)], &[&ghost]))
-        .await
-        .expect("the desk opens");
-    (f, studio)
-}
+            if ready(&report) {
+                return report;
+            }
 
-#[tokio::test]
-async fn home_lists_the_others_rows_while_a_machine_never_answers() {
-    let (_fleet, studio) = with_a_silent_machine("acme/sprocket").await;
-    let items = timeout(Duration::from_secs(8), studio.git_items())
-        .await
-        .expect("home does not wait on a machine that holds none of the projects")
-        .expect("home's items read");
-    assert_eq!(items.items.found.items.len(), 2);
-}
-
-#[tokio::test]
-async fn home_sends_the_list_as_sources_answer_and_ends_on_the_final_one() {
-    let (_fleet, studio) = with_a_silent_machine("acme/cog").await;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let run = studio.git_items_with(None, Some(&tx));
-    // The future must be `Send`, as a Tauri command's is.
-    fn send<T: Send>(_: &T) {}
-    send(&run);
-    let done = timeout(Duration::from_secs(8), run)
-        .await
-        .expect("the run ends")
-        .expect("home's items read");
-    drop(tx);
-    let mut sent = Vec::new();
-
-    while let Some(items) = rx.recv().await {
-        sent.push(items);
-    }
-
-    assert!(!sent.is_empty(), "the list is sent before the run ends");
-    assert_eq!(sent.last(), Some(&done.items), "the last one is the final");
-    let mut numbers: Vec<u64> = done
-        .items
-        .items
-        .found
-        .items
-        .iter()
-        .map(|i| i.number)
-        .collect();
-    numbers.sort_unstable();
-    assert_eq!(numbers, [4, 9]);
-}
-
-/// A machine whose account `sam` opened one PR of `repo` and who also lists another author's.
-fn shared_host(
-    can_push: &'static str,
-    other_pr: &'static str,
-    own_pr: &'static str,
-) -> Arc<FakeNode> {
-    Arc::new(FakeNode {
-        prints: vec![
-            ("issue list", "[]"),
-            (
-                "pr list",
-                Box::leak(format!("[{other_pr},{own_pr}]").into_boxed_str()),
-            ),
-            ("api user", "sam\n"),
-            ("permissions.push", can_push),
-        ],
-        ..FakeNode::default()
+            changes.recv().await.expect("a change");
+        }
     })
-}
-
-fn pr_json(repo: &str, number: u64, author: &str) -> String {
-    format!(
-        r#"{{"number":{number},"title":"pr {number}","url":"https://github.com/{repo}/pull/{number}","author":"{author}","isDraft":false,"createdAt":"2026-10-02T10:00:00Z","updatedAt":"2026-10-03T10:00:00Z","headRefName":"b{number}","labels":[]}}"#
-    )
-}
-
-async fn home_numbers(repo: &'static str, can_push: &'static str) -> Vec<u64> {
-    let f = fleet().await;
-    let other = Box::leak(pr_json(repo, 4, "kim").into_boxed_str());
-    let own = Box::leak(pr_json(repo, 9, "sam").into_boxed_str());
-    let node = shared_host(can_push, other, own);
-    let studio = desk(&f.studio, &[(&f.build, &node)]).await;
-    studio
-        .import(ImportJob {
-            repo,
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    let items = studio.git_items().await.expect("home's items read");
-    let mut numbers: Vec<u64> = items
-        .items
-        .found
-        .items
-        .iter()
-        .map(|row| row.number)
-        .collect();
-    numbers.sort_unstable();
-    numbers
+    .await
+    .expect("the machines report in time");
+    following.abort();
+    report
 }
 
 #[tokio::test]
-async fn with_no_token_a_machine_that_can_push_lists_everyones_items() {
-    assert_eq!(home_numbers("acme/gadget", "true\n").await, [4, 9]);
-}
-
-#[tokio::test]
-async fn with_no_token_a_machine_that_cannot_push_lists_only_the_users_items() {
-    assert_eq!(home_numbers("acme/gizmo", "false\n").await, [9]);
-}
-
-#[tokio::test]
-async fn with_no_token_a_machine_that_cannot_say_lists_only_the_users_items() {
-    assert_eq!(home_numbers("acme/doohickey", "no idea\n").await, [9]);
-}
-
-#[tokio::test]
-async fn usage_sums_every_machine() {
+async fn usage_sums_every_machine_and_keeps_it() {
     let f = fleet().await;
     let second = join(&f.studio, DeviceKind::Node, "mac-box").await;
     until(&f.studio.mesh, |m| online(m, second.id)).await;
@@ -1015,7 +830,13 @@ async fn usage_sums_every_machine() {
         .duration_since(UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();
-    let spend = |session: &str, cost: f64, tokens: u64| SessionsReply::SessionSpend {
+    let at = |revision| {
+        Some(SpendCursor {
+            epoch: "record-a".into(),
+            revision,
+        })
+    };
+    let spend = |session: &str, cost: f64, tokens: u64, at| SessionsReply::SessionSpend {
         usage: SessionSpend {
             agent: "claude".into(),
             session: session.into(),
@@ -1037,6 +858,7 @@ async fn usage_sums_every_machine() {
                 ..HourSpend::default()
             }],
         },
+        at,
     };
     let plan = |at: u64, used: f64| SessionsReply::PlanUsage {
         usage: PlanUsage {
@@ -1054,32 +876,89 @@ async fn usage_sums_every_machine() {
     };
     let build = Arc::new(FakeNode {
         usage: vec![
-            spend("a", 0.5, 80),
-            spend("a", 1.5, 100),
+            spend("a", 0.5, 80, at(1)),
+            spend("a", 1.5, 100, at(2)),
             plan(now - 60, 10.0),
         ],
         ..FakeNode::default()
     });
+    // A node from before it kept a record.
     let mac = Arc::new(FakeNode {
-        usage: vec![spend("b", 2.0, 50), plan(now, 40.0)],
+        usage: vec![spend("b", 2.0, 50, None), plan(now, 40.0)],
         ..FakeNode::default()
     });
-    let studio = desk(&f.studio, &[(&f.build, &build), (&second, &mac)])
-        .await
-        .settle(Duration::from_millis(300));
-    let bill = studio.spend().await.expect("the bill reads");
+    let dir = TempDir::new().expect("temp dir");
+    let session = |nodes: &[(&Dev, &Arc<FakeNode>)]| {
+        let options = Options {
+            usage_file: Some(dir.path().join("usage.sqlite")),
+            ..Options::default()
+        };
+        Session::new(peering(&f.studio, nodes, &[]), options).expect("a session")
+    };
+    let nodes = [(&f.build, &build), (&second, &mac)];
+    let whole = |report: &SpendReport| {
+        report.today.metered_tokens == 150
+            && report
+                .limits
+                .first()
+                .is_some_and(|plan| plan.windows[0].used_percent == 40.0)
+    };
+    let first = session(&nodes);
+    let bill = usage_until(&first, whole).await;
     assert_eq!(bill.today.cost_usd, 3.5);
-    assert_eq!(bill.today.metered_tokens, 150);
     assert_eq!(bill.today.daily.len(), 1);
     assert_eq!(bill.today.daily[0].cost_usd, 3.5);
-    assert_eq!(bill.historical.len(), 2);
-    assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     assert_eq!(bill.week.cost_usd, 3.5);
     assert_eq!(bill.today.harnesses.len(), 1);
+    assert_eq!(bill.historical.len(), 2);
+    assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     // The freshest plan reading of an agent wins, and names the machine that read it.
     assert_eq!(bill.limits.len(), 1);
     assert_eq!(bill.limits[0].machine_name, "mac-box");
-    assert_eq!(bill.limits[0].windows[0].used_percent, 40.0);
+
+    // A period of any days says which hours used what.
+    let today = chrono::Local::now().date_naive();
+    let days = first
+        .spend_on(today - chrono::Days::new(1)..=today)
+        .await
+        .expect("the days read");
+    assert_eq!(days.cells.len(), 1);
+    assert_eq!(days.cells[0].hours.len(), 1);
+    let hour = &days.cells[0].hours[0];
+    assert!((24..48).contains(&hour.at), "{hour:?}");
+    assert_eq!((hour.tokens, hour.cost_usd), (150, 3.5));
+
+    // The next run has it all with no machine there, and asks only for what came since.
+    drop(first);
+    let kept = session(&[]).spend(false).await.expect("the kept report");
+    assert_eq!(kept, bill);
+    let mut asked = build.usage_after.subscribe();
+    let (_active, active) = watch::channel(true);
+    let following = tokio::spawn(session(&nodes).follow_usage(active));
+    timeout(
+        LIMIT,
+        watched::wait_for(&mut asked, |after| *after == at(2)),
+    )
+    .await
+    .expect("it asks in time")
+    .expect("the machine is there");
+    following.abort();
+
+    // The same computer paired again, with a new key, sends its sessions again: they count once.
+    f.studio
+        .mesh
+        .remove(second.id)
+        .await
+        .expect("it is removed");
+    let again = join(&f.studio, DeviceKind::Node, "mac-box").await;
+    until(&f.studio.mesh, |m| online(m, again.id)).await;
+    let newer = Arc::new(FakeNode {
+        usage: vec![spend("b", 2.0, 50, None), spend("c", 0.5, 5, None)],
+        ..FakeNode::default()
+    });
+    let once = |report: &SpendReport| report.today.metered_tokens == 155;
+    let bill = usage_until(&session(&[(&f.build, &build), (&again, &newer)]), once).await;
+    assert_eq!(bill.historical.len(), 3);
 }
 
 #[tokio::test]
@@ -1663,11 +1542,11 @@ async fn adding_a_project_to_a_machine_makes_the_folder_and_joins_its_sync() {
             dev
         }
     };
-    let (empty, full, kept, files) = (
-        joined("empty-box").await,
-        joined("full-box").await,
-        joined("kept-box").await,
-        joined("files-box").await,
+    let (empty, full, kept, files) = tokio::join!(
+        joined("empty-box"),
+        joined("full-box"),
+        joined("kept-box"),
+        joined("files-box"),
     );
     let build = Arc::new(FakeNode::default());
     let lister = |prints: &'static str| {
@@ -2022,14 +1901,8 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         others.push(dev);
     }
 
-    let fakes = [
-        Arc::new(FakeNode::default()),
-        Arc::new(FakeNode::default()),
-        Arc::new(FakeNode {
-            prints: vec![("cygpath", "BEEP_RM: deleted\n")],
-            ..FakeNode::default()
-        }),
-    ];
+    let listing = || node_that_lists(vec![listed("acme/widget")]);
+    let fakes = [listing(), listing(), listing()];
     let devs = [&f.build, &others[0], &others[1]];
     let nodes: Vec<(&Dev, &Arc<FakeNode>)> = devs.iter().copied().zip(fakes.iter()).collect();
     let studio = desk(&f.studio, &nodes).await;
@@ -2069,7 +1942,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         .and_then(|row| row.folder)
         .expect("its folder");
     let said = studio
-        .remove_from_machine("ACME/widget", &others[1].id.to_string(), true)
+        .remove_from_machine("ACME/widget", &others[1].id.to_string(), true, None)
         .await
         .expect("it is removed");
     assert_eq!(said, Some(format!("Deleted {folder} on mini-box.")));
@@ -2078,7 +1951,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
             .lock()
             .expect("log")
             .iter()
-            .filter(|command| command.contains("cygpath"))
+            .filter(|command| command.contains("BEEP_RM:"))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -2094,7 +1967,7 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
 
     // Off one of two: nothing left to sync with, so the record goes. Its folder stays.
     let said = studio
-        .remove_from_machine("acme/widget", &others[0].id.to_string(), false)
+        .remove_from_machine("acme/widget", &others[0].id.to_string(), false, None)
         .await
         .expect("it is removed");
     assert_eq!(said, None);
@@ -2116,12 +1989,12 @@ async fn removing_a_project_from_a_machine_stops_its_sync_and_keeps_the_last_one
         Ok(_) => panic!("it was not refused"),
     };
     let said = studio
-        .remove_from_machine("acme/widget", &f.build.id.to_string(), true)
+        .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
         .await;
     assert_eq!(refused(said), "A project stays on at least one machine.");
     assert!(deletes(&fakes[0]).is_empty());
     let said = studio
-        .remove_from_machine("acme/widget", &others[0].id.to_string(), false)
+        .remove_from_machine("acme/widget", &others[0].id.to_string(), false, None)
         .await;
     assert_eq!(refused(said), "acme/widget is not on mac-box.");
     assert_eq!(on(&studio).await, vec![f.build.id]);
@@ -2167,59 +2040,6 @@ async fn two_desktops_saving_instructions_keep_both_versions() {
 }
 
 #[tokio::test]
-async fn a_cached_list_comes_at_once_and_a_cold_one_asks_only_this_mac() {
-    let f = fleet().await;
-    let node = Arc::new(FakeNode {
-        prints: vec![
-            (
-                "issue list",
-                r#"[{"number":7,"title":"Crash","labels":[],"author":"octo","createdAt":"2026-10-01T10:00:00Z","comments":0,"url":"https://github.com/acme/widget/issues/7"}]"#,
-            ),
-            ("pr list", "[]"),
-            ("api user", "octo\n"),
-        ],
-        ..FakeNode::default()
-    });
-    // The project is checked out on this Mac.
-    desk(&f.studio, &[(&f.studio, &node)])
-        .await
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.studio.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    // The other machines never answer: a read that asked them would never end.
-    let session = beep_fleet::Session::new(
-        peering(&f.studio, &[(&f.studio, &node)], &[&f.laptop, &f.build]),
-        beep_fleet::Options::default(),
-    )
-    .expect("a session");
-    let cold = timeout(Duration::from_secs(20), session.lists("acme/widget", false))
-        .await
-        .expect("a cold read waits on no other machine")
-        .expect("the lists read");
-    assert_eq!(cold.lists.issues.len(), 1);
-    let ran = node.ran.lock().expect("log").len();
-    let warm = timeout(
-        Duration::from_millis(500),
-        session.lists("acme/widget", false),
-    )
-    .await
-    .expect("a warm read does not wait")
-    .expect("the lists read");
-    assert_eq!(warm, cold);
-    assert_eq!(
-        node.ran.lock().expect("log").len(),
-        ran,
-        "no host was asked"
-    );
-}
-
-#[tokio::test]
 async fn a_projects_runs_read_with_the_hosts_token() {
     let f = fleet().await;
     let api = github().await;
@@ -2251,538 +2071,6 @@ async fn a_projects_runs_read_with_the_hosts_token() {
         .expect("the run reads");
     assert_eq!(one.jobs.len(), 1);
     assert!(one.run.progress.is_some(), "a running run shows its step");
-}
-
-/// GitHub at the root and a Forgejo server under `/forge`, on one port: GitHub has run 77,
-/// started first, and Forgejo run 88, started later.
-async fn two_forges() -> (String, Arc<AtomicBool>) {
-    let unreachable = Arc::new(AtomicBool::new(false));
-    let control = unreachable.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let base = format!("http://{}", listener.local_addr().expect("an address"));
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let mut head = vec![0; 2048];
-            let read = socket.read(&mut head).await.unwrap_or(0);
-            let head = String::from_utf8_lossy(&head[..read]);
-            if control.load(Ordering::SeqCst) && head.starts_with("GET /forge/") {
-                continue;
-            }
-
-            let run = |id: u64, at: &str| {
-                format!(
-                    r#"{{"id":{id},"name":"CI","run_number":{id},"event":"push","status":"completed","conclusion":"success","head_branch":"main","run_started_at":"{at}","actor":{{"login":"octo"}}}}"#
-                )
-            };
-            let body = if head.starts_with("GET /forge/api/v1/repos/acme/widget/actions/runs") {
-                format!(
-                    r#"{{"workflow_runs":[{}]}}"#,
-                    run(88, "2026-11-03T10:00:00Z")
-                )
-            } else if head.starts_with("GET /repos/acme/widget/actions/runs") {
-                format!(
-                    r#"{{"workflow_runs":[{}]}}"#,
-                    run(77, "2026-11-03T09:00:00Z")
-                )
-            } else if head.starts_with("GET /user/orgs") {
-                r#"[{"login":"acme"}]"#.to_owned()
-            } else {
-                r#"{"login":"octo"}"#.to_owned()
-            };
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(reply.as_bytes()).await.ok();
-        }
-    });
-    (base, unreachable)
-}
-
-#[tokio::test]
-async fn a_repository_on_github_and_forgejo_lists_both_hosts_runs_as_one() {
-    let f = fleet().await;
-    let (api, unreachable) = two_forges().await;
-    let forge = format!("{api}/forge");
-    let port = api.rsplit(':').next().expect("a port").to_owned();
-    // The checkout reaches the Forgejo server twice, over http and over ssh.
-    let remotes: &'static str = Box::leak(
-        format!(
-            "@@dir /srv/widget\nremote.origin.url https://github.com/acme/widget.git\nremote.forge.url http://127.0.0.1:{port}/forge/acme/widget.git\nremote.mirror.url git@127.0.0.1:acme/widget.git\n"
-        )
-        .into_boxed_str(),
-    );
-    let node = Arc::new(FakeNode {
-        prints: vec![
-            ("get-regexp", remotes),
-            (
-                "teacli api",
-                r#"{"workflow_runs":[{"id":88,"name":"CI","status":"completed","conclusion":"success"}]}"#,
-            ),
-        ],
-        ..FakeNode::default()
-    });
-    let studio = desk(&f.studio, &[(&f.build, &node)]).await.github_api(&api);
-    studio
-        .save_credential(&Service::GitHub, &SecretText::new(SECRET))
-        .await
-        .expect("the token is saved");
-    studio
-        .save_credential(
-            &Service::Forgejo {
-                url: forge.parse().unwrap(),
-            },
-            &SecretText::new("forge-token-5521"),
-        )
-        .await
-        .expect("the Forgejo token is saved");
-    studio
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    let runs = studio.runs("acme/widget").await.expect("the runs read");
-    assert_eq!(runs.error, None);
-    let hosts: Vec<(&str, bool, Option<&str>)> = runs
-        .hosts
-        .iter()
-        .map(|h| (h.host.as_str(), h.primary, h.url.as_deref()))
-        .collect();
-    let forge_host = format!("127.0.0.1:{port}");
-    let forge_page = format!("{forge}/acme/widget");
-    assert_eq!(
-        hosts,
-        [
-            ("github.com", true, Some("https://github.com/acme/widget")),
-            (forge_host.as_str(), false, Some(forge_page.as_str())),
-        ],
-        "one host per server, the project's own first"
-    );
-    let ids: Vec<(u64, &str)> = runs
-        .runs
-        .iter()
-        .map(|r| (r.run.id, r.host.as_str()))
-        .collect();
-    assert_eq!(
-        ids,
-        [(88, forge_host.as_str()), (77, "github.com")],
-        "newest first, each naming its host"
-    );
-    assert!(
-        !node
-            .ran
-            .lock()
-            .expect("commands")
-            .iter()
-            .any(|command| command.contains("teacli api"))
-    );
-    unreachable.store(true, Ordering::SeqCst);
-    let fallback = studio
-        .runs("acme/widget")
-        .await
-        .expect("one host falls back");
-    assert_eq!(fallback.runs.len(), 2);
-    assert!(fallback.hosts.iter().all(|host| host.error.is_none()));
-    let commands = node.ran.lock().expect("commands");
-    assert!(
-        commands
-            .iter()
-            .any(|command| command.contains("teacli api") && command.contains(&forge))
-    );
-    assert!(
-        !commands.iter().any(|command| command.contains("gh api")),
-        "GitHub remains local"
-    );
-}
-
-/// A GitHub with five running runs and failed run 90, whose failed job 9 has a log. It answers
-/// each request and keeps the repository paths it was asked for.
-async fn actions_host() -> (String, Arc<Mutex<Vec<String>>>) {
-    let (base, asked, _) = actions_host_controlled().await;
-    (base, asked)
-}
-
-async fn actions_host_controlled() -> (String, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
-    let failing = Arc::new(AtomicBool::new(false));
-    let control = failing.clone();
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let base = format!("http://{}", listener.local_addr().expect("an address"));
-    let asked = Arc::new(Mutex::new(Vec::new()));
-    let log = asked.clone();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let log = log.clone();
-            let failing = control.clone();
-            tokio::spawn(async move {
-                let mut head = vec![0; 2048];
-                let read = socket.read(&mut head).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&head[..read]).into_owned();
-                let path = head.split(' ').nth(1).unwrap_or("").to_owned();
-                if path.starts_with("/repos/") {
-                    log.lock().expect("log").push(path.clone());
-                }
-
-                let failed = failing.load(Ordering::SeqCst) && path.contains("/actions/runs?");
-                let status = if failed {
-                    "503 Service Unavailable"
-                } else {
-                    "200 OK"
-                };
-                let body = actions_reply(&path);
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(reply.as_bytes()).await.ok();
-            });
-        }
-    });
-    (base, asked, failing)
-}
-
-fn actions_reply(path: &str) -> String {
-    let run = |id: u64| {
-        if id == 90 {
-            r#"{"id":90,"name":"CI","run_number":9,"event":"push","status":"completed","conclusion":"failure","head_branch":"main","actor":{"login":"octo"}}"#.to_owned()
-        } else {
-            format!(
-                r#"{{"id":{id},"name":"CI","run_number":{id},"event":"push","status":"in_progress","head_branch":"main","actor":{{"login":"octo"}}}}"#
-            )
-        }
-    };
-    let id = path
-        .strip_prefix("/repos/acme/widget/actions/runs/")
-        .and_then(|rest| rest.split(['/', '?']).next())
-        .and_then(|id| id.parse::<u64>().ok());
-    if path.starts_with("/user/orgs") {
-        r#"[{"login":"acme"}]"#.to_owned()
-    } else if path.starts_with("/repos/acme/widget/pulls?") {
-        "[]".to_owned()
-    } else if path == "/repos/acme/widget/actions/jobs/9/logs" {
-        "##[group]Run tests\nok\n##[error]boom\n".to_owned()
-    } else if let Some(id) = id {
-        if path.contains("/jobs") && id == 90 {
-            r#"{"jobs":[{"id":9,"name":"Build","status":"completed","conclusion":"failure","steps":[{"name":"Run tests","status":"completed","conclusion":"failure","number":1}]}]}"#.to_owned()
-        } else if path.contains("/jobs") {
-            r#"{"jobs":[{"id":3,"name":"Build","status":"in_progress","steps":[{"name":"Run tests","status":"in_progress","number":1}]}]}"#.to_owned()
-        } else {
-            run(id)
-        }
-    } else if path.starts_with("/repos/acme/widget/actions/runs") {
-        let runs: Vec<String> = [71, 72, 73, 74, 75, 90].into_iter().map(run).collect();
-        format!(
-            r#"{{"total_count":6,"workflow_runs":[{}]}}"#,
-            runs.join(",")
-        )
-    } else {
-        r#"{"login":"octo"}"#.to_owned()
-    }
-}
-
-/// The project `acme/widget` on the build machine with a GitHub token for `api`, and a session
-/// reading it.
-async fn session_on_actions(f: &Fleet, api: &str) -> Arc<Session> {
-    let node = Arc::new(FakeNode::default());
-    let studio = desk(&f.studio, &[(&f.build, &node)]).await.github_api(api);
-    studio
-        .save_credential(&Service::GitHub, &SecretText::new(SECRET))
-        .await
-        .expect("the token is saved");
-    studio
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    Session::new(
-        peering(&f.studio, &[(&f.build, &node)], &[]),
-        Options {
-            github_api: Some(api.to_owned()),
-            ..Options::default()
-        },
-    )
-    .expect("a session")
-}
-
-#[tokio::test]
-async fn a_finished_run_opened_again_asks_the_host_nothing() {
-    let f = fleet().await;
-    let (api, asked) = actions_host().await;
-    let session = session_on_actions(&f, &api).await;
-    let taken = || std::mem::take(&mut *asked.lock().expect("log"));
-    let runs = session.runs("acme/widget", false).await.expect("the runs");
-    assert_eq!(runs.runs.len(), 6);
-    // The run list, pull request heads, and five running runs' jobs.
-    assert_eq!(taken().len(), 7);
-    let first = session
-        .run("acme/widget", None, 90, false)
-        .await
-        .expect("the run");
-    assert_eq!(first.log.expect("a failed run's log").job, "Build");
-    let mut read = taken();
-    read.sort();
-    assert_eq!(
-        read,
-        [
-            "/repos/acme/widget/actions/jobs/9/logs",
-            "/repos/acme/widget/actions/runs/90",
-            "/repos/acme/widget/actions/runs/90/jobs?per_page=50",
-        ]
-    );
-    session
-        .run("acme/widget", None, 90, false)
-        .await
-        .expect("the run");
-    assert!(taken().is_empty(), "a finished run is given as read");
-    session
-        .run("acme/widget", None, 90, true)
-        .await
-        .expect("the run");
-    assert_eq!(taken().len(), 3, "refresh reads the host");
-    session.forget();
-    session
-        .run("acme/widget", None, 90, false)
-        .await
-        .expect("the run");
-    assert_eq!(taken().len(), 3, "forgotten, it reads the host");
-}
-
-/// The project `acme/widget` checked out on this Mac, whose host answers from `node`, and a
-/// session on it that cannot reach the other machines at all.
-async fn local_project(
-    f: &Fleet,
-    node: &Arc<FakeNode>,
-    fresh: Duration,
-) -> (
-    Arc<Machines>,
-    Arc<beep_fleet::Session>,
-    tokio::sync::mpsc::UnboundedReceiver<beep_fleet::Changed>,
-) {
-    desk(&f.studio, &[(&f.studio, node)])
-        .await
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.studio.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("the import works");
-    let peers = peering(&f.studio, &[(&f.studio, node)], &[&f.laptop, &f.build]);
-    let session = beep_fleet::Session::new(
-        peers.clone(),
-        beep_fleet::Options {
-            fresh,
-            ..beep_fleet::Options::default()
-        },
-    )
-    .expect("a session");
-    let changes = session.changes().expect("the feed is taken once");
-    (peers, session, changes)
-}
-
-/// How many changes the feed holds now.
-fn heard(changes: &mut tokio::sync::mpsc::UnboundedReceiver<beep_fleet::Changed>) -> usize {
-    std::iter::from_fn(|| changes.try_recv().ok()).count()
-}
-
-fn widget_host() -> Arc<FakeNode> {
-    Arc::new(FakeNode {
-        prints: vec![
-            (
-                "issue list",
-                r#"[{"number":7,"title":"Crash","labels":[],"author":"octo","createdAt":"2026-10-01T10:00:00Z","comments":0,"url":"https://github.com/acme/widget/issues/7"}]"#,
-            ),
-            (
-                "pr list",
-                r#"[{"number":9,"title":"Fix","url":"https://github.com/acme/widget/pull/9","author":"octo","isDraft":false,"createdAt":"2026-10-02T10:00:00Z","updatedAt":"2026-10-03T10:00:00Z","headRefName":"fix","labels":[]}]"#,
-            ),
-            ("api user", "octo\n"),
-            (
-                "pr view",
-                r#"{"number":9,"headRefName":"fix","isCrossRepository":false}"#,
-            ),
-        ],
-        ..FakeNode::default()
-    })
-}
-
-#[tokio::test]
-async fn a_background_read_that_fails_does_not_tell_the_page() {
-    let f = fleet().await;
-    let node = widget_host();
-    let (peers, session, mut changes) = local_project(&f, &node, Duration::ZERO).await;
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a cold read");
-    // Stale at once; the mesh goes away, so the read behind it fails.
-    peers.set_opened(MeshState::Failed("gone".into()));
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("the last read");
-    session.settled().await;
-    assert_eq!(heard(&mut changes), 0, "a failure is not news");
-    peers.set_opened(MeshState::Open(f.studio.mesh.clone()));
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("the last read");
-    session.settled().await;
-    assert_eq!(
-        heard(&mut changes),
-        0,
-        "lists read again unchanged are not news"
-    );
-}
-
-#[tokio::test]
-async fn forgetting_makes_the_next_read_go_to_the_host() {
-    let f = fleet().await;
-    let node = widget_host();
-    let (_peers, session, _) = local_project(&f, &node, Duration::from_secs(3600)).await;
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a cold read");
-    let ran = node.ran.lock().expect("log").len();
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a warm read");
-    assert_eq!(node.ran.lock().expect("log").len(), ran);
-    session.forget();
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a cold read again");
-    assert!(
-        node.ran.lock().expect("log").len() > ran,
-        "it asked the host again"
-    );
-}
-
-#[tokio::test]
-async fn a_session_does_not_wait_for_a_mesh_that_never_opens() {
-    let f = fleet().await;
-    let peers = Machines::new(f.studio.id, None);
-    let session = beep_fleet::Session::new(
-        Arc::new(peers),
-        beep_fleet::Options {
-            mesh_wait: Duration::from_millis(100),
-            ..beep_fleet::Options::default()
-        },
-    )
-    .expect("a session");
-
-    match session.desk().await {
-        Err(FleetError::NoMesh(_)) => {}
-        _ => panic!("a mesh still opening is NoMesh"),
-    }
-}
-
-#[tokio::test]
-async fn a_project_imported_in_another_case_is_the_same_project() {
-    let f = fleet().await;
-    let second = join(&f.studio, DeviceKind::Node, "mac-box").await;
-    until(&f.studio.mesh, |m| online(m, second.id)).await;
-    let (build, mac) = (Arc::new(FakeNode::default()), Arc::new(FakeNode::default()));
-    let studio = desk(&f.studio, &[(&f.build, &build), (&second, &mac)]).await;
-    let on = |repo: &'static str, machine: String| {
-        let studio = &studio;
-        async move {
-            studio
-                .import(ImportJob {
-                    repo,
-                    machine_id: Some(machine.leak()),
-                    folder: None,
-                    parent: None,
-                    worktrees: &[],
-                })
-                .await
-        }
-    };
-    on("acme/widget", f.build.id.to_string())
-        .await
-        .expect("the first");
-    on("Acme/Widget", second.id.to_string())
-        .await
-        .expect("the same project in another case");
-    let seen = studio.imported().await;
-    assert_eq!(seen.len(), 2);
-    assert!(seen.iter().all(|p| p.project == "acme/widget"), "{seen:?}");
-}
-
-#[tokio::test]
-async fn a_checkout_here_is_read_without_asking_the_other_machines() {
-    let f = fleet().await;
-    let node = widget_host();
-    let (peers, _session, _) = local_project(&f, &node, Duration::ZERO).await;
-    let desk = Desk::open(peers).await.expect("the desk opens");
-    let work = async {
-        let lists = desk.lists("acme/widget").await.expect("lists");
-        let head = desk.pr_head("acme/widget", 9).await.expect("a head");
-        (
-            lists.lists.issues.len(),
-            lists.lists.pull_requests.len(),
-            head.branch,
-        )
-    };
-    let got = timeout(Duration::from_secs(20), work)
-        .await
-        .expect("nothing waits on a machine that never answers");
-    assert_eq!(got, (1, 1, "fix".to_owned()));
-}
-
-#[tokio::test]
-async fn an_api_key_reaches_the_machines_as_its_env_var() {
-    let studio = create("Studio").await;
-    let desk = desk(&studio, &[]).await;
-    let meshy = Service::ApiKey {
-        provider: ApiKey::Meshy,
-    };
-    desk.save_credential(&meshy, &SecretText::new("msy-placeholder-0001"))
-        .await
-        .expect("saves");
-    let saved = desk
-        .save_credential(&meshy, &SecretText::new("msy-placeholder-0002"))
-        .await
-        .expect("replaces");
-    assert_eq!(saved.env_var, "MESHY_API_KEY");
-    assert_eq!(saved.last4, "0002");
-    assert_eq!(desk.credentials().len(), 1, "one key per provider");
-
-    let values: Vec<(String, Credential)> = studio
-        .mesh
-        .scan("credential/")
-        .into_iter()
-        .map(|(key, bytes)| {
-            (
-                key.to_string(),
-                beep_proto::lenient::from_slice(&bytes).unwrap(),
-            )
-        })
-        .collect();
-    let [(key, Credential::Env(secret))] = values.as_slice() else {
-        panic!("one env credential, got {values:?}");
-    };
-    assert!(key.starts_with("credential/key."), "{key}");
-    assert_eq!(secret.name, "MESHY_API_KEY");
-    assert_eq!(secret.value.expose(), "msy-placeholder-0002");
-
-    desk.remove_credential(&saved.id).await.expect("removes");
-    assert!(studio.mesh.scan("credential/").is_empty());
 }
 
 #[tokio::test]
@@ -2858,6 +2146,21 @@ async fn a_move_is_asked_for_in_the_mesh_and_refused_in_plain_words_when_it_cann
         )
         .await
         .expect("the spec is written");
+    for (dev, folder) in [(&f.build, "/srv/build/app"), (&second, "/Users/me/app")] {
+        let place = Place {
+            folder: folder.to_owned(),
+            imported_ms: 1,
+            fork: None,
+        };
+        f.studio
+            .mesh
+            .set(
+                place_key("acme/app", dev),
+                Some(place.to_bytes().expect("encodes")),
+            )
+            .await
+            .expect("written");
+    }
     let s1 = SessionId::from("s1");
     let ask = |agent: &'static str, cwd: &'static str| MoveAsk {
         agent,
@@ -2916,138 +2219,6 @@ async fn a_move_is_asked_for_in_the_mesh_and_refused_in_plain_words_when_it_cann
         .await
         .expect("taken back");
     until(&f.laptop.mesh, |m| m.scan("session-move/").is_empty()).await;
-}
-
-#[tokio::test]
-async fn a_move_takes_folders_from_place_records_when_there_is_no_sync_record() {
-    use beep_fleet::MoveAsk;
-    use beep_proto::node::mesh_state::{Place, StateValue};
-    let f = fleet().await;
-    let second = join(&f.studio, DeviceKind::Node, "mac-box").await;
-    until(&f.studio.mesh, |m| online(m, second.id)).await;
-    let desk = desk(&f.studio, &[]).await;
-    let place = |folder: &str| {
-        let place = Place {
-            folder: folder.to_owned(),
-            imported_ms: 0,
-            fork: None,
-        };
-        Some(place.to_bytes().expect("a place encodes"))
-    };
-    let s1 = SessionId::from("s1");
-    let ask_in = |cwd| MoveAsk {
-        agent: "codex",
-        id: &s1,
-        from: f.build.id,
-        to: second.id,
-        project: "acme/app",
-        cwd,
-        mode: None,
-        model: None,
-        worktrees: Vec::new(),
-        stop: false,
-    };
-    let ask = || ask_in("/srv/build/app/crates/a");
-    f.studio
-        .mesh
-        .set(
-            Key::Project(format!("acme/app/{}", f.build.id)),
-            place("/srv/build/app"),
-        )
-        .await
-        .expect("the place is written");
-    match desk.move_session(ask()).await {
-        Err(FleetError::Refused(why)) => assert!(why.contains("no checkout"), "{why}"),
-        other => panic!("not refused: {:?}", other.map(|_| ())),
-    }
-
-    f.studio
-        .mesh
-        .set(
-            Key::Project(format!("acme/app/{}", second.id)),
-            place("/Users/me/app"),
-        )
-        .await
-        .expect("the place is written");
-    let record = desk
-        .move_session(ask())
-        .await
-        .expect("the move is asked for");
-    assert_eq!(record.path, "crates/a");
-    // A session left in a worktree moves to the project folder.
-    let record = desk
-        .move_session(ask_in("/srv/build/app/.worktrees/fix/src"))
-        .await
-        .expect("the move is asked for");
-    assert_eq!(record.path, "");
-}
-
-#[tokio::test]
-async fn a_node_from_before_session_moves_is_not_offered_one() {
-    let f = fleet().await;
-    let second = join(&f.studio, DeviceKind::Node, "mac-box").await;
-    until(&f.studio.mesh, |m| online(m, second.id)).await;
-    let old = Arc::new(FakeNode::default());
-    let new = Arc::new(FakeNode {
-        moves: true,
-        ..FakeNode::default()
-    });
-    let desk = desk(&f.studio, &[(&f.build, &old), (&second, &new)]).await;
-    assert!(
-        !desk
-            .takes_moves(f.build.id)
-            .await
-            .expect("the old node answers")
-    );
-    assert!(
-        desk.takes_moves(second.id)
-            .await
-            .expect("the new node answers")
-    );
-}
-
-/// What a machine with Claude Code and a Codex sign-in says about itself.
-fn with_agents() -> EnvReport {
-    EnvReport {
-        tools: ["claude", "codex"]
-            .iter()
-            .map(|name| ToolInfo {
-                name: (*name).into(),
-                version: None,
-            })
-            .collect(),
-        logins: vec![beep_proto::node::Login {
-            tool: "codex".into(),
-            signed_in: true,
-            account: None,
-            shared: false,
-        }],
-        ..EnvReport::default()
-    }
-}
-
-#[tokio::test]
-async fn the_agent_accounts_list_this_mac_though_its_own_probe_says_nothing() {
-    let f = fleet().await;
-    let build = Arc::new(FakeNode {
-        tools: vec!["claude"],
-        ..FakeNode::default()
-    });
-    // This Mac has no node to ask here: all it has is what its node reported before.
-    let peering = Machines::for_tests(f.laptop.mesh.clone());
-    peering.stand_in(f.build.id, StandIn::Node(build.session()));
-    peering.set_env(f.laptop.id, with_agents());
-    let laptop = Desk::open(peering).await.expect("the desk opens");
-    let accounts = laptop.agent_accounts().await.expect("it lists");
-    let names: Vec<_> = accounts
-        .machines
-        .iter()
-        .map(|machine| machine.machine_name.as_str())
-        .collect();
-    assert_eq!(names, ["build-box", "Laptop"], "{accounts:?}");
-    let mine = &accounts.machines[1];
-    assert!(mine.claude && mine.codex && mine.online);
-    assert_eq!(mine.codex_signed_in, Some(true));
 }
 
 #[tokio::test]
@@ -3115,44 +2286,6 @@ async fn a_temporary_device_offline_for_a_day_is_removed_and_a_normal_one_stays(
             .is_empty()
     );
     assert!(other_desk.mesh.is_member(normal_id));
-}
-
-#[tokio::test]
-async fn skill_sync_is_off_by_default_and_shared_between_desktops() {
-    let studio = create("Studio").await;
-    let laptop = join(&studio, DeviceKind::Desktop, "Laptop").await;
-    let a = desk(&studio, &[]).await;
-    let b = desk(&laptop, &[]).await;
-    assert!(!a.skill_sync_enabled());
-    assert!(!b.skill_sync_enabled());
-
-    a.set_skill_sync_enabled(true).await.expect("turns on");
-    until(&laptop.mesh, |mesh| {
-        mesh.get(&Key::SkillSync)
-            .and_then(|bytes| SkillSync::from_bytes(&bytes).ok())
-            .is_some_and(|setting| setting.enabled)
-    })
-    .await;
-    assert!(b.skill_sync_enabled());
-
-    a.set_skill_sync_enabled(false).await.expect("pauses");
-    until(&laptop.mesh, |mesh| {
-        mesh.get(&Key::SkillSync)
-            .and_then(|bytes| SkillSync::from_bytes(&bytes).ok())
-            .is_some_and(|setting| !setting.enabled)
-    })
-    .await;
-    assert!(!b.skill_sync_enabled());
-    assert!(!desk(&laptop, &[]).await.skill_sync_enabled());
-
-    b.set_skill_sync_enabled(true).await.expect("resumes");
-    until(&studio.mesh, |mesh| {
-        mesh.get(&Key::SkillSync)
-            .and_then(|bytes| SkillSync::from_bytes(&bytes).ok())
-            .is_some_and(|setting| setting.enabled)
-    })
-    .await;
-    assert!(a.skill_sync_enabled());
 }
 
 #[tokio::test]
@@ -3294,214 +2427,6 @@ async fn a_node_offer_writes_a_field_only_while_the_mesh_has_the_write_it_was_ba
 }
 
 #[tokio::test]
-async fn project_syncthing_choice_reaches_a_machine_that_joins_later() {
-    use beep_proto::node::mesh_state::ProjectRecord;
-    let studio = create("studio").await;
-    let desk = desk(&studio, &[]).await;
-    let key = Key::Project("example/repo".to_owned());
-    studio
-        .mesh
-        .set(
-            key.clone(),
-            Some(
-                ProjectRecord {
-                    url: "https://example.com/example/repo".into(),
-                    ..ProjectRecord::default()
-                }
-                .to_bytes()
-                .unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        desk.project_syncthing_mode("example/repo", None)
-            .await
-            .unwrap(),
-        Some(false)
-    );
-    assert!(
-        !desk
-            .project_git_auto_recovery("example/repo", None)
-            .await
-            .unwrap()
-    );
-    desk.project_git_auto_recovery("example/repo", Some(true))
-        .await
-        .unwrap();
-    desk.project_syncthing_mode("example/repo", Some(false))
-        .await
-        .unwrap();
-    let later = join(&studio, DeviceKind::Node, "build-box").await;
-    until(&later.mesh, |mesh| {
-        mesh.get(&key).is_some_and(|bytes| {
-            let record = ProjectRecord::from_bytes(&bytes).unwrap();
-            record.syncthing_files == Some(false) && record.git_auto_recovery
-        })
-    })
-    .await;
-    desk.project_syncthing_mode("example/repo", Some(true))
-        .await
-        .unwrap();
-    until(&later.mesh, |mesh| {
-        mesh.get(&key).is_some_and(|bytes| {
-            let record = ProjectRecord::from_bytes(&bytes).unwrap();
-            record.git_auto_recovery
-                && record.syncthing_files == Some(true)
-                && record.url == "https://example.com/example/repo"
-        })
-    })
-    .await;
-    desk.project_git_auto_recovery("example/repo", Some(false))
-        .await
-        .unwrap();
-    until(&later.mesh, |mesh| {
-        mesh.get(&key).is_some_and(|bytes| {
-            let record = ProjectRecord::from_bytes(&bytes).unwrap();
-            !record.git_auto_recovery && record.syncthing_files == Some(true)
-        })
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn session_title_overrides_replicate_and_clear_without_changing_generated_titles() {
-    use beep_fleet::session_titles;
-    use beep_proto::{AgentStatus, MachineSession};
-
-    let desktop = create("desktop").await;
-    let other = join(&desktop, DeviceKind::Desktop, "other-desktop").await;
-    let machine = desktop.id.to_string();
-    let mut changes = other.mesh.changes();
-    session_titles::save(
-        &desktop.mesh,
-        &machine,
-        "codex",
-        &SessionId::from("session-1"),
-        "  My title  ",
-    )
-    .await
-    .expect("title is saved");
-    // The other desktop hears which session took which title, so an open view retitles in place.
-    let retitled = timeout(LIMIT, async {
-        loop {
-            let key = changes.recv().await.expect("mesh changes");
-            if let Some(retitled) = session_titles::changed(&other.mesh, &key) {
-                break retitled;
-            }
-        }
-    })
-    .await
-    .expect("title change is announced");
-    assert_eq!(
-        (
-            retitled.machine_id.as_str(),
-            retitled.agent.as_str(),
-            retitled.session.as_ref(),
-            retitled.title.as_deref()
-        ),
-        (machine.as_str(), "codex", "session-1", Some("My title"))
-    );
-    assert!(session_titles::changed(&other.mesh, &beep_mesh::Key::Flsh).is_none());
-    assert_eq!(
-        session_titles::get(
-            &desktop.mesh,
-            &machine,
-            "claude",
-            &SessionId::from("session-1")
-        ),
-        None
-    );
-    assert_eq!(
-        session_titles::get(
-            &desktop.mesh,
-            "other-machine",
-            "codex",
-            &SessionId::from("session-1")
-        ),
-        None
-    );
-    assert!(
-        session_titles::save(
-            &desktop.mesh,
-            &machine,
-            "codex",
-            &SessionId::from("session-1"),
-            &"x".repeat(201)
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        session_titles::save(
-            &desktop.mesh,
-            &machine,
-            "codex",
-            &SessionId::from("session-1"),
-            "two\nlines"
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        session_titles::get(
-            &desktop.mesh,
-            &machine,
-            "codex",
-            &SessionId::from("session-1")
-        )
-        .as_deref(),
-        Some("My title")
-    );
-    let generated = MachineSession {
-        reply: None,
-        changes: None,
-        machine_id: machine.clone(),
-        machine_name: "build-box".into(),
-        id: "session-1".into(),
-        agent: "codex".into(),
-        title: Some("Generated title".into()),
-        cwd: "/srv/project".into(),
-        status: AgentStatus::Idle {},
-        doing: None,
-        started_at: UNIX_EPOCH,
-        last_activity: UNIX_EPOCH,
-        external: false,
-        question: None,
-        subagents: 0,
-        model: None,
-        assistant: false,
-        account: None,
-        persona: None,
-        place: None,
-        continues: None,
-    };
-    let mut refreshed = generated.clone();
-    session_titles::apply(&other.mesh, &mut refreshed);
-    assert_eq!(refreshed.title.as_deref(), Some("My title"));
-    refreshed = generated.clone();
-    refreshed.title = Some("A newer generated title".into());
-    session_titles::apply(&other.mesh, &mut refreshed);
-    assert_eq!(refreshed.title.as_deref(), Some("My title"));
-    session_titles::save(
-        &desktop.mesh,
-        &machine,
-        "codex",
-        &SessionId::from("session-1"),
-        " ",
-    )
-    .await
-    .expect("override is cleared");
-    until(&other.mesh, |mesh| {
-        session_titles::get(mesh, &machine, "codex", &SessionId::from("session-1")).is_none()
-    })
-    .await;
-    let mut refreshed = generated;
-    session_titles::apply(&other.mesh, &mut refreshed);
-    assert_eq!(refreshed.title.as_deref(), Some("Generated title"));
-}
-
-#[tokio::test]
 async fn ignored_folder_selection_reaches_later_machines_and_preserves_pause_and_places() {
     use beep_proto::node::{mesh_state::ProjectRecord, sync::IgnoredSync};
     let studio = create("studio").await;
@@ -3580,101 +2505,6 @@ async fn ignored_folder_selection_reaches_later_machines_and_preserves_pause_and
         })
     })
     .await;
-}
-
-#[tokio::test]
-async fn concurrent_actions_loads_share_one_local_read() {
-    let f = fleet().await;
-    let (api, asked) = actions_host().await;
-    let session = session_on_actions(&f, &api).await;
-    asked.lock().expect("requests").clear();
-    let (first, second) = tokio::join!(
-        session.runs("acme/widget", false),
-        session.runs("acme/widget", true)
-    );
-    assert_eq!(first.expect("first read"), second.expect("shared read"));
-    let paths = asked.lock().expect("requests");
-    assert_eq!(
-        paths
-            .iter()
-            .filter(|path| path.starts_with("/repos/acme/widget/actions/runs?"))
-            .count(),
-        1
-    );
-    assert!(
-        paths
-            .iter()
-            .any(|path| path.starts_with("/repos/acme/widget/pulls?"))
-    );
-}
-
-#[tokio::test]
-async fn unreachable_local_actions_use_a_node() {
-    let f = fleet().await;
-    let (api, _) = actions_host().await;
-    let node = Arc::new(FakeNode {
-        prints: vec![(
-            "gh api",
-            r#"{"workflow_runs":[{"id":77,"name":"CI","status":"completed","conclusion":"success"}]}"#,
-        )],
-        ..FakeNode::default()
-    });
-    let studio = desk(&f.studio, &[(&f.build, &node)]).await.github_api(&api);
-    studio
-        .save_credential(&Service::GitHub, &SecretText::new(SECRET))
-        .await
-        .expect("token");
-    studio
-        .import(ImportJob {
-            repo: "acme/widget",
-            machine_id: Some(&f.build.id.to_string()),
-            folder: None,
-            parent: None,
-            worktrees: &[],
-        })
-        .await
-        .expect("import");
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("unused port");
-    let unreachable = format!("http://{}", listener.local_addr().expect("address"));
-    drop(listener);
-    let studio = studio.github_api(&unreachable);
-    let runs = studio.runs("acme/widget").await.expect("fallback");
-    assert_eq!(runs.runs.len(), 1);
-    assert_eq!(runs.runs[0].run.id, 77);
-    assert!(runs.hosts[0].error.is_none());
-    assert!(
-        node.ran
-            .lock()
-            .expect("commands")
-            .iter()
-            .any(|command| command.contains("gh api"))
-    );
-}
-
-#[tokio::test]
-async fn failed_actions_refresh_keeps_previously_loaded_runs() {
-    let f = fleet().await;
-    let (api, _, failing) = actions_host_controlled().await;
-    let session = session_on_actions(&f, &api).await;
-    let first = session
-        .runs("acme/widget", false)
-        .await
-        .expect("initial runs");
-    failing.store(true, Ordering::SeqCst);
-    let failed = session
-        .runs("acme/widget", true)
-        .await
-        .expect("host failure is reported");
-    assert_eq!(failed.runs, first.runs);
-    assert_eq!(failed.hosts[0].synced_at, first.hosts[0].synced_at);
-    assert!(failed.hosts[0].error.is_some());
-    failing.store(false, Ordering::SeqCst);
-    let recovered = session
-        .runs("acme/widget", true)
-        .await
-        .expect("recovered host");
-    assert_eq!(recovered.runs.len(), first.runs.len());
-    assert!(recovered.hosts[0].error.is_none());
 }
 
 #[tokio::test]
@@ -3761,144 +2591,6 @@ async fn project_rename_preserves_identity_checkouts_pins_and_sync() {
     assert_eq!(
         ProjectRecord::from_bytes(&dev.mesh.get(&key).unwrap()).unwrap(),
         renamed
-    );
-}
-
-#[tokio::test]
-async fn project_repository_source_changes_the_host_and_repo_under_the_same_project() {
-    use beep_proto::node::mesh_state::{Place, ProjectRecord};
-    let dev = create("Desktop").await;
-    let node = Arc::new(FakeNode {
-        prints: vec![
-            (
-                "@@dir",
-                "@@dir /srv/project\nremote.origin.url ssh://git@forge.example.com:2222/team/replacement.git\nremote.mirror.url https://github.com/acme/widget\n",
-            ),
-            ("issue list", "[]"),
-            ("pr list", "[]"),
-        ],
-        tools: vec!["teacli"],
-        ..FakeNode::default()
-    });
-    let desk = desk(&dev, &[(&dev, &node)]).await;
-    let project = "acme/widget";
-    let key = Key::Project(project.into());
-    let record = ProjectRecord {
-        url: "https://github.com/acme/widget".into(),
-        git_auto_recovery: true,
-        display_name: Some("Widget".into()),
-        ..ProjectRecord::default()
-    };
-    dev.mesh
-        .set(key.clone(), Some(record.to_bytes().unwrap()))
-        .await
-        .unwrap();
-    let place_key = Key::Project(format!("{project}/{}", dev.id));
-    let place = Place {
-        folder: "/srv/project".into(),
-        imported_ms: 42,
-        fork: None,
-    };
-    dev.mesh
-        .set(place_key.clone(), Some(place.to_bytes().unwrap()))
-        .await
-        .unwrap();
-
-    let session = beep_fleet::Session::new(
-        peering(&dev, &[(&dev, &node)], &[]),
-        beep_fleet::Options::default(),
-    )
-    .unwrap();
-    let lists = session.lists(project, true).await.unwrap().lists;
-    assert!(lists.issues_error.is_none());
-    assert!(lists.prs_error.is_none());
-
-    let updated = ProjectRecord::from_bytes(&dev.mesh.get(&key).unwrap()).unwrap();
-    assert_eq!(
-        updated,
-        ProjectRecord {
-            url: "https://forge.example.com/team/replacement".into(),
-            ..record
-        }
-    );
-    assert_eq!(dev.mesh.get(&place_key).unwrap(), place.to_bytes().unwrap());
-    let imported = desk.imported().await;
-    assert_eq!(imported[0].project, project);
-    assert_eq!(imported[0].url, updated.url);
-
-    let ran = node.ran.lock().unwrap();
-    for command in ["teacli issue list", "teacli pr list"] {
-        assert!(ran.iter().any(|run| run.contains(&format!(
-            "{command} team/replacement --host forge.example.com"
-        ))));
-    }
-}
-
-#[tokio::test]
-async fn hosted_project_rename_records_remote_updates_and_reimport_keeps_identity() {
-    use beep_proto::node::mesh_state::ProjectRecord;
-    let f = fleet().await;
-    let node = Arc::new(FakeNode::default());
-    let api = github().await;
-    let desk = desk(&f.studio, &[(&f.build, &node)]).await.github_api(&api);
-    let machine = f.build.id.to_string();
-    let job = |repo| ImportJob {
-        repo,
-        machine_id: Some(machine.as_str()),
-        folder: None,
-        parent: None,
-        worktrees: &[],
-    };
-    desk.import(job("acme/widget")).await.unwrap();
-    let key = Key::Project("acme/widget".into());
-    let failed = desk
-        .rename_project(
-            "acme/widget",
-            "New name",
-            &[RepositoryRename {
-                url: "https://github.com/acme/widget".into(),
-                name: "new".into(),
-            }],
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        failed.as_slice(),
-        [RepositoryRenameResult::Failed { .. }]
-    ));
-    let saved = ProjectRecord::from_bytes(&f.studio.mesh.get(&key).unwrap()).unwrap();
-    assert_eq!(saved.display_name.as_deref(), Some("New name"));
-    assert!(saved.remote_renames.is_empty());
-    desk.save_credential(&Service::GitHub, &SecretText::new(SECRET))
-        .await
-        .unwrap();
-    desk.rename_project(
-        "acme/widget",
-        "New name",
-        &[RepositoryRename {
-            url: "https://github.com/acme/widget".into(),
-            name: "new".into(),
-        }],
-    )
-    .await
-    .unwrap();
-    let record = ProjectRecord::from_bytes(&f.studio.mesh.get(&key).unwrap()).unwrap();
-    assert_eq!(record.url, "https://github.com/acme/new");
-    assert_eq!(record.display_name.as_deref(), Some("New name"));
-    assert_eq!(record.remote_renames.len(), 1);
-    assert_eq!(
-        record.remote_renames[0].from,
-        "https://github.com/acme/widget"
-    );
-    assert_eq!(record.remote_renames[0].to, record.url);
-    let reimported = desk.import(job("acme/new")).await.unwrap();
-    assert_eq!(reimported.project, "acme/widget");
-    assert_eq!(desk.imported().await.len(), 1);
-    assert!(
-        f.studio
-            .mesh
-            .get(&Key::Project("acme/new".into()))
-            .is_none()
     );
 }
 
@@ -4238,267 +2930,6 @@ async fn a_named_agent_account_sits_beside_the_default_one() {
 }
 
 #[tokio::test]
-async fn the_change_feed_goes_to_one_follower_and_keeps_the_order_reads_finish() {
-    use beep_fleet::{Changed, ProjectRead};
-
-    let f = fleet().await;
-    let node = widget_host();
-    let (_peers, session, mut changes) = local_project(&f, &node, Duration::ZERO).await;
-    assert!(session.changes().is_none(), "the feed was already taken");
-
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a cold read");
-    session
-        .lists("acme/widget", false)
-        .await
-        .expect("a stale read");
-    session.settled().await;
-    session
-        .runs("acme/widget", false)
-        .await
-        .expect("a cold read");
-    session
-        .runs("acme/widget", false)
-        .await
-        .expect("a stale read");
-    session.settled().await;
-    session.spend(false).await.expect("a cold spend");
-    session.settled().await;
-    // The same spend read again is not news. A node that spent more since is.
-    session.spend(false).await.expect("a stale spend");
-    session.settled().await;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after the epoch")
-        .as_secs();
-    node.later_usage
-        .lock()
-        .expect("later usage")
-        .push(SessionsReply::SessionSpend {
-            usage: SessionSpend {
-                agent: "claude".into(),
-                session: "later".into(),
-                cwd: "/home/user/widget".into(),
-                since: 0,
-                historical: Vec::new(),
-                hours: vec![HourSpend {
-                    hour: now - now % 3600,
-                    model: "claude-opus-4-1".into(),
-                    input_tokens: 10,
-                    cost_usd: 1.0,
-                    billing: beep_proto::node::usage::Billing::Metered,
-                    ..HourSpend::default()
-                }],
-            },
-        });
-    session.spend(false).await.expect("a stale spend");
-    session.settled().await;
-
-    let mut said = Vec::new();
-    while let Ok(changed) = changes.try_recv() {
-        said.push(changed);
-    }
-    let reads: Vec<_> = said
-        .iter()
-        .map(|changed| match changed {
-            Changed::Project {
-                project,
-                read: ProjectRead::Lists(_),
-            } => format!("lists {project}"),
-            Changed::Project {
-                project,
-                read: ProjectRead::Runs(_),
-            } => format!("runs {project}"),
-            other => format!("{other:?}"),
-        })
-        .collect();
-    // The lists read again unchanged are not news.
-    assert_eq!(reads, ["runs acme/widget", "Usage"]);
-}
-
-#[tokio::test]
-async fn follow_usage_streams_updates_and_sends_refresh_plan_usage() {
-    use beep_fleet::Changed;
-    use beep_proto::node::usage::LimitWindow;
-    use tokio::sync::{broadcast, watch};
-
-    let f = fleet().await;
-    let (live_tx, _) = broadcast::channel(16);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("after the epoch")
-        .as_secs();
-    let hour = now - now % 3600;
-    let spend_reply = |session: &str, cost_usd: f64| SessionsReply::SessionSpend {
-        usage: SessionSpend {
-            agent: "claude".into(),
-            session: session.into(),
-            cwd: "/home/user/widget".into(),
-            since: 0,
-            historical: Vec::new(),
-            hours: vec![HourSpend {
-                hour,
-                model: "claude-opus-4-1".into(),
-                input_tokens: 100,
-                cost_usd,
-                billing: beep_proto::node::usage::Billing::Metered,
-                ..HourSpend::default()
-            }],
-        },
-    };
-    let plan_reply = |at: u64, used_percent: f64| SessionsReply::PlanUsage {
-        usage: PlanUsage {
-            agent: "claude".into(),
-            plan: Some("max".into()),
-            windows: vec![LimitWindow {
-                minutes: 300,
-                used_percent,
-                resets_at: Some(at + 3600),
-                scope: None,
-            }],
-            credits: Vec::new(),
-            at,
-            account: None,
-        },
-    };
-    let node = Arc::new(FakeNode {
-        usage: vec![spend_reply("initial", 1.25), plan_reply(now, 10.0)],
-        live_usage: Some(live_tx.clone()),
-        ..FakeNode::default()
-    });
-    let (_peers, session, mut changes) = local_project(&f, &node, Duration::from_secs(60)).await;
-    let (active_tx, active_rx) = watch::channel(true);
-    let follower = tokio::spawn(session.clone().follow_usage(active_rx));
-
-    // Initial snapshot arrives automatically on the persistent stream without clicking refresh.
-    let first = timeout(Duration::from_secs(5), changes.recv())
-        .await
-        .expect("initial usage change arrives");
-    assert!(matches!(first, Some(Changed::Usage)));
-    let report = session.spend(false).await.expect("initial spend");
-    assert!((report.today.cost_usd - 1.25).abs() < 1e-6);
-    assert_eq!(report.limits[0].windows[0].used_percent, 10.0);
-
-    // Mid-session spend and plan updates push automatically over the open stream.
-    live_tx.send(spend_reply("after-tool", 2.50)).unwrap();
-    live_tx.send(plan_reply(now + 10, 24.0)).unwrap();
-    let second = timeout(Duration::from_secs(5), changes.recv())
-        .await
-        .expect("live usage change arrives");
-    assert!(matches!(second, Some(Changed::Usage)));
-    let report = session.spend(false).await.expect("updated spend");
-    assert!((report.today.cost_usd - 3.75).abs() < 1e-6);
-    assert_eq!(report.limits[0].windows[0].used_percent, 24.0);
-
-    // Explicit refresh sends RefreshPlanUsage on the already-open stream.
-    let _ = session.spend(true).await.expect("explicit refresh");
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if *node.usage_refreshes.lock().expect("usage refreshes") >= 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("node receives RefreshPlanUsage");
-
-    drop(active_tx);
-    timeout(Duration::from_secs(5), follower)
-        .await
-        .expect("follower exits when active channel closes")
-        .expect("follower task clean");
-}
-
-#[tokio::test]
-async fn host_repos_reads_every_saved_github_account_and_skips_imported() {
-    use beep_proto::node::mesh_state::{Place, ProjectRecord};
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-    let base = format!("http://{}", listener.local_addr().expect("an address"));
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let mut head = vec![0; 2048];
-            let read = socket.read(&mut head).await.unwrap_or(0);
-            let head = String::from_utf8_lossy(&head[..read]);
-            let lower = head.to_ascii_lowercase();
-            let is_work = lower.contains("authorization: token ghp_worktoken1234567890")
-                || lower.contains("authorization: bearer ghp_worktoken1234567890");
-            let is_personal = lower.contains("authorization: token ghp_persontoken123456")
-                || lower.contains("authorization: bearer ghp_persontoken123456");
-            let body = if head.starts_with("GET /user/orgs") {
-                if is_work {
-                    r#"[{"login":"acme"}]"#
-                } else {
-                    r#"[]"#
-                }
-            } else if head.starts_with("GET /user/repos") {
-                if is_work {
-                    r#"[{"full_name":"acme/app","archived":false,"updated_at":"2026-01-01T00:00:30Z"},{"full_name":"acme/imported","archived":false,"updated_at":"2026-01-01T00:00:40Z"}]"#
-                } else if is_personal {
-                    r#"[{"full_name":"me/tool","archived":false,"updated_at":"2026-01-01T00:00:20Z"}]"#
-                } else {
-                    r#"[]"#
-                }
-            } else if is_work {
-                r#"{"login":"work"}"#
-            } else {
-                r#"{"login":"me"}"#
-            };
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(reply.as_bytes()).await.ok();
-        }
-    });
-
-    let dev = create("Desktop").await;
-    let desk = desk(&dev, &[]).await.github_api(&base);
-    desk.save_credential(
-        &Service::GitHub,
-        &SecretText::new("ghp_worktoken1234567890"),
-    )
-    .await
-    .expect("work token saved");
-    desk.save_credential(&Service::GitHub, &SecretText::new("ghp_persontoken123456"))
-        .await
-        .expect("personal token saved");
-
-    let record = ProjectRecord {
-        url: "https://github.com/acme/imported".into(),
-        ..ProjectRecord::default()
-    };
-    dev.mesh
-        .set(
-            Key::Project("acme/imported".into()),
-            Some(record.to_bytes().unwrap()),
-        )
-        .await
-        .unwrap();
-    let place = Place {
-        folder: "/srv/imported".into(),
-        imported_ms: 42,
-        fork: None,
-    };
-    dev.mesh
-        .set(
-            Key::Project(format!("acme/imported/{}", dev.id)),
-            Some(place.to_bytes().unwrap()),
-        )
-        .await
-        .unwrap();
-
-    let hosts = desk.host_repos().await.expect("host_repos answers");
-    assert_eq!(hosts.len(), 1);
-    assert_eq!(hosts[0].host, "github.com");
-    assert_eq!(hosts[0].error, None);
-    let names: Vec<&str> = hosts[0].repos.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, vec!["acme/app", "me/tool"]);
-}
-
-#[tokio::test]
 async fn project_remote_updates_online_checkouts_before_writing_mesh_change() {
     use beep_proto::node::mesh_state::{Place, ProjectRecord};
 
@@ -4586,4 +3017,409 @@ async fn project_remote_updates_online_checkouts_before_writing_mesh_change() {
 
     // Neither shell write saw the mesh `RemoteChange` yet, so nodes cannot race `.git/config`.
     assert_eq!(*observed_during_apply.lock().unwrap(), vec![0, 1]);
+}
+
+/// A device that adds synced projects on its own, and two that sync them: the desk reads and
+/// writes the first one's copy of the mesh.
+struct Adding {
+    _studio: Dev,
+    web: Dev,
+    a: Dev,
+    b: Dev,
+}
+
+const WIDGET: &str = "acme/widget";
+/// Enough, as a probe of a fake node answers.
+const NEEDED: u64 = 1024;
+
+async fn adding() -> Adding {
+    let studio = create("Studio").await;
+    let web = join(&studio, DeviceKind::Desktop, "web-box").await;
+    let a = join(&studio, DeviceKind::Node, "a-box").await;
+    let b = join(&studio, DeviceKind::Node, "b-box").await;
+
+    for dev in [&a, &b] {
+        until(&web.mesh, |m| online(m, dev.id)).await;
+    }
+
+    Adding {
+        _studio: studio,
+        web,
+        a,
+        b,
+    }
+}
+
+fn web_node() -> Arc<FakeNode> {
+    Arc::new(FakeNode {
+        projects_in: Some("/home/user"),
+        ..FakeNode::default()
+    })
+}
+
+impl Adding {
+    /// A desk on the web device, whose own node is `node`.
+    async fn desk(&self, node: &Arc<FakeNode>) -> Desk {
+        desk(&self.web, &[(&self.web, node)]).await
+    }
+
+    async fn put<T: StateValue>(&self, key: Key, value: Option<&T>) {
+        let bytes = value.map(|value| value.to_bytes().expect("encodes"));
+        self.web.mesh.set(key, bytes).await.expect("written");
+    }
+
+    /// `name`'s record, with a checkout on each of `on`.
+    async fn project(&self, name: &str, on: &[(&Dev, &str)]) {
+        let record = ProjectRecord {
+            url: format!("https://github.com/{name}"),
+            ..ProjectRecord::default()
+        };
+        self.put(Key::Project(name.to_owned()), Some(&record)).await;
+
+        for (dev, folder) in on {
+            let place = Place {
+                folder: (*folder).to_owned(),
+                imported_ms: 1,
+                fork: None,
+            };
+            self.put(place_key(name, dev), Some(&place)).await;
+        }
+    }
+
+    async fn sync(&self, name: &str, on: &[(&Dev, &str)]) {
+        let spec = SyncSpec {
+            folders: on
+                .iter()
+                .map(|(dev, folder)| (dev.id, (*folder).to_owned()))
+                .collect(),
+            ..SyncSpec::default()
+        };
+        self.put(Key::Sync(name.to_owned()), Some(&spec)).await;
+    }
+
+    /// Synced between `a` and `b`.
+    async fn synced(&self, name: &str) {
+        let on = [(&self.a, "/srv/a"), (&self.b, "/srv/b")];
+        self.project(name, &on).await;
+        self.sync(name, &on).await;
+    }
+
+    fn spec(&self, name: &str) -> Option<SyncSpec> {
+        self.web
+            .mesh
+            .get(&Key::Sync(name.to_owned()))
+            .map(|bytes| SyncSpec::from_bytes(&bytes).expect("a spec reads"))
+    }
+
+    fn named(&self, name: &str) -> Vec<EndpointId> {
+        self.spec(name)
+            .map(|spec| spec.folders.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    fn placed(&self, name: &str) -> Option<String> {
+        self.web
+            .mesh
+            .get(&place_key(name, &self.web))
+            .map(|bytes| Place::from_bytes(&bytes).expect("a place reads").folder)
+    }
+
+    /// Every record of the mesh with when it was written: the same when nothing wrote.
+    fn written(&self) -> Vec<(Key, Vec<u8>, (u64, EndpointId))> {
+        let mut all = self.web.mesh.scan_stamped("project/");
+        all.extend(self.web.mesh.scan_stamped("sync/"));
+        all
+    }
+}
+
+fn place_key(name: &str, dev: &Dev) -> Key {
+    Key::Project(format!("{name}/{}", dev.id))
+}
+
+fn ids<const N: usize>(devs: [&Dev; N]) -> Vec<EndpointId> {
+    let mut ids: Vec<EndpointId> = devs.iter().map(|dev| dev.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+async fn offered(desk: &Desk) -> Vec<(String, Option<Waiting>)> {
+    desk.synced_elsewhere(&BTreeSet::new())
+        .await
+        .expect("read")
+        .into_iter()
+        .map(|candidate| (candidate.project, candidate.waiting))
+        .collect()
+}
+
+async fn added(desk: &Desk, name: &str) -> Added {
+    desk.add_synced(name, NEEDED)
+        .await
+        .unwrap_or_else(|failed| panic!("{}", failed.error))
+}
+
+#[tokio::test]
+async fn a_project_two_devices_sync_is_added_with_its_files() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+
+    // One it had before is not added again.
+    let had = BTreeSet::from([WIDGET.to_owned()]);
+    assert!(desk.synced_elsewhere(&had).await.expect("read").is_empty());
+
+    let candidates = desk.synced_elsewhere(&BTreeSet::new()).await.expect("read");
+    let [candidate] = candidates.as_slice() else {
+        panic!("{} candidates", candidates.len());
+    };
+    assert_eq!(candidate.folder, "/home/user/acme/widget");
+    assert_eq!(candidate.waiting, None);
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+
+    // Its files come by the sync: it is named with its folder, and has its checkout.
+    assert_eq!(f.named(WIDGET), ids([&f.web, &f.a, &f.b]));
+    assert_eq!(f.placed(WIDGET).as_deref(), Some("/home/user/acme/widget"));
+    assert_eq!(desk.here(), BTreeSet::from([WIDGET.to_owned()]));
+    assert_eq!(offered(&desk).await, []);
+}
+
+#[tokio::test]
+async fn a_folder_with_files_is_left_alone() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let node = Arc::new(FakeNode {
+        prints: vec![("BEEP_AUTO:", "BEEP_AUTO: free 100000000\nBEEP_AUTO: keep\n")],
+        projects_in: Some("/home/user"),
+        ..FakeNode::default()
+    });
+    let desk = f.desk(&node).await;
+    let before = f.written();
+
+    assert_eq!(
+        offered(&desk).await,
+        [(WIDGET.to_owned(), Some(Waiting::NeedsFolder))]
+    );
+    assert_eq!(added(&desk, WIDGET).await, Added::NeedsFolder);
+    assert_eq!(f.written(), before);
+    let ran = node.ran.lock().expect("log");
+    assert!(
+        !ran.iter().any(|command| command.contains("mkdir")),
+        "{ran:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_half_written_removal_is_not_undone() {
+    let f = adding().await;
+    f.synced(WIDGET).await;
+    let desk = f.desk(&web_node()).await;
+    assert_eq!(added(&desk, WIDGET).await, Added::Done);
+    // `b` is taken off: out of the sync, its checkout not yet gone.
+    f.sync(
+        WIDGET,
+        &[(&f.a, "/srv/a"), (&f.web, "/home/user/acme/widget")],
+    )
+    .await;
+    let before = f.written();
+
+    desk.keep_in_sync().await.expect("kept");
+
+    assert_eq!(f.written(), before);
+}
+
+/// A desk over `f.studio` with one node, whose pushed list still has the project, and the
+/// machines to push a new one with.
+async fn removal(f: &Fleet, node: &Arc<FakeNode>) -> (Desk, Arc<Machines>) {
+    let other = node_that_lists(vec![listed("acme/widget")]);
+    let machines = peering(&f.studio, &[(&f.build, node), (&f.laptop, &other)], &[]);
+    let desk = Desk::open(machines.clone()).await.expect("the desk opens");
+
+    for dev in [&f.build, &f.laptop] {
+        desk.import(ImportJob {
+            repo: "acme/widget",
+            machine_id: Some(&dev.id.to_string()),
+            folder: None,
+            parent: None,
+            worktrees: &[],
+        })
+        .await
+        .expect("the import works");
+    }
+
+    (desk, machines)
+}
+
+/// `name`, synced and in step.
+fn listed(name: &str) -> ProjectStatus {
+    ProjectStatus {
+        name: name.to_owned(),
+        state: SyncState::Idle,
+        ..ProjectStatus::default()
+    }
+}
+
+fn deletes(node: &FakeNode) -> usize {
+    let ran = node.ran.lock().expect("log");
+    ran.iter()
+        .filter(|command| command.contains("BEEP_RM:"))
+        .count()
+}
+
+fn node_that_lists(synced: Vec<ProjectStatus>) -> Arc<FakeNode> {
+    Arc::new(FakeNode {
+        prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+        synced,
+        ..FakeNode::default()
+    })
+}
+
+#[tokio::test]
+async fn a_folder_put_back_while_its_node_let_go_is_not_deleted() {
+    let f = fleet().await;
+    let node = node_that_lists(vec![listed("acme/widget")]);
+    let (desk, machines) = removal(&f, &node).await;
+    let build = f.build.id.to_string();
+    let key = Key::Sync("acme/widget".to_owned());
+    let before = f.studio.mesh.get(&key).expect("synced");
+    let removing = desk.remove_from_machine("acme/widget", &build, true, None);
+    let undone = async {
+        let place = place_key("acme/widget", &f.build);
+        until(&f.studio.mesh, |mesh| mesh.get(&place).is_none()).await;
+        // A write made before the removal arrives, and only then does the node let go.
+        f.studio
+            .mesh
+            .set(key.clone(), Some(before.clone()))
+            .await
+            .expect("written");
+        machines.snapshots().push(
+            f.build.id,
+            beep_proto::node::events::Read::SyncList,
+            beep_proto::node::events::Value::Sync(Box::new(sync::Reply::Status {
+                projects: Vec::new(),
+            })),
+        );
+    };
+
+    let (said, ()) = tokio::join!(removing, undone);
+
+    let said = said.expect("taken off").expect("says what became of it");
+    assert!(said.contains("stays"), "{said}");
+    assert_eq!(deletes(&node), 0);
+}
+
+/// A node from before it could say what it has is never trusted: neither one that would
+/// lose its folder, nor one that would keep the only other copy.
+#[tokio::test]
+async fn a_folder_stays_when_either_node_cannot_say_what_it_has() {
+    for released in ["the one that loses it", "the one that keeps it"] {
+        let f = fleet().await;
+        let node = |old: bool| {
+            Arc::new(FakeNode {
+                prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+                synced: vec![listed("acme/widget")],
+                released: old,
+                ..FakeNode::default()
+            })
+        };
+        let (losing, keeping) = (
+            node(released == "the one that loses it"),
+            node(released == "the one that keeps it"),
+        );
+        let machines = peering(
+            &f.studio,
+            &[(&f.build, &losing), (&f.laptop, &keeping)],
+            &[],
+        );
+        let desk = Desk::open(machines).await.expect("the desk opens");
+
+        for dev in [&f.build, &f.laptop] {
+            desk.import(ImportJob {
+                repo: "acme/widget",
+                machine_id: Some(&dev.id.to_string()),
+                folder: None,
+                parent: None,
+                worktrees: &[],
+            })
+            .await
+            .expect("the import works");
+        }
+
+        let said = desk
+            .remove_from_machine("acme/widget", &f.build.id.to_string(), true, None)
+            .await
+            .expect("taken off")
+            .expect("says what became of it");
+
+        assert!(said.contains("stays: "), "{released}: {said}");
+        assert!(said.contains("older Beep"), "{released}: {said}");
+        assert_eq!(deletes(&losing), 0, "{released}");
+    }
+}
+
+/// Two desktops that never see each other's writes, each taking `acme/widget` with its folder
+/// off one of the two machines that have it: two meshes with the same two machines, which
+/// answer both. `both_let_go` holds each machine back until the other let go too, so neither
+/// desktop asks before.
+async fn taken_off_both() -> [(Arc<FakeNode>, String); 2] {
+    let keys = [SecretKey::generate(), SecretKey::generate()];
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let node = || {
+        Arc::new(FakeNode {
+            prints: vec![("cygpath", "BEEP_RM: deleted\n")],
+            synced: vec![listed("acme/widget")],
+            told: Some(both.clone()),
+            ..FakeNode::default()
+        })
+    };
+    let nodes = [node(), node()];
+    let mut desks = Vec::new();
+
+    for name in ["Studio", "Laptop"] {
+        let desktop = create(name).await;
+        let mut machines = Vec::new();
+
+        for (key, machine) in keys.iter().zip(["build-box", "other-box"]) {
+            let dev = join_as(&desktop, DeviceKind::Node, machine, key.clone()).await;
+            until(&desktop.mesh, |m| online(m, dev.id)).await;
+            machines.push(dev);
+        }
+        let on = [(&machines[0], &nodes[0]), (&machines[1], &nodes[1])];
+        let desk = desk(&desktop, &on).await;
+
+        for dev in &machines {
+            desk.import(ImportJob {
+                repo: "acme/widget",
+                machine_id: Some(&dev.id.to_string()),
+                folder: None,
+                parent: None,
+                worktrees: &[],
+            })
+            .await
+            .expect("the import works");
+        }
+        desks.push((desk, desktop, machines));
+    }
+    let [build, second] = keys.map(|key| key.public().to_string());
+    let removals = (
+        desks[0]
+            .0
+            .remove_from_machine("acme/widget", &build, true, None),
+        desks[1]
+            .0
+            .remove_from_machine("acme/widget", &second, true, None),
+    );
+    let answers = tokio::join!(removals.0, removals.1);
+
+    let text = |said: Result<Option<String>, FleetError>| {
+        said.expect("taken off").expect("says what became of it")
+    };
+    let [a, b] = nodes;
+
+    [(a, text(answers.0)), (b, text(answers.1))]
+}
+
+#[tokio::test]
+async fn two_desktops_that_take_both_copies_at_once_delete_neither() {
+    let [(a, first), (b, second)] = taken_off_both().await;
+
+    assert_eq!((deletes(&a), deletes(&b)), (0, 0), "{first} / {second}");
 }

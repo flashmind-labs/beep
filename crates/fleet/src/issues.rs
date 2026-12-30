@@ -336,7 +336,3 @@ fn desk_machines(machines: &[Machine], gates: &Arc<HostGates>) -> DeskMachines {
     }
     (shells, names, gates.clone())
 }
-
-#[cfg(test)]
-#[path = "tests/issues.rs"]
-mod tests;

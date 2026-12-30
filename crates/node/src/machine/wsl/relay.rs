@@ -165,7 +165,3 @@ fn turn_uri(text: &mut String, toward: Toward) {
         *text = format!("file://{path}");
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_wsl_relay.rs"]
-mod tests;

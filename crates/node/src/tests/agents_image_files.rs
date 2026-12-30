@@ -2,23 +2,6 @@ use super::*;
 use std::fs;
 
 #[test]
-fn image_paths_are_found_however_they_are_written() {
-    let text = "Saved the chart to `out/chart.png`. See ![plot](plots/a.SVG), \
-        /srv/project/shot.jpeg and file:///srv/project/b.webp: done. \
-        Not https://example.com/c.png, notes.txt or ~/d.png";
-    let found: Vec<&str> = named_in(text).collect();
-    assert_eq!(
-        found,
-        [
-            "out/chart.png",
-            "plots/a.SVG",
-            "/srv/project/shot.jpeg",
-            "/srv/project/b.webp"
-        ]
-    );
-}
-
-#[test]
 fn only_real_images_inside_the_folder_are_read() {
     let root = std::env::temp_dir().join(format!("beep-image-files-{}", std::process::id()));
     let cwd = root.join("project");

@@ -69,6 +69,22 @@ impl Store {
         .await
         .context("reading native child conversations")
     }
+
+    /// The ones of `calls`, made in session `id`, whose subagents no longer
+    /// run: all of them when the session has no file.
+    pub(crate) async fn ended_subagents(
+        &self,
+        id: &SessionId,
+        calls: Vec<String>,
+    ) -> Result<Vec<String>> {
+        let Some(path) = self.file(id).await? else {
+            return Ok(calls);
+        };
+        spawn_blocking(move || subagents::ended(&path, calls))
+            .await
+            .context("reading which subagents ended")
+    }
+
     pub(crate) fn follow_paths(&self) -> Vec<PathBuf> {
         self.root
             .as_ref()
@@ -116,18 +132,8 @@ impl Store {
         Some(self.store.get_or_init(|| found).clone())
     }
 
-    /// The sessions in the Claude Code folder `root`, which may not have its
-    /// `projects` folder yet.
-    #[cfg(test)]
-    pub(crate) fn locate_in(root: &Path) -> Self {
-        Self {
-            root: Some(root.to_owned()),
-            ..Self::default()
-        }
-    }
-
     /// The sessions in the Claude Code folder `root`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn at(root: &Path) -> Self {
         Self {
             store: Arc::new(OnceLock::from(discover::Store::at(root))),
@@ -476,7 +482,3 @@ fn in_windows(distro: Option<&DistroName>, session: &mut ExternalSession) {
         session.cwd = folder.to_string_lossy().into_owned();
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/logs_claude.rs"]
-mod tests;

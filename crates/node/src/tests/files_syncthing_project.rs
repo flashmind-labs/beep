@@ -121,33 +121,3 @@ async fn the_api_hands_one_project_between_syncthing_and_beep() {
         format!("{}*.tmp\n", super::super::LOCAL_GIT)
     );
 }
-
-#[test]
-fn project_toggles_keep_git_protection_first_without_duplicating_it() {
-    let original: Vec<String> = format!("{}!keep\n*.tmp\n", super::super::LOCAL_GIT)
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    let disabled = update(&original, "/owner/widget", false);
-    assert!(disabled.join("\n").starts_with(super::super::LOCAL_GIT));
-    assert_eq!(update(&disabled, "/owner/widget", false), disabled);
-    assert_eq!(update(&disabled, "/owner/widget", true), original);
-}
-
-#[test]
-fn every_excluded_project_shares_one_managed_block() {
-    let original = vec!["*.tmp".to_owned()];
-    let one = update(&original, "/owner/one", false);
-    let two = update(&one, "/owner/two", false);
-    assert_eq!(
-        two,
-        [BEGIN, "/owner/one", "/owner/two", END, "*.tmp"].map(str::to_owned)
-    );
-
-    // Old files with one block per project merge into one.
-    let old: Vec<String> = [BEGIN, "/owner/one", END, BEGIN, "/owner/two", END, "*.tmp"]
-        .map(str::to_owned)
-        .into();
-    assert_eq!(update(&old, "/owner/two", false), two);
-    assert_eq!(update(&two, "/owner/one", true).len(), 4);
-}

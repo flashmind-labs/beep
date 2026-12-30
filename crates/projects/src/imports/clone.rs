@@ -4,6 +4,7 @@
 //! looks like a checkout. The token reaches git's credential helper as a shell variable, never in
 //! a command line or saved remote. With a fork, the fork is `origin` and the repo `upstream`.
 
+use super::folder::DROP_LONE_MARK;
 use super::{
     ImportError,
     hosts::UsedFork,
@@ -111,6 +112,7 @@ pub fn script(job: &Job<'_>) -> SecretString {
     SecretString::from(format!(
         "d={folder}; p={parent}; t={temp}; u={url}\n\
          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never\n\
+         {DROP_LONE_MARK}\
          if [ -e \"$d/.git\" ]; then\n\
          \x20 printf '\\n{MARK} existing %s\\n' \"$(git -C \"$d\" remote get-url origin 2>/dev/null)\"\n\
          elif [ -n \"$(ls -A \"$d\" 2>/dev/null)\" ]; then\n\

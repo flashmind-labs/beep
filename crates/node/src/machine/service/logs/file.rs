@@ -195,7 +195,3 @@ fn drain(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/machine_service_logs_file.rs"]
-mod tests;

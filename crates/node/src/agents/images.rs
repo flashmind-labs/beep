@@ -185,9 +185,6 @@ struct Scanned {
     end: u64,
     /// The offset of the line holding each picture, by key.
     lines: HashMap<String, u64>,
-    /// All the bytes scans read, for the tests to see what was read again.
-    #[cfg(test)]
-    read: u64,
 }
 
 impl FileIndexes {
@@ -279,7 +276,6 @@ impl Scanned {
             self.index_line(&line);
 
             if !ended {
-                self.count_read(read);
                 return Ok(());
             }
 
@@ -304,16 +300,7 @@ impl Scanned {
 
     fn passed(&mut self, read: usize) {
         self.end += u64::try_from(read).unwrap_or(u64::MAX);
-        self.count_read(read);
     }
-
-    #[cfg(test)]
-    fn count_read(&mut self, read: usize) {
-        self.read += u64::try_from(read).unwrap_or(u64::MAX);
-    }
-
-    #[cfg(not(test))]
-    fn count_read(&mut self, _: usize) {}
 }
 
 fn picture_at(path: &Path, at: u64, key: &str) -> io::Result<Option<Picture>> {
@@ -328,11 +315,3 @@ fn picture_at(path: &Path, at: u64, key: &str) -> io::Result<Option<Picture>> {
     };
     Ok(find_in(&value, key))
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_image_index.rs"]
-mod index_tests;
-
-#[cfg(test)]
-#[path = "../tests/agents_images.rs"]
-mod tests;

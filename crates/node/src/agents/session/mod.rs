@@ -15,7 +15,7 @@ use super::{
     usage::UsageHub,
 };
 use crate::known::{CODEX_CONFIG, OPENCODE_PERMISSION, known, route};
-use crate::logs::unix_now;
+use crate::logs::{claude, unix_now};
 use crate::{
     process::command,
     process::spawn_env::{self, Scope},
@@ -23,6 +23,7 @@ use crate::{
 use agent_client_protocol::v1::schema::McpServer;
 use anyhow::Result;
 use beep_proto::AccountName;
+use beep_proto::GITHUB_ENV_VAR;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{AgentCommand, EntryKind, SessionInfo, Status};
 use beep_proto::watched;
@@ -61,7 +62,7 @@ const ORDER_WAIT: Duration = Duration::from_secs(20);
 /// the agent itself. Agents answer `session/cancel` within a second or two;
 /// one that has not after this is not going to.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
-pub(crate) use begin::Begin;
+pub(crate) use begin::{Begin, ImportedTranscript, prompt_history};
 pub(in crate::agents) use begin::{History, Lined, Source};
 pub(crate) use types::{Answered, Asking};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
@@ -155,6 +156,8 @@ pub(super) struct Start<'a> {
     pub(super) alerts: Arc<AlertHub>,
     /// What git says of the folder it works in.
     pub(super) checkouts: Arc<Checkouts>,
+    /// Claude Code's files, which say when its background subagents end.
+    pub(super) claude: claude::Store,
     /// Set once the node is stopping: an agent that ends then ended with
     /// the node, whatever its exit says.
     pub(super) stopping: Arc<AtomicBool>,
@@ -210,6 +213,7 @@ impl Session {
             timeline,
             alerts,
             checkouts,
+            claude,
             stopping,
             running,
             docker,
@@ -305,6 +309,9 @@ impl Session {
         let mut process = command(&program);
         // The credentials this agent may have, such as Claude Code's token.
         spawn_env::apply(&mut process, Scope::for_agent(&kind.name, account.as_ref()));
+        if let Some(token) = super::checkout::github_token(cwd) {
+            process.env(GITHUB_ENV_VAR, token.expose());
+        }
         let native_flsh = kind.name == "flsh"
             && Path::new(&kind.program)
                 .file_stem()
@@ -436,6 +443,7 @@ impl Session {
             first.agent_session = resume.clone();
         }
         first.root_pid = agent.running.pid();
+        let initial_title = first.info.title.clone();
         let (live_tx, live) = watch::channel(first);
         let (orders, orders_rx) = crate::actor::channel("session", ORDERS);
         let history: Option<Arc<crate::AsyncMutex<Option<Lined>>>> =
@@ -445,6 +453,7 @@ impl Session {
             history: history.clone(),
             alerts,
             checkouts,
+            claude,
             node_stopping: stopping,
             occupied: running,
             moving: false,
@@ -471,6 +480,8 @@ impl Session {
             running: HashSet::new(),
             brief,
             standing,
+            continuation_context: None,
+            stale_imports: Vec::new(),
             left_plan_for: None,
             returning: None,
             compactor: Compactor::new(route, policy).with_models(kind.compact_models.clone()),
@@ -490,6 +501,8 @@ impl Session {
             first_mode: mode,
             mcp_servers: mcp.into_iter().collect(),
             subagents: !assistant,
+            system: None,
+            initial_title,
         };
         let guard = follows.map(|parent| {
             AbortOnDropHandle::new(tokio::spawn(follow_parent(parent, orders.clone())))
@@ -721,35 +734,6 @@ fn add_json_env(
     object.extend(entries);
     process.env(name, serde_json::Value::Object(object).to_string());
     Ok(())
-}
-
-#[cfg(test)]
-impl Session {
-    pub(in crate::agents) fn for_transcript_test(
-        agent: &str,
-        id: SessionId,
-        live: Live,
-        history: Option<Lined>,
-    ) -> Self {
-        let (orders, _) = crate::actor::channel("test-session", 1);
-        let (tx, rx) = watch::channel(live);
-        let task = tokio::spawn(std::future::pending());
-        Self {
-            id,
-            agent: agent.to_owned(),
-            orders,
-            live: rx,
-            history: Some(Arc::new(crate::AsyncMutex::new(history))),
-            kept: Arc::new(Mutex::new(Some(tx))),
-            reviewer: false,
-            assistant: false,
-            account: None,
-            processes: Processes::new(None, None),
-            _task: AbortOnDropHandle::new(task),
-            guards: Mutex::new(Vec::new()),
-            peer_messages: AtomicU32::new(0),
-        }
-    }
 }
 
 #[cfg(test)]

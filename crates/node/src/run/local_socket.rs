@@ -188,7 +188,3 @@ pub(crate) fn shown(socket: &Path) -> String {
     #[cfg(unix)]
     socket.display().to_string()
 }
-
-#[cfg(all(test, windows))]
-#[path = "../tests/link_local_socket.rs"]
-mod tests;

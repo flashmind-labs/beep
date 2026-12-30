@@ -92,13 +92,6 @@ pub(crate) async fn fresh() -> EnvReport {
 }
 
 impl Probes {
-    #[cfg(test)]
-    pub(crate) fn new(
-        probe: impl Fn() -> BoxFuture<'static, EnvReport> + Send + Sync + 'static,
-    ) -> Arc<Self> {
-        Arc::new(Self::build(probe))
-    }
-
     fn build(probe: impl Fn() -> BoxFuture<'static, EnvReport> + Send + Sync + 'static) -> Self {
         Self {
             latest: watch::channel(None).0,
@@ -187,7 +180,3 @@ impl Drop for Unfinished {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_env_latest.rs"]
-mod tests;

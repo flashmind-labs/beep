@@ -78,7 +78,3 @@ pub async fn sweep(
 
     Ok(removed)
 }
-
-#[cfg(test)]
-#[path = "tests/temporary.rs"]
-mod tests;

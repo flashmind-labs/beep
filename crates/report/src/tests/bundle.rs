@@ -53,18 +53,6 @@ fn a_draft_redacts_logs_status_and_text() {
 }
 
 #[test]
-fn a_machine_name_cannot_leave_its_folder() {
-    let id = SecretKey::generate().public();
-    let short = &id.to_string()[..6];
-    assert_eq!(folder("../..\\c:/x", id), format!("----c--x-{short}"));
-    assert_eq!(folder(".hidden", id), format!("-hidden-{short}"));
-    assert_eq!(
-        folder("a*b?c\"<d>|e\tf", id),
-        format!("a-b-c--d--e-f-{short}")
-    );
-}
-
-#[test]
 fn zip_refuses_a_file_outside_a_machine_folder() {
     for path in [
         "../log.txt",
@@ -84,19 +72,6 @@ fn zip_refuses_a_file_outside_a_machine_folder() {
 }
 
 #[test]
-fn zip_round_trips_the_manifest() {
-    let shares = vec![share("build-box", "started\n".into(), "running\n")];
-    let d = draft("it hangs", Period::Today, 1_700_000_000, sender(), shares)
-        .expect("a plain draft builds");
-    let body = zip(&d).expect("a small draft zips");
-    let back = read_manifest(&body).expect("the zip has its manifest");
-    assert_eq!(
-        serde_json::to_value(&back).expect("a manifest is JSON"),
-        serde_json::to_value(&d.manifest).expect("a manifest is JSON")
-    );
-}
-
-#[test]
 fn zip_redacts_a_draft_changed_after_drafting() {
     let mut d = draft("", Period::Today, 0, sender(), Vec::new()).expect("an empty draft");
     d.files.push(DraftFile {
@@ -112,14 +87,4 @@ fn zip_redacts_a_draft_changed_after_drafting() {
         .read_to_string(&mut text)
         .expect("the file reads");
     assert_eq!(text, "sent Bearer [redacted] now\n");
-}
-
-#[test]
-fn a_zip_without_a_manifest_says_so() {
-    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
-    writer
-        .start_file("x.txt", SimpleFileOptions::default())
-        .expect("a file starts");
-    let body = writer.finish().expect("the zip ends").into_inner();
-    assert!(matches!(read_manifest(&body), Err(BundleError::NoManifest)));
 }

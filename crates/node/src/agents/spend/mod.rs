@@ -2,12 +2,14 @@
 //! agents' own logs, sessions started outside Beep included, for the caller's
 //! `FollowUsage` stream.
 
-use beep_proto::node::usage::SessionSpend;
-use beep_proto::{AgentSlug, SessionId};
+use anyhow::Result;
+use beep_proto::SessionId;
+use beep_proto::node::usage::{SessionSpend, SpendCursor};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 use tokio::{
     sync::{
@@ -23,19 +25,20 @@ use tokio_util::task::AbortOnDropHandle;
 pub(crate) use crate::logs::spend::pi_session_cost;
 use crate::logs::spend::{
     Roots, databases,
-    ledger::{Ledger, SessionKey, Stamp},
+    ledger::{Database, LogFile, Stamp},
     scan,
+    store::{Store, Write},
 };
 
 use crate::{agents::limits::SPEND_GAP, events::Change, lock, logs::found::Agent, logs::unix_now};
 
-/// How far back the logs are read: a month and a bit.
-const WINDOW_SECS: u64 = 35 * 24 * 3600;
-/// The most sessions one pass reports.
-const MAX_REPORTS: usize = 500;
-
-/// What the scan has reported of each session, as its latest report stands.
-pub(crate) type Reports = BTreeMap<(AgentSlug, SessionId), SessionSpend>;
+/// How far back a caller that keeps nothing is told of: a month and a bit.
+const RECENT_SECS: u64 = 35 * 24 * 3600;
+/// The rest between passes while logs are left to read, for a session that
+/// arrives meanwhile to be marked.
+const MORE_GAP: Duration = Duration::from_millis(200);
+/// The most sessions read from the store at once.
+const BATCH: usize = 64;
 
 /// Tells the scan the agents' logs changed: the rings of the agents' event
 /// hub, while the file watcher behind them runs.
@@ -77,56 +80,57 @@ impl LogChanges {
     }
 }
 
-/// What the scan has reported to the scan's followers: each session at the
-/// number of its latest change.
-#[derive(Debug, Default)]
-pub(crate) struct Heard(BTreeMap<SessionKey, u64>);
-
-/// The logs and what was read of them.
-#[derive(Debug, Default)]
+/// The logs and the record of what was spent.
+#[derive(Default)]
 pub(crate) struct Spend {
     roots: Roots,
-    /// Where the ledger is saved; nowhere when `None`.
+    /// The record's file; in memory when `None`.
     path: Option<PathBuf>,
-    /// Read from `path` at the first pass.
-    ledger: Mutex<Option<Ledger>>,
-    /// What the passes reported, for every stream that follows.
-    reports: watch::Sender<Reports>,
+    /// The JSON ledger a new record takes in.
+    old_ledger: Option<PathBuf>,
+    /// Opened at first use. Held for one query or transaction at a time, so
+    /// streams read while a pass reads the logs.
+    store: Mutex<Option<Store>>,
+    /// Held by a pass and by `mark_counted`, which both save what they read
+    /// of a source. Both run on the blocking pool.
+    saving: Mutex<()>,
+    /// The record's latest revision, for every stream that follows.
+    revision: watch::Sender<u64>,
     /// The task that reads the logs, while some stream holds it; the last
     /// follower to drop it ends the task. Held only to join or start one.
     scan: Mutex<Weak<AbortOnDropHandle<()>>>,
 }
 
 impl Spend {
-    /// The logs on this machine, the ledger in the node's cache folder.
-    pub(crate) fn locate() -> Self {
+    /// The logs on this machine, the record in the node's folder.
+    pub(crate) fn locate(node_dir: Option<&Path>) -> Self {
         Self {
             roots: Roots::locate(),
-            path: dirs::cache_dir().map(|dir| dir.join("beep-node").join("agent-spend.json")),
-            ledger: Mutex::default(),
-            reports: watch::Sender::default(),
-            scan: Mutex::default(),
+            path: node_dir.map(|dir| dir.join("spend.sqlite")),
+            old_ledger: node_dir
+                .and(dirs::cache_dir())
+                .map(|dir| dir.join("beep-node").join("agent-spend.json")),
+            ..Self::default()
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn at(roots: Roots, path: PathBuf) -> Self {
+    pub(crate) fn at(roots: Roots, path: PathBuf, old_ledger: PathBuf) -> Self {
         Self {
             roots,
             path: Some(path),
-            ledger: Mutex::default(),
-            reports: watch::Sender::default(),
-            scan: Mutex::default(),
+            old_ledger: Some(old_ledger),
+            ..Self::default()
         }
     }
 
     /// Follows what sessions spent. One task reads the logs when `logs` says
-    /// they changed, at most every `SPEND_GAP`, for all followers while any
-    /// holds the returned task; the reports are as the last pass left them.
+    /// they changed, at most every `SPEND_GAP` once all were read, for all followers while any
+    /// holds the returned task; the revision rises as sessions change.
     pub(crate) fn follow(
         self: &Arc<Self>,
         logs: LogChanges,
-    ) -> (Arc<AbortOnDropHandle<()>>, watch::Receiver<Reports>) {
+    ) -> (Arc<AbortOnDropHandle<()>>, watch::Receiver<u64>) {
         let mut running = lock(&self.scan);
         let scan = running.upgrade().unwrap_or_else(|| {
             let scan = Arc::new(AbortOnDropHandle::new(tokio::spawn(
@@ -136,137 +140,112 @@ impl Spend {
             scan
         });
 
-        (scan, self.reports.subscribe())
+        (scan, self.revision.subscribe())
     }
 
-    /// Reads the logs once, then whenever they change, and publishes what
-    /// changed. A pass runs on the blocking pool: dropped with the task, it
+    /// Reads the logs once, then whenever they change or some are still
+    /// unread. A pass runs on the blocking pool: dropped with the task, it
     /// still finishes and saves what it read.
     async fn scan_on(self: Arc<Self>, mut logs: LogChanges) {
-        let mut heard = Heard::default();
         let mut next = Instant::now();
+        let mut warned = false;
 
         loop {
             sleep_until(next).await;
             logs.settle();
             next = Instant::now() + SPEND_GAP;
             let spend = self.clone();
-            let read = spawn_blocking(move || {
-                let reports = spend.pass(unix_now(), &mut heard);
-                (heard, reports)
-            })
-            .await;
+            let mut more = false;
 
-            match read {
-                Ok((known, reports)) => {
-                    heard = known;
-                    self.publish(reports);
+            match spawn_blocking(move || spend.pass()).await {
+                Ok(Ok(pass)) => {
+                    more = pass.more;
+
+                    if pass.truncated && !warned {
+                        log::warn!("too many agent logs; some are not counted");
+                        warned = true;
+                    }
                 }
-                Err(e) => {
-                    log::warn!("reading the agents' logs failed: {e}");
-                    heard = Heard::default();
-                }
+                Ok(Err(e)) => log::warn!("agent usage not saved; error={e:#}"),
+                Err(e) => log::warn!("reading the agents' logs failed: {e}"),
             }
 
-            logs.changed().await;
+            if more {
+                next = Instant::now() + MORE_GAP;
+            } else {
+                logs.changed().await;
+            }
         }
     }
 
-    fn publish(&self, reports: Vec<SessionSpend>) {
-        self.reports.send_if_modified(|all| {
-            let mut changed = false;
-
-            for report in reports {
-                let key = (report.agent.clone(), report.session.clone());
-
-                if all.get(&key) != Some(&report) {
-                    all.insert(key, report);
-                    changed = true;
-                }
-            }
-
-            if all.len() > MAX_REPORTS {
-                let mut keys: Vec<_> = all
-                    .iter()
-                    .map(|(key, report)| {
-                        let newest = report
-                            .hours
-                            .iter()
-                            .map(|hour| hour.hour)
-                            .max()
-                            .unwrap_or(report.since);
-                        (newest, key.clone())
-                    })
-                    .collect();
-                keys.sort_by_key(|(newest, _)| *newest);
-                for (_, key) in keys.into_iter().take(all.len() - MAX_REPORTS) {
-                    all.remove(&key);
-                }
-                changed = true;
-            }
-
-            changed
-        });
+    /// Reads what changed in the logs into the record. Blocking: run it with
+    /// `spawn_blocking`.
+    pub(crate) fn pass(&self) -> Result<scan::Pass> {
+        let _saving = lock(&self.saving);
+        let sources = self.with_store(|store| store.sources())?;
+        let (writes, pass) = scan::pass(sources, &self.roots);
+        self.save(&writes)?;
+        Ok(pass)
     }
 
-    /// Reads what changed in the logs by `now` (Unix seconds), and gives
-    /// the sessions `heard` has not heard of as they stand, the newest
-    /// first, then notes them in `heard`. Each stream keeps its own `heard`,
-    /// so none takes news from another. Blocking: run it with
-    /// `spawn_blocking`. A session is reported whole from the window's
-    /// start, so one read again replaces itself on the caller rather than
-    /// adding to it.
-    pub(crate) fn pass(&self, now: u64, heard: &mut Heard) -> Vec<SessionSpend> {
-        // On an hour: the caller replaces each reported hour whole, so a
-        // window starting within one would shrink it to what came after.
-        let since = now.saturating_sub(WINDOW_SECS) / 3600 * 3600;
-        // Held across the read: only passes and `mark_counted` take it, and
-        // all of them run on the blocking pool.
-        let mut guard = lock(&self.ledger);
-        let ledger = self.loaded(&mut guard);
-        scan::pass(ledger, &self.roots, since);
-
-        if let Some(path) = &self.path
-            && let Err(e) = ledger.save(path)
-        {
-            log::warn!(
-                "agent usage ledger not saved; path={} error={e}",
-                path.display()
-            );
-        }
-
-        let mut news: Vec<(u64, SessionKey, u64)> = ledger
-            .sessions()
-            .into_iter()
-            .filter_map(|key| {
-                let at = ledger.touched.get(&key).copied().unwrap_or(0);
-                (heard.0.get(&key) != Some(&at)).then(|| (ledger.last_hour(&key), key, at))
-            })
-            .collect();
-        news.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        news.into_iter()
-            .take(MAX_REPORTS)
-            .filter_map(|(_, key, at)| {
-                let report = ledger.report(&key, since);
-                heard.0.insert(key, at);
-                report
-            })
-            .collect()
-    }
-
-    /// The ledger, read from `path` the first time.
-    fn loaded<'a>(&self, guard: &'a mut Option<Ledger>) -> &'a mut Ledger {
-        guard.get_or_insert_with(|| match &self.path {
-            Some(path) => Ledger::load(path),
-            None => Ledger::default(),
+    /// The next sessions changed after `after`, each whole with its place in
+    /// the record, the oldest change first. All of them when `after` is of
+    /// another record. With `recent`, only those that spent lately. Blocking.
+    pub(crate) fn reports(
+        &self,
+        after: Option<&SpendCursor>,
+        recent: bool,
+    ) -> Result<Vec<(SpendCursor, SessionSpend)>> {
+        let since = recent.then(|| unix_now().saturating_sub(RECENT_SECS));
+        self.with_store(|store| {
+            let epoch = store.epoch().to_owned();
+            // One past the end is of this record before its file was put back
+            // from a copy.
+            let newest = store.revision()?;
+            let after = after
+                .filter(|cursor| cursor.epoch == epoch && cursor.revision <= newest)
+                .map_or(0, |cursor| cursor.revision);
+            let reports = store.reports(after, since, BATCH)?;
+            Ok(reports
+                .into_iter()
+                .map(|(revision, report)| {
+                    let epoch = epoch.clone();
+                    (SpendCursor { epoch, revision }, report)
+                })
+                .collect())
         })
     }
 
-    fn save(&self, ledger: &mut Ledger) -> std::io::Result<()> {
-        match &self.path {
-            Some(path) => ledger.save(path),
-            None => Ok(()),
+    fn with_store<T>(&self, work: impl FnOnce(&mut Store) -> Result<T>) -> Result<T> {
+        let mut guard = lock(&self.store);
+        let store = match &mut *guard {
+            Some(store) => store,
+            none => {
+                let store = Store::open(self.path.as_deref(), self.old_ledger.as_deref())?;
+                self.publish(store.revision()?);
+                none.insert(store)
+            }
+        };
+        work(store)
+    }
+
+    fn save(&self, writes: &[Write]) -> Result<()> {
+        if writes.is_empty() {
+            return Ok(());
         }
+
+        let revision = self.with_store(|store| store.apply(writes))?;
+        self.publish(revision);
+        Ok(())
+    }
+
+    /// Wakes the streams when the record's revision rose.
+    fn publish(&self, revision: u64) {
+        self.revision.send_if_modified(|known| {
+            let rose = revision > *known;
+            *known = (*known).max(revision);
+            rose
+        });
     }
 
     /// Notes that what the log at `path` holds now was spent elsewhere: a
@@ -276,49 +255,53 @@ impl Spend {
         &self,
         agent: Agent,
         session: &SessionId,
-        path: &std::path::Path,
-    ) -> std::io::Result<()> {
+        path: &Path,
+    ) -> Result<()> {
         let stamp = Stamp::of(path)?;
+        let _saving = lock(&self.saving);
+        let state = self.with_store(|store| store.state(path))?;
 
         if agent == Agent::Flsh {
             // flsh keeps totals, not a log: what they say now is held back.
             let counted = databases::flsh_counted(path)?;
-            let mut guard = lock(&self.ledger);
-            let ledger = self.loaded(&mut guard);
-            let entry = ledger.databases.entry(path.to_owned()).or_default();
-            entry.agent = Some(agent);
-            entry.stamp = stamp;
-            entry.counted = counted;
-            ledger.changed = true;
-            return self.save(ledger);
+            let mut database: Database = parsed(state)?;
+            database.agent = Some(agent);
+            database.stamp = stamp;
+            database.counted = counted;
+            // What it spent here before is kept beside what it spends now.
+            database.earlier = self.with_store(|store| store.parts(path))?;
+            return self.save(&[Write::Database {
+                path: path.to_owned(),
+                agent,
+                database,
+                parts: BTreeMap::new(),
+            }]);
         }
         if agent == Agent::Agy {
             // A database is read whole: what it holds now is left out of
             // every read, and the next pass reads it.
-            let skipped = crate::logs::spend::agy::requests(path).map_err(std::io::Error::other)?;
-            let mut guard = lock(&self.ledger);
-            let ledger = self.loaded(&mut guard);
-            let entry = ledger.databases.entry(path.to_owned()).or_default();
-            entry.agent = Some(agent);
-            entry.stamp = Stamp::default();
+            let skipped = crate::logs::spend::agy::requests(path)?;
+            let mut database: Database = parsed(state)?;
+            database.agent = Some(agent);
+            database.stamp = Stamp::default();
             // What it spent here before is kept; its requests from here on
             // are read again after the ones counted.
-            for (session, part) in std::mem::take(&mut entry.parts) {
-                entry.earlier.entry(session).or_default().absorb(&part);
-            }
-            entry.skipped = skipped;
-            ledger.changed = true;
-            return self.save(ledger);
+            database.earlier = self.with_store(|store| store.parts(path))?;
+            database.skipped = skipped;
+            return self.save(&[Write::Database {
+                path: path.to_owned(),
+                agent,
+                database,
+                parts: BTreeMap::new(),
+            }]);
         }
         // What the header says (the folder, the provider, the model) is
         // read from the log, so later requests are billed and filed as the
         // log's own would be.
         let header = scan::header_of(agent, path, &self.roots.accounts)?;
-        let mut guard = lock(&self.ledger);
-        let ledger = self.loaded(&mut guard);
         // A session that came back here keeps what it spent here before: its
         // log is read on from its new end, not started over.
-        let log = ledger.logs.entry(path.to_owned()).or_default();
+        let mut log: LogFile = parsed(state)?;
         log.agent = Some(agent);
         log.stamp = stamp;
         log.read = stamp.len;
@@ -328,10 +311,23 @@ impl Spend {
         log.provider = header.provider.or(log.provider.take());
         log.total = header.total;
         log.recent = header.recent;
-        ledger.changed = true;
+        log.arrived = true;
 
-        self.save(ledger)
+        self.save(&[Write::Log {
+            path: path.to_owned(),
+            agent,
+            log,
+            rewritten: false,
+        }])
     }
+}
+
+/// A source's saved state, empty for one not read before.
+fn parsed<T: serde::de::DeserializeOwned + Default>(state: Option<String>) -> Result<T> {
+    Ok(state
+        .map(|state| serde_json::from_str(&state))
+        .transpose()?
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

@@ -141,7 +141,3 @@ impl Protocol for Searches {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/link_search.rs"]
-mod tests;

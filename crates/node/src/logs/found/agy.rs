@@ -13,7 +13,7 @@ use super::common::{
 use crate::calls::Tool as BeepTool;
 use crate::logs::subagent::{Conversation, Run, RunStep, Status};
 use crate::logs::window::{
-    COMPACTED_ENTRY, MAX_ENTRY, STARTED_AGENT, append_started_child, entry, titled_call,
+    COMPACTED_ENTRY, MAX_ENTRY, STARTED_AGENT, append_started_child, entry, of_call, titled_call,
 };
 use crate::tags;
 use crate::text::{cut, valid_id};
@@ -23,6 +23,7 @@ use prost::Message;
 use rusqlite::OptionalExtension;
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -106,6 +107,78 @@ pub(crate) fn sessions(root: &Path, memos: &Memos) -> Vec<Seen> {
 /// The database of conversation `id` in the conversations folder `root`.
 pub(crate) fn database(root: &Path, id: &SessionId) -> PathBuf {
     root.join(format!("{}.db", id.as_ref()))
+}
+
+/// Formats `path` as a `file://` URI matching Antigravity's convention on Unix
+/// and Windows (including drive roots, UNC shares, and verbatim `\\?\` paths).
+pub(crate) fn file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let simplified = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    };
+    let slashed = simplified.replace('\\', "/");
+
+    if let Some(unc) = slashed.strip_prefix("//") {
+        let unc = unc.trim_start_matches('/');
+        let (host, rest) = unc.split_once('/').unwrap_or((unc, ""));
+        let rest = rest.trim_end_matches('/');
+        let encoded_host = encode_host(host);
+        return if rest.is_empty() {
+            format!("file://{encoded_host}/")
+        } else {
+            format!("file://{encoded_host}/{}", encode_uri_path(rest))
+        };
+    }
+
+    let bytes = slashed.as_bytes();
+    let is_drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2).is_none_or(|next| *next == b'/');
+    if is_drive {
+        let letter = slashed[..1].to_ascii_lowercase();
+        let rest = slashed[2..].trim_end_matches('/');
+        return if rest.is_empty() {
+            format!("file:///{letter}%3A/")
+        } else {
+            format!("file:///{letter}%3A{}", encode_uri_path(rest))
+        };
+    }
+
+    let trimmed = slashed.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "file:///".to_owned()
+    } else {
+        format!("file://{}", encode_uri_path(trimmed))
+    }
+}
+
+fn encode_host(host: &str) -> String {
+    let mut out = String::with_capacity(host.len());
+    for byte in host.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'$') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn encode_uri_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 const MAX_CARD_STEPS: usize = 40;
@@ -210,7 +283,7 @@ impl AgyTranscript {
     }
 }
 
-pub(super) fn transcript(database: &Path, memos: &Memos) -> rusqlite::Result<Arc<AgyTranscript>> {
+pub(crate) fn transcript(database: &Path, memos: &Memos) -> rusqlite::Result<Arc<AgyTranscript>> {
     memos
         .agy_logs
         .read_database(database, || read_transcript(database).map(Arc::new))
@@ -239,10 +312,8 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
 
         match kind {
             USER => {
-                let text = UserStep::decode(data).ok().and_then(|step| step.user);
-                let text = text
-                    .map(|user| tags::untagged(&user.text))
-                    .unwrap_or_default();
+                let user = UserStep::decode(data).ok().and_then(|step| step.user);
+                let text = user.map(|user| user.shown()).unwrap_or_default();
                 entries.extend(entry(EntryKind::User, &text));
             }
             REPLY => {
@@ -279,7 +350,7 @@ fn read_transcript(database: &Path) -> rusqlite::Result<AgyTranscript> {
                             );
                         }
                     }
-                    entries.push(made);
+                    entries.push(of_call(made, &call.id));
                 }
             }
             CALL => {
@@ -592,6 +663,55 @@ pub(crate) struct StepMeta {
 pub(crate) struct UserInput {
     #[prost(string, tag = "2")]
     pub(crate) text: String,
+    /// What came with the message: Antigravity's own copy of each picture.
+    #[prost(message, repeated, tag = "9")]
+    pub(crate) media: Vec<Media>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct Media {
+    #[prost(string, tag = "1")]
+    pub(crate) mime: String,
+    #[prost(string, tag = "5")]
+    pub(crate) path: String,
+}
+
+impl UserInput {
+    /// The message as the transcript shows it. A picture pasted into it is
+    /// only in Antigravity's copy, which a line of its own names, as Beep
+    /// names an upload. When the text names pictures, those are the uploads
+    /// of these copies, which are left out.
+    fn shown(&self) -> String {
+        let text = tags::untagged(&self.text);
+        let names_picture = text
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix('@'))
+            .any(|path| is_picture(path.trim_matches('"')));
+        let attached: String = self
+            .media
+            .iter()
+            .filter(|media| !names_picture && media.mime.starts_with("image/"))
+            .filter(|media| !media.path.is_empty())
+            .map(|media| match media.path.contains(char::is_whitespace) {
+                true => format!("\n\n@\"{}\"", media.path),
+                false => format!("\n\n@{}", media.path),
+            })
+            .collect();
+
+        cut(text.trim(), MAX_ENTRY.saturating_sub(attached.len())) + &attached
+    }
+}
+
+fn is_picture(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tif", "tiff",
+            ]
+            .contains(&ext.to_ascii_lowercase().as_str())
+        })
 }
 
 #[derive(Clone, PartialEq, Message)]

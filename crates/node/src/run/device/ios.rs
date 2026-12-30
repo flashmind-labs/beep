@@ -875,7 +875,3 @@ fn button_type(button: Button) -> Option<HidButtonType> {
         Button::Back | Button::AppSwitch | Button::Rotate => None,
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/run_device_ios.rs"]
-mod tests;

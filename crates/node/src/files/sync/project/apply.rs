@@ -237,6 +237,22 @@ impl Task {
             .collect();
         self.fetcher.keep_only(&wanted);
 
+        // Marked before the first file of a copy lands.
+        if copies_git && work.iter().any(|item| gitdir::in_git(&item.path)) {
+            let root = self.shared.root().to_owned();
+            let marked = spawn_blocking(move || gitdir::start_copying(&root))
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|marked| Ok(marked?));
+
+            if let Err(e) = marked {
+                self.pending = 1;
+                self.fail("starting the first Git copy failed", &e);
+                self.publish_status(None);
+                return false;
+            }
+        }
+
         if work.is_empty() {
             self.pending = 0;
             self.waiting.clear();
@@ -779,6 +795,12 @@ impl Task {
                     state.unsaved = true;
                 }
                 if self.save(true).await {
+                    let root = self.shared.root().to_owned();
+
+                    // One left behind goes at the next start.
+                    if let Ok(Err(e)) = spawn_blocking(move || gitdir::end_copying(&root)).await {
+                        log::warn!("the mark of the first Git copy stays: {e}");
+                    }
                     self.shared.pull_again();
                 } else {
                     let mut state = self.shared.lock();

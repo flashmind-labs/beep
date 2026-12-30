@@ -30,9 +30,12 @@ pub(super) async fn dial(env: &Env, peer: EndpointId) -> Result<Connection> {
         .find(|status| status.device.id == peer)
         .and_then(|status| status.addr)
         .unwrap_or_else(|| EndpointAddr::new(peer));
-    Ok(timeout(CONNECT_WITHIN, env.endpoint.connect(addr, ALPN))
-        .await
-        .context("could not reach the other machine in time")??)
+    Ok(timeout(
+        crate::pause(CONNECT_WITHIN),
+        env.endpoint.connect(addr, ALPN),
+    )
+    .await
+    .context("could not reach the other machine in time")??)
 }
 
 /// Runs `call` on a single `beep-sessions/1` stream to `peer`, then closes the connection.

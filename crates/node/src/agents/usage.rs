@@ -19,6 +19,7 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -45,9 +46,9 @@ pub(crate) struct Usage {
 }
 
 impl Usage {
-    pub(crate) fn new(catalog: Arc<Catalog>) -> Self {
+    pub(crate) fn new(catalog: Arc<Catalog>, node_dir: Option<&Path>) -> Self {
         Self {
-            spend: Arc::new(Spend::locate()),
+            spend: Arc::new(Spend::locate(node_dir)),
             catalog,
             ..Self::default()
         }
@@ -398,7 +399,3 @@ pub(crate) fn claude_rate_limit(info: &Value) -> Vec<LimitWindow> {
         .into_iter()
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_usage.rs"]
-mod tests;

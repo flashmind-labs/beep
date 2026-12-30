@@ -72,7 +72,3 @@ impl Drop for Reading {
         READING.set(self.was);
     }
 }
-
-#[cfg(test)]
-#[path = "tests/watched.rs"]
-mod tests;

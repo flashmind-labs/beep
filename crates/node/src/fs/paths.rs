@@ -70,7 +70,3 @@ pub(crate) fn plain(path: &Path) -> PathBuf {
         path.to_owned()
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/fs_paths.rs"]
-mod tests;

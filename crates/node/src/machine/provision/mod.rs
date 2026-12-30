@@ -73,12 +73,14 @@ impl Provision {
 
     /// The lock of `tool`, taken while it is installed.
     async fn installing(&self, tool: impl Display) -> OwnedMutexGuard<()> {
-        let one = lock(&self.installing)
+        self.install_lock(tool).lock_owned().await
+    }
+
+    fn install_lock(&self, tool: impl Display) -> Arc<AsyncMutex<()>> {
+        lock(&self.installing)
             .entry(tool.to_string())
             .or_default()
-            .clone();
-
-        one.lock_owned().await
+            .clone()
     }
 
     /// The node's own folder.
@@ -118,9 +120,11 @@ impl Provision {
     pub fn start(self: &Arc<Self>) -> AbortOnDropHandle<()> {
         let provision = self.clone();
         AbortOnDropHandle::new(tokio::spawn(async move {
+            let downloads = !crate::under_test();
             let checks = provision.clone();
-            let checks = tokio::spawn(async move { checks.check_loop().await });
-            let _checks = AbortOnDropHandle::new(checks);
+            let _checks = downloads.then(|| {
+                AbortOnDropHandle::new(tokio::spawn(async move { checks.check_loop().await }))
+            });
             // Tokens wait for the mesh: a node that stopped while they
             // were revoked must not keep using them.
             provision.configure_teacli().await;
@@ -139,7 +143,7 @@ impl Provision {
                 Err(e) => log::warn!("installing agent skills failed: {e}"),
             }
 
-            if provision.install_tools().await {
+            if downloads && provision.install_tools().await {
                 provision.configure_teacli().await;
                 provision.notify_changed();
                 provision.recheck.notify_one();
@@ -402,8 +406,10 @@ impl Provision {
         Ok(())
     }
 
-    /// Takes the user's credentials in place of the ones before.
-    pub async fn apply(&self, credentials: MachineCredentials) {
+    /// Takes the user's credentials in place of the ones before. teacli gets its logins later
+    /// while it is being installed: that takes minutes on a slow connection, and what else the
+    /// mesh says, such as the projects to sync, does not wait for it.
+    pub async fn apply(self: &Arc<Self>, credentials: MachineCredentials) {
         let MachineCredentials {
             env,
             forgejo,
@@ -420,7 +426,13 @@ impl Provision {
         // A shared API key can change what the Sign-ins row says.
         crate::machine::env::changed();
         *lock(&self.forgejo) = forgejo;
-        self.configure_teacli().await;
+
+        if let Ok(installing) = self.install_lock(Tool::Teacli).try_lock_owned() {
+            self.write_teacli_logins(installing).await;
+        } else {
+            let provision = self.clone();
+            tokio::spawn(async move { provision.configure_teacli().await });
+        }
     }
 
     /// Drops the credentials, from memory and from teacli's config, when
@@ -437,11 +449,16 @@ impl Provision {
         crate::machine::env::changed();
     }
 
+    /// Writes teacli's logins once no install of it runs.
+    async fn configure_teacli(&self) {
+        let installing = self.installing(Tool::Teacli).await;
+        self.write_teacli_logins(installing).await;
+    }
+
     /// Points teacli at the Forgejo servers, or back at the user's own
     /// config when there are none. The one place tokens reach disk: teacli
     /// reads them only from a config file.
-    async fn configure_teacli(&self) {
-        let _installing = self.installing(Tool::Teacli).await;
+    async fn write_teacli_logins(&self, _installing: OwnedMutexGuard<()>) {
         let _writing = self.teacli.lock().await;
         let logins = lock(&self.forgejo).clone();
         let dir = self.dir.clone();

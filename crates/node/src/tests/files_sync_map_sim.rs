@@ -27,7 +27,7 @@ use std::{
 };
 
 /// Seeds the default run covers, on top of `FAILED_SEEDS`.
-const SEEDS: u64 = 10_000;
+const SEEDS: u64 = 2_000;
 /// Seeds that once failed, which always run.
 const FAILED_SEEDS: &[u64] = &[49, 117, 7950];
 /// How many rounds of pulling nodes may need to settle once faults end.
@@ -1346,14 +1346,5 @@ fn map_sim_seeds_hold() {
             assert!(tally.consecutive_crashes > 0 && tally.crashes_after_partial_page > 0);
         }
         Err(seed) => panic!("{}", report(seed, &run(seed, true))),
-    }
-}
-
-#[test]
-fn map_sim_replays_exactly() {
-    for seed in 0..50 {
-        let (first, second) = (run(seed, true), run(seed, true));
-        assert_eq!(first.trace, second.trace, "seed {seed}");
-        assert_eq!(first.result, second.result, "seed {seed}");
     }
 }

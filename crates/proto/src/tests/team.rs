@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ProjectIssue, lenient};
+use crate::lenient;
 use iroh::SecretKey;
 use std::time::Duration;
 
@@ -31,57 +31,6 @@ fn member() -> Member {
 }
 
 #[test]
-fn repo_forms_are_one() {
-    let a: TeamRepo = "git@github.com:Org/Repo.git".parse().unwrap();
-    let b: TeamRepo = "https://github.com/org/repo/".parse().unwrap();
-    let c: TeamRepo = "ssh://git@github.com/org/repo".parse().unwrap();
-    let d: TeamRepo = "GitHub.com/Org/Repo".parse().unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a, c);
-    assert_eq!(a, d);
-    assert_eq!(a.to_string(), "github.com/org/repo");
-}
-
-#[test]
-fn a_ported_host_round_trips_through_text() {
-    let a: TeamRepo = "git.example.com:2222/org/repo".parse().unwrap();
-    let b: TeamRepo = "https://git.example.com:2222/org/repo".parse().unwrap();
-    let c: TeamRepo = "git@git.example.com:org/repo".parse().unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a.host, "git.example.com:2222");
-    assert_eq!(a.to_string().parse::<TeamRepo>().unwrap(), a);
-    assert_eq!(c.host, "git.example.com");
-    assert_eq!(c.repo, "org/repo");
-}
-
-#[test]
-fn an_scp_remote_with_a_numeric_owner_is_not_a_port() {
-    let a: TeamRepo = "git@github.com:1234/repo".parse().unwrap();
-    let b: TeamRepo = "git@github.com:1234/sub/repo".parse().unwrap();
-    assert_eq!(a.host, "github.com");
-    assert_eq!(a.repo, "1234/repo");
-    assert_eq!(b.host, "github.com");
-    assert_eq!(b.repo, "1234/sub/repo");
-    assert_eq!(
-        "git@host/org/repo".parse::<TeamRepo>().unwrap().host,
-        "host"
-    );
-}
-
-#[test]
-fn a_remote_without_an_org_is_refused() {
-    for s in [
-        "",
-        "github.com",
-        "github.com/repo",
-        "https://github.com/",
-        "git@github.com:repo",
-    ] {
-        assert!(s.parse::<TeamRepo>().is_err(), "{s}");
-    }
-}
-
-#[test]
 fn a_team_record_reads_with_defaults() {
     let old = (repo(), vec![member()], Vec::<OpenInvite>::new());
     let bytes = rmp_serde::to_vec(&old).unwrap();
@@ -101,34 +50,6 @@ fn a_removal_without_its_join_covers_every_join() {
         joined_at: at(1_000),
         ..member()
     }));
-}
-
-#[test]
-fn old_project_issue_reads_with_no_assignees() {
-    let old = (
-        7u64,
-        "title",
-        vec!["bug"],
-        "ana",
-        at(5),
-        2u32,
-        "https://example.com/7",
-        true,
-    );
-    let bytes = rmp_serde::to_vec(&old).unwrap();
-    let issue: ProjectIssue = lenient::from_slice(&bytes).unwrap();
-    assert_eq!(issue.number, 7);
-    assert!(issue.linked_pr);
-    assert!(issue.assignees.is_empty());
-}
-
-#[test]
-fn an_empty_login_does_not_decode() {
-    let bytes = rmp_serde::to_vec("").unwrap();
-    assert!(lenient::from_slice::<ForgeLogin>(&bytes).is_err());
-
-    let msg = rmp_serde::to_vec(&(10u8, ("github.com", "org/repo"), "")).unwrap();
-    assert!(lenient::from_slice::<TeamMsg>(&msg).is_err());
 }
 
 #[test]

@@ -79,6 +79,16 @@ pub struct SessionSpend {
     pub historical: Vec<HistoricalSpend>,
 }
 
+/// A place in a node's record of what sessions spent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpendCursor {
+    /// Names the record: a node that lost its record starts another.
+    pub epoch: String,
+    /// Rises with each change of a session in the record.
+    pub revision: u64,
+}
+
 /// The remaining undated usage and its known transcript bounds, in Unix seconds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

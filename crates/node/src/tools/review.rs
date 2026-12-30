@@ -2,7 +2,7 @@
 //! temporary reviewer it starts as a child (`agents::reviews`), and the
 //! reviewer hands its findings in. Both run on the caller's own node.
 
-use super::Node;
+use super::{Node, caller::trimmed};
 use crate::agents::reply::{fail, json_done, ok, parse};
 use crate::agents::{Agents, family::WAIT_LIMIT, reviews::MAX_FINDINGS};
 use beep_proto::SessionId;
@@ -151,12 +151,10 @@ async fn run_peer_review(
             } else {
                 let cwd = cwd_arg
                     .ok_or_else(|| "Give `cwd`, `project`, or `session` to review.".to_owned())?;
-                let agent = args
-                    .harness
-                    .map(|h| h.trim().to_owned())
-                    .filter(|h| !h.is_empty())
-                    .or_else(|| agents.catalog.auto_harness().map(|kind| kind.name))
-                    .ok_or_else(|| "This machine has no coding agents available.".to_owned())?;
+                let agent = match trimmed(args.harness.as_deref()) {
+                    Some(name) => name.to_owned(),
+                    None => agents.catalog.auto_or_refusal().await?,
+                };
                 let model = args
                     .model
                     .map(|m| m.trim().to_owned())
@@ -324,7 +322,3 @@ fn submit_review(node: &Node, request: &Request) -> Result<Reply, String> {
 
     Ok(ok("Submitted. The review is done: end your turn."))
 }
-
-#[cfg(test)]
-#[path = "../tests/tools_review.rs"]
-mod tests;

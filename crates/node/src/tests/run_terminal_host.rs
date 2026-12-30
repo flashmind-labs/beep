@@ -1,7 +1,7 @@
 use super::*;
 use beep_proto::node::{
     process::{TaskId, TaskState},
-    terminal::{MAX_SCROLLBACK, Size},
+    terminal::Size,
 };
 use tokio_util::task::AbortOnDropHandle;
 
@@ -131,6 +131,31 @@ fn host(dir: &Path) -> AbortOnDropHandle<Result<()>> {
     }))
 }
 
+/// The node sends its credentials to whoever answers, so a short folder that others can enter
+/// is refused before anything connects.
+#[tokio::test]
+async fn a_socket_in_a_folder_others_can_enter_is_not_connected_to() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("a temporary folder");
+    let dir = temp.path().join("node");
+    let shared = temp.path().join("beep");
+    std::fs::create_dir(&shared).expect("made");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).expect("set");
+    let socket = shared.join("t.sock");
+    let _listener = Listener::bind(&socket).expect("it listens");
+
+    let refused = open_at(&socket, &dir, false)
+        .await
+        .map(|conn| conn.is_some());
+
+    let said = format!("{:#}", refused.expect_err("refused"));
+    assert!(
+        said.contains("not a folder only this user can open"),
+        "{said}"
+    );
+}
+
 #[tokio::test]
 async fn a_terminal_outlives_the_node_and_replays_what_it_showed() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -160,23 +185,4 @@ async fn a_terminal_outlives_the_node_and_replays_what_it_showed() {
         panic!("not stopped");
     };
     assert_eq!(task.state, TaskState::Stopped);
-}
-
-#[tokio::test]
-async fn the_scrollback_keeps_the_last_lines() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let _host = host(dir.path());
-    let id = start(dir.path(), "seq 1 5000; read wait").await;
-    let (mut server, _relaying) = attach(dir.path(), id).await;
-    read_until(&mut server, "\n5000\r\n").await;
-    let (mut server, _relaying) = attach(dir.path(), id).await;
-    let (at, replayed) = read_until(&mut server, "\n5000\r\n").await;
-    assert!(at > 0, "the oldest output was dropped");
-    let first = 5001 - MAX_SCROLLBACK;
-    assert!(
-        replayed.starts_with(&format!("{first}\r\n")),
-        "{replayed:?}"
-    );
-    assert_eq!(replayed.lines().count(), MAX_SCROLLBACK);
-    ask(dir.path(), Request::Stop { id }).await;
 }

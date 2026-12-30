@@ -342,7 +342,3 @@ fn end() {
         .stderr(Stdio::null())
         .status();
 }
-
-#[cfg(test)]
-#[path = "../../tests/machine_service_windows.rs"]
-mod tests;

@@ -132,7 +132,3 @@ pub async fn token_answers(
     .flatten()
     .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/git_items_access.rs"]
-mod tests;

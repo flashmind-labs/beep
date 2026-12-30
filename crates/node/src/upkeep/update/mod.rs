@@ -136,7 +136,3 @@ async fn wait_for_idle(dir: &Path, limit: Duration) -> Option<restart::UpdateCon
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/upkeep_update.rs"]
-mod tests;

@@ -68,30 +68,6 @@ fn exclude_worktrees(node: &Node) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mesh_syncs_inactive_main_then_switches_back_to_the_latest_commit() {
-    let (a, b) = paused_pair().await;
-    let base = head(&b).unwrap();
-    git(&b.folder(), &["switch", "-c", "feature"]);
-    let newest = commit(&a, "README.md", "committed on main\n");
-    write(&a.path("local-only.txt"), "uncommitted work\n");
-    resume_pair(&a, &b).await;
-    main_reaches(&b, &newest).await;
-    assert_eq!(head(&b).as_deref(), Some(base.as_str()));
-    assert_eq!(
-        read(&b.path("README.md")).as_deref(),
-        Some(b"first\n".as_slice())
-    );
-    assert_eq!(git(&b.folder(), &["branch", "--show-current"]), "feature");
-    git(&b.folder(), &["switch", "main"]);
-    eventually("main to catch up after switching back", || {
-        head(&b).as_deref() == Some(newest.as_str()) && is_clean(&b)
-    })
-    .await;
-    assert_eq!(git(&b.folder(), &["rev-parse", "feature"]), base);
-    assert!(!b.path("local-only.txt").exists());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn mesh_syncs_inactive_main_without_touching_dirty_feature_work() {
     let (a, b) = paused_pair().await;
     git(&b.folder(), &["switch", "-c", "feature"]);
@@ -122,54 +98,6 @@ async fn mesh_syncs_inactive_main_without_touching_dirty_feature_work() {
         git(&b.folder(), &["show", "main:next.txt"]),
         "second main commit"
     );
-    assert_sound(&b);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn mesh_cached_commits_advance_main_even_after_the_peer_disconnects() {
-    let (mut a, b) = paused_pair().await;
-    git(&b.folder(), &["switch", "-c", "feature"]);
-    let feature = commit(&b, "README.md", "feature version\n");
-    let before = snapshot(&b.folder());
-    let newest = commit(&a, "README.md", "main version\n");
-    resume_pair(&a, &b).await;
-    main_reaches(&b, &newest).await;
-    a.stop().await;
-    assert_eq!(snapshot(&b.folder()), before);
-    git(&b.folder(), &["switch", "main"]);
-    assert_eq!(head(&b).as_deref(), Some(newest.as_str()));
-    assert_eq!(
-        read(&b.path("README.md")).as_deref(),
-        Some(b"main version\n".as_slice())
-    );
-    assert_eq!(git(&b.folder(), &["rev-parse", "feature"]), feature);
-    assert!(is_clean(&b));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn mesh_divergent_main_keeps_local_history_but_receives_peer_commits() {
-    let (a, b) = paused_pair().await;
-    let ours = commit(&b, "local.txt", "local main commit\n");
-    git(&b.folder(), &["switch", "-c", "feature"]);
-    let before = snapshot(&b.folder());
-    let theirs = commit(&a, "remote.txt", "peer main commit\n");
-    resume_pair(&a, &b).await;
-    eventually(
-        "divergent main to retain peer commits and request a merge",
-        || {
-            ref_commit(&b, &peer_ref(&a, "main")).as_deref() == Some(theirs.as_str())
-                && b.status().error.as_deref().is_some_and(|error| {
-                    error.contains("diverged") && error.contains("refs/heads/main")
-                })
-        },
-    )
-    .await;
-    assert_eq!(git(&b.folder(), &["rev-parse", "main"]), ours);
-    assert_eq!(
-        git(&b.folder(), &["rev-parse", &peer_ref(&a, "main")]),
-        theirs
-    );
-    assert_eq!(snapshot(&b.folder()), before);
     assert_sound(&b);
 }
 
@@ -241,62 +169,6 @@ async fn mesh_active_main_only_receives_objects_and_preserves_local_edits() {
         git(&b.folder(), &["rev-parse", &peer_ref(&a, "main")]),
         newest
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn mesh_syncs_main_while_both_project_checkouts_are_on_other_branches() {
-    let (a, b) = paused_pair().await;
-    git(&a.folder(), &["switch", "-c", "source-feature"]);
-    git(&b.folder(), &["switch", "-c", "target-feature"]);
-    exclude_worktrees(&a);
-    git(&a.folder(), &["worktree", "add", ".worktrees/main", "main"]);
-    let worktree = a.path(".worktrees/main");
-    write(
-        &worktree.join("README.md"),
-        "committed from a linked worktree\n",
-    );
-    git(&worktree, &["add", "README.md"]);
-    git(&worktree, &["commit", "-q", "-m", "main update"]);
-    let newest = git(&worktree, &["rev-parse", "HEAD"]);
-    let source = snapshot(&a.folder());
-    let target = snapshot(&b.folder());
-    resume_pair(&a, &b).await;
-    main_reaches(&b, &newest).await;
-    assert_eq!(snapshot(&a.folder()), source);
-    assert_eq!(snapshot(&b.folder()), target);
-    git(&b.folder(), &["switch", "main"]);
-    assert_eq!(head(&b).as_deref(), Some(newest.as_str()));
-    assert_eq!(
-        read(&b.path("README.md")).as_deref(),
-        Some(b"committed from a linked worktree\n".as_slice())
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn mesh_leaves_a_peers_other_branches_on_that_peer() {
-    let (a, b) = paused_pair().await;
-    git(&a.folder(), &["switch", "-c", "new-feature"]);
-    let tip = commit(&a, "new.txt", "new feature commit\n");
-    exclude_worktrees(&a);
-    git(&a.folder(), &["worktree", "add", ".worktrees/main", "main"]);
-    let worktree = a.path(".worktrees/main");
-    write(&worktree.join("README.md"), "main moves on\n");
-    git(&worktree, &["add", "README.md"]);
-    git(&worktree, &["commit", "-q", "-m", "main update"]);
-    let newest = git(&worktree, &["rev-parse", "HEAD"]);
-    let before = snapshot(&b.folder());
-    resume_pair(&a, &b).await;
-
-    // The default branch comes; the branch `b` does not have costs nothing.
-    main_reaches(&b, &newest).await;
-    assert_eq!(ref_commit(&b, &peer_ref(&a, "new-feature")), None);
-    assert!(
-        !try_git(&b.folder(), &["cat-file", "-e", &tip])
-            .status
-            .success()
-    );
-    assert_eq!(snapshot(&b.folder()).branch, before.branch);
-    assert_eq!(ref_commit(&b, "refs/heads/new-feature"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

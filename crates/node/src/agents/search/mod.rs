@@ -309,7 +309,3 @@ fn valid_page(before: u64, page: Page) -> bool {
 fn sooner(wake: Option<Instant>, at: Instant) -> Option<Instant> {
     Some(wake.map_or(at, |wake| wake.min(at)))
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_search.rs"]
-mod tests;

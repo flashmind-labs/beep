@@ -158,7 +158,3 @@ pub(super) fn waiting(failed: &[String], ahead: &[String]) -> Vec<String> {
         .cloned()
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../../tests/files_sync_progress.rs"]
-mod tests;

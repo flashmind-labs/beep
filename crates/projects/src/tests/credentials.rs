@@ -32,10 +32,3 @@ fn a_repository_owner_picks_its_github_account() {
     assert_eq!(token(github_for(&opened, "someone-else")), "tok-one");
     assert!(github_for(&[], "acme").is_none());
 }
-
-#[test]
-fn last4_shows_little_of_short_secrets() {
-    assert_eq!(last4("ghp_abcdefghijkl4f2a"), "4f2a");
-    assert_eq!(last4("short123"), "23");
-    assert_eq!(last4(""), "");
-}

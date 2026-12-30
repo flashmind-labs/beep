@@ -80,7 +80,3 @@ pub async fn send(base: &Url, body: Vec<u8>, key: &SecretKey) -> Result<Receipt,
         Err(_) => Err(SendError::Unavailable),
     }
 }
-
-#[cfg(test)]
-#[path = "tests/send.rs"]
-mod tests;

@@ -420,12 +420,6 @@ impl Rules {
 
         false
     }
-
-    /// The marker files whose defaults apply.
-    #[cfg(test)]
-    fn markers(&self) -> Vec<&str> {
-        self.markers.iter().map(String::as_str).collect()
-    }
 }
 
 /// The rules of the ignore file `name` in `root`, then the lines of `extra`.

@@ -85,12 +85,15 @@ impl Price {
 
 /// Each model by its name as `normalize` writes it, in US dollars per
 /// million tokens: the providers' API prices and OpenRouter's catalog as of
-/// November 2026.
+/// December 2026.
 const PRICES: &[(&str, Price)] = &[
+    ("claude-fable-5-2", Price::anthropic(8.0, 40.0, 0.2)),
+    ("claude-mythos-5-2", Price::anthropic(8.0, 40.0, 0.2)),
     ("claude-fable-5-1", Price::anthropic(10.0, 50.0, 0.25)),
     ("claude-mythos-5-1", Price::anthropic(10.0, 50.0, 0.25)),
     ("claude-fable-5", Price::anthropic(10.0, 50.0, 1.0)),
     ("claude-mythos-5", Price::anthropic(10.0, 50.0, 1.0)),
+    ("claude-opus-5-6", Price::anthropic(4.0, 20.0, 0.2)),
     ("claude-opus-5-5", Price::anthropic(4.0, 20.0, 0.2)),
     ("claude-opus-5", Price::anthropic(5.0, 25.0, 0.5)),
     ("claude-opus-4-8", Price::anthropic(5.0, 25.0, 0.5)),
@@ -99,13 +102,17 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-opus-4-5", Price::anthropic(5.0, 25.0, 0.5)),
     ("claude-opus-4-1", Price::anthropic(15.0, 75.0, 1.5)),
     ("claude-opus-4", Price::anthropic(15.0, 75.0, 1.5)),
-    ("claude-sonnet-5-5", Price::anthropic(2.0, 10.0, 0.2)),
+    ("claude-sonnet-5-6", Price::anthropic(2.0, 10.0, 0.1)),
+    ("claude-sonnet-5-5", Price::anthropic(2.0, 10.0, 0.1)),
     ("claude-sonnet-5", Price::anthropic(2.0, 10.0, 0.2)),
     ("claude-sonnet-4-6", Price::anthropic(3.0, 15.0, 0.3)),
     ("claude-sonnet-4-5", Price::anthropic(3.0, 15.0, 0.3)),
     ("claude-sonnet-4", Price::anthropic(3.0, 15.0, 0.3)),
     ("claude-haiku-5-5", Price::anthropic(0.1, 0.5, 0.01)),
     ("claude-haiku-4-5", Price::anthropic(1.0, 5.0, 0.1)),
+    ("gpt-6-3-astra", Price::other(8.0, 40.0, 0.4, 10.0)),
+    ("gpt-6-2-astra", Price::other(8.0, 40.0, 0.4, 10.0)),
+    ("gpt-6-2-sol", Price::other(2.0, 10.0, 0.1, 2.5)),
     ("gpt-6-1-sol", Price::other(2.0, 10.0, 0.1, 2.5)),
     ("gpt-6-1-sol-pro", Price::other(2.0, 10.0, 0.1, 2.5)),
     ("gpt-6-1-terra", Price::other(1.0, 5.0, 0.05, 1.25)),
@@ -116,7 +123,7 @@ const PRICES: &[(&str, Price)] = &[
     ("gpt-6-sol-pro", Price::other(2.0, 10.0, 0.2, 2.5)),
     ("gpt-6-luna", Price::other(0.1, 0.5, 0.01, 0.125)),
     ("gpt-6-luna-pro", Price::other(0.1, 0.5, 0.01, 0.125)),
-    ("gpt-5-6-sol", Price::other(4.0, 20.0, 0.4, 5.0)),
+    ("gpt-5-6-sol", Price::other(5.0, 30.0, 0.5, 6.25)),
     ("gpt-5-6-terra", Price::other(2.0, 12.0, 0.2, 2.5)),
     ("gpt-5-6-luna", Price::other(0.2, 1.2, 0.02, 0.25)),
     ("gpt-5-5", Price::other(5.0, 30.0, 0.5, 5.0)),
@@ -132,17 +139,35 @@ const PRICES: &[(&str, Price)] = &[
     ("gpt-5", Price::other(1.25, 10.0, 0.125, 1.25)),
     ("gpt-5-codex", Price::other(1.25, 10.0, 0.125, 1.25)),
     ("gpt-5-mini", Price::other(0.25, 2.0, 0.025, 0.25)),
+    ("gemini-4-carbon", Price::other(4.0, 20.0, 0.2, 4.0)),
+    ("gemini-4-argon", Price::other(4.0, 20.0, 0.2, 4.0)),
+    ("gemini-4-neon", Price::other(3.0, 15.0, 0.15, 3.0)),
+    ("gemini-4-hydrogen", Price::other(1.5, 7.5, 0.075, 1.5)),
+    ("gemini-helium", Price::other(1.5, 7.5, 0.075, 1.5)),
+    ("gemini-3-8-flash", Price::other(0.75, 3.75, 0.075, 0.75)),
+    ("gemini-3-5-flash-lite", Price::other(0.3, 2.5, 0.03, 0.3)),
 ];
+
+/// What Antigravity adds to a model's name for how long it thinks.
+const EFFORTS: [&str; 4] = ["-tiered-high", "-high", "-medium", "-low"];
 
 /// The price of `model` as an agent names it, such as `claude-opus-5-5`,
 /// `claude-opus-4-1-20250805`, `openai/gpt-6.1-sol` or
 /// `openrouter:anthropic/claude-sonnet-5.5`.
 pub(crate) fn price(model: &str) -> Option<Price> {
     let name = normalize(model);
-    PRICES
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, price)| *price)
+    let known = |name: &str| {
+        PRICES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, price)| *price)
+    };
+    known(&name).or_else(|| {
+        EFFORTS
+            .iter()
+            .find_map(|effort| name.strip_suffix(effort))
+            .and_then(known)
+    })
 }
 
 /// `model` without its provider or maker, a date or a `[1m]` suffix, in
@@ -162,7 +187,3 @@ fn normalize(model: &str) -> String {
 
     name
 }
-
-#[cfg(test)]
-#[path = "../tests/logs_prices.rs"]
-mod tests;

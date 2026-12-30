@@ -97,8 +97,17 @@ pub(crate) fn environment_on(cx: &Context, os: &str) -> String {
 
     if cx.rust_or_c {
         out.push_str(
-            "\n- **Build caching**: Cargo uses `kache` through the Cargo config when installed; do \
-             not change the user's global configuration unless asked.",
+            "\n- **Rust builds**: Cargo uses `kache` through the Cargo config when installed. It \
+             shares compiled crates between Git worktrees. Run plain `cargo` with each worktree's \
+             own `target/`: do not share `CARGO_TARGET_DIR`, set `RUSTC_WRAPPER` or run \
+             `cargo clean`. Other features, profiles or `RUSTFLAGS` compile the crates again. \
+             You decide when to set `KACHE_PRESERVE_INCREMENTAL=1`: it makes the first edit in a \
+             worktree rebuild faster, but the project's own crates then compile in full first and \
+             stay out of the cache for other worktrees. Without it, kache compiles incrementally \
+             from the second edit on. When a build is slow, run `kache stats --last-build` and \
+             `kache explain <crate>` (`build.rustc-wrapper` in the Cargo config has the path of \
+             `kache` when it is not on `PATH`). All projects share the cache: do not clear it, \
+             stop its daemon, run `kache init` or change the global Cargo config unless asked.",
         );
     }
 
@@ -117,6 +126,10 @@ pub(crate) fn chat(image_titling: bool) -> String {
          - **Session links**: link another Beep session as `[title](beep://session/<id>)`, \
          optionally `<id>@<machine>`; clicking opens it in Beep. When the user's message links a \
          session, read it with `read_session_transcript`.\n\
+         - **Model mentions**: when the user's message links a model as \
+         `[@Name](beep://model/<harness>/<model> \"harness=<harness> model=<model>\")`, pass \
+         those exact `harness` and `model` IDs directly to `review` or `start_agent` without \
+         calling `harness_info`.\n\
          - **Media & artifacts**: save previews, reports and images as files inside the \
          session folder (not harness-private or temp folders) and link them by relative path. \
          HTML and Markdown open as rendered previews (HTML scripts are sandboxed; prefer a \
@@ -198,7 +211,3 @@ pub(crate) fn continues(session: &beep_proto::SessionId, imported: bool) -> Stri
          chat's history: continue from it without recapping it."
     )
 }
-
-#[cfg(test)]
-#[path = "../tests/agents_brief.rs"]
-mod tests;

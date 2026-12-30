@@ -130,7 +130,3 @@ pub(super) fn is_musl(root: &Path) -> bool {
     .any(|dir| has(dir, "ld-linux-"));
     !glibc && has("lib", "ld-musl-")
 }
-
-#[cfg(test)]
-#[path = "../../tests/agents_adapters_node_dist.rs"]
-mod tests;

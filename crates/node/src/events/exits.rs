@@ -244,7 +244,3 @@ mod platform {
         }
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "../tests/events_exits.rs"]
-mod tests;

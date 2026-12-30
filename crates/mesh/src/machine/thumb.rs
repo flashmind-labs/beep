@@ -91,7 +91,3 @@ fn small_picture(data: &[u8]) -> ImageResult<Option<RgbImage>> {
     overlay(&mut flat, &small.to_rgba8(), 0, 0);
     Ok(Some(DynamicImage::ImageRgba8(flat).to_rgb8()))
 }
-
-#[cfg(test)]
-#[path = "../tests/machine_thumb.rs"]
-mod tests;
