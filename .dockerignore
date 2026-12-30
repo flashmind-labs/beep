@@ -37,6 +37,7 @@ plugins/examples/.*
 !plugins/skins/
 plugins/skins/**/.*
 !deploy/web/entrypoint.sh
+!deploy/web/beep-web.service
 !deploy/entrypoint.sh
 !deploy/node-entrypoint.sh
 !deploy/onprem/entrypoint.sh

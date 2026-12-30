@@ -11,11 +11,11 @@ build-server:
 
 # Build the beep-web container image, deploy/web.
 web-image:
-    docker compose -f deploy/web/compose.yaml build
+    docker compose -f deploy/web/compose.yaml -f deploy/web/build.yaml build
 
 # Run beep-web in a container on http://localhost:47130; its log has the setup code.
 web-run:
-    docker compose -f deploy/web/compose.yaml up --build
+    docker compose -f deploy/web/compose.yaml -f deploy/web/build.yaml up --build
 
 # Run the desktop app from source: an unsigned debug build with the installed
 # Beep's data and mesh, so quit Beep first. `just run apart` starts Beep Dev

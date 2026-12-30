@@ -175,30 +175,15 @@ RUN npm run build
 FROM scratch AS web-dist
 COPY --from=web-dist-build /src/apps/desktop/dist /
 
-# `beep-web` for the target architecture, cross-compiled on the build machine. It copies only
-# what cargo reads, so a change elsewhere does not build it again. JOBS limits cargo.
+# `beep-web` for the target architecture, cross-compiled on the build machine with zig, for
+# glibc 2.28 or later: the image and an installation without Docker run the same program. It
+# copies only what cargo reads, so a change elsewhere does not build it again. JOBS limits cargo.
 FROM --platform=$BUILDPLATFORM rust:1.99-slim-trixie AS web-build
-ARG TARGETARCH
-ARG BUILDARCH
-RUN set -eu; \
-    case "$TARGETARCH" in \
-        amd64) triple=x86_64-unknown-linux-gnu; cross=x86-64; libc=amd64 ;; \
-        arm64) triple=aarch64-unknown-linux-gnu; cross=aarch64; libc=arm64 ;; \
-        *) echo "There is no beep-web for $TARGETARCH." >&2; exit 1 ;; \
-    esac; \
-    echo "export TRIPLE=$triple" >/cross.env; \
-    packages="g++ cmake ninja-build"; \
-    if [ "$TARGETARCH" != "$BUILDARCH" ]; then \
-        gnu="${triple%%-*}-linux-gnu"; \
-        packages="$packages gcc-$cross-linux-gnu g++-$cross-linux-gnu libc6-dev-$libc-cross"; \
-        rustup target add "$triple"; \
-        upper=$(echo "$triple" | tr 'a-z-' 'A-Z_'); \
-        lower=$(echo "$triple" | tr '-' '_'); \
-        echo "export CARGO_TARGET_${upper}_LINKER=$gnu-gcc CC_${lower}=$gnu-gcc CXX_${lower}=$gnu-g++" >>/cross.env; \
-    fi; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends $packages; \
-    rm -rf /var/lib/apt/lists/*
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends cmake ninja-build python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir --break-system-packages ziglang==0.15.2 cargo-zigbuild==0.23.4 \
+    && rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
 # The image must run on CPUs older than the build machine's, so ggml is not built for this one.
 # On x86 it takes AVX and F16C and nothing newer (no AVX2, FMA or BMI2), as transcribe.cpp's own
 # macOS builds do. On ARM these say nothing and it takes plain ARMv8.
@@ -210,13 +195,26 @@ COPY crates crates
 COPY apps/desktop/src-tauri apps/desktop/src-tauri
 COPY plugins plugins
 ARG JOBS
+ARG TARGETARCH
 # The package alone, in a target folder no test build shares.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=beep-web-target-$TARGETARCH,target=/src/target,sharing=locked \
-    . /cross.env \
-    && cargo build --release --locked --package beep-web --target "$TRIPLE" ${JOBS:+--jobs "$JOBS"} \
-    && cp "target/$TRIPLE/release/beep-web" /usr/local/bin/
+    --mount=type=cache,id=beep-web-zig-$TARGETARCH,target=/src/target,sharing=locked \
+    set -eu; \
+    case "$TARGETARCH" in \
+        amd64) triple=x86_64-unknown-linux-gnu ;; \
+        arm64) triple=aarch64-unknown-linux-gnu ;; \
+        *) echo "There is no beep-web for $TARGETARCH." >&2; exit 1 ;; \
+    esac; \
+    cargo zigbuild --release --locked --package beep-web --target "$triple.2.28" ${JOBS:+--jobs "$JOBS"}; \
+    cp "target/$triple/release/beep-web" /usr/local/bin/
+
+# What deploy/web/install.sh unpacks. `--platform linux/amd64,linux/arm64 --target web-files
+# --output type=local,dest=<dir> .` writes <dir>/linux_amd64 and <dir>/linux_arm64.
+FROM scratch AS web-files
+COPY --from=web-build /usr/local/bin/beep-web /
+COPY --from=web-dist / /pages
+COPY deploy/web/beep-web.service /
 
 # Node.js for the target architecture: the agents' adapters need it.
 FROM node:24-trixie-slim AS web-node

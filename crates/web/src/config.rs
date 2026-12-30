@@ -11,7 +11,11 @@ use std::{
 use url::Url;
 
 const LISTEN: &str = "127.0.0.1:47130";
-const DATA: &str = "/data";
+/// In the user's home, where install.sh puts it.
+const DATA: &str = ".local/share/beep-web/data";
+/// The built pages, next to the program.
+#[cfg(not(debug_assertions))]
+const PAGES: &str = "pages";
 const NAME: &str = "Beep web";
 
 pub struct Config {
@@ -120,13 +124,16 @@ impl Config {
             listen: listen
                 .parse()
                 .with_context(|| format!("BEEP_WEB_LISTEN is not an address: {listen}"))?,
-            data: var("BEEP_WEB_DATA").unwrap_or_else(|| DATA.into()).into(),
+            data: var("BEEP_WEB_DATA")
+                .map(PathBuf::from)
+                .or_else(|| Some(env::home_dir()?.join(DATA)))
+                .context("set BEEP_WEB_DATA to the folder for Beep's data")?,
             url: var("BEEP_WEB_URL")
                 .map(|url| PublicUrl::parse(&url))
                 .transpose()?,
             allow_http: var("BEEP_WEB_ALLOW_HTTP").as_deref() == Some("1"),
             name: var("BEEP_WEB_NAME").unwrap_or_else(|| NAME.into()),
-            assets: assets(var("BEEP_WEB_ASSETS"), source_assets())?,
+            assets: assets(var("BEEP_WEB_ASSETS"))?,
             projects: var("BEEP_WEB_PROJECTS").map(Into::into),
             limits: Limits::default(),
         };
@@ -180,19 +187,18 @@ impl Config {
     }
 }
 
-/// The pages of the source tree, which only a debug build knows.
-fn source_assets() -> Option<PathBuf> {
+/// The built pages: `set`, or else those of the source tree for a debug build and those next to
+/// the program for a release.
+fn assets(set: Option<String>) -> Result<PathBuf> {
+    if let Some(set) = set {
+        return Ok(set.into());
+    }
     #[cfg(debug_assertions)]
-    return Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/dist"));
+    return Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/dist"));
     #[cfg(not(debug_assertions))]
-    None
-}
-
-/// The built pages: `set`, or else `source`.
-fn assets(set: Option<String>, source: Option<PathBuf>) -> Result<PathBuf> {
-    set.map(PathBuf::from)
-        .or(source)
-        .context("set BEEP_WEB_ASSETS to the folder of the built pages")
+    Ok(env::current_exe()
+        .context("finding this program")?
+        .with_file_name(PAGES))
 }
 
 pub(crate) fn is_loopback(host: &str) -> bool {

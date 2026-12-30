@@ -1,0 +1,8 @@
+# Over compose.yaml: the image built from this repository, `just web-image`.
+services:
+  beep:
+    image: beep-web
+    pull_policy: build
+    build:
+      context: ../..
+      target: web-image

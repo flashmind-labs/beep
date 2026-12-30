@@ -1,0 +1,31 @@
+# Beep in a browser, without Docker: a systemd user service. install.sh puts it in
+# ~/.config/systemd/user. Settings go in ~/.config/beep-web/env, see README.md.
+[Unit]
+Description=Beep web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/beep-web/app/beep-web
+# A home of its own, as in the container: its agents, sign-ins and skills stay apart from
+# those of the user and of a beep-node on this machine.
+Environment="HOME=%h/.local/share/beep-web/home"
+Environment="XDG_CONFIG_HOME=%h/.local/share/beep-web/home/.config"
+Environment="XDG_DATA_HOME=%h/.local/share/beep-web/home/.local/share"
+Environment="XDG_STATE_HOME=%h/.local/share/beep-web/home/.local/state"
+Environment="XDG_CACHE_HOME=%h/.local/share/beep-web/home/.cache"
+Environment="NPM_CONFIG_PREFIX=%h/.local/share/beep-web/home/.npm-global"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:%h/.local/share/beep-web/home/.local/bin:%h/.local/share/beep-web/home/.npm-global/bin"
+Environment="BEEP_WEB_DATA=%h/.local/share/beep-web/data"
+Environment="BEEP_WEB_PROJECTS=%h/.local/share/beep-web/projects"
+EnvironmentFile=-%h/.config/beep-web/env
+UMask=0077
+Restart=always
+RestartSec=5
+# Beep ends its agents' sessions itself. What is left is killed once it exits.
+KillMode=mixed
+TimeoutStopSec=20
+OOMScoreAdjust=0
+
+[Install]
+WantedBy=default.target

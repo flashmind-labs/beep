@@ -15,49 +15,91 @@ your machines, your sign-ins and your projects.
 - If somebody takes the key, remove the device on a desktop. That cuts it off.
 - A container has one owner. Each person needs one of their own.
 
-You need Docker 28 or later (older versions can let your local network reach a
-port published to this computer only) and Git.
+## Install
 
-## Start
+It runs on Linux, Intel or ARM. Choose one:
 
-1. Get the code. Run all later commands in this folder.
+- **[Docker](#docker).** It keeps agents away from the rest of the server.
+- **[Without Docker](#without-docker).** A systemd service of your user. An agent
+  can then do all that your user can.
+
+A `beep-node` can run on the same server. Each is a machine of its own in Beep,
+with its own agents and its own copy of the synced projects.
+
+### Docker
+
+You need Docker 28 or later: older versions can let your local network reach a
+port published to this computer only.
+
+1. Get the compose file. Run all later commands in this folder.
 
    ```sh
-   git clone https://github.com/flashmind-labs/beep.git
-   cd beep
+   mkdir beep-web && cd beep-web
+   curl -fsSLO https://releases.flashmind.com/beep/web/compose.yaml
    ```
 
 2. Choose who reaches it.
 
    - **This computer only.** Set nothing.
-   - **A public address.** Put it in `deploy/web/.env`, then see
-     [HTTPS](#https):
+   - **A public address.** Put it in `.env`, then see [HTTPS](#https):
 
      ```sh
-     echo BEEP_WEB_URL=https://beep.example.com >>deploy/web/.env
+     echo BEEP_WEB_URL=https://beep.example.com >>.env
      ```
 
-3. Start it. The first build takes some minutes. For this computer only:
+3. Start it. With a public address, add `--profile https` after `compose`.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml up -d --build
-   ```
-
-   For a public address, set up [HTTPS](#https) first, then:
-
-   ```sh
-   docker compose -f deploy/web/compose.yaml --profile https up -d --build
+   docker compose up -d
    ```
 
 4. Read the setup code.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml logs beep | grep "setup code"
+   docker compose logs beep | grep "setup code"
    ```
 
-5. Open `http://localhost:47130`, or your public address. Enter the code and set
-   a password of 12 characters or more. With a public address, also add the
-   authenticator app. Each login then takes a code from it.
+### Without Docker
+
+You need systemd, git, curl, and glibc 2.28 or later (Debian 10, Ubuntu 20.04,
+RHEL 8). Run this as a normal user:
+
+```sh
+curl -fsSL https://releases.flashmind.com/beep/web/install.sh | sh
+```
+
+It checks the download, starts the service and prints the setup code. Run it
+again to update.
+
+| What | Where |
+| --- | --- |
+| Service | `systemctl --user status beep-web` |
+| Log | `journalctl --user -u beep-web` |
+| Settings | `~/.config/beep-web/env`, one `NAME=value` per line |
+| Everything else | `~/.local/share/beep-web`: protect it like an SSH key |
+
+After you change a setting, run `systemctl --user restart beep-web`. For a public
+address, set `BEEP_WEB_URL` there and put your own proxy in front: see
+[HTTPS](#https).
+
+Its agents have a home folder of their own, `~/.local/share/beep-web/home`. SSH
+keys are the exception: SSH uses those of your user.
+
+To remove it, stop the service, then delete its files. The last line deletes the
+key to your machines and every project copy there. Then remove the device on a
+desktop.
+
+```sh
+systemctl --user disable --now beep-web
+rm ~/.config/systemd/user/beep-web.service ~/.local/bin/beep-web
+rm -r ~/.local/share/beep-web ~/.config/beep-web
+```
+
+## First login
+
+Open `http://localhost:47130`, or your public address. Enter the setup code and
+set a password of 12 characters or more. With a public address, also add the
+authenticator app. Each login then takes a code from it.
 
 The port is open to this computer only. From another computer, use HTTPS or a
 tunnel: `ssh -L 47130:localhost:47130 user@host`.
@@ -65,7 +107,7 @@ tunnel: `ssh -L 47130:localhost:47130 user@host`.
 **Without `BEEP_WEB_URL`, a port you publish has a password only.** Do not
 publish it.
 
-`BEEP_WEB_NAME` in the same file names the device in your mesh (`Beep web` if
+`BEEP_WEB_NAME` in the settings names the device in your mesh (`Beep web` if
 unset). It counts only at the first start and at a join.
 
 ## Join your devices
@@ -75,8 +117,9 @@ Get the desktop app for
 [Windows](https://beep.flashmind.com/download/windows) or
 [Linux](https://beep.flashmind.com/download/linux).
 
-On a desktop, open **Machines**, **Add a machine**, **Desktop**, and copy the
-ticket. In the browser, select **Join your devices** and paste it.
+On a desktop, open **Settings**, **Machines**, **Add a machine**, **Desktop**, and
+copy the ticket. In the browser, select **Join your devices** at the first start,
+or **Link your desktop** on Home later, and paste it.
 
 To start with no desktop, select **Start here** and add your machines from the
 browser.
@@ -88,7 +131,7 @@ ports 80 and 443, set `BEEP_WEB_URL` as above, with no port and no path, and
 run:
 
 ```sh
-docker compose -f deploy/web/compose.yaml --profile https up -d
+docker compose --profile https up -d
 ```
 
 Use `--profile https` with each later `up`, `down`, `stop` and `start`. If you set the address
@@ -156,20 +199,20 @@ an agent's own sign-in do not. Set them here.
 Make a key, and print its public part to add at your Git host:
 
 ```sh
-docker compose -f deploy/web/compose.yaml exec beep ssh-keygen -t ed25519
-docker compose -f deploy/web/compose.yaml exec beep cat /data/home/.ssh/id_ed25519.pub
+docker compose exec beep ssh-keygen -t ed25519
+docker compose exec beep cat /data/home/.ssh/id_ed25519.pub
 ```
 
 Connect once to each host, compare the fingerprint with the one the host
 publishes, and answer `yes`:
 
 ```sh
-docker compose -f deploy/web/compose.yaml exec beep ssh -T git@github.com
+docker compose exec beep ssh -T git@github.com
 ```
 
 ```sh
-docker compose -f deploy/web/compose.yaml exec beep git config --global user.name "Your Name"
-docker compose -f deploy/web/compose.yaml exec beep git config --global user.email you@example.com
+docker compose exec beep git config --global user.name "Your Name"
+docker compose exec beep git config --global user.email you@example.com
 ```
 
 ## More tools
@@ -178,55 +221,70 @@ The image has git, OpenSSH, ripgrep, curl and Node.js, and no compiler. The root
 file system is read-only, and programs install under `/data`. Add what your
 projects need in an image on top of it, with two files of your own.
 
-`deploy/web/Dockerfile.tools`:
+`Dockerfile.tools`:
 
 ```dockerfile
-FROM beep-web
+FROM ghcr.io/flashmind-labs/beep-web:latest
 USER root
 RUN apt-get update && apt-get install -y build-essential && rm -rf /var/lib/apt/lists/*
 USER 1000:1000
 ```
 
-`deploy/web/tools.yaml` (`!override` needs Docker Compose 2.24 or later):
+`compose.override.yaml`, which each `docker compose` command then reads too:
 
 ```yaml
 services:
   beep:
     image: beep-web-tools
-    build: !override
+    build:
       context: .
       dockerfile: Dockerfile.tools
 ```
 
-Build Beep, then your image on it:
+Then build and start it:
 
 ```sh
-docker compose -f deploy/web/compose.yaml build beep
-docker compose -f deploy/web/compose.yaml -f deploy/web/tools.yaml up -d --build
+docker compose up -d --build
 ```
 
-Give both `-f` files to each later `up`, or Beep starts without your tools.
+Without Docker, install them on the server.
 
 ## Update
 
 ```sh
-git pull
-docker compose -f deploy/web/compose.yaml up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-With tools of your own, run the two commands of [More tools](#more-tools) after
-`git pull` instead.
+With tools of your own, run `docker compose build --pull` in place of the first
+command. Without Docker, run the [install command](#without-docker) again. An
+update ends the agents and terminals that run there.
+
+`BEEP_WEB_VERSION=0.1.1` in `.env` keeps one version.
+
+## Build it yourself
+
+```sh
+git clone https://github.com/flashmind-labs/beep.git
+cd beep
+docker compose -f deploy/web/compose.yaml -f deploy/web/build.yaml up -d
+```
+
+Give both `-f` files to each later command.
 
 ## Backup
 
+This is for Docker. Without it, stop the service, copy `~/.local/share/beep-web`,
+and start it again.
+
 A backup is as sensitive as the volume. These commands write it to your home
 folder, readable by you only. Keep it out of the repository. Where Caddy runs,
-add `--profile https` after `compose.yaml` in the `stop` and `start` commands.
+add `--profile https` after `compose` in the `stop` and `start` commands.
 
 ```sh
-docker compose -f deploy/web/compose.yaml stop
+docker compose stop
 (umask 077; docker run --rm -v beep-web_beep:/data:ro debian:trixie-slim tar -C /data -cz . >~/beep-web-$(date +%F).tar.gz)
-docker compose -f deploy/web/compose.yaml start
+docker compose start
 ```
 
 Copy the backup to another machine.
@@ -235,12 +293,12 @@ Copy the backup to another machine.
 
 This replaces what is in the volume. **Never run two containers on one copy:**
 they are one device to the mesh. Where Caddy runs, add `--profile https` after
-`compose.yaml` in the `down` and last `up` commands.
+`compose` in the `down` and last `up` commands.
 
 1. Remove the container.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml down
+   docker compose down
    ```
 
 2. Remove the volume.
@@ -252,7 +310,7 @@ they are one device to the mesh. Where Caddy runs, add `--profile https` after
 3. Make it again, empty.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml create beep
+   docker compose create beep
    ```
 
 4. Unpack the backup into it, owners kept. Use your file's date.
@@ -267,13 +325,13 @@ they are one device to the mesh. Where Caddy runs, add `--profile https` after
    device in your mesh: remove it in Machines on a desktop.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml run --rm --no-deps beep restored
+   docker compose run --rm --no-deps beep restored
    ```
 
 6. Start it.
 
    ```sh
-   docker compose -f deploy/web/compose.yaml up -d
+   docker compose up -d
    ```
 
 A folder of the host can take the place of the volume. It must belong to user
@@ -281,7 +339,7 @@ A folder of the host can take the place of the volume. It must belong to user
 
 ## Stop and remove
 
-`docker compose -f deploy/web/compose.yaml down` removes the container and keeps
+`docker compose down` removes the container and keeps
 the volume. **`down -v` also deletes the volume, and with it the key to your
 machines, your sign-ins and every project copy there.** Then remove the device
 on a desktop.
@@ -289,10 +347,10 @@ on a desktop.
 ## Forgotten password
 
 ```sh
-docker compose -f deploy/web/compose.yaml exec beep beep-web reset-login
+docker compose exec beep beep-web reset-login
 ```
 
-It ends every login and every assistant, and prints a new setup code.
+Without Docker, run `beep-web reset-login`. It ends every login and every assistant, and prints a new setup code.
 
 ## A lost or stolen container
 

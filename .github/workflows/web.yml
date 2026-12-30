@@ -1,0 +1,176 @@
+# Releases beep-web for a `web-v<version>` tag (made by `just patch web` or
+# `just minor web`). The tag must match crates/web/Cargo.toml.
+#
+# One Linux job cross-builds beep-web for amd64 and arm64 with zig, pushes the image to
+# GHCR, attaches the archives and SHA256SUMS to the tag's GitHub release, and uploads them
+# to the R2 bucket under beep/web/<version>/, served at
+# https://releases.flashmind.com/beep/web/. latest.txt there names the newest version and
+# install.sh reads it. compose.yaml there runs the image:
+#
+#   curl -fsSL https://releases.flashmind.com/beep/web/install.sh | sh
+#   curl -fsSLO https://releases.flashmind.com/beep/web/compose.yaml
+#
+# The R2 upload is skipped until the CF_* secrets are set.
+name: web
+
+on:
+  push:
+    tags: ["web-v*"]
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: boat-large
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version
+        run: bash scripts/check-web-version.sh
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --target web-files \
+            --output "type=local,dest=$RUNNER_TEMP/web-files" .
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64:x86_64 arm64:aarch64; do
+            tar -czf "dist/beep-web-$VERSION-${arch#*:}-unknown-linux-gnu.tar.gz" \
+              --owner=0 --group=0 -C "$RUNNER_TEMP/web-files/linux_${arch%:*}" .
+          done
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # The builder still has the binaries and the pages from the step above.
+      - name: Push the image
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/beep-web"
+          docker buildx build --platform linux/amd64,linux/arm64 --target web-image \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$image:$VERSION" --tag "$image:latest" --push .
+
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/web-files"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          overwrite: true
+          name: web
+          path: dist/*.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version
+        run: bash scripts/check-web-version.sh
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: dist
+
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum beep-web-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/changelog.py notes "$VERSION" --path changelogs/web.md > "$RUNNER_TEMP/release-notes.md"
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "Beep web $VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber \
+            dist/*.tar.gz dist/SHA256SUMS deploy/web/compose.yaml
+
+      - name: Stage the R2 upload
+        id: r2
+        env:
+          CF_ENDPOINT: ${{ secrets.CF_ENDPOINT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CF_ENDPOINT" ]]; then echo "No R2 secrets, skipping"; exit 0; fi
+          account=$(bash scripts/r2.sh account)
+          echo "account=$account" >> "$GITHUB_OUTPUT"
+          files="$RUNNER_TEMP/r2-web-files"
+          pointer="$RUNNER_TEMP/r2-web-pointer"
+          rm -rf "$files" "$pointer"
+          mkdir -p "$files" "$pointer"
+          cp dist/*.tar.gz dist/SHA256SUMS "$files/"
+          cp deploy/web/install.sh "$pointer/install.sh"
+          cp deploy/web/compose.yaml "$pointer/compose.yaml"
+          printf '%s\n' "$VERSION" > "$pointer/latest.txt"
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+          echo "pointer=$pointer" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the release to R2
+        if: steps.r2.outputs.files != ''
+        uses: ryand56/r2-upload-action@v1.5
+        with:
+          r2-account-id: ${{ steps.r2.outputs.account }}
+          r2-access-key-id: ${{ secrets.CF_ACCESS_KEY_ID }}
+          r2-secret-access-key: ${{ secrets.CF_SECRET_ACCESS_KEY }}
+          r2-bucket: ${{ secrets.CF_BUCKET }}
+          source-dir: ${{ steps.r2.outputs.files }}
+          destination-dir: beep/web/${{ env.VERSION }}
+
+      # After the archives, so install.sh never names a version it cannot
+      # fetch. Uploaded with curl rather than the action, which cannot set
+      # Cache-Control: these change with every release, so the CDN has to
+      # check back each time instead of serving the last version for hours.
+      - name: Point install.sh at the release
+        if: steps.r2.outputs.files != ''
+        env:
+          ACCOUNT: ${{ steps.r2.outputs.account }}
+          POINTER: ${{ steps.r2.outputs.pointer }}
+          CF_ACCESS_KEY_ID: ${{ secrets.CF_ACCESS_KEY_ID }}
+          CF_SECRET_ACCESS_KEY: ${{ secrets.CF_SECRET_ACCESS_KEY }}
+          CF_BUCKET: ${{ secrets.CF_BUCKET }}
+        run: |
+          set -euo pipefail
+          for name in install.sh compose.yaml latest.txt; do
+            [[ -f "$POINTER/$name" ]] || continue
+            bash scripts/r2.sh put "$POINTER/$name" "beep/web/$name" "text/plain; charset=utf-8"
+            echo "Uploaded beep/web/$name"
+          done
+
+      - name: Remove earlier versions from R2
+        if: steps.r2.outputs.files != ''
+        env:
+          ACCOUNT: ${{ steps.r2.outputs.account }}
+          CF_ACCESS_KEY_ID: ${{ secrets.CF_ACCESS_KEY_ID }}
+          CF_SECRET_ACCESS_KEY: ${{ secrets.CF_SECRET_ACCESS_KEY }}
+          CF_BUCKET: ${{ secrets.CF_BUCKET }}
+        run: python3 scripts/r2-prune.py beep/web "$VERSION"

@@ -2,18 +2,15 @@
 name: beep-web
 services:
   beep:
-    build:
-      context: ../..
-      target: web-image
-    # Built on this machine. To use a published image, name it here and remove `build`.
-    image: beep-web
+    # build.yaml builds it from this repository instead.
+    image: ghcr.io/flashmind-labs/beep-web:${BEEP_WEB_VERSION:-latest}
     restart: unless-stopped
     ports:
       # This machine only. Others reach it through HTTPS: see the caddy service.
       - "127.0.0.1:${BEEP_WEB_PORT:-47130}:47130"
     volumes:
       - beep:/data
-    # From deploy/web/.env, see README.md. Empty is unset.
+    # From .env in this folder, see README.md. Empty is unset.
     environment:
       BEEP_WEB_URL: ${BEEP_WEB_URL:-}
       BEEP_WEB_NAME: ${BEEP_WEB_NAME:-}
@@ -45,7 +42,7 @@ services:
           https://*/*) ;;
           https://?*) exit 0 ;;
         esac
-        echo "The https profile needs BEEP_WEB_URL=https://your.host.name, with no path, in deploy/web/.env." >&2
+        echo "The https profile needs BEEP_WEB_URL=https://your.host.name, with no path, in .env." >&2
         exit 1
 
   caddy:
@@ -60,8 +57,10 @@ services:
       - "${BEEP_HTTPS_PORT:-443}:443"
     environment:
       BEEP_WEB_URL: ${BEEP_WEB_URL:-}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
     cap_drop: [ALL]
@@ -72,3 +71,30 @@ volumes:
   beep:
   caddy-data:
   caddy-config:
+
+# Here, so that this file is all an installation needs.
+configs:
+  caddyfile:
+    content: |
+      # The site is BEEP_WEB_URL, the address the server answers for, from .env.
+      # Caddy adds no Strict-Transport-Security: the server sends it.
+      {
+      	# A slow or silent stranger is let go. These times do not cut the WebSocket at /socket or a
+      	# long download: do not add `write`, which would.
+      	servers {
+      		timeouts {
+      			read_header 10s
+      			read_body 30s
+      			idle 2m
+      		}
+      	}
+      }
+
+      {$$BEEP_WEB_URL} {
+      	reverse_proxy beep:47130 {
+      		# The server closes a connection that is idle for 75 s: give one up before that.
+      		transport http {
+      			keepalive 60s
+      		}
+      	}
+      }

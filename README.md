@@ -73,9 +73,15 @@ docker run -d --restart unless-stopped --hostname build-box \
 
 ## Beep in a browser
 
-`beep-web` runs Beep in a container on a server of yours, behind a login. It is
-a device of your mesh, with your projects and coding agents on it.
-[deploy/web](deploy/web/README.md) says how to start it.
+`beep-web` runs Beep on a Linux server of yours, behind a login. It is a device
+of your mesh, with your projects and coding agents on it. Run it in Docker, or
+without it as a systemd service:
+
+```sh
+curl -fsSL https://releases.flashmind.com/beep/web/install.sh | sh
+```
+
+[deploy/web](deploy/web/README.md) says how to use both.
 
 ## Phones
 
