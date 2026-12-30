@@ -246,6 +246,22 @@ impl Render for SignInView {
                 )
                 .child(
                     div()
+                        .id("auth-sign-out")
+                        .cursor_pointer()
+                        .text_color(palette.err)
+                        .child("Sign out")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.answer.update(cx, |field, cx| field.clean(window, cx));
+                            this.request(
+                                Request::SignOut {
+                                    tool: tool.to_string(),
+                                },
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    div()
                         .id("auth-back")
                         .cursor_pointer()
                         .child("Choose another agent")

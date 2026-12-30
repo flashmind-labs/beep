@@ -56,6 +56,11 @@ pub enum QuickBarEvent {
         machine_id: String,
         session_id: String,
     },
+    ReplyToSession {
+        machine_id: String,
+        session_id: String,
+        text: String,
+    },
     StartPrompt(String),
     OpenMainWindow,
     Dismiss,
@@ -464,6 +469,8 @@ pub struct QuickBar {
     page: BarPage,
     machines: Vec<beep_controller::MachineSummary>,
     input: Entity<InputState>,
+    reply_input: Entity<InputState>,
+    reply_target: Option<(String, String, String)>,
     sessions: Vec<SessionRow>,
     catalog_rev: u64,
     cached_query: String,
@@ -505,6 +512,17 @@ impl QuickBar {
             },
         );
 
+        let reply_input = cx.new(|cx| InputState::new(window, cx).placeholder("Reply to session…"));
+        let reply_sub = cx.subscribe_in(
+            &reply_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send_inline_reply(window, cx);
+                }
+            },
+        );
+
         let (cached_results, cached_row_meta, cached_total_matches) =
             rank_quick_bar_catalog("", &sessions, QUICK_BAR_VISIBLE_CAP);
         let visible_len = cached_results.len().min(QUICK_BAR_VISIBLE_CAP);
@@ -514,6 +532,8 @@ impl QuickBar {
 
         Self {
             input,
+            reply_input,
+            reply_target: None,
             page: BarPage::Sessions,
             machines: Vec::new(),
             sessions,
@@ -527,7 +547,7 @@ impl QuickBar {
             cached_waiting_summary,
             cached_has_urgent_waiting,
             selected_index: 0,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![sub, reply_sub],
         }
     }
 
@@ -696,6 +716,41 @@ impl QuickBar {
 
     fn visible_len(&self) -> usize {
         self.cached_results.len().min(QUICK_BAR_VISIBLE_CAP)
+    }
+
+    fn open_inline_reply(
+        &mut self,
+        machine_id: String,
+        session_id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reply_target = Some((machine_id, session_id, title));
+        self.reply_input.update(cx, |state, cx| {
+            state.clean(window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn send_inline_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((machine_id, session_id, _)) = self.reply_target.clone() else {
+            return;
+        };
+        let text = self.reply_input.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.reply_target = None;
+        self.reply_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        cx.emit(QuickBarEvent::ReplyToSession {
+            machine_id,
+            session_id,
+            text,
+        });
+        cx.notify();
     }
 
     fn execute_index(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -967,6 +1022,42 @@ impl QuickBar {
             .map(|m| m.updated_label.clone())
             .unwrap_or_else(|| SharedString::from(""));
         let trailing = render_row_trailing(entry, doing_label, updated_label, &palette);
+        let reply_btn = match &entry.action {
+            QuickBarAction::OpenSession {
+                machine_id,
+                session_id,
+            } => {
+                let mid = machine_id.clone();
+                let sid = session_id.clone();
+                let title = entry.title.clone();
+                let accent = palette.accent;
+                let hover = palette.bg_hover;
+                Some(
+                    div()
+                        .id(("quick-bar-reply-btn", idx))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(RADIUS_SM))
+                        .cursor_pointer()
+                        .font_family(chrome_font())
+                        .text_size(px(11.0))
+                        .text_color(accent)
+                        .hover(move |s| s.bg(hover))
+                        .child("Reply")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_inline_reply(
+                                mid.clone(),
+                                sid.clone(),
+                                title.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+            }
+            _ => None,
+        };
 
         let mut row = div()
             .id(row_id)
@@ -982,6 +1073,7 @@ impl QuickBar {
             }))
             .child(leading)
             .child(text_col)
+            .children(reply_btn)
             .child(trailing);
 
         if is_selected {
@@ -1259,6 +1351,65 @@ impl Render for QuickBar {
             .flex_shrink_0()
             .bg(palette.fg.opacity(if palette.dark { 0.08 } else { 0.04 }));
 
+        let inline_reply_bar = self.reply_target.as_ref().map(|(_, _, title)| {
+            div()
+                .flex_shrink_0()
+                .w_full()
+                .px(px(14.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(divider_border)
+                .bg(palette.bg_surface)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(chrome_font())
+                        .text_size(px(11.0))
+                        .text_color(palette.accent)
+                        .child(format!("Reply to {title}:")),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.reply_input)
+                            .xsmall()
+                            .w_full()
+                            .text_size(px(12.5)),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("quick-bar-reply-send")
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(RADIUS_SM))
+                        .bg(palette.accent)
+                        .text_size(px(11.5))
+                        .text_color(palette.on_accent)
+                        .cursor_pointer()
+                        .child("Send")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send_inline_reply(window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id("quick-bar-reply-cancel")
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .text_size(px(11.5))
+                        .text_color(palette.muted)
+                        .cursor_pointer()
+                        .child("Cancel")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reply_target = None;
+                            this.input.update(cx, |state, cx| state.focus(window, cx));
+                            cx.notify();
+                        })),
+                )
+        });
+
         div()
             .id("quick-bar-root")
             .size_full()
@@ -1279,6 +1430,7 @@ impl Render for QuickBar {
             .child(top_bar)
             .child(pages)
             .child(body)
+            .children(inline_reply_bar)
             .child(footer)
     }
 }

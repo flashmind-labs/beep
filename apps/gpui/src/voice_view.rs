@@ -741,6 +741,116 @@ impl Render for VoiceControls {
     }
 }
 
+pub type VoiceCardAction = Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
+
+/// Floating live voice card shown at the bottom-right of the workspace while dictation
+/// is actively listening or transcribing.
+pub fn render_live_voice_card(
+    voice: &VoiceState,
+    palette: &BeepPalette,
+    on_stop: VoiceCardAction,
+    on_cancel: VoiceCardAction,
+) -> Option<AnyElement> {
+    let listening = matches!(voice.status, VoiceStatus::Listening);
+    let transcribing = matches!(voice.status, VoiceStatus::Transcribing);
+    if !listening && !transcribing {
+        return None;
+    }
+    let dot_color = if listening {
+        listening_color(palette)
+    } else {
+        Hsla::from(rgb(DARK_TRANSCRIBING_HEX))
+    };
+    let status_text = if listening {
+        "Listening…"
+    } else {
+        "Transcribing…"
+    };
+    let partial = voice.partial_transcript.trim();
+    let transcript = (!partial.is_empty()).then_some(partial);
+
+    let card = div()
+        .id("live-voice-card")
+        .absolute()
+        .right(px(20.0))
+        .bottom(px(20.0))
+        .w(px(300.0))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.sheet)
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().size(px(8.0)).rounded_full().bg(dot_color))
+                        .child(
+                            div()
+                                .font_family(chrome_font())
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.fg)
+                                .child(status_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("live-voice-card-stop")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(RADIUS_XS))
+                                .bg(palette.accent)
+                                .text_size(px(11.5))
+                                .text_color(palette.on_accent)
+                                .cursor_pointer()
+                                .child("Stop")
+                                .on_click(move |_, window, cx| on_stop(window, cx)),
+                        )
+                        .child(
+                            div()
+                                .id("live-voice-card-cancel")
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(RADIUS_XS))
+                                .text_size(px(11.5))
+                                .text_color(palette.muted)
+                                .cursor_pointer()
+                                .child("Cancel")
+                                .on_click(move |_, window, cx| on_cancel(window, cx)),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .text_color(if transcript.is_some() {
+                    palette.fg
+                } else {
+                    palette.dim
+                })
+                .child(transcript.unwrap_or("Speak now…").to_owned()),
+        );
+
+    Some(card.into_any_element())
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Hsla, rgb};

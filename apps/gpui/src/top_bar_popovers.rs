@@ -2459,6 +2459,7 @@ mod tests {
             subscription,
             cost_usd,
             tokens,
+            hours: Vec::new(),
         }
     }
 

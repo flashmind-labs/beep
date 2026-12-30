@@ -43,6 +43,7 @@ pub enum SettingsSection {
     #[default]
     General,
     Appearance,
+    Usage,
     Computer,
     Machines,
     Agents,
@@ -56,9 +57,10 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// The pages in the order the left pane lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::General,
         Self::Appearance,
+        Self::Usage,
         Self::Computer,
         Self::Machines,
         Self::Agents,
@@ -74,6 +76,7 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Usage => "Usage",
             Self::Computer => "This computer",
             Self::Machines => "Machines",
             Self::Agents => "Agents",
@@ -89,7 +92,7 @@ impl SettingsSection {
     /// The heading a page sits under in the left pane.
     const fn group(self) -> &'static str {
         match self {
-            Self::General | Self::Appearance => "App",
+            Self::General | Self::Appearance | Self::Usage => "App",
             Self::Computer | Self::Machines => "Fleet",
             Self::Agents | Self::Routines | Self::Voice | Self::Credentials => "Agents",
             Self::Instructions | Self::Skills | Self::Plugins => "Extensions",
@@ -103,6 +106,7 @@ impl SettingsSection {
             Self::Appearance => {
                 "skin theme colors calm linear dark light layout panel pane dock right bottom sidebar"
             }
+            Self::Usage => "spend cost tokens limits chart hours day week month billing",
             Self::Computer => "node data folder storage renderer runtime control",
             Self::Machines => "nodes devices mesh",
             Self::Agents => {
@@ -121,6 +125,7 @@ impl SettingsSection {
         match self {
             Self::General => UiGlyph::Settings,
             Self::Appearance => UiGlyph::Sliders,
+            Self::Usage => UiGlyph::Timeline,
             Self::Computer => UiGlyph::Laptop,
             Self::Machines => UiGlyph::Machines,
             Self::Agents => UiGlyph::User,
@@ -389,6 +394,8 @@ pub struct SettingsViewProps<'a> {
     pub credentials: Option<AnyView>,
     /// The Routines section, while it shows.
     pub routines: Option<AnyView>,
+    /// The Usage section, while it shows.
+    pub usage: Option<AnyView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,6 +479,7 @@ pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
             &props.handlers,
             props.credentials,
             props.routines,
+            props.usage,
         ));
 
     div()
@@ -827,10 +835,12 @@ fn render_active_section_pane(
     handlers: &SettingsHandlers,
     credentials: Option<AnyView>,
     routines: Option<AnyView>,
+    usage: Option<AnyView>,
 ) -> AnyElement {
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
         SettingsSection::Appearance => render_appearance_section(state, palette, handlers),
+        SettingsSection::Usage => div().children(usage).into_any_element(),
         SettingsSection::Computer => render_computer_section(state, palette, handlers),
         SettingsSection::Machines => render_machines_section(state, palette, handlers),
         SettingsSection::Agents => sections([
@@ -1274,8 +1284,43 @@ fn render_providers_section(
         .clone()
         .unwrap_or_else(|| Rc::new(|_, _, _| {}));
 
+    let sort_cards = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.0))
+        .children(
+            ["Default", "Price", "Throughput", "Latency"]
+                .into_iter()
+                .map(|mode| {
+                    let active = state.api_routing_mode.eq_ignore_ascii_case(mode)
+                        || (mode == "Default"
+                            && (state.api_routing_mode.is_empty()
+                                || state.api_routing_mode.eq_ignore_ascii_case("auto")));
+                    div()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_XS))
+                        .border_1()
+                        .border_color(if active {
+                            palette.accent
+                        } else {
+                            palette.border
+                        })
+                        .bg(if active {
+                            palette.accent.opacity(0.12)
+                        } else {
+                            palette.bg_surface
+                        })
+                        .font_family(chrome_font())
+                        .text_size(px(11.5))
+                        .text_color(if active { palette.fg } else { palette.muted })
+                        .child(mode)
+                }),
+        )
+        .into_any_element();
+
     let priority_control = if state.quantizations.is_empty() {
-        render_mono_pill("Default", palette)
+        render_mono_pill("Any precision", palette)
     } else {
         let mut chain = div()
             .flex()
@@ -1299,11 +1344,10 @@ fn render_providers_section(
     };
 
     let mut rows = vec![
-        render_static_value_row(
+        render_row_shell(
             "Provider sorting",
             "How Flsh sorts OpenRouter providers.",
-            &state.api_routing_mode,
-            false,
+            sort_cards,
             palette,
         ),
         render_switch_row(
@@ -2167,6 +2211,7 @@ mod tests {
                 render_settings_view(SettingsViewProps {
                     credentials: None,
                     routines: None,
+                    usage: None,
                     state: &self.0,
                     handlers: SettingsHandlers {
                         on_toggle_launch_at_login: Rc::new(move |enabled, _, cx| {
@@ -2223,6 +2268,7 @@ mod tests {
             [
                 "General",
                 "Appearance",
+                "Usage",
                 "This computer",
                 "Machines",
                 "Agents",

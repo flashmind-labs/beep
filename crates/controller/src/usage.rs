@@ -2,9 +2,9 @@
 
 use crate::{
     state::{
-        UsageCreditDetail, UsageDailyRow, UsageHarnessSpend, UsageModelSpend, UsagePeriodDetail,
-        UsagePill, UsagePlanDetail, UsageSnapshot, UsageSpendCell, UsageTone, UsageVoiceDetail,
-        UsageWindowDetail,
+        UsageCreditDetail, UsageDailyRow, UsageHarnessSpend, UsageHourSpend, UsageModelSpend,
+        UsagePeriodDetail, UsagePill, UsagePlanDetail, UsageSnapshot, UsageSpendCell, UsageTone,
+        UsageVoiceDetail, UsageWindowDetail,
     },
     transcript::{now_epoch_ms, system_time_ms},
 };
@@ -222,6 +222,15 @@ impl From<&SpendPeriod> for UsagePeriodDetail {
                 subscription: cell.subscription,
                 cost_usd: clean_cost(cell.cost_usd),
                 tokens: cell.tokens,
+                hours: cell
+                    .hours
+                    .iter()
+                    .map(|hour| UsageHourSpend {
+                        at: hour.at,
+                        tokens: hour.tokens,
+                        cost_usd: clean_cost(hour.cost_usd),
+                    })
+                    .collect(),
             })
             .collect();
 

@@ -989,6 +989,7 @@ pub struct BeepWorkspace {
     /// Settings, Credentials, while it shows.
     credential_settings: Option<Entity<CredentialSettings>>,
     settings_routines: Option<Entity<ProjectRoutinesView>>,
+    settings_usage: Option<Entity<crate::usage_view::UsagePageView>>,
     /// Keeps the drawing while its page is closed.
     draw_view: Option<Entity<DrawView>>,
     workspace_dialog_sub: Option<Subscription>,
@@ -1565,6 +1566,7 @@ impl BeepWorkspace {
             workspace_dialog: None,
             credential_settings: None,
             settings_routines: None,
+            settings_usage: None,
             draw_view: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -3330,8 +3332,24 @@ impl BeepWorkspace {
             ArtifactKind::Html => match std::fs::read_to_string(path) {
                 Ok(html) => {
                     let label = title.clone();
+                    let save_path = path.to_path_buf();
+                    let workspace = cx.entity().downgrade();
+                    let on_save: crate::webview::HtmlSaveCallback =
+                        Rc::new(move |updated, _, cx| {
+                            if let Err(err) = std::fs::write(&save_path, updated.as_bytes()) {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.last_error = Some(format!(
+                                        "Failed to save {}: {err}",
+                                        save_path.display()
+                                    ));
+                                    cx.notify();
+                                });
+                            }
+                        });
                     let pane = cx.new(|_| LazyHtmlPreview::new());
-                    pane.update(cx, |preview, cx| preview.open_html(title, html, window, cx));
+                    pane.update(cx, |preview, cx| {
+                        preview.open_editable_html(title, html, Some(on_save), window, cx)
+                    });
                     self.mount_viewer(
                         label,
                         pane.clone(),
@@ -3797,6 +3815,20 @@ impl BeepWorkspace {
         let view = self.credential_settings.get_or_insert_with(|| {
             let controller = self.controller.clone();
             cx.new(|cx| CredentialSettings::new(controller, window, cx))
+        });
+
+        Some(view.clone().into())
+    }
+
+    /// The Usage section while it shows.
+    fn settings_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyView> {
+        if self.settings.active_section != SettingsSection::Usage {
+            self.settings_usage = None;
+            return None;
+        }
+        let view = self.settings_usage.get_or_insert_with(|| {
+            let controller = self.controller.clone();
+            cx.new(|cx| crate::usage_view::UsagePageView::new(controller, window, cx))
         });
 
         Some(view.clone().into())
@@ -5746,7 +5778,23 @@ impl BeepWorkspace {
                 }
             }
             None => {
-                if let Some(machine_id) = note.machine_id() {
+                if note.kind == NoteKind::SkillConflict {
+                    let focus = note.id.strip_prefix("skill:").map(str::to_owned);
+                    let view = cx.new(|cx| {
+                        crate::skill_conflict_view::SkillConflictView::new(
+                            self.controller.clone(),
+                            focus,
+                            window,
+                            cx,
+                        )
+                    });
+                    self.workspace_dialog = Some(WorkspaceDialog::Panel {
+                        title: "Skill conflict".into(),
+                        view: view.into(),
+                        width: PANEL_WIDTH_PX,
+                    });
+                    cx.notify();
+                } else if let Some(machine_id) = note.machine_id() {
                     self.open_machine_view(machine_id.to_owned(), cx);
                 } else if note.kind == NoteKind::Removed {
                     self.navigate(MainScreen::Machines, cx);
@@ -7292,10 +7340,12 @@ impl BeepWorkspace {
         let palette = &BeepPalette::current(cx);
         let credentials = self.credential_settings(window, cx);
         let routines = self.settings_routines(window, cx);
+        let usage = self.settings_usage(window, cx);
         let workspace = cx.entity().downgrade();
         let sheet = render_settings_view(SettingsViewProps {
             credentials,
             routines,
+            usage,
             state: &self.settings,
             palette,
             handlers: SettingsHandlers {
@@ -8970,6 +9020,22 @@ impl BeepWorkspace {
         }
         if self.workspace_dialog.is_some() {
             root = root.child(self.render_workspace_dialog(&palette, cx));
+        }
+
+        let voice_state = self.controller.voice_state();
+        if let Some(voice_card) = crate::voice_view::render_live_voice_card(
+            &voice_state,
+            &palette,
+            Rc::new({
+                let controller = self.controller.clone();
+                move |_, _| controller.toggle_voice_dictation()
+            }),
+            Rc::new({
+                let controller = self.controller.clone();
+                move |_, _| controller.cancel_voice_dictation()
+            }),
+        ) {
+            root = root.child(voice_card);
         }
 
         root.child(self.palette_modal.clone())

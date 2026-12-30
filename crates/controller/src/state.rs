@@ -302,6 +302,15 @@ pub struct UsageVoiceDetail {
     pub dictated_month_ms: u64,
 }
 
+/// Hourly spend slice inside one `UsageSpendCell`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageHourSpend {
+    /// Hours from the period's first midnight on the local clock (24 per day).
+    pub at: u32,
+    pub tokens: u64,
+    pub cost_usd: f64,
+}
+
 /// Spend for one `(project, agent, model, subscription)` cell within a period.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageSpendCell {
@@ -311,6 +320,8 @@ pub struct UsageSpendCell {
     pub subscription: bool,
     pub cost_usd: f64,
     pub tokens: u64,
+    #[serde(default)]
+    pub hours: Vec<UsageHourSpend>,
 }
 
 /// Daily project spend and token row within a period.

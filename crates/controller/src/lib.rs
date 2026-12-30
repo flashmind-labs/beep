@@ -62,9 +62,9 @@ pub use state::{
     ModelRules, ProjectGroupSummary, ProjectLibraries, ProjectRoutine, ProjectSummary,
     RemoteFileEntry, RemoteTreeEntry, SavedCredential, SendPromptRequest, SessionDetail,
     SessionImageState, SessionRow, StartSessionRequest, TerminalSummary, TimelineEntry, TodoItem,
-    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsagePeriodDetail,
-    UsagePill, UsagePlanDetail, UsageSnapshot, UsageTone, UsageWindowDetail, WorktreeSummary,
-    deterministic_color_index,
+    TodoStatus, ToolStep, TranscriptLoad, UsageCreditDetail, UsageHarnessSpend, UsageHourSpend,
+    UsagePeriodDetail, UsagePill, UsagePlanDetail, UsageSnapshot, UsageSpendCell, UsageTone,
+    UsageWindowDetail, WorktreeSummary, deterministic_color_index,
 };
 pub use status::{RowStatus, RowStatusFacts};
 pub use voice::{VoiceState, VoiceStatus};

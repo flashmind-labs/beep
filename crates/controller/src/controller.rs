@@ -1386,6 +1386,125 @@ impl AppController {
         }
     }
 
+    /// Reads active skill conflicts reported by this computer's node.
+    pub fn skill_conflicts(
+        &self,
+    ) -> oneshot::Receiver<Result<Vec<beep_proto::node::skills::Conflict>>> {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.offline_preview {
+            let _ = tx.send(Ok(Vec::new()));
+            return rx;
+        }
+        let Some(core) = self.inner.live_core() else {
+            let _ = tx.send(Err(anyhow!("Mesh is not connected yet.")));
+            return rx;
+        };
+        let handle = self.inner.runtime.spawn(async move {
+            let res = async {
+                let client = core
+                    .machines
+                    .client(core.me)
+                    .await
+                    .map_err(|err| anyhow!(err.to_string()))?;
+                match client
+                    .call::<_, beep_proto::node::skills::Reply>(
+                        beep_proto::node::skills::PROTOCOL,
+                        &beep_proto::node::skills::Request::Conflicts {},
+                    )
+                    .await
+                    .map_err(|err| anyhow!(err.to_string()))?
+                {
+                    beep_proto::node::skills::Reply::Conflicts { conflicts } => Ok(conflicts),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            .await;
+            let _ = tx.send(res);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
+    /// Keeps `machine`'s copy of `name` matching `hash`, replacing differing copies on every node.
+    pub fn keep_skill_conflict(
+        &self,
+        machine: String,
+        name: String,
+        hash: String,
+    ) -> oneshot::Receiver<Result<()>> {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.offline_preview {
+            let _ = tx.send(Ok(()));
+            return rx;
+        }
+        let Some(core) = self.inner.live_core() else {
+            let _ = tx.send(Err(anyhow!("Mesh is not connected yet.")));
+            return rx;
+        };
+        let handle = self.inner.runtime.spawn(async move {
+            let res = async {
+                let endpoint: iroh::EndpointId = machine
+                    .parse()
+                    .map_err(|_| anyhow!("Invalid machine id for skill conflict."))?;
+                let client = core
+                    .machines
+                    .client(endpoint)
+                    .await
+                    .map_err(|err| anyhow!(err.to_string()))?;
+                let _: beep_proto::node::skills::Reply = client
+                    .call(
+                        beep_proto::node::skills::PROTOCOL,
+                        &beep_proto::node::skills::Request::Keep { name, hash },
+                    )
+                    .await
+                    .map_err(|err| anyhow!(err.to_string()))?;
+                Ok(())
+            }
+            .await;
+            let _ = tx.send(res);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
+    /// Reads spend across all machines for an inclusive local date range (`first..=last`),
+    /// including per-hour breakdowns inside each cell.
+    pub fn usage_period(
+        &self,
+        first: chrono::NaiveDate,
+        last: chrono::NaiveDate,
+    ) -> oneshot::Receiver<Result<crate::state::UsagePeriodDetail>> {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.offline_preview {
+            let snap = self.usage();
+            let days = (last - first).num_days().max(0);
+            let detail = if days == 0 {
+                snap.today
+            } else if days <= 7 {
+                snap.week
+            } else {
+                snap.month
+            };
+            let _ = tx.send(Ok(detail));
+            return rx;
+        }
+        let Some(core) = self.inner.live_core() else {
+            let _ = tx.send(Err(anyhow!("Mesh is not connected yet.")));
+            return rx;
+        };
+        let handle = self.inner.runtime.spawn(async move {
+            let res = core
+                .fleet_session
+                .spend_on(first..=last)
+                .await
+                .map(|period| crate::state::UsagePeriodDetail::from(&period))
+                .map_err(|err| anyhow!(err.to_string()));
+            let _ = tx.send(res);
+        });
+        self.inner.track_task(handle.abort_handle());
+        rx
+    }
+
     /// Refreshes simulators, emulators, and connected devices across online mesh nodes.
     pub fn refresh_devices(&self) {
         if self.inner.offline_preview {

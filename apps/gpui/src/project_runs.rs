@@ -288,7 +288,7 @@ impl ProjectRunsView {
                                 "run-open-{}-{}",
                                 hosted.host, run.id
                             )))
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .label("Open")
                             .on_click(move |_, _, cx| {

@@ -132,6 +132,18 @@ fn handle_quick_bar_event(
                 controller.select_session(machine_id, session_id);
             }
         }
+        QuickBarEvent::ReplyToSession {
+            machine_id,
+            session_id,
+            text,
+        } => {
+            controller.send_prompt(beep_controller::SendPromptRequest {
+                machine_id,
+                session_id,
+                text,
+                images: Vec::new(),
+            });
+        }
         QuickBarEvent::StartPrompt(prompt) => {
             activate_main_window(live_slot, cx);
             if let Some((_, workspace)) = live_slot.borrow().as_ref().cloned() {

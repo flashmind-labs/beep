@@ -591,22 +591,46 @@ fn classify_tool_kind_and_rest(clean_label: &str) -> (ToolVerbKind, &str) {
         Some((w, r)) => (w, r.trim()),
         None => (trimmed, ""),
     };
-    let lower = first.to_ascii_lowercase();
+    let lower = first.trim_end_matches(':').to_ascii_lowercase();
 
     match lower.as_str() {
-        "read" | "reading" | "read_file" | "view" | "view_file" | "open_file" => {
+        "read" | "reading" | "read_file" | "view" | "view_file" | "view_file_outline"
+        | "view_code_item" | "cat" | "cat_file" | "open" | "open_file" | "read_terminal" => {
             (ToolVerbKind::Read, rest)
         }
-        "edit" | "edited" | "editing" | "edit_file" | "multi_edit" | "replace" | "apply_patch"
-        | "patch" => (ToolVerbKind::Edited, rest),
-        "write" | "wrote" | "writing" | "write_file" | "create_file" => (ToolVerbKind::Wrote, rest),
-        "search" | "searched" | "searching" | "grep" | "rg" | "glob" | "find" | "find_by_name"
-        | "grep_search" | "search_web" | "list_dir" | "ls" => (ToolVerbKind::Searched, rest),
+        "edit"
+        | "edited"
+        | "editing"
+        | "edit_file"
+        | "multiedit"
+        | "multi_edit"
+        | "replace"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "apply_patch"
+        | "patch"
+        | "patch_file"
+        | "notebookedit"
+        | "notebook_edit"
+        | "delete"
+        | "delete_file"
+        | "move"
+        | "move_file" => (ToolVerbKind::Edited, rest),
+        "write" | "wrote" | "writing" | "write_file" | "write_to_file" | "create"
+        | "create_file" => (ToolVerbKind::Wrote, rest),
+        "search" | "searched" | "searching" | "grep" | "rg" | "ripgrep" | "glob" | "glob_files"
+        | "find" | "find_by_name" | "grep_search" | "search_files" | "file_search"
+        | "code_search" | "search_web" | "web_search" | "websearch" | "web_fetch" | "webfetch"
+        | "fetch" | "fetch_url" | "read_url_content" | "list" | "list_dir" | "list_files"
+        | "ls" => (ToolVerbKind::Searched, rest),
         "subagent" | "invoke_subagent" | "start_agent" | "task" | "delegate" | "delegated" => {
             (ToolVerbKind::Delegated, rest)
         }
-        "bash" | "shell" | "sh" | "zsh" | "run" | "ran" | "running" | "run_command"
-        | "exec_command" | "execute" | "terminal" => (ToolVerbKind::Ran, rest),
+        "bash" | "bash_command" | "shell" | "shell_command" | "sh" | "zsh" | "run" | "ran"
+        | "running" | "run_command" | "run_shell" | "exec" | "exec_command" | "execute"
+        | "execute_command" | "command_status" | "send_command_input" | "terminal" => {
+            (ToolVerbKind::Ran, rest)
+        }
         _ => (ToolVerbKind::Ran, trimmed),
     }
 }

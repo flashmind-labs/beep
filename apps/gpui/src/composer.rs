@@ -1065,6 +1065,30 @@ pub fn format_path_mention(path: &Path, workdir: Option<&Path>) -> String {
     }
 }
 
+struct MentionCandidate {
+    category: &'static str,
+    label: String,
+    detail: String,
+    insert_text: String,
+}
+
+/// Detects a trailing `@query` token at the end of the draft (preceded by start-of-text or
+/// whitespace, with no whitespace inside `query`). Returns `(at_byte_index, query)`.
+fn detect_at_mention(text: &str) -> Option<(usize, &str)> {
+    let at = text.rfind('@')?;
+    if at > 0 {
+        let prev = text[..at].chars().next_back()?;
+        if !prev.is_whitespace() {
+            return None;
+        }
+    }
+    let query = &text[at + 1..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((at, query))
+}
+
 pub(crate) fn convert_image_bytes_to_png(
     bytes: &[u8],
     hint: Option<image::ImageFormat>,
@@ -1655,6 +1679,8 @@ pub struct Composer {
     uploads: HashMap<u64, PendingFile>,
     next_attachment_id: u64,
     pending_mentions: Vec<String>,
+    mention_dismissed_at: Option<usize>,
+    mention_selected: usize,
     stash_panel: Option<Vec<Entry>>,
     just_stashed: bool,
     attachment_notice: Option<String>,
@@ -1696,6 +1722,9 @@ impl Composer {
                 }
                 InputEvent::PressEnter { shift, .. } => {
                     if !shift {
+                        if this.apply_active_mention(window, cx) {
+                            return;
+                        }
                         this.submit(window, cx);
                     }
                 }
@@ -1786,6 +1815,8 @@ impl Composer {
             queued_send: None,
             next_attachment_id: 1,
             pending_mentions: Vec::new(),
+            mention_dismissed_at: None,
+            mention_selected: 0,
             stash_panel: None,
             just_stashed: false,
             attachment_notice: None,
@@ -2963,6 +2994,15 @@ impl Composer {
         if !text.is_empty() {
             self.just_stashed = false;
         }
+        if let Some((at, _)) = detect_at_mention(text) {
+            if self.mention_dismissed_at != Some(at) {
+                self.mention_dismissed_at = None;
+            }
+            self.mention_selected = 0;
+        } else {
+            self.mention_dismissed_at = None;
+            self.mention_selected = 0;
+        }
         if let ComposerTarget::NewDraft { cwd, .. } = &self.picker.target {
             let empty = text.trim().is_empty()
                 && self.pending_images.is_empty()
@@ -2986,11 +3026,152 @@ impl Composer {
         if self.picker.open_menu.is_some() || !self.is_input_focused(window, cx) {
             return;
         }
+        let items = self.active_mention_items(cx);
+        if !items.is_empty() {
+            self.mention_selected = if self.mention_selected == 0 {
+                items.len() - 1
+            } else {
+                self.mention_selected - 1
+            };
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // A key held down takes one message, not the whole queue.
         if !self.up_held && self.take_newest_queued(cx) {
             self.up_held = true;
             cx.stop_propagation();
         }
+    }
+
+    fn active_mention_items(&self, cx: &Context<Self>) -> Vec<MentionCandidate> {
+        let text = self.input.read(cx).value();
+        let Some((at, query)) = detect_at_mention(&text) else {
+            return Vec::new();
+        };
+        if self.mention_dismissed_at == Some(at) {
+            return Vec::new();
+        }
+        let q = query.to_ascii_lowercase();
+        let mut out = Vec::new();
+
+        // 1. Models across connected harnesses.
+        let mut model_count = 0usize;
+        let mut seen_models = std::collections::HashSet::new();
+        for choice in self.controller.models_arc().iter() {
+            if model_count >= 4 {
+                break;
+            }
+            let harness = choice.agent.as_str();
+            let key = (choice.agent.clone(), choice.model_id.clone());
+            if !seen_models.insert(key) {
+                continue;
+            }
+            let label = if choice.label.trim().is_empty() {
+                choice.model_id.as_str()
+            } else {
+                choice.label.as_str()
+            };
+            if !q.is_empty()
+                && !label.to_ascii_lowercase().contains(&q)
+                && !choice.model_id.to_ascii_lowercase().contains(&q)
+                && !harness.to_ascii_lowercase().contains(&q)
+            {
+                continue;
+            }
+            let safe_label = label.replace(['[', ']'], "");
+            let insert = format!(
+                "[@{safe_label}](beep://model/{harness}/{} \"harness={harness} model={}\") ",
+                choice.model_id, choice.model_id
+            );
+            out.push(MentionCandidate {
+                category: "Model",
+                label: label.to_owned(),
+                detail: display_agent_name(harness).to_owned(),
+                insert_text: insert,
+            });
+            model_count += 1;
+        }
+
+        // 2. Loaded project files.
+        let mut file_count = 0usize;
+        for file in self.controller.open_files() {
+            if file_count >= 4 {
+                break;
+            }
+            if !q.is_empty() && !file.path.to_ascii_lowercase().contains(&q) {
+                continue;
+            }
+            let mention = format!("{} ", format_path_mention(Path::new(&file.path), None));
+            out.push(MentionCandidate {
+                category: "File",
+                label: file.path.clone(),
+                detail: "File".to_owned(),
+                insert_text: mention,
+            });
+            file_count += 1;
+        }
+
+        // 3. Recent chats.
+        let mut chat_count = 0usize;
+        for session in self.controller.sessions_arc().iter() {
+            if chat_count >= 4 {
+                break;
+            }
+            if !q.is_empty()
+                && !session.title.to_ascii_lowercase().contains(&q)
+                && !session.id.to_ascii_lowercase().contains(&q)
+            {
+                continue;
+            }
+            let safe_title = session.title.replace(['[', ']'], "");
+            let insert = format!("[{safe_title}](beep://session/{}) ", session.id);
+            out.push(MentionCandidate {
+                category: "Chat",
+                label: session.title.clone(),
+                detail: session.machine_name.clone(),
+                insert_text: insert,
+            });
+            chat_count += 1;
+        }
+
+        out
+    }
+
+    fn apply_mention_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let items = self.active_mention_items(cx);
+        let Some(item) = items.get(index) else {
+            return false;
+        };
+        let text = self.input.read(cx).value().to_string();
+        let Some((at, _)) = detect_at_mention(&text) else {
+            return false;
+        };
+        let mut updated = String::with_capacity(at + item.insert_text.len());
+        updated.push_str(&text[..at]);
+        updated.push_str(&item.insert_text);
+        self.mention_dismissed_at = None;
+        self.mention_selected = 0;
+        self.input.update(cx, |state, cx| {
+            state.set_value(updated, window, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
+        true
+    }
+
+    fn apply_active_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let items = self.active_mention_items(cx);
+        if items.is_empty() {
+            return false;
+        }
+        let idx = self.mention_selected.min(items.len() - 1);
+        self.apply_mention_at(idx, window, cx)
     }
 
     fn handle_paste_action(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -3133,6 +3314,31 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let ks = &event.keystroke;
+        if self.is_input_focused(window, cx) && self.picker.open_menu.is_none() {
+            let mention_items = self.active_mention_items(cx);
+            if !mention_items.is_empty() {
+                if ks.key == "escape" {
+                    let text = self.input.read(cx).value();
+                    self.mention_dismissed_at = detect_at_mention(&text).map(|(at, _)| at);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ks.key == "down" {
+                    self.mention_selected = (self.mention_selected + 1) % mention_items.len();
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ks.key == "tab" && self.apply_active_mention(window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         if ks.key == "escape" && self.stash_panel.take().is_some() {
             cx.stop_propagation();
             self.focus_input(window, cx);
@@ -5086,6 +5292,81 @@ impl Render for Composer {
             .active_queued_messages()
             .map(|(mid, sid, msgs)| self.render_steer_queue_bar(mid, sid, &msgs, &palette, cx));
 
+        let mention_items = self.active_mention_items(cx);
+        let mention_panel = (!mention_items.is_empty()).then(|| {
+            let selected = self.mention_selected.min(mention_items.len() - 1);
+            let mut panel = div()
+                .id("composer-mention-menu")
+                .mb(px(6.0))
+                .max_h(px(220.0))
+                .overflow_y_scroll()
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.sheet)
+                .p(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+            for (idx, item) in mention_items.into_iter().enumerate() {
+                let is_sel = idx == selected;
+                let row_hover = palette.hover;
+                panel = panel.child(
+                    div()
+                        .id(("composer-mention-item", idx))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_XS))
+                        .cursor_pointer()
+                        .bg(if is_sel {
+                            palette.hover
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .hover(move |s| s.bg(row_hover))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_mention_at(idx, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .font_family(chrome_font())
+                                        .text_size(px(10.0))
+                                        .text_color(palette.accent)
+                                        .child(item.category),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(palette.fg)
+                                        .child(item.label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(chrome_font())
+                                .text_size(px(11.0))
+                                .text_color(palette.dim)
+                                .child(item.detail),
+                        ),
+                );
+            }
+            panel
+        });
+
         let root_drop_accent = palette.accent;
         let root_drop_tint = palette.accent.opacity(0.04);
         div()
@@ -5113,6 +5394,7 @@ impl Render for Composer {
             }))
             .flex()
             .flex_col()
+            .when_some(mention_panel, |root, panel| root.child(panel))
             .when_some(stash, |root, panel| root.child(panel))
             .when_some(steer_queue, |root, queue| root.child(queue))
             .child(container)
