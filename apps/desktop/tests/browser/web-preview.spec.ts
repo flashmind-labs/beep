@@ -114,7 +114,7 @@ for (const [id, send] of Object.entries(sends)) { send(); document.getElementByI
 /// Marks in the sent commands where the preview loads with no click behind it.
 const LOADS = "-- the preview loads --";
 
-const HARMLESS = new Set(`agent_artifact agent_artifacts_present agent_file_hashes agent_follow agent_follow_show agent_models
+const HARMLESS = new Set(`agent_artifact agent_artifacts_present agent_file_hashes agent_follow agent_follow_show agent_hosts agent_models
 agent_page_files agent_places agent_session_find agent_sessions agent_start agent_tree agent_worktrees
 build_capabilities center_cached center_home center_keep_pages device_hosts device_platforms
 dictation_local_models dictation_settings_get git_items
