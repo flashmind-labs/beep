@@ -496,8 +496,52 @@ cat > /dev/null
 
 #[tokio::test]
 async fn a_desktop_asks_a_node_about_its_sign_ins() {
+    let bin = TempDir::new().expect("a temp bin folder");
+    let agy_bin = bin.path().join("agy");
+    let token_marker = bin.path().join("agy-signed-in");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Fake `agy` matching 1.6.6: `login --no-browser` prints the Google
+        // link and reads a code; `logout` removes the token file and exits 1
+        // (simulating headless Linux with no keyring service); `login --status`
+        // reports whether the token marker exists.
+        let script = format!(
+            "#!/bin/sh\n\
+             marker=\"{}\"\n\
+             case \"$1 $2\" in\n\
+               \"--version \") echo \"1.6.6\" ;;\n\
+               \"login --no-browser\")\n\
+                 echo \"Open this URL in a browser to sign in with Google:\"\n\
+                 echo \"  https://accounts.google.com/o/oauth2/auth?state=test\"\n\
+                 IFS= read -r code\n\
+                 if [ -n \"$code\" ]; then : > \"$marker\"; exit 0; fi\n\
+                 echo \"Error: login cancelled\" >&2; exit 1 ;;\n\
+               \"logout \")\n\
+                 rm -f \"$marker\"\n\
+                 echo \"Error: failed to remove saved credentials: org.freedesktop.secrets\" >&2\n\
+                 exit 1 ;;\n\
+               \"login --status\")\n\
+                 if [ -f \"$marker\" ]; then echo \"Signed in as test@example.com\"; exit 0; fi\n\
+                 echo \"Error: not signed in; run 'agy login' to sign in\" >&2; exit 1 ;;\n\
+               \"models \")\n\
+                 [ -f \"$marker\" ] ;;\n\
+               *) exit 1 ;;\n\
+             esac\n",
+            token_marker.display()
+        );
+        fs::write(&agy_bin, script).expect("fake agy script");
+        let mut perms = fs::metadata(&agy_bin).expect("script meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&agy_bin, perms).expect("script executable");
+    }
+
     let desktop = desktop().await;
-    let node = Node::start(Config::default()).await;
+    let mut node = Node::start(Config {
+        env: vec![("PATH", format!("{}:{SYSTEM_PATH}", bin.path().display()))],
+        ..Default::default()
+    })
+    .await;
     node.join(&desktop.ticket(DeviceKind::Node).await).await;
     let conn = desktop.reach(node.id).await;
     let mut stream = ready(&conn, sign_in::PROTOCOL).await;
@@ -519,6 +563,45 @@ async fn a_desktop_asks_a_node_about_its_sign_ins() {
     })
     .await;
     assert!(matches!(refused, SignInState::Failed { .. }), "{refused:?}");
+    let sign_out_refused = ask(sign_in::Request::SignOut {
+        tool: "example".into(),
+    })
+    .await;
+    assert!(
+        matches!(sign_out_refused, SignInState::Failed { .. }),
+        "{sign_out_refused:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let waiting = ask(sign_in::Request::Start { tool: "agy".into() }).await;
+        assert_eq!(
+            waiting,
+            SignInState::Waiting {
+                url: "https://accounts.google.com/o/oauth2/auth?state=test".into(),
+                code: None,
+                asks_code: true,
+            }
+        );
+        let _ = ask(sign_in::Request::Answer {
+            tool: "agy".into(),
+            text: "auth-code-123".into(),
+        })
+        .await;
+        node.logged("agy sign-in ended: signed in").await;
+        let state = ask(sign_in::Request::State { tool: "agy".into() }).await;
+        assert_eq!(state, SignInState::SignedIn {});
+        assert!(token_marker.exists(), "agy login created its token marker");
+
+        // Signing out removes the token marker and succeeds even when `agy logout`
+        // exits 1 on a missing keyring service.
+        let signed_out = ask(sign_in::Request::SignOut { tool: "agy".into() }).await;
+        assert_eq!(signed_out, SignInState::Idle {});
+        assert!(
+            !token_marker.exists(),
+            "agy logout removed its token marker"
+        );
+    }
 }
 
 #[tokio::test]

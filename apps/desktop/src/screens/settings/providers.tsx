@@ -39,6 +39,7 @@ interface ProvidersState {
   picked: string | null;
   drafts: Map<string, HarnessDraft>;
   updating: Set<string>;
+  signingOut: Set<string>;
   saving: boolean;
   note: string;
   /// Each machine's saved settings, by agent, to say which fields differ
@@ -54,7 +55,7 @@ interface ProvidersState {
 
 export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
   const { invoke } = deps;
-  const st: ProvidersState = { machine: null, views: new Map(), errors: new Map(), picked: null, drafts: new Map(), updating: new Set(), saving: false, note: "", others: new Map(), compacts: new Map(), includeProgram: false, savedAll: new Map() };
+  const st: ProvidersState = { machine: null, views: new Map(), errors: new Map(), picked: null, drafts: new Map(), updating: new Set(), signingOut: new Set(), saving: false, note: "", others: new Map(), compacts: new Map(), includeProgram: false, savedAll: new Map() };
   /// The agents whose machines' settings are being read.
   const reading = new Set<string>();
   const readingCompact = new Set<string>();
@@ -192,6 +193,30 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
         deps.redrawTop();
         draw();
       }
+    }
+  }
+
+  async function signOut(hv: HarnessView) {
+    const machine = st.machine;
+    if (!machine) return;
+    const k = `${machine} ${hv.agent}`;
+    if (st.signingOut.has(k)) return;
+    st.signingOut.add(k);
+    draw();
+
+    try {
+      const result = await invoke<{ state: string; reason: string | null }>("machine_sign_in", { machineId: machine, tool: hv.agent, step: { step: "sign_out" } });
+      if (result.state === "failed") {
+        st.errors.set(machine, result.reason || `${hv.agent} could not sign out.`);
+      } else {
+        st.errors.delete(machine);
+        await load(false, machine);
+      }
+    } catch (e) {
+      st.errors.set(machine, fail(e));
+    } finally {
+      st.signingOut.delete(k);
+      draw();
     }
   }
 
@@ -342,14 +367,14 @@ export function providersPage(deps: ProvidersDeps): CenterView<"providers"> {
     showWindowParts([{ part: "settings-page:providers", host: root, content: <ProvidersView
       machines={machines()} machine={machine} machineName={machineName()} view={current} picked={st.picked}
       draft={draft} others={hv ? st.others.get(hv.agent) : undefined} saving={st.saving}
-      updating={hv ? st.updating.has(key(hv.agent)) : false} adapter={hv ? adapter(hv.agent) : null}
+      updating={hv ? st.updating.has(key(hv.agent)) : false} signingOut={hv ? st.signingOut.has(key(hv.agent)) : false} adapter={hv ? adapter(hv.agent) : null}
       error={machines() === null ? st.note : machine ? st.errors.get(machine) ?? "" : st.note} inSettings={inSettings} savedAll={st.savedAll.get(draftKey) ?? ""}
       includeProgram={st.includeProgram} shared={sharedAgent ? sharedSettings(sharedAgent) : null} flsh={flsh} pi={pi} contexts={contexts} invoke={invoke}
       loadOthers={loadOthers} loadCompact={loadCompact} changeCompact={changeCompact} saveCompact={saveSharedCompact} discardCompact={discardCompact}
       loading={isLoading()} checked={checkedLabel(current ? current.checked_at : null, Date.now())} updateCount={updateCount} canUpdate={!!behind.length}
       pick={(agent: string) => { st.picked = agent; draw(); }}
       toggle={(item: HarnessView, on: boolean) => { void save(item, toggledInput(item, on)); }}
-      update={(item: HarnessView) => { void update([item.agent]); }} retryAdapter={(agent: string) => { void retryAdapters(agent); }}
+      update={(item: HarnessView) => { void update([item.agent]); }} signOut={(item: HarnessView) => { void signOut(item); }} retryAdapter={(agent: string) => { void retryAdapters(agent); }}
       openAccounts={() => deps.openSettings("agents")}
       setDraft={(value: Partial<HarnessDraft>) => { if (!hv || !draft) return; st.drafts.set(draftKey, { ...draft, ...value }); draw(); }}
       save={(item: HarnessView) => { if (draft) void save(item, settingsInput(item.settings.enabled, draft)); }}

@@ -309,6 +309,8 @@ body.cbody
                     span.on "On for build-box"
                     button.dswitch [aria-checked="true" aria-label="Codex on build-box" role="switch" type="button"]
                   div.hv-d
+                    div.hv-acts
+                      button.dbtn.quiet.warn [type="button"] "Sign out"
                     h4 "Runtime"
                     div.hv-f
                       span

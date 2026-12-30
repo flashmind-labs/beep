@@ -24,6 +24,27 @@ fn claude_gives_its_link_and_asks_for_a_code() {
     assert_eq!(prompt(Tool::Claude, &half), None);
 }
 
+const AGY_URL: &str = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=00000000&code_challenge=abc&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fflexible-api&state=xyz";
+
+#[test]
+fn agy_login_no_browser_gives_its_link_and_asks_for_a_code() {
+    let output = format!(
+        "Open this URL in a browser to sign in with Google:\n\n  {AGY_URL}\n\nPaste the authorization code (or full callback URL) and press Enter:\n"
+    );
+    assert_eq!(
+        prompt(Tool::Agy, &output),
+        Some(State::Waiting {
+            url: AGY_URL.into(),
+            code: None,
+            asks_code: true,
+        })
+    );
+    assert_eq!(
+        sign_out_failure("agy", "Error: failed to remove saved credentials\n"),
+        "agy could not sign out: Error: failed to remove saved credentials"
+    );
+}
+
 #[test]
 fn only_the_agents_own_links_are_passed_on() {
     let openai = hosts(Tool::Codex);

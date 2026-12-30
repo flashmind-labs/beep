@@ -21,8 +21,8 @@ pub enum Tool {
     /// `opencode auth login` with ChatGPT's headless method: a link and a
     /// one-time code, as Codex.
     Opencode,
-    /// `agy` in print mode: a Google link, then a code the page shows to
-    /// paste, within the minute it waits.
+    /// `agy login --no-browser`: a Google link, then a code the page shows
+    /// to paste.
     Agy,
 }
 
@@ -39,6 +39,8 @@ pub enum Request {
     State { tool: String },
     /// Stops the sign-in under way.
     Cancel { tool: String },
+    /// Signs `tool` out on this machine and clears its stored credentials.
+    SignOut { tool: String },
 }
 
 /// How one tool's sign-in stands on the node.

@@ -18,6 +18,7 @@ pub enum Step {
     State,
     Answer { text: String },
     Cancel,
+    SignOut,
 }
 
 /// How the sign-in stands, for the sheet: `idle`, `starting`, `waiting`,
@@ -81,6 +82,7 @@ pub async fn machine_sign_in(
         Step::State => Request::State { tool },
         Step::Answer { text } => Request::Answer { tool, text },
         Step::Cancel => Request::Cancel { tool },
+        Step::SignOut => Request::SignOut { tool },
     };
     let client = fleet.client(machine).await?;
     let state = machine::sign_in(&client, &request)

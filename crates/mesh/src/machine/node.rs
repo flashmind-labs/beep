@@ -92,9 +92,15 @@ pub async fn sign_in(
         };
     }
 
-    let words = Words {
-        silent: "the machine did not answer about the sign-in",
-        closed: "the machine closed the sign-in without an answer",
+    let words = match request {
+        sign_in::Request::SignOut { .. } => Words {
+            silent: "the machine did not answer about the sign-out",
+            closed: "the machine closed the sign-out without an answer; update beep-node on that machine to sign out remotely",
+        },
+        _ => Words {
+            silent: "the machine did not answer about the sign-in",
+            closed: "the machine closed the sign-in without an answer",
+        },
     };
     exchange(client, SIGN_IN_LIMIT, sign_in::PROTOCOL, request, words).await
 }

@@ -17,7 +17,7 @@ use beep_proto::node::{
 };
 use beep_proto::watched;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{LazyLock, Mutex},
     time::Duration,
@@ -34,6 +34,8 @@ use tokio::{
 const LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How long the agent may take to print its link.
 const LINK_LIMIT: Duration = Duration::from_secs(30);
+/// How long signing out may take.
+const SIGN_OUT_LIMIT: Duration = Duration::from_secs(30);
 /// The most of the agent's output kept for reading its link and why it failed.
 const MAX_OUTPUT: usize = 64 * 1024;
 /// The longest code a user may paste.
@@ -69,6 +71,12 @@ pub(crate) async fn answer(request: Request) -> State {
         Request::Start { tool } => {
             return match tool.parse() {
                 Ok(tool) => start(tool).await,
+                Err(_) => unknown(&tool),
+            };
+        }
+        Request::SignOut { tool } => {
+            return match tool.parse() {
+                Ok(tool) => sign_out(tool).await,
                 Err(_) => unknown(&tool),
             };
         }
@@ -185,11 +193,106 @@ fn command(tool: Tool) -> (&'static str, &'static [&'static str]) {
                 "ChatGPT Pro/Plus (headless)",
             ],
         ),
-        // It has no sign-in command: print mode signs in first, offering
-        // its link only when it streams JSON, and `/usage` then answers
-        // without a model turn.
-        Tool::Agy => ("agy", &["-p", "/usage", "--output-format", "stream-json"]),
+        Tool::Agy => ("agy", &["login", "--no-browser"]),
     }
+}
+
+/// What the node runs to sign `tool` out.
+fn sign_out_command(tool: Tool) -> (&'static str, &'static [&'static str]) {
+    match tool {
+        Tool::Claude => ("claude", &["auth", "logout"]),
+        Tool::Codex => ("codex", &["logout"]),
+        Tool::Opencode => ("opencode", &["auth", "logout", "openai"]),
+        Tool::Agy => ("agy", &["logout"]),
+    }
+}
+
+/// Signs `tool` out on this machine, cancelling any sign-in under way first.
+async fn sign_out(tool: Tool) -> State {
+    let existing = lock(&SIGN_INS)
+        .iter()
+        .find(|entry| entry.tool == tool)
+        .map(|entry| (entry.state.clone(), entry.orders.clone()));
+
+    if let Some((mut state, orders)) = existing {
+        if orders.send(Order::Cancel).await.is_ok() {
+            let stopped = watched::wait_for(&mut state, |state| !state.running());
+            let _ = timeout(STOP_GRACE * 3, stopped).await;
+        }
+        lock(&SIGN_INS).retain(|entry| entry.tool != tool);
+    }
+
+    let (name, args) = sign_out_command(tool);
+    let Some(program) = locate::probed(name) else {
+        log::info!("{tool} sign-out failed: {name} is not installed");
+        return State::Failed {
+            reason: format!("{name} is not installed on this machine."),
+        };
+    };
+
+    log::info!("{tool} sign-out started");
+    let output = run_once(&program, args).await;
+    let output = match output {
+        Ok(output) => output,
+        Err(reason) => {
+            log::info!("{tool} sign-out failed: {reason}");
+            return State::Failed { reason };
+        }
+    };
+
+    // On headless Linux without a keyring service, `agy logout` deletes its
+    // stored token file and still exits 1 reporting the keyring error. Confirm
+    // with `agy login --status` before reporting failure.
+    let signed_out =
+        output.status.success() || (tool == Tool::Agy && agy_is_signed_out(&program).await);
+
+    if signed_out {
+        log::info!("{tool} sign-out succeeded");
+        changed(tool);
+        env::changed();
+        return State::Idle {};
+    }
+
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    log::info!(
+        "{tool} sign-out failed: {name} exited with {}",
+        output.status
+    );
+    State::Failed {
+        reason: read::sign_out_failure(name, &text),
+    }
+}
+
+async fn run_once(program: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut command = process::command(program);
+    spawn_env::apply(&mut command, Scope::Probe);
+    env::beside(&mut command, program);
+    let run = command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+
+    match timeout(SIGN_OUT_LIMIT, run).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(format!("could not start: {e}")),
+        Err(_) => Err("sign-out timed out.".into()),
+    }
+}
+
+async fn agy_is_signed_out(program: &Path) -> bool {
+    let Ok(output) = run_once(program, &["login", "--status"]).await else {
+        return false;
+    };
+    if output.status.success() {
+        return false;
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    text.to_ascii_lowercase().contains("not signed in")
 }
 
 /// Runs one sign-in to its end, saying how it stands on `state`.

@@ -253,10 +253,11 @@ body.cbody.mb-home.mobile
                   span.dacts
                     button.dbtn [type="button"] "Paste a token"
                 div.dmt6
-                  div.dline.dpy.dsm
+                  div.dline.dpy.dsigned.dsm
                     span.ddot.ok
                     span "build-box"
                     span.dacts.dmut "signed in as you@example.com"
+                      button.dbtn.quiet.small.warn [type="button"] "Sign out"
                   div.dline.dpy.dsm
                     span.ddot.warn
                     span "test-box"
@@ -300,10 +301,11 @@ body.cbody.mb-home.mobile
                   span.dstack
                     b.dtitle "Antigravity"
                 div.dmt6
-                  div.dline.dpy.dsm
+                  div.dline.dpy.dsigned.dsm
                     span.ddot.ok
                     span "build-box"
                     span.dacts.dmut "signed in"
+                      button.dbtn.quiet.small.warn [type="button"] "Sign out"
                   div.dline.dpy.dsm
                     span.ddot.warn
                     span "test-box"

@@ -44,4 +44,8 @@ test("a machine's harnesses come with the machines push", async ({ page }) => {
   await page.evaluate(next => window.__navigation.notify("machines", [{ command: "agent_harnesses", args: { machineId: "build", refresh: false }, value: next }]), view("2.5.0"));
   await expect(settings).toContainText("2.5.0");
   expect(await reads(page, "agent_harnesses")).toBe(before);
+
+  await page.evaluate(() => window.__navigation.respond("machine_sign_in", { state: "idle", url: null, code: null, asks_code: false, reason: null }));
+  await settings.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "machine_sign_in").map(call => call.args))).toContainEqual({ machineId: "build", tool: "claude", step: { step: "sign_out" } });
 });

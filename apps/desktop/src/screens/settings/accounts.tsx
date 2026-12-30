@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AgentAccountsView, type AgentAccountActions } from "./agentaccounts-view.tsx";
 import { subscribeChanges, subscribeEach, topic } from "../../ui/mesh-events.ts";
 import { accountName, codexTaskRunning, tokenDraft } from "../../stores/settings/agentaccounts.ts";
-import type { AgentAccounts, AgentAccountsState, CodexFlow, CodexLogin } from "../../stores/settings/agentaccounts.ts";
+import type { AgentAccounts, AgentAccountsState, CodexFlow, CodexLogin, SignOutTool } from "../../stores/settings/agentaccounts.ts";
+import type { SignInView } from "../../stores/machines/signin-state.ts";
 import { apiKeys, cliHost, draft as credentialDraft, editFor, forgejoTokenPage, ghChoices, GITHUB_TOKEN_PAGE, githubAccounts, hostOf, sameLogin, teaHas, teaOffers, unsavedProviders, type ApiKey, type ApiProvider, type CliLogins, type CredCheck, type Credential, type CredState, type GhFlow, type GitHubAccount } from "../../stores/settings/credentials.ts";
 import { copy } from "../../ui/clipboard.ts";
 import { Icon, type IconName } from "../../ui/icons.tsx";
@@ -15,7 +16,7 @@ import { Mounted } from "./settings-shell-view.tsx";
 import { Channel, invoke, nativeFiles, hostName } from "../../ui/tauri.ts";
 import { AMBIENT_MS, onShownChange } from "../../ui/active.ts";
 import { pushedView } from "../../ui/snapshot-state.ts";
-import { formatAgo } from "../../ui/format.ts";
+import { formatAgo, reason } from "../../ui/format.ts";
 
 type CredMachines = { name: string; env?: { tools?: { name: string }[] } | null }[] | null;
 interface CredentialActions {
@@ -373,6 +374,24 @@ export function agentAccountsContent() {
 function renderAgents() {
   if (agentsShown) settingsChanged();
 }
+
+async function signOutMachine(tool: SignOutTool, machine: { id: string; name: string; online: boolean }): Promise<string | null> {
+  if (!machine.online) return null;
+  const k = `${tool}:${machine.id}`;
+  if (ACC.signingOut?.[k]) return null;
+  (ACC.signingOut ??= {})[k] = true;
+  redrawAgents();
+  try {
+    const view = await invoke<SignInView>("machine_sign_in", { machineId: machine.id, tool, step: { step: "sign_out" } });
+    if (view.state === "failed") return `${machine.name}: ${view.reason || `${tool} could not sign out.`}`;
+    return null;
+  } catch (error) {
+    return `${machine.name}: ${reason(error)}`;
+  } finally {
+    delete ACC.signingOut?.[k];
+    redrawAgents();
+  }
+}
 const agentActions: AgentAccountActions = {
   add(agent) { agentEditVersion++; ACC.add = agent ? { agent, error: "" } : null; ACC.edit = null; renderAgents(); },
   async addSave(name, secret) {
@@ -433,6 +452,22 @@ const agentActions: AgentAccountActions = {
     if (!machine.online) return;
 
     openSignIn(machine, tool);
+  },
+  async machineSignOut(tool, machine) {
+    if (ACC.signOutError) delete ACC.signOutError[tool];
+    const error = await signOutMachine(tool, machine);
+    if (error) {
+      (ACC.signOutError ??= {})[tool] = error;
+      redrawAgents();
+    }
+  },
+  async machineSignOutAll(tool, machines) {
+    if (ACC.signOutError) delete ACC.signOutError[tool];
+    const errors = (await Promise.all(machines.map(m => signOutMachine(tool, m)))).filter((e): e is string => !!e);
+    if (errors.length) {
+      (ACC.signOutError ??= {})[tool] = errors.join(" · ");
+      redrawAgents();
+    }
   },
   async codexSign(id) {
     if (ACC.codex[id]?.starting || ACC.codex[id]?.task !== undefined) return;

@@ -24,13 +24,13 @@ export interface SharedProviderSettings {
 interface ProviderProps {
   machines: { id: string; name: string; online: boolean }[] | null | undefined;
   machine: string | null; machineName: string; view: HarnessesView | null | undefined; picked: string | null;
-  draft: HarnessDraft | null; others: MachineSettings[] | false | undefined; saving: boolean; updating: boolean;
+  draft: HarnessDraft | null; others: MachineSettings[] | false | undefined; saving: boolean; updating: boolean; signingOut: boolean;
   adapter: AdapterInstall | null | undefined; error: string; inSettings: boolean; savedAll: string; includeProgram: boolean;
   shared: SharedProviderSettings | null;
   loadOthers(agent: string): void; loadCompact(agent: string): void; changeCompact(agent: string, change: Partial<AutoCompactDraft>): void; saveCompact(agent: string): void; discardCompact(agent: string): void;
   flsh: FlshPanel; pi: PiPanel; contexts: ModelContextPanel; invoke: typeof Invoke;
   loading: boolean; checked: string; updateCount: number; canUpdate: boolean;
-  pick: (agent: string) => void; toggle: (hv: HarnessView, on: boolean) => void; update: (hv: HarnessView) => void;
+  pick: (agent: string) => void; toggle: (hv: HarnessView, on: boolean) => void; update: (hv: HarnessView) => void; signOut: (hv: HarnessView) => void;
   retryAdapter: (agent: string) => void; openAccounts: () => void; setDraft: (value: Partial<HarnessDraft>) => void;
   save: (hv: HarnessView) => void; saveAll: (hv: HarnessView) => void; discard: () => void;
   setIncludeProgram: (value: boolean) => void; dismissError: () => void;
@@ -135,6 +135,7 @@ function Runtime({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
     {!hv.installed ? <>{!p.inSettings && <div className="hv-stat">Not installed on {p.machineName}.</div>}{hv.install ? <div className="hv-acts"><Button look="primary" disabled={busy} onClick={() => p.update(hv)}>{busy ? "Installing…" : `Install on ${p.machineName}`}</Button><CopyButton look="quiet" text={hv.install} label="Copy install command" /></div> : <div className="hv-note">Install it on the machine, then check again.</div>}</> : <>
       {!p.inSettings && (status.state === "signed_in" ? <div className="hv-stat"><span className="ddot" />{`Signed in${status.account ? ` as ${status.account}` : ""}${planOf(status)}`}</div> : status.state === "beep_token" ? <div className="hv-stat"><span className="ddot" />{`Signs in with the token in Agent accounts (…${status.last4 ?? ""})`}</div> : status.state === "signed_out" ? <div className="hv-stat"><span className="ddot" style={{ background: "var(--hot)" }} />Not signed in on {p.machineName}</div> : <div className="hv-stat">{name} does not say whether it is signed in. Run it on {p.machineName} to sign in.</div>)}
       {status.state === "beep_token" && <div className="hv-acts"><Button onClick={p.openAccounts}>Agent accounts</Button></div>}
+      {status.state === "signed_in" && SIGNS_IN.includes(hv.agent) && p.machine && <div className="hv-acts"><Button look="quiet" danger disabled={p.signingOut} onClick={() => p.signOut(hv)}>{p.signingOut ? "Signing out…" : "Sign out"}</Button></div>}
       {signsFromHere && p.machine ? <div className="hv-acts"><Button look="primary" onClick={() => openSignIn({ id: p.machine ?? "", name: p.machineName }, hv.agent)}>Sign in</Button></div> : status.state === "signed_out" && (hv.agent === "claude" || hv.agent === "codex" ? <div className="hv-acts"><Button look="primary" onClick={p.openAccounts}>Sign in</Button></div> : <div className="hv-note">Run {hv.agent} on {p.machineName} and sign in there.</div>)}
       {!signsFromHere && status.state === "unknown" && p.inSettings && <div className="hv-note">{name} does not say whether it is signed in. Run it on {p.machineName} to sign in.</div>}
       {pending ? <>{(!p.inSettings || pending.failed !== null) && <div className={`hv-note${pending.failed === null ? "" : " bad"}`}>{adapterLine(pending)}</div>}{pending.failed !== null && <div className="hv-acts"><Button disabled={busy} onClick={() => p.retryAdapter(hv.agent)}>{busy ? "Trying again…" : "Try again"}</Button></div>}</> : !hv.runnable && <div className="hv-note">Restart beep-node to use it.</div>}

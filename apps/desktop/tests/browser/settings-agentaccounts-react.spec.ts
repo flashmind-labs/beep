@@ -47,7 +47,8 @@ test("Claude signs in on the selected machine and refreshes its account", async 
   await expect(row("build-box").locator(".ddot.ok")).toHaveCount(1);
   await expect(row("test-box").locator(".ddot.warn")).toHaveCount(1);
   await expect(row("offline-box").locator(".ddot.off")).toHaveCount(1);
-  await expect(row("build-box").getByRole("button")).toHaveCount(0);
+  await expect(row("build-box").getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  await expect(row("build-box").getByRole("button", { name: "Sign out", exact: true })).toHaveCount(1);
   await expect(row("offline-box").getByRole("button")).toHaveCount(0);
   await expect(row("unknown-box").getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   await row("test-box").getByRole("button", { name: "Sign in", exact: true }).click();
@@ -67,11 +68,26 @@ test("Claude signs in on the selected machine and refreshes its account", async 
   await page.evaluate(machines => window.__navigation.notify("machines", [{ command: "list_machines", value: machines }]), [login("build-box", true, "one@example.com"), login("test-box", true, "two@example.com")]);
   await sheet.getByRole("button", { name: "Close", exact: true }).click();
   await expect(row("test-box")).toContainText("signed in as two@example.com");
-  await expect(row("test-box").getByRole("button")).toHaveCount(0);
+  await expect(row("test-box").getByRole("button", { name: "Sign in", exact: true })).toHaveCount(0);
+  await expect(row("test-box").getByRole("button", { name: "Sign out", exact: true })).toHaveCount(1);
   await expect(row("build-box")).toContainText("signed in as one@example.com");
   expect(await page.evaluate(() => window.__navigation.calls().some(call => call.command === "claude_sign_in" || call.command === "save_agent_token"))).toBe(false);
   // Closing the sheet reads no accounts: the accounts update carries a changed sign-in.
   expect(await count("agent_accounts")).toBe(accountReads);
+
+  // Left-clicking a signed-in row opens its menu with Sign out and Sign out on all machines.
+  await row("build-box").locator("span").filter({ hasText: /^build-box$/ }).click();
+  const menu = page.getByRole("menu", { name: "build-box", exact: true });
+  await expect(menu.getByRole("menuitem", { name: "Sign out", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Sign out on all 2 machines", exact: true })).toBeVisible();
+  await page.evaluate(() => window.__navigation.respond("machine_sign_in", { state: "idle", url: null, code: null, asks_code: false, reason: null }));
+  await menu.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "machine_sign_in").map(call => call.args))).toContainEqual({ machineId: "build-box", tool: "claude", step: { step: "sign_out" } });
+
+  // Sign out all signs out every online signed-in machine for that harness.
+  const claude = settings.locator(".dbox").filter({ has: page.locator("b.dtitle", { hasText: /^Claude Code$/ }) });
+  await claude.getByRole("button", { name: "Sign out all", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "machine_sign_in" && (call.args.step as { step: string }).step === "sign_out").map(call => call.args.machineId))).toEqual(["build-box", "build-box", "test-box"]);
 });
 
 test("a named account is added beside the default one", async ({ page }) => {

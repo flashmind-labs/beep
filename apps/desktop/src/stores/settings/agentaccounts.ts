@@ -80,6 +80,9 @@ interface AccountDraft {
   error: string;
 }
 
+/// The tools whose per-machine sign-in is shown in Agent accounts.
+export type SignOutTool = "claude" | "codex" | "agy";
+
 export interface AgentAccountsState {
   data: AgentAccounts | null | undefined;
   add?: AccountDraft | null;
@@ -91,6 +94,10 @@ export interface AgentAccountsState {
   claudeFlow?: boolean;
   claudeError?: string;
   codex?: Record<string, CodexFlow>;
+  /// Per-machine sign-outs under way, keyed by `${tool}:${machineId}`.
+  signingOut?: Record<string, boolean>;
+  /// Why a machine sign-out failed, keyed by tool.
+  signOutError?: Partial<Record<SignOutTool, string>>;
 }
 
 type TokenDraft = { error: string; agent?: undefined; secret?: undefined } | { agent: "claude" | "codex"; secret: string; error?: undefined };
