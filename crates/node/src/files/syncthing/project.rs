@@ -73,12 +73,17 @@ impl Syncthing {
 }
 
 /// Changes the project's exclusion in the ignore file of every marked share that holds it:
-/// markers do not say which of them Syncthing still syncs. The nearest, which says who has
-/// the project, goes last, so a failure leaves the project where it was.
+/// markers do not say which of them Syncthing still syncs. The nearest says who has the
+/// project, so it lets go last and takes back first: a failure never leaves two tools on it.
 fn update_files(folder: &Path, home: Option<&Path>, enabled: bool) -> Result<()> {
     let home = home.map(real);
+    let mut shares = marked_roots(folder, home.as_deref());
 
-    for share in marked_roots(folder, home.as_deref()).into_iter().rev() {
+    if !enabled {
+        shares.reverse();
+    }
+
+    for share in shares {
         let pattern = pattern(share, folder)?;
         let old: Vec<String> = read_ignores(share)?.lines().map(str::to_owned).collect();
         let updated = update(&old, &pattern, enabled);
