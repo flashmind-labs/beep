@@ -482,7 +482,7 @@ fn entries_read(
 
 fn detail(unfold: Option<Unfold<'_>>) -> Detail {
     if unfold.is_some() {
-        Detail::Turns
+        Detail::Runs
     } else {
         Detail::Full
     }

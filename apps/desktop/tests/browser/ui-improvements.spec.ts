@@ -104,7 +104,8 @@ test("a session beside folds its turn when it ends, unless the reader has scroll
   const view = (session: unknown, entries: unknown[]) => ({ session, plan: [], entries, earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null });
   const long = Array.from({ length: 60 }, (_, i) => `Line ${i}`).join("\n\n");
   const agent = (text: string) => ({ kind: "agent", text, html: text.split("\n\n").map(line => `<p>${line}</p>`).join("") });
-  const one = [{ kind: "user", text: "Check" }, agent(`Looking first.\n\n${long}`), { kind: "tool", text: "make check [completed]" }];
+  const steps = Array.from({ length: 30 }, (_, i) => ({ kind: "tool", text: `make step-${i} [completed]` }));
+  const one = [{ kind: "user", text: "Check" }, agent("Looking first."), ...steps];
   await openDesktop(page, false, {
     center_home: { machines: [machine], projects: [project], running: [first, second], needs_you: [] },
     agent_sessions: [first, second],
@@ -147,21 +148,24 @@ test("a session beside folds its turn when it ends, unless the reader has scroll
   await expect(turn).toHaveAttribute("aria-expanded", "true");
   await expect(split).toContainText("Looking first.");
 
-  // Closed, and opened and closed again at the end, it lets new messages show.
-  await turn.click();
-  await expect(split).not.toContainText("Looking first.");
+  // Closed, and opened and closed again at the end, it keeps messages and folds tool steps.
   await turn.click();
   await expect(split).toContainText("Looking first.");
+  await expect(split).not.toContainText("make step-29");
   await turn.click();
-  await expect(split).not.toContainText("Looking first.");
+  await expect(split).toContainText("make step-29");
+  await turn.click();
+  await expect(split).toContainText("Looking first.");
+  await expect(split).not.toContainText("make step-29");
   await push("working", [...done, { kind: "user", text: "Go on" }, agent(long)]);
   await expect(split).toContainText("Line 59");
   await expect.poll(fromEnd).toBe(0);
 
-  // At the end, a turn that ends folds.
+  // At the end, a turn that ends folds its commands and keeps its messages.
   await push("idle", [...done, { kind: "user", text: "Go on" }, agent(long), { kind: "tool", text: "make all [completed]" }, agent("All done.")]);
   await expect(split).toContainText("All done.");
-  await expect(split).not.toContainText("Line 59");
+  await expect(split).toContainText("Line 59");
+  await expect(split).not.toContainText("make all");
 });
 
 test("Open beside mounts a second session in the right dock and sends messages", async ({ page }) => {

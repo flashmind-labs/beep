@@ -259,34 +259,21 @@ impl Transcripts {
             .iter()
             .position(|entry| entry.kind == EntryKind::User)
             .unwrap_or(rest.len());
-        let ends = turn < rest.len();
-        let (end, newest) = if turn == 0 {
+        let end = if turn == 0 {
             // Nothing follows, or the next turn does.
-            let newest = running && rest.is_empty();
-            (if newest { End::Running } else { End::Done }, newest)
+            if running && rest.is_empty() {
+                End::Running
+            } else {
+                End::Done
+            }
         } else {
             let turn = &rest[..turn];
-            let cut = End::Cut {
+            End::Cut {
                 call: turn.iter().any(|entry| entry.kind == EntryKind::Tool),
-                message: turn.iter().any(|entry| entry.kind == EntryKind::Agent),
-            };
-            (cut, running && !ends)
+            }
         };
 
-        match end {
-            // The running turn keeps its messages, so it folds on its own.
-            End::Cut { .. } if newest => {
-                let last = entries
-                    .iter()
-                    .rposition(|entry| entry.kind == EntryKind::User)
-                    .unwrap_or(0);
-                let (before, turn) = entries.split_at(last);
-                let mut shown = project(before, End::Done, detail);
-                shown.extend(project(turn, end, detail.min(Detail::Runs)));
-                shown
-            }
-            _ => project(&entries, end, detail),
-        }
+        project(&entries, end, detail)
     }
 
     /// The entries from position `at` on, at most a page of them.

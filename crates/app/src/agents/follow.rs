@@ -325,7 +325,7 @@ pub async fn agent_follow(
     let detail = if full.unwrap_or(false) {
         Detail::Full
     } else {
-        Detail::Turns
+        Detail::Runs
     };
     let asking = Arc::new(AtomicBool::new(false));
 

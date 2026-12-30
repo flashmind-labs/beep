@@ -113,8 +113,8 @@
   {
    "kind": "agent",
    "text": "Looking at it.",
-   "stays": false,
-   "kept": false
+   "stays": true,
+   "kept": true
   },
   {
    "kind": "agent",
@@ -137,8 +137,8 @@
   {
    "kind": "agent",
    "text": "No Warning: here, in the middle of a line.",
-   "stays": false,
-   "kept": false
+   "stays": true,
+   "kept": true
   },
   {
    "kind": "agent",

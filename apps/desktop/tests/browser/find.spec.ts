@@ -46,7 +46,7 @@ test("Find overlays the conversation without moving messages", async ({ page }, 
   expect(await metrics()).toEqual(before);
 });
 
-test("Find reads folded messages and opens the turn of a match", async ({ page }, info) => {
+test("Find reads folded messages and highlights them in the collapsed turn", async ({ page }, info) => {
   const none = { calls: 0, files: 0, failed: 0 };
   const fold = { kind: "Turn", len: 2, first: 0, commands: none, edits: none, reads: none, searches: none, web: none, beep: none, mcp: none, other: none, messages: 1, thoughts: 1, thought_ms: 0, folders: [], edited: null, started_at: null, ended_at: null };
   await openDesktop(page, false, {
@@ -81,7 +81,7 @@ test("Find reads folded messages and opens the turn of a match", async ({ page }
   await bar.getByRole("textbox").fill("zebra");
   await expect(bar).toContainText("1 of 1");
   await expect(body.locator("mark.chat-match.current")).toHaveText("zebra");
-  await expect(page.getByRole("button", { name: "Worked" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: "Worked" })).toHaveAttribute("aria-expanded", "false");
 });
 
 test("Find reads the folds again when the chat was read anew meanwhile", async ({ page }, info) => {

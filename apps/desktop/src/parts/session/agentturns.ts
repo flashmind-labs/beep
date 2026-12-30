@@ -617,9 +617,6 @@ export function stepOpen(failed: boolean, newest: boolean, chosen?: boolean) {
   return chosen ?? (failed && newest);
 }
 
-/// An agent's own warning or error among its words.
-const WARNING = /^\s*(?:Warning: |API Error: |\u26a0\ufe0f?\s)/m;
-
 /// The tools that ask the user something, by their bare names.
 const ASKING = new Set(["AskUserQuestion", "request_user_input", "request_user_input_async", "ask_user", "ask_question", "question"]);
 
@@ -697,30 +694,29 @@ export function askedAnswers(en: LogEntry): Answered[] | null {
 /// A call, words or a thought, or a fold of them: a step of a turn's work.
 export const isStep = (en: LogEntry) => !!en.fold || en.kind === "agent" || en.kind === "thought" || en.kind === "tool";
 
-/// The steps of a turn that stay in view when it folds: notes (a model switch,
-/// a compaction), subagents and the agent's own words that showed pictures or
-/// a warning, and calls that asked the user.
+/// The steps of a turn that stay in view when it folds: the agent's own
+/// messages, notes (a model switch, a compaction), subagents, thoughts that
+/// showed pictures, and calls that asked the user.
 export function keptSteps(entries: LogEntry[], t: Turn, offset = 0, pinned?: ReadonlySet<number>) {
   return t.steps.filter(at => {
     const en = entries[at - offset];
     if ((pinned?.has(at) && en.kind === "tool") || stillAsks(entries, at, offset)) return true;
-    if (en.kind === "other") return true;
-    if (en.kind !== "tool") return imageLines(en.text).names.length > 0 || (en.kind === "agent" && WARNING.test(en.text));
+    if (en.kind === "agent" || en.kind === "other") return true;
+    if (en.kind !== "tool") return imageLines(en.text).names.length > 0;
     return subagent(parseTool(imageLines(en.text).text).output) != null;
   });
 }
 
 /// A finished turn's steps: those that show under its heading, and those it
-/// folds. Shown are what `keptSteps` keeps, a failed last call, the last
-/// message of a turn without an answer, and what `stays` names.
+/// folds. Shown are what `keptSteps` keeps, a failed last call, and what
+/// `stays` names.
 export function foldTurn(entries: LogEntry[], t: Turn, offset: number, pinned: ReadonlySet<number>, stays: (at: number) => boolean) {
   const steps = t.steps.filter(at => holds(entries[at - offset]));
   const kept = new Set(keptSteps(entries, t, offset, pinned));
-  const message = t.answer.length ? undefined : steps.findLast(at => entries[at - offset].kind === "agent");
   const called = steps.findLast(at => entries[at - offset].kind === "tool" || (!!entries[at - offset].fold && callsIn(tally(entries, [at], offset)) > 0));
   const failed = called != null && entries[called - offset].kind === "tool" && parseTool(imageLines(entries[called - offset].text).text).status === "failed";
-  // Only words, thoughts, calls and folds of them fold, as on the node.
-  const shows = (at: number) => !isStep(entries[at - offset]) || kept.has(at) || at === message || (failed && at === called) || stays(at);
+  // Only thoughts, calls and folds fold, as on the node.
+  const shows = (at: number) => !isStep(entries[at - offset]) || kept.has(at) || (failed && at === called) || stays(at);
 
   return { shown: steps.filter(shows), hidden: steps.filter(at => !shows(at)) };
 }

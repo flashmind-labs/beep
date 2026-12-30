@@ -102,10 +102,6 @@ pattern!(
     EDITING,
     r"(?i-u)^(?:Edit|Write|Create|Delete|Move|apply_patch)\b"
 );
-pattern!(
-    WARNING,
-    r"(?m)^\s*(?:Warning: |API Error: |\x{26a0}\x{fe0f}?\s)"
-);
 pattern!(WORD, r#"[^\s"'`;|&()<>=,]+"#);
 
 /// The kind of call an entry's title names, as `toolKind` in the apps.
@@ -678,11 +674,6 @@ pub(crate) fn span(entry: &Entry) -> u64 {
     entry.fold.as_ref().map_or(1, |fold| u64::from(fold.len))
 }
 
-/// Notes and compactions, which the apps draw as notes.
-fn is_note(entry: &Entry) -> bool {
-    matches!(entry.kind, EntryKind::Other | EntryKind::Compacted)
-}
-
 /// A call the apps show, or read facts from, while its turn is folded.
 fn stays(entry: &Entry) -> bool {
     let tool = Tool::read(&entry.text);
@@ -755,33 +746,12 @@ fn only_asks(turn: &[Entry], at: usize) -> bool {
     })
 }
 
-/// Which entries of one turn fold at `level`, where the turn ends as `end`.
-fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
-    // The answer is the agent text the turn ends with, before its last notes,
-    // as `splitTurns` in the apps. A cut turn has it when the rest holds no
-    // call: its last messages may be the answer's start.
-    let (more_calls, more_messages) = match end {
-        End::Cut { call, message } => (call, message),
-        End::Running | End::Done => (false, false),
+/// Which entries of one turn fold, where the turn ends as `end`.
+fn foldable(turn: &[Entry], end: End) -> Vec<bool> {
+    let more_calls = match end {
+        End::Cut { call } => call,
+        End::Running | End::Done => false,
     };
-    let after = turn
-        .iter()
-        .rposition(|entry| !is_note(entry))
-        .map_or(0, |at| at + 1);
-    let answer = if more_calls {
-        after
-    } else {
-        turn[..after]
-            .iter()
-            .rposition(|entry| entry.kind != EntryKind::Agent)
-            .map_or(0, |at| at + 1)
-    };
-    let last_message = (!more_messages && answer == after)
-        .then(|| {
-            turn.iter()
-                .rposition(|entry| entry.kind == EntryKind::Agent)
-        })
-        .flatten();
     // The call in progress while the turn runs, and after it the error it
     // ended on.
     let last_call = (!more_calls)
@@ -799,13 +769,6 @@ fn foldable(turn: &[Entry], level: Detail, end: End) -> Vec<bool> {
             EntryKind::Thought => {
                 let live = end == End::Running && at + 1 == turn.len() && entry.ms.is_none();
                 !live && !entry.text.lines().any(is_image)
-            }
-            EntryKind::Agent => {
-                level == Detail::Turns
-                    && !(answer..after).contains(&at)
-                    && Some(at) != last_message
-                    && !entry.text.lines().any(is_image)
-                    && !WARNING.is_match(&entry.text)
             }
             _ => false,
         })
@@ -1025,9 +988,9 @@ pub(crate) enum End {
     Running,
     /// The last turn is finished.
     Done,
-    /// More entries of the last turn follow these: `call` and `message` say
-    /// whether a call and an agent message are among them.
-    Cut { call: bool, message: bool },
+    /// More entries of the last turn follow these: `call` says whether a call
+    /// is among them.
+    Cut { call: bool },
 }
 
 /// `entries` at `detail`. Folds keep their places by their lengths. Folds
@@ -1045,12 +1008,7 @@ pub(crate) fn project(entries: &[Entry], end: End, detail: Detail) -> Vec<Entry>
     for turn in entries.chunk_by(|_, next| next.kind != EntryKind::User) {
         at += turn.len();
         let end = if at == entries.len() { end } else { End::Done };
-        let level = if end == End::Running {
-            Detail::Runs
-        } else {
-            detail
-        };
-        let folds = foldable(turn, level, end);
+        let folds = foldable(turn, end);
         let mut start = 0;
 
         for stretch in folds.chunk_by(|a, b| a == b) {

@@ -271,13 +271,14 @@ test("a finished turn opens to its steps, and a run to its calls", async ({ page
 
   await expect(head).toHaveText("Worked for 4m 0s· 3 commands, 1 edit, 1 other");
 
-  // Folding and opening again reads nothing.
+  // Folding and opening again reads nothing, and keeps agent messages visible while hiding unpinned tools.
   await head.click();
-  await expect(body).not.toContainText("The token check looks wrong.");
+  await expect(body).toContainText("The token check looks wrong.");
+  await expect(body.locator('.dcoderen.tool[data-at="5"]')).toHaveCount(0);
   // What the reader opened stays in view.
   await expect(page.locator('button[data-run="3"]')).toHaveAttribute("aria-expanded", "true");
   await head.click();
-  await expect(body).toContainText("The token check looks wrong.");
+  await expect(body.locator('.dcoderen.tool[data-at="5"]')).toContainText("auth.rs");
   expect(await reads()).toEqual([2, 2, 3]);
 });
 
@@ -304,10 +305,11 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
 
   const ended = [...first, tool("make shot [completed]\n[image: image-ab]\n[image: image-cd]"), tool("make check [failed]"), { kind: "agent", text: "The build passes.\n[image: image-ab]" }];
   await push("idle", ended);
+  await expect(body).toContainText("Running the checks.");
   await expect(body).toContainText("The build passes.");
   // The strip of hidden pictures leaves out the one the answer shows.
   await expect(page.locator(".dfoldpics img, .dfoldpics a, .dfoldpics .pics > *")).toHaveCount(1);
-  await expect(body).not.toContainText("Running the checks.");
+  await expect(body).not.toContainText("make shot");
   await expect(page.locator(".dcoderturn .hd")).toContainText("2 commands (1 failed)");
 
   const second = [...ended, { kind: "user", text: "Now lint" }, { kind: "agent", text: "Linting next." }, tool("make lint [in_progress]\nlinting")];
@@ -319,17 +321,28 @@ test("a running turn shows its messages and call, folds when it ends, and stays 
   // The row the reader focused takes it at once, and keeps the turn open.
   await expect(body).toContainText("Lint is clean.");
   await expect(body).toContainText("Linting next.");
-  await expect(body).not.toContainText("Running the checks.");
+  await expect(body).toContainText("make lint");
+  await expect(body).not.toContainText("make shot");
 
   // A selection holds the redraw back: the turn it is in does not fold once it goes.
-  const third = [...linted, { kind: "user", text: "Now format" }, { kind: "agent", text: "Formatting next." }, tool("make fmt [in_progress]")];
+  const third = [...linted, { kind: "user", text: "Now format" }, { kind: "agent", text: "Checked formatting." }, tool("make check-fmt [completed]"), { kind: "agent", text: "Formatting next." }, tool("make fmt [in_progress]")];
   await push("working", third);
   await body.getByText("Formatting next.").selectText();
-  await push("idle", [...third.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }]);
+  await push("idle", [...third.slice(0, -1), tool("make fmt [completed]")]);
   await frames(page, 3);
   await page.evaluate(() => getSelection()!.removeAllRanges());
-  await expect(body).toContainText("Formatted.");
+  await expect(body).toContainText("Checked formatting.");
   await expect(body).toContainText("Formatting next.");
+  const thirdHead = page.locator(".dcoderturn:not(.steps) button.hd").last();
+  await expect(thirdHead).toHaveAttribute("aria-expanded", "true");
+  await expect(body).toContainText("Ran 1 command");
+
+  // Collapsing a turn that ended on commands hides the commands and keeps every agent message.
+  await thirdHead.click();
+  await expect(thirdHead).toHaveAttribute("aria-expanded", "false");
+  await expect(body).toContainText("Checked formatting.");
+  await expect(body).toContainText("Formatting next.");
+  await expect(body).not.toContainText("Ran 1 command");
 });
 
 test("the view does not jump when a turn opens or ends, or a body arrives, and a turn being read stays open", async ({ page }) => {
@@ -377,8 +390,9 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await frames(page, 3);
   expect(await top(heading)).toBe(before);
   await toEnd();
+  await expect(body).toContainText("Linting next.");
   await expect(body).toContainText("Lint is clean.");
-  await expect(body).not.toContainText("Linting next.");
+  await expect(page.locator(".dcoderturn:not(.steps) button.hd").nth(1)).toHaveAttribute("aria-expanded", "false");
 
   // One the reader has scrolled up into stays open, and stays put.
   const again = [...ended, { kind: "user", text: "Now format" }, { kind: "agent", text: "Formatting next." }, tool("make fmt [in_progress]")];
@@ -391,6 +405,7 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   await push("idle", [...again.slice(0, -1), tool("make fmt [completed]"), { kind: "agent", text: "Formatted." }]);
   await expect(body).toContainText("Formatted.");
   await expect(body).toContainText("Formatting next.");
+  await expect(page.locator(".dcoderturn:not(.steps) button.hd").nth(2)).toHaveAttribute("aria-expanded", "true");
   expect(await top('[data-at="8"]')).toBe(read);
 
   // A row opened at the end stays where it is as its body arrives, and new

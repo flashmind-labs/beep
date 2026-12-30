@@ -241,15 +241,17 @@ async fn a_transcript_read_gives_thoughts_only_to_a_server_that_asks() {
         ("three".into(), 0)
     );
 
-    // While a process runs a turn of it, its newest turn keeps its messages,
-    // as a follow shows it.
+    std::io::Write::write_all(&mut file, format!("{}\n", tool("four")).as_bytes()).expect("a line");
+
+    // While a process runs a turn of it, its newest turn keeps its last call
+    // out of a fold, as a follow shows it.
     let shape = |detail| {
         let (transcripts, id) = (&agents.transcripts, SessionId::from(moved));
         async move {
             match transcript_reply(transcripts, &id, 20, true, None, detail, 0).await {
-                SessionsReply::Transcript { entries, .. } => {
-                    entries.iter().any(|entry| entry.text == "Looking.")
-                }
+                SessionsReply::Transcript { entries, .. } => entries
+                    .last()
+                    .is_some_and(|entry| entry.kind == agent::EntryKind::Tool),
                 other => panic!("not a transcript: {other:?}"),
             }
         }

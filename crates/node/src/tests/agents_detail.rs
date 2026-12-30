@@ -178,15 +178,15 @@ fn a_finished_turn_folds_around_what_stays() {
         call("make b"),
         said(Agent, "done"),
     ];
-    entries[1].sent_at = Some(10);
+    entries[2].sent_at = Some(10);
     entries[4].sent_at = Some(20);
 
     let turns = project(&entries, End::Done, Detail::Turns);
     assert_eq!(
         shape(&turns),
-        ["user", "Turn4", "question", "Run2", "agent"]
+        ["user", "agent", "Run3", "question", "Run2", "agent"]
     );
-    let fold = turns[1].fold.as_ref().unwrap();
+    let fold = turns[2].fold.as_ref().unwrap();
     let counted = |calls, files, failed| Calls {
         calls,
         files,
@@ -194,7 +194,7 @@ fn a_finished_turn_folds_around_what_stays() {
     };
     assert_eq!(
         (fold.messages, fold.commands, fold.edits),
-        (1, counted(2, 2, 1), counted(1, 1, 0))
+        (0, counted(2, 2, 1), counted(1, 1, 0))
     );
     assert_eq!(fold.edited.as_deref(), Some("/srv/project/src"));
     assert_eq!(
@@ -210,7 +210,7 @@ fn a_finished_turn_folds_around_what_stays() {
             "sub"
         ]
     );
-    assert_eq!(turns[3].fold.as_ref().unwrap().folders, ["/srv/project"]);
+    assert_eq!(turns[4].fold.as_ref().unwrap().folders, ["/srv/project"]);
     let runs = project(&entries, End::Done, Detail::Runs);
     assert_eq!(runs[2].fold.as_ref().unwrap().kind, FoldKind::Run);
 
@@ -225,15 +225,12 @@ fn a_finished_turn_folds_around_what_stays() {
             .collect()
     };
     let mut cut = by_position(project(
-        &entries[..3],
-        End::Cut {
-            call: true,
-            message: true,
-        },
+        &entries[..5],
+        End::Cut { call: true },
         Detail::Turns,
     ));
     cut.extend(by_position(project(
-        &entries[3..],
+        &entries[5..],
         End::Done,
         Detail::Turns,
     )));
@@ -244,7 +241,6 @@ fn a_finished_turn_folds_around_what_stays() {
         let rest = &turn[at..];
         let end = End::Cut {
             call: rest.iter().any(|entry| entry.kind == EntryKind::Tool),
-            message: rest.iter().any(|entry| entry.kind == Agent),
         };
         shape(&project(&turn[..at], end, Detail::Turns))
     };
@@ -367,29 +363,24 @@ fn a_finished_turn_folds_around_what_stays() {
         let mut turn = vec![
             said(User, "go"),
             said(Agent, "one thing"),
+            call("a"),
             tool("Ask [completed]\nyes", Some(&case.name), case.input.clone()),
         ];
         turn.extend(case.next.iter().map(|line| said(Question, line)));
         turn.push(said(Agent, "done"));
-        let folded = project(&turn, End::Done, Detail::Turns)[1].fold.is_some();
+        let folded = project(&turn, End::Done, Detail::Turns)[2].fold.is_some();
         assert_eq!(folded, case.folds, "{} {:?}", case.input, case.next);
 
         // The entries past a cut page are unknown, so the call stays.
-        let cut = End::Cut {
-            call: true,
-            message: true,
-        };
+        let cut = End::Cut { call: true };
         assert_eq!(
-            shape(&project(&turn[..3], cut, Detail::Turns)),
-            ["user", "agent", "tool"]
+            shape(&project(&turn[..4], cut, Detail::Turns)),
+            ["user", "agent", "tool", "tool"]
         );
     }
 
     for detail in [Detail::Full, Detail::Slim, Detail::Runs, Detail::Turns] {
-        let cut = End::Cut {
-            call: false,
-            message: false,
-        };
+        let cut = End::Cut { call: false };
         for end in [End::Running, End::Done, cut] {
             let spans: u64 = project(&entries, end, detail).iter().map(span).sum();
             assert_eq!(spans, entries.len() as u64);
