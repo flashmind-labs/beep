@@ -193,7 +193,7 @@ fn a_chat_opens_turn_by_turn() {
         call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
         task.await.expect("the follow ends");
 
-        // Read again, the finished turn is one fold over its positions.
+        // Read again, the finished turn keeps every agent message and folds runs of steps.
         let id = Uuid::new_v4();
         let (task, mut chat) = follow(id);
         chat.until("the chat", |rows, _| !rows.is_empty()).await;
@@ -205,12 +205,20 @@ fn a_chat_opens_turn_by_turn() {
             json!({ "id": id }),
         )
         .await;
-        let mut expected = vec!["folded"; 9];
-        (expected[0], expected[8]) = ("user", "agent");
-        assert_eq!(kinds(&chat.entries), expected);
-        assert_eq!(chat.entries[1]["fold"]["kind"], "Turn");
-        assert_eq!(chat.entries[1]["fold"]["len"], 7);
-        assert_eq!(chat.entries[2], json!({ "kind": "folded", "text": "" }));
+        assert_eq!(
+            kinds(&chat.entries),
+            [
+                "user", "agent", "folded", "folded", "agent", "tool", "agent", "tool", "agent"
+            ]
+        );
+        assert_eq!(chat.entries[2]["fold"]["kind"], "Run");
+        assert_eq!(chat.entries[2]["fold"]["len"], 2);
+        assert_eq!(chat.entries[3], json!({ "kind": "folded", "text": "" }));
+        // The call shown open while it ran still is.
+        assert!(text(&chat.entries[5]).contains("three-mark"));
+        // The body from while the last one ran was not kept.
+        assert_eq!(chat.entries[7]["tool"]["omitted"], true);
+        assert!(!text(&chat.entries[7]).contains("four-mark"));
 
         // A row says what it shows, so the same row opens the same again.
         let row = |shown: &Value| {
@@ -226,26 +234,12 @@ fn a_chat_opens_turn_by_turn() {
             assert_eq!(page["at"], at);
             page["entries"].as_array().expect("entries").clone()
         };
-        let folded = row(&chat.entries[1]);
-        let turn = open(1, folded.clone()).await;
-        assert_eq!(
-            kinds(&turn),
-            [
-                "agent", "folded", "folded", "agent", "tool", "agent", "tool"
-            ]
-        );
-        assert_eq!(turn[1]["fold"]["len"], 2);
-        // The call shown open while it ran still is.
-        assert!(text(&turn[4]).contains("three-mark"));
-        // The body from while the last one ran was not kept.
-        assert_eq!(turn[6]["tool"]["omitted"], true);
-        assert!(!text(&turn[6]).contains("four-mark"));
-        assert_eq!(open(1, folded).await, turn);
-
-        let steps = open(2, row(&turn[1])).await;
+        let folded = row(&chat.entries[2]);
+        let steps = open(2, folded.clone()).await;
         assert_eq!(kinds(&steps), ["tool", "tool"]);
         assert_eq!(steps[0]["tool"]["omitted"], true);
         assert!(!text(&steps[0]).contains("one-mark"));
+        assert_eq!(open(2, folded).await, steps);
 
         // The node answers with the call that is there, which is another.
         let other = steps[0]["tool"]["call"].as_u64().expect("a hash") ^ 1;
@@ -308,8 +302,8 @@ fn a_chat_opens_turn_by_turn() {
         let (task, mut anew) = follow(id);
         anew.until("the chat again", |rows, _| !rows.is_empty())
             .await;
-        assert_eq!(anew.entries[1]["fold"]["kind"], "Turn");
-        assert_eq!(anew.entries[2]["kind"], "folded");
+        assert_eq!(anew.entries[2]["fold"]["kind"], "Run");
+        assert_eq!(anew.entries[3]["kind"], "folded");
         call(&app, &view, &quiet, "agent_unfollow", json!({ "id": id })).await;
         task.await.expect("the follow ends");
 
