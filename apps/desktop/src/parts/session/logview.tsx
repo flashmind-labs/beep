@@ -36,7 +36,8 @@ import { logStale, stoppingNow } from "./open-state.ts";
 import { redrawAgentHints } from "./session-head.tsx";
 import { promptParts } from "../../stores/agents/promptparts-state.ts";
 import { childRow, machineName, startedBy } from "../../stores/agents/nesting-state.ts";
-import { parentSession, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
+import { nativeSessionBrief, parentSession, sessions, sessionsRead } from "../../stores/agents/sessions.ts";
+import { isNativeSession } from "../../stores/agents/native-session-state.ts";
 import { fillAgentPics } from "./images.tsx";
 import { prepareInlineImages } from "./inline-images.ts";
 import { picTile } from "./pic-state.ts";
@@ -107,7 +108,10 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   const why = AG.why ? `Auto picked ${s.machine_name}. ${AG.why}` : null;
   const olderText = olderNote(p, AG.older.stop, AG.older.reading !== null);
   const parent = parentSession(p.session);
-  const crumb: ActivityRow | null = parent ? { kind: "crumb", id: "up", parent: parent.title || "Session", title: s.title || "Session" } : null;
+  const crumbModel = isNativeSession(s.id) && s.model ? modelLabel(knownModels(s.machine_id, s.agent), s.model) : null;
+  const crumb: ActivityRow | null = parent ? { kind: "crumb", id: "up", parent: parent.title || "Session", title: s.title || "Session", model: crumbModel } : null;
+  const briefText = isNativeSession(s.id) && p.earlier === 0 && !p.entries.some(en => en.kind === "user") ? nativeSessionBrief(s) : null;
+  const brief: ActivityRow | null = briefText ? { kind: "brief", id: "brief", text: briefText } : null;
   // Kept while earlier entries remain, empty when idle, so its coming and going moves nothing.
   const olderRow: ActivityRow | null = p.earlier > 0 && AG.older.stop !== "start" ? { kind: "older", id: "older", text: olderText } : null;
   // The log goes in by turns, and only those near the view are drawn.
@@ -118,7 +122,7 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
   // The line at the bottom rides with the last turn: a unit of its own after it stalls the window.
   if (into && last) turns[turns.length - 1] = { ...last, rows: () => [...last.rows(), into] };
   const units = p.entries.length
-    ? [fixed("up", crumb), fixed("older", olderRow), ...(from ? [fixed("continued-from", from)] : []), ...turns] : null;
+    ? [fixed("up", crumb), ...(brief ? [fixed("brief", brief)] : []), fixed("older", olderRow), ...(from ? [fixed("continued-from", from)] : []), ...turns] : null;
   const note: LogShell["note"] = AG.note === "gone" ? { text: "This session is no longer on the machine, or the machine went offline.", tone: "muted" }
     : AG.note && AG.note === AG.readError && AG.link.lost ? { text: AG.note, tone: "muted" }
     : AG.note ? { text: AG.note, tone: "error" }
@@ -365,7 +369,7 @@ function toolData(en: AgentEntry, at: number, pictures: string): ToolActivity | 
   const exit = failed ? exitCode(output) : null;
   const beep = beepCall(title);
   const long = title.includes("\n") || label.length > 80;
-  const parts = rowParts(en.text, live, open);
+  const parts = rowParts(en.text, live, open, AG.page?.session.cwd);
   const inspected = !beep && isCommandCall(en.tool) && (!!en.tool?.name || parts.kind === "command");
   const key = `${AG.open?.machine_id ?? ""}\n${AG.open?.session ?? ""}\n${at}`;
   if (live && !toolStarts.has(key)) {
@@ -751,6 +755,8 @@ interface TurnMemory {
   /// Tool sections opened, by their first entry, and turns opened: a manager's
   /// by its key, a finished one's by `turnMark`.
   opened: Set<number>;
+  /// Running tool sections the reader folded, by their first entry.
+  closed: Set<number>;
   /// The turns drawn open at the last draw because they worked, by their keys.
   live: Set<number>;
   /// The thoughts opened to their text.
@@ -773,7 +779,7 @@ export function turnsOf(session: string) {
     turnMemory.set(session, m);
     return m;
   }
-  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, live: new Set(), opened: new Set(), thoughts: new Set(), runs: new Set(), made: new Set(), work: null };
+  m = { known: new Map(), starts: new Map(), ends: new Map(), running: null, live: new Set(), opened: new Set(), closed: new Set(), thoughts: new Set(), runs: new Set(), made: new Set(), work: null };
   turnMemory.set(session, m);
   while (turnMemory.size > KEPT_TURN_MEMORY) {
     const oldest = turnMemory.keys().next().value;
@@ -935,11 +941,11 @@ export function keepOpen(old: AgentPage) {
       return at;
     };
 
-    for (const set of [AG.all, m.opened, m.runs, m.thoughts, m.made, m.live]) {
+    for (const set of [AG.all, m.opened, m.closed, m.runs, m.thoughts, m.made, m.live]) {
       const held = [...set].filter(key => key < 0 || !gone(key)).map(moved);
       set.clear();
       for (const key of held) set.add(key);
-      if (set === m.opened || set === m.runs) for (const key of held) if (key >= 0) set.add(first(key));
+      if (set === m.opened || set === m.closed || set === m.runs) for (const key of held) if (key >= 0) set.add(first(key));
     }
   };
 }
@@ -1061,8 +1067,8 @@ export function trimLogView(keepSession: string | null) {
 }
 
 function toggleSignature(m: TurnMemory) {
-  if (!m.opened.size && !m.thoughts.size && !m.runs.size && !m.made.size && !AG.steps.size && !AG.opened.size && !AG.all.size) return "";
-  return JSON.stringify([[...m.opened], [...m.thoughts], [...m.runs], [...m.made], [...AG.steps], [...AG.opened], [...AG.all]]);
+  if (!m.opened.size && !m.closed.size && !m.thoughts.size && !m.runs.size && !m.made.size && !AG.steps.size && !AG.opened.size && !AG.all.size) return "";
+  return JSON.stringify([[...m.opened], [...m.closed], [...m.thoughts], [...m.runs], [...m.made], [...AG.steps], [...AG.opened], [...AG.all]]);
 }
 
 /// A tool entry's parts, read once per entry and text; null for other entries.
@@ -1274,9 +1280,18 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const state: TurnState = !running ? "done" : s.status === "asking" ? "waiting" : "working";
     const ms = start == null ? null : running ? Date.now() - start : end == null ? null : end - start;
     const open = works(t);
+    // Active subagents stay at the bottom of a running turn until they finish or the agent replies.
+    const liveSubs = !view && running && !t.answer.length
+      ? t.steps.filter(at => {
+        if (!subCall(entry(at))) return false;
+        const x = subOf(at);
+        return x.working || x.sub.child?.state === "waiting_on_user";
+      })
+      : [];
+    const liveSubSet = liveSubs.length ? new Set(liveSubs) : null;
     // The last tool may need to open on failure inside its progress group.
     const lastStep = t.steps.at(-1);
-    const latestTool = t.steps.findLast(at => entry(at).kind === "tool");
+    const latestTool = t.steps.findLast(at => entry(at).kind === "tool" && !liveSubSet?.has(at));
     const newest = running && lastStep != null && entry(lastStep).kind === "tool" ? lastStep : undefined;
     if (newest != null) newestStep = newest;
     // What the agent thinks or does now, on one dim line, unless the
@@ -1291,9 +1306,22 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     if (!view && !open) return () => [...user(), ...finishedRows(t, find, start, ms)];
     return () => {
       const log = view ? managerRows(p, t, open || m.opened.has(t.key), { ...view, fresh: running ? view.fresh : new Set() }) : null;
-      const work = log ? log.rows : turnSections(p.entries, t, p.earlier).flatMap<TranscriptRow>(section => section.progress
-        ? progressRows(section.ats, latestTool != null && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null, find)
-        : rowsOf(p, section.ats, find ? null : section.ats[0]));
+      const sections = turnSections(p.entries, t, p.earlier).flatMap(section => {
+        const ats = liveSubSet ? section.ats.filter(at => !liveSubSet.has(at)) : section.ats;
+        return ats.length ? [{ progress: section.progress, ats }] : [];
+      });
+      const subRows: TranscriptRow[] = liveSubs.length
+        ? [subActivity(liveSubs), ...liveSubs.flatMap(at => {
+          const names = imageLines(entry(at).text).names;
+          return names.length ? [{ kind: "pictures" as const, id: `sub:${at}`, at: null, folded: false, pictures: names.map(n => entryPic(n)).join("") }] : [];
+        })]
+        : [];
+      const work = log ? log.rows : [
+        ...sections.flatMap<TranscriptRow>(section => section.progress
+          ? progressRows(section.ats, latestTool != null && (running || toolParts(entry(latestTool))?.status === "failed") ? latestTool : null, find, false, true)
+          : rowsOf(p, section.ats, find ? null : section.ats[0])),
+        ...subRows,
+      ];
       const reply = work.findLast(row => row.kind === "reply" && row.text);
       if (reply?.kind === "reply") reply.copy = true;
 
@@ -1320,9 +1348,10 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
 
   /// One line for a run of tools and thoughts, which opens to its calls. The
   /// call at `preview` stays in view under it, as those that still run do. With
-  /// `flat`, a line that would only repeat itself inside shows its calls.
-  function progressRows(ats: number[], preview: number | null, find: boolean, flat = false): TranscriptRow[] {
-    const key = ats[0], opened = m.opened.has(key);
+  /// `flat`, a line that would only repeat itself inside shows its calls. With
+  /// `defaultOpen`, the group starts open unless the reader folded it.
+  function progressRows(ats: number[], preview: number | null, find: boolean, flat = false, defaultOpen = false): TranscriptRow[] {
+    const key = ats[0], opened = defaultOpen ? !m.closed.has(key) : m.opened.has(key);
     const group: Turn = { key, user: null, steps: ats, answer: [] };
     const kept = new Set(keptSteps(p.entries, group, p.earlier, openedSteps()));
     if (preview != null && ats.includes(preview)) kept.add(preview);
@@ -1330,7 +1359,7 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
     const folding = ats.filter(at => !kept.has(at));
     const over = ats.filter(at => !unfinished.includes(at));
     const stats = progressSummary(p.entries, group, p.earlier, over);
-    const head = !stats ? null : turnHeading({ state: "working", start: null, ms: null, stats, line: isMobile() ? null : stepsLine(p.entries, p.earlier, over), turn: key, opened });
+    const head = !stats || !folding.length ? null : turnHeading({ state: "working", start: null, ms: null, stats, line: isMobile() ? null : stepsLine(p.entries, p.earlier, over), turn: key, opened });
     const seen = opened ? [] : folding.flatMap(at => imageLines(entry(at).text).names);
     const pictures = seen.map(n => entryPic(n)).join("");
     const pics: ActivityRow | null = seen.length ? { kind: "pictures", id: String(folding[0]), at: folding[0], folded: true, pictures } : null;

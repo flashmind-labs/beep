@@ -28,5 +28,12 @@
   { "text": "ask_user: Which login?", "kind": "command", "asks": true },
   { "text": "question [completed]", "kind": "command", "asks": true },
   { "text": "ask_question", "kind": "command", "asks": true },
-  { "text": "question [completed]", "name": "Bash", "kind": "command" }
+  { "text": "question [completed]", "name": "Bash", "kind": "command" },
+  { "text": "read_file: /srv/project/src/main.rs [completed]", "kind": "read" },
+  { "text": "edit_file: /srv/project/src/lib.rs [completed]", "kind": "edit" },
+  { "text": "write_to_file: /srv/project/notes.md [in_progress]", "kind": "edit" },
+  { "text": "grep_search: fn main [completed]", "kind": "search" },
+  { "text": "list_dir: /srv/project/src [completed]", "kind": "search" },
+  { "text": "run_command: cargo test [completed]", "kind": "command" },
+  { "text": "web_fetch: https://example.com [completed]", "kind": "web" }
 ]

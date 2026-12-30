@@ -20,7 +20,7 @@ import { onPhone, primaryModifier } from "../../ui/platform.ts";
 import { readError } from "../../stores/agentpane/read-file.ts";
 import { imageLines, parseTool, subagent } from "../../stores/agents/agentlog.ts";
 import { continuedFrom, continuedIn } from "../../stores/agents/continue-state.ts";
-import { nativeSession } from "../../stores/agents/native-session-state.ts";
+import { nativeBrief, nativeSession } from "../../stores/agents/native-session-state.ts";
 import { isOpen, openSession, resumeFollow, setNote } from "./open-state.ts";
 import { agentMessage, sessionBody } from "../../stores/agents/session-frame-state.ts";
 
@@ -42,10 +42,10 @@ function openNative(at: number) {
 
   const { title, status, output } = parseTool(imageLines(entry.text).text);
   const child = subagent(output);
-  const row = child?.session && nativeSession(AG.page.session, child.session, title.split("\n")[0], status);
+  const row = child?.session && nativeSession(AG.page.session, child.session, title.split("\n")[0], status, child.model);
   if (!row) return false;
 
-  keepNativeSession(row, AG.page.session);
+  keepNativeSession(row, AG.page.session, nativeBrief(title, entry.tool));
   openSession(row, { back: AG.back });
   return true;
 }
@@ -137,12 +137,19 @@ export function agentClick(e: MouseEvent) {
   const turn = inLog<HTMLElement>("[data-turn]");
 
   if (turn && AG.open) {
-    const opened = turnsOf(AG.open.session).opened, key = Number(turn.dataset.turn);
+    const m = turnsOf(AG.open.session), key = Number(turn.dataset.turn);
     const collapse = turn.hasAttribute("data-collapse");
+    const wasOpen = collapse || turn.getAttribute("aria-expanded") === "true";
     const heading = () => body?.querySelector<HTMLButtonElement>(`.hd[data-turn="${key}"]`);
     // Bring the heading into view before the shorter turn is virtualized.
     if (collapse) heading()?.scrollIntoView({ block: "nearest" });
-    if (!opened.delete(key) && !collapse) opened.add(key);
+    if (wasOpen) {
+      m.opened.delete(key);
+      if (key >= 0) m.closed.add(key);
+    } else {
+      m.closed.delete(key);
+      m.opened.add(key);
+    }
     drawAgentBody(clickedRow(turn));
 
     if (collapse) {

@@ -31,21 +31,22 @@ function steps(p: AgentPage, kind: StepKind) {
 /// The turns and the runs of tools that hold `ats`, as `opened` keeps them. A
 /// turn that works is open already, and its mark would move with each entry.
 function around(p: AgentPage, m: ReturnType<typeof turnsOf>, ats: number[]) {
-  const wanted = new Set(ats), marks: number[] = [], sections: number[] = [];
+  const wanted = new Set(ats), marks: number[] = [], sections: number[] = [], liveSections: number[] = [];
 
   for (const turn of splitTurns(p.entries, p.earlier)) {
     let holds = false;
+    const live = m.live.has(turn.key);
 
     for (const section of turnSections(p.entries, turn, p.earlier)) {
       if (!section.ats.some(at => wanted.has(at))) continue;
       holds = true;
-      if (section.progress) sections.push(section.ats[0]);
+      if (section.progress) (live ? liveSections : sections).push(section.ats[0]);
     }
 
-    if (holds && !m.live.has(turn.key)) marks.push(turnMark(p.entries, turn, p.earlier));
+    if (holds && !live) marks.push(turnMark(p.entries, turn, p.earlier));
   }
 
-  return { marks, sections };
+  return { marks, sections, liveSections };
 }
 
 /// Opens every loaded step of `kind`: the turns and runs around them, and then,
@@ -56,9 +57,10 @@ function openSteps(kind: StepKind, press: number, again: boolean) {
   if (!o || !p || press !== presses) return;
   const m = turnsOf(o.session);
   const { rows, folds } = steps(p, kind);
-  const { marks, sections } = around(p, m, [...rows, ...folds]);
+  const { marks, sections, liveSections } = around(p, m, [...rows, ...folds]);
   const unread = folds.filter(at => again || opening.get(at)?.kind !== "failed");
   for (const at of [...marks, ...sections]) m.opened.add(at);
+  for (const at of liveSections) m.closed.delete(at);
   for (const at of rows) {
     if (kind === "thought") m.thoughts.add(at);
     else AG.steps.set(at, true);
@@ -77,8 +79,9 @@ function toggleSteps(kind: StepKind) {
   const { rows, folds } = steps(p, kind);
   if (!rows.length && !folds.length) return false;
   const m = turnsOf(o.session);
-  const { marks, sections } = around(p, m, [...rows, ...folds]);
+  const { marks, sections, liveSections } = around(p, m, [...rows, ...folds]);
   const open = [...marks, ...sections].every(at => m.opened.has(at))
+    && liveSections.every(at => !m.closed.has(at))
     && rows.every(at => kind === "thought" ? m.thoughts.has(at) : commandOpen(at))
     && folds.every(at => opening.get(at) !== null);
   const press = ++presses;
@@ -86,6 +89,7 @@ function toggleSteps(kind: StepKind) {
 
   const keep = rowInView();
   for (const at of [...marks, ...sections]) m.opened.delete(at);
+  for (const at of liveSections) { m.opened.delete(at); m.closed.add(at); }
   for (const at of rows) {
     if (kind === "thought") m.thoughts.delete(at);
     else {
@@ -124,8 +128,9 @@ export function toggleLastCommand(press = ++presses): boolean {
 
   if (!open) {
     const m = turnsOf(o.session);
-    const { marks, sections } = around(p, m, [row]);
+    const { marks, sections, liveSections } = around(p, m, [row]);
     for (const at of [...marks, ...sections]) m.opened.add(at);
+    for (const at of liveSections) m.closed.delete(at);
   }
 
   AG.steps.set(row, !open);

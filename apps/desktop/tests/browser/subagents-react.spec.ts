@@ -96,3 +96,36 @@ test("subagent inline summary renders formatted Markdown and keeps empty fallbac
   await expect(paneRes.locator("h2")).toHaveText("Cause");
   await expect(paneRes.locator("strong")).toHaveText("OOM");
 });
+
+test("running native subagent opens with brief and grouped steps, and stays at bottom of parent turn", async ({ page }) => {
+  const parent = exampleSession({ agent: "agy", title: "Parent session", status: "working" as const, question: null, subagents: 1 });
+  const child = { ...parent, id: "subagent:agy:native-brief", title: "Inspect protocol", status: "working", external: true, subagents: 0 };
+  const view = { plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null };
+  await openDesktop(page, false, { agent_views: {
+    [parent.id]: { ...view, session: parent, entries: [
+      { kind: "user", text: "Check the protocol" },
+      {
+        kind: "tool",
+        text: "Inspect protocol [in_progress]\n[steps] 3\n[agent] research\n[session] subagent:agy:native-brief",
+        tool: { name: "invoke_subagent", input: '{"Prompt":"Audit wire fields in crates/proto and report gaps."}', input_truncated: false, result: null, result_truncated: false, omitted: false, call: 1 },
+      },
+      { kind: "tool", text: "read_file: /srv/project/src/lib.rs [completed]" },
+      { kind: "tool", text: "run_command: cargo check [in_progress]" },
+    ] },
+    [child.id]: { ...view, session: child, entries: [
+      { kind: "tool", text: "read_file: /srv/project/crates/proto/src/lib.rs [completed]" },
+      { kind: "tool", text: "read_file: /srv/project/crates/proto/src/wire.rs [completed]" },
+      { kind: "tool", text: "grep_search: MessagePack [in_progress]" },
+    ] },
+  } });
+
+  await page.evaluate(agent => window.__navigation.open({ agent }), parent);
+  // Active subagent renders after the parent's later tool rows while the turn runs.
+  const bodyText = await page.locator("#agbody").innerText();
+  expect(bodyText.indexOf("cargo check")).toBeLessThan(bodyText.indexOf("Inspect protocol"));
+
+  await page.locator(".dsubgrp [data-native]").click();
+  await expect(page.locator(".dbrief")).toContainText("Audit wire fields in crates/proto and report gaps.");
+  await expect(page.locator('button[data-run="0"]')).toContainText("Read 2 files");
+  await expect(page.locator(".dcoderen.tool.running")).toContainText("MessagePack");
+});

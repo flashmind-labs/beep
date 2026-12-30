@@ -92,7 +92,7 @@ test("a row sent without its body reads it once opened, and a running one is fol
   await openExample(page);
   const calls = (command: string) => page.evaluate(name => window.__navigation.calls().filter(call => call.command === name).map(call => call.args), command);
   const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
-  await page.locator('.hd[data-turn="1"]').click();
+  await expect(page.locator('.hd[data-turn="1"]')).toHaveAttribute("aria-expanded", "true");
   await expect(row(1)).toHaveAttribute("aria-expanded", "false");
   await expect(row(1).locator(".out")).toHaveCount(0);
 
@@ -183,7 +183,7 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
   await openExample(page);
   const seen = (name: "follows" | "opens") => page.evaluate(name => Reflect.get(window, name) as unknown[], name);
   const row = (at: number) => page.locator(`.dcoderen.tool[data-at="${at}"]`);
-  await page.locator('.hd[data-turn="1"]').click();
+  await expect(page.locator('.hd[data-turn="1"]')).toHaveAttribute("aria-expanded", "true");
   await row(4).click();
   await expect(row(4)).toContainText("first line of three");
   await row(2).click();
@@ -211,7 +211,7 @@ test("a row that moved reads the chat anew once, then is read where it is now", 
   expect(await seen("follows")).toHaveLength(3);
 
   // A row further back than a follow reaches keeps the page.
-  await page.locator('.hd[data-turn="1"]').click();
+  await expect(page.locator('.hd[data-turn="1"]')).toHaveAttribute("aria-expanded", "true");
   await row(1).click();
   await expect(row(1)).toContainText("Output not found.");
   expect(await seen("follows")).toHaveLength(3);
@@ -457,16 +457,35 @@ test("the view does not jump when a turn opens or ends, or a body arrives, and a
   }
 });
 
-test("a group of steps names the file it edited, and a running step stands for the working line", async ({ page }) => {
+test("a group of steps names the file it edited, groups snake_case tools, trims cwd paths, and collapses on click", async ({ page }) => {
   const entries = [
     { kind: "user", text: "Fix it" },
-    { kind: "tool", text: "Edit: src/login.ts [completed]\n[diff] src/login.ts +2 -1\n-a\n+b\n+c" },
-    { kind: "tool", text: "Bash: npm test [completed]" },
+    { kind: "tool", text: "read_file: /srv/project/src/a.ts [completed]" },
+    { kind: "tool", text: "read_file: /srv/project/src/b.ts [completed]" },
+    { kind: "tool", text: "Edit: /srv/project/src/login.ts [completed]\n[diff] src/login.ts +2 -1\n-a\n+b\n+c" },
+    { kind: "tool", text: "run_command: npm test [completed]" },
     { kind: "tool", text: "Bash: npm run lint [in_progress]" },
   ];
   await openDesktop(page, false, { agent_view: { session: { status: "working" }, entries } });
   await openExample(page, { status: "working" });
-  await expect(page.locator(".dcoderturn.steps")).toContainText("Edited src/login.ts +2 -1, ran 1 command");
+  const head = page.locator('.dcoderturn.steps button.hd[data-turn="1"]');
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(head).toContainText("Edited src/login.ts +2 -1, ran 1 command");
+  // Consecutive snake_case reads group into one operation run; expanding shows cwd-relative paths.
+  const run = page.locator('button[data-run="1"]');
+  await expect(run).toContainText("Read 2 files");
+  await run.click();
+  await expect(page.locator('.dcoderen.tool[data-row="1"] .tt')).toHaveText("src/a.ts");
+  await expect(page.locator('.dcoderen.tool[data-row="3"] .tt')).toHaveText("src/login.ts");
   await expect(page.locator(".dcoderen.tool.running")).toContainText("npm run lint");
   await expect(page.locator(".dlive")).toHaveCount(0);
+
+  // Manual collapse hides the prior steps and clicking again reopens them.
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  await expect(run).toHaveCount(0);
+  await expect(page.locator(".dcoderen.tool.running")).toContainText("npm run lint");
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+  await expect(run).toBeVisible();
 });

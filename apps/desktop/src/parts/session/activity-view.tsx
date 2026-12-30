@@ -58,7 +58,8 @@ export type ActivityRow =
   | { kind: "subagents"; id: string; at: number; heading: string | null; counts: string; rows: SubagentRow[] }
   /// Pictures shown by steps folded away, or by a subagent's call.
   | { kind: "pictures"; id: string; at: number | null; folded: boolean; pictures: string }
-  | { kind: "crumb"; id: string; parent: string; title: string }
+  | { kind: "crumb"; id: string; parent: string; title: string; model?: string | null }
+  | { kind: "brief"; id: string; text: string }
   | { kind: "older"; id: string; text: string }
   /// Where the chat went on from or to under another harness; opens that session when `open`.
   | { kind: "continued"; id: string; way: "from" | "in"; text: string; open: boolean }
@@ -67,7 +68,8 @@ export type ActivityRow =
 export function ActivityView({ row }: { row: ActivityRow }) {
   switch (row.kind) {
     case "note": return <Note row={row} />;
-    case "crumb": return <div className="dcrumb"><button id="agup">{row.parent}</button><span>/</span><b>{row.title}</b><span className="sp" /><Button id="agup2">Open parent<kbd>esc</kbd></Button></div>;
+    case "crumb": return <div className="dcrumb"><button id="agup">{row.parent}</button><span>/</span><b>{row.title}</b>{row.model && <span className="chip">{row.model}</span>}<span className="sp" /><Button id="agup2">Open parent<kbd>esc</kbd></Button></div>;
+    case "brief": return <details className="dbrief"><summary><span className="tag">Brief</span><span className="preview">{row.text}</span><span className="cv"><Icon name="chev" /></span></summary></details>;
     case "continued": return <div className="dcoderen compacted dcontinued">{row.open ? <button data-continued={row.way}>{row.text}</button> : <span>{row.text}</span>}</div>;
     case "older": return <div className="dmuted dolder">{row.text}</div>;
     case "pictures": return row.folded

@@ -205,18 +205,30 @@ export function beepLine(title: string, running = false) {
 const NAMED: Record<string, ToolKind> = {
   beep: "beep",
   bash: "command", shell: "command", exec: "command", run: "command", terminal: "command", execute: "command",
+  run_command: "command", execute_command: "command", command_status: "command", send_command_input: "command",
+  bash_command: "command", shell_command: "command", run_shell: "command",
   edit: "edit", multiedit: "edit", write: "edit", notebookedit: "edit", delete: "edit", move: "edit", create: "edit", patch: "edit",
+  edit_file: "edit", write_file: "edit", write_to_file: "edit", create_file: "edit", delete_file: "edit", move_file: "edit",
+  replace_file_content: "edit", multi_replace_file_content: "edit", apply_patch: "edit", notebook_edit: "edit", patch_file: "edit",
   read: "read", view: "read", cat: "read", open: "read",
+  read_file: "read", view_file: "read", view_file_outline: "read", view_code_item: "read", cat_file: "read", open_file: "read", read_terminal: "read",
   grep: "search", glob: "search", search: "search", find: "search", ls: "search", list: "search", rg: "search",
+  grep_search: "search", find_by_name: "search", list_dir: "search", list_files: "search", glob_files: "search",
+  search_files: "search", file_search: "search", code_search: "search", ripgrep: "search",
   webfetch: "web", websearch: "web", fetch: "web",
+  web_fetch: "web", web_search: "web", read_url_content: "web", search_web: "web", fetch_url: "web",
 };
 
 /// What kind of tool an entry's text names.
 export function toolKind(text: string): ToolKind {
   const title = parseTool(text).title.trim();
   if (mcpCall(title)) return "mcp";
-  const named = /^([A-Za-z]+): /.exec(title);
-  if (named) return NAMED[named[1].toLowerCase()] ?? "other";
+  const named = /^([A-Za-z][A-Za-z_]*): /.exec(title);
+  if (named) {
+    const known = NAMED[named[1].toLowerCase()];
+    if (known) return known;
+    if (!named[1].includes("_")) return "other";
+  }
   if (/^web search\b/i.test(title)) return "web";
   return NAMED[title.split(/\s/)[0].toLowerCase()] ?? "command";
 }
@@ -259,9 +271,25 @@ const VERBS: Record<string, [string, string]> = {
 
 const RANGE = /\s*(?:\((\d+)\s*-\s*(\d+)\)|:(\d+)(?:-(\d+))?)$/;
 
+/// Strips the session working directory prefix from a file target.
+function stripCwd(value: string, cwd?: string | null) {
+  if (!cwd) return value;
+  const base = cwd.replace(/\/+$/, "");
+  if (!base) return value;
+  const prefix = `${base}/`;
+  if (value === base) return ".";
+  if (value.startsWith(prefix)) return value.slice(prefix.length);
+  if (value.startsWith("`") && value.endsWith("`") && value.length > 2) {
+    const inner = value.slice(1, -1);
+    if (inner === base) return "`.`";
+    if (inner.startsWith(prefix)) return `\`${inner.slice(prefix.length)}\``;
+  }
+  return value;
+}
+
 /// A tool entry as the parts of its row. `output` is what it showed;
 /// `whole` keeps every line of the target.
-export function rowParts(text: string, running = false, whole = false): RowParts {
+export function rowParts(text: string, running = false, whole = false, cwd?: string | null): RowParts {
   const { title, status, output } = parseTool(imageLines(text).text);
   const kind = toolKind(text), failed = status === "failed";
   const exit = failed ? exitCode(output, true) : null;
@@ -290,7 +318,9 @@ export function rowParts(text: string, running = false, whole = false): RowParts
     if (r) { detail = detail || `L${r[1] ?? r[3]}${(r[2] ?? r[4]) ? `-${r[2] ?? r[4]}` : ""}`; target = target.slice(0, r.index); }
   }
 
-  return { kind, verb, target: target.trim(), detail, bad: failed };
+  let clean = target.trim();
+  if (kind === "read" || kind === "edit" || kind === "search") clean = stripCwd(clean, cwd);
+  return { kind, verb, target: clean, detail, bad: failed };
 }
 
 /// One file's change as the node words it under an edit: `[diff] path +2
@@ -376,7 +406,7 @@ export function runLabel(kind: ToolKind, n: number) {
 
 /// What the tool acts on, so editing one file twice counts it once.
 function target(text: string) {
-  return parseTool(text).title.trim().replace(/^[A-Za-z]+:? /, "");
+  return parseTool(text).title.trim().replace(/^[A-Za-z][A-Za-z_]*:? /, "");
 }
 
 interface Count { calls: number; files: number; failed: number }
@@ -559,22 +589,25 @@ export function stepLabel(text: string, running = false, whole = false) {
 
   const lines = title.trim().split("\n");
   const line = whole ? title.trim() : lines.length > 1 ? `${lines[0]} …` : lines[0];
-  const named = /^([A-Za-z]+): ([\s\S]*)$/.exec(line);
-  const kind = toolKind(text), what = named ? named[2] : line;
+  const named = /^([A-Za-z][A-Za-z_]*): ([\s\S]*)$/.exec(line);
+  const matched = named && (!named[1].includes("_") || NAMED[named[1].toLowerCase()] !== undefined) ? named : null;
+  const bare = !matched ? /^([A-Za-z]+_[A-Za-z_]*)\s+([\s\S]*)$/.exec(line) : null;
+  const bareKnown = bare && NAMED[bare[1].toLowerCase()] !== undefined ? bare : null;
+  const kind = toolKind(text), what = matched ? matched[2] : bareKnown ? bareKnown[2] : line;
   const verb: Partial<Record<ToolKind, [string, string]>> = {
     command: ["Ran", "Running"], edit: ["Edited", "Editing"], read: ["Read", "Reading"], search: ["Searched", "Searching"], web: ["Fetched", "Fetching"],
   };
   const v = verb[kind];
   // A live title already starts with its verb ("Read src/x.rs"), except a
   // command, which is the command itself.
-  if (!v || (!named && kind !== "command")) return line;
+  if (!v || (!matched && !bareKnown && kind !== "command")) return line;
   return `${v[running ? 1 : 0]} ${what}`;
 }
 
 /// A tool's title without the harness's name for the tool (`exec: `,
 /// `Bash: `).
 export function commandOf(title: string) {
-  return title.trim().replace(/^[A-Za-z]+: /, "");
+  return title.trim().replace(/^[A-Za-z][A-Za-z_]*: /, "");
 }
 
 /// Whether a step's row is open. The reader's choice (`chosen`) stands for as

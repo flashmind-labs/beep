@@ -59,9 +59,9 @@ pattern!(
     r"^mcp(__[A-Za-z0-9_-]+?__|\.[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]"
 );
 pattern!(AGY_MCP, r"^MCP Tool \S");
-pattern!(NAMED, r"^([A-Za-z]+): ");
+pattern!(NAMED, r"^([A-Za-z][A-Za-z_]*): ");
 pattern!(WEB_SEARCH, r"(?i)^web search\b");
-pattern!(TARGET_NAME, r"^[A-Za-z]+:? ");
+pattern!(TARGET_NAME, r"^[A-Za-z][A-Za-z_]*:? ");
 pattern!(STEPS, r"^\[steps\] \d+$");
 pattern!(STEP, r"^\[step (pending|in_progress|completed|failed)\] ");
 pattern!(SENT, r"^\[sent\] \d+ \d+$");
@@ -137,7 +137,13 @@ impl ToolKind {
         }
 
         if let Some(named) = NAMED.captures(title) {
-            return Self::named(&named[1]).unwrap_or(Self::Other);
+            let name = &named[1];
+            if let Some(kind) = Self::named(name) {
+                return kind;
+            }
+            if !name.contains('_') {
+                return Self::Other;
+            }
         }
 
         if WEB_SEARCH.is_match(title) {
@@ -151,12 +157,35 @@ impl ToolKind {
     fn named(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
             "beep" => Self::Beep,
-            "bash" | "shell" | "exec" | "run" | "terminal" | "execute" => Self::Command,
-            "edit" | "multiedit" | "write" | "notebookedit" | "delete" | "move" | "create"
-            | "patch" => Self::Edit,
-            "read" | "view" | "cat" | "open" => Self::Read,
-            "grep" | "glob" | "search" | "find" | "ls" | "list" | "rg" => Self::Search,
-            "webfetch" | "websearch" | "fetch" => Self::Web,
+            "bash" | "shell" | "exec" | "run" | "terminal" | "execute" | "run_command"
+            | "execute_command" | "command_status" | "send_command_input" | "bash_command"
+            | "shell_command" | "run_shell" => Self::Command,
+            "edit"
+            | "multiedit"
+            | "write"
+            | "notebookedit"
+            | "delete"
+            | "move"
+            | "create"
+            | "patch"
+            | "edit_file"
+            | "write_file"
+            | "write_to_file"
+            | "create_file"
+            | "delete_file"
+            | "move_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "apply_patch"
+            | "notebook_edit"
+            | "patch_file" => Self::Edit,
+            "read" | "view" | "cat" | "open" | "read_file" | "view_file" | "view_file_outline"
+            | "view_code_item" | "cat_file" | "open_file" | "read_terminal" => Self::Read,
+            "grep" | "glob" | "search" | "find" | "ls" | "list" | "rg" | "grep_search"
+            | "find_by_name" | "list_dir" | "list_files" | "glob_files" | "search_files"
+            | "file_search" | "code_search" | "ripgrep" => Self::Search,
+            "webfetch" | "websearch" | "fetch" | "web_fetch" | "web_search"
+            | "read_url_content" | "search_web" | "fetch_url" => Self::Web,
             _ => return None,
         })
     }

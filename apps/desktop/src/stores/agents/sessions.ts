@@ -14,6 +14,7 @@ import { moveStore, refreshMoves, takePushedSessions, withoutCopies } from "./mo
 export let sessions: AgentSession[] = [];
 const nativeSessions = new Map<string, AgentSession>();
 const nativeParents = new Map<string, AgentRow>();
+const nativeBriefs = new Map<string, string>();
 
 const same = (a: AgentSession, b: AgentSession) => {
   const x: Record<string, unknown> = { ...a }, y: Record<string, unknown> = { ...b };
@@ -23,9 +24,10 @@ const same = (a: AgentSession, b: AgentSession) => {
 /// Titles that came before the first list, applied when it lands.
 const pendingTitles: Retitled[] = [];
 
-export function keepNativeSession(row: AgentSession, parent?: AgentRow) {
+export function keepNativeSession(row: AgentSession, parent?: AgentRow, brief?: string | null) {
   const key = sessionKey(row);
   const had = nativeSessions.get(key);
+  if (brief) nativeBriefs.set(key, brief);
   if (had && same(had, row) && (!parent || nativeParents.get(key) === parent)) return;
   if (parent) nativeParents.set(key, parent);
   nativeSessions.set(key, row);
@@ -34,12 +36,14 @@ export function keepNativeSession(row: AgentSession, parent?: AgentRow) {
     const oldest = nativeSessions.keys().next().value!;
     nativeSessions.delete(oldest);
     nativeParents.delete(oldest);
+    nativeBriefs.delete(oldest);
   }
 
   show();
 }
 
 export const parentSession = (row: AgentRow) => parentRow(sessions, row) ?? nativeParents.get(sessionKey(row));
+export const nativeSessionBrief = (row: AgentRow) => nativeBriefs.get(sessionKey(row)) ?? null;
 
 let loading: Promise<AgentSession[]> | null = null;
 /// The list the `home` push or a read last gave, before the moves and native rows join it.
