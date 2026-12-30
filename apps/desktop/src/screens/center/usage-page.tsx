@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import { projectRows } from "../../stores/project/projectrows.ts";
 import { agentLabel } from "../../stores/project/projects-state.ts";
-import { chartLines, filterOptions, hasUsage, NO_FILTER, NO_PROJECT, periodPoints, PERIODS, planName, resetName, REST, settleFilter, shares, tightest, windowName, windowUsed, WARN_USED, type PlanLimits, type UsageShare, type UsageSplit, type UsageView } from "../../stores/center/usage-state.ts";
-import { readUsage, usagePage, usageReport, type UsageTab } from "../../stores/center/usage-store.ts";
+import { allHours, cellsIn, chartLines, dailyRows, filterOptions, hasUsage, hourNow, hoursName, NO_FILTER, NO_PROJECT, planName, resetName, REST, settleFilter, shares, spanDays, spanName, tightest, windowName, windowUsed, WARN_USED, type PlanLimits, type UsageShare, type UsageSpan, type UsageSplit, type UsageView } from "../../stores/center/usage-state.ts";
+import { readPeriod, readUsage, usagePage, usagePeriod, usageReport, type UsageTab } from "../../stores/center/usage-store.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { Dropdown } from "../../ui/dropdown.tsx";
 import { money, plural, tokenCount } from "../../ui/format.ts";
-import { harnessMark, PROJECT_COLORS } from "../../ui/icons.tsx";
-import { EmptyPanel } from "../../ui/kit.tsx";
+import { harnessMark, Icon, PROJECT_COLORS } from "../../ui/icons.tsx";
+import { Button, EmptyPanel, IconButton } from "../../ui/kit.tsx";
 import { DollarNote, PlanCards, ProjectTable } from "./usage-view.tsx";
 import { UsageChart } from "./usage-chart.tsx";
 // The Usage page of Settings: what the coding agents used over a period, split by project,
@@ -16,7 +16,7 @@ import { UsageChart } from "./usage-chart.tsx";
 
 const TABS: readonly { id: UsageTab; label: string }[] = [{ id: "usage", label: "Usage" }, { id: "limits", label: "Limits" }];
 const SPLITS: readonly { id: UsageSplit; label: string }[] = [{ id: "project", label: "Project" }, { id: "harness", label: "Harness" }, { id: "model", label: "Model" }];
-const PERIOD_OPTIONS = PERIODS.map(({ key, label }) => ({ id: key, label }));
+const SPANS: readonly { id: UsageSpan; label: string }[] = [{ id: "day", label: "Day" }, { id: "week", label: "Week" }, { id: "month", label: "Month" }];
 /// A plan's estimate smaller than this many dollars is left out.
 const LEAST_ESTIMATE = .5;
 const ALL = "";
@@ -42,7 +42,7 @@ function LimitsTab({ view }: { view: UsageView }) {
 }
 
 /// A colour for each line: a project's own, as its dot shows it, else the chart's, given in the
-/// order of the month's use so a filter never repaints a harness or a model.
+/// order of the period's use so neither a filter nor a zoom repaints a harness or a model.
 function lineColors(lines: UsageShare[], by: UsageSplit, order: readonly string[]) {
   const free = [1, 2, 3, 4, 5].map(n => `var(--chart-${n})`), rows = projectRows() ?? [], colors = new Map<string, string>();
   const wanted = (key: string) => {
@@ -61,21 +61,48 @@ function lineColors(lines: UsageShare[], by: UsageSplit, order: readonly string[
   return (share: UsageShare) => colors.get(share.key) ?? "var(--dim)";
 }
 
+/// The period shown, with the way to those before it, or the hours of it picked in the chart.
+function PeriodPicker({ today }: { today: string }) {
+  const { span, back, zoom } = useStore(usagePage), days = spanDays(span, back, today);
+  const go = (back: number) => usagePage.setState({ back });
+
+  return <div className="us-period">
+    <Segmented label="Period" options={SPANS} value={span} onChange={span => usagePage.setState({ span, back: 0, zoom: null })} />
+    {zoom
+      ? <Button small className="us-zoomed" title={`Show all of ${spanName(span, back, days)}`} onClick={() => usagePage.setState({ zoom: null })}>{hoursName(days, zoom)}<Icon name="close" /></Button>
+      : <>
+        <span className="us-steps">
+          <IconButton look="quiet" small icon="caretLeft" label={`Previous ${span}`} onClick={() => go(back + 1)} />
+          <IconButton look="quiet" small icon="caretRight" label={`Next ${span}`} disabled={back === 0} onClick={() => go(back - 1)} />
+        </span>
+        <b>{spanName(span, back, days)}</b>
+      </>}
+  </div>;
+}
+
 function UsageTabView({ view }: { view: UsageView }) {
-  const { period: key, split, filter: wanted } = useStore(usagePage), [allDays, setAllDays] = useState(false), [allPast, setAllPast] = useState(false);
-  const period = view[key], cells = useMemo(() => period.cells ?? [], [period]);
-  const filter = settleFilter(cells, wanted), { agents, projects } = filterOptions(cells, filter), narrowed = filter.agent !== null || filter.project !== null;
-  const all = shares(cells, split, filter), lines = chartLines(all), order = shares(view.month.cells ?? [], split, NO_FILTER).map(share => share.key);
-  const colorOf = lineColors(lines, split, order), points = periodPoints(key, view.clock);
+  const { span, back, zoom, split, filter: wanted } = useStore(usagePage), { period, error } = useStore(usagePeriod);
+  const [allDays, setAllDays] = useState(false), [allPast, setAllPast] = useState(false);
+  const { first, last } = spanDays(span, back, view.clock.day);
+  // The report changes with every turn of an agent, and the period with it.
+  useEffect(() => { void readPeriod({ first, last }); }, [first, last, view]);
+
+  if (!period) return <><div className="us-bar"><PeriodPicker today={view.clock.day} /></div><EmptyPanel spin={!error} error={!!error} text={error ? `Could not read the usage: ${error}` : "Reading usage…"} /></>;
+
+  // While another period is read, the one before it still shows, whole.
+  const { days, cells: whole } = period, picked = days.first === first && days.last === last ? zoom : null, range = picked ?? allHours(days);
+  const cells = picked ? cellsIn(whole, picked) : whole;
+  const filter = settleFilter(whole, wanted), { agents, projects } = filterOptions(whole, filter), narrowed = filter.agent !== null || filter.project !== null;
+  const all = shares(cells, split, filter), lines = chartLines(all), order = shares(whole, split, NO_FILTER).map(share => share.key);
+  const colorOf = lineColors(lines, split, order);
   const tokens = all.reduce((sum, share) => sum + share.tokens, 0), spend = all.reduce((sum, share) => sum + share.cost_usd, 0), estimate = all.reduce((sum, share) => sum + share.estimate_usd, 0);
-  const ofFilter = (row: { project: string | null; agent: string | null }) => (filter.agent === null || row.agent === filter.agent) && (filter.project === null || row.project === filter.project);
-  const days = (period.daily ?? []).filter(ofFilter), past = (view.historical ?? []).filter(ofFilter);
+  const daily = dailyRows(cells, filter, days);
+  const past = (view.historical ?? []).filter(row => (filter.agent === null || row.agent === filter.agent) && (filter.project === null || row.project === filter.project));
   const splitName = SPLITS.find(option => option.id === split)?.label ?? "";
-  const each = key === "today" ? "Tokens an hour" : "Tokens a day";
 
   return <>
     <div className="us-bar">
-      <Segmented label="Period" options={PERIOD_OPTIONS} value={key} onChange={period => usagePage.setState({ period })} />
+      <PeriodPicker today={view.clock.day} />
       <span className="us-picks">
         {agents.length > 1 && <Dropdown label="Harness" options={[{ id: ALL, label: "All harnesses" }, ...agents.map(id => ({ id, label: agentLabel(id) }))]} value={filter.agent ?? ALL} onChange={agent => usagePage.setState({ filter: { ...filter, agent: agent || null } })} />}
         {projects.length > 1 && <Dropdown label="Project" options={[{ id: ALL, label: "All projects" }, ...projects.map(id => ({ id, label: id }))]} value={filter.project ?? ALL} onChange={project => usagePage.setState({ filter: { ...filter, project: project || null } })} />}
@@ -90,9 +117,8 @@ function UsageTabView({ view }: { view: UsageView }) {
     {all.length === 0
       ? <EmptyPanel text={narrowed ? "Nothing used with this filter." : "Nothing used in this period."} />
       : <>
-        {lines.some(line => line.points.length > 0) && <section><h5>{each}</h5>
-          {lines.length > 1 && <div className="us-legend">{lines.map(line => <span key={line.key}><i style={{ background: colorOf(line) }} />{line.name}</span>)}</div>}
-          <UsageChart lines={lines} points={points} colorOf={colorOf} label={`${each}, by ${splitName.toLowerCase()}`} /></section>}
+        <section>
+          <UsageChart lines={lines} days={days} range={range} now={hourNow(days, view.clock)} colorOf={colorOf} by={splitName.toLowerCase()} onZoom={zoom => usagePage.setState({ zoom })} /></section>
         <section><h5>By {splitName.toLowerCase()}</h5>
           <table className="us-table us-shares" aria-label={`By ${splitName.toLowerCase()}`}>
             <thead><tr><th scope="col">{splitName}</th><th scope="col" className="num">Share</th><th scope="col" className="num">Spend</th><th scope="col" className="num">Tokens</th></tr></thead>
@@ -106,7 +132,7 @@ function UsageTabView({ view }: { view: UsageView }) {
           </table>
           {(spend > 0 || estimate >= LEAST_ESTIMATE) && <DollarNote />}</section>
       </>}
-    {days.length > 0 && <section><ProjectTable rows={days} expanded={allDays} toggle={() => setAllDays(!allDays)} /></section>}
+    {daily.length > 0 && <section><ProjectTable rows={daily} expanded={allDays} toggle={() => setAllDays(!allDays)} /></section>}
     {past.length > 0 && <section><ProjectTable rows={past} historical expanded={allPast} toggle={() => setAllPast(!allPast)} /></section>}
   </>;
 }

@@ -518,6 +518,7 @@ commands! {
     palette::lists::center_palette_index(app, cache),
     palette::lists::center_palette_refresh(app) async,
     usage::usage_get(fleet, voice, refresh) async,
+    usage::usage_period(fleet, first, last) async,
     plugins::command::plugins_placements(app),
     plugins::command::plugins_publish(app, update),
     plugins::command::plugins_instances(app, view, batch),

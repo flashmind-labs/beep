@@ -57,9 +57,19 @@ export interface SpendCell {
   subscription: boolean;
   cost_usd: number;
   tokens: number;
-  /// The tokens of each hour of today, or of each day of a longer period, to the last that used
-  /// any; missing in a report an older version kept.
-  series?: number[];
+}
+
+/// What a cell spent in one hour.
+export interface SpendHour {
+  /// Hours from the first midnight of the period, 24 to every day.
+  at: number;
+  tokens: number;
+  cost_usd: number;
+}
+
+/// A cell of a period read with its hours.
+export interface HourlyCell extends SpendCell {
+  hours: SpendHour[];
 }
 
 /// What was spent in one period, by project and by harness.
@@ -374,8 +384,8 @@ export interface UsageShare {
   cost_usd: number;
   /// What the use a plan covered would cost on the API, in no total.
   estimate_usd: number;
-  /// The tokens of each point of the period, as `SpendCell.series`.
-  points: number[];
+  /// The tokens of each hour that used any, by `SpendHour.at`.
+  hours: Map<number, number>;
 }
 
 /// The key of the use outside every listed project.
@@ -389,23 +399,23 @@ function shareOf(cell: SpendCell, by: UsageSplit): Pick<UsageShare, "key" | "nam
   }
 }
 
-function addPoints(into: number[], points: readonly number[]) {
-  points.forEach((tokens, at) => { into[at] = (into[at] ?? 0) + tokens; });
+function addHours(into: Map<number, number>, hours: Iterable<readonly [number, number]>) {
+  for (const [at, tokens] of hours) into.set(at, (into.get(at) ?? 0) + tokens);
 }
 
 /// The cells that pass `filter`, added up by project, harness or model, the most tokens first.
-export function shares(cells: SpendCell[], by: UsageSplit, filter: UsageFilter): UsageShare[] {
+export function shares(cells: HourlyCell[], by: UsageSplit, filter: UsageFilter): UsageShare[] {
   const found = new Map<string, UsageShare>();
 
   for (const cell of cells) {
     if (!passes(cell, filter)) continue;
 
     const { key, name } = shareOf(cell, by);
-    const share = found.get(key) ?? { key, name, tokens: 0, cost_usd: 0, estimate_usd: 0, points: [] };
+    const share = found.get(key) ?? { key, name, tokens: 0, cost_usd: 0, estimate_usd: 0, hours: new Map() };
     share.tokens += cell.tokens;
     if (cell.subscription) share.estimate_usd += cell.cost_usd;
     else share.cost_usd += cell.cost_usd;
-    addPoints(share.points, cell.series ?? []);
+    addHours(share.hours, cell.hours.map(hour => [hour.at, hour.tokens]));
     found.set(key, share);
   }
 
@@ -420,30 +430,128 @@ export const REST = "rest";
 export function chartLines(all: UsageShare[]): UsageShare[] {
   if (all.length <= CHART_LINES + 1) return all;
 
-  const rest = all.slice(CHART_LINES), points: number[] = [];
-  for (const share of rest) addPoints(points, share.points);
+  const rest = all.slice(CHART_LINES), hours = new Map<number, number>();
+  for (const share of rest) addHours(hours, share.hours);
   const sum = (of: (share: UsageShare) => number) => rest.reduce((total, share) => total + of(share), 0);
-  return [...all.slice(0, CHART_LINES), { key: REST, name: `${rest.length} more`, points, tokens: sum(s => s.tokens), cost_usd: sum(s => s.cost_usd), estimate_usd: sum(s => s.estimate_usd) }];
+  return [...all.slice(0, CHART_LINES), { key: REST, name: `${rest.length} more`, hours, tokens: sum(s => s.tokens), cost_usd: sum(s => s.cost_usd), estimate_usd: sum(s => s.estimate_usd) }];
 }
 
-/// The points along a period: a label for each, and the one now is in.
-export interface Points { labels: string[]; now: number }
+/// How long a period of the Usage page is.
+export type UsageSpan = "day" | "week" | "month";
 
-/// The hours of today, the days of this week from Monday, or the days of this month.
-export function periodPoints(period: PeriodKey, clock: UsageView["clock"]): Points {
-  const label = (options: Intl.DateTimeFormatOptions, count: number, date: (i: number) => Date) => {
-    const format = new Intl.DateTimeFormat(undefined, options);
-    return Array.from({ length: count }, (_, i) => format.format(date(i)));
-  };
-  const [year, monthOfYear, day] = clock.day.split("-").map(Number), month = monthOfYear - 1;
-  switch (period) {
-    case "today": return { labels: label({ hour: "numeric" }, 24, i => new Date(year, month, day, i)), now: clock.hour };
-    case "week": {
-      const now = (new Date(year, month, day).getDay() + 6) % 7;
-      return { labels: label({ weekday: "short" }, 7, i => new Date(year, month, day - now + i)), now };
+/// The first and the last day of a period, such as "2026-01-15".
+export interface UsageDays { first: string; last: string }
+
+/// Hours of a period, `from` counted and `to` not, as `SpendHour.at` counts them.
+export interface HourRange { from: number; to: number }
+
+// Days and hours are the calendar's of the computer that split them, which can be in another time
+// zone: they are worked out in UTC, where every day has 24 hours.
+const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
+const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/// The days of the period `back` periods before the one `today` is in; a week starts on Monday.
+export function spanDays(span: UsageSpan, back: number, today: string): UsageDays {
+  const now = dayStart(today), date = new Date(now);
+  switch (span) {
+    case "day": {
+      const day = dayOf(now - back * DAY_MS);
+      return { first: day, last: day };
     }
-    case "month": return { labels: label({ month: "short", day: "numeric" }, new Date(year, month + 1, 0).getDate(), i => new Date(year, month, i + 1)), now: day - 1 };
+    case "week": {
+      const monday = now - ((date.getUTCDay() + 6) % 7 + 7 * back) * DAY_MS;
+      return { first: dayOf(monday), last: dayOf(monday + 6 * DAY_MS) };
+    }
+    case "month": {
+      const month = (by: number, day: number) => dayOf(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - back + by, day));
+      return { first: month(0, 1), last: month(1, 0) };
+    }
   }
+}
+
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+const monthFormat = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+const hourFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", timeZone: "UTC" });
+
+/// "Today", "Last week", "Dec 8 to Dec 14" or "October 2026".
+export function spanName(span: UsageSpan, back: number, { first, last }: UsageDays) {
+  if (span === "day") return back === 0 ? "Today" : back === 1 ? "Yesterday" : weekdayFormat.format(dayStart(first));
+  if (back < 2) return `${back ? "Last" : "This"} ${span}`;
+  return span === "week" ? `${dayFormat.format(dayStart(first))} to ${dayFormat.format(dayStart(last))}` : monthFormat.format(dayStart(first));
+}
+
+/// Every hour of `days`.
+export function allHours({ first, last }: UsageDays): HourRange {
+  return { from: 0, to: (dayStart(last) - dayStart(first)) / HOUR_MS + 24 };
+}
+
+/// The hour now is in, counted from the first of `days`; past their end for days gone by.
+export function hourNow({ first }: UsageDays, clock: UsageView["clock"]) {
+  return (dayStart(clock.day) - dayStart(first)) / HOUR_MS + clock.hour;
+}
+
+/// "Wed, Mar 4", "Wed, Mar 4, 6 AM to 12 PM", or "Mar 4, 6 PM to Mar 6, 6 AM".
+export function hoursName({ first }: UsageDays, { from, to }: HourRange) {
+  const start = dayStart(first) + from * HOUR_MS, end = dayStart(first) + to * HOUR_MS, lastDay = dayFormat.format(end - HOUR_MS);
+  const oneDay = dayOf(start) === dayOf(end - HOUR_MS), day = (oneDay ? weekdayFormat : dayFormat).format(start);
+  if (from % 24 === 0 && to % 24 === 0) return oneDay ? day : `${day} to ${lastDay}`;
+  const hour = `${day}, ${hourFormat.format(start)}`;
+  if (to - from === 1) return hour;
+  return `${hour} to ${oneDay ? "" : `${dayFormat.format(end)}, `}${hourFormat.format(end)}`;
+}
+
+/// What a tick of the axis says: the day at midnight, else the hour.
+export function tickName({ first }: UsageDays, at: number) {
+  return (at % 24 === 0 ? dayFormat : hourFormat).format(dayStart(first) + at * HOUR_MS);
+}
+
+/// The hours one point can cover. Each divides the next, so points stay on the same edges as the
+/// chart zooms in.
+const POINT_HOURS = [1, 3, 6, 12, 24];
+
+/// The hours a point covers for `hours` of them to fit in `most` points.
+export function pointHours(hours: number, most: number) {
+  return POINT_HOURS.find(size => hours / size <= most) ?? 24;
+}
+
+/// The tokens of each point of `range`, `size` hours to a point.
+export function pointsOf(share: UsageShare, { from, to }: HourRange, size: number) {
+  const points = Array.from({ length: Math.ceil((to - from) / size) }, () => 0);
+  for (const [at, tokens] of share.hours) if (at >= from && at < to) points[Math.floor((at - from) / size)] += tokens;
+  return points;
+}
+
+/// "Tokens an hour", "Tokens every 6 hours" or "Tokens a day".
+export const pointName = (size: number) => size === 1 ? "Tokens an hour" : size === 24 ? "Tokens a day" : `Tokens every ${size} hours`;
+
+/// What `cells` spent in `range` alone.
+export function cellsIn(cells: HourlyCell[], { from, to }: HourRange): HourlyCell[] {
+  return cells.flatMap(cell => {
+    const hours = cell.hours.filter(hour => hour.at >= from && hour.at < to);
+    if (!hours.length) return [];
+    return [{ ...cell, hours, tokens: hours.reduce((sum, hour) => sum + hour.tokens, 0), cost_usd: hours.reduce((sum, hour) => sum + hour.cost_usd, 0) }];
+  });
+}
+
+/// What each project spent on each day, the newest day first, then the most tokens.
+export function dailyRows(cells: HourlyCell[], filter: UsageFilter, { first }: UsageDays): UsageTableRow[] {
+  const rows = new Map<string, UsageTableRow>();
+
+  for (const cell of cells) {
+    if (!passes(cell, filter)) continue;
+
+    for (const hour of cell.hours) {
+      const day = dayOf(dayStart(first) + hour.at * HOUR_MS), key = `${day} ${cell.project ?? NO_PROJECT}`;
+      const row = rows.get(key) ?? { first: day, last: day, project: cell.project, agent: null, tokens: 0, cost_usd: 0 };
+      row.tokens += hour.tokens;
+      if (!cell.subscription) row.cost_usd += hour.cost_usd;
+      rows.set(key, row);
+    }
+  }
+
+  return [...rows.values()].sort((a, b) => (b.first ?? "").localeCompare(a.first ?? "") || b.tokens - a.tokens);
 }
 
 /// The plan window closest to its limit, of every plan.

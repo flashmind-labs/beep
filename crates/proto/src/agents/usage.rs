@@ -62,9 +62,6 @@ wire_structs! {
         pub month: SpendPeriod,
         #[serde(default)]
         pub historical: Vec<UsageTableRow>,
-        /// The local day it was made on, such as `2026-01-15`; `None` from an older version.
-        #[serde(default)]
-        pub day: Option<String>,
     }
 
     /// What coding agents spent over one period, metered use apart from use a
@@ -101,10 +98,17 @@ wire_structs! {
         pub subscription: bool,
         pub cost_usd: f64,
         pub tokens: u64,
-        /// The tokens of each hour of today, or of each day of a longer period, from its start in
-        /// local time to the last that used any.
+        /// The hours that used any, in order.
         #[serde(default)]
-        pub series: Vec<u64>,
+        pub hours: Vec<SpendHour>,
+    }
+
+    /// What a cell spent in one hour of its period.
+    pub struct SpendHour {
+        /// Hours from the period's first midnight on the local clock, 24 to every day.
+        pub at: u32,
+        pub tokens: u64,
+        pub cost_usd: f64,
     }
 
     /// A daily project total or an undated session balance with known local dates.

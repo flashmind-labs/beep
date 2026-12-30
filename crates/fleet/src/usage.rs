@@ -1,239 +1,56 @@
 //! What the coding agents cost and how much of their plans is left, summed over every machine.
-//! Each online node reports what its agents' own logs say (`agents/1`, `FollowUsage`): the
-//! desktop reads that once per call and adds it up. A node says all it has, then each change; it
-//! has no end marker, so a read ends when the node has been quiet for [`SETTLE`]. A node reads
-//! its plans beside the stream, and Claude Code can take most of half a minute to start: a
-//! stream still owing a plan is kept as a [`PlanFollow`] until the node sends it.
+//! Each online node reports what its agents' own logs say (`agents/1`, `FollowUsage`) on a stream
+//! kept open while a window shows usage; what it says goes in the [`UsageStore`], which the
+//! reports are read from.
 
 use crate::{
     alerts::{each_machine, relinked},
-    desk::Desk,
     error::{FleetError, Result},
     machines::Machines,
-    usage_cache::{PlanFollow, Replies, Said, Session, UsageCache, absorb, plan_limits},
+    usage_store::{Ran, Spent, UsageStore},
 };
 use beep_mesh::{Mesh, MeshError, RETRY};
 use beep_projects::imports::records::{ImportRow, imported_project_of};
 use beep_proto::{
     AccountName, AgentSlug, AgentTokens, HarnessBill, ModelId, ModelSpend, PlanLimits, ProjectBill,
-    SpendCell, SpendPeriod, SpendReport, UsageTableRow,
-    node::{
-        agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
-        usage::HourSpend,
-    },
+    SpendCell, SpendHour, SpendPeriod, SpendReport, UsageTableRow,
+    node::agent::{SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
     watched,
 };
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
-use futures::{StreamExt, future::join_all};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Timelike};
 use iroh::EndpointId;
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
+    ops::RangeInclusive,
     sync::Arc,
     time::Duration,
 };
 use tokio::{
     select,
     sync::{Notify, watch},
-    time::{Instant, timeout},
+    time::Instant,
 };
 
 /// How long a usage stream stays open before a subsequent error logs again.
 const HELD: Duration = Duration::from_secs(30);
+/// The most days one period covers: a year and a bit.
+const MAX_DAYS: i64 = 400;
 
-/// Upper bound on listening to a trickling node in one pass before continuing in the background.
-const MAX_LISTEN: Duration = Duration::from_secs(6);
-/// Minimum bound on listening to a node in one pass.
-const MIN_LISTEN: Duration = Duration::from_secs(2);
-/// Minimum connect/open deadline for a usage stream on one node.
-const MIN_OPEN: Duration = Duration::from_millis(1200);
-/// The agents whose plans a node reads.
-const PLAN_AGENTS: [AgentSlug; 2] = [AgentSlug::CLAUDE, AgentSlug::CODEX];
-
-struct Row<'a> {
-    /// The imported project the session ran in; none for any other folder.
+/// What one session spent in one hour, in the imported project it ran in; none for any other
+/// folder.
+struct Row {
     project: Option<String>,
-    agent: &'a AgentSlug,
-    hour: &'a HourSpend,
-}
-
-impl Desk {
-    /// How long a node is waited on after it was last heard from.
-    pub fn settle(mut self, quiet: Duration) -> Self {
-        self.settle = quiet;
-        self
-    }
-
-    #[tracing::instrument(skip_all, fields(peer = %machine.fmt_short()))]
-    async fn listen(&self, machine: EndpointId, name: String, said: &mut Said) {
-        let open_limit = self.settle.max(MIN_OPEN);
-        let Ok(Ok(client)) = timeout(open_limit, self.machines.client(machine)).await else {
-            self.hosts
-                .usage
-                .merge_and_fill(machine, false, Vec::new(), HashMap::new(), said);
-            return;
-        };
-        let opened = Instant::now();
-        let request = SessionsRequest::FollowUsage { history: true };
-        let Ok(Ok(replies)) = timeout(
-            open_limit,
-            client.follow::<_, SessionsReply>(SESSIONS_PROTOCOL, &request),
-        )
-        .await
-        else {
-            self.hosts
-                .usage
-                .merge_and_fill(machine, false, Vec::new(), HashMap::new(), said);
-            return;
-        };
-        let mut replies: Replies = Box::pin(replies);
-        let quiet = self.settle;
-        let listen_limit = (self.settle * 4).clamp(MIN_LISTEN, MAX_LISTEN);
-        let mut open = true;
-        let mut heard: BTreeSet<AgentSlug> = BTreeSet::new();
-        let mut machine_plans = Vec::new();
-        let mut machine_sessions = HashMap::new();
-        let listened = timeout(listen_limit, async {
-            loop {
-                let reply = match timeout(quiet, replies.next()).await {
-                    Ok(Some(Ok(reply))) => reply,
-                    Ok(_) => {
-                        open = false;
-                        return;
-                    }
-                    // Quiet: what it had is said.
-                    Err(_) => return,
-                };
-
-                match reply {
-                    SessionsReply::PlanUsage { usage } => {
-                        heard.insert(usage.agent.clone());
-                        machine_plans.push((name.clone(), usage));
-                    }
-                    SessionsReply::SessionSpend { usage } => {
-                        let key = (machine, usage.agent.clone(), usage.session.clone());
-                        absorb(
-                            machine_sessions.entry(key).or_insert_with(|| Session {
-                                cwd: usage.cwd.clone(),
-                                hours: BTreeMap::new(),
-                                historical: Vec::new(),
-                            }),
-                            usage,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        })
-        .await;
-
-        let complete = listened.is_ok() && open;
-        self.hosts
-            .usage
-            .merge_and_fill(machine, complete, machine_plans, machine_sessions, said);
-
-        if !open {
-            return;
-        }
-        // The agents the machine said it has, or both when it has not said.
-        let env = self.machines.last_env(machine);
-        let runs = |agent: &AgentSlug| {
-            env.as_ref()
-                .is_none_or(|env| env.tools.iter().any(|tool| tool.name == agent.as_ref()))
-        };
-        let waiting: BTreeSet<AgentSlug> = PLAN_AGENTS
-            .into_iter()
-            .filter(|agent| runs(agent) && !heard.contains(agent))
-            .collect();
-        let incomplete_history = listened.is_err();
-        if !waiting.is_empty() || incomplete_history {
-            said.follows.push(PlanFollow {
-                machine,
-                name,
-                replies,
-                waiting,
-                incomplete_history,
-                settle: quiet,
-                usage: self.hosts.usage.clone(),
-                opened,
-            });
-        }
-    }
-
-    async fn said(&self) -> Said {
-        let listens = self
-            .mesh
-            .code_hosts()
-            .into_iter()
-            .filter(|status| status.online)
-            .map(|status| async move {
-                let mut said = Said::default();
-                self.listen(status.device.id, status.device.name, &mut said)
-                    .await;
-                said
-            });
-        let mut all = Said::default();
-
-        for said in join_all(listens).await {
-            all.plans.extend(said.plans);
-            all.sessions.extend(said.sessions);
-            all.follows.extend(said.follows);
-        }
-
-        all
-    }
-
-    pub async fn spend(&self) -> Result<SpendReport> {
-        Ok(self.spend_and_follow().await?.0)
-    }
-
-    /// [`Desk::spend`], with the streams of the machines that still owe a plan or history tail.
-    pub(crate) async fn spend_and_follow(&self) -> Result<(SpendReport, Vec<PlanFollow>)> {
-        let mut said = self.said().await;
-        let follows = std::mem::take(&mut said.follows);
-        Ok((self.report_from_said(&said), follows))
-    }
-
-    /// Rebuilds the spend report from cached per-machine state after a slow stream finishes
-    /// delivering its remaining `SessionSpend` entries in the background.
-    pub(crate) fn spend_from_cache(&self) -> SpendReport {
-        let online: BTreeSet<EndpointId> = self
-            .mesh
-            .code_hosts()
-            .into_iter()
-            .filter(|status| status.online)
-            .map(|status| status.device.id)
-            .collect();
-        let said = self.hosts.usage.snapshot(&online);
-        self.report_from_said(&said)
-    }
-
-    fn report_from_said(&self, said: &Said) -> SpendReport {
-        let imports = self.import_rows();
-        let (today, week, month) = periods(Local::now().date_naive());
-        let rows = |from: NaiveDate| rows_since(said, &imports, start(from));
-        SpendReport {
-            limits: freshest(
-                said.plans
-                    .iter()
-                    .filter_map(|(machine, plan)| plan_limits(machine, plan)),
-            ),
-            today: bill(&rows(today), Buckets::Hours),
-            week: bill(&rows(week), Buckets::DaysFrom(week)),
-            month: bill(&rows(month), Buckets::DaysFrom(month)),
-            historical: historical_rows(said, &imports),
-            day: Some(today.to_string()),
-        }
-    }
+    spent: Spent,
 }
 
 /// Keeps one `FollowUsage` stream open to every online code host of `mesh`, absorbing every
-/// `PlanUsage` and `SessionSpend` into `cache` and waking `dirty` whenever new data arrives.
+/// `PlanUsage` and `SessionSpend` into `store` and waking `dirty` whenever new data arrives.
 /// Bumping `refresh` sends `RefreshPlanUsage` on every open stream.
 pub(crate) async fn follow_mesh(
     machines: Arc<Machines>,
     mesh: Mesh,
-    cache: Arc<UsageCache>,
+    store: Arc<UsageStore>,
     dirty: Arc<Notify>,
     refresh: watch::Receiver<u64>,
 ) {
@@ -242,7 +59,7 @@ pub(crate) async fn follow_mesh(
             machines.clone(),
             mesh.clone(),
             id,
-            cache.clone(),
+            store.clone(),
             dirty.clone(),
             refresh.clone(),
         ))
@@ -255,7 +72,7 @@ async fn follow_machine(
     machines: Arc<Machines>,
     mesh: Mesh,
     id: EndpointId,
-    cache: Arc<UsageCache>,
+    store: Arc<UsageStore>,
     dirty: Arc<Notify>,
     mut refresh: watch::Receiver<u64>,
 ) {
@@ -270,7 +87,7 @@ async fn follow_machine(
             &machines,
             &mesh,
             id,
-            &cache,
+            &store,
             &dirty,
             &mut refresh,
             &mut replied,
@@ -300,7 +117,7 @@ async fn stream_machine(
     machines: &Machines,
     mesh: &Mesh,
     id: EndpointId,
-    cache: &UsageCache,
+    store: &Arc<UsageStore>,
     dirty: &Notify,
     refresh: &mut watch::Receiver<u64>,
     replied: &mut bool,
@@ -310,9 +127,13 @@ async fn stream_machine(
         .open(SESSIONS_PROTOCOL)
         .await
         .map_err(FleetError::from)?;
-    tx.send(&SessionsRequest::FollowUsage { history: true })
-        .await
-        .map_err(MeshError::Link)?;
+    let after = store.run(move |store| store.cursor(id)).await?;
+    tx.send(&SessionsRequest::FollowUsage {
+        history: true,
+        after: Some(after),
+    })
+    .await
+    .map_err(MeshError::Link)?;
     // Mark current refresh generation seen; any bump from here on asks the node to reread plans.
     watched::read_and_update(refresh, |_| ());
 
@@ -335,12 +156,18 @@ async fn stream_machine(
 
                 match reply {
                     SessionsReply::PlanUsage { usage } => {
-                        cache.absorb_plan(id, mesh.name_of(id), usage);
-                        dirty.notify_one();
+                        let machine = mesh.name_of(id);
+
+                        if store.run(move |store| store.hear(&machine, &usage)).await? {
+                            dirty.notify_one();
+                        }
                     }
-                    SessionsReply::SessionSpend { usage } => {
-                        cache.absorb_session(id, usage);
-                        dirty.notify_one();
+                    SessionsReply::SessionSpend { usage, at } => {
+                        let absorb = move |store: &UsageStore| store.absorb(id, &usage, at.as_ref());
+
+                        if store.run(absorb).await? {
+                            dirty.notify_one();
+                        }
                     }
                     _ => {}
                 }
@@ -349,25 +176,43 @@ async fn stream_machine(
     }
 }
 
-/// `report` without the periods that ended since it was made: one held over midnight, or from the
-/// last run, would show yesterday's use as today's.
-pub fn current_spend(mut report: SpendReport) -> SpendReport {
-    let Some(made) = report.day.as_deref().and_then(|day| day.parse().ok()) else {
-        return report;
+/// What the agents spent today, this week and this month, and what they spent at no known time.
+/// It reads the store: call it off the async workers.
+pub(crate) fn report(store: &UsageStore, imports: &[ImportRow]) -> Result<SpendReport> {
+    let (today, week, month) = periods(Local::now().date_naive());
+    let rows = rows_of(store, imports, week.min(month)..=today)?;
+    let since = |first: NaiveDate| {
+        let from = start(first);
+        let rows: Vec<&Row> = rows
+            .iter()
+            .filter(|row| signed(row.spent.hour) >= from)
+            .collect();
+        bill(&rows, None)
     };
-    let (then, now) = (periods(made), periods(Local::now().date_naive()));
+    Ok(SpendReport {
+        limits: store.limits()?,
+        today: since(today),
+        week: since(week),
+        month: since(month),
+        historical: historical_rows(store, imports)?,
+    })
+}
 
-    if then.0 != now.0 {
-        report.today = SpendPeriod::default();
-    }
-    if then.1 != now.1 {
-        report.week = SpendPeriod::default();
-    }
-    if then.2 != now.2 {
-        report.month = SpendPeriod::default();
+/// What the agents spent on `days`, with the hours of each cell. It reads the store: call it off
+/// the async workers.
+pub(crate) fn period(
+    store: &UsageStore,
+    imports: &[ImportRow],
+    days: RangeInclusive<NaiveDate>,
+) -> Result<SpendPeriod> {
+    let first = *days.start();
+
+    if days.is_empty() || (*days.end() - first).num_days() >= MAX_DAYS {
+        return Err(FleetError::refused("Pick a period of up to 400 days."));
     }
 
-    report
+    let rows = rows_of(store, imports, days)?;
+    Ok(bill(&rows.iter().collect::<Vec<_>>(), Some(first)))
 }
 
 /// The first days of `today`, its week (Monday) and its month.
@@ -385,24 +230,51 @@ fn start(day: NaiveDate) -> i64 {
     )
 }
 
-/// The hours of every session from `from` on, each with the imported project it ran in.
-fn rows_since<'a>(said: &'a Said, imports: &[ImportRow], from: i64) -> Vec<Row<'a>> {
-    let from = u64::try_from(from).unwrap_or(0);
-    said.sessions
-        .iter()
-        .flat_map(|((machine, agent, _), session)| {
-            let project = imported_project_of(machine, &session.cwd, imports);
-            session
-                .hours
-                .values()
-                .filter(move |hour| hour.hour >= from)
-                .map(move |hour| Row {
-                    project: project.clone(),
-                    agent,
-                    hour,
-                })
+fn signed(at: u64) -> i64 {
+    i64::try_from(at).unwrap_or(i64::MAX)
+}
+
+/// The imported project of each folder a session ran in, looked up once.
+struct Projects<'a> {
+    imports: &'a [ImportRow],
+    known: HashMap<(EndpointId, String), Option<String>>,
+}
+
+impl<'a> Projects<'a> {
+    fn of(imports: &'a [ImportRow]) -> Self {
+        Self {
+            imports,
+            known: HashMap::new(),
+        }
+    }
+
+    fn find(&mut self, ran: &Ran) -> Option<String> {
+        self.known
+            .entry((ran.machine, ran.cwd.clone()))
+            .or_insert_with(|| imported_project_of(&ran.machine, &ran.cwd, self.imports))
+            .clone()
+    }
+}
+
+/// What every session spent on `days`, hour by hour.
+fn rows_of(
+    store: &UsageStore,
+    imports: &[ImportRow],
+    days: RangeInclusive<NaiveDate>,
+) -> Result<Vec<Row>> {
+    let mut projects = Projects::of(imports);
+    let until = days
+        .end()
+        .checked_add_days(Days::new(1))
+        .map_or(i64::MAX, start);
+    let spent = store.spent(start(*days.start()), until)?;
+    Ok(spent
+        .into_iter()
+        .map(|spent| Row {
+            project: projects.find(&spent.session),
+            spent,
         })
-        .collect()
+        .collect())
 }
 
 fn local_time(at: u64) -> Option<DateTime<Local>> {
@@ -413,47 +285,33 @@ fn local_date(at: u64) -> Option<NaiveDate> {
     local_time(at).map(|time| time.date_naive())
 }
 
-/// How a period splits into the points of a cell's series.
-#[derive(Clone, Copy)]
-enum Buckets {
-    Hours,
-    /// By day, from the period's first.
-    DaysFrom(NaiveDate),
+/// Where the hour at `at` is in a period from `first`: 24 to each day, so a day the clock changes
+/// on moves no later one.
+fn hour_of(first: NaiveDate, at: u64) -> Option<u32> {
+    let time = local_time(at)?;
+    let days = u32::try_from((time.date_naive() - first).num_days()).ok()?;
+    Some(days * 24 + time.hour())
 }
 
-impl Buckets {
-    /// The point the hour at `at` counts in.
-    fn index(self, at: u64) -> Option<usize> {
-        let time = local_time(at)?;
-        match self {
-            Self::Hours => usize::try_from(time.hour()).ok(),
-            Self::DaysFrom(first) => usize::try_from((time.date_naive() - first).num_days()).ok(),
-        }
-    }
-}
-
-fn historical_rows(said: &Said, imports: &[ImportRow]) -> Vec<UsageTableRow> {
-    let mut rows = Vec::new();
-    for ((machine, agent, _), session) in &said.sessions {
-        let project = imported_project_of(machine, &session.cwd, imports);
-        for usage in &session.historical {
-            rows.push(UsageTableRow {
-                first: usage
-                    .first
-                    .and_then(local_date)
-                    .map(|date| date.to_string()),
-                last: usage.last.and_then(local_date).map(|date| date.to_string()),
-                project: project.clone(),
-                agent: Some(agent.clone()),
-                cost_usd: if usage.billing.on_subscription(agent) {
-                    0.0
-                } else {
-                    usage.cost_usd
-                },
-                tokens: usage.tokens,
-            });
-        }
-    }
+fn historical_rows(store: &UsageStore, imports: &[ImportRow]) -> Result<Vec<UsageTableRow>> {
+    let mut projects = Projects::of(imports);
+    let date = |at: Option<u64>| at.and_then(local_date).map(|date| date.to_string());
+    let mut rows: Vec<UsageTableRow> = store
+        .undated()?
+        .into_iter()
+        .map(|(ran, usage)| UsageTableRow {
+            first: date(usage.first),
+            last: date(usage.last),
+            project: projects.find(&ran),
+            cost_usd: if usage.billing.on_subscription(&ran.agent) {
+                0.0
+            } else {
+                usage.cost_usd
+            },
+            tokens: usage.tokens,
+            agent: Some(ran.agent),
+        })
+        .collect();
     rows.sort_by(|a, b| {
         b.last
             .cmp(&a.last)
@@ -462,22 +320,22 @@ fn historical_rows(said: &Said, imports: &[ImportRow]) -> Vec<UsageTableRow> {
             .then_with(|| cmp_cost(a.cost_usd, b.cost_usd))
             .then(b.tokens.cmp(&a.tokens))
     });
-    rows
+    Ok(rows)
 }
 
-fn daily_rows(rows: &[Row<'_>]) -> Vec<UsageTableRow> {
+fn daily_rows(rows: &[&Row]) -> Vec<UsageTableRow> {
     let mut days = BTreeMap::new();
     for row in rows {
-        let Some(day) = local_date(row.hour.hour) else {
+        let Some(day) = local_date(row.spent.hour) else {
             continue;
         };
         let entry = days
             .entry((std::cmp::Reverse(day), &row.project))
             .or_insert((0.0, 0_u64));
         if metered(row) {
-            entry.0 += row.hour.cost_usd;
+            entry.0 += row.spent.cost_usd;
         }
-        entry.1 = entry.1.saturating_add(row.hour.tokens());
+        entry.1 = entry.1.saturating_add(row.spent.tokens);
     }
     days.into_iter()
         .map(
@@ -524,17 +382,16 @@ pub(crate) fn freshest(plans: impl IntoIterator<Item = PlanLimits>) -> Vec<PlanL
     plans
 }
 
-/// `plan` as `machine` read it; `None` without windows or balances.
 fn cmp_cost(a: f64, b: f64) -> Ordering {
     b.partial_cmp(&a).unwrap_or(Ordering::Equal)
 }
 
 /// Tokens by model of `agent`'s rows, the most first.
-fn models<'r>(rows: impl Iterator<Item = &'r Row<'r>>) -> Vec<ModelSpend> {
+fn models<'r>(rows: impl Iterator<Item = &'r Row>) -> Vec<ModelSpend> {
     let mut by_model: BTreeMap<&ModelId, u64> = BTreeMap::new();
 
     for row in rows {
-        *by_model.entry(&row.hour.model).or_default() += row.hour.tokens();
+        *by_model.entry(&row.spent.model).or_default() += row.spent.tokens;
     }
 
     let mut out: Vec<ModelSpend> = by_model
@@ -548,8 +405,8 @@ fn models<'r>(rows: impl Iterator<Item = &'r Row<'r>>) -> Vec<ModelSpend> {
     out
 }
 
-fn by_project<'r>(rows: &'r [Row<'_>]) -> BTreeMap<&'r str, Vec<&'r Row<'r>>> {
-    let mut by: BTreeMap<&str, Vec<&Row<'_>>> = BTreeMap::new();
+fn by_project<'r>(rows: &[&'r Row]) -> BTreeMap<&'r str, Vec<&'r Row>> {
+    let mut by: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
     // Only imported projects are listed; the rest count in the totals.
     for row in rows {
         if let Some(project) = &row.project {
@@ -560,41 +417,41 @@ fn by_project<'r>(rows: &'r [Row<'_>]) -> BTreeMap<&'r str, Vec<&'r Row<'r>>> {
     by
 }
 
-fn by_agent<'r>(rows: &'r [Row<'_>]) -> BTreeMap<&'r AgentSlug, Vec<&'r Row<'r>>> {
-    let mut by: BTreeMap<&AgentSlug, Vec<&Row<'_>>> = BTreeMap::new();
+fn by_agent<'r>(rows: &[&'r Row]) -> BTreeMap<&'r AgentSlug, Vec<&'r Row>> {
+    let mut by: BTreeMap<&AgentSlug, Vec<&Row>> = BTreeMap::new();
 
     for row in rows {
-        by.entry(row.agent).or_default().push(row);
+        by.entry(&row.spent.session.agent).or_default().push(row);
     }
 
     by
 }
 
-fn metered(row: &Row<'_>) -> bool {
-    !row.hour.billing.on_subscription(row.agent)
+fn metered(row: &Row) -> bool {
+    !row.spent.billing.on_subscription(&row.spent.session.agent)
 }
 
-fn bill(rows: &[Row<'_>], buckets: Buckets) -> SpendPeriod {
-    let paid = |rows: &[&Row<'_>]| -> f64 {
+/// Sums `rows`; with the first day of their period, each cell has its hours too.
+fn bill(rows: &[&Row], first: Option<NaiveDate>) -> SpendPeriod {
+    let paid = |rows: &[&Row]| -> f64 {
         rows.iter()
             .filter(|row| metered(row))
-            .map(|row| row.hour.cost_usd)
+            .map(|row| row.spent.cost_usd)
             .sum()
     };
-    let tokens = |rows: &[&Row<'_>], subscription: bool| -> u64 {
+    let tokens = |rows: &[&Row], subscription: bool| -> u64 {
         rows.iter()
             .filter(|row| metered(row) != subscription)
-            .map(|row| row.hour.tokens())
+            .map(|row| row.spent.tokens)
             .sum()
     };
-    let all: Vec<&Row<'_>> = rows.iter().collect();
     let mut projects: Vec<ProjectBill> = by_project(rows)
         .into_iter()
         .map(|(name, rows)| {
             let mut subscription: BTreeMap<&AgentSlug, u64> = BTreeMap::new();
 
             for row in rows.iter().filter(|row| !metered(row)) {
-                *subscription.entry(row.agent).or_default() += row.hour.tokens();
+                *subscription.entry(&row.spent.session.agent).or_default() += row.spent.tokens;
             }
             ProjectBill {
                 project: name.to_owned(),
@@ -620,19 +477,19 @@ fn bill(rows: &[Row<'_>], buckets: Buckets) -> SpendPeriod {
 
     for (agent, rows) in by_agent(rows) {
         for subscription in [false, true] {
-            let part: Vec<&Row<'_>> = rows
+            let part: Vec<&Row> = rows
                 .iter()
                 .copied()
                 .filter(|row| metered(row) != subscription)
                 .collect();
-            let spent: u64 = part.iter().map(|row| row.hour.tokens()).sum();
+            let spent: u64 = part.iter().map(|row| row.spent.tokens).sum();
 
             if spent == 0 {
                 continue;
             }
             // A subscription bill carries its use at API prices as an estimate,
             // shown apart: it is in no total.
-            let cost: f64 = part.iter().map(|row| row.hour.cost_usd).sum();
+            let cost: f64 = part.iter().map(|row| row.spent.cost_usd).sum();
             harnesses.push(HarnessBill {
                 agent: agent.clone(),
                 subscription,
@@ -652,13 +509,13 @@ fn bill(rows: &[Row<'_>], buckets: Buckets) -> SpendPeriod {
     };
     harnesses.sort_by(|a, b| cmp_cost(spent(a), spent(b)).then(b.tokens.cmp(&a.tokens)));
     SpendPeriod {
-        cost_usd: paid(&all),
-        metered_tokens: tokens(&all, false),
-        subscription_tokens: tokens(&all, true),
+        cost_usd: paid(rows),
+        metered_tokens: tokens(rows, false),
+        subscription_tokens: tokens(rows, true),
         projects,
         harnesses,
         daily: daily_rows(rows),
-        cells: cells(rows, buckets),
+        cells: cells(rows, first),
     }
 }
 
@@ -671,37 +528,43 @@ struct CellKey<'r> {
     subscription: bool,
 }
 
-fn cells(rows: &[Row<'_>], buckets: Buckets) -> Vec<SpendCell> {
+fn cells(rows: &[&Row], first: Option<NaiveDate>) -> Vec<SpendCell> {
     let mut grouped: BTreeMap<CellKey<'_>, SpendCell> = BTreeMap::new();
 
     for row in rows {
         let subscription = !metered(row);
         let key = CellKey {
             project: &row.project,
-            agent: row.agent,
-            model: &row.hour.model,
+            agent: &row.spent.session.agent,
+            model: &row.spent.model,
             subscription,
         };
         let cell = grouped.entry(key).or_insert_with(|| SpendCell {
             project: row.project.clone(),
-            agent: row.agent.clone(),
-            model: row.hour.model.clone(),
+            agent: row.spent.session.agent.clone(),
+            model: row.spent.model.clone(),
             subscription,
             cost_usd: 0.0,
             tokens: 0,
-            series: Vec::new(),
+            hours: Vec::new(),
         });
-        let tokens = row.hour.tokens();
-        cell.cost_usd += row.hour.cost_usd;
+        let tokens = row.spent.tokens;
+        cell.cost_usd += row.spent.cost_usd;
         cell.tokens = cell.tokens.saturating_add(tokens);
 
-        if tokens > 0
-            && let Some(index) = buckets.index(row.hour.hour)
-        {
-            if cell.series.len() <= index {
-                cell.series.resize(index + 1, 0);
+        if let Some(at) = first.and_then(|first| hour_of(first, row.spent.hour)) {
+            // The rows come in order of time.
+            match cell.hours.last_mut() {
+                Some(hour) if hour.at == at => {
+                    hour.tokens = hour.tokens.saturating_add(tokens);
+                    hour.cost_usd += row.spent.cost_usd;
+                }
+                _ => cell.hours.push(SpendHour {
+                    at,
+                    tokens,
+                    cost_usd: row.spent.cost_usd,
+                }),
             }
-            cell.series[index] = cell.series[index].saturating_add(tokens);
         }
     }
 

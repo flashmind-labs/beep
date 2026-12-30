@@ -8,12 +8,12 @@ use crate::{
     host::State,
     voice_usage::{VoiceRow, VoiceUsage},
 };
-use beep_fleet::{Session, current_spend};
+use beep_fleet::Session;
 use beep_proto::{
     AccountName, AgentSlug, CreditUnit, HarnessBill, PlanLimits, PlanWindow, ProviderCredits,
     SpendCell, SpendPeriod, SpendReport, UsageTableRow,
 };
-use chrono::{Local, Timelike};
+use chrono::{Local, NaiveDate, Timelike};
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Serialize;
 use std::{str::FromStr, sync::Arc};
@@ -228,15 +228,14 @@ impl From<SpendPeriod> for PeriodRow {
     }
 }
 
-/// The plans and spending, summed over every machine that is online. Each
-/// machine reads its plans again on every read. The last report comes at
-/// once, with a new one collected behind it; `refresh` waits for a new one.
+/// The plans and spending, summed over every machine, as they said it last. `refresh` has each
+/// machine read its plans again, which comes as a change.
 pub async fn usage_get(
     fleet: State<Arc<Session>>,
     voice: State<Arc<VoiceUsage>>,
     refresh: bool,
 ) -> Result<Option<UsageRow>> {
-    let r: SpendReport = current_spend(fleet.spend(refresh).await?);
+    let r: SpendReport = fleet.spend(refresh).await?;
     let now = Local::now();
     Ok(Some(UsageRow {
         limits: r.limits.into_iter().map(Into::into).collect(),
@@ -250,4 +249,14 @@ pub async fn usage_get(
         },
         voice: voice.row(),
     }))
+}
+
+/// What was spent from the day `first` to the day `last`, both such as `2026-01-15`, with the hours
+/// of each cell.
+pub async fn usage_period(
+    fleet: State<Arc<Session>>,
+    first: NaiveDate,
+    last: NaiveDate,
+) -> Result<PeriodRow> {
+    Ok(fleet.spend_on(first..=last).await?.into())
 }

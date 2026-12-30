@@ -28,7 +28,7 @@ mod sync;
 mod team;
 pub mod temporary;
 mod usage;
-mod usage_cache;
+mod usage_store;
 
 pub use alerts::{project_at, project_holding};
 pub use beep_mesh::machine::sessions::MoveState;
@@ -55,6 +55,5 @@ pub use projects::{
 };
 pub use session::{Options, Session};
 pub use settings::PiImported;
-pub use usage::current_spend;
 
 pub(crate) type AsyncMutex<T> = tokio::sync::Mutex<T>;

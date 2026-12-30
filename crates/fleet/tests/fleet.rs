@@ -13,7 +13,7 @@ use beep_mesh::{
 use beep_proto::SessionId;
 use beep_proto::watched;
 use beep_proto::{
-    SecretText, Service, SpendPeriod, SpendReport, SyncStatus, WorkDiff,
+    SecretText, Service, SpendReport, SyncStatus, WorkDiff,
     node::{
         EnvReport, LinkRx, LinkTx, Open, Opened, SyncthingFolder, ToolInfo,
         agent::{DiffAsk, SESSIONS_PROTOCOL, SessionsReply, SessionsRequest},
@@ -24,7 +24,7 @@ use beep_proto::{
         skill_library,
         status::Report,
         sync::{self, FOLDER_MISSING, ProjectStatus, State as SyncState, SyncthingFiles},
-        usage::{HourSpend, PlanUsage, SessionSpend},
+        usage::{HourSpend, PlanUsage, SessionSpend, SpendCursor},
     },
 };
 use iroh::{Endpoint, EndpointId, SecretKey, endpoint::presets, protocol::Router};
@@ -40,7 +40,7 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -146,6 +146,8 @@ struct FakeNode {
     prints: Vec<(&'static str, &'static str)>,
     /// What `FollowUsage` says.
     usage: Vec<SessionsReply>,
+    /// From where the last `FollowUsage` asked.
+    usage_after: watch::Sender<Option<SpendCursor>>,
     /// The tools its `status/1` reports.
     tools: Vec<&'static str>,
     /// The diffs it was asked for.
@@ -357,9 +359,10 @@ impl FakeNode {
                     return;
                 }
 
-                let Ok(Some(SessionsRequest::FollowUsage { .. })) = first else {
+                let Ok(Some(SessionsRequest::FollowUsage { after, .. })) = first else {
                     return;
                 };
+                self.usage_after.send_replace(after);
 
                 for reply in &self.usage {
                     if tx.send(reply).await.is_err() {
@@ -794,8 +797,30 @@ async fn issues_and_pull_requests_read_with_no_server() {
     assert!(!head.fork);
 }
 
+/// Follows usage until the report is as `ready` says, and gives it.
+async fn usage_until(session: &Arc<Session>, ready: impl Fn(&SpendReport) -> bool) -> SpendReport {
+    let mut changes = session.changes().expect("the feed is free");
+    let (_active, active) = watch::channel(true);
+    let following = tokio::spawn(session.clone().follow_usage(active));
+    let report = timeout(LIMIT, async {
+        loop {
+            let report = session.spend(false).await.expect("the report reads");
+
+            if ready(&report) {
+                return report;
+            }
+
+            changes.recv().await.expect("a change");
+        }
+    })
+    .await
+    .expect("the machines report in time");
+    following.abort();
+    report
+}
+
 #[tokio::test]
-async fn usage_sums_every_machine() {
+async fn usage_sums_every_machine_and_keeps_it() {
     let f = fleet().await;
     let second = join(&f.studio, DeviceKind::Node, "mac-box").await;
     until(&f.studio.mesh, |m| online(m, second.id)).await;
@@ -803,7 +828,13 @@ async fn usage_sums_every_machine() {
         .duration_since(UNIX_EPOCH)
         .expect("after the epoch")
         .as_secs();
-    let spend = |session: &str, cost: f64, tokens: u64| SessionsReply::SessionSpend {
+    let at = |revision| {
+        Some(SpendCursor {
+            epoch: "record-a".into(),
+            revision,
+        })
+    };
+    let spend = |session: &str, cost: f64, tokens: u64, at| SessionsReply::SessionSpend {
         usage: SessionSpend {
             agent: "claude".into(),
             session: session.into(),
@@ -825,6 +856,7 @@ async fn usage_sums_every_machine() {
                 ..HourSpend::default()
             }],
         },
+        at,
     };
     let plan = |at: u64, used: f64| SessionsReply::PlanUsage {
         usage: PlanUsage {
@@ -842,50 +874,73 @@ async fn usage_sums_every_machine() {
     };
     let build = Arc::new(FakeNode {
         usage: vec![
-            spend("a", 0.5, 80),
-            spend("a", 1.5, 100),
+            spend("a", 0.5, 80, at(1)),
+            spend("a", 1.5, 100, at(2)),
             plan(now - 60, 10.0),
         ],
         ..FakeNode::default()
     });
+    // A node from before it kept a record.
     let mac = Arc::new(FakeNode {
-        usage: vec![spend("b", 2.0, 50), plan(now, 40.0)],
+        usage: vec![spend("b", 2.0, 50, None), plan(now, 40.0)],
         ..FakeNode::default()
     });
-    let studio = desk(&f.studio, &[(&f.build, &build), (&second, &mac)])
-        .await
-        .settle(Duration::from_millis(300));
-    let bill = studio.spend().await.expect("the bill reads");
+    let dir = TempDir::new().expect("temp dir");
+    let session = |nodes: &[(&Dev, &Arc<FakeNode>)]| {
+        let options = Options {
+            usage_file: Some(dir.path().join("usage.sqlite")),
+            ..Options::default()
+        };
+        Session::new(peering(&f.studio, nodes, &[]), options).expect("a session")
+    };
+    let nodes = [(&f.build, &build), (&second, &mac)];
+    let whole = |report: &SpendReport| {
+        report.today.metered_tokens == 150
+            && report
+                .limits
+                .first()
+                .is_some_and(|plan| plan.windows[0].used_percent == 40.0)
+    };
+    let first = session(&nodes);
+    let bill = usage_until(&first, whole).await;
     assert_eq!(bill.today.cost_usd, 3.5);
-    assert_eq!(bill.today.metered_tokens, 150);
     assert_eq!(bill.today.daily.len(), 1);
     assert_eq!(bill.today.daily[0].cost_usd, 3.5);
-    // Every period says when its tokens were used, from its start to now.
-    for period in [&bill.today, &bill.week, &bill.month] {
-        assert_eq!(period.cells.len(), 1);
-        let (last, before) = period.cells[0].series.split_last().expect("a point");
-        assert_eq!(*last, 150);
-        assert!(before.iter().all(|tokens| *tokens == 0));
-    }
-    assert_eq!(bill.historical.len(), 2);
-    assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     assert_eq!(bill.week.cost_usd, 3.5);
     assert_eq!(bill.today.harnesses.len(), 1);
-    // A report held since last month shows none of its use as today's, this week's or this month's.
-    let held = beep_fleet::current_spend(SpendReport {
-        day: Some("2020-01-15".into()),
-        ..bill.clone()
-    });
-    assert!(
-        [held.today, held.week, held.month]
-            .iter()
-            .all(|period| *period == SpendPeriod::default())
-    );
-    assert_eq!(beep_fleet::current_spend(bill.clone()), bill);
+    assert_eq!(bill.historical.len(), 2);
+    assert!(bill.historical.iter().all(|row| row.cost_usd == 1.25));
     // The freshest plan reading of an agent wins, and names the machine that read it.
     assert_eq!(bill.limits.len(), 1);
     assert_eq!(bill.limits[0].machine_name, "mac-box");
-    assert_eq!(bill.limits[0].windows[0].used_percent, 40.0);
+
+    // A period of any days says which hours used what.
+    let today = chrono::Local::now().date_naive();
+    let days = first
+        .spend_on(today - chrono::Days::new(1)..=today)
+        .await
+        .expect("the days read");
+    assert_eq!(days.cells.len(), 1);
+    assert_eq!(days.cells[0].hours.len(), 1);
+    let hour = &days.cells[0].hours[0];
+    assert!((24..48).contains(&hour.at), "{hour:?}");
+    assert_eq!((hour.tokens, hour.cost_usd), (150, 3.5));
+
+    // The next run has it all with no machine there, and asks only for what came since.
+    drop(first);
+    let kept = session(&[]).spend(false).await.expect("the kept report");
+    assert_eq!(kept, bill);
+    let mut asked = build.usage_after.subscribe();
+    let (_active, active) = watch::channel(true);
+    let following = tokio::spawn(session(&nodes).follow_usage(active));
+    timeout(
+        LIMIT,
+        watched::wait_for(&mut asked, |after| *after == at(2)),
+    )
+    .await
+    .expect("it asks in time")
+    .expect("the machine is there");
+    following.abort();
 }
 
 #[tokio::test]

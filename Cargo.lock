@@ -748,6 +748,7 @@ dependencies = [
  "log",
  "reqwest",
  "rmp-serde",
+ "rusqlite",
  "secrecy",
  "serde",
  "serde_bytes",

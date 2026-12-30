@@ -47,8 +47,6 @@ pub struct Desk {
     pub(crate) machines: Arc<Machines>,
     pub(crate) mesh: Mesh,
     pub(crate) hosts: DesktopHosts,
-    /// How long a usage read waits on a quiet node.
-    pub(crate) settle: Duration,
     /// Where GitHub's API is, when it is not github.com.
     pub(crate) github_api: Option<String>,
 }
@@ -67,7 +65,6 @@ impl Desk {
             machines,
             mesh,
             hosts,
-            settle: crate::usage_cache::SETTLE,
             github_api: None,
         })
     }
@@ -263,8 +260,6 @@ pub(crate) struct DesktopHosts {
     pub(crate) board_run: Arc<AsyncMutex<()>>,
     /// What nodes that push no sync status last said of it.
     pub(crate) direct_syncs: Arc<crate::direct_syncs::DirectSyncs>,
-    /// Per-machine spend cache, so a degraded node keeps its last spend instead of dropping to 0.
-    pub(crate) usage: Arc<crate::usage_cache::UsageCache>,
     /// Last move state reported by each target machine, used when a link glitches momentarily.
     moves: Arc<Mutex<HashMap<SessionId, MoveState>>>,
 }
@@ -292,7 +287,6 @@ impl DesktopHosts {
             gates: Arc::default(),
             board_run: Arc::default(),
             direct_syncs: Arc::new(crate::direct_syncs::DirectSyncs::new(changes)),
-            usage: Arc::default(),
             moves: Arc::default(),
         })
     }

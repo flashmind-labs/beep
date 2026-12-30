@@ -109,11 +109,16 @@ pub enum SessionsRequest {
     /// its goodbye.
     FollowUsage {
         /// Also sends what sessions spent as the agents' own logs on the
-        /// node tell it, as `SessionSpend` replies: the last weeks first,
-        /// then each session again as it changes. A node from before it
-        /// sends none.
+        /// node tell it, as `SessionSpend` replies, then each session again
+        /// as it changes. A node from before it sends none.
         #[serde(default)]
         history: bool,
+        /// The last `SessionSpend::at` the caller keeps: only the sessions
+        /// that changed after it are sent, or all of them when its epoch is
+        /// not the node's. `None` from a caller that keeps nothing, which
+        /// gets the sessions of the last weeks.
+        #[serde(default)]
+        after: Option<crate::node::usage::SpendCursor>,
     },
     /// Sent on a `FollowUsage` stream: reads the plans' usage again now,
     /// rather than at the next check.
@@ -827,6 +832,11 @@ pub enum SessionsReply {
     /// `FollowUsage` stream that asked for `history`.
     SessionSpend {
         usage: crate::node::usage::SessionSpend,
+        /// Where the report is in the node's record. A stream sends them in
+        /// this order, so a caller that keeps one has all before it. `None`
+        /// from a node from before it kept a record.
+        #[serde(default)]
+        at: Option<crate::node::usage::SpendCursor>,
     },
     /// The answer to `File`: the whole file's `size` and its MIME type,
     /// with the bytes from the asked offset, empty at or past the end.

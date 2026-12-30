@@ -1413,16 +1413,22 @@ body:not(.mobile) .needs-list { height: auto; max-height: calc(3 * var(--needs-r
 .us-page h5 { margin: 0 0 10px; font: 500 var(--label-size) var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case); color: var(--dim) }
 .us-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
 .us-picks { display: inline-flex; gap: 2px; margin-left: auto }
+.us-period, .us-steps { display: inline-flex; align-items: center }
+.us-period { gap: 6px; min-width: 0; font-size: 13px }
+.us-period b { font-weight: 500; color: var(--fg) }
+.us-zoomed { gap: 7px; font-variant-numeric: tabular-nums }
 .us-tiles { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--line, var(--border)); border-radius: var(--radius); background: var(--card, var(--card-fill)) }
 .us-tiles > div { display: grid; gap: 3px; min-width: 0; padding: 14px 18px }
 .us-tiles > div + div { border-left: 1px solid var(--line, var(--border)) }
 .us-tiles small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted) }
 .us-tiles strong { font: 400 24px/32px var(--mono); font-variant-numeric: tabular-nums; color: var(--fg) }
 .us-tiles strong.warn { color: var(--warn) }
+.us-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px }
+.us-head small { font-size: 12px; color: var(--dim) }
 .us-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 10px; font-size: 12.5px; color: var(--muted) }
 .us-legend span { display: inline-flex; align-items: center; gap: 7px }
 .us-legend i { width: 12px; height: 2px; border-radius: 1px }
-.us-plot { position: relative; height: 270px; outline: none; border-radius: var(--radius-sm) }
+.us-plot { position: relative; height: 270px; outline: none; border-radius: var(--radius-sm); cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none }
 .us-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px }
 .us-plot svg { display: block }
 .us-plot text { fill: var(--muted); font: 11.5px var(--mono); font-variant-numeric: tabular-nums }
@@ -1430,6 +1436,7 @@ body:not(.mobile) .needs-list { height: auto; max-height: calc(3 * var(--needs-r
 .us-plot .us-grid.base { stroke-opacity: .2; stroke-dasharray: none }
 .us-plot .us-hair { stroke-opacity: .35; stroke-dasharray: none }
 .us-plot .us-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+.us-plot .us-brush { visibility: hidden; fill: var(--fg); fill-opacity: .09; stroke: var(--fg); stroke-opacity: .35; stroke-width: 1 }
 .us-plot .us-dot { stroke: var(--ink); stroke-width: 2 }
 .us-tip { position: absolute; top: 12px; z-index: 1; display: grid; gap: 4px; min-width: 170px; max-width: 280px; padding: 9px 12px; border: 1px solid var(--border-hi); border-radius: var(--radius-sm); background: var(--elev); font-size: 12px; color: var(--muted); pointer-events: none }
 .us-tip b { font-weight: 500; color: var(--fg) }

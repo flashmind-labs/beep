@@ -77,26 +77,63 @@ test("the desktop pill leads with longer-window usage and labels the five-hour r
   expect(await pop.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
-test("the Usage page splits a period by project, harness or model, and keeps the history and the limits", async ({ page }) => {
-  const cell = (project: string, agent: string, model: string, cost_usd: number, subscription: boolean, series: number[]) => ({ project, agent, model, subscription, cost_usd, tokens: series.reduce((sum, tokens) => sum + tokens, 0), series });
-  const cells = [cell("acme/widget", "claude", "claude-opus", 15, true, [0, 20_000_000, 10_000_000]), cell("acme/relay", "claude", "claude-opus", 6, true, [0, 0, 8_000_000]), cell("acme/relay", "flsh", "claude-sonnet", 2.5, false, [2_000_000])];
-  const period = { ...subscribed.week, cells };
-  await openDesktop(page, false, { settings: { name: "build-box", version: "0.9.0" }, list_machines: [], usage_get: { ...subscribed, today: period, week: period, month: period, clock: { day: "2026-03-06", hour: 15 } } });
+test("the Usage page splits a period by project, harness or model, zooms in on hours of it and steps back to earlier ones", async ({ page }) => {
+  // The week from Monday, March 2, 2026; hour 48 is Wednesday's first.
+  const cell = (project: string, agent: string, model: string, subscription: boolean, hours: [at: number, tokens: number, cost_usd: number][]) => ({
+    project, agent, model, subscription, cost_usd: hours.reduce((sum, [, , cost]) => sum + cost, 0), tokens: hours.reduce((sum, [, tokens]) => sum + tokens, 0),
+    hours: hours.map(([at, tokens, cost_usd]) => ({ at, tokens, cost_usd })),
+  });
+  const cells = [
+    cell("acme/widget", "claude", "claude-opus", true, [[30, 20_000_000, 10], [57, 10_000_000, 5]]),
+    cell("acme/relay", "claude", "claude-opus", true, [[57, 8_000_000, 6]]),
+    cell("acme/relay", "flsh", "claude-sonnet", false, [[9, 2_000_000, 2.5]]),
+  ];
+  await openDesktop(page, false, {
+    settings: { name: "build-box", version: "0.9.0" }, list_machines: [], usage_period: { cells },
+    usage_get: { ...subscribed, clock: { day: "2026-03-06", hour: 15 } },
+  });
   await page.getByRole("button", { name: /^Plan usage:/ }).click();
   await page.getByRole("dialog", { name: "Plan usage and cost" }).getByRole("button", { name: "Open usage" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
-  const chosen = (group: string) => settings.getByRole("radiogroup", { name: group }).getByRole("radio", { checked: true });
-  await expect(chosen("Period")).toHaveText("This week");
+  await expect(settings.getByRole("radiogroup", { name: "Period" }).getByRole("radio", { checked: true })).toHaveText("Week");
+  await expect(settings.getByText("This week", { exact: true })).toBeVisible();
 
   const projects = settings.getByRole("table", { name: "By project" });
-  await expect(projects.getByRole("row")).toHaveText(["ProjectShareSpendTokens", "acme/widget75%~$1530M", "acme/relay25%$2.50~$610M", "Total$2.5040M"]);
+  const whole = ["ProjectShareSpendTokens", "acme/widget75%~$1530M", "acme/relay25%$2.50~$610M", "Total$2.5040M"];
+  await expect(projects.getByRole("row")).toHaveText(whole);
 
-  const chart = settings.getByRole("group", { name: "Tokens a day, by project" });
+  // Three hours on Wednesday from the keyboard, then all of it back.
+  const chart = settings.getByRole("group", { name: "Tokens an hour, by project" });
   await chart.focus();
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("ArrowLeft");
-  await page.keyboard.press("ArrowLeft");
-  await expect(chart.getByRole("status")).toHaveText("Wedacme/widget10Macme/relay8M");
+  for (let hour = 111; hour >= 58; hour--) await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(chart.getByRole("status")).toHaveText("Wed, Mar 4, 9 AMacme/widget10Macme/relay8M");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Enter");
+  await expect(projects.getByRole("row")).toHaveText(["ProjectShareSpendTokens", "acme/widget56%~$510M", "acme/relay44%~$68M", "Total$0.0018M"]);
+  await settings.getByRole("button", { name: "Wed, Mar 4, 8 AM to 11 AM" }).click();
+  await expect(projects.getByRole("row")).toHaveText(whole);
+
+  // The same with a drag over Monday's first half.
+  await chart.scrollIntoViewIfNeeded();
+  const box = await chart.boundingBox();
+  if (!box) throw new Error("the chart has no box");
+  await page.mouse.move(box.x + 50, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 50 + box.width / 14, box.y + 120, { steps: 4 });
+  await page.mouse.up();
+  await expect(projects.getByRole("row")).toHaveText(["ProjectShareSpendTokens", "acme/relay100%$2.502M", "Total$2.502M"]);
+
+  await settings.getByRole("button", { name: /^Mon, Mar 2, 12 AM to/ }).click();
+
+  await page.evaluate(value => window.__navigation.respond("usage_period", value), { cells: [cells[2]] });
+  await settings.getByRole("button", { name: "Previous week" }).click();
+  await expect(settings.getByText("Last week", { exact: true })).toBeVisible();
+  await expect(projects.getByRole("row")).toHaveText(["ProjectShareSpendTokens", "acme/relay100%$2.502M", "Total$2.502M"]);
+  expect(await page.evaluate(() => window.__navigation.calls().filter(call => call.command === "usage_period").at(-1)?.args)).toEqual({ first: "2026-02-23", last: "2026-03-01" });
+  await page.evaluate(value => window.__navigation.respond("usage_period", value), { cells });
+  await settings.getByRole("button", { name: "Next week" }).click();
+  await expect(projects.getByRole("row")).toHaveText(whole);
 
   await settings.getByRole("radio", { name: "Harness" }).click();
   await expect(settings.getByRole("table", { name: "By harness" }).getByRole("row")).toHaveText(["HarnessShareSpendTokens", "Claude Code95%~$2138M", "flsh5%$2.502M", "Total$2.5040M"]);

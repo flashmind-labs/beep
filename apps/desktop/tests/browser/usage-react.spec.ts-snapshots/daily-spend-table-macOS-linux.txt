@@ -7,13 +7,23 @@
       - columnheader "Spend"
       - columnheader "Tokens"
   - rowgroup:
-    - row "Mar 6 acme/widget $0.00 38M":
-      - cell "Mar 6"
+    - row "Mar 4 acme/widget $0.00 10M":
+      - cell "Mar 4"
       - cell "acme/widget"
       - cell "$0.00"
-      - cell "38M"
-    - row "Mar 6 acme/relay $0.00 1.3M":
-      - cell "Mar 6"
+      - cell "10M"
+    - row "Mar 4 acme/relay $0.00 8M":
+      - cell "Mar 4"
       - cell "acme/relay"
       - cell "$0.00"
-      - cell "1.3M"
+      - cell "8M"
+    - row "Mar 3 acme/widget $0.00 20M":
+      - cell "Mar 3"
+      - cell "acme/widget"
+      - cell "$0.00"
+      - cell "20M"
+    - row "Mar 2 acme/relay $2.50 2M":
+      - cell "Mar 2"
+      - cell "acme/relay"
+      - cell "$2.50"
+      - cell "2M"
