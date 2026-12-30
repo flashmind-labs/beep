@@ -95,6 +95,7 @@ fn generate_transcript(total_lines: usize) -> Vec<ChatEntry> {
                     detail: Some(format!("src/module_{}.rs", i % 12)),
                     running: false,
                     failed: false,
+                    started_at_secs: None,
                 }],
             }
         };

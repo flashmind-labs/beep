@@ -570,6 +570,13 @@ pub struct SideChat {
     pub over: bool,
 }
 
+/// How many turns the node had ended, and where the calls of the turn after them start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkTurn {
+    ended: u32,
+    from: u64,
+}
+
 /// One conversation as its node pushes it.
 struct Chat {
     /// Set when it shows beside the open conversation instead of in it.
@@ -581,6 +588,8 @@ struct Chat {
     cursor: Option<SessionCursor>,
     transcript: Transcript,
     drawn: Option<Drawn>,
+    work: Option<WorkTurn>,
+    running_from: Option<u64>,
 }
 
 /// Why a follow ended without an error.
@@ -621,6 +630,8 @@ async fn follow(inner: Arc<Inner>, row: SessionRow, side: Option<watch::Sender<S
         cursor: None,
         transcript: Transcript::default(),
         drawn: None,
+        work: None,
+        running_from: None,
     };
     let mut told = false;
 
@@ -1017,8 +1028,44 @@ impl Chat {
         }
     }
 
+    /// Where the calls that can still run start. A message sent while the agent works joins the
+    /// node's turn. Once that turn ends (`turns` grows), what it left unfinished was stopped.
+    fn note_work(&mut self) -> Option<u64> {
+        let end = self.transcript.start + self.transcript.entries.len() as u64;
+        let (external, status, ended) = match &self.source {
+            Some(SessionSource::Owned(info)) => (false, info.state.status, info.turns),
+            Some(SessionSource::External(_)) | None => (true, Status::Idle, 0),
+        };
+        let active = matches!(status, Status::Working | Status::Asking);
+        let newest = if external || self.work.is_none() {
+            working_turn_start(&self.transcript.entries, self.transcript.start)
+        } else {
+            last_turn_start(&self.transcript.entries, self.transcript.start)
+        };
+
+        if external || status == Status::Starting || self.work.is_none_or(|w| w.ended != ended) {
+            self.work = Some(WorkTurn {
+                ended,
+                from: if active { newest.unwrap_or(end) } else { end },
+            });
+        }
+
+        active.then_some(self.work.map_or(end, |w| w.from))
+    }
+
     /// The rows from the first turn that entry `dirty` changed, with how many stay before them.
     fn redraw(&mut self, dirty: u64) -> (usize, Vec<ChatEntry>) {
+        let running_from = self.note_work();
+        let mut dirty = dirty;
+        if running_from != self.running_from {
+            let earliest = match (self.running_from, running_from) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => dirty,
+            };
+            dirty = dirty.min(earliest);
+            self.running_from = running_from;
+        }
         // Tool steps fold into the reply before them, but never across a user message.
         let kept = self
             .drawn
@@ -1032,6 +1079,7 @@ impl Chat {
             &self.row.agent,
             self.row.model.as_deref(),
             from,
+            running_from,
         );
         let last_turn = fresh
             .iter()
@@ -1245,6 +1293,47 @@ impl Inner {
     pub(super) fn follow_if_running(self: &Arc<Self>) {
         self.keep_following(|row| row.is_running || row.status == RowStatus::NeedsYou);
     }
+}
+
+/// The start index of the newest turn the agent worked in. A user message it has not taken up yet
+/// opens a turn without work, so we skip past it.
+fn working_turn_start(entries: &[Entry], start: u64) -> Option<u64> {
+    let mut turn_start = start;
+    let mut turn_has_work = false;
+    let mut newest = None;
+
+    for (offset, entry) in entries.iter().enumerate() {
+        let at = start + offset as u64;
+        if entry.kind == EntryKind::User {
+            if turn_has_work {
+                newest = Some(turn_start);
+            }
+            turn_start = at;
+            turn_has_work = false;
+        } else if matches!(
+            entry.kind,
+            EntryKind::Agent | EntryKind::Tool | EntryKind::Thought
+        ) {
+            turn_has_work = true;
+        }
+    }
+
+    if turn_has_work {
+        newest = Some(turn_start);
+    }
+    newest
+}
+
+/// The start index of the newest turn (the last user message, or `start` if none).
+fn last_turn_start(entries: &[Entry], start: u64) -> Option<u64> {
+    if entries.is_empty() {
+        return None;
+    }
+    let last_user = entries
+        .iter()
+        .rposition(|entry| entry.kind == EntryKind::User)
+        .unwrap_or(0);
+    Some(start + last_user as u64)
 }
 
 #[cfg(test)]

@@ -587,6 +587,9 @@ pub struct ToolStep {
     pub detail: Option<String>,
     pub running: bool,
     pub failed: bool,
+    /// Unix timestamp in seconds when the call started, when the node reports it.
+    #[serde(default)]
+    pub started_at_secs: Option<u64>,
 }
 
 /// Status of an item in the session's collapsible todo dock.

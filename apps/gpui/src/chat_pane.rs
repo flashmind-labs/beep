@@ -399,6 +399,10 @@ pub struct StartScreen {
     pub question: SharedString,
     /// The project the agent starts in, and the way to another one.
     pub project: AnyElement,
+    /// The machine the agent starts on, and the way to another one.
+    pub machine: Option<AnyElement>,
+    /// Opens the full sessions list (Home or Projects).
+    pub on_all_sessions: Option<ChatAction>,
 }
 
 /// Snapshot props needed to render the main chat pane.
@@ -1521,30 +1525,106 @@ pub(crate) fn context_size_label(size: u64) -> String {
 }
 
 fn render_start(start: StartScreen, field: AnyElement, palette: &BeepPalette) -> gpui_kit::Div {
+    let header = div()
+        .w_full()
+        .max_w(px(760.))
+        .pt(px(14.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(15.))
+                        .text_color(palette.fg)
+                        .child("Start a coding agent"),
+                )
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child("It runs on your machine; follow it and answer it here"),
+                ),
+        )
+        .children(start.on_all_sessions.map(|cb| {
+            let hover_bg = palette.hover;
+            let fg = palette.fg;
+            div()
+                .id("start-all-sessions")
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(fg))
+                .flex()
+                .items_center()
+                .font_family(sans_font())
+                .text_size(px(12.5))
+                .text_color(palette.muted)
+                .on_click(move |_, window, cx| cb(window, cx))
+                .child("All sessions")
+        }));
+
+    let mut target_row = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(start.project);
+    if let Some(machine) = start.machine {
+        target_row = target_row
+            .child(
+                div()
+                    .font_family(sans_font())
+                    .text_size(px(13.))
+                    .text_color(palette.dim)
+                    .child("on"),
+            )
+            .child(machine);
+    }
+
     div()
         .flex_1()
         .min_h_0()
         .w_full()
         .px(px(20.))
-        // The eye rests above the middle.
-        .pb(px(72.))
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(18.))
+        .child(header)
         .child(
             div()
-                .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
-                .text_center()
-                .font_family(sans_font())
-                .text_size(px(40.))
-                .line_height(px(48.))
-                .text_color(palette.fg)
-                .child(start.question),
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                // The eye rests above the middle.
+                .pb(px(72.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(18.))
+                .child(
+                    div()
+                        .max_w(px(CHAT_COLUMN_MAX_WIDTH_PX))
+                        .text_center()
+                        .font_family(sans_font())
+                        .text_size(px(40.))
+                        .line_height(px(48.))
+                        .text_color(palette.fg)
+                        .child(start.question),
+                )
+                .child(target_row)
+                .child(div().w_full().max_w(px(760.)).pt(px(14.)).child(field)),
         )
-        .child(start.project)
-        .child(div().w_full().max_w(px(760.)).pt(px(14.)).child(field))
 }
 
 /// How full the context has to be before the header shows it. The menu always has it.
@@ -1982,12 +2062,15 @@ fn render_transcript_area(
         |entry| matches!(&entry.kind, ChatEntryKind::Assistant { tools, .. } if !tools.is_empty()),
     );
 
+    let waiting_on_question =
+        open.pending_question.is_some() || open.row.status == RowStatus::NeedsYou;
     for (idx, entry) in visible_entries.iter().enumerate() {
         let is_last_tool_block = last_tool_entry_idx == Some(idx);
         let rendered = render_beep_transcript_entry(
             entry,
             tool_fold_override,
             is_last_tool_block,
+            waiting_on_question,
             &palette,
             &md_styles,
             &on_openui_action,
@@ -2127,6 +2210,7 @@ fn hash_tool_steps_u64(steps: &[ToolStep]) -> u64 {
         step.detail.hash(&mut hasher);
         step.running.hash(&mut hasher);
         step.failed.hash(&mut hasher);
+        step.started_at_secs.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -2297,6 +2381,7 @@ struct PreparedAssistantTurn {
 }
 
 struct PreparedToolLine {
+    id: SharedString,
     kind: ToolVerbKind,
     #[cfg(test)]
     label: SharedString,
@@ -2307,6 +2392,7 @@ struct PreparedToolLine {
     clickable_path: Option<SharedString>,
     running: bool,
     failed: bool,
+    started_at_secs: Option<u64>,
 }
 
 struct PreparedToolSteps {
@@ -2314,7 +2400,8 @@ struct PreparedToolSteps {
     block_id: ElementId,
     override_gen_id: ElementId,
     toggle_id: ElementId,
-    active: Option<usize>,
+    running: Box<[usize]>,
+    has_finished: bool,
     summary: SharedString,
     steps: Box<[PreparedToolLine]>,
 }
@@ -2564,7 +2651,13 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
     let base = format!("turn-tools-{entry_id}");
     let override_gen = SharedString::from(format!("{base}-override-gen"));
     let toggle = SharedString::from(format!("{base}-toggle"));
-    let active = tools.iter().rposition(|step| step.running);
+    let running: Box<[usize]> = tools
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, step)| step.running.then_some(idx))
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let has_finished = tools.iter().any(|step| !step.running);
     let summary = SharedString::from(format_thought_tool_summary(tools));
     let lines: Box<[PreparedToolLine]> = tools
         .iter()
@@ -2585,6 +2678,7 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
             .then(|| SharedString::from(classified.target.clone()));
 
             PreparedToolLine {
+                id: SharedString::from(step.id.clone()),
                 kind: classified.kind,
                 #[cfg(test)]
                 label: SharedString::from(clean_label),
@@ -2595,6 +2689,7 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
                 clickable_path,
                 running: step.running,
                 failed: step.failed,
+                started_at_secs: step.started_at_secs,
             }
         })
         .collect::<Vec<_>>()
@@ -2605,7 +2700,8 @@ fn prepared_tool_steps(entry_id: &str, tools: &[ToolStep]) -> Arc<PreparedToolSt
         block_id: ElementId::Name(SharedString::from(base)),
         override_gen_id: ElementId::Name(override_gen),
         toggle_id: ElementId::Name(toggle),
-        active,
+        running,
+        has_finished,
         summary,
         steps: lines,
     });
@@ -2624,6 +2720,7 @@ fn render_beep_transcript_entry(
     entry: &ChatEntry,
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
+    waiting_on_question: bool,
     palette: &BeepPalette,
     md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
@@ -2652,6 +2749,7 @@ fn render_beep_transcript_entry(
             tools,
             tool_fold_override,
             is_last_tool_block,
+            waiting_on_question,
             palette,
             md_styles,
             on_openui_action,
@@ -3279,6 +3377,7 @@ fn render_beep_assistant_turn(
     tools: &[ToolStep],
     tool_fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
+    waiting_on_question: bool,
     palette: &BeepPalette,
     md_styles: &TextViewStyle,
     on_openui_action: &Option<OpenUiActionCallback>,
@@ -3294,6 +3393,7 @@ fn render_beep_assistant_turn(
             timestamp: entry.timestamp_label.clone().map(SharedString::from),
             fold_override: tool_fold_override,
             is_last_tool_block,
+            waiting_on_question,
             on_link_click: on_link_click.clone(),
             palette: *palette,
         });
@@ -3376,6 +3476,7 @@ struct SessionToolStepsBlock {
     timestamp: Option<SharedString>,
     fold_override: Option<(u64, ToolFoldOverride)>,
     is_last_tool_block: bool,
+    waiting_on_question: bool,
     on_link_click: Option<MarkdownLinkCallback>,
     palette: BeepPalette,
 }
@@ -3384,6 +3485,55 @@ impl RenderOnce for SessionToolStepsBlock {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
         let prepared = self.prepared;
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+
+        let elapsed_for = |step: &PreparedToolLine, window: &mut Window, cx: &mut App| {
+            if !step.running || self.waiting_on_question {
+                return None;
+            }
+            let started_secs = match step.started_at_secs {
+                Some(ts) => ts,
+                None => {
+                    let seen_id = ElementId::Name(SharedString::from(format!(
+                        "tool-step-seen-{}-{}",
+                        prepared.entry_id, step.id
+                    )));
+                    *window
+                        .use_keyed_state(seen_id, cx, |_, _| now_secs)
+                        .read(cx)
+                }
+            };
+            format_working_elapsed(now_secs.saturating_sub(started_secs)).map(SharedString::from)
+        };
+
+        if !prepared.has_finished {
+            let mut container = div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+            for &running_idx in prepared.running.iter() {
+                let step = &prepared.steps[running_idx];
+                let elapsed = elapsed_for(step, window, cx);
+                let row_id = ElementId::Name(SharedString::from(format!(
+                    "tool-step-live-{}-{running_idx}",
+                    prepared.entry_id
+                )));
+                container =
+                    container.child(div().pl(px(4.0)).child(render_beep_tool_command_line(
+                        row_id,
+                        step,
+                        &palette,
+                        elapsed.as_ref().or(self.timestamp.as_ref()),
+                        &self.on_link_click,
+                    )));
+            }
+            return container.into_any_element();
+        }
 
         let open_state = window.use_keyed_state(prepared.block_id.clone(), cx, |_, _| false);
         let gen_state = window.use_keyed_state(prepared.override_gen_id.clone(), cx, |_, _| 0u64);
@@ -3410,7 +3560,9 @@ impl RenderOnce for SessionToolStepsBlock {
             icons::UiGlyph::ChevronRight
         };
         let latest = prepared
-            .active
+            .running
+            .last()
+            .copied()
             .or_else(|| prepared.steps.len().checked_sub(1));
         let toggle_state = open_state.clone();
 
@@ -3470,7 +3622,10 @@ impl RenderOnce for SessionToolStepsBlock {
                 .gap(px(2.0));
 
             for (index, step) in prepared.steps.iter().enumerate() {
-                let timestamp = self.timestamp.as_ref().filter(|_| latest == Some(index));
+                let elapsed = elapsed_for(step, window, cx);
+                let timestamp = elapsed
+                    .as_ref()
+                    .or_else(|| self.timestamp.as_ref().filter(|_| latest == Some(index)));
                 let row_id = ElementId::Name(SharedString::from(format!(
                     "tool-step-row-{}-{index}",
                     prepared.entry_id
@@ -3502,18 +3657,23 @@ impl RenderOnce for SessionToolStepsBlock {
                 }
             }
             container = container.child(list);
-        } else if let Some(active_idx) = prepared.active {
-            let row_id = ElementId::Name(SharedString::from(format!(
-                "tool-step-live-{}-{active_idx}",
-                prepared.entry_id
-            )));
-            container = container.child(div().pl(px(4.0)).child(render_beep_tool_command_line(
-                row_id,
-                &prepared.steps[active_idx],
-                &palette,
-                self.timestamp.as_ref(),
-                &self.on_link_click,
-            )));
+        } else {
+            for &running_idx in prepared.running.iter() {
+                let step = &prepared.steps[running_idx];
+                let elapsed = elapsed_for(step, window, cx);
+                let row_id = ElementId::Name(SharedString::from(format!(
+                    "tool-step-live-{}-{running_idx}",
+                    prepared.entry_id
+                )));
+                container =
+                    container.child(div().pl(px(4.0)).child(render_beep_tool_command_line(
+                        row_id,
+                        step,
+                        &palette,
+                        elapsed.as_ref().or(self.timestamp.as_ref()),
+                        &self.on_link_click,
+                    )));
+            }
         }
 
         container.into_any_element()
@@ -3935,6 +4095,7 @@ mod tests {
                 detail: Some("src/lib.rs".into()),
                 running: false,
                 failed: false,
+                started_at_secs: None,
             },
             ToolStep {
                 id: "2".into(),
@@ -3942,6 +4103,7 @@ mod tests {
                 detail: Some("cargo test".into()),
                 running: false,
                 failed: false,
+                started_at_secs: Some(1_700_000_000),
             },
         ];
         assert_eq!(
@@ -3950,7 +4112,8 @@ mod tests {
         );
         steps[1].running = true;
         let running = prepared_tool_steps("in-flight", &steps);
-        assert_eq!(running.active, Some(1));
+        assert_eq!(running.running.as_ref(), &[1]);
+        assert!(running.has_finished);
         assert_eq!(running.summary.as_ref(), "Thought · Read 1 file");
         assert_eq!(running.steps[0].kind, ToolVerbKind::Read);
         assert_eq!(running.steps[0].target.as_ref(), "src/lib.rs");
@@ -3958,6 +4121,12 @@ mod tests {
         assert_eq!(running.steps[1].kind, ToolVerbKind::Ran);
         assert_eq!(running.steps[1].target.as_ref(), "cargo test");
         assert_eq!(running.steps[1].detail.as_deref(), Some("cargo test"));
+        assert_eq!(running.steps[1].started_at_secs, Some(1_700_000_000));
+
+        // When every step in a block is still running, no fold header is shown.
+        let only_running = prepared_tool_steps("only-running", &steps[1..]);
+        assert_eq!(only_running.running.as_ref(), &[0]);
+        assert!(!only_running.has_finished);
 
         assert_eq!(format_working_elapsed(0), None);
         assert_eq!(format_working_elapsed(18).as_deref(), Some("18s"));
@@ -4069,6 +4238,7 @@ mod tests {
                 ),
                 running: false,
                 failed: true,
+                started_at_secs: None,
             },
             ToolStep {
                 id: "2".into(),
@@ -4076,6 +4246,7 @@ mod tests {
                 detail: None,
                 running: false,
                 failed: false,
+                started_at_secs: None,
             },
         ];
         assert_eq!(
@@ -4083,7 +4254,8 @@ mod tests {
             "Thought · Read 2 files"
         );
         let prepared = prepared_tool_steps("entry-failed-turn", &finished_with_failure);
-        assert!(prepared.active.is_none());
+        assert!(prepared.running.is_empty());
+        assert!(prepared.has_finished);
         assert_eq!(prepared.summary.as_ref(), "Thought · Read 2 files");
         assert_eq!(
             prepared.steps[0].label.as_ref(),
@@ -4206,6 +4378,7 @@ mod tests {
                     detail: Some("apps/gpui/src/shortcuts.rs:1-80".to_owned()),
                     running: false,
                     failed: false,
+                    started_at_secs: None,
                 }],
             },
             markdown: "Wired the inline find bar and usage pills.".to_owned(),

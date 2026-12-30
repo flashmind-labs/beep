@@ -50,7 +50,7 @@ fn keeps_the_projects_routines_soonest_first() {
     )];
     let machines = [("build".to_owned(), "build-box".to_owned())];
 
-    let rows = project_rows("p", &pushed, &[], &machines, &projects, &places);
+    let rows = project_rows(Some("p"), &pushed, &[], &machines, &projects, &places);
 
     let shown: Vec<_> = rows
         .iter()

@@ -186,7 +186,7 @@ pub fn render_terminals_view(props: TerminalsViewProps<'_>) -> AnyElement {
             .gap(px(SHEET_INSET_PX))
             .child(sheet(list, &palette))
             .child(sheet(open, &palette)),
-        Skin::Linear => split
+        _ => split
             .child(list.border_r_1().border_color(palette.fg.opacity(0.06)))
             .child(open),
     };

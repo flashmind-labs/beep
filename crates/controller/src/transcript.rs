@@ -212,11 +212,14 @@ fn path_is_within(path: &str, root: &str) -> bool {
 /// into their owning assistant turn so tool steps render quietly inside assistant entries.
 /// `first` is the place of the first entry in the whole transcript, so a row keeps its id when
 /// older messages load before it.
+/// `running_from` is the first entry index whose unfinished tool calls still belong to an active
+/// turn; `None` means the session is not actively running a turn.
 pub(crate) fn chat_entries(
     entries: Vec<AgentEntry>,
     agent: &str,
     model: Option<&str>,
     first: u64,
+    running_from: Option<u64>,
 ) -> Vec<ChatEntry> {
     let mut out: Vec<ChatEntry> = Vec::with_capacity(entries.len());
     let mut pending_tools: Vec<ToolStep> = Vec::new();
@@ -255,7 +258,7 @@ pub(crate) fn chat_entries(
                 });
             }
             AgentEntryKind::Tool {} => {
-                let step = parse_tool_step(id, &entry);
+                let step = parse_tool_step(id, idx, &entry, running_from);
                 if let Some(ChatEntry {
                     kind: ChatEntryKind::Assistant { tools, .. },
                     ..
@@ -321,12 +324,17 @@ fn flush_pending_tools(
     });
 }
 
-fn parse_tool_step(id: String, entry: &AgentEntry) -> ToolStep {
+fn parse_tool_step(
+    id: String,
+    idx: u64,
+    entry: &AgentEntry,
+    running_from: Option<u64>,
+) -> ToolStep {
     let mut lines = entry.text.lines();
     let first_line = lines.next().unwrap_or("").trim();
     let rest: String = lines.collect::<Vec<_>>().join("\n");
 
-    let (title, running, failed) = if let Some(base) = first_line.strip_suffix(" [pending]") {
+    let (title, unfinished, failed) = if let Some(base) = first_line.strip_suffix(" [pending]") {
         (base, true, false)
     } else if let Some(base) = first_line.strip_suffix(" [in_progress]") {
         (base, true, false)
@@ -337,6 +345,7 @@ fn parse_tool_step(id: String, entry: &AgentEntry) -> ToolStep {
     } else {
         (first_line, false, false)
     };
+    let running = unfinished && running_from.is_some_and(|from| idx >= from);
 
     let label = if !title.is_empty() {
         title.to_owned()
@@ -368,6 +377,7 @@ fn parse_tool_step(id: String, entry: &AgentEntry) -> ToolStep {
         detail,
         running,
         failed,
+        started_at_secs: entry.sent_at,
     }
 }
 

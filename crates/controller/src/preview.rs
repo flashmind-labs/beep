@@ -1666,6 +1666,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
                         detail: Some("lines 1..157".to_owned()),
                         running: false,
                         failed: false,
+                        started_at_secs: None,
                     },
                     ToolStep {
                         id: "tool-2".to_owned(),
@@ -1673,6 +1674,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
                         detail: Some("running unit tests".to_owned()),
                         running: true,
                         failed: false,
+                        started_at_secs: None,
                     },
                 ],
             },
@@ -1729,6 +1731,7 @@ pub(crate) fn build_preview_seed(root: &std::path::Path) -> PreviewSeed {
                     detail: Some("checking workspace targets".to_owned()),
                     running: true,
                     failed: false,
+                    started_at_secs: None,
                 }],
             },
             markdown: "Connected status/1 disk telemetry and usage.msgpack spend pills.".to_owned(),

@@ -44,6 +44,8 @@ fn the_page_menu_ends_with_removing_the_project() {
             "Rename",
             "Git remotes",
             "Git history",
+            "Actions",
+            "Sync on all machines",
             "-",
             "AGENTS",
             "Skills",

@@ -4,7 +4,7 @@ use super::inner::{AppController, Inner, LiveCore};
 use crate::{events::AppEvent, state::ProjectSummary};
 use anyhow::{Context as _, Result};
 use beep_fleet::{RenameRepositoryTarget, RepositoryRename, RepositoryRenameResult};
-use beep_proto::AgentSlug;
+use beep_proto::{AgentSlug, HostedRuns, ProjectRunDetail, node::sync::IgnoredSync};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
@@ -80,6 +80,104 @@ impl AppController {
             Ok(live(&inner)?
                 .desk
                 .save_project_harnesses(&project, harnesses)
+                .await?)
+        })
+    }
+
+    /// Reads or updates whether idle checkouts stash and restore local edits before Git sync.
+    pub fn project_git_auto_recovery(
+        &self,
+        project: String,
+        enabled: Option<bool>,
+    ) -> oneshot::Receiver<Result<bool>> {
+        self.project_reply(async move |inner| {
+            if inner.offline_preview {
+                return Ok(enabled.unwrap_or(false));
+            }
+            Ok(live(&inner)?
+                .desk
+                .project_git_auto_recovery(&project, enabled)
+                .await?)
+        })
+    }
+
+    /// Reads or updates separately synced ignored folders for `project`.
+    pub fn project_ignored_sync(
+        &self,
+        project: String,
+        settings: Option<IgnoredSync>,
+    ) -> oneshot::Receiver<Result<IgnoredSync>> {
+        self.project_reply(async move |inner| {
+            if inner.offline_preview {
+                return Ok(settings.unwrap_or_default());
+            }
+            Ok(live(&inner)?
+                .desk
+                .project_ignored_sync(&project, settings)
+                .await?)
+        })
+    }
+
+    /// Reads or updates the project-wide `.beepignore` sync rules.
+    pub fn project_sync_rules(
+        &self,
+        project: String,
+        rules: Option<String>,
+    ) -> oneshot::Receiver<Result<String>> {
+        self.project_reply(async move |inner| {
+            if inner.offline_preview {
+                return Ok(rules.unwrap_or_default());
+            }
+            Ok(live(&inner)?
+                .desk
+                .project_sync_rules(&project, rules)
+                .await?)
+        })
+    }
+
+    /// Reads or updates whether `project` syncs through Syncthing instead of Beep sync.
+    pub fn project_syncthing_mode(
+        &self,
+        project: String,
+        enabled: Option<bool>,
+    ) -> oneshot::Receiver<Result<Option<bool>>> {
+        self.project_reply(async move |inner| {
+            if inner.offline_preview {
+                return Ok(enabled);
+            }
+            Ok(live(&inner)?
+                .desk
+                .project_syncthing_mode(&project, enabled)
+                .await?)
+        })
+    }
+
+    /// Lists CI workflow runs across `project`'s GitHub and Forgejo hosts.
+    pub fn project_runs(&self, project: String) -> oneshot::Receiver<Result<HostedRuns>> {
+        self.project_reply(async move |inner| {
+            if inner.offline_preview {
+                return Ok(HostedRuns {
+                    runs: Vec::new(),
+                    checks: Vec::new(),
+                    hosts: Vec::new(),
+                    error: None,
+                });
+            }
+            Ok(live(&inner)?.desk.runs(&project).await?)
+        })
+    }
+
+    /// Reads jobs and failed-job log tail for one CI workflow run.
+    pub fn project_run_detail(
+        &self,
+        project: String,
+        host: Option<String>,
+        id: u64,
+    ) -> oneshot::Receiver<Result<ProjectRunDetail>> {
+        self.project_reply(async move |inner| {
+            Ok(live(&inner)?
+                .desk
+                .run(&project, host.as_deref(), id)
                 .await?)
         })
     }

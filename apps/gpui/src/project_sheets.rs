@@ -7,14 +7,14 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use beep_controller::{
-    ControllerHandle, ProjectSummary, RenameRepositoryTarget, RepositoryRename,
+    ControllerHandle, IgnoredSync, ProjectSummary, RenameRepositoryTarget, RepositoryRename,
     RepositoryRenameResult,
 };
 use gpui_kit::component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::{
     AppContext as _, Context, Div, Entity, EventEmitter, Hsla, IntoElement, ParentElement as _,
@@ -540,6 +540,231 @@ impl Render for RemoveProject {
                     })
                     .disabled(self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
+            ]))
+    }
+}
+
+/// Project-wide sync settings applied on all imported machines.
+pub(crate) struct ProjectSyncSheet {
+    controller: ControllerHandle,
+    project: String,
+    loading: bool,
+    busy: bool,
+    error: Option<String>,
+    git_auto_recovery: bool,
+    ignored_enabled: bool,
+    ignored_folders: Entity<InputState>,
+    sync_rules: Entity<TextareaState>,
+    syncthing_mode: Option<bool>,
+}
+
+impl EventEmitter<PanelEvent> for ProjectSyncSheet {}
+
+impl ProjectSyncSheet {
+    pub(crate) fn new(
+        controller: ControllerHandle,
+        project: &ProjectSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let ignored_folders = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Comma-separated folders, e.g. .env, .cache")
+        });
+        let sync_rules = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder("Extra .gitignore rules applied after .beepignore")
+        });
+        let mut view = Self {
+            controller,
+            project: project.name.clone(),
+            loading: true,
+            busy: false,
+            error: None,
+            git_auto_recovery: false,
+            ignored_enabled: false,
+            ignored_folders,
+            sync_rules,
+            syncthing_mode: None,
+        };
+        view.load(window, cx);
+        view
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        let rx_recovery = self
+            .controller
+            .project_git_auto_recovery(self.project.clone(), None);
+        let rx_ignored = self
+            .controller
+            .project_ignored_sync(self.project.clone(), None);
+        let rx_rules = self
+            .controller
+            .project_sync_rules(self.project.clone(), None);
+        let rx_syncthing = self
+            .controller
+            .project_syncthing_mode(self.project.clone(), None);
+        cx.notify();
+
+        cx.spawn_in(window, async move |weak, cx| {
+            let recovery = rx_recovery.await;
+            let ignored = rx_ignored.await;
+            let rules = rx_rules.await;
+            let syncthing = rx_syncthing.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                if let Ok(Ok(val)) = recovery {
+                    this.git_auto_recovery = val;
+                }
+                if let Ok(Ok(val)) = ignored {
+                    this.ignored_enabled = val.enabled;
+                    let joined = val.folders.join(", ");
+                    this.ignored_folders
+                        .update(cx, |input, cx| input.set_value(joined, window, cx));
+                }
+                if let Ok(Ok(val)) = rules {
+                    this.sync_rules
+                        .update(cx, |input, cx| input.set_value(val, window, cx));
+                }
+                if let Ok(Ok(val)) = syncthing {
+                    this.syncthing_mode = val;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.loading {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+
+        let folders: Vec<String> = self
+            .ignored_folders
+            .read(cx)
+            .value()
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let ignored = IgnoredSync {
+            enabled: self.ignored_enabled,
+            folders,
+        };
+        let rules = self.sync_rules.read(cx).value().to_string();
+        let rx_recovery = self
+            .controller
+            .project_git_auto_recovery(self.project.clone(), Some(self.git_auto_recovery));
+        let rx_ignored = self
+            .controller
+            .project_ignored_sync(self.project.clone(), Some(ignored));
+        let rx_rules = self
+            .controller
+            .project_sync_rules(self.project.clone(), Some(rules));
+        let rx_syncthing = self.syncthing_mode.map(|mode| {
+            self.controller
+                .project_syncthing_mode(self.project.clone(), Some(mode))
+        });
+        cx.notify();
+
+        cx.spawn(async move |weak, cx| {
+            let recovery = rx_recovery.await;
+            let ignored = rx_ignored.await;
+            let rules = rx_rules.await;
+            let syncthing = match rx_syncthing {
+                Some(rx) => rx
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("Could not save Syncthing mode.")))
+                    .map(|_| ()),
+                None => Ok(()),
+            };
+            let result = recovery
+                .unwrap_or_else(|_| Err(anyhow!("Could not save Git recovery.")))
+                .and_then(|_| {
+                    ignored.unwrap_or_else(|_| Err(anyhow!("Could not save ignored folders.")))
+                })
+                .and_then(|_| rules.unwrap_or_else(|_| Err(anyhow!("Could not save sync rules."))))
+                .and(syncthing);
+
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                close_or_show(result, &mut this.error, PanelEvent::Close, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for ProjectSyncSheet {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = BeepPalette::current(cx);
+        let disabled = self.loading || self.busy;
+
+        let mut body = sheet(&palette)
+            .child(
+                Checkbox::new("sync-git-auto-recovery")
+                    .label("Preserve edits before Git sync")
+                    .checked(self.git_auto_recovery)
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.git_auto_recovery = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(line(
+                "Stash local edits before updating an idle checkout, then restore them.",
+                palette.muted,
+            ))
+            .child(
+                Checkbox::new("sync-ignored-enabled")
+                    .label("Sync ignored folders")
+                    .checked(self.ignored_enabled)
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.ignored_enabled = *checked;
+                        cx.notify();
+                    })),
+            );
+
+        if self.ignored_enabled {
+            body = body.child(Input::new(&self.ignored_folders).disabled(disabled));
+        }
+
+        body = body
+            .child(line("Sync rules (.gitignore syntax)", palette.muted))
+            .child(Textarea::new(&self.sync_rules).disabled(disabled));
+
+        if let Some(syncthing_on) = self.syncthing_mode {
+            body = body.child(
+                Checkbox::new("sync-syncthing-mode")
+                    .label("Sync files with Syncthing")
+                    .checked(syncthing_on)
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.syncthing_mode = Some(*checked);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        body.children(self.error.clone().map(|error| line(error, palette.err)))
+            .child(footer([
+                Button::new("sync-cancel")
+                    .ghost()
+                    .label("Cancel")
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+                Button::new("sync-save")
+                    .primary()
+                    .label(if self.busy { "Saving…" } else { "Save" })
+                    .disabled(disabled)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             ]))
     }
 }

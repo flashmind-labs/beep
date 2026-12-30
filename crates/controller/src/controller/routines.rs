@@ -31,9 +31,9 @@ pub struct RoutineWatch {
     _tasks: JoinSet<()>,
 }
 
-/// The routines of the chats in project `project`, the soonest first.
+/// The routines of the chats in `project` (or all projects when `None`), the soonest first.
 pub(crate) fn project_rows(
-    project: &str,
+    project: Option<&str>,
     pushed: &BTreeMap<String, Vec<RoutineView>>,
     sessions: &[SessionRow],
     machines: &[(String, String)],
@@ -47,16 +47,18 @@ pub(crate) fn project_rows(
             let chat = sessions
                 .iter()
                 .find(|row| &row.machine_id == machine_id && row.id == routine.session.as_ref());
-            let held = chat.and_then(|row| row.project_id.clone()).or_else(|| {
-                let cwd = chat
-                    .and_then(|row| row.cwd.as_deref())
-                    .map_or(routine.cwd.clone(), |cwd| {
-                        cwd.to_string_lossy().into_owned()
-                    });
-                transcript::match_project(machine_id, &cwd, projects, places).0
-            });
-            if held.as_deref() != Some(project) {
-                continue;
+            if let Some(project) = project {
+                let held = chat.and_then(|row| row.project_id.clone()).or_else(|| {
+                    let cwd = chat
+                        .and_then(|row| row.cwd.as_deref())
+                        .map_or(routine.cwd.clone(), |cwd| {
+                            cwd.to_string_lossy().into_owned()
+                        });
+                    transcript::match_project(machine_id, &cwd, projects, places).0
+                });
+                if held.as_deref() != Some(project) {
+                    continue;
+                }
             }
 
             let machine_name = machines
@@ -119,7 +121,26 @@ impl AppController {
             .collect();
 
         project_rows(
-            project,
+            Some(project),
+            pushed,
+            &snap.sessions,
+            &machines,
+            &snap.projects,
+            &snap.project_places,
+        )
+    }
+
+    /// Every routine across all machines and projects, soonest first.
+    pub fn all_routines(&self, pushed: &BTreeMap<String, Vec<RoutineView>>) -> Vec<ProjectRoutine> {
+        let snap = self.inner.read_snapshot();
+        let machines: Vec<_> = snap
+            .machines
+            .iter()
+            .map(|machine| (machine.id.clone(), machine.name.clone()))
+            .collect();
+
+        project_rows(
+            None,
             pushed,
             &snap.sessions,
             &machines,

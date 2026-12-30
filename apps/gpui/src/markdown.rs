@@ -2031,6 +2031,7 @@ let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
                 detail: Some("src/main.rs".into()),
                 running: false,
                 failed: false,
+                started_at_secs: None,
             },
             ToolStep {
                 id: "2".into(),
@@ -2038,6 +2039,7 @@ let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
                 detail: None,
                 running: false,
                 failed: false,
+                started_at_secs: None,
             },
         ];
         assert_eq!(tool_group_summary(&done), "2 steps: Run tests");
@@ -2048,6 +2050,7 @@ let p = `.worktrees/native-gpui/apps/gpui/src/projects_view.rs:1781`;
             detail: None,
             running: true,
             failed: false,
+            started_at_secs: None,
         }];
         assert_eq!(tool_group_summary(&running), "1 steps: Search repo");
     }

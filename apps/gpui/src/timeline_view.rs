@@ -429,13 +429,12 @@ impl TimelineDensity {
         }
     }
 
-    /// Maps any density preset onto the highlighted toolbar zoom range pill (`1h | 6h | 24h | 7d`).
-    pub const fn active_zoom_range(self) -> Self {
+    /// Maps any density preset onto the highlighted toolbar zoom pill (`Tight | Normal | Wide`).
+    pub const fn active_density_preset(self) -> Self {
         match self {
-            Self::Wide | Self::Normal | Self::Hour1 => Self::Hour1,
-            Self::Tight | Self::Hours6 => Self::Hours6,
-            Self::Hours24 => Self::Hours24,
-            Self::Days7 => Self::Days7,
+            Self::Tight | Self::Hours6 | Self::Hours24 | Self::Days7 => Self::Tight,
+            Self::Normal => Self::Normal,
+            Self::Wide | Self::Hour1 => Self::Wide,
         }
     }
 
@@ -456,9 +455,9 @@ impl TimelineDensity {
     pub const fn px_per_min(self) -> f32 {
         match self {
             Self::Tight => 6.0,
-            Self::Normal => 12.0,
-            Self::Wide => 20.0,
-            Self::Hour1 => 20.0,
+            Self::Normal => 11.0,
+            Self::Wide => 18.0,
+            Self::Hour1 => 18.0,
             Self::Hours6 => 4.0,
             Self::Hours24 => 1.25,
             Self::Days7 => 0.25,
@@ -613,6 +612,14 @@ pub struct TimelineSwimlaneRow {
     pub bars: Vec<PlacedTimelineTurn>,
 }
 
+/// A collapsed quiet stretch (`>= 45 min` without activity) between active clusters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineQuietGap {
+    pub x_px: f32,
+    pub width_px: f32,
+    pub label: SharedString,
+}
+
 /// Complete horizontal Gantt layout computed from sessions, open transcript, and toolbar state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineLayout {
@@ -621,6 +628,7 @@ pub struct TimelineLayout {
     pub canvas_width_px: f32,
     pub tick_step_minutes: i64,
     pub ticks: Vec<TimeAxisTick>,
+    pub quiet_gaps: Vec<TimelineQuietGap>,
     pub now_x_px: Option<f32>,
     pub counts: TimelineFilterCounts,
     pub rows: Vec<TimelineSwimlaneRow>,
@@ -1268,6 +1276,262 @@ pub struct TimelineLayoutInput<'a> {
     pub now_ms: i64,
 }
 
+const QUIET_GAP_MS: i64 = 45 * MINUTE_MS;
+const QUIET_GAP_WIDTH_PX: f32 = 84.0;
+const MIN_BAND_WIDTH_PX: f32 = 96.0;
+const AXIS_LEFT_PAD_PX: f32 = 24.0;
+const AXIS_RIGHT_HEADROOM_PX: f32 = 168.0;
+
+#[derive(Debug, Clone, Copy)]
+struct AxisBand {
+    start_ms: i64,
+    end_ms: i64,
+    x_px: f32,
+    width_px: f32,
+}
+
+struct PiecewiseAxis {
+    window_start_ms: i64,
+    window_end_ms: i64,
+    canvas_width_px: f32,
+    tick_step_minutes: i64,
+    bands: Vec<AxisBand>,
+    gaps: Vec<TimelineQuietGap>,
+    ticks: Vec<TimeAxisTick>,
+    now_x_px: Option<f32>,
+}
+
+impl PiecewiseAxis {
+    fn x_at(&self, ts_ms: i64) -> f32 {
+        for band in &self.bands {
+            if ts_ms <= band.end_ms {
+                let clamped = ts_ms.max(band.start_ms);
+                let span = (band.end_ms - band.start_ms).max(1) as f32;
+                return band.x_px + ((clamped - band.start_ms) as f32 / span) * band.width_px;
+            }
+        }
+        self.bands
+            .last()
+            .map_or(AXIS_LEFT_PAD_PX, |band| band.x_px + band.width_px)
+    }
+}
+
+fn format_quiet_gap(gap_ms: i64) -> String {
+    let mins = ((gap_ms + MINUTE_MS / 2) / MINUTE_MS).max(1);
+    if mins < 60 {
+        return format!("{mins} m quiet");
+    }
+    let hours = ((gap_ms + HOUR_MS / 2) / HOUR_MS).max(1);
+    if hours < 24 {
+        return format!("{hours} h quiet");
+    }
+    let days = ((hours + 12) / 24).max(1);
+    format!("{days} d quiet")
+}
+
+/// Builds a piecewise horizontal time axis where active clusters scale at `density.px_per_min()`
+/// and quiet stretches `>= 45 min` collapse into compact `84px` bands.
+fn build_piecewise_axis(
+    all_turns: &[&TimelineTurn],
+    density: TimelineDensity,
+    window_anchor_ms: Option<i64>,
+    now_ms: i64,
+) -> PiecewiseAxis {
+    if all_turns.is_empty() {
+        let span_ms = density.window_minutes() * MINUTE_MS;
+        let window_end_ms = window_anchor_ms.unwrap_or(now_ms) + DEFAULT_NOW_HEADROOM_MS;
+        let window_start_ms = window_end_ms - span_ms;
+        let canvas_width_px = density.canvas_width_px();
+        let (tick_step_minutes, ticks) =
+            generate_time_axis_ticks(window_start_ms, window_end_ms, canvas_width_px, density);
+        let now_x_px = timestamp_to_x_px(now_ms, window_start_ms, window_end_ms, canvas_width_px);
+        return PiecewiseAxis {
+            window_start_ms,
+            window_end_ms,
+            canvas_width_px,
+            tick_step_minutes,
+            bands: vec![AxisBand {
+                start_ms: window_start_ms,
+                end_ms: window_end_ms,
+                x_px: 0.0,
+                width_px: canvas_width_px,
+            }],
+            gaps: Vec::new(),
+            ticks,
+            now_x_px,
+        };
+    }
+
+    let mut intervals: Vec<(i64, i64)> = all_turns
+        .iter()
+        .map(|turn| {
+            let end = if turn.running {
+                now_ms.max(turn.started_ms)
+            } else {
+                turn.ended_ms.max(turn.started_ms)
+            };
+            (turn.started_ms - 2 * MINUTE_MS, end + 2 * MINUTE_MS)
+        })
+        .collect();
+    intervals.sort_by_key(|&(start, _)| start);
+
+    let mut clusters: Vec<(i64, i64)> = Vec::new();
+    for (start_ms, end_ms) in intervals {
+        if let Some(last) = clusters.last_mut()
+            && start_ms - last.1 < QUIET_GAP_MS
+        {
+            last.1 = last.1.max(end_ms);
+        } else {
+            clusters.push((start_ms, end_ms));
+        }
+    }
+
+    if let Some(rightmost) = clusters.last_mut()
+        && now_ms > rightmost.1
+        && now_ms - rightmost.1 < QUIET_GAP_MS
+    {
+        rightmost.1 = now_ms + MINUTE_MS;
+    }
+
+    let px_per_min = density.px_per_min();
+    let mut x = AXIS_LEFT_PAD_PX;
+    let mut bands = Vec::with_capacity(clusters.len());
+    let mut gaps = Vec::new();
+
+    for (idx, &(start_ms, end_ms)) in clusters.iter().enumerate() {
+        if idx > 0 {
+            let prev_end = clusters[idx - 1].1;
+            let gap_ms = (start_ms - prev_end).max(QUIET_GAP_MS);
+            gaps.push(TimelineQuietGap {
+                x_px: x,
+                width_px: QUIET_GAP_WIDTH_PX,
+                label: SharedString::from(format_quiet_gap(gap_ms)),
+            });
+            x += QUIET_GAP_WIDTH_PX;
+        }
+        let span_min = ((end_ms - start_ms) as f32 / MINUTE_MS as f32).max(1.0);
+        let width_px = (span_min * px_per_min).round().max(MIN_BAND_WIDTH_PX);
+        bands.push(AxisBand {
+            start_ms,
+            end_ms,
+            x_px: x,
+            width_px,
+        });
+        x += width_px;
+    }
+
+    let canvas_width_px = (x + AXIS_RIGHT_HEADROOM_PX).round().max(600.0);
+    let window_start_ms = bands.first().map_or(now_ms, |b| b.start_ms);
+    let window_end_ms = bands.last().map_or(now_ms, |b| b.end_ms);
+
+    let tick_step_minutes = if px_per_min >= 16.0 {
+        5
+    } else if px_per_min >= 10.0 {
+        10
+    } else {
+        15
+    };
+    let step_ms = tick_step_minutes * MINUTE_MS;
+    let mut ticks = Vec::new();
+    for band in &bands {
+        let rem = band.start_ms.rem_euclid(step_ms);
+        let mut ts = if rem == 0 {
+            band.start_ms
+        } else {
+            band.start_ms + (step_ms - rem)
+        };
+        let span = (band.end_ms - band.start_ms).max(1) as f32;
+        while ts <= band.end_ms {
+            let x_px = band.x_px + ((ts - band.start_ms) as f32 / span) * band.width_px;
+            ticks.push(TimeAxisTick {
+                timestamp_ms: ts,
+                x_px,
+                label: format_clock_hh_mm(ts),
+            });
+            ts += step_ms;
+        }
+    }
+
+    let axis = PiecewiseAxis {
+        window_start_ms,
+        window_end_ms,
+        canvas_width_px,
+        tick_step_minutes,
+        bands,
+        gaps,
+        ticks,
+        now_x_px: None,
+    };
+    let now_x_px = Some(axis.x_at(now_ms));
+    PiecewiseAxis { now_x_px, ..axis }
+}
+
+fn place_turns_on_piecewise_axis(
+    turns: &[TimelineTurn],
+    axis: &PiecewiseAxis,
+    selected_turn_key: Option<&str>,
+    default_select_last: bool,
+) -> Vec<PlacedTimelineTurn> {
+    if turns.is_empty() {
+        return Vec::new();
+    }
+
+    let max_right_px = (axis.canvas_width_px - CANVAS_EDGE_PAD_PX)
+        .max(CANVAS_EDGE_PAD_PX + HARD_MIN_TURN_PILL_WIDTH_PX);
+    let raw_starts: Vec<f32> = turns
+        .iter()
+        .map(|turn| {
+            axis.x_at(turn.started_ms).clamp(
+                CANVAS_EDGE_PAD_PX,
+                max_right_px - HARD_MIN_TURN_PILL_WIDTH_PX,
+            )
+        })
+        .collect();
+
+    let has_explicit_match =
+        selected_turn_key.is_some_and(|target| turns.iter().any(|turn| turn.key == target));
+
+    let mut placed = Vec::with_capacity(turns.len());
+    for (pos, turn) in turns.iter().enumerate() {
+        let left_px = raw_starts[pos];
+        let raw_end_px = axis
+            .x_at(turn.ended_ms.max(turn.started_ms))
+            .clamp(left_px, max_right_px);
+        let desired_width = (raw_end_px - left_px).max(MIN_TURN_PILL_WIDTH_PX);
+        let max_before_next = if let Some(&next_left) = raw_starts.get(pos + 1) {
+            (next_left - left_px - 4.0).max(HARD_MIN_TURN_PILL_WIDTH_PX)
+        } else {
+            max_right_px - left_px
+        };
+        let max_in_canvas = (max_right_px - left_px).max(HARD_MIN_TURN_PILL_WIDTH_PX);
+        let width_px = desired_width
+            .min(max_before_next)
+            .min(max_in_canvas)
+            .max(HARD_MIN_TURN_PILL_WIDTH_PX.min(max_right_px - CANVAS_EDGE_PAD_PX));
+
+        let final_left = left_px.clamp(
+            CANVAS_EDGE_PAD_PX,
+            (max_right_px - width_px).max(CANVAS_EDGE_PAD_PX),
+        );
+        let is_last = pos + 1 == turns.len();
+        let selected = if has_explicit_match {
+            selected_turn_key == Some(turn.key.as_str())
+        } else {
+            default_select_last && is_last
+        };
+
+        placed.push(PlacedTimelineTurn {
+            turn: turn.clone(),
+            left_px: final_left,
+            width_px,
+            clamped_before_window: false,
+            selected,
+        });
+    }
+
+    placed
+}
+
 /// Builds the full [`TimelineLayout`] for rendering and keyboard navigation.
 pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
     let TimelineLayoutInput {
@@ -1284,16 +1548,8 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
     let counts = compute_filter_counts(sessions);
     let filtered = filter_sessions(sessions, filter);
 
-    let span_ms = density.window_minutes() * MINUTE_MS;
-    let window_end_ms = window_anchor_ms.unwrap_or(now_ms) + DEFAULT_NOW_HEADROOM_MS;
-    let window_start_ms = window_end_ms - span_ms;
-    let canvas_width_px = density.canvas_width_px();
-
-    let (tick_step_minutes, ticks) =
-        generate_time_axis_ticks(window_start_ms, window_end_ms, canvas_width_px, density);
-    let now_x_px = timestamp_to_x_px(now_ms, window_start_ms, window_end_ms, canvas_width_px);
-
-    let mut rows = Vec::with_capacity(filtered.len());
+    let mut row_turns: Vec<(&SessionRow, bool, Vec<TimelineTurn>)> =
+        Vec::with_capacity(filtered.len());
     for row in filtered {
         let is_open = open_session.is_some_and(|detail| {
             detail.row.machine_id == row.machine_id && detail.row.id == row.id
@@ -1341,15 +1597,18 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
                 _ => derive_turns_for_session_row(row, now_ms),
             }
         };
+        row_turns.push((row, is_open, turns));
+    }
 
-        let bars = place_turns_on_axis(
-            &turns,
-            window_start_ms,
-            window_end_ms,
-            canvas_width_px,
-            selected_turn_key,
-            is_open,
-        );
+    let all_turns: Vec<&TimelineTurn> = row_turns
+        .iter()
+        .flat_map(|(_, _, turns)| turns.iter())
+        .collect();
+    let axis = build_piecewise_axis(&all_turns, density, window_anchor_ms, now_ms);
+
+    let mut rows = Vec::with_capacity(row_turns.len());
+    for (row, is_open, turns) in row_turns {
+        let bars = place_turns_on_piecewise_axis(&turns, &axis, selected_turn_key, is_open);
 
         let baseline = if bars.len() > 1 {
             let first_x = bars[0].left_px;
@@ -1383,12 +1642,13 @@ pub fn build_timeline_layout(input: TimelineLayoutInput<'_>) -> TimelineLayout {
     }
 
     TimelineLayout {
-        window_start_ms,
-        window_end_ms,
-        canvas_width_px,
-        tick_step_minutes,
-        ticks,
-        now_x_px,
+        window_start_ms: axis.window_start_ms,
+        window_end_ms: axis.window_end_ms,
+        canvas_width_px: axis.canvas_width_px,
+        tick_step_minutes: axis.tick_step_minutes,
+        ticks: axis.ticks,
+        quiet_gaps: axis.gaps,
+        now_x_px: axis.now_x_px,
         counts,
         rows,
     }
@@ -2035,9 +2295,9 @@ fn render_toolbar(
         .child(filter_group)
         .child(search_box);
 
-    let highlighted_zoom = active_density.active_zoom_range();
+    let highlighted_zoom = active_density.active_density_preset();
     let mut zoom_group = render_segment_container(&palette);
-    for mode in TimelineDensity::ZOOM_RANGES {
+    for mode in TimelineDensity::ALL {
         let cb = Rc::clone(&on_set_density);
         let id = ElementId::Name(SharedString::from(mode.element_id()));
         zoom_group = zoom_group.child(render_segment_button(
@@ -2253,6 +2513,23 @@ fn render_gantt_grid(
         .flex()
         .flex_col();
 
+    let gap_wash = palette.dark_tint(0.03, palette.hover.opacity(0.45));
+    let gap_edge = palette.border.opacity(0.75);
+    for gap in &layout.quiet_gaps {
+        canvas = canvas.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(gap.x_px))
+                .w(px(gap.width_px))
+                .bg(gap_wash)
+                .border_l_1()
+                .border_r_1()
+                .border_color(gap_edge),
+        );
+    }
+
     let gridline_color = palette.border.opacity(0.55);
     for tick in &layout.ticks {
         canvas = canvas.child(
@@ -2387,6 +2664,31 @@ fn render_time_axis_header(
         .border_b_1()
         .border_color(palette.border)
         .relative();
+
+    let gap_wash = palette.dark_tint(0.04, palette.hover.opacity(0.55));
+    let gap_edge = palette.border.opacity(0.8);
+    for gap in &layout.quiet_gaps {
+        ruler = ruler.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(gap.x_px))
+                .w(px(gap.width_px))
+                .bg(gap_wash)
+                .border_l_1()
+                .border_r_1()
+                .border_color(gap_edge)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(chrome_font())
+                .text_size(px(9.5))
+                .line_height(px(12.0))
+                .text_color(palette.dim)
+                .child(gap.label.clone()),
+        );
+    }
 
     for (idx, tick) in layout.ticks.iter().enumerate() {
         let collides_with_now = layout
@@ -3491,6 +3793,7 @@ mod tests {
                                 detail: None,
                                 running: false,
                                 failed: false,
+                                started_at_secs: None,
                             },
                             ToolStep {
                                 id: "t2".to_owned(),
@@ -3498,6 +3801,7 @@ mod tests {
                                 detail: None,
                                 running: false,
                                 failed: false,
+                                started_at_secs: None,
                             },
                         ],
                     },
@@ -3522,6 +3826,7 @@ mod tests {
                                 detail: None,
                                 running: false,
                                 failed: false,
+                                started_at_secs: None,
                             },
                             ToolStep {
                                 id: "t4".to_owned(),
@@ -3529,6 +3834,7 @@ mod tests {
                                 detail: None,
                                 running: false,
                                 failed: false,
+                                started_at_secs: None,
                             },
                             ToolStep {
                                 id: "t5".to_owned(),
@@ -3536,6 +3842,7 @@ mod tests {
                                 detail: None,
                                 running: true,
                                 failed: false,
+                                started_at_secs: None,
                             },
                         ],
                     },
@@ -3713,6 +4020,7 @@ mod tests {
                             detail: None,
                             running: true,
                             failed: false,
+                            started_at_secs: None,
                         }],
                     },
                     markdown: "Profiling timeline layout.".to_owned(),
@@ -3823,5 +4131,47 @@ mod tests {
         });
         assert_eq!(actual_after, expected_after);
         assert_eq!(actual_after.rows[0].session_id, "gantt-0999");
+    }
+
+    #[test]
+    fn collapses_quiet_hours_into_compact_band_and_scales_tight_normal_wide() {
+        let now = 15 * HOUR_MS;
+        let t1_end = 10 * HOUR_MS + 15 * MINUTE_MS;
+        let t2_end = 13 * HOUR_MS + 50 * MINUTE_MS;
+
+        let sessions = vec![
+            sample_session("s1", RowStatus::Idle, false, t1_end),
+            sample_session("s2", RowStatus::Idle, false, t2_end),
+        ];
+
+        let layout_for = |density| {
+            build_timeline_layout(TimelineLayoutInput {
+                history: None,
+                sessions: &sessions,
+                projects: &[],
+                open_session: None,
+                filter: TimelineFilter::All,
+                density,
+                selected_turn_key: None,
+                window_anchor_ms: None,
+                now_ms: now,
+            })
+        };
+
+        let tight = layout_for(TimelineDensity::Tight);
+        let normal = layout_for(TimelineDensity::Normal);
+        let wide = layout_for(TimelineDensity::Wide);
+
+        assert_eq!(normal.quiet_gaps.len(), 1);
+        assert_eq!(normal.quiet_gaps[0].width_px, super::QUIET_GAP_WIDTH_PX);
+        assert!(
+            normal.quiet_gaps[0].label.as_ref().ends_with(" h quiet"),
+            "unexpected quiet gap label: {}",
+            normal.quiet_gaps[0].label
+        );
+
+        // Tight <= Normal <= Wide canvas width for active clusters.
+        assert!(tight.canvas_width_px <= normal.canvas_width_px);
+        assert!(normal.canvas_width_px <= wide.canvas_width_px);
     }
 }

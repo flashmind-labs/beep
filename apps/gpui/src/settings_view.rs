@@ -46,6 +46,7 @@ pub enum SettingsSection {
     Computer,
     Machines,
     Agents,
+    Routines,
     Voice,
     Credentials,
     Instructions,
@@ -55,12 +56,13 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// The pages in the order the left pane lists them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Appearance,
         Self::Computer,
         Self::Machines,
         Self::Agents,
+        Self::Routines,
         Self::Voice,
         Self::Credentials,
         Self::Instructions,
@@ -75,6 +77,7 @@ impl SettingsSection {
             Self::Computer => "This computer",
             Self::Machines => "Machines",
             Self::Agents => "Agents",
+            Self::Routines => "Routines",
             Self::Voice => "Voice",
             Self::Credentials => "Credentials",
             Self::Instructions => "Instructions",
@@ -88,7 +91,7 @@ impl SettingsSection {
         match self {
             Self::General | Self::Appearance => "App",
             Self::Computer | Self::Machines => "Fleet",
-            Self::Agents | Self::Voice | Self::Credentials => "Agents",
+            Self::Agents | Self::Routines | Self::Voice | Self::Credentials => "Agents",
             Self::Instructions | Self::Skills | Self::Plugins => "Extensions",
         }
     }
@@ -100,11 +103,12 @@ impl SettingsSection {
             Self::Appearance => {
                 "skin theme colors calm linear dark light layout panel pane dock right bottom sidebar"
             }
-            Self::Computer => "node data folder storage renderer runtime",
+            Self::Computer => "node data folder storage renderer runtime control",
             Self::Machines => "nodes devices mesh",
             Self::Agents => {
                 "accounts login sign in models coding agents claude codex antigravity pi flsh openrouter zdr routing"
             }
+            Self::Routines => "schedule repeat cron every prompt loop",
             Self::Voice => "voice speech whisper dictation shortcut push to talk option mic",
             Self::Credentials => "tokens keys api git hosts github forgejo gitea secrets",
             Self::Instructions => "agents.md claude.md prompt rules global",
@@ -120,6 +124,7 @@ impl SettingsSection {
             Self::Computer => UiGlyph::Laptop,
             Self::Machines => UiGlyph::Machines,
             Self::Agents => UiGlyph::User,
+            Self::Routines => UiGlyph::Refresh,
             Self::Voice => UiGlyph::Voice,
             Self::Credentials => UiGlyph::Key,
             Self::Instructions => UiGlyph::Book,
@@ -138,6 +143,7 @@ pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
     (SettingsSection::General, "Docker containers in Running"),
     (SettingsSection::General, "Sync coding agent skills"),
     (SettingsSection::General, "Project sync"),
+    (SettingsSection::General, "Save files to"),
     (SettingsSection::General, "Update tools automatically"),
     (SettingsSection::General, "Update machines automatically"),
     (SettingsSection::General, "Developer mode"),
@@ -146,6 +152,7 @@ pub(crate) const SEARCHABLE_SETTING_ROWS: &[(SettingsSection, &str)] = &[
     (SettingsSection::Appearance, "Theme"),
     (SettingsSection::Appearance, "Session panel"),
     (SettingsSection::Appearance, "Hide sidebar in conversations"),
+    (SettingsSection::Computer, "Let Beep use this computer"),
     (SettingsSection::Computer, "Data folder"),
     (SettingsSection::Agents, "Zero Data Retention (ZDR)"),
     (SettingsSection::Agents, "Agent defaults and routing"),
@@ -212,6 +219,9 @@ pub struct SettingsState {
     pub push_to_talk: bool,
     pub push_to_talk_shortcut: String,
     pub data_folder: PathBuf,
+    pub save_folder: Option<PathBuf>,
+    pub save_folder_picked: bool,
+    pub use_computer: bool,
     pub local_node_status: String,
     pub machines_count: usize,
     pub gpui_backend: String,
@@ -251,6 +261,9 @@ impl SettingsState {
             push_to_talk: false,
             push_to_talk_shortcut: "Hold F8".to_owned(),
             data_folder,
+            save_folder: dirs::download_dir(),
+            save_folder_picked: false,
+            use_computer: true,
             local_node_status: "Embedded desktop node · online".to_owned(),
             machines_count: 1,
             gpui_backend: DEFAULT_GPUI_BACKEND.to_owned(),
@@ -329,6 +342,9 @@ pub struct SettingsHandlers {
     pub on_sign_in: Option<SettingsAction>,
     pub on_report: Option<SettingsAction>,
     pub on_edit_instructions: Option<SettingsAction>,
+    pub on_choose_save_folder: Option<SettingsAction>,
+    pub on_reset_save_folder: Option<SettingsAction>,
+    pub on_toggle_use_computer: Option<SettingsToggleCallback>,
 }
 
 impl SettingsHandlers {
@@ -357,6 +373,9 @@ impl SettingsHandlers {
             on_sign_in: None,
             on_report: None,
             on_edit_instructions: None,
+            on_choose_save_folder: None,
+            on_reset_save_folder: None,
+            on_toggle_use_computer: None,
         }
     }
 }
@@ -368,6 +387,8 @@ pub struct SettingsViewProps<'a> {
     pub handlers: SettingsHandlers,
     /// The Credentials section, while it shows.
     pub credentials: Option<AnyView>,
+    /// The Routines section, while it shows.
+    pub routines: Option<AnyView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,6 +471,7 @@ pub fn render_settings_view(props: SettingsViewProps<'_>) -> AnyElement {
             &palette,
             &props.handlers,
             props.credentials,
+            props.routines,
         ));
 
     div()
@@ -804,6 +826,7 @@ fn render_active_section_pane(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
     credentials: Option<AnyView>,
+    routines: Option<AnyView>,
 ) -> AnyElement {
     let content = match state.active_section {
         SettingsSection::General => render_general_section(state, palette, handlers),
@@ -814,6 +837,7 @@ fn render_active_section_pane(
             render_accounts_section(state, palette, handlers),
             render_providers_section(state, palette, handlers),
         ]),
+        SettingsSection::Routines => div().children(routines).into_any_element(),
         SettingsSection::Voice => render_voice_section(state, palette, handlers),
         SettingsSection::Credentials => div().children(credentials).into_any_element(),
         SettingsSection::Instructions => render_instructions_section(state, palette, handlers),
@@ -1000,18 +1024,42 @@ fn render_general_section(
         ),
         group(
             "Files",
-            vec![render_shared_switch(
-                "settings-project-sync",
-                "Project sync",
-                [
-                    "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place.",
-                    "Paused for every project on all machines. Turn on to reconcile your projects.",
-                ],
-                state.project_sync,
-                DesktopSetting::ProjectSync,
-                palette,
-                handlers,
-            )],
+            vec![
+                render_shared_switch(
+                    "settings-project-sync",
+                    "Project sync",
+                    [
+                        "Sync projects across all your machines, in place of Syncthing. Turning off keeps existing files in place.",
+                        "Paused for every project on all machines. Turn on to reconcile your projects.",
+                    ],
+                    state.project_sync,
+                    DesktopSetting::ProjectSync,
+                    palette,
+                    handlers,
+                ),
+                {
+                    let note = state
+                        .save_folder
+                        .as_ref()
+                        .map_or_else(|| "No folder".to_owned(), |p| p.display().to_string());
+                    let mut actions = div().flex().items_center().gap(px(6.0));
+                    if state.save_folder_picked {
+                        actions = actions.child(render_action(
+                            "settings-use-downloads",
+                            "Use Downloads",
+                            palette,
+                            handlers.on_reset_save_folder.clone(),
+                        ));
+                    }
+                    actions = actions.child(render_action(
+                        "settings-choose-save-folder",
+                        "Choose…",
+                        palette,
+                        handlers.on_choose_save_folder.clone(),
+                    ));
+                    render_row_shell("Save files to", &note, actions.into_any_element(), palette)
+                },
+            ],
         ),
         group(
             "Updates",
@@ -1583,7 +1631,24 @@ fn render_computer_section(
     palette: &BeepPalette,
     handlers: &SettingsHandlers,
 ) -> AnyElement {
+    let toggle_use: SettingsToggleCallback = handlers
+        .on_toggle_use_computer
+        .clone()
+        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
+
     setting_rows([
+        render_switch_row(
+            "settings-use-computer",
+            "Let Beep use this computer",
+            if state.use_computer {
+                "Beep can run commands and coding agents here when you ask"
+            } else {
+                "Off. Restart Beep to stop sharing this computer's compute"
+            },
+            state.use_computer,
+            palette,
+            toggle_use,
+        ),
         render_static_value_row(
             "Beep on this computer",
             "Runs coding agents here and shares this computer's projects",
@@ -1684,24 +1749,103 @@ fn render_look_row(
     palette: &BeepPalette,
     on_set_look: SettingsLookCallback,
 ) -> AnyElement {
-    let dark = Skin::ALL.map(|skin| (skin.name(), skin, true));
-    let choices = dark.into_iter().chain([("Light", state.skin, false)]);
-    let control = render_segments(
-        palette,
-        choices.map(|(name, skin, dark)| {
-            let active = state.dark_theme == dark && (!dark || state.skin == skin);
-            let select = Rc::clone(&on_set_look);
-            let pick: SettingsAction = Rc::new(move |window, cx| select(skin, dark, window, cx));
-            (name, active, pick)
-        }),
-    );
+    let palette = *palette;
+    let mut grid = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
 
-    render_row_shell(
-        "Theme",
-        "Calm is quiet and neutral. Linear is the look before it, with small capitals.",
-        control,
-        palette,
-    )
+    for skin in Skin::ALL {
+        let dark = skin.is_dark();
+        let active = state.skin == skin && state.dark_theme == dark;
+        let (bg_hex, accent_hex) = skin.preview_hex();
+        let select = Rc::clone(&on_set_look);
+        let swatch_bg = gpui_kit::Hsla::from(gpui_kit::rgb(bg_hex));
+        let swatch_accent = gpui_kit::Hsla::from(gpui_kit::rgb(accent_hex));
+
+        let mut pill = div()
+            .id(SharedString::from(format!("skin-{}", skin.name())))
+            .h(px(26.0))
+            .px(px(9.0))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if active {
+                palette.accent
+            } else {
+                palette.border
+            })
+            .bg(if active {
+                palette.selection()
+            } else {
+                palette.dark_tint(0.03, palette.bg_elevated)
+            })
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .font_family(sans_font())
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_size(px(12.0))
+            .text_color(if active { palette.fg } else { palette.muted })
+            .child(
+                div()
+                    .size(px(12.0))
+                    .rounded_full()
+                    .bg(swatch_bg)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(5.0)).rounded_full().bg(swatch_accent)),
+            )
+            .child(skin.name());
+
+        if !active {
+            pill = pill
+                .cursor_pointer()
+                .hover(move |s| s.bg(palette.bg_hover).text_color(palette.fg))
+                .on_click(move |_, window, cx| select(skin, dark, window, cx));
+        }
+
+        grid = grid.child(pill);
+    }
+
+    div()
+        .w_full()
+        .px(px(14.0))
+        .py(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.0))
+                        .text_color(palette.fg)
+                        .child("Theme"),
+                )
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .text_size(px(12.0))
+                        .text_color(palette.muted)
+                        .child("Pick a dark or light skin for every window."),
+                ),
+        )
+        .child(grid)
+        .into_any_element()
 }
 
 fn render_panel_row(
@@ -2022,6 +2166,7 @@ mod tests {
                 let view = cx.entity().downgrade();
                 render_settings_view(SettingsViewProps {
                     credentials: None,
+                    routines: None,
                     state: &self.0,
                     handlers: SettingsHandlers {
                         on_toggle_launch_at_login: Rc::new(move |enabled, _, cx| {
@@ -2081,6 +2226,7 @@ mod tests {
                 "This computer",
                 "Machines",
                 "Agents",
+                "Routines",
                 "Voice",
                 "Credentials",
                 "Instructions",

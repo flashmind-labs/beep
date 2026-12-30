@@ -5095,10 +5095,12 @@ fn render_single_project_screen(
     );
 
     let status_strip = render_project_status_strip(
+        project,
         &workspace_model,
         props.active_tab,
         &palette,
         props.on_select_tab.clone(),
+        props.menus.clone(),
     );
 
     let main_body = match props.active_tab {
@@ -5187,10 +5189,12 @@ fn render_single_project_screen(
 /// Desktop `.cc-mstrip.pj-strip` (`native.css:469-471, 478`): individual `26px` borderless
 /// `--ctl-fill` pills separated by `4px` gap (`12px` bold sans label + `11px` mono detail).
 fn render_project_status_strip(
+    project: &ProjectSummary,
     workspace_model: &CachedProjectWorkspaceModel,
     active_tab: ProjectTab,
     palette: &BeepPalette,
     on_select_tab: Option<SelectProjectTabCallback>,
+    project_menus: Option<ProjectMenus>,
 ) -> AnyElement {
     let palette = *palette;
     let fill = ctl_fill(&palette);
@@ -5310,6 +5314,44 @@ fn render_project_status_strip(
             );
 
         strip = strip.child(cell);
+    }
+
+    if let Some(menus) = project_menus {
+        let project_id = project.id.clone();
+        strip = strip.child(
+            div()
+                .id("pj-strip-actions")
+                .h(px(PROJECT_STATUS_STRIP_HEIGHT_PX))
+                .px(px(9.0))
+                .rounded(px(RADIUS_SM))
+                .bg(fill)
+                .border_1()
+                .border_color(palette.bg_base.opacity(0.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(fill_hi))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .on_click(move |_, window, cx| {
+                    (menus.run)(&project_id, ProjectAction::Actions, window, cx);
+                })
+                .child(
+                    div()
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.0))
+                        .text_color(palette.fg)
+                        .child("Actions"),
+                )
+                .child(
+                    div()
+                        .font_family(chrome_font())
+                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child("runs"),
+                ),
+        );
     }
 
     strip.into_any_element()

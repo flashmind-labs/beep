@@ -514,7 +514,7 @@ async fn transcript_conversion_folds_tools_and_maps_row_status() {
         },
     ];
 
-    let chat = transcript::chat_entries(entries, "claude", Some("claude-sonnet-4-6"), 0);
+    let chat = transcript::chat_entries(entries, "claude", Some("claude-sonnet-4-6"), 0, None);
     assert_eq!(chat.len(), 2);
     assert_eq!(chat[0].kind, ChatEntryKind::User);
     match &chat[1].kind {
@@ -981,6 +981,7 @@ fn resolve_active_worktree_honors_all_five_priorities() {
                         ),
                         running: false,
                         failed: false,
+                        started_at_secs: None,
                     },
                     // Reading a file in the launch checkout must not hide the active worktree.
                     ToolStep {
@@ -989,6 +990,7 @@ fn resolve_active_worktree_honors_all_five_priorities() {
                         detail: None,
                         running: false,
                         failed: false,
+                        started_at_secs: None,
                     },
                 ],
             },
@@ -1630,6 +1632,7 @@ fn resolve_active_worktree_stays_on_linked_cwd_despite_parent_repo_mentions() {
                 detail: Some("Compared against /srv/repo/docs/preview.jpg".to_owned()),
                 running: false,
                 failed: false,
+                started_at_secs: None,
             }],
         },
         markdown: "Updated `/srv/repo/.worktrees/feat/apps/gpui/src/main.rs` and checked `/srv/repo/docs/preview.jpg`.".to_owned(),

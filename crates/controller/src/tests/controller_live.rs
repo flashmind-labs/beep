@@ -419,6 +419,8 @@ async fn a_side_conversation_follows_without_touching_the_open_one() {
         cursor: None,
         transcript: Transcript::default(),
         drawn: None,
+        work: None,
+        running_from: None,
     };
     let words = |shown: &watch::Receiver<SideChat>| {
         watched::read(shown, |shown| {
@@ -445,4 +447,67 @@ async fn a_side_conversation_follows_without_touching_the_open_one() {
     chat.publish_side(&side, 1);
     assert_eq!(words(&shown), ["go", "On it"]);
     assert_eq!(controller.open_session_arc(), open);
+}
+
+#[tokio::test]
+async fn running_tool_calls_stay_running_across_followup_messages_until_turn_ends() {
+    let dir = TempDir::new().expect("a folder");
+    let controller = preview(&dir);
+    let row = controller.sessions_arc()[0].clone();
+    let (side, shown) = watch::channel(SideChat::default());
+    let mut info = session("s1", Status::Working);
+    info.turns = 1;
+    let mut chat = Chat {
+        side: Some(side.clone()),
+        machine_id: row.machine_id.clone(),
+        host: host(),
+        row,
+        source: Some(SessionSource::Owned(Box::new(info.clone()))),
+        cursor: None,
+        transcript: Transcript::default(),
+        drawn: None,
+        work: None,
+        running_from: None,
+    };
+
+    let running_tools = |shown: &watch::Receiver<SideChat>| {
+        watched::read(shown, |shown| {
+            shown
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.kind {
+                    ChatEntryKind::Assistant { tools, .. } => Some(tools),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|step| step.running)
+                .map(|step| step.label.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // Turn 1 starts a tool, and the user sends a follow-up message while it is still running.
+    chat.transcript.splice(
+        0,
+        vec![
+            said_by(EntryKind::User, "run tests"),
+            said_by(EntryKind::Tool, "cargo test [in_progress]"),
+            said_by(EntryKind::User, "also check clippy"),
+        ],
+    );
+    chat.publish_side(&side, 0);
+    assert_eq!(running_tools(&shown), ["cargo test"]);
+
+    // Another message sent meanwhile still keeps the running tool visible.
+    chat.transcript
+        .splice(3, vec![said_by(EntryKind::User, "and fmt")]);
+    chat.publish_side(&side, 3);
+    assert_eq!(running_tools(&shown), ["cargo test"]);
+
+    // Once the node's turn ends (`turns` grows), the unfinished call stops showing as running.
+    info.turns = 2;
+    info.state.status = Status::Idle;
+    chat.source = Some(SessionSource::Owned(Box::new(info)));
+    chat.publish_side(&side, u64::MAX);
+    assert!(running_tools(&shown).is_empty());
 }

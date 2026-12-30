@@ -624,6 +624,10 @@ pub struct DesktopPreferences {
     pub skin: Skin,
     hide_sidebar_in_chats: bool,
     panel: PanelDock,
+    #[serde(default)]
+    save_folder: Option<PathBuf>,
+    #[serde(default)]
+    use_computer: Option<bool>,
 }
 
 impl Default for DesktopPreferences {
@@ -639,6 +643,8 @@ impl Default for DesktopPreferences {
             skin: Skin::default(),
             hide_sidebar_in_chats: true,
             panel: PanelDock::default(),
+            save_folder: None,
+            use_computer: None,
         }
     }
 }
@@ -659,6 +665,15 @@ impl DesktopPreferences {
             .node_auto_update
             .or_else(|| chosen("node_auto_update"));
         prefs.developer = prefs.developer.or_else(|| chosen("developer"));
+        prefs.use_computer = prefs.use_computer.or_else(|| chosen("use_mac"));
+        if prefs.save_folder.is_none() {
+            prefs.save_folder = before
+                .as_ref()
+                .and_then(|v| v.get("save_folder"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+        }
 
         prefs
     }
@@ -973,6 +988,7 @@ pub struct BeepWorkspace {
     workspace_dialog: Option<WorkspaceDialog>,
     /// Settings, Credentials, while it shows.
     credential_settings: Option<Entity<CredentialSettings>>,
+    settings_routines: Option<Entity<ProjectRoutinesView>>,
     /// Keeps the drawing while its page is closed.
     draw_view: Option<Entity<DrawView>>,
     workspace_dialog_sub: Option<Subscription>,
@@ -1094,6 +1110,9 @@ impl BeepWorkspace {
         settings.skin = prefs.skin;
         settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
         settings.panel = prefs.panel;
+        settings.save_folder_picked = prefs.save_folder.is_some();
+        settings.save_folder = prefs.save_folder.clone().or_else(dirs::download_dir);
+        settings.use_computer = prefs.use_computer.unwrap_or(true);
         if let Some(ref auto) = autostart
             && let Ok(enabled) = auto.is_enabled()
         {
@@ -1545,6 +1564,7 @@ impl BeepWorkspace {
             first_run: None,
             workspace_dialog: None,
             credential_settings: None,
+            settings_routines: None,
             draw_view: None,
             workspace_dialog_sub: None,
             session_image_cache: Rc::new(RefCell::new(HashMap::new())),
@@ -3782,6 +3802,32 @@ impl BeepWorkspace {
         Some(view.clone().into())
     }
 
+    /// The Routines section while it shows.
+    fn settings_routines(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        if self.settings.active_section != SettingsSection::Routines {
+            self.settings_routines = None;
+            return None;
+        }
+        let view = self.settings_routines.get_or_insert_with(|| {
+            let controller = self.controller.clone();
+            let view = cx.new(|cx| ProjectRoutinesView::new(controller, None, cx));
+            cx.subscribe_in(&view, window, |this, _, event: &PanelEvent, _, cx| {
+                if let PanelEvent::OpenSession { machine, session } = event {
+                    this.screen = this.settings_over;
+                    this.select_session(machine.clone(), session.clone(), cx);
+                }
+            })
+            .detach();
+            view
+        });
+
+        Some(view.clone().into())
+    }
+
     /// Opens a sheet that can ask to close, or to open something.
     fn project_menus(&self, cx: &mut Context<Self>) -> ProjectMenus {
         let workspace = cx.entity().downgrade();
@@ -3851,6 +3897,20 @@ impl BeepWorkspace {
                 self.workspace_dialog = Some(WorkspaceDialog::History(view));
                 cx.notify();
             }
+            ProjectAction::Actions => {
+                let title = format!("Actions · {label}").into();
+                let view = cx.new(|cx| {
+                    crate::project_runs::ProjectRunsView::new(controller, name, window, cx)
+                });
+                self.open_panel(title, view, window, cx);
+            }
+            ProjectAction::SyncSettings => {
+                let title = format!("Sync in {label}").into();
+                let view = cx.new(|cx| {
+                    crate::project_sheets::ProjectSyncSheet::new(controller, project, window, cx)
+                });
+                self.open_dialog(title, view, window, cx);
+            }
             ProjectAction::Skills => {
                 let title = format!("Skills in {label}").into();
                 let view = cx.new(|_| ProjectSkillsView::new(controller, name));
@@ -3863,7 +3923,7 @@ impl BeepWorkspace {
             }
             ProjectAction::Routines => {
                 let id = id.to_owned();
-                let view = cx.new(|cx| ProjectRoutinesView::new(controller, id, cx));
+                let view = cx.new(|cx| ProjectRoutinesView::new(controller, Some(id), cx));
                 self.open_panel("Routines".into(), view, window, cx);
             }
             ProjectAction::Remove => {
@@ -3970,6 +4030,12 @@ impl BeepWorkspace {
             skin: self.settings.skin,
             hide_sidebar_in_chats: self.settings.hide_sidebar_in_chats,
             panel: self.settings.panel,
+            save_folder: self
+                .settings
+                .save_folder_picked
+                .then(|| self.settings.save_folder.clone())
+                .flatten(),
+            use_computer: Some(self.settings.use_computer),
         }
     }
 
@@ -4005,6 +4071,9 @@ impl BeepWorkspace {
         self.settings.skin = prefs.skin;
         self.settings.hide_sidebar_in_chats = prefs.hide_sidebar_in_chats;
         self.settings.panel = prefs.panel;
+        self.settings.save_folder_picked = prefs.save_folder.is_some();
+        self.settings.save_folder = prefs.save_folder.or_else(dirs::download_dir);
+        self.settings.use_computer = prefs.use_computer.unwrap_or(true);
         self.saved_preferences = self.preferences();
     }
 
@@ -7222,9 +7291,11 @@ impl BeepWorkspace {
     fn render_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = &BeepPalette::current(cx);
         let credentials = self.credential_settings(window, cx);
+        let routines = self.settings_routines(window, cx);
         let workspace = cx.entity().downgrade();
         let sheet = render_settings_view(SettingsViewProps {
             credentials,
+            routines,
             state: &self.settings,
             palette,
             handlers: SettingsHandlers {
@@ -7481,6 +7552,55 @@ impl BeepWorkspace {
                                 saving: false,
                                 error: None,
                             });
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_choose_save_folder: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |window, cx| {
+                        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Save files to".into()),
+                        });
+                        let workspace = workspace.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                let Ok(Ok(Some(picked))) = paths.await else {
+                                    return;
+                                };
+                                let Some(folder) = picked.into_iter().next() else {
+                                    return;
+                                };
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.settings.save_folder = Some(folder);
+                                    this.settings.save_folder_picked = true;
+                                    this.save_preferences(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                    }
+                })),
+                on_reset_save_folder: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |_, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.save_folder = dirs::download_dir();
+                            this.settings.save_folder_picked = false;
+                            this.save_preferences(cx);
+                            cx.notify();
+                        });
+                    }
+                })),
+                on_toggle_use_computer: Some(Rc::new({
+                    let workspace = workspace.clone();
+                    move |enabled, _, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.settings.use_computer = enabled;
+                            this.save_preferences(cx);
                             cx.notify();
                         });
                     }
@@ -8022,7 +8142,7 @@ impl BeepWorkspace {
                                             .border_1()
                                             .border_color(palette.border),
                                     ),
-                                Skin::Linear => inspector_pane.child(split_chat_col),
+                                _ => inspector_pane.child(split_chat_col),
                             };
                             if let Some(dock_el) = dock_el {
                                 inspector_pane = inspector_pane
@@ -8302,9 +8422,25 @@ impl BeepWorkspace {
                         draft_machine_name,
                         draft_agent: Some(draft_agent_owned.as_str()),
                         new_session_mode: self.new_session_mode,
-                        start: self.new_session_mode.then(|| StartScreen {
-                            question: self.start_question.clone(),
-                            project: self.render_start_project(&projects, &palette, cx),
+                        start: self.new_session_mode.then(|| {
+                            let ws_all = workspace.clone();
+                            StartScreen {
+                                question: self.start_question.clone(),
+                                project: self.render_start_project(&projects, &palette, cx),
+                                machine: self.render_start_machine(&machines, &palette, cx),
+                                on_all_sessions: Some(Rc::new(move |_, cx| {
+                                    let _ = ws_all.update(cx, |this, cx| {
+                                        let target = if this.project_scope.is_some() {
+                                            MainScreen::Projects
+                                        } else {
+                                            MainScreen::Home
+                                        };
+                                        this.set_screen(target);
+                                        this.new_session_mode = false;
+                                        cx.notify();
+                                    });
+                                })),
+                            }
                         }),
                         dock_open: self.right_dock_open() || self.top_dock_tabs.is_empty(),
                         diff_open: self.is_dock_mode_open(RightDockMode::Diff),
@@ -12685,6 +12821,79 @@ impl BeepWorkspace {
             .into_any_element()
     }
 
+    /// The machine a new conversation starts on, which opens the list of the others.
+    fn render_start_machine(
+        &self,
+        machines: &[beep_controller::MachineSummary],
+        palette: &BeepPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if machines.is_empty() {
+            return None;
+        }
+        let palette = *palette;
+        let (chosen_id, _, _) = self.composer.read(cx).new_session_defaults();
+        let name = machines
+            .iter()
+            .find(|m| m.id == chosen_id)
+            .or_else(|| machines.first())
+            .map_or("Pick a machine", |m| m.name.as_str())
+            .to_owned();
+        let all: Vec<(String, String, bool)> = machines
+            .iter()
+            .map(|m| (m.id.clone(), m.name.clone(), m.online))
+            .collect();
+        let workspace = cx.weak_entity();
+
+        Some(
+            Button::new("start-machine")
+                .ghost()
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(RADIUS_SM))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .font_family(sans_font())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(14.))
+                        .text_color(palette.muted)
+                        .child(name)
+                        .child(icons::render_glyph(
+                            icons::UiGlyph::ChevronDown,
+                            12.,
+                            palette.dim,
+                        )),
+                )
+                .dropdown_menu_with_anchor(gpui_kit::Anchor::TopCenter, move |menu, _, _| {
+                    let mut menu = menu.max_h(px(320.)).scrollable(true);
+                    for (id, label, online) in all.clone() {
+                        let workspace = workspace.clone();
+                        let on = id == chosen_id;
+                        let display = if online {
+                            label
+                        } else {
+                            format!("{label} (offline)")
+                        };
+                        menu = menu.item(PopupMenuItem::new(display).checked(on).on_click(
+                            move |_, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.composer.update(cx, |composer, cx| {
+                                        composer.select_machine(id.clone(), cx)
+                                    });
+                                    this.focus_chat_composer(window, cx);
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
+    }
+
     /// The menu at the end of a conversation's header: its tabs, what it has used and its other
     /// actions.
     fn render_chat_menu(
@@ -16626,6 +16835,8 @@ mod tests {
             node_auto_update: Some(false),
             developer: Some(true),
             panel: super::PanelDock::Bottom,
+            save_folder: None,
+            use_computer: Some(true),
         };
         next.save(dir.path()).expect("write preferences");
         assert_eq!(super::DesktopPreferences::load(dir.path()), next);

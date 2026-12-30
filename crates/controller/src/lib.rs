@@ -35,8 +35,12 @@ pub use beep_projects::history::{CommitId, History};
 pub use beep_proto::node::agent::RoutineView;
 pub use beep_proto::node::agent::{CsvOp, CsvReply, StopReason};
 pub use beep_proto::node::mesh_state::{LibrarySkill, Pick, SkillLibrary};
+pub use beep_proto::node::sync::IgnoredSync;
 pub use beep_proto::node::{mcp_servers, sign_in};
-pub use beep_proto::{FlshQuantization, FlshSort, ModelId, SecretText, Service};
+pub use beep_proto::{
+    FlshQuantization, FlshSort, HostedRun, HostedRuns, ModelId, ProjectRunDetail, RunState,
+    SecretText, Service,
+};
 #[cfg(feature = "desktop")]
 pub use beep_report::{Draft as ReportDraft, Period as ReportPeriod};
 pub use controller::{

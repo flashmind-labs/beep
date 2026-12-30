@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(crate) struct ProjectRoutinesView {
     controller: ControllerHandle,
-    project: String,
+    project: Option<String>,
     pushed: BTreeMap<String, Vec<RoutineView>>,
     cancelling: HashSet<String>,
     error: String,
@@ -63,10 +63,10 @@ fn subagent_label(routine: &RoutineView) -> String {
 }
 
 impl ProjectRoutinesView {
-    /// `project` is the id of the project whose chats' routines show.
+    /// `project` is the id of the project whose chats' routines show, or `None` for all projects.
     pub(crate) fn new(
         controller: ControllerHandle,
-        project: String,
+        project: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut watch = controller.watch_routines();
@@ -120,9 +120,10 @@ impl ProjectRoutinesView {
 impl Render for ProjectRoutinesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = BeepPalette::current(cx);
-        let rows = self
-            .controller
-            .project_routines(&self.project, &self.pushed);
+        let rows = match &self.project {
+            Some(project) => self.controller.project_routines(project, &self.pushed),
+            None => self.controller.all_routines(&self.pushed),
+        };
         let root = div()
             .id("project-routines")
             .max_h(px(420.0))
@@ -134,11 +135,12 @@ impl Render for ProjectRoutinesView {
             .text_color(palette.fg)
             .overflow_y_scrollbar();
         if rows.is_empty() {
-            return root.child(
-                div()
-                    .text_color(palette.muted)
-                    .child("No routines in this project's chats."),
-            );
+            let empty = if self.project.is_some() {
+                "No routines in this project's chats."
+            } else {
+                "No routines scheduled across your machines."
+            };
+            return root.child(div().text_color(palette.muted).child(empty));
         }
 
         let now = Local::now();

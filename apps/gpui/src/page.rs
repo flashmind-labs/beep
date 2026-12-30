@@ -33,7 +33,7 @@ pub(crate) fn title_row(linear_height: f32, palette: &BeepPalette) -> Div {
 
     match Skin::current() {
         Skin::Calm => row.h(px(TITLE_ROW_PX)).pl(px(6.)).pr(px(4.)),
-        Skin::Linear => row
+        _ => row
             .h(px(linear_height))
             .px(px(16.))
             .bg(palette.bg_base)
@@ -54,7 +54,7 @@ pub(crate) fn page(header: AnyElement, body: impl IntoElement, palette: &BeepPal
 
     match Skin::current() {
         Skin::Calm => page_of_cards(header, sheet(body, palette), palette),
-        Skin::Linear => page_of_cards(header, body, palette),
+        _ => page_of_cards(header, body, palette),
     }
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn page_of_cards(header: AnyElement, body: Div, palette: &BeepPalette
             .pt(px(SHEET_INSET_PX))
             .pr(px(SHEET_INSET_PX))
             .pb(px(SHEET_INSET_PX)),
-        Skin::Linear => page.bg(palette.sheet),
+        _ => page.bg(palette.sheet),
     };
 
     page.child(header).child(body)

@@ -28,6 +28,7 @@ pub mod platform;
 mod plugin_view;
 pub mod project_menu;
 mod project_routines;
+mod project_runs;
 mod project_sheets;
 mod project_skills;
 pub mod projects_view;
