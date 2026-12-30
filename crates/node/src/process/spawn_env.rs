@@ -3,6 +3,7 @@
 //! points are `apply` and `vars`.
 
 use crate::{read_lock, write_lock};
+use beep_projects::model::is_github_owner_var;
 use beep_proto::{
     AccountName, AgentAccount, AgentSlug, ApiKey, GITHUB_ENV_VAR, SecretText,
     node::{AgentLogin, EnvSecret},
@@ -22,17 +23,17 @@ use tokio::{process::Command, sync::watch};
 pub(crate) enum Scope {
     /// None: a version probe needs only the tools' folders.
     Probe,
-    /// The GitHub token, and the token Beep keeps for the agent itself
+    /// The GitHub tokens, and the token Beep keeps for the agent itself
     /// (Claude Code's `CLAUDE_CODE_OAUTH_TOKEN`, Codex's `CODEX_API_KEY`)
     /// when the process is that agent.
     Agent(Option<AgentAccount>),
-    /// The GitHub token and the named account's token in place of the
+    /// The GitHub tokens and the named account's token in place of the
     /// default account's: an agent session started as that account.
     Account(AgentAccount, AccountName),
     /// Every credential the user gave to their machines: exec, background
     /// tasks and terminals, where the user runs their own commands.
     Shell,
-    /// The GitHub token and the API keys of model providers, for agents that read their keys
+    /// The GitHub tokens and the API keys of model providers, for agents that read their keys
     /// from the environment and fall back to it when not signed in themselves.
     Keyed,
 }
@@ -60,11 +61,11 @@ impl Scope {
         match self {
             Self::Probe => false,
             Self::Agent(agent) => {
-                var.name == GITHUB_ENV_VAR || agent.is_some_and(|agent| var.name == agent.env_var())
+                is_github_var(&var.name) || agent.is_some_and(|agent| var.name == agent.env_var())
             }
-            Self::Account(..) => var.name == GITHUB_ENV_VAR,
+            Self::Account(..) => is_github_var(&var.name),
             Self::Shell => true,
-            Self::Keyed => var.name == GITHUB_ENV_VAR || is_api_key(&var.name),
+            Self::Keyed => is_github_var(&var.name) || is_api_key(&var.name),
         }
     }
 
@@ -181,6 +182,10 @@ pub(crate) fn vars(scope: &Scope) -> Vec<(OsString, OsString)> {
                 }),
         )
         .collect()
+}
+
+fn is_github_var(name: &str) -> bool {
+    name == GITHUB_ENV_VAR || is_github_owner_var(name)
 }
 
 fn is_api_key(name: &str) -> bool {

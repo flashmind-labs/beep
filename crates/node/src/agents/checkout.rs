@@ -2,12 +2,15 @@
 //! `agent::CheckoutPlan` asks: made in the session's folder's git checkout
 //! before the agent starts.
 
-use crate::fs::git_read::{checkout, checkout_of_gone, git, worktrees};
+use crate::fs::git_read::{checkout, checkout_of_gone, git, repository, worktrees};
 use crate::logs::found;
 use crate::machine::env::locate::folder;
+use crate::process::spawn_env;
 use anyhow::{Context, Result, bail, ensure};
-use beep_proto::node::agent::{
-    CheckoutPlan, prompt_branch, valid_branch, valid_ref, worktree_path,
+use beep_projects::{github_owner_var, model::github_remote_owner};
+use beep_proto::{
+    SecretText,
+    node::agent::{CheckoutPlan, prompt_branch, valid_branch, valid_ref, worktree_path},
 };
 use std::{
     fs::{self, OpenOptions},
@@ -34,6 +37,32 @@ pub(super) fn rule(dir: &Path) -> Option<&'static str> {
     dir.ancestors()
         .any(|at| at.join(".git").exists())
         .then_some(GIT_RULE)
+}
+
+/// The saved GitHub token for `dir`'s GitHub remote owner (`origin` first,
+/// then its other remotes in name order), when the user gave one.
+pub(super) fn github_token(dir: &Path) -> Option<SecretText> {
+    let token_for = |remote: &str| {
+        let owner = github_remote_owner(remote)?;
+        let var = github_owner_var(&owner)?;
+        spawn_env::secret(&var)
+    };
+    let found = checkout(dir)?;
+
+    if let Some(token) = token_for(&found.origin) {
+        return Some(token);
+    }
+
+    let repo = repository(dir)?;
+    repo.remote_names().into_iter().find_map(|name| {
+        let name: &gix::bstr::BStr = name.as_ref();
+        if name == "origin" {
+            return None;
+        }
+        let remote = repo.find_remote(name).ok()?;
+        let url = remote.url(gix::remote::Direction::Fetch)?;
+        token_for(&url.to_bstring().to_string())
+    })
 }
 
 /// The project folder a session asked to run in `dir` runs in instead,

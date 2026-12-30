@@ -23,6 +23,7 @@ use crate::{
 use agent_client_protocol::v1::schema::McpServer;
 use anyhow::Result;
 use beep_proto::AccountName;
+use beep_proto::GITHUB_ENV_VAR;
 use beep_proto::SessionId;
 use beep_proto::node::agent::{AgentCommand, EntryKind, SessionInfo, Status};
 use beep_proto::watched;
@@ -308,6 +309,9 @@ impl Session {
         let mut process = command(&program);
         // The credentials this agent may have, such as Claude Code's token.
         spawn_env::apply(&mut process, Scope::for_agent(&kind.name, account.as_ref()));
+        if let Some(token) = super::checkout::github_token(cwd) {
+            process.env(GITHUB_ENV_VAR, token.expose());
+        }
         let native_flsh = kind.name == "flsh"
             && Path::new(&kind.program)
                 .file_stem()

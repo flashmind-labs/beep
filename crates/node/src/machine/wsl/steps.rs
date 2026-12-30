@@ -79,7 +79,13 @@ pub(crate) fn agent_command(
 
 /// The variables set in this process that a coding agent reads: its
 /// credentials and settings. `PATH` stays out, as WSL makes its own.
-const AGENT_VARS: &[&str] = &["CLAUDE_", "ANTHROPIC_", "DISABLE_AUTO_COMPACT", "GH_TOKEN"];
+const AGENT_VARS: &[&str] = &[
+    "CLAUDE_",
+    "ANTHROPIC_",
+    "DISABLE_AUTO_COMPACT",
+    "GH_TOKEN",
+    beep_projects::model::GITHUB_OWNER_PREFIX,
+];
 
 /// `WSLENV` naming the variables that cross into a distribution: the ones
 /// it already names and the `AGENT_VARS` this process has.

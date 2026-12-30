@@ -6,10 +6,11 @@ async fn seen(scope: Scope) -> String {
     command
         .args([
             "-c",
-            "printf '%s,%s' \"$BEEP_TEST_CREDENTIAL\" \"$GH_TOKEN\"",
+            "printf '%s,%s,%s' \"$BEEP_TEST_CREDENTIAL\" \"$GH_TOKEN\" \"$BEEP_GH_TOKEN_OCTO_TWO\"",
         ])
         .env("BEEP_TEST_CREDENTIAL", "inherited")
         .env_remove("GH_TOKEN")
+        .env_remove("BEEP_GH_TOKEN_OCTO_TWO")
         .stdout(Stdio::piped());
     apply(&mut command, scope);
     let out = command.output().await.unwrap();
@@ -19,6 +20,7 @@ async fn seen(scope: Scope) -> String {
 #[tokio::test]
 async fn each_process_gets_only_its_credentials() {
     let _env = TEST_LOCK.lock().await;
+    let work: AccountName = "Work".parse().unwrap();
     set_vars(vec![
         EnvSecret {
             name: "BEEP_TEST_CREDENTIAL".into(),
@@ -28,14 +30,22 @@ async fn each_process_gets_only_its_credentials() {
             name: GITHUB_ENV_VAR.into(),
             value: SecretText::new("gh-token"),
         },
+        EnvSecret {
+            name: "BEEP_GH_TOKEN_OCTO_TWO".into(),
+            value: SecretText::new("octo-two-token"),
+        },
     ]);
     let shell = seen(Scope::Shell).await;
     let agent = seen(Scope::Agent(None)).await;
+    let account = seen(Scope::Account(AgentAccount::Claude, work)).await;
+    let keyed = seen(Scope::Keyed).await;
     let probe = seen(Scope::Probe).await;
     set_vars(Vec::new());
-    assert_eq!(shell, "from-beep,gh-token");
-    assert_eq!(agent, "inherited,gh-token");
-    assert_eq!(probe, "inherited,");
+    assert_eq!(shell, "from-beep,gh-token,octo-two-token");
+    assert_eq!(agent, "inherited,gh-token,octo-two-token");
+    assert_eq!(account, "inherited,gh-token,octo-two-token");
+    assert_eq!(keyed, "inherited,gh-token,octo-two-token");
+    assert_eq!(probe, "inherited,,");
 }
 
 async fn agent_token(scope: Scope) -> String {

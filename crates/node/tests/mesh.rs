@@ -3294,3 +3294,85 @@ async fn usage_outlives_the_logs_and_goes_on_from_where_the_caller_was() {
     let old = next_spend(&mut usage).await;
     assert_eq!((old.0.as_str(), old.1), ("s1", 100));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_coding_session_uses_the_saved_github_account_of_its_repository() {
+    let work = TempDir::new().expect("a temp folder");
+    let script = r#"
+printf '%s,%s,%s' "$GH_TOKEN" "$BEEP_GH_TOKEN_OCTO_TWO" "$BEEP_GH_TOKEN_ACME_LABS" > "$PWD/seen-env"
+id() { printf '%s\n' "$line" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$(id)" "$1"; }
+read -r line
+reply '{"protocolVersion":1,"agentCapabilities":{}}'
+read -r line
+reply "{\"sessionId\":\"s-$$\"}"
+read -r line
+reply '{"stopReason":"end_turn"}'
+cat > /dev/null
+"#;
+    let desktop = desktop().await;
+    let mut node = Node::start(Config {
+        files: vec![work.path().to_owned()],
+        agent: Some(adapter_of(script, &work.path().join("sent.jsonl"))),
+        ..Config::default()
+    })
+    .await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    set_credential(&desktop, "gh.1.octo-one", "GH_TOKEN", "default-token").await;
+    set_credential(
+        &desktop,
+        "gh.2.octo-two",
+        "BEEP_GH_TOKEN_OCTO_TWO",
+        "two-token",
+    )
+    .await;
+    set_credential(
+        &desktop,
+        "gh.2.octo-two~acme-labs",
+        "BEEP_GH_TOKEN_ACME_LABS",
+        "two-token",
+    )
+    .await;
+    node.logged("from the mesh: 3 credentials").await;
+
+    let make_repo = |name: &str, remotes: &[(&str, &str)]| {
+        let dir = work.path().join(name);
+        fs::create_dir(&dir).expect("a repo folder");
+        git(&dir, &["init", "-q", "--initial-branch=main"]);
+        for (remote, url) in remotes {
+            git(&dir, &["remote", "add", remote, url]);
+        }
+        dir
+    };
+    let acme = make_repo(
+        "acme",
+        &[("origin", "https://github.com/acme-labs/widget.git")],
+    );
+    let mirror = make_repo(
+        "mirror",
+        &[
+            ("origin", "https://git.example.com/team/widget.git"),
+            ("github", "git@github.com:octo-two/widget.git"),
+        ],
+    );
+    let other = make_repo(
+        "other",
+        &[("origin", "https://github.com/other-org/widget.git")],
+    );
+
+    let conn = desktop.reach(node.id).await;
+    for (dir, expected) in [
+        (&acme, "two-token,two-token,two-token"),
+        (&mirror, "two-token,two-token,two-token"),
+        (&other, "default-token,two-token,two-token"),
+    ] {
+        run_session_in(&conn, dir).await;
+        assert_eq!(
+            fs::read_to_string(dir.join("seen-env")).expect("the session wrote its env"),
+            expected,
+            "{}",
+            dir.display()
+        );
+    }
+}

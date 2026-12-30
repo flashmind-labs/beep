@@ -197,7 +197,7 @@ impl IssueHost {
 }
 
 /// What [`github_owner_var`] names start with.
-const GITHUB_OWNER_PREFIX: &str = "BEEP_GH_TOKEN_";
+pub const GITHUB_OWNER_PREFIX: &str = "BEEP_GH_TOKEN_";
 
 /// The env var for `owner`'s token when not the default account's, such as `BEEP_GH_TOKEN_ACME_LABS`.
 pub fn github_owner_var(owner: &str) -> Option<String> {
@@ -216,6 +216,31 @@ pub fn github_owner_var(owner: &str) -> Option<String> {
             .collect();
         format!("{GITHUB_OWNER_PREFIX}{name}")
     })
+}
+
+/// Whether `name` is an owner variable [`github_owner_var`] makes.
+pub fn is_github_owner_var(name: &str) -> bool {
+    name.strip_prefix(GITHUB_OWNER_PREFIX).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.len() <= 39
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// The owner of a `github.com` remote URL (`https://github.com/owner/repo.git` or
+/// `git@github.com:owner/repo`), if `remote` names one.
+pub fn github_remote_owner(remote: &str) -> Option<String> {
+    let (host, path) = remote_parts(remote.trim())?;
+    if !is_github(&host.to_ascii_lowercase()) {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    path.parse::<RepoName>()
+        .ok()
+        .map(|repo| repo.owner().to_owned())
 }
 
 /// A remote URL's host, without port or user, and its path.
