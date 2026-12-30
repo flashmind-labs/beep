@@ -13,6 +13,12 @@ test("workflow run retains focus while details update", async ({ page }) => {
   await page.evaluate(project => window.__navigation.open({ projects: { project, tile: "actions" } }), projectName);
   const header = page.locator('.rr-head').filter({ hasText: 'Build #42' });
   await expect(header).toBeVisible();
+  await page.locator('.pj-runbox').evaluate(panel => { panel.style.width = '420px'; });
+  const open = header.getByRole('button', { name: 'Open' });
+  await expect(open.locator('..')).toHaveCSS('opacity', '1');
+  await open.click();
+  expect(await page.evaluate(() => window.__navigation.calls().find(call => call.command === 'open_url')?.args)).toEqual({ url: run.url });
+  await expect(header).toHaveAttribute('aria-expanded', 'false');
   await header.focus();
   await header.evaluate(el => { el.dataset.identity = 'kept'; });
   await header.press('Enter');
