@@ -133,8 +133,8 @@ impl Settings {
 
     /// Writes the user's flsh settings into the config `kind` (as
     /// `configured` gives it) reads, before it starts: all of them for
-    /// flsh, the routing for pi. flsh gets its default stream timeout on
-    /// hosts without saved settings.
+    /// flsh, the routing for pi and omp. flsh gets its default stream
+    /// timeout on hosts without saved settings.
     pub(super) async fn prepare(&self, kind: &AgentKind) -> Result<()> {
         let name = &kind.name;
         let config_dir = |dir: Option<PathBuf>| {
@@ -176,11 +176,12 @@ impl Settings {
                 }
             })
         } else if AgentSlug::OMP == name.as_str() {
-            let Some(settings) = settings else {
-                return Ok(());
+            let dir = match omp_dir_of(kind) {
+                Some(dir) => dir,
+                None if settings.is_none() => return Ok(()),
+                None => config_dir(None)?,
             };
-            let dir = config_dir(omp_dir_of(kind))?;
-            tokio::task::spawn_blocking(move || flsh_config::omp::apply(&dir, &settings))
+            tokio::task::spawn_blocking(move || flsh_config::omp::apply(&dir, settings.as_ref()))
         } else {
             return Ok(());
         };
@@ -191,9 +192,9 @@ impl Settings {
             .with_context(|| format!("Beep's settings could not be written to {name}'s config"))
     }
 
-    /// Writes flsh's `config.toml` and pi's `models.json` and `settings.json`
-    /// under `home` for the runnable `kinds` whose config inputs changed since
-    /// `synced`.
+    /// Writes flsh's `config.toml`, omp's `models.yml` and `.env`, and pi's
+    /// `models.json` and `settings.json` under `home` for the runnable
+    /// `kinds` whose config inputs changed since `synced`.
     pub(super) async fn sync_configs(
         &self,
         kinds: &[AgentKind],
@@ -245,23 +246,19 @@ impl Settings {
                 if synced.omp_routing.as_ref() != Some(&target)
                     && let Some(dir) = omp_dir_in(&target.0, Some(home))
                 {
-                    match target.1.clone() {
-                        Some(settings) => {
-                            match tokio::task::spawn_blocking(move || {
-                                flsh_config::omp::apply(&dir, &settings)
-                            })
-                            .await
-                            {
-                                Ok(Ok(())) => synced.omp_routing = Some(target),
-                                Ok(Err(e)) => {
-                                    log::warn!(
-                                        "Beep's settings could not be written to omp's config: {e:#}"
-                                    );
-                                }
-                                Err(e) => log::warn!("writing omp's settings stopped: {e}"),
-                            }
+                    let settings = target.1.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        flsh_config::omp::apply(&dir, settings.as_ref())
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => synced.omp_routing = Some(target),
+                        Ok(Err(e)) => {
+                            log::warn!(
+                                "Beep's settings could not be written to omp's config: {e:#}"
+                            );
                         }
-                        None => synced.omp_routing = Some(target),
+                        Err(e) => log::warn!("writing omp's settings stopped: {e}"),
                     }
                 }
             }

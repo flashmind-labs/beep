@@ -1,11 +1,14 @@
 //! The user's OpenRouter routing, written into omp's `models.yml` (or
-//! `models.yaml` when already present) before omp starts (`apply`):
+//! `models.yaml` when already present) and `.env` before omp starts (`apply`):
 //! provider-wide routing (`zdr`, `quantizations`, `sort`, `allow_fallbacks`) in
 //! `providers.openrouter.compat.extraBody.provider`, and per-model or
 //! vendor-wildcard (`vendor/*`) overrides (`quantizations`, `only`) in
 //! `providers.openrouter.modelOverrides."<model>".compat.extraBody.provider`.
 //! omp's `mergeCompat` merges `compat.extraBody.provider` recursively and
-//! natively evaluates `*` wildcards ahead of exact keys.
+//! natively evaluates `*` wildcards ahead of exact keys. Because omp defaults
+//! OpenRouter to `/responses` (which ignores `compat.extraBody`), Beep also
+//! sets `PI_OPENROUTER_RESPONSES=0` in omp's agent `.env` while any
+//! `extraBody.provider` routing is active unless the user set it themselves.
 
 use super::{RoutingKey, WRITING, read_capped, read_owned, routing};
 use crate::{fs::note, lock};
@@ -15,25 +18,36 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use std::{
     collections::BTreeSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 use strum::VariantArray;
 
 const MODELS_YML: &str = "models.yml";
 const MODELS_YAML: &str = "models.yaml";
+const DOTENV: &str = ".env";
 const OWNED: &str = "beep-owned.json";
 const OPENROUTER: [&str; 2] = ["providers", "openrouter"];
 const EXTRA_PROVIDER: [&str; 3] = ["compat", "extraBody", "provider"];
+const OPENROUTER_RESPONSES: &str = "PI_OPENROUTER_RESPONSES";
+const OMP_OPENROUTER_RESPONSES: &str = "OMP_OPENROUTER_RESPONSES";
+const OPENROUTER_RESPONSES_LINE: &str = "PI_OPENROUTER_RESPONSES=0";
 
-/// Keys Beep wrote into omp's `models.yml`, tracked in `beep-owned.json` so
-/// user-authored entries remain untouched.
+/// Keys Beep wrote into omp's `models.yml` and `.env`, tracked in
+/// `beep-owned.json` so user-authored entries remain untouched.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Owned {
     routing: BTreeSet<RoutingKey>,
     quantizations: BTreeSet<String>,
     only: BTreeSet<String>,
+    openrouter_responses_env: bool,
+}
+
+impl Owned {
+    fn has_extra_body(&self) -> bool {
+        !self.routing.is_empty() || !self.quantizations.is_empty() || !self.only.is_empty()
+    }
 }
 
 /// Resolves omp's active models file inside `dir`: `models.yml` takes
@@ -50,9 +64,15 @@ fn models_path(dir: &Path) -> PathBuf {
     primary
 }
 
-/// Writes OpenRouter routing in `settings` into omp's `models.yml` inside `dir`.
-pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()> {
+/// Writes OpenRouter routing in `settings` into omp's `models.yml` and `.env`
+/// inside `dir`.
+pub(in crate::agents) fn apply(dir: &Path, settings: Option<&FlshSettings>) -> Result<()> {
     let _writing = lock(&WRITING);
+    let default = FlshSettings::default();
+    let owned_path = dir.join(OWNED);
+    let Some(settings) = settings.or_else(|| owned_path.exists().then_some(&default)) else {
+        return Ok(());
+    };
     let path = models_path(dir);
     let text = read_capped(&path)?;
     let mut doc: Value = match text.trim() {
@@ -67,9 +87,8 @@ pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()
         }
     };
     let read = doc.clone();
-    let owned_path = dir.join(OWNED);
     let before = read_owned(&owned_path);
-    let owned = edit(&mut doc, settings, &before)?;
+    let mut owned = edit(&mut doc, settings, &before)?;
 
     if doc != read {
         let mut edited = serde_yaml::to_string(&doc)?;
@@ -81,11 +100,93 @@ pub(in crate::agents) fn apply(dir: &Path, settings: &FlshSettings) -> Result<()
         log::info!("omp routing written; path={}", path.display());
     }
 
+    owned.openrouter_responses_env =
+        sync_env(dir, owned.has_extra_body(), before.openrouter_responses_env)?;
+
     if owned != before {
+        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
         note::replace(&owned_path, &serde_json::to_vec(&owned)?, note::private)?;
     }
 
     Ok(())
+}
+
+/// Keeps `PI_OPENROUTER_RESPONSES=0` in `dir/.env` while Beep writes
+/// OpenRouter `compat.extraBody` rules, unless the user configured
+/// `PI_OPENROUTER_RESPONSES` or `OMP_OPENROUTER_RESPONSES` themselves.
+fn sync_env(dir: &Path, want: bool, was_owned: bool) -> Result<bool> {
+    let env_path = dir.join(DOTENV);
+    let text = read_capped(&env_path)?;
+
+    if want {
+        let mut has_omp_override = false;
+        let mut pi_lines = Vec::new();
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            match env_key(line) {
+                Some(OMP_OPENROUTER_RESPONSES) => has_omp_override = true,
+                Some(OPENROUTER_RESPONSES) => pi_lines.push(line),
+                _ => {}
+            }
+        }
+        if has_omp_override {
+            return Ok(false);
+        }
+        if !pi_lines.is_empty() {
+            return Ok(was_owned
+                && pi_lines
+                    .iter()
+                    .all(|line| line.trim() == OPENROUTER_RESPONSES_LINE));
+        }
+
+        let mut out = text;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(OPENROUTER_RESPONSES_LINE);
+        out.push('\n');
+        fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+        note::replace(&env_path, out.as_bytes(), note::private)?;
+        return Ok(true);
+    }
+
+    if !was_owned || text.is_empty() {
+        return Ok(false);
+    }
+
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|raw| raw.trim_end_matches(['\r', '\n']).trim() != OPENROUTER_RESPONSES_LINE)
+        .collect();
+    if kept != text {
+        if kept.trim().is_empty() {
+            match fs::remove_file(&env_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("removing {}", env_path.display()));
+                }
+            }
+        } else {
+            note::replace(&env_path, kept.as_bytes(), note::private)?;
+        }
+    }
+
+    Ok(false)
+}
+
+fn env_key(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("export")
+        .filter(|after| after.starts_with(char::is_whitespace))
+        .map_or(trimmed, str::trim_start);
+    let (key, _) = rest.split_once('=')?;
+    let key = key.trim_end();
+    (!key.is_empty()).then_some(key)
 }
 
 fn edit(doc: &mut Value, settings: &FlshSettings, before: &Owned) -> Result<Owned> {

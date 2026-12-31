@@ -27,6 +27,10 @@ fn rule(
 #[test]
 fn omp_routing_syncs_zdr_wildcards_and_preserves_user_yaml() {
     let dir = tempfile::tempdir().unwrap();
+    let unused = dir.path().join("unused");
+    apply(&unused, None).unwrap();
+    assert!(!unused.exists());
+
     let existing = dir.path().join("models.yaml");
     fs::write(
         &existing,
@@ -50,8 +54,20 @@ fn omp_routing_syncs_zdr_wildcards_and_preserves_user_yaml() {
         ..FlshSettings::default()
     };
 
-    apply(dir.path(), &settings).unwrap();
+    apply(dir.path(), Some(&settings)).unwrap();
     assert!(!dir.path().join("models.yml").exists());
+    let env_path = dir.path().join(".env");
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "PI_OPENROUTER_RESPONSES=0\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&env_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     let raw = fs::read_to_string(&existing).unwrap();
     let wildcard_pos = raw.find("vendor/*").expect("wildcard written");
     let exact_pos = raw.find("vendor/exact").expect("exact written");
@@ -87,7 +103,9 @@ fn omp_routing_syncs_zdr_wildcards_and_preserves_user_yaml() {
         })
     );
 
-    apply(dir.path(), &FlshSettings::default()).unwrap();
+    // Clearing routing removes Beep's .env when no user lines exist.
+    apply(dir.path(), Some(&FlshSettings::default())).unwrap();
+    assert!(!env_path.exists());
     let cleared = read_yaml(&existing);
     assert_eq!(
         cleared,
@@ -101,5 +119,30 @@ fn omp_routing_syncs_zdr_wildcards_and_preserves_user_yaml() {
                 }
             }
         })
+    );
+
+    // User lines in .env stay intact, and user overrides are respected.
+    fs::write(&env_path, "# user env\nOPENROUTER_API_KEY=test-key").unwrap();
+    apply(dir.path(), Some(&settings)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "# user env\nOPENROUTER_API_KEY=test-key\nPI_OPENROUTER_RESPONSES=0\n"
+    );
+    apply(dir.path(), None).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "# user env\nOPENROUTER_API_KEY=test-key\n"
+    );
+
+    fs::write(&env_path, "PI_OPENROUTER_RESPONSES=1\n").unwrap();
+    apply(dir.path(), Some(&settings)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "PI_OPENROUTER_RESPONSES=1\n"
+    );
+    apply(dir.path(), None).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "PI_OPENROUTER_RESPONSES=1\n"
     );
 }
