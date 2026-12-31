@@ -959,7 +959,8 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .dcoderen.agent.md :not(pre) > code:not(.fref[data-file]) { border-color: transparent; background: color-mix(in srgb, var(--fg) 7%, transparent); padding: 1px 4px }
 .dcoderen.agent.md code.fref[data-file] { border-color: transparent; background: none; padding: 0; font-size: 12px; color: var(--muted); text-decoration-color: var(--dim); text-underline-offset: 3px }
 .dcoderen.agent.md code.fref[data-file]:focus-visible { color: var(--accent) }
-.dcoderen.agent.md > .reply-body > :first-child { margin-top: 0 } .dcoderen.agent.md > .reply-body > :last-child { margin-bottom: 0 }
+.dcoderen.agent.md > .reply-body > :is(:first-child, [data-off-page] + :not([data-off-page], hr)) { margin-top: 0 } .dcoderen.agent.md > .reply-body > :last-child { margin-bottom: 0 }
+.dcoderen.agent.md > .reply-body[data-items="one"] > h3[data-item-head] + * { margin-top: 4px }
 .dcoderen.agent.md pre { font-size: 12px; line-height: 18px }
 .dcoderen.agent.md img { max-width: 100%; height: auto }
 /* Floating Quote action over selected text in an agent reply. */
@@ -1639,6 +1640,85 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
 .dcoderen.tool.beep > .entry-time { grid-column: 4; grid-row: 1 }
 
 .dcoderen.agent > .reply-body { display: contents }
+
+/* Inline ### item switcher and ## section rail / Read mode for structured agent replies. */
+.dbody [data-off-page] { display: none !important }
+.dbody .reply-body[data-items="one"] > h3[data-item-head]:not([data-off-page]) { height: 0; margin: 0; padding: 0; border: 0; overflow: hidden; opacity: 0; pointer-events: none }
+.ditems { margin: 12px 0 10px; -webkit-user-select: none; user-select: none }
+.ditems:first-child { margin-top: 0 }
+.ditems-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 20px; white-space: normal }
+.ditems-now { flex: 0 1 auto; min-width: 0; max-width: 100%; height: var(--ctl-h); padding: 0 9px 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--fg); font: 500 12.5px/1 var(--body); display: inline-flex; align-items: center; gap: 7px; outline: 0; cursor: default; transition: scale var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out), background-color var(--dur-press) var(--ease-out) }
+.ditems-now:is([data-pressed], [aria-expanded="true"], [data-focus-visible]) { border-color: var(--accent) }
+.ditems-now > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600 }
+.ditems-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px/1 var(--body) }
+.ditems-tag::before { content: "\00b7 "; margin-right: 4px; color: var(--dim) }
+.ditems-now > svg { flex: none; color: var(--muted) }
+.ditems-popover, .dsections-popover { width: min(340px, calc(100vw - 24px)) }
+.ditems-right { flex: none; display: flex; align-items: center; gap: 5px; color: var(--muted); font: 12px/1 var(--chrome); font-variant-numeric: tabular-nums }
+.ditems-place { margin-right: 3px; white-space: nowrap }
+:is(.ditems-step, .dread-close, .dread-open).dbtn { width: 26px; min-height: 26px; padding: 0; justify-content: center }
+
+.dsections { position: sticky; top: -12px; z-index: 3; margin-bottom: 12px; border-bottom: 1px solid var(--border); background: var(--ink); font-size: 12.5px; line-height: 19px; white-space: normal; -webkit-user-select: none; user-select: none }
+.dsections-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px }
+.dsections-name { display: none; color: var(--dim); font: 500 var(--label-size)/1 var(--chrome); letter-spacing: var(--label-track); text-transform: var(--label-case) }
+.dsections-now { flex: 1; min-width: 0; display: flex }
+.dsections-trigger { flex: 1; min-width: 0; min-height: 30px; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; display: flex; align-items: center; gap: 7px; text-align: left; outline: 0; cursor: default }
+.dsections-trigger[data-focus-visible] { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
+.dsections-trigger > svg { flex: none; color: var(--muted) }
+.dsections-place { flex: none; font: 11.5px/1 var(--chrome); font-variant-numeric: tabular-nums; color: var(--dim) }
+.dsections-trigger > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 500 }
+.dsections-list { display: none }
+.dsections-list > button { border: 0; background: transparent; color: var(--muted); font: inherit; text-align: left; padding: 5px 0 5px 12px; border-left: 2px solid var(--border); cursor: default; transition: color var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out) }
+.dsections-list > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+.dsections-list > button[aria-current="true"] { color: var(--fg); border-left-color: var(--accent); font-weight: 500 }
+
+@container (min-width: 860px) {
+  .dcoderen.agent.sectioned { display: grid; grid-template-columns: minmax(0, 1fr) 200px; column-gap: 28px; align-items: start }
+  .dcoderen.agent.sectioned > .reply-body { display: block; grid-column: 1; grid-row: 1; min-width: 0 }
+  .dcoderen.agent.sectioned > :is(.entry-time, .reply-copy) { grid-column: 1; grid-row: 1; justify-self: end; align-self: start; float: none; z-index: 1 }
+  .dcoderen.agent.sectioned > .entry-time + .reply-copy { margin-right: 48px }
+  .dcoderen.agent.sectioned > .dsections { grid-column: 2; grid-row: 1; align-self: start; top: 0; margin: 0; border: 0; background: none }
+  .dcoderen.agent.sectioned .dsections-name { display: block }
+  .dcoderen.agent.sectioned .dsections-now { display: none }
+  .dcoderen.agent.sectioned .dsections-list { display: grid; max-height: calc(100vh - 280px); overflow-y: auto; margin-top: 4px; scrollbar-width: thin }
+}
+
+.dbody[data-reading] ~ .agrail,
+.dbody[data-reading] :is(.agspace, .dagjump, .dagmain > :not(.dcoderlog, [data-log-part="card"]), .agturn:not(:has([data-open]))),
+.dbody[data-reading] .agturn > :not(:has([data-open]), :has([data-open]) ~ *) > *,
+.dbody[data-reading]:not([data-last-page]) .agturn > :has([data-open]) ~ * > *,
+.dbody[data-reading] .agturn > :has([data-open]) ~ :has(.sectioned) > * { display: none }
+
+.dread { position: relative; flex: none; display: flex; align-items: center; color: var(--muted); font-size: 13px; line-height: 20px; white-space: nowrap; -webkit-user-select: none; user-select: none }
+.dread-head { gap: 8px; min-height: 40px; padding: 0 20px 0 12px; border-bottom: 1px solid var(--border) }
+.dread-head > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-weight: 500 }
+.dread-head > span { flex: none; font: 12px/1 var(--chrome); font-variant-numeric: tabular-nums }
+.dread-foot { justify-content: space-between; gap: 24px; padding: 0 20px; border-top: 1px solid var(--border) }
+.dread-foot > button { border: 0; background: transparent; color: var(--muted); font: inherit; display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; padding: 0; cursor: default }
+.dread-foot > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-sm) }
+.dread-foot > button:disabled { opacity: .4; cursor: default }
+.dread-foot > button > span { overflow: hidden; text-overflow: ellipsis }
+.dread-foot > button > svg { flex: none }
+.dread-foot > .next { color: var(--fg) }
+
+.dpull { position: absolute; left: 0; right: 0; z-index: 4; display: grid; justify-items: center; gap: 7px; padding: 9px 12px; background: var(--ink); color: var(--fg); pointer-events: none }
+.dread-head > .dpull { top: 100%; margin-top: 1px }
+.dread-foot > .dpull { bottom: 100%; margin-bottom: 1px }
+.dpull > span { max-width: min(560px, 82%); overflow: hidden; text-overflow: ellipsis; font-size: 12.5px }
+.dpull > i { width: 120px; height: 3px; overflow: hidden; border-radius: 2px; background: var(--border) }
+.dpull > i > i { display: block; width: 100%; height: 100%; background: var(--accent); transform-origin: left }
+.dbody[data-reading] .dcoderlog { transition: transform var(--dur-move) var(--ease-out) }
+.dbody[data-pull="previous"] .dcoderlog { transform: translateY(32px) }
+.dbody[data-pull="next"] .dcoderlog { transform: translateY(-36px) }
+
+@media (hover: hover) and (pointer: fine) {
+  .ditems-now:hover:not([data-disabled]) { border-color: var(--border-hi); background: var(--elev) }
+  .dsections-trigger:hover, .dsections-list > button:hover, .dread-foot > button:hover:not(:disabled) { color: var(--fg) }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbody[data-reading] .dcoderlog { transition: none }
+  .dbody[data-pull] .dcoderlog { transform: none }
+}
 
 /* A project's team: teammates' cards and logins, the filters, the Team page and the join sheet. */
 .bd-acts { display: flex; flex-wrap: wrap; justify-content: end; gap: 6px }

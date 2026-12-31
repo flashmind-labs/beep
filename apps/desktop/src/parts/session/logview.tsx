@@ -1344,7 +1344,10 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
         ...subRows,
       ];
       const reply = work.findLast(row => row.kind === "reply" && row.text);
-      if (reply?.kind === "reply") reply.copy = true;
+      if (reply?.kind === "reply") {
+        reply.copy = true;
+        if (running) reply.running = true;
+      }
 
       const head = log?.foldable && !open ? turnHeading({ state, start: start ?? null, ms, stats: log.stats, line: null, turn: t.key, opened: m.opened.has(t.key) }) : turnHeading({ state: open && !running ? "working" : state, start: start ?? null, ms, stats: "", line: null, turn: null, opened: false });
       const shown = newest != null ? [newest, ...unfinished] : unfinished;

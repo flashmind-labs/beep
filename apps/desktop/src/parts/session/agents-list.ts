@@ -33,8 +33,9 @@ import { agentKind, folderName } from "../../stores/agents/agent-kind.ts";
 import { moveLabel, onMoves } from "../../stores/agents/move-store.ts";
 import { onClosing, shownStatus, sessionVisible } from "../../stores/agents/closing.ts";
 import { placeSub } from "../../stores/agents/place-state.ts";
-import { draftMessage } from "../../stores/agents/session-frame-state.ts";
+import { agentMessage, draftMessage } from "../../stores/agents/session-frame-state.ts";
 import { closeMoveMenu } from "./move.ts";
+import { closeReadMode } from "./read-mode.ts";
 
 export const AGENT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>';
 
@@ -163,6 +164,10 @@ export function agentBack(closed = false) {
   }
 
   if (!closed && S.view === "agent" && (closeModelPicker() || closeMoveMenu())) return;
+  if (!closed && S.view === "agent" && closeReadMode()) {
+    agentMessage.current?.focus({ preventScroll: true });
+    return;
+  }
   // A closed session opens the project's next running one, else the project; one without a
   // return target goes to its project.
   const project = S.view === "agent" && PANE && AG.page ? sessionProject(AG.page.session) : null;

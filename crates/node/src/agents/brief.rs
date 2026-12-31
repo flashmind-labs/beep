@@ -141,6 +141,14 @@ pub(crate) fn chat(image_titling: bool) -> String {
          - **Diagrams over text**: for flows, plans or status, prefer a small fenced `mermaid` \
          diagram plus a line or two over long prose. Use plain labels (no init directives, \
          HTML, links or external resources).\n\
+         - **Item switchers (`###`)**: for multi-item breakdowns or walkthroughs (several steps, \
+         files, machines, protocols or options), open with a short summary (and any diagram), \
+         start each item with `### Name` or `### Name · short tag`, and put `---` before any \
+         closing line or question. Two or more `###` headings (with no `#` or `##` headings in \
+         the reply) render as an inline dropdown switcher with item stepping and `Show all`.\n\
+         - **Paginated sections (`##`)**: four or more `## Section` headings give a long \
+         explanation a section list and one-section-at-a-time Read mode pages. Open with the \
+         summary before the first `##` heading.\n\
          - **Interactive UI**: for cards, tables, charts or forms with actions, read the \
          `openui` skill and emit a fenced `openui` block.",
     );

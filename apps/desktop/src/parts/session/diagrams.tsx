@@ -153,7 +153,7 @@ addEventListener("message", event => {
     return;
   }
 
-  if (data.action === "resize" && !diagram.expanded && Number.isFinite(data.height)) {
+  if (data.action === "resize" && !diagram.expanded && Number.isFinite(data.height) && data.height > 0 && diagram.frame.clientWidth > 0) {
     diagram.frame.style.height = `${Math.max(120, Math.min(700, data.height))}px`;
   } else if (data.action === "rendered" || data.action === "error") {
     clearTimeout(diagram.timer);

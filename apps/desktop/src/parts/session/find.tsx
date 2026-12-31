@@ -6,6 +6,7 @@ import { NO_AUTO } from "../../ui/kit.tsx";
 import { glide } from "../../ui/motion.ts";
 import { nextMatch, searchPattern, textMatches } from "../../stores/chat/find-state.ts";
 import { rowSources, type SearchSource } from "./logwindow.tsx";
+import { leaveReadModeOutside, showPlaceOf } from "./read-mode.ts";
 
 function FindView(p: {
   field: RefObject<HTMLInputElement | null>; error: string; status: string; regex: boolean; disabled: boolean;
@@ -145,12 +146,14 @@ export function openChatFind(chat: ChatSearch) {
       observer.disconnect();
       clearMarks();
       body.stuck = false;
+      leaveReadModeOutside(match.key, match.row);
       chat.reveal(match.key, match.row);
     }
 
     const selected = highlight();
 
     if (selected) {
+      showPlaceOf(selected);
       // Open command output and thoughts can scroll inside the conversation.
       for (let parent = selected.parentElement; parent; parent = parent.parentElement) {
         const rect = selected.getBoundingClientRect(), area = parent.getBoundingClientRect();
@@ -203,7 +206,7 @@ function matchingRanges(root: HTMLElement, pattern: RegExp | null): Range[][] {
 
   while (walker.nextNode()) {
     const node = walker.currentNode as Text, parent = node.parentElement;
-    if (!node.data || !parent || parent.closest('script,style,button,textarea,[hidden],[aria-hidden="true"],.dthink:not(.open) .bd,.dtrun:not(.open) .bd,.dcoderen.mf:not(.open) .mf-grp')) continue;
+    if (!node.data || !parent || parent.closest('script,style,button,textarea,[hidden],[aria-hidden="true"],.dthink:not(.open) .bd,.dtrun:not(.open) .bd,.dcoderen.mf:not(.open) .mf-grp,.ditems,.dsections')) continue;
     const details = parent.closest("details:not([open])");
     if (details && !details.querySelector("summary")?.contains(node)) continue;
     const block = parent.closest(BLOCK) ?? parent.closest("div") ?? root;

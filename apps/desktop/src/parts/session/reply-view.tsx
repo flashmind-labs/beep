@@ -2,7 +2,7 @@
 // reply and what came with a prompt (Beep's context, another session's
 // message, a child's reply). Their bodies are sanitized Markdown HTML.
 import { conversationBlocked } from "./turnrows.ts";
-import { memo, type MouseEvent } from "react";
+import { memo, useRef, type MouseEvent, type RefObject } from "react";
 import { onPhone } from "../../ui/platform.ts";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
 import { Button, CopyButton } from "../../ui/kit.tsx";
@@ -11,10 +11,12 @@ import { sessionMessageTitle, type PromptPart } from "../../stores/agents/prompt
 import { baseName } from "../../stores/agentpane/media-state.ts";
 import { EntryTime } from "./turn-heading-view.tsx";
 import { SubIcon } from "./activity-view.tsx";
+import { ItemPicker, useReplyItems } from "./reply-items.tsx";
+import { SectionList, useReplySections } from "./reply-sections.tsx";
 
 /// Replies already contain the sanitized Markdown produced by the node.
 /// `text` is the reply as the agent wrote it, which its copy button copies.
-export interface ReplyRow { kind: "reply"; row: string; markdown: boolean; html: string; text: string; copy: boolean; sentAt?: number | null }
+export interface ReplyRow { kind: "reply"; row: string; markdown: boolean; html: string; text: string; copy: boolean; running?: boolean; sentAt?: number | null }
 export interface BlockedRow { kind: "blocked"; id: string; message: string }
 export interface PromptRow { kind: "prompt"; row: string; html: string; files: string[]; pictures: string; sentAt?: number | null }
 export type ContextRow = { kind: "context"; id: string; type: "context"; text: string } | { kind: "context"; id: string; type: "session"; name: string; project: string | null; html: string } | { kind: "context"; id: string; type: "child"; part: Extract<PromptPart, { kind: "child" }>; body: string; agent: string | null; name: string; project: string | null };
@@ -34,14 +36,30 @@ function selectOnTripleClick(event: MouseEvent<HTMLElement>, whole: boolean) {
 const selectReplyParagraph = (event: MouseEvent<HTMLElement>) => selectOnTripleClick(event, false);
 const selectPrompt = (event: MouseEvent<HTMLElement>) => selectOnTripleClick(event, true);
 
-function RichReplyBody({ html }: { html: string }) {
-  return <div className="reply-body" onMouseDown={selectReplyParagraph}>{useRichHtml(html)}</div>;
+function RichReplyBody({ box, html }: { box: RefObject<HTMLDivElement | null>; html: string }) {
+  return <div ref={box} className="reply-body" onMouseDown={selectReplyParagraph}>{useRichHtml(html)}</div>;
 }
 
 /// Plain replies render natively via innerHTML; replies with OpenUI or Mermaid
 /// reconcile through React so interactive blocks and diagrams stay mounted while streaming.
 export const AgentReply = memo(function AgentReply({ reply }: { reply: ReplyRow }) {
-  return <div className={`dcoderen agent${reply.markdown ? " md" : ""}`} data-row={reply.row}><EntryTime at={reply.sentAt ?? null} />{reply.copy && <CopyButton text={reply.text} look="quiet" small icon className="reply-copy" />}{needsRichHtml(reply.html) ? <RichReplyBody html={reply.html} /> : <div className="reply-body" onMouseDown={selectReplyParagraph} dangerouslySetInnerHTML={{ __html: reply.html }} />}</div>;
+  const box = useRef<HTMLDivElement>(null);
+  const running = !!reply.running;
+  const trackedHtml = reply.markdown ? reply.html : "";
+  const sections = useReplySections(box, trackedHtml, running);
+  const items = useReplyItems(box, trackedHtml);
+
+  return (
+    <div className={`dcoderen agent${reply.markdown ? " md" : ""}${sections ? " sectioned" : ""}`} data-row={reply.row}>
+      {sections && <SectionList parts={sections} running={running} />}
+      <EntryTime at={reply.sentAt ?? null} />
+      {reply.copy && <CopyButton text={reply.text} look="quiet" small icon className="reply-copy" />}
+      {needsRichHtml(reply.html)
+        ? <RichReplyBody box={box} html={reply.html} />
+        : <div ref={box} className="reply-body" onMouseDown={selectReplyParagraph} dangerouslySetInnerHTML={{ __html: reply.html }} />}
+      {items && <ItemPicker parts={items} running={running} />}
+    </div>
+  );
 });
 
 /// `switchModel` offers to run the failed prompt again on a model the user picks.

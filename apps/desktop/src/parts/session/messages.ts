@@ -30,6 +30,7 @@ import { reopened } from "../../stores/agents/closing.ts";
 import { loadSessions, sessions } from "../../stores/agents/sessions.ts";
 import { agentMessage, sessionBody } from "../../stores/agents/session-frame-state.ts";
 import { shownQuestionsIn } from "./mode-view.tsx";
+import { leaveReadMode } from "./read-mode.ts";
 import { reason } from "../../ui/format.ts";
 
 const sameOpen = (a: OpenAgent | null, b: OpenAgent | null) =>
@@ -105,6 +106,7 @@ function takeMessage(input: HTMLTextAreaElement | null, reading = false): Waitin
   MN.redraw();
   if (input) input.value = "";
   if (images.length) { setAttached([]); drawAgentAttached(); }
+  leaveReadMode();
   return { typed, text, paths, images, files, root };
 }
 
@@ -740,6 +742,7 @@ export async function resendPrompt() {
 export async function sendPrompt(text: string) {
   const o = AG.open, page = AG.page;
   if (!o || !page) return "No session is open.";
+  leaveReadMode();
   let ok: boolean;
 
   if (page.session.status === "ended") {

@@ -4,12 +4,16 @@ import { gfm } from "turndown-plugin-gfm";
 const markdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 markdown.use(gfm);
 
+function stripControls(root: ParentNode) {
+  root.querySelectorAll("button, .ditems, .dsections").forEach(control => control.remove());
+}
+
 /// The markdown of a rendered quote, without its copy buttons. Turndown reads
 /// a detached copy, so the page is left as it is.
 export function quotedMarkdown(quote: Element): string {
   const container = document.createElement("div");
   container.append(...[...quote.childNodes].map(node => node.cloneNode(true)));
-  container.querySelectorAll("button").forEach(button => button.remove());
+  stripControls(container);
   fullFileRefs(container);
   return markdown.turndown(container);
 }
@@ -54,6 +58,7 @@ export function selectedText(range: Range): string {
   if (inside) return inside.getAttribute("data-file") ?? "";
 
   const fragment = range.cloneContents();
+  stripControls(fragment);
   fullFileRefs(fragment);
   return fragment.textContent ?? "";
 }
@@ -84,7 +89,7 @@ document.addEventListener("copy", event => {
 
   const range = selection.getRangeAt(0);
   const fragment = range.cloneContents();
-  fragment.querySelectorAll("button").forEach(button => button.remove());
+  stripControls(fragment);
 
   const text = copiedText(range, fragment);
   if (!text) return;

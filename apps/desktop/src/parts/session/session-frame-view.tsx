@@ -8,6 +8,7 @@ import { SceneFloor } from "../../ui/painted-art.tsx";
 import { conversationAppearance } from "../../ui/conversation-appearance.ts";
 import { PaneDock, PaneDropZone, PaneMain, PaneRight, PaneShell } from "./dock-view.tsx";
 import { onLogDrawn, promptMarks, revealLogUnit } from "./logwindow.tsx";
+import { ReadFoot, ReadHead } from "./read-mode-view.tsx";
 import { syncJump } from "./logview.tsx";
 import type { AgentHintsModel, FrameState } from "../../stores/agents/session-frame-state.ts";
 
@@ -42,7 +43,7 @@ const SessionConversation = memo(function SessionConversation({ store }: { store
   const field = useStore(store, state => state.frame.field);
   const project = useStore(store, state => state.frame.hints.project);
   // Only a draft has no field of its own: a chat's words keep a plain background.
-  return <div className="agconv" id="agconv">{field === null && project !== null && <SceneFloor project={project} />}<BodySlot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
+  return <div className="agconv" id="agconv">{field === null && project !== null && <SceneFloor project={project} />}<ReadHead body={body} /><BodySlot body={body} /><ReadFoot body={body} />{field}<FieldPlaceSlot store={store} /><SessionHintsSlot store={store} /></div>;
 });
 
 const FieldPlaceSlot = memo(function FieldPlaceSlot({ store }: { store: StoreApi<FrameState> }) {

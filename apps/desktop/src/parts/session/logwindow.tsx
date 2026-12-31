@@ -173,6 +173,7 @@ export function setUnits(w: LogWindow, units: readonly Unit[], held: readonly No
 /// wheel rests, see `pinEnd`); otherwise the first turn in view stays
 /// where it is on screen.
 export function fillLog(b: ChatBody, follow: boolean) {
+  if (b.hasAttribute("data-reading")) return false;
   const w = bodies.get(b), log = w?.el;
   if (!log || !w) return false;
   // A log at its end draws the turns there from their sizes, with no layout
@@ -366,7 +367,7 @@ function sameData(a: unknown, b: unknown): boolean {
 /// a log that follows its end stays at the end.
 function resized(w: LogWindow) {
   const log = w.el, b = log?.closest<ChatBody>(".dbody");
-  if (!log || !b || !log.isConnected) return;
+  if (!log || !b || !log.isConnected || b.hasAttribute("data-reading")) return;
   const bTop = b.getBoundingClientRect().top, moved: Resized[] = [];
 
   for (const [key, el] of w.elements) {
@@ -424,6 +425,14 @@ export function promptMarks(b: ChatBody): PromptMark[] {
 /// Calls `changed` when the turns drawn in `b`'s log change; returns how to stop.
 export function onLogDrawn(b: ChatBody, changed: () => void) {
   return bodies.get(b)?.subscribe(changed) ?? (() => {});
+}
+
+export function logUnitsOf(b: ChatBody): readonly Unit[] {
+  return bodies.get(b)?.units ?? [];
+}
+
+export function mountedTurnOf(b: ChatBody, key: string): HTMLElement | null {
+  return bodies.get(b)?.elements.get(key) ?? null;
 }
 
 function measure(w: LogWindow) {

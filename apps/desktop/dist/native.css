@@ -17,7 +17,7 @@ html[data-material="vibrant"] { --chrome-inset: 78px }
 /* ----- Pressed: a control answers on mousedown, at once; the release eases out ----- */
 :is(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], summary, .cc-si, .dbtn) { transition: box-shadow var(--dur-press) var(--ease-out), scale var(--dur-press) var(--ease-out) }
 :is(button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], summary, .cc-si, .dbtn):active:not(:disabled) { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--fg) 10%, transparent); transition: scale 80ms var(--ease-out) }
-@media (prefers-reduced-motion: no-preference) { :is(.dbtn, .dv-btn, .dchip, .dict-btn, .agpbtn, .dropdown-trigger, .dict-trigger, .us-pill, .nt-bell, .cc-side-toggle, .dviewer .nav, .agc-send):is(:active:not(:disabled), [data-pressed]:not([data-disabled])) { scale: .97 } }
+@media (prefers-reduced-motion: no-preference) { :is(.dbtn, .dv-btn, .dchip, .dict-btn, .agpbtn, .dropdown-trigger, .dict-trigger, .ditems-now, .dsections-trigger, .us-pill, .nt-bell, .cc-side-toggle, .dviewer .nav, .agc-send):is(:active:not(:disabled), [data-pressed]:not([data-disabled])) { scale: .97 } }
 
 /* ----- The arrow everywhere, as in a Mac app; only a link keeps the hand ----- */
 a[href] { cursor: pointer }
@@ -337,6 +337,7 @@ body:not(.mobile) { --ctl-fill: color-mix(in srgb, var(--fg) 7%, transparent); -
 /* Every skin but Calm: nearly square, small capitals in the mono face, a lit top edge. */
 html[data-skin] body:not(.mobile) { --radius: 4px; --radius-sm: 3px; --chrome: var(--mono); --glow: var(--accent); --label-size: 10.5px; --label-track: .08em; --label-case: uppercase; --lit: linear-gradient(90deg, transparent, var(--lit-edge) 30%, var(--lit-peak) 50%, var(--lit-edge) 70%, transparent) top / 100% 1px no-repeat }
 body:not(.mobile) :is(.dbtn, .dv-btn, .dchip) { min-height: var(--ctl-h); padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: none; color: var(--fg); font-size: 12.5px; font-weight: 500 }
+body:not(.mobile) .ditems-now { border-color: var(--ctl-line); background: none }
 body:not(.mobile) .dbtn.small { min-height: 22px; padding: 0 8px; font-size: 12px }
 body:not(.mobile) .dbtn.pri { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600 }
 body:not(.mobile) .dbtn.warn { color: var(--err) }
@@ -345,7 +346,7 @@ body:not(.mobile) :is(.dbtn.ibtn, .dbtn.dico) { justify-content: center; width: 
 body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle) { border-color: transparent; background: none; color: var(--muted) }
 body:not(.mobile) .dbtn.quiet.warn { color: var(--err) }
 @media (hover: hover) and (pointer: fine) {
-  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip):hover:not(:disabled) { border-color: var(--ctl-line); background: var(--ctl-fill) }
+  body:not(.mobile) :is(.dbtn, .dv-btn, .dchip):hover:not(:disabled), body:not(.mobile) .ditems-now:hover:not([data-disabled]) { border-color: var(--ctl-line); background: var(--ctl-fill) }
   body:not(.mobile) .dbtn.pri:hover:not(:disabled) { border-color: transparent; background: color-mix(in srgb, var(--accent) 86%, var(--fg)) }
   body:not(.mobile) :is(.dbtn.quiet, .agpbtn, .nt-bell, .mvb, .cc-side-toggle):hover:not(:disabled) { border-color: transparent; background: var(--ctl-fill); color: var(--fg) }
   body:not(.mobile) .cc-tabs button:hover { background: var(--ctl-fill) }
