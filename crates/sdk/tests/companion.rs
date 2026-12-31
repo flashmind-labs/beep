@@ -571,6 +571,117 @@ async fn companion_reads_the_files_and_changes_of_a_project_and_of_a_session() {
         note.contains(r#""machine":"build-box""#) && !note.contains("after_turn"),
         "{note}"
     );
+
+    // Companion selects options on elicitation forms and non-rejecting choices via `answer_agent`,
+    // while permission prompts remain user-only.
+    let form_session = companion
+        .start_agent(StartAgent {
+            machine: "build-box".to_owned(),
+            harness: "fake".to_owned(),
+            model: DEFAULT_MODEL.to_owned(),
+            prompt: "form".to_owned(),
+            project: project.to_owned(),
+            worktree: None,
+            title: None,
+            persona: None,
+            account: None,
+            wait: false,
+        })
+        .await
+        .expect("form agent starts");
+    let waiting_form = companion
+        .wait_for_session("build-box", &form_session.id, LIMIT)
+        .await
+        .expect("form pauses on question");
+    assert_eq!(waiting_form.status, beep_sdk::SessionStatus::Asking);
+    let status_view = companion
+        .agent_status("build-box", &form_session.id)
+        .await
+        .expect("agent_status shows open_question");
+    let open_form = status_view
+        .open_question
+        .expect("open_question in agent_status");
+    assert_eq!(open_form.options.len(), 3);
+    assert_eq!(open_form.options[1].name, "Publish a patch release");
+
+    let (wrong_q, wrong_failed) = ask(
+        "answer_agent",
+        json!({
+            "machine": "build-box",
+            "session": form_session.id,
+            "question": open_form.id + 99,
+            "reply": "2"
+        }),
+    )
+    .await;
+    assert!(wrong_failed && wrong_q.contains("is not open"), "{wrong_q}");
+
+    let (answered_json, ans_failed) = ask(
+        "answer_agent",
+        json!({
+            "machine": "build-box",
+            "session": form_session.id,
+            "question": open_form.id,
+            "reply": "2",
+            "wait": true
+        }),
+    )
+    .await;
+    assert!(!ans_failed, "{answered_json}");
+    let answered_summary: beep_sdk::SessionSummary =
+        serde_json::from_str(&answered_json).expect("SessionSummary json");
+    assert_eq!(answered_summary.status, beep_sdk::SessionStatus::Idle);
+    assert_eq!(
+        answered_summary.last_message.as_deref(),
+        Some("Form: publish")
+    );
+
+    // Non-rejecting choice (`pick`) refuses an invalid option string without cancelling, then accepts option 1.
+    let pick_waiting = companion
+        .send_to_agent_and_wait("build-box", &form_session.id, "pick", LIMIT)
+        .await
+        .expect("pick pauses");
+    assert_eq!(pick_waiting.status, beep_sdk::SessionStatus::Asking);
+    let (bad_pick, bad_pick_failed) = ask(
+        "answer_agent",
+        json!({
+            "machine": "build-box",
+            "session": form_session.id,
+            "reply": "not-an-option"
+        }),
+    )
+    .await;
+    assert!(
+        bad_pick_failed && bad_pick.contains("does not match any option"),
+        "{bad_pick}"
+    );
+    let picked = companion
+        .answer_agent_and_wait("build-box", &form_session.id, "1", None, LIMIT)
+        .await
+        .expect("pick option 1");
+    assert_eq!(picked.status, beep_sdk::SessionStatus::Idle);
+    assert_eq!(picked.last_message.as_deref(), Some("Edited notes.txt"));
+
+    // Permission request with a rejecting option (`forbid`) is refused for companions.
+    let forbid_waiting = companion
+        .send_to_agent_and_wait("build-box", &form_session.id, "forbid", LIMIT)
+        .await
+        .expect("forbid pauses");
+    assert_eq!(forbid_waiting.status, beep_sdk::SessionStatus::Asking);
+    let (forbid_err, forbid_failed) = ask(
+        "answer_agent",
+        json!({
+            "machine": "build-box",
+            "session": form_session.id,
+            "reply": "1"
+        }),
+    )
+    .await;
+    assert!(
+        forbid_failed && forbid_err.contains("permission prompts"),
+        "{forbid_err}"
+    );
+
     drop(tools);
     companion.close().await.expect("close companion");
 }
@@ -1251,6 +1362,7 @@ async fn companion_projects_settings_diagnostics_and_mcp_parity() {
         "list_sessions",
         "wait_for_session",
         "send_to_agent",
+        "answer_agent",
         "wait: true",
         "last_message",
         "assistant_only",

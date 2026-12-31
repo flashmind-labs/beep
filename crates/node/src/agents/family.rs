@@ -124,8 +124,8 @@ impl Family {
     }
 
     /// Hands `text`, from a paired companion, tagged as a peer message so Beep
-    /// tags are neutralized and permission/form prompts are never answered by
-    /// companions.
+    /// tags are neutralized and permission prompts cannot be answered via
+    /// plain steers.
     pub(crate) async fn tell_companion(
         session: &Session,
         peer: iroh::EndpointId,
@@ -134,6 +134,18 @@ impl Family {
     ) -> Result<(), String> {
         let tagged = crate::tags::from_teammate(&peer.fmt_short().to_string(), name, &text);
         session.order(Command::Steer(tagged.into())).await
+    }
+
+    /// Answers an open question, option form or plan prompt in `session` on
+    /// behalf of a paired companion; permission approvals are refused.
+    pub(crate) async fn answer_companion(
+        session: &Session,
+        question: Option<u32>,
+        reply: String,
+    ) -> Result<(), String> {
+        session
+            .order(Command::CompanionAnswer { question, reply })
+            .await
     }
 
     /// Puts `session`, which came from another machine, in its family

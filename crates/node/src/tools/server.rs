@@ -7,7 +7,7 @@ use super::{
     media::Media,
 };
 use crate::{
-    agents::{Answered, Asking},
+    agents::{Answered, Asking, AskingKind},
     process::line_reader::{Line, LineReader},
     process::spawn_env,
 };
@@ -372,6 +372,7 @@ async fn ask_user<B: Backend>(backend: &B, session: &SessionId, args: Value) -> 
         text: args.question,
         detail: None,
         options,
+        kind: AskingKind::Question,
     };
     let answered = timeout(ASK_LIMIT, backend.ask(session, question))
         .await

@@ -47,6 +47,9 @@ impl Actor {
             Command::Prompt(prompt) => self.enqueue(cx, prompt, false),
             Command::Steer(prompt) => self.enqueue(cx, prompt, true),
             Command::Answer { question, reply } => self.answer(cx, question, &reply),
+            Command::CompanionAnswer { question, reply } => {
+                self.companion_answer(cx, question, &reply)
+            }
             Command::Cancel { by_user } => {
                 self.cancel(cx, by_user)?;
                 Ok(Ok(()))
@@ -82,19 +85,20 @@ impl Actor {
                 Ok(Ok(()))
             }
             Command::Ask { question, reply } => {
+                let kind = question.kind;
                 let question = Question {
                     id: 0,
                     text: question.text,
                     detail: question.detail.map(|detail| cut(&detail, MAX_ASKED)),
                     options: question.options,
                 };
-                self.put(question, Waiting::Node(reply), None);
+                self.put(question, Waiting::Node { reply, kind }, None);
                 Ok(Ok(()))
             }
             Command::Withdraw => {
                 let before = self.asked.len();
                 self.asked.retain(
-                    |asked| !matches!(&asked.waiting, Waiting::Node(reply) if reply.is_closed()),
+                    |asked| !matches!(&asked.waiting, Waiting::Node { reply, .. } if reply.is_closed()),
                 );
 
                 if self.asked.len() != before {
@@ -563,6 +567,51 @@ impl Actor {
         self.show_question();
     }
 
+    fn companion_answer(
+        &mut self,
+        cx: &ConnectionTo<Agent>,
+        question: Option<u32>,
+        reply: &str,
+    ) -> Result<Result<(), String>> {
+        let Some(asked) = self.asked.front() else {
+            return Ok(Err("there is no open question".into()));
+        };
+
+        if let Some(wanted) = question
+            && asked.question.id != wanted
+        {
+            return Ok(Err(format!(
+                "question {wanted} is not open; question {} is",
+                asked.question.id
+            )));
+        }
+
+        if !asked.companion_may_answer() {
+            return Ok(Err(
+                "Companions cannot approve permission prompts; answer this prompt in Beep.".into(),
+            ));
+        }
+
+        if matches!(asked.waiting, Waiting::Agent(_))
+            && choose(&asked.question.options, reply).is_none()
+        {
+            let choices: Vec<String> = asked
+                .question
+                .options
+                .iter()
+                .enumerate()
+                .map(|(at, option)| format!("{}: {}", at + 1, option.name))
+                .collect();
+            return Ok(Err(format!(
+                "reply {reply:?} does not match any option ({})",
+                choices.join(", ")
+            )));
+        }
+
+        let open_id = asked.question.id;
+        self.answer(cx, open_id, reply)
+    }
+
     fn answer(
         &mut self,
         cx: &ConnectionTo<Agent>,
@@ -604,7 +653,7 @@ impl Actor {
             return Ok(Ok(()));
         }
 
-        if matches!(asked.waiting, Waiting::Node(_)) {
+        if matches!(asked.waiting, Waiting::Node { .. }) {
             // The node's own question takes any words as the answer.
             let answered = match choose(options, reply) {
                 Some(option) => Answered::Picked(option.clone()),
@@ -615,7 +664,7 @@ impl Actor {
                 Answered::Said(text) => cut(text, MAX_ASKED),
             };
             if let Some(Asked {
-                waiting: Waiting::Node(sender),
+                waiting: Waiting::Node { reply: sender, .. },
                 ..
             }) = self.asked.pop_front()
             {

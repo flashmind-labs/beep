@@ -7,7 +7,7 @@
 use super::{Node, ProjectTools, server::ASK_LIMIT};
 use crate::{
     agents::{
-        Answered, Asking,
+        Answered, Asking, AskingKind,
         reply::{fail, json_of, ok, parse},
     },
     peer_stream::{CallFailed, Desktop, from_desktop, online_desktops, over_the_mesh, too_old},
@@ -156,6 +156,7 @@ async fn set(
         ),
         detail: None,
         options: options(&desktops, local),
+        kind: AskingKind::Approval,
     };
     let answered = timeout(ASK_LIMIT, node.agents.sessions.ask(session, question))
         .await

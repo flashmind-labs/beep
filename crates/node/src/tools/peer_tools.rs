@@ -176,6 +176,7 @@ pub(crate) async fn answer(request: Request, caller: Caller) -> Reply {
             | Tool::StartAgentWorktree
             | Tool::AgentStatus
             | Tool::SendToAgent
+            | Tool::AnswerAgent
             | Tool::StopAgent
             | Tool::ListAgents
             | Tool::AgentParent

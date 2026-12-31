@@ -3,7 +3,7 @@
 use super::{
     backlog::Backlog,
     begin::{ImportedTranscript, prompt_history, remove_sqlite_files},
-    types::{Answered, Command, EVENTS, NODE_STOPPED, Order, STDERR_LINES},
+    types::{Answered, AskingKind, Command, EVENTS, NODE_STOPPED, Order, STDERR_LINES},
 };
 use crate::agents::{
     acp::{self, AsyncTask, ModelSwitch, Offered, Prompt},
@@ -171,12 +171,36 @@ pub(super) struct Asked {
     pub(super) plan: Option<String>,
 }
 
+impl Asked {
+    /// Whether a paired companion may answer this prompt: questions, option
+    /// forms, plan prompts and non-rejecting option picks are allowed, while
+    /// tool/command/team/node permission approvals stay user-only.
+    pub(super) fn companion_may_answer(&self) -> bool {
+        match &self.waiting {
+            Waiting::Form(_) => true,
+            Waiting::Node { kind, .. } => *kind == AskingKind::Question,
+            Waiting::Agent(_) => {
+                self.plan.is_some()
+                    || (!self.question.options.is_empty()
+                        && !self
+                            .question
+                            .options
+                            .iter()
+                            .any(|option| option.kind.rejects()))
+            }
+        }
+    }
+}
+
 /// Who waits for a question's answer.
 pub(super) enum Waiting {
     /// The agent, on its `session/request_permission`.
     Agent(Box<Responder<RequestPermissionResponse>>),
     /// The node, for a question of its own (`Command::Ask`).
-    Node(oneshot::Sender<Answered>),
+    Node {
+        reply: oneshot::Sender<Answered>,
+        kind: AskingKind,
+    },
     /// The agent, on its `elicitation/create`, for this field of the form.
     Form(Box<acp::Form>),
 }
@@ -187,7 +211,7 @@ impl Waiting {
     pub(super) fn cancel(self) -> Result<(), agent_client_protocol::Error> {
         match self {
             Self::Agent(responder) => responder.respond(acp::cancelled()),
-            Self::Node(_) => Ok(()),
+            Self::Node { .. } => Ok(()),
             Self::Form(form) => form.cancel(),
         }
     }

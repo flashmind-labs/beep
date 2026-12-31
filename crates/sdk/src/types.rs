@@ -285,6 +285,8 @@ pub struct AgentView {
     pub files_changed: usize,
     #[serde(default)]
     pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_question: Option<Question>,
     #[serde(default)]
     pub turns: usize,
     #[serde(default)]

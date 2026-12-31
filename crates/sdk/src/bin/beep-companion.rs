@@ -218,6 +218,23 @@ enum Command {
         #[arg(long, default_value_t = 300)]
         timeout: u64,
     },
+    /// Answer an open question, option form, or plan prompt in a live session (`answer_agent`).
+    Answer {
+        machine: String,
+        session: String,
+        /// Option id, 1-based option number, option name, or text answer.
+        #[arg(allow_hyphen_values = true)]
+        reply: String,
+        /// Optional open question id to match before answering.
+        #[arg(long)]
+        question: Option<u32>,
+        /// Wait via push updates for the resumed turn or next form question to settle.
+        #[arg(long)]
+        wait: bool,
+        /// Maximum seconds to wait when `--wait` is set.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+    },
     /// Stop a session or cancel its running turn.
     Stop {
         machine: String,
@@ -1059,6 +1076,32 @@ async fn run_one_shot(dir: &PathBuf, json_out: bool, command: Command) -> Result
                 } else {
                     let reply = companion.send_to_agent(&machine, &session, &text).await?;
                     print_text_or_json(json_out, "reply", &reply)?;
+                }
+            }
+            Command::Answer {
+                machine,
+                session,
+                reply,
+                question,
+                wait,
+                timeout,
+            } => {
+                if wait {
+                    let settled = companion
+                        .answer_agent_and_wait(
+                            &machine,
+                            &session,
+                            &reply,
+                            question,
+                            Duration::from_secs(timeout.max(1)),
+                        )
+                        .await?;
+                    print_json(&settled)?;
+                } else {
+                    let view = companion
+                        .answer_agent(&machine, &session, &reply, question)
+                        .await?;
+                    print_json(&view)?;
                 }
             }
             Command::Stop {

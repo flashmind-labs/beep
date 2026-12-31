@@ -809,6 +809,96 @@ impl Companion {
         }
     }
 
+    /// Answers an open question, option form or plan prompt in `session` on `machine`.
+    /// Permission approvals stay user-only in Beep.
+    pub async fn answer_agent(
+        &self,
+        machine: &str,
+        session: &str,
+        reply: &str,
+        question: Option<u32>,
+    ) -> Result<AgentView> {
+        if reply.trim().is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "reply must not be empty".into(),
+            ));
+        }
+        let target = self.resolve_online_machine(machine).await?;
+        let raw_id = parse_session_id(session, &target)?;
+        let payload = json!({
+            "id": raw_id,
+            "question": question,
+            "reply": reply,
+        });
+        let text = self
+            .call_tool(target.id, Tool::AnswerAgent, payload, FAST_TIMEOUT)
+            .await
+            .map_err(|err| match err {
+                CompanionError::NodeRefused(reason)
+                    if reason.contains("does not serve unknown") =>
+                {
+                    CompanionError::NodeRefused(format!(
+                        "{} runs an older beep-node that does not support answer_agent; update beep-node",
+                        target.name
+                    ))
+                }
+                other => other,
+            })?;
+        let mut view: AgentView = serde_json::from_str(&text)
+            .context("invalid JSON returned by answer_agent")
+            .map_err(CompanionError::Other)?;
+        if view.machine.is_empty() {
+            view.machine = target.name;
+        }
+        Ok(view)
+    }
+
+    /// Answers an open question, option form or plan prompt in `session` on `machine` and waits
+    /// via push updates for the resumed turn (or next form field) to settle. If `wait` elapses
+    /// while the session still works, returns its current in-progress status instead of failing.
+    pub async fn answer_agent_and_wait(
+        &self,
+        machine: &str,
+        session: &str,
+        reply: &str,
+        question: Option<u32>,
+        wait: Duration,
+    ) -> Result<SessionSummary> {
+        if reply.trim().is_empty() {
+            return Err(CompanionError::InvalidArgument(
+                "reply must not be empty".into(),
+            ));
+        }
+        let target = self.resolve_online_machine(machine).await?;
+        let before = self.agent_status(&target.name, session).await?;
+        let prior_turn = u32::try_from(before.turns).unwrap_or(u32::MAX);
+        let answered_question =
+            question.or_else(|| before.open_question.as_ref().map(|open| open.id));
+        let after = self
+            .answer_agent(&target.name, session, reply, question)
+            .await?;
+        let saw_working = after.state == "working";
+
+        match self
+            .wait_for_session_internal(
+                &target.name,
+                session,
+                wait,
+                Some(prior_turn),
+                answered_question,
+                saw_working,
+            )
+            .await
+        {
+            Ok(summary) => Ok(summary),
+            Err(CompanionError::Timeout(_)) => {
+                let latest = self.agent_status(&target.name, session).await?;
+                Ok(summary_from_view(target.id, &target.name, latest))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Stops a visible coding agent session on `machine` (or only its current turn when `turn_only` is true).
     pub async fn stop_agent(
         &self,
@@ -854,6 +944,19 @@ impl Companion {
         wait: Duration,
         after_turn: Option<u32>,
     ) -> Result<SessionSummary> {
+        self.wait_for_session_internal(machine, session, wait, after_turn, None, false)
+            .await
+    }
+
+    async fn wait_for_session_internal(
+        &self,
+        machine: &str,
+        session: &str,
+        wait: Duration,
+        after_turn: Option<u32>,
+        after_question: Option<u32>,
+        initial_working: bool,
+    ) -> Result<SessionSummary> {
         let waiting = async {
             let target = self.resolve_online_machine(machine).await?;
             let raw_id = parse_session_id(session, &target)?;
@@ -863,7 +966,7 @@ impl Companion {
             let mut wanted_key =
                 (!current.key.is_empty()).then(|| SessionId::from(current.key.as_str()));
             let wanted_raw = SessionId::from(raw_id);
-            let mut saw_working = current.state == "working";
+            let mut saw_working = initial_working || current.state == "working";
 
             loop {
                 let (_tx, mut rx) = match open_agents_watch(&self.inner.mesh, target.id, true).await
@@ -912,6 +1015,12 @@ impl Companion {
                                 wanted_key.as_ref().is_some_and(|key| row.id == *key)
                                     || row.id == wanted_raw
                             }) {
+                                if info.state.status == Status::Asking
+                                    && after_question.is_some()
+                                    && info.question.as_ref().map(|q| q.id) == after_question
+                                {
+                                    continue;
+                                }
                                 if !session_settled(&info.state) {
                                     saw_working = true;
                                 } else if settled_after_turn(
@@ -953,6 +1062,12 @@ impl Companion {
                                     "ended" => Status::Ended,
                                     _ => Status::Working,
                                 };
+                                if latest_status == Status::Asking
+                                    && after_question.is_some()
+                                    && latest.open_question.as_ref().map(|q| q.id) == after_question
+                                {
+                                    continue;
+                                }
                                 if latest_status == Status::Working {
                                     saw_working = true;
                                 } else if settled_after_turn(
@@ -2311,7 +2426,7 @@ fn summary_from_view(
         last_message: (!view.last_message.is_empty()).then_some(view.last_message),
         doing: None,
         error: view.error,
-        question: None,
+        question: view.open_question,
         model: None,
         started_at: 0,
         last_activity: 0,

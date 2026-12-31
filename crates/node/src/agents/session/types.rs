@@ -49,6 +49,12 @@ pub(in crate::agents) enum Command {
         question: u32,
         reply: String,
     },
+    /// Answers an open question, option form or plan prompt on behalf of a
+    /// paired companion; permission approvals stay user-only.
+    CompanionAnswer {
+        question: Option<u32>,
+        reply: String,
+    },
     /// Stops the main agent's running turn and drops the prompts queued
     /// behind it; its subagents and background commands keep running. When
     /// the user stopped it, the steers not yet sent go as the next prompt
@@ -121,12 +127,21 @@ pub(in crate::agents) enum Command {
     TakeUserTurn(oneshot::Sender<bool>),
 }
 
+/// Whether a node's own prompt asks a question (`ask_user`) or seeks user
+/// approval for a sensitive action (`beep_settings`, `beep_report`, `team_join`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskingKind {
+    Question,
+    Approval,
+}
+
 /// A question the node asks in a session.
 #[derive(Debug)]
 pub(crate) struct Asking {
     pub(crate) text: String,
     pub(crate) detail: Option<String>,
     pub(crate) options: Vec<AnswerOption>,
+    pub(crate) kind: AskingKind,
 }
 
 /// The user's answer to an `Asking`.

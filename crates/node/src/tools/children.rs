@@ -67,6 +67,15 @@ pub(crate) struct PeerStart {
     pub(crate) persona: Option<String>,
 }
 
+/// What a paired companion sends to answer an open session question or option form.
+#[derive(Debug, Deserialize)]
+struct PeerAnswer {
+    id: SessionId,
+    #[serde(default)]
+    question: Option<u32>,
+    reply: String,
+}
+
 /// Answers one agent tool for the session that called it.
 pub(super) async fn call(node: &Node, request: &Request) -> Reply {
     let agents = &node.agents;
@@ -836,6 +845,22 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             }
 
             Ok(ok("Sent. It reads it at its next step."))
+        }
+        Tool::AnswerAgent => {
+            if !is_companion {
+                return Err("Only a paired companion may call answer_agent.".to_owned());
+            }
+            let call: PeerAnswer = parse(&request.args)?;
+            if call.reply.trim().is_empty() {
+                return Ok(fail("Give the `reply` to answer with."));
+            }
+            let session = agents
+                .sessions
+                .companion_session(peer, &call.id)
+                .ok_or_else(|| format!("There is no session {} here.", call.id))?;
+            Family::answer_companion(&session, call.question, call.reply).await?;
+
+            Ok(child_view(&session))
         }
         Tool::AgentStatus | Tool::StopAgent => {
             let call: PeerCall = parse(&request.args)?;

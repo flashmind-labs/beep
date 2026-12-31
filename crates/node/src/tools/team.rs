@@ -12,7 +12,7 @@ use crate::agents::machine_list::{find, machine_name};
 use crate::agents::reply::{fail, json_of, ok, parse};
 use crate::peer_stream::over_the_mesh;
 use crate::{
-    agents::{Agents, Answered, Asking},
+    agents::{Agents, Answered, Asking, AskingKind},
     team::{
         asks::{Delivery, MAX_TEXT, Outgoing},
         cards::Teammates,
@@ -129,6 +129,7 @@ pub(super) async fn join_call(node: &Node, request: &Request) -> Reply {
                 kind: OptionKind::RejectOnce,
             },
         ],
+        kind: AskingKind::Approval,
     };
 
     match timeout(

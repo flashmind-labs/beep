@@ -23,7 +23,7 @@ Run `beep-companion mcp` as a stdio MCP server. One long-lived process keeps the
 
 - **Discovery**: `list_machines`, `machine_status`, `list_projects`, `harness_info`, `list_sessions` (and `list_agents`)
 - **Project management**: `projects_hosts`, `projects_create`, `projects_clone`, `projects_found`, `projects_import`, `projects_remove`, `sync_project`
-- **Agent & review control**: `start_agent` (`project`, `harness` and `model` required; optional `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
+- **Agent & review control**: `start_agent` (`project`, `harness` and `model` required; optional `persona`, `account`, `worktree`, `wait`), `agent_status`, `send_to_agent`, `answer_agent`, `stop_agent`, `wait_for_session`, `read_session_transcript`, `review`
 - **Files & changes** (read-only, by `session` or `project`): `work_diff`, `list_files`, `read_file`
 - **Multi-session events**: `read_events`, `wait_for_event`
 - **Commands & files**: `remote_run`, `remote_run_status`, `remote_run_cancel`, `send_files`
@@ -48,7 +48,7 @@ Every Beep chat or coding agent thread is a session. Companions can list, read, 
    ```
    This blocks on push updates across all machines and returns as soon as any agent finishes its turn, ends, or asks a question.
 4. Call `read_session_transcript` (pass `assistant_only: true` and `last: 1` for only the latest assistant output) to inspect what happened, `work_diff` with the `session` to see what it changed (then `read_file` for a whole file), or `review` to run a read-only diff review on the session or checkout.
-5. Call `send_to_agent` to steer or give follow-up work (pass `wait: true` when you need the agent's reply before answering the user; it waits via push updates and returns status plus `last_message`), or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
+5. Call `send_to_agent` to steer or give follow-up work (pass `wait: true` when you need the agent's reply before answering the user; it waits via push updates and returns status plus `last_message`), `answer_agent` to select an option or answer an open agent question, option form, or plan prompt (by option id, 1-based number, option name, or text reply, with optional `question` id and `wait: true`), or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
 6. Call `wait_for_session` to wait on an already-running session (returns `last_message`), or pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
 
 ## CLI workflow
@@ -72,6 +72,7 @@ beep-companion read-events --event session_settled
 beep-companion wait-event --event session_settled --event alert_waiting --timeout 300
 beep-companion transcript <machine> <session> --last 1 --assistant-only
 beep-companion send <machine> <session> "fix the failing test" --wait
+beep-companion answer <machine> <session> 1 --wait
 beep-companion wait <machine> <session> --after-turn 4
 beep-companion stop <machine> <session>
 beep-companion run <machine> "git status" --cwd /srv/project
@@ -93,6 +94,6 @@ A companion state directory holds an exclusive lock (`companion.lock`). If you r
 
 ## Permissions and boundaries
 
-- Companions can manage projects through an online Beep Desktop, start/inspect/message/review/stop coding agent sessions across all online nodes, read transcripts, files and changes, run shell commands, sync projects, send files, control devices, inspect redacted Beep diagnostics, and read or update Beep user settings (confirm with the user before `projects-remove`, `settings set` or `beep-report`).
-- Companions cannot add or remove machines, export saved API credentials, join or message teams, use skill sync protocols, or approve agent permission prompts (when `alert_waiting` fires, notify the user to answer in Beep Desktop or mobile).
+- Companions can manage projects through an online Beep Desktop, start/inspect/message/answer/review/stop coding agent sessions across all online nodes (answering questions, option forms, and plan prompts via `answer_agent` / `beep-companion answer`), read transcripts, files and changes, run shell commands, sync projects, send files, control devices, inspect redacted Beep diagnostics, and read or update Beep user settings (confirm with the user before `projects-remove`, `settings set` or `beep-report`, and when an agent question asks for the user's choice).
+- Companions cannot add or remove machines, export saved API credentials, join or message teams, use skill sync protocols, or approve agent permission prompts (when `alert_waiting` fires for a permission prompt, notify the user to approve it in Beep Desktop or mobile).
 - A desktop only accepts companion tool calls and agent starts when "Let Beep use this computer" is enabled.

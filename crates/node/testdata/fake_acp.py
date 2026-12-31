@@ -57,12 +57,49 @@ def handle(message):
             update(session, {"sessionUpdate": "tool_call", "toolCallId": "t3", "title": "Run", "kind": "execute",
                              "status": "completed", "rawInput": {"command": "true", "cwd": folder}})
             done(message["id"])
+        elif "form" in text:
+            next_id += 1
+            waiting[next_id] = (message["id"], session, "form")
+            send({"id": next_id, "method": "elicitation/create", "params": {
+                "sessionId": session,
+                "mode": "form",
+                "message": "Which release scope do you want?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "title": "Which release scope do you want?",
+                            "oneOf": [
+                                {"const": "local", "title": "Keep the upgrade local"},
+                                {"const": "publish", "title": "Publish a patch release"},
+                            ],
+                        },
+                        "scope_note": {
+                            "type": "string",
+                            "title": "Additional answer or note",
+                        },
+                    },
+                    "required": ["scope"],
+                },
+            }})
+        elif "forbid" in text:
+            next_id += 1
+            waiting[next_id] = (message["id"], session, "forbid")
+            send({"id": next_id, "method": "session/request_permission", "params": {
+                "sessionId": session,
+                "toolCall": {"toolCallId": "t4", "title": "Delete production data", "kind": "execute"},
+                "options": [
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                    {"optionId": "reject_all", "name": "Reject always", "kind": "reject_always"},
+                ],
+            }})
         elif "edit" in text or "pick" in text:
             path = os.path.join(cwd, "notes.txt")
             update(session, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit notes.txt",
                              "kind": "edit", "status": "pending", "locations": [{"path": path}]})
             next_id += 1
-            waiting[next_id] = (message["id"], session)
+            waiting[next_id] = (message["id"], session, "perm")
             if "pick" in text:
                 title = "Which file?"
                 options = [
@@ -92,15 +129,23 @@ def handle(message):
         if prompt_id is not None:
             done(prompt_id, "cancelled")
     elif "id" in message and message["id"] in waiting:
-        prompt_id, session = waiting.pop(message["id"])
-        outcome = message.get("result", {}).get("outcome", {})
-        if outcome.get("optionId") == "allow":
-            update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
-            say(session, "Edited notes.txt")
+        prompt_id, session, kind = waiting.pop(message["id"])
+        result = message.get("result", {})
+        if kind == "form":
+            action = result.get("action")
+            content = result.get("content") or {}
+            picked = content.get("scope") or content.get("scope_note") or action
+            say(session, f"Form: {picked}")
+            done(prompt_id)
         else:
-            update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"})
-            say(session, "Left notes.txt alone")
-        done(prompt_id)
+            outcome = result.get("outcome", {})
+            if outcome.get("optionId") == "allow":
+                update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"})
+                say(session, "Edited notes.txt")
+            else:
+                update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"})
+                say(session, "Left notes.txt alone")
+            done(prompt_id)
     elif "id" in message and method is not None:
         send({"id": message["id"], "error": {"code": -32601, "message": "unknown"}})
 

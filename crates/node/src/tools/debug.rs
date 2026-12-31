@@ -6,7 +6,7 @@
 use super::{Node, server::ASK_LIMIT};
 use crate::agents::calls::command_name;
 use crate::agents::reply::{done, fail, parse};
-use crate::agents::{Answered, Asking};
+use crate::agents::{Answered, Asking, AskingKind};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{AnswerOption, OptionKind},
@@ -515,6 +515,7 @@ async fn file(node: &Node, session: &SessionId, args: ReportArgs) -> Result<Stri
         text: "Send a problem report to Beep?".to_owned(),
         detail: Some(detail),
         options,
+        kind: AskingKind::Approval,
     };
     let with_issue = match timeout(ASK_LIMIT, node.agents.sessions.ask(session, question)).await {
         Ok(Ok(Answered::Picked(option))) if option.id == SEND => false,

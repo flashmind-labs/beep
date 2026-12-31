@@ -64,7 +64,7 @@ const ORDER_WAIT: Duration = Duration::from_secs(20);
 const STOP_WITHIN: Duration = Duration::from_secs(10);
 pub(crate) use begin::{Begin, ImportedTranscript, prompt_history};
 pub(in crate::agents) use begin::{History, Lined, Source};
-pub(crate) use types::{Answered, Asking};
+pub(crate) use types::{Answered, Asking, AskingKind};
 pub(in crate::agents) use types::{CONTINUE, Command, NODE_STOPPED};
 use types::{Kept, Order};
 

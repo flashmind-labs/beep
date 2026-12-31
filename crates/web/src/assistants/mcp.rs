@@ -40,9 +40,10 @@ Start with list_machines, then list_projects (where each project is) and list_se
 To have work done: start_agent {machine, project, harness, model, prompt} (machine_status \
 lists a machine's harnesses, harness_info a harness's models), then wait_for_session {machine, session}, then \
 read_session_transcript {machine, session, assistant_only: true, last: 1} for the answer. \
-send_to_agent with wait: true continues a session. To look at a project yourself: \
-project_status, list_files, read_file, work_diff and git_history. You cannot answer an agent's permission \
-question: ask the owner to answer it in Beep.\n\
+send_to_agent with wait: true continues a session, and answer_agent with wait: true answers an \
+agent's open question, option form or plan prompt. To look at a project yourself: \
+project_status, list_files, read_file, work_diff and git_history. You cannot approve an agent's \
+permission prompt: ask the owner to approve it in Beep.\n\
 This is Beep web, a server of the owner's: send_files sends files of that server, not of \
 your computer. A wait ends after 50 s and its result says how to go on. A connection allowed \
 to Read sees only the tools that read; to use the others, connect again and allow Control. \

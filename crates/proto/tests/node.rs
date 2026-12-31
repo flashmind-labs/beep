@@ -231,6 +231,7 @@ mod tools {
             (Tool::StartAgentWorktree, "start_agent_worktree"),
             (Tool::AgentStatus, "agent_status"),
             (Tool::SendToAgent, "send_to_agent"),
+            (Tool::AnswerAgent, "answer_agent"),
             (Tool::StopAgent, "stop_agent"),
             (Tool::ListAgents, "list_agents"),
             (Tool::AgentParent, "agent_parent"),

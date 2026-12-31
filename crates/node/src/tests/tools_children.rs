@@ -765,6 +765,141 @@ async fn a_paired_companion_starts_standalone_sessions_and_controls_them() {
     assert!(!auto_failed, "{auto_text}");
     assert_eq!(view(&auto_text).harness, "kid");
 
+    // Non-companion peers cannot call `Tool::AnswerAgent`.
+    let non_comp_answer = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AnswerAgent,
+        args: json!({ "id": link_id, "reply": "1" }).to_string(),
+        approved: Default::default(),
+    };
+    assert!(
+        serve_peer(&node.agents, non_companion, &non_comp_answer)
+            .await
+            .is_err()
+    );
+
+    // Companion answers an `ask_user` question (`AskingKind::Question`), while a node approval
+    // prompt (`AskingKind::Approval`) stays user-only.
+    let ask_session_id = session.id.clone();
+    let ask_agents = node.agents.clone();
+    let ask_handle = tokio::spawn(async move {
+        ask_agents
+            .sessions
+            .ask(
+                &ask_session_id,
+                crate::agents::Asking {
+                    text: "Which release scope?".into(),
+                    detail: None,
+                    options: vec![
+                        beep_proto::node::agent::AnswerOption {
+                            id: "1".into(),
+                            name: "Local".into(),
+                            kind: beep_proto::node::agent::OptionKind::Other,
+                        },
+                        beep_proto::node::agent::AnswerOption {
+                            id: "2".into(),
+                            name: "Publish".into(),
+                            kind: beep_proto::node::agent::OptionKind::Other,
+                        },
+                    ],
+                    kind: crate::agents::AskingKind::Question,
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        watched::wait_for(&mut live, |live| live.info.state.status == Status::Asking),
+    )
+    .await
+    .expect("ask_user opens")
+    .expect("live open");
+
+    let asking_status = serve_peer(&node.agents, comp_id, &status_req)
+        .await
+        .expect("status while asking");
+    let Reply::Done {
+        text: asking_json, ..
+    } = asking_status
+    else {
+        panic!("expected Reply::Done");
+    };
+    let asking_view = view(&asking_json);
+    let open_q = asking_view.open_question.expect("open_question present");
+    assert_eq!(open_q.options.len(), 2);
+
+    let answer_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AnswerAgent,
+        args: json!({ "id": link_id, "question": open_q.id, "reply": "2" }).to_string(),
+        approved: Default::default(),
+    };
+    let Reply::Done {
+        text: ans_text,
+        failed: ans_failed,
+    } = serve_peer(&node.agents, comp_id, &answer_req)
+        .await
+        .expect("companion answers ask_user")
+    else {
+        panic!("expected Reply::Done");
+    };
+    assert!(!ans_failed, "{ans_text}");
+    let picked = ask_handle
+        .await
+        .expect("ask_user join")
+        .expect("ask_user answered");
+    assert!(
+        matches!(&picked, crate::agents::Answered::Picked(opt) if opt.name == "Publish"),
+        "{picked:?}"
+    );
+
+    let approval_session_id = session.id.clone();
+    let approval_agents = node.agents.clone();
+    let approval_handle = tokio::spawn(async move {
+        approval_agents
+            .sessions
+            .ask(
+                &approval_session_id,
+                crate::agents::Asking {
+                    text: "Join the team for org/repo?".into(),
+                    detail: None,
+                    options: vec![
+                        beep_proto::node::agent::AnswerOption {
+                            id: "join".into(),
+                            name: "Join".into(),
+                            kind: beep_proto::node::agent::OptionKind::AllowOnce,
+                        },
+                        beep_proto::node::agent::AnswerOption {
+                            id: "cancel".into(),
+                            name: "Cancel".into(),
+                            kind: beep_proto::node::agent::OptionKind::RejectOnce,
+                        },
+                    ],
+                    kind: crate::agents::AskingKind::Approval,
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        watched::wait_for(&mut live, |live| live.info.state.status == Status::Asking),
+    )
+    .await
+    .expect("approval prompt opens")
+    .expect("live open");
+
+    let approval_req = Request {
+        session: SessionId::from("companion"),
+        tool: Tool::AnswerAgent,
+        args: json!({ "id": link_id, "reply": "1" }).to_string(),
+        approved: Default::default(),
+    };
+    let err = serve_peer(&node.agents, comp_id, &approval_req)
+        .await
+        .expect_err("companion cannot approve node approval prompt");
+    assert!(err.contains("permission prompts"), "{err}");
+    approval_handle.abort();
+
     let stop_req = Request {
         session: SessionId::from("companion"),
         tool: Tool::StopAgent,

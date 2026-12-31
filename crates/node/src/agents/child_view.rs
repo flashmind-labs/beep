@@ -2,7 +2,7 @@
 
 use crate::text::cut;
 use beep_proto::SessionId;
-use beep_proto::node::agent::{SessionInfo, Status};
+use beep_proto::node::agent::{Question, SessionInfo, Status};
 use serde::{Deserialize, Serialize};
 
 /// The longest title or message the agent reads back.
@@ -48,6 +48,10 @@ pub(crate) struct ChildView {
     /// of, as made. Appended: an older node does not say it.
     #[serde(default)]
     pub(crate) worktree: Option<String>,
+    /// The full open question with its id, detail and options. Appended: an
+    /// older node does not say it.
+    #[serde(default)]
+    pub(crate) open_question: Option<Question>,
 }
 
 impl ChildView {
@@ -84,6 +88,7 @@ impl ChildView {
                 .or_else(|| info.place.as_ref().and_then(|place| place.branch.clone())),
             issue: info.issue,
             worktree: tree.and_then(|tree| tree.folder.clone()),
+            open_question: info.question.clone(),
         }
     }
 
