@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "beep-sdk"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

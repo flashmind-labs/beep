@@ -1,5 +1,20 @@
 # Companion changelog
 
+## [0.3.3] - 2026-12-31
+
+### Added
+
+- Companion: `projects_remove` and `beep-companion projects-remove` remove a project from Beep. Beep stops syncing it, and the files on every machine and the Git repository stay. The desktop needs this version of Beep too.
+- Companion: `answer_agent` and `beep-companion answer` select options or answer open agent questions, option forms and plan prompts, and `agent_status` includes `open_question` with option details.
+
+### Changed
+
+- Companion: `projects_create` and `projects_clone` now say where in `folder` the project goes, and which tools add a checkout that is already on a machine.
+
+### Fixed
+
+- Companion: direct connections no longer use the address Tailscale or Rayfish gives a machine. Update your other machines too: one on an older version still offers its VPN address.
+
 ## [0.3.2] - 2026-12-29
 
 ### Changed
