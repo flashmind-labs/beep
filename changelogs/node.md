@@ -2,6 +2,14 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.29] - 2026-12-31
+
+### Added
+
+- Node: Let paired companions and assistants answer agent questions, option forms and plan prompts, and expose `open_question` options in `agent_status` while keeping permission approvals user-only.
+- Node: Run oh-my-pi (`omp`) sessions over ACP, read external sessions and spend, move conversations across machines, and sync OpenRouter routing, ZDR and skills (#1932).
+- Node: The coding agent chat brief guides agents to structure multi-item breakdowns with `###` item switchers and long explanations with `##` paginated sections (#1933).
+
 ## [0.9.28] - 2026-12-30
 
 ### Changed

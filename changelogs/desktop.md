@@ -7,6 +7,19 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.45] - 2026-12-31
+
+### Added
+
+- Desktop: Use oh-my-pi (`omp`) sessions, models, thinking levels, OpenRouter routing, custom agents and skills (#1932).
+- Desktop, phone and web: Agent replies with two or more `###` item headings (and no `#` or `##` headings) show an inline dropdown switcher with item stepping and a `Show all` view (#1933).
+- Desktop, phone and web: Agent replies with four or more `#` or `##` headings list their sections beside or above the reply and open in one-section-per-page Read mode, with `Left` and `Right` page keys, `Esc` to return, and scroll-past prompt navigation (#1933).
+
+### Fixed
+
+- Desktop: the composer `@` mention menu now shows only models from the project's allowed harnesses (#1934).
+- Fixed the hidden Open button on desktop Actions workflow runs.
+
 ## [0.11.44] - 2026-12-30
 
 ### Changed
