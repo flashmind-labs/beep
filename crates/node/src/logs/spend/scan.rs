@@ -40,6 +40,8 @@ pub(crate) struct Roots {
     pub(crate) codex: Option<PathBuf>,
     /// pi's sessions folder.
     pub(crate) pi: Option<PathBuf>,
+    /// omp's sessions folder.
+    pub(crate) omp: Option<PathBuf>,
     /// flsh's sessions folder, a database in each subfolder.
     pub(crate) flsh: Option<PathBuf>,
     /// OpenCode's database, or its data folder of them.
@@ -57,12 +59,14 @@ impl Roots {
             claude: crate::logs::claude_dir::config_dir(),
             codex: logs.codex.as_ref().map(|home| home.join("auth.json")),
             pi: logs.pi_agent.as_ref().map(|dir| dir.join("auth.json")),
+            omp_agent: logs.omp_agent,
             opencode: logs.opencode.as_deref().map(found::opencode::auth_file_in),
         };
         Self {
             claude: crate::logs::claude_dir::projects_dir(),
             codex: logs.codex.map(|home| home.join("sessions")),
             pi: logs.pi,
+            omp: logs.omp,
             flsh: logs.flsh,
             opencode: logs.opencode,
             agy: found::agy::conversations_dir(),
@@ -199,7 +203,7 @@ fn names_session(agent: Agent, path: &Path) -> bool {
         Agent::Claude | Agent::Codex | Agent::Agy => true,
         Agent::Flsh => is_jsonl(path),
         // A subagent's run is always `session.jsonl`.
-        Agent::Pi => path.file_name() != Some(OsStr::new("session.jsonl")),
+        Agent::Pi | Agent::Omp => path.file_name() != Some(OsStr::new("session.jsonl")),
         Agent::OpenCode => false,
     }
 }
@@ -304,6 +308,13 @@ fn list_logs(roots: &Roots, done: &mut Pass) -> Vec<Listed> {
             }
         }
 
+        done.truncated |= logs.len() >= MAX_LISTED;
+        out.append(&mut logs);
+    }
+
+    if let Some(root) = &roots.omp {
+        let mut logs = Vec::new();
+        collect(Agent::Omp, root, 1, &is_jsonl, &mut logs);
         done.truncated |= logs.len() >= MAX_LISTED;
         out.append(&mut logs);
     }
@@ -459,7 +470,7 @@ fn parse(agent: Agent, text: &str) -> Option<Line> {
     match agent {
         Agent::Claude if claude::wanted(text) => claude::line(text),
         Agent::Codex if codex::wanted(text) => codex::line(text),
-        Agent::Pi if pi::wanted(text) => pi::line(text),
+        Agent::Pi | Agent::Omp if pi::wanted(text) => pi::line(text),
         _ => None,
     }
 }

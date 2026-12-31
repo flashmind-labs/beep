@@ -48,22 +48,30 @@ pub(crate) enum Agent {
     Claude,
     Codex,
     Pi,
+    Omp,
     Flsh,
     OpenCode,
     Agy,
 }
 
 impl Agent {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Pi,
+        Self::Omp,
         Self::Flsh,
         Self::OpenCode,
         Self::Agy,
     ];
-    pub(crate) const STORED: [Self; 5] =
-        [Self::Codex, Self::Pi, Self::Flsh, Self::OpenCode, Self::Agy];
+    pub(crate) const STORED: [Self; 6] = [
+        Self::Codex,
+        Self::Pi,
+        Self::Omp,
+        Self::Flsh,
+        Self::OpenCode,
+        Self::Agy,
+    ];
 }
 
 impl From<Agent> for AgentSlug {

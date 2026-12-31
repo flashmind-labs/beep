@@ -60,7 +60,7 @@ export function makeCustomAgents(deps: CustomAgentsDeps) {
     const rows = s?.rows ?? null;
     const message = !place ? "No machine has this project's folder to read its custom agents from."
       : !rows ? s?.error ? `Could not read the custom agents on ${place.name}: ${s.error}` : `Reading the custom agents on ${place.name}…`
-      : "No custom agents in .claude/agents, .opencode/agent, .codex/agents, .pi/agents or .agents yet.";
+      : "No custom agents in .claude/agents, .opencode/agent, .codex/agents, .pi/agents, .omp/agents or .agents yet.";
     return <div id="sec-custom-agents"><CustomAgentsView rows={rows} message={message} error={!!s?.error && !rows}
       reload={place ? () => void load(place) : null}
       open={(a: CustomAgentRow) => { if (place) openPrompt(a, place); }}

@@ -42,9 +42,14 @@ impl Scope {
     /// What the agent called `name` gets, signed in as `account` when one
     /// is named and the agent keeps accounts.
     pub(crate) fn for_agent(name: &str, account: Option<&AccountName>) -> Self {
-        if [AgentSlug::PI, AgentSlug::OPENCODE, AgentSlug::FLSH]
-            .iter()
-            .any(|slug| slug.as_ref() == name)
+        if [
+            AgentSlug::PI,
+            AgentSlug::OMP,
+            AgentSlug::OPENCODE,
+            AgentSlug::FLSH,
+        ]
+        .iter()
+        .any(|slug| slug.as_ref() == name)
         {
             return Self::Keyed;
         }

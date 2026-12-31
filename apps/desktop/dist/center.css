@@ -878,7 +878,7 @@ button.pv-row .m, .pl-row.repo .t { align-items: center }
 .fl-tbl { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius) }
 .fl-tbl th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; font-size: 12px; font-weight: 500; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border) }
 .fl-tbl td { padding: 6px 10px; border-bottom: 1px solid var(--border); vertical-align: middle }
-.cc-ag.pi { color: #B18CE0 } .cc-ag.flsh { color: #3B9B7A } .cc-ag.opencode { color: var(--warn) }
+.cc-ag.pi { color: #B18CE0 } .cc-ag.omp { color: var(--hot) } .cc-ag.flsh { color: #3B9B7A } .cc-ag.opencode { color: var(--warn) }
 /* Terminals on every machine: the page's machine list beside the open terminal. */
 .tl-view { display: flex; flex-direction: column; padding: 0; overflow: hidden }
 .tl-view > .tl { flex: 1 }

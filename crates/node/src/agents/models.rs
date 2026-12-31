@@ -201,7 +201,7 @@ pub(super) async fn list_of(kind: &AgentKind, offered: Offered) -> ModelList {
     let mut list = listed(offered, flag);
     // Claude Code takes any model id, listed or not, at launch and mid-session.
     list.named |= agent == Some(Agent::Claude);
-    if agent == Some(Agent::Pi) {
+    if matches!(agent, Some(Agent::Pi | Agent::Omp)) {
         for model in &mut list.models {
             names::split_pi_name(model);
         }

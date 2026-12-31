@@ -45,6 +45,12 @@ pub const HARNESSES: &[Harness] = &[
         home_default: "~/.pi/agent",
         npm: Some("@earendil-works/pi-coding-agent"),
     },
+    Harness {
+        agent: "omp",
+        home_var: "PI_CODING_AGENT_DIR",
+        home_default: "~/.omp/agent",
+        npm: Some("@oh-my-pi/pi-coding-agent"),
+    },
     // Its config is under `~/.gemini/antigravity-cli` and nothing but the
     // home moves it; its sign-in is in the OS keyring.
     Harness {

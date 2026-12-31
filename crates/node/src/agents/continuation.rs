@@ -77,6 +77,9 @@ fn destination(kind: &AgentKind) -> Option<(Agent, PathBuf)> {
         Agent::Pi => dir("PI_CODING_AGENT_SESSION_DIR")
             .or_else(|| dir("PI_CODING_AGENT_DIR").map(|dir| dir.join("sessions")))
             .or_else(found::pi::configured)?,
+        Agent::Omp => dir("PI_CODING_AGENT_SESSION_DIR")
+            .or_else(|| dir("PI_CODING_AGENT_DIR").map(|dir| dir.join("sessions")))
+            .or_else(found::omp::configured)?,
         Agent::Flsh if kind.args.first().is_some_and(|arg| arg == "acp") => dir("FLASHMIND_HOME")
             .map(|dir| dir.join("sessions"))
             .or_else(found::flsh::sessions_dir)?,
@@ -221,6 +224,9 @@ pub(super) fn write_history(
         Agent::Pi => root
             .join(found::pi::folder_name(cwd))
             .join(format!("{}_{id}.jsonl", stamp.replace([':', '.'], "-"))),
+        Agent::Omp => root
+            .join(found::omp::folder_name(cwd))
+            .join(format!("{}_{id}.jsonl", stamp.replace([':', '.'], "-"))),
         Agent::Flsh => root
             .join(found::flsh::folder_hash(cwd))
             .join(found::flsh::file_name(id.as_ref())),
@@ -249,7 +255,7 @@ pub(super) fn write_history(
     };
     match agent {
         Agent::Codex => history.codex(&mut line)?,
-        Agent::Claude | Agent::Pi | Agent::Flsh => history.linked(agent, &mut line)?,
+        Agent::Claude | Agent::Pi | Agent::Omp | Agent::Flsh => history.linked(agent, &mut line)?,
         _ => anyhow::bail!("unsupported session format"),
     }
     out.flush()?;
@@ -330,7 +336,7 @@ impl History<'_> {
     /// Claude Code, Pi and flsh link each message to its predecessor.
     fn linked(&self, agent: Agent, line: &mut impl FnMut(Value) -> Result<()>) -> Result<()> {
         match agent {
-            Agent::Pi => line(json!({
+            Agent::Pi | Agent::Omp => line(json!({
                 "type": "session", "version": 3, "id": self.id, "cwd": self.cwd,
                 "timestamp": self.now.to_rfc3339_opts(SecondsFormat::Millis, true)
             }))?,
@@ -362,7 +368,7 @@ impl History<'_> {
                         "isSidechain": false, "cwd": self.cwd, "timestamp": timestamp, "message": message
                     })
                 }
-                Agent::Pi => {
+                Agent::Pi | Agent::Omp => {
                     message["timestamp"] = json!(time.timestamp_millis());
                     if entry.kind == EntryKind::Agent {
                         message["api"] = json!("imported");

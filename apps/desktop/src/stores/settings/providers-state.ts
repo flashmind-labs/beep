@@ -95,7 +95,7 @@ interface SettingsInput {
 import { agentKind, selectableAgent } from "../agents/agent-kind.ts";
 
 /// The harnesses Beep knows, by slug.
-export const HARNESS_SLUGS: readonly string[] = ["claude", "codex", "pi", "agy", "flsh", "opencode"];
+export const HARNESS_SLUGS: readonly string[] = ["claude", "codex", "pi", "omp", "agy", "flsh", "opencode"];
 
 /// What each harness is called on screen.
 export function harnessName(agent: string) { return agentKind(agent).name; }
@@ -209,6 +209,7 @@ const COMPACT_KIND: Record<string, "percent" | "toggle"> = {
   claude: "percent",
   codex: "percent",
   pi: "percent",
+  omp: "percent",
   agy: "percent",
   opencode: "toggle",
 };

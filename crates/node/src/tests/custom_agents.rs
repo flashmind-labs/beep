@@ -48,3 +48,32 @@ fn a_symlink_out_of_the_folder_is_not_read() {
     assert!(agents[1].error.as_deref().unwrap().contains("outside"));
     assert!(agents[1].prompt.is_empty());
 }
+
+#[test]
+fn omp_custom_agents_read_from_project_and_user_folders() {
+    let s = setup();
+    write(
+        &s.project,
+        ".omp/agents/scout.md",
+        "---\nname: scout\ndescription: Finds files\nmodel: anthropic/claude-opus-5-5\ntools: read, grep\n---\nSearch first.\n",
+    );
+    write(
+        &s.home,
+        ".omp/agent/agents/helper.md",
+        "---\ndescription: Helps everywhere\n---\nKeep it short.\n",
+    );
+    let agents = list(&s.project, Some(&s.home)).unwrap();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[0].harness, CustomAgentHarness::Omp {});
+    assert_eq!(agents[0].scope, CustomAgentScope::Project {});
+    assert_eq!(agents[0].name, "scout");
+    assert_eq!(agents[0].path, ".omp/agents/scout.md");
+    assert_eq!(
+        agents[0].model.as_deref(),
+        Some("anthropic/claude-opus-5-5")
+    );
+    assert_eq!(agents[1].harness, CustomAgentHarness::Omp {});
+    assert_eq!(agents[1].scope, CustomAgentScope::User {});
+    assert_eq!(agents[1].name, "helper");
+    assert_eq!(agents[1].path, "~/.omp/agent/agents/helper.md");
+}

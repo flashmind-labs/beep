@@ -176,6 +176,7 @@ pub fn agent_name(agent: &str) -> &str {
         "codex" => "Codex",
         "agy" => "Antigravity",
         "pi" => "pi",
+        "omp" => "omp",
         "flsh" => "flsh",
         "opencode" => "OpenCode",
         other => other,

@@ -21,6 +21,9 @@ struct Entry {
     /// The session it was forked from, whose messages it starts with.
     #[serde(rename = "parentSession")]
     parent_session: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    usage: Option<Usage>,
     message: Option<Message>,
 }
 
@@ -129,6 +132,30 @@ pub(crate) fn line(text: &str) -> Option<Line> {
                 tokens,
                 cost_usd: usage.cost.map(|cost| cost.total),
                 provider: message.provider,
+                ..Request::default()
+            }))
+        }
+        "model_usage" => {
+            let usage = entry.usage?;
+            let tokens = Tokens {
+                input: usage.input,
+                output: usage.output,
+                cache_read: usage.cache_read,
+                cache_write: usage.cache_write,
+                cache_write_long: 0,
+            };
+
+            if tokens.total() == 0 {
+                return None;
+            }
+
+            let at = entry.timestamp.as_deref().and_then(unix_seconds)?;
+            Some(Line::Request(Request {
+                at,
+                model: entry.model,
+                tokens,
+                cost_usd: usage.cost.map(|cost| cost.total),
+                provider: entry.provider,
                 ..Request::default()
             }))
         }

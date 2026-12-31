@@ -176,7 +176,7 @@ impl Stores {
                 running = read.running;
                 read.entries
             }
-            (Agent::Pi, Some(file)) => self
+            (Agent::Pi | Agent::Omp, Some(file)) => self
                 .memos
                 .transcripts
                 .read(file, || pi(file).map(Arc::new))?,

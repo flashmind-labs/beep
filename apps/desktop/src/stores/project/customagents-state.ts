@@ -4,7 +4,7 @@
 /// One custom agent as `custom_agents` gives it (CustomAgentRow).
 export interface CustomAgentRow {
   name: string;
-  /// `claude`, `opencode`, `codex`, `pi` or `flsh`.
+  /// `claude`, `opencode`, `codex`, `pi`, `omp` or `flsh`.
   harness: string;
   scope: "project" | "user";
   description: string;

@@ -4,6 +4,7 @@
 //! file for them. `pi` writes the routing into pi's config, and
 //! `opencode_config` gives it to OpenCode in a variable.
 
+pub(super) mod omp;
 pub(super) mod pi;
 
 use super::AgentKind;
@@ -430,6 +431,15 @@ pub(in crate::agents) fn pi_dir_of(kind: &AgentKind) -> Option<PathBuf> {
 
 pub(in crate::agents) fn pi_dir_in(kind: &AgentKind, home: Option<&Path>) -> Option<PathBuf> {
     crate::logs::found::pi::agent_dir_with(&env_of(kind), home)
+}
+
+/// Where `kind` keeps omp's `models.yml`.
+pub(in crate::agents) fn omp_dir_of(kind: &AgentKind) -> Option<PathBuf> {
+    omp_dir_in(kind, dirs::home_dir().as_deref())
+}
+
+pub(in crate::agents) fn omp_dir_in(kind: &AgentKind, home: Option<&Path>) -> Option<PathBuf> {
+    crate::logs::found::omp::agent_dir_with(&env_of(kind), home)
 }
 
 /// The variables `kind` runs with: its own on top of the node's.

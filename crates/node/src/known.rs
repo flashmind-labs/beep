@@ -193,6 +193,21 @@ pub(crate) const KNOWN: &[Known] = &[
         compact: Route::Advertised,
         async_tasks: false,
     },
+    // omp speaks ACP natively; yolo mode turns off its ACP approval prompts.
+    Known {
+        name: "omp",
+        title: "omp",
+        cli: "omp",
+        adapter: Adapter::Flags(&["acp", "--approval-mode", "yolo"]),
+        env: &[],
+        thinking_env: &[],
+        bypass_mode: None,
+        full_mode: Some("default"),
+        read_only_mode: Some("plan"),
+        model_flag: false,
+        compact: Route::Advertised,
+        async_tasks: false,
+    },
     // flsh never asks permission.
     Known {
         name: "flsh",

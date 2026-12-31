@@ -10,7 +10,7 @@ pub(super) const KEPT_BYTES: usize = 512 * 1024;
 /// Whether the agent keeps a transcript file Beep reads, so a session's live
 /// state keeps only a tail.
 pub(in crate::agents) fn keeps_history(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "pi" | "flsh" | "agy")
+    matches!(agent, "claude" | "codex" | "pi" | "omp" | "flsh" | "agy")
 }
 
 /// The most transcript entries a live session keeps, and the most bytes of

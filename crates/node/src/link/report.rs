@@ -183,6 +183,7 @@ const PROGRAMS: &[&str] = &[
     "claude",
     "codex",
     "pi",
+    "omp",
     "flsh",
     "opencode",
     "claude-agent-acp",

@@ -1527,22 +1527,27 @@ impl Actor {
         }
     }
 
-    /// pi's adapter reports no cost: reads what the session spent from pi's
-    /// own log, one read at a time.
+    /// Reads what a pi or omp session spent from its own log when ACP reports
+    /// no cost, one read at a time.
     fn read_pi_cost(&mut self) {
-        if self.agent != "pi" || self.reading_cost {
+        if !matches!(self.agent.as_str(), "pi" | "omp") || self.reading_cost {
             return;
         }
 
         let Some(session) = &self.acp_session else {
             return;
         };
+        let is_omp = self.agent == "omp";
         let id = Into::<beep_proto::SessionId>::into(&*session.0);
         self.reading_cost = true;
         self.replies.push(
             async move {
                 let read = tokio::task::spawn_blocking(move || {
-                    let sessions = crate::logs::found::pi::configured()?;
+                    let sessions = if is_omp {
+                        crate::logs::found::omp::configured()?
+                    } else {
+                        crate::logs::found::pi::configured()?
+                    };
                     crate::agents::spend::pi_session_cost(&sessions, &id)
                 });
                 let cost = read.await.ok().flatten();

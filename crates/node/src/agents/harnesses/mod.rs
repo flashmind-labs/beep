@@ -7,7 +7,8 @@ mod install;
 use super::{
     AgentKind,
     flsh_config::{
-        self, OPENCODE_CONFIG, flsh_dir_in, flsh_dir_of, opencode_config, pi_dir_in, pi_dir_of,
+        self, OPENCODE_CONFIG, flsh_dir_in, flsh_dir_of, omp_dir_in, omp_dir_of, opencode_config,
+        pi_dir_in, pi_dir_of,
     },
     kinds::{direct, in_wsl},
     pi_settings,
@@ -76,6 +77,7 @@ struct Saved {
 #[derive(Default)]
 pub(super) struct SyncedConfigs {
     flsh: Option<(AgentKind, Option<FlshSettings>)>,
+    omp_routing: Option<(AgentKind, Option<FlshSettings>)>,
     pi_routing: Option<(AgentKind, Option<FlshSettings>)>,
     pi_shared: Option<(AgentKind, pi_settings::Entries)>,
 }
@@ -173,6 +175,12 @@ impl Settings {
                     None => Ok(()),
                 }
             })
+        } else if AgentSlug::OMP == name.as_str() {
+            let Some(settings) = settings else {
+                return Ok(());
+            };
+            let dir = config_dir(omp_dir_of(kind))?;
+            tokio::task::spawn_blocking(move || flsh_config::omp::apply(&dir, &settings))
         } else {
             return Ok(());
         };
@@ -228,6 +236,36 @@ impl Settings {
                 }
             }
             None => synced.flsh = None,
+        }
+
+        match configured_for(AgentSlug::OMP) {
+            Some(kind) => {
+                let target = (kind, flsh_settings.clone());
+
+                if synced.omp_routing.as_ref() != Some(&target)
+                    && let Some(dir) = omp_dir_in(&target.0, Some(home))
+                {
+                    match target.1.clone() {
+                        Some(settings) => {
+                            match tokio::task::spawn_blocking(move || {
+                                flsh_config::omp::apply(&dir, &settings)
+                            })
+                            .await
+                            {
+                                Ok(Ok(())) => synced.omp_routing = Some(target),
+                                Ok(Err(e)) => {
+                                    log::warn!(
+                                        "Beep's settings could not be written to omp's config: {e:#}"
+                                    );
+                                }
+                                Err(e) => log::warn!("writing omp's settings stopped: {e}"),
+                            }
+                        }
+                        None => synced.omp_routing = Some(target),
+                    }
+                }
+            }
+            None => synced.omp_routing = None,
         }
 
         match configured_for(AgentSlug::PI) {
@@ -817,6 +855,22 @@ struct SignIn {
 
 /// How `agent` signs in, read with its status command where it has one.
 async fn sign_in(agent: &str, cli: &std::path::Path, kind: &AgentKind) -> SignIn {
+    if agent == "omp" {
+        let dir = omp_dir_of(kind);
+        let stored = match dir {
+            Some(dir) => {
+                tokio::task::spawn_blocking(move || crate::logs::found::omp::has_credentials(&dir))
+                    .await
+                    .unwrap_or(false)
+            }
+            None => false,
+        };
+        return SignIn {
+            signed_in: Some(stored || spawn_env::has_key_for("omp")),
+            ..SignIn::default()
+        };
+    }
+
     let args: &[&str] = match agent {
         "claude" => &["auth", "status"],
         "codex" => &["login", "status"],

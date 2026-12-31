@@ -22,6 +22,7 @@ export function signInOffer(tool: string, machine: string, online: boolean, this
   if (thisMac) return null;
   if (REMOTE.has(tool)) return online ? { button: true } : null;
   if (tool === "pi") return { how: `Run pi on ${machine} and use /login` };
+  if (tool === "omp") return { how: `Run omp on ${machine} and use /login` };
   if (tool === "gh") return { how: `Run gh auth login on ${machine}, or add a GitHub token in Credentials` };
   return null;
 }

@@ -22,6 +22,7 @@ fn converted_sessions_round_trip_through_each_native_reader() {
         Agent::Claude,
         Agent::Codex,
         Agent::Pi,
+        Agent::Omp,
         Agent::Flsh,
         Agent::Agy,
     ] {
@@ -35,6 +36,7 @@ fn converted_sessions_round_trip_through_each_native_reader() {
                 Some(&cwd.join("pi")),
                 Some(&cwd.join("flsh")),
             )
+            .with_omp(Some(&cwd.join("omp")))
             .with_agy(Some(&cwd.join("agy")))
             .transcript(&id, 100, None)
             .unwrap()

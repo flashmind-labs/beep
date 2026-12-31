@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { flshDraft, flshPartInput, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
+import { flshDraft, flshPartInput, routingCatalog, type FlshSettings } from "../src/stores/settings/flsh-state.ts";
 
 const saved: FlshSettings = {
   zdr: true,
@@ -30,4 +30,20 @@ test("saving one part keeps the other part's saved values", () => {
   assert.equal(other.stream_idle_timeout_secs, 60);
   assert.equal(other.sort, "throughput");
   assert.deepEqual(other.models.map(m => [m.model, m.inherits_compaction, m.only]), [["openrouter:vendor/model", true, ["google-vertex/global"]], ["openrouter:vendor/fp4-only", true, null]]);
+});
+
+test("routingCatalog merges omp OpenRouter models and vendor wildcards", () => {
+  const catalog = routingCatalog(
+    [{ id: "openrouter:vendor/from-flsh", name: "From flsh", provider: "openrouter" }],
+    [],
+    [
+      { id: "openrouter/acme/from-omp", name: "From omp", provider: "openrouter" },
+      { id: "anthropic/claude-opus-5-5", name: "Direct Anthropic", provider: "anthropic" },
+    ],
+  );
+  assert.deepEqual(
+    catalog.models.map(m => m.id),
+    ["openrouter:vendor/from-flsh", "openrouter:acme/from-omp"],
+  );
+  assert.ok(catalog.vendors.some(v => v.id === "openrouter:acme/*"));
 });

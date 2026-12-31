@@ -82,7 +82,7 @@ fn relevant_path(agent: Agent, root: &Path, path: &Path) -> bool {
 
     match agent {
         Agent::Claude => name.ends_with(".jsonl") || name.ends_with(".json"),
-        Agent::Codex | Agent::Pi => name.ends_with(".jsonl"),
+        Agent::Codex | Agent::Pi | Agent::Omp => name.ends_with(".jsonl"),
         Agent::Flsh => {
             name.ends_with(".jsonl")
                 || name.ends_with(".db")

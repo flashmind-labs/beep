@@ -44,6 +44,7 @@ const KNOWN_TOOLS: &[(&str, &[&str])] = &[
     ("codex", &["--version"]),
     ("agy", &["--version"]),
     ("pi", &["--version"]),
+    ("omp", &["--version"]),
     ("flsh", &["--version"]),
     ("opencode", &["--version"]),
     ("kubectl", &["version", "--client"]),
@@ -123,6 +124,15 @@ async fn probe_machine() -> EnvReport {
     if at("pi").is_some() {
         let file = has_file(home.as_deref(), ".pi/agent/auth.json").await;
         logins.push(or_shared_key(stored("pi", file)));
+    }
+    if at("omp").is_some() {
+        let signed_in = match omp_agent_dir_with(&|name| env::var_os(name), home.as_deref()) {
+            Some(dir) => tokio::task::spawn_blocking(move || omp_has_credentials(&dir))
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
+        logins.push(or_shared_key(stored("omp", signed_in)));
     }
     if let Some(program) = at("gh") {
         logins.push(login("gh", &program, &["auth", "status"], |_| None, gh_account).await);
@@ -462,4 +472,73 @@ fn avd_names(text: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.contains(' ') && !line.starts_with("INFO"))
         .map(str::to_owned)
         .collect()
+}
+
+/// omp's active agent folder (`~/.omp/agent` by default), respecting
+/// `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, and `OMP_PROFILE` / `PI_PROFILE`.
+pub(crate) fn omp_agent_dir_with(
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env("PI_CODING_AGENT_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
+    }
+
+    let root_name = env("PI_CONFIG_DIR")
+        .and_then(|v| v.into_string().ok())
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| ".omp".to_owned());
+    let base = home?.join(root_name);
+
+    let profile = env("OMP_PROFILE")
+        .or_else(|| env("PI_PROFILE"))
+        .and_then(|v| v.into_string().ok())
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && v != "default" && valid_omp_profile(v));
+
+    match profile {
+        Some(profile) => Some(base.join("profiles").join(profile).join("agent")),
+        None => Some(base.join("agent")),
+    }
+}
+
+fn valid_omp_profile(name: &str) -> bool {
+    name.len() <= 64
+        && name != "."
+        && name != ".."
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+/// Whether omp's `agent.db` inside `agent_dir` holds at least one active
+/// credential row, checked read-only without reading credential secrets.
+pub(crate) fn omp_has_credentials(agent_dir: &Path) -> bool {
+    use rusqlite::{Connection, OpenFlags};
+
+    let db = agent_dir.join("agent.db");
+    if !db.is_file() {
+        return false;
+    }
+    let Ok(conn) = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+    conn.query_row(
+        "SELECT 1 FROM auth_credentials WHERE disabled_cause IS NULL LIMIT 1",
+        [],
+        |_| Ok(()),
+    )
+    .is_ok()
 }

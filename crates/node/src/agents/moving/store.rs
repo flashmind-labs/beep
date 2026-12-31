@@ -22,6 +22,7 @@ pub(crate) enum Harness {
     Claude,
     Codex,
     Pi,
+    Omp,
     Flsh,
     Agy,
 }
@@ -32,6 +33,7 @@ impl From<Harness> for Agent {
             Harness::Claude => Self::Claude,
             Harness::Codex => Self::Codex,
             Harness::Pi => Self::Pi,
+            Harness::Omp => Self::Omp,
             Harness::Flsh => Self::Flsh,
             Harness::Agy => Self::Agy,
         }
@@ -48,6 +50,7 @@ impl TryFrom<Agent> for Harness {
             Agent::Claude => Ok(Self::Claude),
             Agent::Codex => Ok(Self::Codex),
             Agent::Pi => Ok(Self::Pi),
+            Agent::Omp => Ok(Self::Omp),
             Agent::Flsh => Ok(Self::Flsh),
             Agent::Agy => Ok(Self::Agy),
             Agent::OpenCode => Err(agent),
@@ -172,6 +175,8 @@ pub(crate) struct StoreRoots {
     pub(crate) codex: PathBuf,
     /// pi's sessions folder.
     pub(crate) pi: PathBuf,
+    /// omp's sessions folder.
+    pub(crate) omp: PathBuf,
     /// flsh's sessions folder.
     pub(crate) flsh: PathBuf,
     /// Antigravity's conversations folder.
@@ -185,12 +190,14 @@ impl StoreRoots {
         let claude = claude_dir::config_dir()?.join("projects");
         let codex = found::codex::configured()?;
         let pi = found::pi::configured()?;
+        let omp = found::omp::configured()?;
         let flsh = found::flsh::sessions_dir()?;
         let agy = found::agy::conversations_dir()?;
         Some(Self {
             claude,
             codex,
             pi,
+            omp,
             flsh,
             agy,
         })
@@ -201,6 +208,7 @@ impl StoreRoots {
             Harness::Claude => &self.claude,
             Harness::Codex => &self.codex,
             Harness::Pi => &self.pi,
+            Harness::Omp => &self.omp,
             Harness::Flsh => &self.flsh,
             Harness::Agy => &self.agy,
         }
@@ -280,7 +288,10 @@ impl Delete {
         let _store = store.lock().await;
         let which: Agent = agent.parse().ok().context("unknown agent")?;
         ensure!(
-            matches!(which, Agent::Claude | Agent::Codex | Agent::Pi | Agent::Agy),
+            matches!(
+                which,
+                Agent::Claude | Agent::Codex | Agent::Pi | Agent::Omp | Agent::Agy
+            ),
             "this agent cannot move projects yet"
         );
         ensure!(super::saved::valid_id(id.as_ref()), "invalid session id");
@@ -414,6 +425,7 @@ pub(super) fn rewrite(
         Harness::Claude => claude::rewrite(transcript, id, folders),
         Harness::Codex => codex::rewrite(transcript, file_name, folders),
         Harness::Pi => pi::rewrite(transcript, file_name, folders),
+        Harness::Omp => omp::rewrite(transcript, file_name, folders),
         Harness::Flsh => flsh::rewrite(transcript, id, folders),
         Harness::Agy => agy::rewrite(transcript, id),
     }
@@ -517,6 +529,52 @@ pub(super) mod pi {
                 bytes.extend(replace(header, &spans, |cwd| folders.remap(cwd)));
             } else {
                 bytes.extend_from_slice(header);
+            }
+        }
+
+        for line in lines {
+            bytes.extend_from_slice(line);
+        }
+        Stored {
+            bytes,
+            path: PathBuf::from(folder_name(&folders.new)).join(file_name),
+        }
+    }
+}
+
+pub(super) mod omp {
+    use crate::agents::moving::json::{Step, replace, string_at, string_spans};
+    use crate::agents::moving::store::{Folders, Stored};
+    use crate::logs::found::omp::folder_name;
+    use std::path::PathBuf;
+
+    pub(in crate::agents::moving) fn rewrite(
+        transcript: &[u8],
+        file_name: &str,
+        folders: &Folders,
+    ) -> Stored {
+        let mut lines = transcript.split_inclusive(|b| *b == b'\n');
+        let mut bytes = Vec::with_capacity(transcript.len() + 64);
+        let mut rewrote_header = false;
+
+        // Line 1 may be omp's fixed-width `title` slot, with `session` on line 2.
+        for _ in 0..2 {
+            let Some(line) = lines.next() else {
+                break;
+            };
+            if !rewrote_header
+                && string_at(line, &[Step::Key("type")]).as_deref() == Some("session")
+            {
+                let mut spans = string_spans(line, &[Step::Key("cwd")]);
+                spans.extend(string_spans(
+                    line,
+                    &[Step::Key("additionalDirectories"), Step::Each],
+                ));
+                spans.sort_by_key(|span| span.start);
+                bytes.extend(replace(line, &spans, |cwd| folders.remap(cwd)));
+                rewrote_header = true;
+            } else {
+                bytes.extend_from_slice(line);
             }
         }
 

@@ -7,7 +7,7 @@ import { modelDraft, modelProblem, modelRules } from "./model-context-state.ts";
 import type { ModelCompact, ModelCompactDraft } from "./model-context-state.ts";
 
 export interface ContextState { models: AgentModels | null; saved: ModelCompact[]; draft: ModelCompactDraft[]; loading: boolean; saving: boolean; error: string; loaded: boolean; filter: string; defaultModel: string; savedDefault: string; defaultText: string; customIndexes: number[]; unfilteredIndexes: number[]; savingDefault: boolean; defaultError: string }
-export const supportsOverrides = (agent: string) => ["codex", "claude", "pi"].includes(agent);
+export const supportsOverrides = (agent: string) => ["codex", "claude", "pi", "omp"].includes(agent);
 const INITIAL: ContextState = { models: null, saved: [], draft: [], loading: false, saving: false, error: "", loaded: false, filter: "", defaultModel: "", savedDefault: "", defaultText: "", customIndexes: [], unfilteredIndexes: [], savingDefault: false, defaultError: "" };
 
 /// Each machine's and harness's panel state, keyed by `contextKey`.

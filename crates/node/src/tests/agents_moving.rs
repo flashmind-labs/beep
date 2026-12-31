@@ -42,3 +42,24 @@ fn claude_changes_cwd_on_each_line_and_files_under_the_new_slug() {
     assert_eq!(text(&out), want);
     assert_eq!(out.path, PathBuf::from(format!("-work-app/{ID}.jsonl")));
 }
+
+#[test]
+fn omp_keeps_title_slot_and_rewrites_header_cwd_and_additional_directories() {
+    let input = concat!(
+        "{\"type\":\"title\",\"v\":1,\"title\":\"Keep me\",\"pad\":\"   \"}\n",
+        "{\"type\":\"session\",\"version\":3,\"id\":\"o1\",\"cwd\":\"/srv/laptop/app\",\"additionalDirectories\":[\"/srv/laptop/app/sub\",\"/elsewhere\"]}\n",
+        "{\"type\":\"message\",\"cwd\":\"/srv/laptop/app\"}\n",
+    );
+    let out = move_with(Harness::Omp, input, "2026-11-03_o1.jsonl");
+    let want = concat!(
+        "{\"type\":\"title\",\"v\":1,\"title\":\"Keep me\",\"pad\":\"   \"}\n",
+        "{\"type\":\"session\",\"version\":3,\"id\":\"o1\",\"cwd\":\"/work/app\",\"additionalDirectories\":[\"/work/app/sub\",\"/elsewhere\"]}\n",
+        "{\"type\":\"message\",\"cwd\":\"/srv/laptop/app\"}\n",
+    );
+    assert_eq!(text(&out), want);
+    assert_eq!(
+        out.path,
+        PathBuf::from(crate::logs::found::omp::folder_name(Path::new("/work/app")))
+            .join("2026-11-03_o1.jsonl")
+    );
+}

@@ -7,7 +7,7 @@ export const AGENT_ACTIVE = new Set<string | undefined>(["asking", "working", "r
 
 /// The harnesses whose sessions are files a node can delete. The others keep
 /// theirs in a database.
-const DELETABLE = new Set(["claude", "codex", "pi"]);
+const DELETABLE = new Set(["claude", "codex", "pi", "omp"]);
 
 interface SessionOffers {
   stop: boolean;
@@ -17,7 +17,7 @@ interface SessionOffers {
 }
 
 /// The agents whose sessions started outside Beep can be taken over.
-export const TAKEOVER = new Set(["claude", "codex", "pi", "flsh", "opencode", "agy"]);
+export const TAKEOVER = new Set(["claude", "codex", "pi", "omp", "flsh", "opencode", "agy"]);
 
 /// The items for a session in `status`. A session started outside Beep can
 /// be continued here, and once it ended its conversation can still be deleted.

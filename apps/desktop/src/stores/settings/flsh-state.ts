@@ -338,11 +338,11 @@ export interface CatalogModelChoice {
   provider: string | null;
 }
 
-/// Normalizes a harness model catalog (`flsh` or `pi`) into selectable `provider:model`
+/// Normalizes a harness model catalog (`flsh`, `pi` or `omp`) into selectable `provider:model`
 /// options and derived OpenRouter vendor wildcards (`openrouter:<vendor>/*`).
 export function flshCatalogModels(
   catalog: readonly { id: string; name: string; provider: string | null }[],
-  agent: "flsh" | "pi",
+  agent: "flsh" | "pi" | "omp",
 ): { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] } {
   const models: CatalogModelChoice[] = [];
   const seenModels = new Set<string>();
@@ -352,7 +352,7 @@ export function flshCatalogModels(
     const rawId = item.id.trim();
     if (!rawId || rawId.toLowerCase() === "default") continue;
     let id = rawId;
-    if (agent === "pi") {
+    if (agent === "pi" || agent === "omp") {
       if (rawId.toLowerCase().startsWith("openrouter/")) {
         id = `openrouter:${rawId.slice("openrouter/".length)}`;
       } else if (!/^openrouter:/i.test(rawId)) {
@@ -387,16 +387,17 @@ export function flshCatalogModels(
   return { models, vendors };
 }
 
-/// The routing picker's catalog: flsh's and pi's models together, each id once.
+/// The routing picker's catalog: flsh's, pi's and omp's models together, each id once.
 export function routingCatalog(
   flsh: readonly { id: string; name: string; provider: string | null }[],
   pi: readonly { id: string; name: string; provider: string | null }[],
+  omp: readonly { id: string; name: string; provider: string | null }[] = [],
 ): { models: CatalogModelChoice[]; vendors: CatalogModelChoice[] } {
-  const a = flshCatalogModels(flsh, "flsh"), b = flshCatalogModels(pi, "pi");
+  const a = flshCatalogModels(flsh, "flsh"), b = flshCatalogModels(pi, "pi"), c = flshCatalogModels(omp, "omp");
   const models = new Map<string, CatalogModelChoice>();
-  for (const item of [...a.models, ...b.models]) if (!models.has(item.id.toLowerCase())) models.set(item.id.toLowerCase(), item);
+  for (const item of [...a.models, ...b.models, ...c.models]) if (!models.has(item.id.toLowerCase())) models.set(item.id.toLowerCase(), item);
   const vendors = new Map<string, CatalogModelChoice>();
-  for (const item of [...a.vendors, ...b.vendors]) vendors.set(item.id, item);
+  for (const item of [...a.vendors, ...b.vendors, ...c.vendors]) vendors.set(item.id, item);
   const names = orderedVendors([...vendors.keys()].map(id => id.slice("openrouter:".length, -2)));
 
   return { models: [...models.values()], vendors: names.map(name => vendors.get(`openrouter:${name}/*`)).filter((v): v is CatalogModelChoice => v !== undefined) };

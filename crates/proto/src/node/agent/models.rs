@@ -47,6 +47,7 @@ pub enum Effort {
 /// - `codex`: `codex -c model_reasoning_effort=` (none, minimal, low, medium, high, xhigh, max, ultra).
 /// - `agy`: `agy --effort` (low, medium, high, xhigh, max).
 /// - `pi`: `pi --thinking` (off, minimal, low, medium, high, xhigh, max).
+/// - `omp`: `omp --thinking` (off, minimal, low, medium, high, xhigh, max).
 /// - `flsh`: ACP `thought_level` (off, low, medium, high), from 0.2.7.
 ///
 /// OpenCode has no such setting.
@@ -56,7 +57,7 @@ pub fn efforts(agent: &str) -> &'static [Effort] {
     match agent {
         "claude" | "agy" => &[Low, Medium, High, Xhigh, Max],
         "codex" => &[None, Minimal, Low, Medium, High, Xhigh, Max, Ultra],
-        "pi" => &[Off, Minimal, Low, Medium, High, Xhigh, Max],
+        "pi" | "omp" => &[Off, Minimal, Low, Medium, High, Xhigh, Max],
         "flsh" => &[Off, Low, Medium, High],
         _ => &[],
     }

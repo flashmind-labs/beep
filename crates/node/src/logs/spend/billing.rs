@@ -53,6 +53,8 @@ pub(crate) struct AccountFiles {
     pub(crate) codex: Option<PathBuf>,
     /// pi's `auth.json`.
     pub(crate) pi: Option<PathBuf>,
+    /// omp's agent folder, with `agent.db`.
+    pub(crate) omp_agent: Option<PathBuf>,
     /// OpenCode's `auth.json`.
     pub(crate) opencode: Option<PathBuf>,
 }
@@ -69,6 +71,8 @@ pub(crate) struct Accounts {
     codex: Billing,
     /// By provider, from `auth.json`.
     pi: BTreeMap<String, Billing>,
+    /// By provider, from omp's `agent.db`.
+    omp: BTreeMap<String, Billing>,
     opencode: BTreeMap<String, Billing>,
 }
 
@@ -208,6 +212,11 @@ impl Accounts {
             claude_projects: HashMap::new(),
             codex,
             pi: files.pi.as_deref().map(provider_auth).unwrap_or_default(),
+            omp: files
+                .omp_agent
+                .as_deref()
+                .map(crate::logs::found::omp::provider_billing)
+                .unwrap_or_default(),
             opencode: files
                 .opencode
                 .as_deref()
@@ -236,6 +245,7 @@ impl Accounts {
                 _ => self.codex,
             },
             Agent::Pi => self.provider(&self.pi, provider),
+            Agent::Omp => self.provider(&self.omp, provider),
             Agent::OpenCode => self.provider(&self.opencode, provider),
             Agent::Flsh => provider.map_or(Billing::Unknown, provider_by_name),
             // Antigravity signs in with a Google account, whose plan covers it.

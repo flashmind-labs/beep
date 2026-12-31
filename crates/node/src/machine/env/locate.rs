@@ -82,6 +82,7 @@ pub(crate) fn path_with(programs: &[&Path]) -> Option<OsString> {
 pub(crate) const HOME_BINS: &[&str] = &[
     ".claude/local",
     "AppData/Local/agy/bin",
+    "AppData/Local/omp",
     ".local/bin",
     ".cargo/bin",
     "go/bin",

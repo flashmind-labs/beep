@@ -6,8 +6,8 @@ import { bareVersion } from "./machines-state.ts";
 import { adapterOf, type AdapterInstall } from "./adapters-state.ts";
 
 /// Coding agents Beep can install remotely on a machine, in display order.
-export type SetupAgent = "claude" | "codex" | "agy" | "opencode" | "pi" | "flsh";
-export const SETUP_AGENTS: readonly SetupAgent[] = ["claude", "codex", "agy", "opencode", "pi", "flsh"];
+export type SetupAgent = "claude" | "codex" | "agy" | "opencode" | "pi" | "omp" | "flsh";
+export const SETUP_AGENTS: readonly SetupAgent[] = ["claude", "codex", "agy", "opencode", "pi", "omp", "flsh"];
 export const DEFAULT_SUGGESTED: readonly SetupAgent[] = ["claude", "codex"];
 
 const NEEDS_NODE: ReadonlySet<SetupAgent> = new Set(["codex", "opencode", "pi"]);
@@ -94,6 +94,7 @@ export const idleAgentWork = (): Record<SetupAgent, AgentWork> => ({
   agy: { kind: "idle" },
   opencode: { kind: "idle" },
   pi: { kind: "idle" },
+  omp: { kind: "idle" },
   flsh: { kind: "idle" },
 });
 

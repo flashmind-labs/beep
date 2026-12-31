@@ -74,6 +74,15 @@ fn fixture() -> Fixture {
         ),
     );
     append(
+        &root.join("omp/--srv-project--/2026-11-03T08-00-00-000Z_o1.jsonl"),
+        concat!(
+            "{\"type\":\"title\",\"v\":1,\"title\":\"Slot\",\"pad\":\"      \"}\n",
+            "{\"type\":\"session\",\"version\":3,\"id\":\"o1\",\"timestamp\":\"2026-11-03T08:00:00.000Z\",\"cwd\":\"/srv/project\"}\n",
+            "{\"type\":\"message\",\"timestamp\":\"2026-11-03T08:05:00.000Z\",\"message\":{\"role\":\"assistant\",\"provider\":\"openrouter\",\"model\":\"example/model\",\"usage\":{\"input\":100,\"output\":10,\"cacheRead\":0,\"cacheWrite\":0,\"cost\":{\"total\":0.4}}}}\n",
+            "{\"type\":\"model_usage\",\"timestamp\":\"2026-11-03T08:06:00.000Z\",\"provider\":\"openrouter\",\"model\":\"example/small\",\"usage\":{\"input\":50,\"output\":5,\"cacheRead\":0,\"cacheWrite\":0,\"cost\":{\"total\":0.15}}}\n",
+        ),
+    );
+    append(
         &root.join("flsh/project/f1.jsonl"),
         concat!(
             "{\"type\":\"system\",\"sessionId\":\"f1\",\"metadata\":{\"model\":\"example/model\",\"working_dir\":\"/srv/project\",",
@@ -90,6 +99,7 @@ fn fixture() -> Fixture {
             claude: Some(root.join("claude/projects")),
             codex: Some(root.join("codex/sessions")),
             pi: Some(root.join("pi")),
+            omp: Some(root.join("omp")),
             flsh: Some(root.join("flsh")),
             opencode: Some(root.join("opencode")),
             agy: None,
@@ -151,6 +161,7 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
             ("claude", "s1"),
             ("codex", "t1"),
             ("flsh", "f1"),
+            ("omp", "o1"),
             ("opencode", "ses_a"),
             ("opencode", "ses_b"),
             ("pi", "p1"),
@@ -168,6 +179,7 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
     assert_eq!(codex.hours[0].model, "gpt-6.1-sol");
     assert_eq!(codex.hours[0].hour, 1_793_692_800);
     assert!((cost(sessions["p1"]) - 0.5).abs() < 1e-9);
+    assert!((cost(sessions["o1"]) - 0.55).abs() < 1e-9);
     // 0.1 and 0.7 add up to a little less than the total of 0.8, and no turn is missing.
     let flsh = sessions["f1"];
     assert!((cost(flsh) - 0.8).abs() < 1e-9, "{flsh:?}");
@@ -194,7 +206,7 @@ fn every_session_is_reported_once_and_again_only_when_it_changed() {
         cursor
     });
     let all = heard(&again, &mut other);
-    assert_eq!(all.len(), 6, "another record's cursor starts over");
+    assert_eq!(all.len(), 7, "another record's cursor starts over");
     append(
         &fixture.claude_main,
         &claude_line("s1", "m4", "2026-11-03T08:40:00.000Z", 1_000_000),
@@ -220,7 +232,7 @@ fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
     let spend = fixture.spend();
     assert!(spend.pass().expect("a pass").more, "a pass is bounded");
     let mut cursor = None;
-    assert_eq!(heard(&spend, &mut cursor).len(), 606);
+    assert_eq!(heard(&spend, &mut cursor).len(), 607);
 
     fs::remove_file(projects.join("-srv-many/many0.jsonl")).expect("deleted");
     fs::create_dir_all(projects.join("-srv-moved")).expect("folders");
@@ -232,7 +244,7 @@ fn every_session_is_kept_after_its_log_moves_or_is_deleted() {
     let again = fixture.spend();
     assert!(heard(&again, &mut cursor).is_empty());
     let all = heard(&again, &mut None);
-    assert_eq!(all.len(), 606);
+    assert_eq!(all.len(), 607);
     let sessions = by_session(&all);
 
     for session in ["many0", "many1"] {

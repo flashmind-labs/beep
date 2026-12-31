@@ -15,18 +15,26 @@ use std::{
 };
 
 /// The skills folders the agents Beep runs read, under the home folder:
-/// Claude Code's, the shared `~/.agents/skills` (Codex, pi, Antigravity and
-/// OpenCode read it), and each agent's own.
-const READ: [&str; 6] = [
+/// Claude Code's, the shared `~/.agents/skills` (Codex, pi, omp, Antigravity
+/// and OpenCode read it), and each agent's own.
+const READ: [&str; 7] = [
     ".claude/skills",
     ".agents/skills",
     ".codex/skills",
     ".pi/agent/skills",
+    ".omp/agent/skills",
     ".gemini/skills",
     ".config/opencode/skills",
 ];
 /// The agents' folders that make `~/.agents/skills` worth writing to.
-const AGENTS_READERS: [&str; 5] = [".agents", ".codex", ".pi", ".gemini", ".config/opencode"];
+const AGENTS_READERS: [&str; 6] = [
+    ".agents",
+    ".codex",
+    ".pi",
+    ".omp",
+    ".gemini",
+    ".config/opencode",
+];
 
 /// Marks a picked copy in the record of held names.
 const KEPT: &str = "kept";

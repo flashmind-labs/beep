@@ -488,15 +488,15 @@ function useHostMachine(): string | null {
   return machine;
 }
 
-/// The models flsh and pi offer on that machine, once each; empty while none is online.
+/// The models flsh, pi and omp offer on that machine, once each; empty while none is online.
 function useRoutingCatalog() {
   const machine = useHostMachine();
   const [catalog, setCatalog] = useState(() => routingCatalog([], []));
   useEffect(() => {
     if (!machine) { setCatalog(routingCatalog([], [])); return; }
     let live = true;
-    void Promise.all([ensureModels(machine, "flsh"), ensureModels(machine, "pi")]).then(([flsh, pi]) => {
-      if (live) setCatalog(routingCatalog(flsh?.models ?? [], pi?.models ?? []));
+    void Promise.all([ensureModels(machine, "flsh"), ensureModels(machine, "pi"), ensureModels(machine, "omp")]).then(([flsh, pi, omp]) => {
+      if (live) setCatalog(routingCatalog(flsh?.models ?? [], pi?.models ?? [], omp?.models ?? []));
     });
     return () => { live = false; };
   }, [machine]);

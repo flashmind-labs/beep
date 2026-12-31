@@ -81,6 +81,7 @@ fn own_updater(agent: &str, cli: &Path) -> Option<&'static [&'static str]> {
         // Only Codex's standalone install, under `~/.codex/packages`, updates
         // itself; npm and Homebrew update theirs.
         "codex" if standalone_codex(cli) => Some(&["update"]),
+        "omp" => Some(&["update"]),
         "opencode" => Some(&["upgrade"]),
         _ => None,
     }
@@ -234,8 +235,9 @@ pub(super) struct Target<'a> {
 pub(super) fn plan(target: &Target<'_>, npm: &Npm) -> Vec<Step> {
     let package = harness(target.agent).and_then(|known| known.npm);
     let Some(cli) = target.cli else {
+        // omp's npm package needs Bun; install its standalone binary instead.
         return package
-            .filter(|_| npm.found)
+            .filter(|_| npm.found && target.agent != "omp")
             .map(|package| npm_install(&[package]))
             .into_iter()
             .chain(own_installer(target.agent))
@@ -266,24 +268,29 @@ pub(super) fn plan(target: &Target<'_>, npm: &Npm) -> Vec<Step> {
 /// native install, the way it installs on Windows without npm, and
 /// Antigravity's only one. Antigravity then updates itself.
 fn own_installer(agent: &str) -> Option<Step> {
-    let base = match agent {
-        "claude" => "https://claude.ai/install",
-        "agy" => "https://antigravity.google/cli/install",
+    let (unix, windows) = match agent {
+        "claude" => (
+            "curl -fsSL https://claude.ai/install.sh | bash",
+            "irm https://claude.ai/install.ps1 | iex",
+        ),
+        "agy" => (
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            "irm https://antigravity.google/cli/install.ps1 | iex",
+        ),
+        "omp" => (
+            "curl -fsSL https://omp.sh/install | sh",
+            "irm https://omp.sh/install.ps1 | iex",
+        ),
         _ => return None,
     };
 
     Some(if cfg!(windows) {
         Step::new(
             "powershell",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("irm {base}.ps1 | iex"),
-            ],
+            &["-NoProfile", "-NonInteractive", "-Command", windows],
         )
     } else {
-        Step::new("sh", &["-c", &format!("curl -fsSL {base}.sh | bash")])
+        Step::new("sh", &["-c", unix])
     })
 }
 

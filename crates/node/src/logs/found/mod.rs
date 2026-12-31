@@ -31,6 +31,7 @@ mod disk;
 pub(crate) mod flsh;
 pub(crate) mod folder_place;
 pub(crate) mod memo;
+pub(crate) mod omp;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 mod transcript;
@@ -58,6 +59,7 @@ const MAX_LOOKUPS: usize = 400;
 pub(crate) struct Stores {
     codex: Option<PathBuf>,
     pi: Option<PathBuf>,
+    omp: Option<PathBuf>,
     flsh: Option<PathBuf>,
     /// OpenCode's database, or its data folder of them.
     opencode: Option<PathBuf>,
@@ -106,6 +108,7 @@ impl Stores {
         Self {
             codex: codex::configured(),
             pi: pi::configured(),
+            omp: omp::configured(),
             flsh: flsh::sessions_dir(),
             opencode: opencode::configured(),
             opencode_file: opencode::configured_file(),
@@ -121,6 +124,7 @@ impl Stores {
         Self {
             codex: Some(home.join(".codex")),
             pi: Some(home.join(".pi").join("agent").join("sessions")),
+            omp: Some(home.join(".omp").join("agent").join("sessions")),
             flsh: Some(
                 home.join(".local")
                     .join("share")
@@ -147,6 +151,7 @@ impl Stores {
                     .collect();
             }
             Some(Agent::Pi) => self.pi.as_ref(),
+            Some(Agent::Omp) => self.omp.as_ref(),
             Some(Agent::Flsh) => self.flsh.as_ref(),
             Some(Agent::OpenCode) => self.opencode.as_ref(),
             Some(Agent::Agy) => self.agy.as_ref(),
@@ -193,6 +198,12 @@ impl Stores {
             && wants(Agent::Pi)
         {
             seen.extend(pi::sessions(root, memos));
+        }
+
+        if let Some(root) = self.omp.as_deref()
+            && wants(Agent::Omp)
+        {
+            seen.extend(omp::sessions(root, memos));
         }
 
         if let Some(root) = self.flsh.as_deref()
@@ -443,20 +454,29 @@ impl Stores {
         self.agy = agy.map(Path::to_owned);
         self
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_omp(mut self, omp: Option<&Path>) -> Self {
+        self.omp = omp.map(Path::to_owned);
+        self
+    }
 }
 
-/// Where Codex, pi, flsh and OpenCode keep their sessions here, for
+/// Where Codex, pi, omp, flsh and OpenCode keep their sessions here, for
 /// reading what they spent (`crate::logs::spend`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LogRoots {
     /// `CODEX_HOME`; its sessions are in `sessions/`.
     pub(crate) codex: Option<PathBuf>,
     pub(crate) pi: Option<PathBuf>,
+    pub(crate) omp: Option<PathBuf>,
     pub(crate) flsh: Option<PathBuf>,
     /// OpenCode's database, or its data folder of them.
     pub(crate) opencode: Option<PathBuf>,
     /// pi's agent dir, which holds its `auth.json`.
     pub(crate) pi_agent: Option<PathBuf>,
+    /// omp's agent dir, which holds its `agent.db`.
+    pub(crate) omp_agent: Option<PathBuf>,
     /// Antigravity's conversation artifacts folder (`~/.gemini/antigravity-cli/brain`).
     pub(crate) agy_brain: Option<PathBuf>,
 }
@@ -466,9 +486,11 @@ impl LogRoots {
         Self {
             codex: codex::locate(),
             pi: pi::locate(),
+            omp: omp::locate(),
             flsh: flsh::locate(),
             opencode: opencode::locate(),
             pi_agent: pi::agent_dir(),
+            omp_agent: omp::agent_dir(),
             agy_brain: agy::brain_dir(),
         }
     }
@@ -722,6 +744,7 @@ fn title(agent: Agent, file: &Path) -> Option<String> {
     match agent {
         Agent::Codex => codex::title(file),
         Agent::Pi => pi::title(file),
+        Agent::Omp => omp::title(file),
         Agent::Claude | Agent::Flsh | Agent::OpenCode | Agent::Agy => None,
     }
 }
