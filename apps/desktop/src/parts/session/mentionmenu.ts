@@ -14,10 +14,13 @@ import { pushedEach } from "../../ui/snapshot-state.ts";
 import { getItem, setItem } from "../../ui/storage.ts";
 import { invoke } from "../../ui/tauri.ts";
 import { AG, ensureAgentHosts, type AgentSession } from "../../stores/agents/agents-state.ts";
-import { harnessesOn } from "../../stores/agents/agentpick.ts";
+import { allowedOf, harnessesOn } from "../../stores/agents/agentpick.ts";
 import { modelsOn } from "../../stores/agents/model-store.ts";
+import { placeOf } from "../../stores/agents/place.ts";
+import { projectOf } from "../../stores/agents/running-state.ts";
 import { ensureSessions, sessions } from "../../stores/agents/sessions.ts";
 import { state } from "../../stores/center/state.ts";
+import { projectHarnesses, projectHarnessesKnown, readProjectHarnesses } from "../project/project-harnesses.tsx";
 import {
   type AgentCommand, type FileIndex, type Row, type Trigger,
   filePaths, filterCommands, filterMentions, indexFiles, menuKey, parseRemembered, picked, triggerAt,
@@ -144,8 +147,10 @@ export interface MenuPlace {
   machine: string;
   root: string;
   cwd: string;
+  /// The imported project whose checkout holds `cwd`, for its allowed harnesses.
+  project: string | null;
   commands: MenuCommands | null;
-  /// The open session the field belongs to, which `#` leaves out; null in a start field.
+  /// The open session the field belongs to, which `@` leaves out; null in a start field.
   session: { machine: string; id: string } | null;
 }
 
@@ -161,7 +166,10 @@ interface MenuCommands {
 function sessionPlace(): MenuPlace | null {
   if (S.view !== "agent" || !paneShown()) return null;
   const s = AG.page?.session;
-  return s && !s.external ? { machine: s.machine_id, root: paneRoot() || s.cwd, cwd: s.cwd, commands: { agent: s.agent, machine: s.machine_id, session: s.id }, session: { machine: s.machine_id, id: s.id } } : null;
+  if (!s || s.external) return null;
+  const main = s.place?.main ?? placeOf(s)?.main;
+  const project = projectOf({ machine_id: s.machine_id, cwd: s.cwd, main }, state.home?.projects ?? [])?.name ?? null;
+  return { machine: s.machine_id, root: paneRoot() || s.cwd, cwd: s.cwd, project, commands: { agent: s.agent, machine: s.machine_id, session: s.id }, session: { machine: s.machine_id, id: s.id } };
 }
 
 /// The menus for an agent `agent` about to start in `cwd` on `machine`. A
@@ -170,12 +178,14 @@ function sessionPlace(): MenuPlace | null {
 /// latest running Beep session of that harness: in `cwd`, else on `machine`,
 /// else on any machine, else the last ones it reported. Another machine's
 /// list is a best effort: the built-in commands match, its skills may not.
-export function menuPlaceFor(machine: string, agent: string, cwd: string): MenuPlace {
+export function menuPlaceFor(machine: string, agent: string | null, cwd: string, project?: string | null): MenuPlace {
+  const resolvedProject = project !== undefined ? project : projectOf({ machine_id: machine, cwd }, state.home?.projects ?? [])?.name ?? null;
+  if (!agent) return { machine, root: cwd, cwd, project: resolvedProject, commands: null, session: null };
   const latest = (rows: AgentSession[]) => rows.reduce<AgentSession | null>((best, s) => !best || s.last_activity > best.last_activity ? s : best, null);
   const running = sessions.filter(s => s.agent === agent && !s.external && s.status !== "ended" && s.status !== "closing");
   const here = running.filter(s => s.machine_id === machine);
   const session = latest(here.filter(s => s.cwd === cwd)) ?? latest(here) ?? latest(running);
-  return { machine, root: cwd, cwd, commands: { agent, machine: session?.machine_id ?? machine, session: session?.id ?? null }, session: null };
+  return { machine, root: cwd, cwd, project: resolvedProject, commands: { agent, machine: session?.machine_id ?? machine, session: session?.id ?? null }, session: null };
 }
 
 /// Makes `field` offer commands and files as it is typed in, for the place
@@ -237,13 +247,22 @@ export function bindMentionMenu(field: HTMLTextAreaElement, place: () => MenuPla
       return found.length ? draw(found, t) : close();
     }
 
-    const { machine, root, cwd } = at;
+    const { machine, root, cwd, project } = at;
     const key = root ? `${machine}\n${root}` : "";
     if (opening && key && (files?.key !== key || files.stale)) void readFiles(key, machine, root, place === sessionPlace, again);
     if (opening && !AG.hosts) void ensureAgentHosts().then(again);
     if (opening && !sessions.length) void ensureSessions().then(again);
-    const offered = harnessesOn(AG.hosts, machine || null, null);
-    const agents = offered.length ? offered : at.commands?.agent ? [at.commands.agent] : [];
+    const harnessesKnown = projectHarnessesKnown(project);
+    if (project && (opening || !harnessesKnown)) {
+      const before = harnessesKnown ? JSON.stringify(projectHarnesses(project)) : null;
+      void readProjectHarnesses(project).then(next => {
+        if (before === null || JSON.stringify(next) !== before) again();
+      });
+    }
+    const raw = harnessesKnown ? harnessesOn(AG.hosts, machine || null, null) : [];
+    const agents = harnessesKnown
+      ? allowedOf(raw.length ? raw : at.commands?.agent ? [at.commands.agent] : [], projectHarnesses(project))
+      : [];
     const models = machine
       ? agents.map(agent => ({ agent, list: modelsOn(machine, agent, again) }))
       : [];

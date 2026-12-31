@@ -63,7 +63,8 @@ test("@ menu unifies models, files and chats, edits atomic tags, and keeps sent 
       usage: null, modes: null, tasks: [],
     },
     agent_tree: listing("outbox.rs"),
-    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["agy"] }],
+    agent_hosts: [{ machine_id: "build-box", machine_name: "build-box", agents: ["claude", "codex", "agy"] }],
+    project_harnesses: ["agy"],
     agent_models: {
       pick: "listed",
       current: "Gemini Neon (High)",
@@ -82,9 +83,10 @@ test("@ menu unifies models, files and chats, edits atomic tags, and keeps sent 
   await field.fill("check #second");
   await expect(menu).toBeHidden();
 
-  // `@neon` finds Google Gemini 4 Neon from `agy` inside a `codex` session and inserts an atomic tag.
+  // `@neon` offers only harnesses the project allows (`agy`, leaving `claude` and `codex` out).
   await field.fill("include @neon");
   await expect(menu.locator(".cm-sec").first()).toHaveText("Models");
+  await expect(menu.locator('.cm-row[data-kind="model"] .cm-badge.harness')).toHaveText(["agy"]);
   await expect(menu.getByRole("option", { selected: true })).toContainText("Google Gemini 4 Neon");
   await expect(menu.getByRole("option", { selected: true }).locator(".cm-badge.harness")).toHaveText("agy");
   await field.press("Enter");

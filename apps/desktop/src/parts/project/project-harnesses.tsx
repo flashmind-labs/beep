@@ -14,13 +14,28 @@ type Allowed = { kind: "any" } | { kind: "only"; agents: readonly string[] };
 
 /// Each project's allowed harnesses as last read, for the model pickers.
 const ALLOWED = new Map<string, AllowedList>();
+const IN_FLIGHT = new Map<string, Promise<AllowedList>>();
+let savedRevision = 0;
 
 /// Reads which harnesses `project` allows; a folder Beep has not imported allows every one.
 export function readProjectHarnesses(project: string): Promise<AllowedList> {
-  return invoke<string[] | null>("project_harnesses", { project })
+  const running = IN_FLIGHT.get(project);
+  if (running) return running;
+
+  const rev = savedRevision;
+  const ask = invoke<string[] | null>("project_harnesses", { project })
     .catch(() => null)
-    .then(list => { ALLOWED.set(project, list); return list; });
+    .then(list => {
+      if (IN_FLIGHT.get(project) === ask) IN_FLIGHT.delete(project);
+      if (savedRevision === rev) ALLOWED.set(project, list);
+      return ALLOWED.get(project) ?? list;
+    });
+  IN_FLIGHT.set(project, ask);
+  return ask;
 }
+
+/// Whether `project`'s allowed harnesses have been read (`null` needs no read).
+export const projectHarnessesKnown = (project: string | null): boolean => !project || ALLOWED.has(project);
 
 /// The harnesses `project` allows as last read; null for every one.
 export const projectHarnesses = (project: string | null): AllowedList => project ? ALLOWED.get(project) ?? null : null;
@@ -34,6 +49,8 @@ export function openProjectHarnesses(project: string) {
     try {
       const harnesses = allowed.kind === "any" ? null : allowed.agents;
       await invoke("project_harnesses_save", { project, harnesses });
+      savedRevision++;
+      IN_FLIGHT.delete(project);
       ALLOWED.set(project, harnesses);
       busy = false;
       close();

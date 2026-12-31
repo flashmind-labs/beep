@@ -110,7 +110,7 @@ export const projectComp = () => comp ??= makeProjectComp();
 /// commands of the harness picked there.
 function barMenuPlace() {
   const p = barProject(), place = p && !pc.adding && barPlace(p.places, AG.hosts ?? [], pc.machine);
-  return place && pc.picked.agent ? menuPlaceFor(place.machine_id, pc.picked.agent, place.cwd) : null;
+  return p && place ? menuPlaceFor(place.machine_id, pc.picked.agent || null, place.cwd, p.name) : null;
 }
 
 /// Shift+Tab in the task field moves the bar to the project's next machine.

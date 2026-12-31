@@ -238,7 +238,7 @@ function drawFrame() {
     },
     place: () => {
       const f = AG.form;
-      return S.view === "agentnew" && f.machine && f.agent && f.cwd ? menuPlaceFor(f.machine, f.agent, f.cwd) : null;
+      return S.view === "agentnew" && f.machine && f.cwd ? menuPlaceFor(f.machine, f.agent, f.cwd, checkoutHere() ? f.project : undefined) : null;
     },
   });
   const attachments = startAttachments(c, text => {
