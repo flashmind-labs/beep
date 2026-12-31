@@ -19,7 +19,9 @@ g.addEventListener = (name: string, receive: (event: Event) => void) => {
 g.dispatchEvent = (event: Event) => { for (const receive of windowListeners.get(event.type) ?? []) receive(event); return true; };
 g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 g.MutationObserver = class { observe() {} };
-g.HTMLTextAreaElement = class { get value() { return ""; } set value(_v: string) {} };
+g.screen = {};
+g.HTMLElement = class { focus() {} };
+g.HTMLTextAreaElement = class extends (g.HTMLElement as typeof HTMLElement) { get value() { return ""; } set value(_v: string) {} };
 const listen = async () => () => {};
 /// The callbacks Rust's channel messages call, by id.
 export const callbacks = new Map<number, (call: unknown) => void>();
