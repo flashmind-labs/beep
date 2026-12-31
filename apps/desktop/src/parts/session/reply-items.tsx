@@ -183,7 +183,7 @@ export function ItemPicker({ parts, running }: { parts: ReplyItems; running: boo
                 >
                   <span className="dropdown-check" aria-hidden="true"><Icon name="check" /></span>
                   <span className="dropdown-label">{item.title}</span>
-                  {item.tag && <span className="dropdown-tag">{item.tag}</span>}
+                  {item.tag && <span className="ditems-detail">{item.tag}</span>}
                 </MenuItem>
               ))}
             </MenuSection>

@@ -1654,6 +1654,9 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
 .ditems-tag::before { content: "\00b7 "; margin-right: 4px; color: var(--dim) }
 .ditems-now > svg { flex: none; color: var(--muted) }
 .ditems-popover, .dsections-popover { width: min(340px, calc(100vw - 24px)) }
+.ditems-popover .dropdown-option:has(.ditems-detail) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 9px; row-gap: 1px }
+.ditems-popover .dropdown-option:has(.ditems-detail) .dropdown-label { white-space: normal }
+.ditems-detail { grid-column: 2; overflow-wrap: anywhere; color: var(--dim); font: 400 11px/15px var(--mono) }
 .ditems-right { flex: none; display: flex; align-items: center; gap: 5px; color: var(--muted); font: 12px/1 var(--chrome); font-variant-numeric: tabular-nums }
 .ditems-place { margin-right: 3px; white-space: nowrap }
 :is(.ditems-step, .dread-close, .dread-open).dbtn { width: 26px; min-height: 26px; padding: 0; justify-content: center }
