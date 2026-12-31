@@ -14,7 +14,6 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     env,
-    ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -79,26 +78,23 @@ pub(crate) fn locate() -> Option<PathBuf> {
 pub(crate) fn configured() -> Option<PathBuf> {
     let sessions = match env::var_os("PI_CODING_AGENT_SESSION_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => agent_dir()?.join("sessions"),
+        _ => data_dir()?.join("sessions"),
     };
     Some(sessions)
 }
 
 pub(crate) use crate::machine::env::omp_agent_dir_with as agent_dir_with;
+pub(crate) use crate::machine::env::omp_data_dir_with as data_dir_with;
 
-/// omp's active agent dir (`~/.omp/agent` by default).
-pub(crate) fn agent_dir() -> Option<PathBuf> {
-    agent_dir_in(&|name| env::var_os(name))
+/// omp's active data dir (`agent.db` and `sessions/`).
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    data_dir_with(&|name| env::var_os(name), dirs::home_dir().as_deref())
 }
 
-pub(crate) fn agent_dir_in(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    agent_dir_with(env, dirs::home_dir().as_deref())
-}
-
-/// Whether omp's `agent.db` inside `agent_dir` holds at least one active
+/// Whether omp's `agent.db` inside `data_dir` holds at least one active
 /// credential row. Never reads credential secrets.
-pub(crate) fn has_credentials(agent_dir: &Path) -> bool {
-    crate::machine::env::omp_has_credentials(agent_dir)
+pub(crate) fn has_credentials(data_dir: &Path) -> bool {
+    crate::machine::env::omp_has_credentials(data_dir)
 }
 
 /// Billing kind per provider in omp's `agent.db`, read from `credential_type`
@@ -197,6 +193,9 @@ fn parse_session_header(line: &str) -> Option<Seen> {
     }
     // Sessions started by the Chrome side-panel carry `origin: "chrome"`; omp's
     // own CLI and ACP listings hide them unless resumed explicitly by ID.
+    if value["origin"].as_str() == Some("chrome") {
+        return None;
+    }
     let id = value["id"].as_str().filter(|id| !id.is_empty())?;
     let cwd = value["cwd"].as_str().filter(|cwd| !cwd.is_empty())?;
     let started = value["timestamp"]

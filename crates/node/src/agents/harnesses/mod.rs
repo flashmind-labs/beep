@@ -7,8 +7,8 @@ mod install;
 use super::{
     AgentKind,
     flsh_config::{
-        self, OPENCODE_CONFIG, flsh_dir_in, flsh_dir_of, omp_dir_in, omp_dir_of, opencode_config,
-        pi_dir_in, pi_dir_of,
+        self, OPENCODE_CONFIG, flsh_dir_in, flsh_dir_of, omp_data_dir_of, omp_dir_in, omp_dir_of,
+        opencode_config, pi_dir_in, pi_dir_of,
     },
     kinds::{direct, in_wsl},
     pi_settings,
@@ -853,7 +853,7 @@ struct SignIn {
 /// How `agent` signs in, read with its status command where it has one.
 async fn sign_in(agent: &str, cli: &std::path::Path, kind: &AgentKind) -> SignIn {
     if agent == "omp" {
-        let dir = omp_dir_of(kind);
+        let dir = omp_data_dir_of(kind);
         let stored = match dir {
             Some(dir) => {
                 tokio::task::spawn_blocking(move || crate::logs::found::omp::has_credentials(&dir))

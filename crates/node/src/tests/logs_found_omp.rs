@@ -43,6 +43,13 @@ fn omp_encodes_folders_reads_title_slots_and_resolves_sqlite_billing() {
     )
     .unwrap();
 
+    let chrome_file = sessions_dir.join("2026-11-03T08-05-00-000Z_omp-chrome.jsonl");
+    fs::write(
+        &chrome_file,
+        "{\"type\":\"session\",\"version\":3,\"id\":\"omp-chrome\",\"origin\":\"chrome\",\"timestamp\":\"2026-11-03T08:05:00.000Z\",\"cwd\":\"/srv/project\"}\n",
+    )
+    .unwrap();
+
     let memos = Memos::default();
     let listed = sessions(&agent.join("sessions"), &memos);
     assert_eq!(listed.len(), 1);
@@ -51,6 +58,45 @@ fn omp_encodes_folders_reads_title_slots_and_resolves_sqlite_billing() {
     assert_eq!(listed[0].cwd, Path::new("/srv/project"));
     assert_eq!(listed[0].title.as_deref(), Some("Initial slot"));
     assert_eq!(title(&session_file).as_deref(), Some("Latest title"));
+
+    // Named profiles override PI_CODING_AGENT_DIR; explicit OMP_PROFILE=""
+    // selects the default profile instead of inheriting PI_PROFILE.
+    assert_eq!(
+        agent_dir_with(
+            &|key| match key {
+                "OMP_PROFILE" => Some("work".into()),
+                "PI_CODING_AGENT_DIR" => Some("/srv/custom-agent".into()),
+                _ => None,
+            },
+            Some(&home),
+        ),
+        Some(home.join(".omp/profiles/work/agent"))
+    );
+    assert_eq!(
+        agent_dir_with(
+            &|key| match key {
+                "OMP_PROFILE" => Some("".into()),
+                "PI_PROFILE" => Some("work".into()),
+                _ => None,
+            },
+            Some(&home),
+        ),
+        Some(home.join(".omp/agent"))
+    );
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let xdg = dir.path().join("xdg");
+        fs::create_dir_all(xdg.join("omp")).unwrap();
+        assert_eq!(
+            data_dir_with(
+                &|key| match key {
+                    "XDG_DATA_HOME" => Some(xdg.as_os_str().to_owned()),
+                    _ => None,
+                },
+                Some(&home),
+            ),
+            Some(xdg.join("omp"))
+        );
+    }
 
     assert!(!has_credentials(&agent));
     let conn = Connection::open(agent.join("agent.db")).unwrap();

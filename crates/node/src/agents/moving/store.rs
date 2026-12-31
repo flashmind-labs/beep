@@ -375,7 +375,8 @@ impl Delete {
             write(&target, &stored)?;
 
             if target != file {
-                let moving_side = harness == Harness::Claude && side.is_dir();
+                let moving_side =
+                    matches!(harness, Harness::Claude | Harness::Omp) && side.is_dir();
                 if moving_side && let Err(error) = std::fs::rename(&side, &target_side) {
                     let _ = std::fs::remove_file(&target);
                     return Err(error.into());

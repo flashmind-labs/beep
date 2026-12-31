@@ -490,7 +490,7 @@ impl LogRoots {
             flsh: flsh::locate(),
             opencode: opencode::locate(),
             pi_agent: pi::agent_dir(),
-            omp_agent: omp::agent_dir(),
+            omp_agent: omp::data_dir(),
             agy_brain: agy::brain_dir(),
         }
     }

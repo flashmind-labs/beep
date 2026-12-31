@@ -653,8 +653,37 @@ mod agent {
             List {},
         }
 
+        /// What a peer from before `omp` sends and reads for `CustomAgents`.
+        #[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+        enum BeforeOmp {
+            CustomAgents { folder: String },
+        }
+
         #[test]
         fn the_move_request_is_new_and_a_node_before_it_refuses_it() {
+            let legacy = rmp_serde::to_vec(&BeforeOmp::CustomAgents {
+                folder: "/srv/project".into(),
+            })
+            .expect("encodes");
+            assert_eq!(
+                beep_proto::lenient::from_slice::<SessionsRequest>(&legacy).expect("decodes"),
+                SessionsRequest::CustomAgents {
+                    folder: "/srv/project".into(),
+                    omp: false,
+                }
+            );
+            let current = rmp_serde::to_vec(&SessionsRequest::CustomAgents {
+                folder: "/srv/project".into(),
+                omp: true,
+            })
+            .expect("encodes");
+            assert_eq!(
+                beep_proto::lenient::from_slice::<BeforeOmp>(&current).expect("decodes"),
+                BeforeOmp::CustomAgents {
+                    folder: "/srv/project".into(),
+                }
+            );
+
             let asked = SessionsRequest::MoveProgress {
                 session: "s1".into(),
             };

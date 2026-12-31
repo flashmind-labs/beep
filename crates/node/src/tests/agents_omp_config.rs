@@ -145,4 +145,23 @@ fn omp_routing_syncs_zdr_wildcards_and_preserves_user_yaml() {
         fs::read_to_string(&env_path).unwrap(),
         "PI_OPENROUTER_RESPONSES=1\n"
     );
+
+    // Adding OMP_OPENROUTER_RESPONSES while Beep owns PI_OPENROUTER_RESPONSES=0
+    // removes Beep's line instead of orphaning it.
+    fs::remove_file(&env_path).unwrap();
+    apply(dir.path(), Some(&settings)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "PI_OPENROUTER_RESPONSES=0\n"
+    );
+    fs::write(
+        &env_path,
+        "PI_OPENROUTER_RESPONSES=0\nOMP_OPENROUTER_RESPONSES=1\n",
+    )
+    .unwrap();
+    apply(dir.path(), Some(&settings)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&env_path).unwrap(),
+        "OMP_OPENROUTER_RESPONSES=1\n"
+    );
 }

@@ -42,6 +42,9 @@ impl Stores {
             root
         };
         remove_file_in(&root, &file)?;
+        if agent == Agent::Omp {
+            remove_dir_in(&root, &file.with_extension(""))?;
+        }
         Ok(true)
     }
 }

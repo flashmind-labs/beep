@@ -275,6 +275,7 @@ pub async fn custom_agents(
 ) -> Result<NodeWork<Vec<CustomAgent>>, MeshError> {
     let request = SessionsRequest::CustomAgents {
         folder: folder.to_owned(),
+        omp: true,
     };
     work_reply!(once(node, request).await?, SessionsReply::CustomAgents { agents } => agents)
 }

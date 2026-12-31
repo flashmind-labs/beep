@@ -126,7 +126,7 @@ async fn probe_machine() -> EnvReport {
         logins.push(or_shared_key(stored("pi", file)));
     }
     if at("omp").is_some() {
-        let signed_in = match omp_agent_dir_with(&|name| env::var_os(name), home.as_deref()) {
+        let signed_in = match omp_data_dir_with(&|name| env::var_os(name), home.as_deref()) {
             Some(dir) => tokio::task::spawn_blocking(move || omp_has_credentials(&dir))
                 .await
                 .unwrap_or(false),
@@ -475,17 +475,56 @@ fn avd_names(text: &str) -> Vec<String> {
 }
 
 /// omp's active agent folder (`~/.omp/agent` by default), respecting
-/// `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, and `OMP_PROFILE` / `PI_PROFILE`.
+/// `OMP_PROFILE` / `PI_PROFILE` (named profiles ignore `PI_CODING_AGENT_DIR`),
+/// `PI_CONFIG_DIR`, and `PI_CODING_AGENT_DIR`.
 pub(crate) fn omp_agent_dir_with(
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(dir) = env("PI_CODING_AGENT_DIR")
+    let profile = resolve_omp_profile(env);
+    if profile.is_none()
+        && let Some(dir) = env("PI_CODING_AGENT_DIR")
         && !dir.is_empty()
     {
         return Some(PathBuf::from(dir));
     }
 
+    omp_default_agent_dir(env, home, profile.as_deref())
+}
+
+/// omp's active data folder (`agent.db` and `sessions/`): on Linux and macOS,
+/// `$XDG_DATA_HOME/omp` (or `profiles/<profile>`) when migrated on disk and no
+/// custom `PI_CODING_AGENT_DIR` is active, else `omp_agent_dir_with`.
+pub(crate) fn omp_data_dir_with(
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let profile = resolve_omp_profile(env);
+    let agent_dir = omp_agent_dir_with(env, home)?;
+    if cfg!(any(target_os = "linux", target_os = "macos"))
+        && omp_default_agent_dir(env, home, profile.as_deref()).as_deref()
+            == Some(agent_dir.as_path())
+        && let Some(xdg) = env("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        let root = PathBuf::from(xdg).join("omp");
+        let candidate = match profile.as_deref() {
+            Some(profile) => root.join("profiles").join(profile),
+            None => root,
+        };
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    Some(agent_dir)
+}
+
+fn omp_default_agent_dir(
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<&Path>,
+    profile: Option<&str>,
+) -> Option<PathBuf> {
     let root_name = env("PI_CONFIG_DIR")
         .and_then(|v| v.into_string().ok())
         .map(|v| v.trim().to_owned())
@@ -493,20 +532,36 @@ pub(crate) fn omp_agent_dir_with(
         .unwrap_or_else(|| ".omp".to_owned());
     let base = home?.join(root_name);
 
-    let profile = env("OMP_PROFILE")
-        .or_else(|| env("PI_PROFILE"))
-        .and_then(|v| v.into_string().ok())
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty() && v != "default" && valid_omp_profile(v));
-
     match profile {
         Some(profile) => Some(base.join("profiles").join(profile).join("agent")),
         None => Some(base.join("agent")),
     }
 }
 
+fn resolve_omp_profile(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
+    let raw = match env("OMP_PROFILE") {
+        Some(omp) => Some(omp),
+        None => env("PI_PROFILE"),
+    }?;
+    let text = raw.into_string().ok()?;
+    let name = text.trim();
+    if name.is_empty() || name == "default" || !valid_omp_profile(name) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
 fn valid_omp_profile(name: &str) -> bool {
-    name.len() <= 64
+    let stem = name.split('.').next().unwrap_or(name);
+    let reserved = stem.eq_ignore_ascii_case("con")
+        || stem.eq_ignore_ascii_case("prn")
+        || stem.eq_ignore_ascii_case("aux")
+        || stem.eq_ignore_ascii_case("nul")
+        || (stem.len() == 4
+            && (stem[..3].eq_ignore_ascii_case("com") || stem[..3].eq_ignore_ascii_case("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    !reserved
+        && name.len() <= 64
         && name != "."
         && name != ".."
         && !name.ends_with('.')

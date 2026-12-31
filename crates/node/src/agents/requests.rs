@@ -501,10 +501,13 @@ pub async fn serve_sessions(
                 Err(e) => failed(e),
             }
         }
-        SessionsRequest::CustomAgents { folder } => {
+        SessionsRequest::CustomAgents { folder, omp } => {
             let home = dirs::home_dir();
             work_request(&agents, &folder, reach::Access::Work, move |real| {
-                let agents = custom_agents::list(&real, home.as_deref())?;
+                let mut agents = custom_agents::list(&real, home.as_deref())?;
+                if !omp {
+                    agents.retain(|agent| agent.harness != beep_proto::CustomAgentHarness::Omp {});
+                }
                 Ok(SessionsReply::CustomAgents { agents })
             })
             .await

@@ -165,6 +165,11 @@ pub enum SessionsRequest {
     /// `CustomAgents`, or `Error` saying why.
     CustomAgents {
         folder: String,
+        /// Include custom agents defined for `omp` (`CustomAgentHarness::Omp`).
+        /// A caller from before `omp` omits it and gets none, so it never
+        /// decodes an unknown harness variant.
+        #[serde(default)]
+        omp: bool,
     },
     /// Sends what the user would want to hear about the node's sessions, as
     /// `Alert` replies, until the caller closes the stream: a question a

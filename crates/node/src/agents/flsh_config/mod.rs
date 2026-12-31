@@ -442,6 +442,11 @@ pub(in crate::agents) fn omp_dir_in(kind: &AgentKind, home: Option<&Path>) -> Op
     crate::logs::found::omp::agent_dir_with(&env_of(kind), home)
 }
 
+/// Where `kind` keeps omp's `agent.db`.
+pub(in crate::agents) fn omp_data_dir_of(kind: &AgentKind) -> Option<PathBuf> {
+    crate::logs::found::omp::data_dir_with(&env_of(kind), dirs::home_dir().as_deref())
+}
+
 /// The variables `kind` runs with: its own on top of the node's.
 fn env_of(kind: &AgentKind) -> impl Fn(&str) -> Option<OsString> + '_ {
     |name: &str| match kind.env.get(name) {

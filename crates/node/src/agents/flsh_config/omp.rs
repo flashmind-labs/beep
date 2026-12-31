@@ -130,13 +130,23 @@ fn sync_env(dir: &Path, want: bool, was_owned: bool) -> Result<bool> {
             }
         }
         if has_omp_override {
+            if was_owned {
+                remove_owned_line(&env_path, &text)?;
+            }
             return Ok(false);
         }
         if !pi_lines.is_empty() {
-            return Ok(was_owned
+            if was_owned
                 && pi_lines
                     .iter()
-                    .all(|line| line.trim() == OPENROUTER_RESPONSES_LINE));
+                    .all(|line| line.trim() == OPENROUTER_RESPONSES_LINE)
+            {
+                return Ok(true);
+            }
+            if was_owned {
+                remove_owned_line(&env_path, &text)?;
+            }
+            return Ok(false);
         }
 
         let mut out = text;
@@ -150,17 +160,21 @@ fn sync_env(dir: &Path, want: bool, was_owned: bool) -> Result<bool> {
         return Ok(true);
     }
 
-    if !was_owned || text.is_empty() {
-        return Ok(false);
+    if was_owned && !text.is_empty() {
+        remove_owned_line(&env_path, &text)?;
     }
 
+    Ok(false)
+}
+
+fn remove_owned_line(env_path: &Path, text: &str) -> Result<()> {
     let kept: String = text
         .split_inclusive('\n')
         .filter(|raw| raw.trim_end_matches(['\r', '\n']).trim() != OPENROUTER_RESPONSES_LINE)
         .collect();
     if kept != text {
         if kept.trim().is_empty() {
-            match fs::remove_file(&env_path) {
+            match fs::remove_file(env_path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
@@ -168,11 +182,10 @@ fn sync_env(dir: &Path, want: bool, was_owned: bool) -> Result<bool> {
                 }
             }
         } else {
-            note::replace(&env_path, kept.as_bytes(), note::private)?;
+            note::replace(env_path, kept.as_bytes(), note::private)?;
         }
     }
-
-    Ok(false)
+    Ok(())
 }
 
 fn env_key(line: &str) -> Option<&str> {
