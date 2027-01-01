@@ -1,7 +1,7 @@
 //! The watchers of the agents' stores and of the sessions started outside
 //! Beep: what `Agents` keeps while some client follows agent topics.
 
-use crate::logs::found::Agent;
+use crate::logs::{claude_dir, found::Agent};
 use crate::occupancy::Watching;
 use beep_proto::SessionId;
 use std::{
@@ -84,9 +84,12 @@ fn relevant_path(agent: Agent, root: &Path, path: &Path) -> bool {
         // An extra account's whole folder is watched, whose settings change often.
         Agent::Claude => {
             (name.ends_with(".jsonl") || name.ends_with(".json"))
-                && path
-                    .components()
-                    .any(|part| matches!(part.as_os_str().to_str(), Some("projects" | "sessions")))
+                // The extra accounts' folder is watched whole, where settings change often:
+                // only `<account>/projects` and `<account>/sessions` count there.
+                && (!root.ends_with(claude_dir::ACCOUNTS_FOLDER)
+                    || relative.components().nth(1).is_some_and(|part| {
+                        matches!(part.as_os_str().to_str(), Some("projects" | "sessions"))
+                    }))
         }
         Agent::Codex | Agent::Pi | Agent::Omp => name.ends_with(".jsonl"),
         Agent::Grok => matches!(name, "updates.jsonl" | "summary.json" | "usage.json"),

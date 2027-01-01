@@ -6,6 +6,9 @@ use std::{
     sync::OnceLock,
 };
 
+/// Where the desktop keeps the extra accounts' config folders, in its data folder.
+pub(crate) const ACCOUNTS_FOLDER: &str = "profiles/claude";
+
 /// The folder that holds each extra account's config folder. The owner of account profiles
 /// sets it once; a machine without profiles never does.
 static ACCOUNTS: OnceLock<PathBuf> = OnceLock::new();

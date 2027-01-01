@@ -311,12 +311,14 @@ pub(crate) fn describe_file(
                 .into_iter()
                 .map(|projects| projects.join(folder))
                 .filter_map(|folder| {
-                    store
-                        .memos
-                        .newest
-                        .read(&folder, || newest_in(&folder))
-                        .ok()
-                        .flatten()
+                    if Some(folder.as_path()) == path.parent() {
+                        store.memos.newest.read(&folder, || newest_in(&folder)).ok()
+                    } else {
+                        // Read each time: a write to a chat leaves its folder unchanged, so a
+                        // kept time of another account's chat goes stale.
+                        newest_in(&folder).ok()
+                    }
+                    .flatten()
                 })
                 .all(|(id, modified)| id == transcript.id || modified <= transcript.modified)
         });

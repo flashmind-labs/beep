@@ -40,7 +40,7 @@ pub fn init(data: &Path, identifier: &str) -> Result<()> {
             root: data.join("profiles"),
         })
         .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
-    crate::logs::claude_dir::set_accounts(data.join("profiles/claude"));
+    crate::logs::claude_dir::set_accounts(data.join(crate::logs::claude_dir::ACCOUNTS_FOLDER));
     ram::init(format!("{identifier}.antigravity"))
 }
 

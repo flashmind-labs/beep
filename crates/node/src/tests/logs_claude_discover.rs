@@ -70,16 +70,19 @@ fn an_extra_accounts_chats_are_read_in_place() {
     // The own chat is the folder's newest, so an unclaimed `claude` there would be taken for
     // its runner.
     let now = SystemTime::now();
+    let written = |path: &std::path::Path, age: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now - Duration::from_secs(age)))
+            .expect("its time");
+    };
     for (root, id, age) in [(&own, ID, 0), (&account, OTHER, 60)] {
         let folder = root.join("projects/-srv-project");
         std::fs::create_dir_all(&folder).expect("the folder");
         let path = folder.join(format!("{id}.jsonl"));
         std::fs::write(&path, line).expect("the transcript");
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(now - Duration::from_secs(age)))
-            .expect("its time");
+        written(&path, age);
     }
     // A `claude` of the account, in the folder both ran in.
     std::fs::create_dir_all(account.join("sessions")).expect("the folder");
@@ -116,6 +119,11 @@ fn an_extra_accounts_chats_are_read_in_place() {
         processes: vec![process(8, "/srv/project")],
         ..Snapshot::default()
     };
-    let alone = list(&store, &unclaimed, 1, Some(&OTHER.into())).expect("listed");
-    assert_eq!(alone[0].pid, None);
+    let open_other = || list(&store, &unclaimed, 1, Some(&OTHER.into())).expect("listed");
+    let own_chat = own.join(format!("projects/-srv-project/{ID}.jsonl"));
+    written(&own_chat, 120);
+    assert_eq!(open_other()[0].pid, Some(8), "the folder's newest now");
+    // Written again, which leaves its folder unchanged.
+    written(&own_chat, 0);
+    assert_eq!(open_other()[0].pid, None);
 }
