@@ -3,30 +3,30 @@ import { useStore } from "zustand";
 import { sendOnce } from "../../stores/agents/agentsend.ts";
 import { AG, AGENT_ACTIVE } from "../../stores/agents/agents-state.ts";
 import { openOf } from "../../stores/agents/conversation-state.ts";
-import { familyStore, refreshFamily, showsTeam, type Family } from "../../stores/agents/family.ts";
-import { teamLayout, type TeamLane, type TeamLayout, type TeamMessage } from "../../stores/agents/family-state.ts";
+import { familyStore, refreshFamily, showsAgents, type Family } from "../../stores/agents/family.ts";
+import { agentsLayout, type AgentLane, type AgentsLayout, type AgentMessage } from "../../stores/agents/family-state.ts";
 import { Segmented } from "../../ui/aria-kit.tsx";
 import { tokenCount } from "../../ui/format.ts";
 import { Button, EmptyPanel, NO_AUTO, Picker } from "../../ui/kit.tsx";
 import { sessionProject } from "../project/sessionproject.ts";
 import { openSession, resumeFor } from "./open-state.ts";
 
-const VIEWS = [{ id: "chat", label: "Chat" }, { id: "team", label: "Team" }] as const;
+const VIEWS = [{ id: "chat", label: "Chat" }, { id: "agents", label: "Agents" }] as const;
 
-/// The family of the page that shows session `session` of `machine`, when it has a team.
-function useTeam(machine: string, session: string): Family | null {
+/// The family of the page that shows session `session` of `machine`, when it has agents.
+function useAgentsFamily(machine: string, session: string): Family | null {
   return useStore(familyStore, family => family && family.open.machine_id === machine && family.open.session === session
-    && showsTeam(family) ? family : null);
+    && showsAgents(family) ? family : null);
 }
 
-export function TeamToggle({ machine, session }: { machine: string; session: string }) {
-  const family = useTeam(machine, session);
+export function AgentsToggle({ machine, session }: { machine: string; session: string }) {
+  const family = useAgentsFamily(machine, session);
   return family && <Segmented label="Session view" options={VIEWS} value={family.view} onChange={view => familyStore.setState({ view })} />;
 }
 
-export function TeamSlot({ machine, session }: { machine: string; session: string }) {
-  const family = useTeam(machine, session);
-  return family?.view === "team" ? <TeamView key={`${machine}\n${session}`} family={family} /> : null;
+export function AgentsSlot({ machine, session }: { machine: string; session: string }) {
+  const family = useAgentsFamily(machine, session);
+  return family?.view === "agents" ? <AgentsView key={`${machine}\n${session}`} family={family} /> : null;
 }
 
 type Picked = { kind: "message"; key: string } | { kind: "lane"; id: string } | null;
@@ -46,48 +46,48 @@ function elapsed(seconds: number) {
   return `${hours ? `${hours}:${two(minutes)}` : minutes}:${two(seconds % 60)}`;
 }
 
-function TeamView({ family }: { family: Family }) {
-  const team = teamLayout(family.root, family.members, family.agents, family.turns, family.answeredAt);
+function AgentsView({ family }: { family: Family }) {
+  const agents = agentsLayout(family.root, family.members, family.agents, family.turns, family.answeredAt);
   const [picked, setPicked] = useState<Picked>(null);
   const [to, setTo] = useState(family.root.id);
 
-  const shown = picked?.kind === "message" ? team.messages.find(message => message.key === picked.key) ?? null
-    : picked === null ? team.messages[0] ?? null : null;
-  const lane = picked?.kind === "lane" ? team.lanes.find(lane => lane.id === picked.id) ?? null : null;
-  const tokens = team.lanes.reduce((sum, lane) => sum + (lane.tokens ?? 0), 0);
+  const shown = picked?.kind === "message" ? agents.messages.find(message => message.key === picked.key) ?? null
+    : picked === null ? agents.messages[0] ?? null : null;
+  const lane = picked?.kind === "lane" ? agents.lanes.find(lane => lane.id === picked.id) ?? null : null;
+  const tokens = agents.lanes.reduce((sum, lane) => sum + (lane.tokens ?? 0), 0);
 
-  const pickMessage = (message: TeamMessage) => { setPicked({ kind: "message", key: message.key }); setTo(team.lanes[message.to].id); };
-  const pickLane = (lane: TeamLane) => { setPicked({ kind: "lane", id: lane.id }); setTo(lane.id); };
-  const route = (message: TeamMessage) =>
-    `${message.user ? "you" : message.from === null ? "another agent" : team.lanes[message.from].name} to ${team.lanes[message.to].name}`;
+  const pickMessage = (message: AgentMessage) => { setPicked({ kind: "message", key: message.key }); setTo(agents.lanes[message.to].id); };
+  const pickLane = (lane: AgentLane) => { setPicked({ kind: "lane", id: lane.id }); setTo(lane.id); };
+  const route = (message: AgentMessage) =>
+    `${message.user ? "you" : message.from === null ? "another agent" : agents.lanes[message.from].name} to ${agents.lanes[message.to].name}`;
 
-  return <div className="agteam">
-    <div className="agteam-status">{[
-      `${team.lanes.length} agents`, `${team.messages.length} messages`, tokens ? `${tokenCount(tokens)} tokens` : null,
-      family.turns.length ? elapsed(team.end - team.start) : null, family.more ? "older turns not shown" : null,
+  return <div className="agmap">
+    <div className="agmap-status">{[
+      `${agents.lanes.length} agents`, `${agents.messages.length} messages`, tokens ? `${tokenCount(tokens)} tokens` : null,
+      family.turns.length ? elapsed(agents.end - agents.start) : null, family.more ? "older turns not shown" : null,
     ].filter(Boolean).join(" · ")}</div>
     {family.turns.length === 0 ? <EmptyPanel text="Turns older than 30 days are not kept." /> : <>
-      <div className="agteam-scroll"><Graph team={team} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} /></div>
-      <div className="agteam-legend"><span className="edit">edit</span><span className="run">run</span><span className="read">read</span><span className="message">message</span><span>dashed = waiting, no tokens</span></div>
-      <div className="agteam-below">
-        <div className="agteam-list">{team.messages.map(message => <Button look="plain" key={message.key} className="agteam-msg" aria-pressed={shown?.key === message.key} onClick={() => pickMessage(message)}>
-          <span><small>{elapsed(message.at - team.start)}</small><b>{route(message)}</b></span><span className="text">{message.text}</span>
+      <div className="agmap-scroll"><Graph agents={agents} picked={shown?.key ?? null} pickMessage={pickMessage} pickLane={pickLane} /></div>
+      <div className="agmap-legend"><span className="edit">edit</span><span className="run">run</span><span className="read">read</span><span className="message">message</span><span>dashed = waiting, no tokens</span></div>
+      <div className="agmap-below">
+        <div className="agmap-list">{agents.messages.map(message => <Button look="plain" key={message.key} className="agmap-msg" aria-pressed={shown?.key === message.key} onClick={() => pickMessage(message)}>
+          <span><small>{elapsed(message.at - agents.start)}</small><b>{route(message)}</b></span><span className="text">{message.text}</span>
         </Button>)}</div>
-        <div className="agteam-detail">
-          {shown && <><h3>{route(shown)} · {elapsed(shown.at - team.start)}</h3><p>{shown.text}</p></>}
+        <div className="agmap-detail">
+          {shown && <><h3>{route(shown)} · {elapsed(shown.at - agents.start)}</h3><p>{shown.text}</p></>}
           {lane && <LaneDetail lane={lane} open={lane.id === family.open.session} />}
         </div>
       </div>
     </>}
-    <SendBox lanes={team.lanes} messages={team.messages} to={to} setTo={setTo} />
+    <SendBox lanes={agents.lanes} messages={agents.messages} to={to} setTo={setTo} />
   </div>;
 }
 
 /// The project a member works in, when it is another one than the lead's.
-const otherProject = (lane: TeamLane) => lane.row?.parent?.independent ? sessionProject(lane.row)?.label ?? null : null;
+const otherProject = (lane: AgentLane) => lane.row?.parent?.independent ? sessionProject(lane.row)?.label ?? null : null;
 
 /// A lane's use; `open` says its chat is the page's own.
-function LaneDetail({ lane, open }: { lane: TeamLane; open: boolean }) {
+function LaneDetail({ lane, open }: { lane: AgentLane; open: boolean }) {
   const row = lane.row, project = otherProject(lane);
   const openChat = () => {
     if (open) familyStore.setState({ view: "chat" });
@@ -95,8 +95,8 @@ function LaneDetail({ lane, open }: { lane: TeamLane; open: boolean }) {
   };
 
   return <>
-    <h3>{lane.name}{project && <span className="agteam-tag">{project}</span>}</h3>
-    <p className="agteam-used">{[lane.tokens === null ? null : `${tokenCount(lane.tokens)} tok`, `${lane.turns} ${lane.turns === 1 ? "turn" : "turns"}`].filter(Boolean).join(" · ")}</p>
+    <h3>{lane.name}{project && <span className="agmap-tag">{project}</span>}</h3>
+    <p className="agmap-used">{[lane.tokens === null ? null : `${tokenCount(lane.tokens)} tok`, `${lane.turns} ${lane.turns === 1 ? "turn" : "turns"}`].filter(Boolean).join(" · ")}</p>
     {row && <Button small onClick={openChat}>Open chat</Button>}
   </>;
 }
@@ -107,16 +107,16 @@ const onActivate = (act: () => void) => (event: KeyboardEvent) => {
   act();
 };
 
-function Graph({ team, picked, pickMessage, pickLane }: { team: TeamLayout; picked: string | null; pickMessage(message: TeamMessage): void; pickLane(lane: TeamLane): void }) {
-  const x = (at: number) => NAMES + (at - team.start) / (team.end - team.start) * PLOT;
-  const height = team.lanes.length * LANE + 32;
+function Graph({ agents, picked, pickMessage, pickLane }: { agents: AgentsLayout; picked: string | null; pickMessage(message: AgentMessage): void; pickLane(lane: AgentLane): void }) {
+  const x = (at: number) => NAMES + (at - agents.start) / (agents.end - agents.start) * PLOT;
+  const height = agents.lanes.length * LANE + 32;
 
-  return <svg className="agteam-graph" viewBox={`0 0 ${WIDTH} ${height}`} role="group" aria-label="Agent timeline">
+  return <svg className="agmap-graph" viewBox={`0 0 ${WIDTH} ${height}`} role="group" aria-label="Agent timeline">
     {[0, 1, 2, 3, 4, 5, 6].map(step => {
-      const at = team.start + (team.end - team.start) * step / 6;
-      return <g key={step} aria-hidden="true"><line className="grid" x1={x(at)} x2={x(at)} y1={22} y2={height - 20} /><text x={x(at)} y={14} textAnchor={step === 6 ? "end" : "start"}>{elapsed(Math.round(at - team.start))}</text></g>;
+      const at = agents.start + (agents.end - agents.start) * step / 6;
+      return <g key={step} aria-hidden="true"><line className="grid" x1={x(at)} x2={x(at)} y1={22} y2={height - 20} /><text x={x(at)} y={14} textAnchor={step === 6 ? "end" : "start"}>{elapsed(Math.round(at - agents.start))}</text></g>;
     })}
-    {team.lanes.map((lane, i) => {
+    {agents.lanes.map((lane, i) => {
       const y = laneY(i), project = otherProject(lane);
       return <g key={lane.id} className={hue(i)}>
         <g className="lane" role="button" tabIndex={0} aria-label={lane.name} onClick={() => pickLane(lane)} onKeyDown={onActivate(() => pickLane(lane))}>
@@ -132,7 +132,7 @@ function Graph({ team, picked, pickMessage, pickLane }: { team: TeamLayout; pick
         </g>)}
       </g>;
     })}
-    {team.messages.map(message => {
+    {agents.messages.map(message => {
       if (message.from === null) return null;
       const at = x(message.at), from = laneY(message.from), to = laneY(message.to);
       const path = `M${at} ${from} C${at + 34} ${from} ${at + 34} ${to} ${at} ${to}`;
@@ -156,12 +156,12 @@ interface Pending {
   held: boolean;
 }
 
-const timesShown = (lanes: readonly TeamLane[], messages: readonly TeamMessage[], to: string, logged: string) =>
+const timesShown = (lanes: readonly AgentLane[], messages: readonly AgentMessage[], to: string, logged: string) =>
   messages.filter(message => message.user && lanes[message.to].id === to && message.text === logged).length;
 
 /// A message to one agent: it joins a running turn, starts one when idle and
 /// resumes an ended session. It stays listed until the turn log shows it.
-function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: TeamMessage[]; to: string; setTo(id: string): void }) {
+function SendBox({ lanes, messages, to, setTo }: { lanes: AgentLane[]; messages: AgentMessage[]; to: string; setTo(id: string): void }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -195,11 +195,11 @@ function SendBox({ lanes, messages, to, setTo }: { lanes: TeamLane[]; messages: 
     setSending(false);
   };
 
-  return <form className="agteam-send" onSubmit={event => void send(event)}>
+  return <form className="agmap-send" onSubmit={event => void send(event)}>
     <Picker field label="Recipient" value={target?.id ?? null} options={targets.map(lane => ({ id: lane.id, label: `to ${lane.name}` }))} onChange={setTo} />
     <input aria-label="Message" placeholder="Tell an agent something while it works" value={text} onChange={event => setText(event.currentTarget.value)} {...NO_AUTO} />
     <Button look="primary" type="submit" disabled={!target || !text.trim() || sending}>Send</Button>
-    {waiting.map((one, i) => <span key={i} className="agteam-pending" role="status">{one.held ? "Waiting for" : "Sent to"} {one.name}: {one.logged}</span>)}
+    {waiting.map((one, i) => <span key={i} className="agmap-pending" role="status">{one.held ? "Waiting for" : "Sent to"} {one.name}: {one.logged}</span>)}
     {error && <span className="derr" role="alert">{error}</span>}
   </form>;
 }

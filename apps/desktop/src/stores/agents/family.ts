@@ -4,7 +4,7 @@ import { createStore } from "zustand";
 import { invoke } from "../../ui/tauri.ts";
 import type { TimelineTurn } from "../timeline/timeline-state.ts";
 import { AG, type AgentPage, type AgentSession, type OpenAgent } from "./agents-state.ts";
-import { familyAnswer, familyOf, familyRoot, hasTeam, isRoot, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
+import { familyAnswer, familyOf, familyRoot, hasAgents, isRoot, memberChanged, mergeFamily, type FamilyMember, type FamilyRoot } from "./family-state.ts";
 import { isNativeSession } from "./native-session-state.ts";
 import { sessions, sessionsRead } from "./sessions.ts";
 
@@ -19,7 +19,7 @@ export interface Family {
   /// The live rows and kept members of this family.
   members: AgentSession[];
   /// What the page shows.
-  view: "chat" | "team";
+  view: "chat" | "agents";
 }
 
 export const familyStore = createStore<Family | null>(() => null);
@@ -30,10 +30,10 @@ let seen: AgentSession[] = [];
 /// Called when an answer changed the kept members.
 export const familyRead = new Set<() => void>();
 
-/// Whether the page offers its Team view: it has a member, and the lead's node
+/// Whether the page offers its Agents view: it has a member, and the lead's node
 /// answered with the lead. A node too old to record turns does not, nor does
 /// any node for the assistant and its threads.
-export const showsTeam = (family: Family) => hasTeam(family.members, family.turns, family.root)
+export const showsAgents = (family: Family) => hasAgents(family.members, family.turns, family.root)
   && family.agents.some(row => isRoot(row, family.root));
 
 /// Numbers the asks, and the newest one each machine's answer was taken from.
@@ -102,8 +102,8 @@ sessionsRead.add(() => {
   // Another page is open now, or none: this one's family is dropped.
   if (family.open !== AG.open) { familyStore.setState(null, true); return; }
 
-  const team = hasTeam(family.members, family.turns, family.root);
-  const changed = memberChanged(seen, sessions, family.root, team);
+  const agents = hasAgents(family.members, family.turns, family.root);
+  const changed = memberChanged(seen, sessions, family.root, agents);
   seen = sessions;
   const members = familyOf(mergeFamily(sessions, family.agents), family.root);
   if (JSON.stringify(members) !== JSON.stringify(family.members)) familyStore.setState({ members });

@@ -87,18 +87,18 @@ export function memberChanged(before: readonly AgentSession[], after: readonly A
 }
 
 /// Whether `root` has a member to show beside itself.
-export const hasTeam = (members: readonly AgentSession[], turns: readonly TimelineTurn[], root: FamilyRoot) =>
+export const hasAgents = (members: readonly AgentSession[], turns: readonly TimelineTurn[], root: FamilyRoot) =>
   members.some(row => !isRoot(row, root)) || turns.some(turn => turn.root !== null);
 
 export type ToolWork = TimelineTurn["tool_works"][number];
 
-export interface TeamSpan {
+export interface AgentSpan {
   from: number;
   to: number;
   ticks: { at: number; work: ToolWork }[];
 }
 
-export interface TeamLane {
+export interface AgentLane {
   /// The session's id.
   id: string;
   name: string;
@@ -107,10 +107,10 @@ export interface TeamLane {
   row: AgentSession | null;
   tokens: number | null;
   turns: number;
-  spans: TeamSpan[];
+  spans: AgentSpan[];
 }
 
-export interface TeamMessage {
+export interface AgentMessage {
   key: string;
   at: number;
   /// Lane numbers; `from` is null for the user and for a sender with no lane.
@@ -120,10 +120,10 @@ export interface TeamMessage {
   text: string;
 }
 
-export interface TeamLayout {
-  lanes: TeamLane[];
+export interface AgentsLayout {
+  lanes: AgentLane[];
   /// Oldest first.
-  messages: TeamMessage[];
+  messages: AgentMessage[];
   start: number;
   end: number;
 }
@@ -132,7 +132,7 @@ export interface TeamLayout {
 const bare = (id: string) => id.split("@")[0];
 
 /// The lanes and messages of `root`'s family. A running turn ends at `answeredAt`.
-export function teamLayout(root: FamilyRoot, members: readonly AgentSession[], kept: readonly FamilyMember[], turns: readonly TimelineTurn[], answeredAt: number): TeamLayout {
+export function agentsLayout(root: FamilyRoot, members: readonly AgentSession[], kept: readonly FamilyMember[], turns: readonly TimelineTurn[], answeredAt: number): AgentsLayout {
   const sorted = [...turns].sort((a, b) => a.at - b.at || a.session.localeCompare(b.session));
   const first = new Map<string, number>();
   for (const turn of sorted) if (!first.has(turn.session)) first.set(turn.session, turn.at);
@@ -141,7 +141,7 @@ export function teamLayout(root: FamilyRoot, members: readonly AgentSession[], k
   const ids = [...new Set([...rows.keys(), ...first.keys()])].filter(id => id !== root.id)
     .sort((a, b) => (first.get(a) ?? Infinity) - (first.get(b) ?? Infinity) || a.localeCompare(b));
 
-  const lanes: TeamLane[] = [root.id, ...ids].map(id => {
+  const lanes: AgentLane[] = [root.id, ...ids].map(id => {
     const row = rows.get(id) ?? null;
     const own = sorted.filter(turn => turn.session === id);
     const used = kept.find(member => member.id === id);
@@ -155,7 +155,7 @@ export function teamLayout(root: FamilyRoot, members: readonly AgentSession[], k
   });
 
   const laneOf = new Map(lanes.map((lane, i) => [lane.id, i]));
-  const messages: TeamMessage[] = [];
+  const messages: AgentMessage[] = [];
 
   for (const turn of sorted) {
     const to = laneOf.get(turn.session);

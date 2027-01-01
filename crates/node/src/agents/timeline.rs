@@ -1,5 +1,5 @@
 //! Persistent turn log for the Timeline (`SessionsRequest::Timeline`) and the
-//! Team view (`SessionsRequest::Family`).
+//! Agents view (`SessionsRequest::Family`).
 //!
 //! Records every session turn on this node, reviewers and assistants left out:
 //! when its prompt was sent, tool call ticks, permission question wait spans,
@@ -311,7 +311,7 @@ impl TimelineLog {
     /// Forgets a deleted session: its turns and those of its family, prompt
     /// text included. A session in `moved` outlives its root, so its turns
     /// stay, under its new root if it has one. A deleted member keeps its
-    /// turns' times for the root's Team view, without any text.
+    /// turns' times for the root's Agents view, without any text.
     pub(crate) fn delete_session(&self, id: &SessionId, moved: &[(SessionId, Option<ParentLink>)]) {
         let mut guard = crate::lock(&self.inner);
         let mut changed = false;
@@ -410,7 +410,7 @@ impl TimelineLog {
         let matched: Vec<TimelineTurn> = guard
             .turns
             .iter()
-            // The Timeline lists chats: a family's turns are its Team view's.
+            // The Timeline lists chats: a family's turns are its Agents view's.
             .filter(|turn| turn.root.is_none())
             .filter(|turn| {
                 let running = turn.ended_at.is_none();

@@ -1000,52 +1000,52 @@ body:not(.mobile) .msteps { grid-column: 1 / -1; margin: 4px 0 2px; padding-left
 }
 @media (prefers-reduced-motion: reduce) { body:not(.mobile) .mrow.new { animation: none } body:not(.mobile) .mn svg { transition: none } }
 
-/* ---------- the Team view of a session, over its conversation and docks ---------- */
-body:not(.mobile) .agshell > .agteam { position: absolute; inset: 0; z-index: 5; overflow: auto; padding: 14px 20px; background: var(--ink); font-size: 13px }
-body:not(.mobile) .agshell:has(> .agteam) > :not(.agteam) { visibility: hidden }
-body:not(.mobile) :is(.agteam-status, .agteam-legend, .agteam-used) { color: var(--muted); font-size: 12px }
-body:not(.mobile) .agteam-scroll { overflow-x: auto }
-body:not(.mobile) .agteam-graph { display: block; width: 100%; min-width: 760px }
-body:not(.mobile) .agteam-graph .hue0 { --hue: var(--warn) }
-body:not(.mobile) .agteam-graph .hue1 { --hue: var(--link) }
-body:not(.mobile) .agteam-graph .hue2 { --hue: var(--ok) }
-body:not(.mobile) .agteam-graph .hue3 { --hue: var(--err) }
-body:not(.mobile) .agteam-graph text { fill: var(--muted); font: 11px var(--mono) }
-body:not(.mobile) .agteam-graph text.name { fill: var(--fg); font: 600 13px var(--body) }
-body:not(.mobile) .agteam-graph g { cursor: pointer }
-body:not(.mobile) .agteam-graph .lane > circle { fill: var(--hue) }
-body:not(.mobile) .agteam-graph .lane:focus-visible { outline: 1px solid var(--accent) }
-body:not(.mobile) .agteam-graph .area { fill: transparent }
-body:not(.mobile) .agteam-graph .grid { stroke: var(--border) }
-body:not(.mobile) .agteam-graph .idle { stroke: var(--line); stroke-dasharray: 3 5 }
-body:not(.mobile) .agteam-graph .span { fill: var(--ink); stroke: var(--hue) }
-body:not(.mobile) .agteam-graph .tick { fill: var(--dim) }
-body:not(.mobile) .agteam-graph .tick.edit { fill: var(--err) }
-body:not(.mobile) .agteam-graph .tick.run { fill: var(--link) }
-body:not(.mobile) .agteam-graph .tick.read { fill: var(--ok) }
-body:not(.mobile) .agteam-graph .arc { fill: none; stroke: var(--hue); stroke-width: 1.5; opacity: .65 }
-body:not(.mobile) .agteam-graph .arc + circle { fill: var(--hue) }
-body:not(.mobile) .agteam-graph .on > .arc { stroke: var(--fg); stroke-width: 3; opacity: 1 }
-body:not(.mobile) .agteam-graph .hit { fill: none; stroke: transparent; stroke-width: 14 }
-body:not(.mobile) .agteam-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0 14px }
-body:not(.mobile) .agteam-legend :is(.edit, .run, .read, .message)::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: var(--err) }
-body:not(.mobile) .agteam-legend .run::before { background: var(--link) }
-body:not(.mobile) .agteam-legend .read::before { background: var(--ok) }
-body:not(.mobile) .agteam-legend .message::before { background: var(--warn) }
-body:not(.mobile) .agteam-below { display: grid; grid-template-columns: minmax(220px, 340px) minmax(0, 1fr); gap: 28px; padding-top: 14px; border-top: 1px solid var(--border) }
-body:not(.mobile) .agteam-list { display: flex; flex-direction: column; max-height: 260px; overflow: auto }
-body:not(.mobile) .agteam-msg { display: flex; flex: none; flex-direction: column; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer }
-body:not(.mobile) .agteam-msg[aria-pressed="true"] { background: var(--elev) }
-body:not(.mobile) .agteam-msg b { font-weight: 500 }
-body:not(.mobile) .agteam-msg small { margin-right: 8px; color: var(--muted); font: 11px var(--mono) }
-body:not(.mobile) .agteam-msg .text { overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
-body:not(.mobile) .agteam-detail h3 { margin: 0 0 6px; font-size: 13px }
-body:not(.mobile) .agteam-detail p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere }
-body:not(.mobile) .agteam-tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font: 400 11px var(--mono) }
-body:not(.mobile) .agteam-send { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px }
-body:not(.mobile) .agteam-send .dropdown-trigger { flex: none; width: 200px }
-body:not(.mobile) .agteam-send input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: var(--ink); color: var(--fg); font: inherit }
-body:not(.mobile) .agteam-send input:focus { border-color: var(--accent); outline: 0 }
-body:not(.mobile) .agteam-send :is(.derr, .agteam-pending) { flex-basis: 100% }
-body:not(.mobile) .agteam-pending { overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis }
-body:not(.mobile) .agteam-open { margin: 4px 0 }
+/* ---------- the Agents view of a session, over its conversation and docks ---------- */
+body:not(.mobile) .agshell > .agmap { position: absolute; inset: 0; z-index: 5; overflow: auto; padding: 14px 20px; background: var(--ink); font-size: 13px }
+body:not(.mobile) .agshell:has(> .agmap) > :not(.agmap) { visibility: hidden }
+body:not(.mobile) :is(.agmap-status, .agmap-legend, .agmap-used) { color: var(--muted); font-size: 12px }
+body:not(.mobile) .agmap-scroll { overflow-x: auto }
+body:not(.mobile) .agmap-graph { display: block; width: 100%; min-width: 760px }
+body:not(.mobile) .agmap-graph .hue0 { --hue: var(--warn) }
+body:not(.mobile) .agmap-graph .hue1 { --hue: var(--link) }
+body:not(.mobile) .agmap-graph .hue2 { --hue: var(--ok) }
+body:not(.mobile) .agmap-graph .hue3 { --hue: var(--err) }
+body:not(.mobile) .agmap-graph text { fill: var(--muted); font: 11px var(--mono) }
+body:not(.mobile) .agmap-graph text.name { fill: var(--fg); font: 600 13px var(--body) }
+body:not(.mobile) .agmap-graph g { cursor: pointer }
+body:not(.mobile) .agmap-graph .lane > circle { fill: var(--hue) }
+body:not(.mobile) .agmap-graph .lane:focus-visible { outline: 1px solid var(--accent) }
+body:not(.mobile) .agmap-graph .area { fill: transparent }
+body:not(.mobile) .agmap-graph .grid { stroke: var(--border) }
+body:not(.mobile) .agmap-graph .idle { stroke: var(--line); stroke-dasharray: 3 5 }
+body:not(.mobile) .agmap-graph .span { fill: var(--ink); stroke: var(--hue) }
+body:not(.mobile) .agmap-graph .tick { fill: var(--dim) }
+body:not(.mobile) .agmap-graph .tick.edit { fill: var(--err) }
+body:not(.mobile) .agmap-graph .tick.run { fill: var(--link) }
+body:not(.mobile) .agmap-graph .tick.read { fill: var(--ok) }
+body:not(.mobile) .agmap-graph .arc { fill: none; stroke: var(--hue); stroke-width: 1.5; opacity: .65 }
+body:not(.mobile) .agmap-graph .arc + circle { fill: var(--hue) }
+body:not(.mobile) .agmap-graph .on > .arc { stroke: var(--fg); stroke-width: 3; opacity: 1 }
+body:not(.mobile) .agmap-graph .hit { fill: none; stroke: transparent; stroke-width: 14 }
+body:not(.mobile) .agmap-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 8px 0 14px }
+body:not(.mobile) .agmap-legend :is(.edit, .run, .read, .message)::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 2px; background: var(--err) }
+body:not(.mobile) .agmap-legend .run::before { background: var(--link) }
+body:not(.mobile) .agmap-legend .read::before { background: var(--ok) }
+body:not(.mobile) .agmap-legend .message::before { background: var(--warn) }
+body:not(.mobile) .agmap-below { display: grid; grid-template-columns: minmax(220px, 340px) minmax(0, 1fr); gap: 28px; padding-top: 14px; border-top: 1px solid var(--border) }
+body:not(.mobile) .agmap-list { display: flex; flex-direction: column; max-height: 260px; overflow: auto }
+body:not(.mobile) .agmap-msg { display: flex; flex: none; flex-direction: column; padding: 5px 10px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer }
+body:not(.mobile) .agmap-msg[aria-pressed="true"] { background: var(--elev) }
+body:not(.mobile) .agmap-msg b { font-weight: 500 }
+body:not(.mobile) .agmap-msg small { margin-right: 8px; color: var(--muted); font: 11px var(--mono) }
+body:not(.mobile) .agmap-msg .text { overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
+body:not(.mobile) .agmap-detail h3 { margin: 0 0 6px; font-size: 13px }
+body:not(.mobile) .agmap-detail p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere }
+body:not(.mobile) .agmap-tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font: 400 11px var(--mono) }
+body:not(.mobile) .agmap-send { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px }
+body:not(.mobile) .agmap-send .dropdown-trigger { flex: none; width: 200px }
+body:not(.mobile) .agmap-send input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--ctl-line); border-radius: var(--radius-sm); background: var(--ink); color: var(--fg); font: inherit }
+body:not(.mobile) .agmap-send input:focus { border-color: var(--accent); outline: 0 }
+body:not(.mobile) .agmap-send :is(.derr, .agmap-pending) { flex-basis: 100% }
+body:not(.mobile) .agmap-pending { overflow: hidden; color: var(--muted); font-size: 12px; white-space: nowrap; text-overflow: ellipsis }
+body:not(.mobile) .agmap-open { margin: 4px 0 }

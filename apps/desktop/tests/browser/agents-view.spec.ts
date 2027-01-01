@@ -22,14 +22,14 @@ const family = {
   needs_update: [],
 };
 
-test("the Team view shows a lane per agent, their messages in order, and sends to one", async ({ page }) => {
+test("the Agents view shows a lane per agent, their messages in order, and sends to one", async ({ page }) => {
   const view = { session: lead, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 2, usage: null, entries: [{ kind: "user", text: "Build the CSV importer, with a tester" }] };
   await openDesktop(page, false, { agent_family: family, agent_view: view, agent_views: { [lead.id]: view } });
   await page.evaluate(agent => window.__navigation.open({ agent }), lead);
-  await page.getByRole("radio", { name: "Team" }).click();
+  await page.getByRole("radio", { name: "Agents" }).click();
 
-  const team = page.locator(".agteam");
-  await expect(team).toMatchAriaSnapshot(`
+  const agents = page.locator(".agmap");
+  await expect(agents).toMatchAriaSnapshot(`
     - text: 3 agents · 5 messages · 0.6M tokens · 1:40
     - group "Agent timeline":
       - button "lead"
@@ -48,14 +48,14 @@ test("the Team view shows a lane per agent, their messages in order, and sends t
     - button "Send" [disabled]
   `);
 
-  await team.getByRole("button", { name: "implementer", exact: true }).click();
-  await expect(team.locator(".agteam-detail")).toContainText("0.2M tok · 1 turn");
-  await team.getByRole("textbox", { name: "Message" }).fill("Handle quoted newlines");
-  await team.getByRole("button", { name: "Send", exact: true }).click();
+  await agents.getByRole("button", { name: "implementer", exact: true }).click();
+  await expect(agents.locator(".agmap-detail")).toContainText("0.2M tok · 1 turn");
+  await agents.getByRole("textbox", { name: "Message" }).fill("Handle quoted newlines");
+  await agents.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__navigation.calls().filter(call => call.command === "agent_steer").map(call => [call.args.session, call.args.steer])))
     .toEqual([["impl", { steer: { text: "Handle quoted newlines" } }]]);
 
-  await expect(team.getByRole("status")).toHaveText("Sent to implementer: Handle quoted newlines");
+  await expect(agents.getByRole("status")).toHaveText("Sent to implementer: Handle quoted newlines");
   await page.getByRole("radio", { name: "Chat" }).click();
   await expect(page.locator("#agbody").getByText("Build the CSV importer")).toBeVisible();
 });

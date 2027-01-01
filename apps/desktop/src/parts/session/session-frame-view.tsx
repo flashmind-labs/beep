@@ -2,7 +2,7 @@ import { isValidElement, memo, useEffect, useLayoutEffect, useRef, useState, typ
 import { useStore, type StoreApi } from "zustand";
 import { HintView } from "../bar/hints-view.tsx";
 import { FieldPlaceStrip, SessionHead, type SessionHeadProps } from "./session-frame.tsx";
-import { TeamSlot } from "./team-view.tsx";
+import { AgentsSlot } from "./agents-view.tsx";
 import { useMobileLayout } from "../../ui/kit.tsx";
 import { StashIndicator } from "./stash-hints.tsx";
 import type { ChatBody } from "../../ui/turn.ts";
@@ -31,17 +31,17 @@ export function SessionFrame({ store }: { store: StoreApi<FrameState> }) {
         <PaneDock dock="rightBottom" placed={placed} />
       </PaneRight>
       <PaneDropZone />
-      <TeamSlotView store={store} />
+      <AgentsSlotView store={store} />
     </PaneShell>
   </>;
 }
 
-/// The Team view of the session the head names; a draft's head names none.
-const TeamSlotView = memo(function TeamSlotView({ store }: { store: StoreApi<FrameState> }) {
+/// The Agents view of the session the head names; a draft's head names none.
+const AgentsSlotView = memo(function AgentsSlotView({ store }: { store: StoreApi<FrameState> }) {
   const head = useStore(store, state => state.frame.head);
   const phone = useMobileLayout();
   return !phone && isValidElement<SessionHeadProps>(head) && head.type === SessionHead
-    ? <TeamSlot machine={head.props.machineId} session={head.props.session} /> : null;
+    ? <AgentsSlot machine={head.props.machineId} session={head.props.session} /> : null;
 });
 
 const SessionHeadSlot = memo(function SessionHeadSlot({ store }: { store: StoreApi<FrameState> }) {
