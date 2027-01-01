@@ -118,25 +118,22 @@ pub fn native_env(command: &mut Command, agent: &str, dir: &Path) -> Result<()> 
         _ => anyhow::bail!("Unsupported agent"),
     }
     #[cfg(unix)]
-    share_history(agent, dir)?;
+    if agent == "codex" {
+        share_sessions(dir)?;
+    }
     Ok(())
 }
 
-/// Links the account's chats to the default home, where the node reads them.
+/// Links a Codex account's chats to the default home, where the node reads them. Claude's are
+/// not linked: Claude deletes old chats by the account's own retention setting.
 #[cfg(unix)]
-fn share_history(agent: &str, dir: &Path) -> Result<()> {
-    let (folder, default) = match agent {
-        "claude" => ("projects", crate::logs::claude_dir::projects_dir()),
-        _ => (
-            "sessions",
-            crate::logs::found::codex::configured().map(|home| home.join("sessions")),
-        ),
-    };
-    let link = dir.join(folder);
+fn share_sessions(dir: &Path) -> Result<()> {
+    let link = dir.join("sessions");
     if dir.is_dir() && fs::symlink_metadata(&link).is_err() {
-        let default = default.context("No home folder")?;
-        fs::create_dir_all(&default)?;
-        std::os::unix::fs::symlink(default, link)?;
+        let home = crate::logs::found::codex::configured().context("No home folder")?;
+        let shared = home.join("sessions");
+        fs::create_dir_all(&shared)?;
+        std::os::unix::fs::symlink(shared, link)?;
     }
     Ok(())
 }

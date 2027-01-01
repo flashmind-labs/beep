@@ -165,10 +165,8 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"_meta":{"antigravity":{"tier":{"name":"
             folder.path().to_string_lossy()
         );
     }
-    // Chats of a separate account land where the node reads them.
-    for chats in ["projects", "sessions"] {
-        assert!(folder.path().join(chats).is_symlink());
-    }
+    // Codex chats of a separate account land where the node reads them.
+    assert!(folder.path().join("sessions").is_symlink());
 }
 
 #[cfg(target_os = "macos")]

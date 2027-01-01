@@ -14,7 +14,10 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 fn service() -> Result<&'static str> {
@@ -170,6 +173,7 @@ pub(super) fn sweep() -> Result<()> {
 /// Saves and discards every open volume, for quitting: statics are never dropped.
 pub fn release_all() {
     let mut active = crate::lock(&ACTIVE);
+    QUITTING.store(true, Ordering::Relaxed);
     for (profile, mut entry) in active.drain() {
         entry.save(&profile);
     }
@@ -182,6 +186,8 @@ struct Active {
     exclusive: bool,
 }
 static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Active>>> = LazyLock::new(Default::default);
+/// Set under the `ACTIVE` lock when quitting.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 impl Active {
     /// Keeps a sign-in the CLI renewed.
@@ -280,6 +286,7 @@ impl Lease {
         interactive: bool,
     ) -> Result<Self> {
         let mut active = crate::lock(&ACTIVE);
+        ensure!(!QUITTING.load(Ordering::Relaxed), "Beep is quitting");
         if let Some(entry) = active.get_mut(profile) {
             ensure!(
                 !exclusive && !entry.exclusive,

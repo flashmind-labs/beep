@@ -329,7 +329,7 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
 
     hide_windows(app);
     #[cfg(target_os = "macos")]
-    beep_node::agents::profiles::release_all();
+    release_profiles();
     let stopping = app.state::<Running>().begin_stop();
     tauri::async_runtime::spawn(async move {
         let mut guard = StopGuard::new(stopped);
@@ -337,6 +337,22 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
         guard.succeed();
     });
     platform::update::install(app);
+}
+
+/// Statics are never dropped, so the account volumes are discarded here. A Keychain prompt may
+/// hold them past the limit: the next start discards those.
+#[cfg(target_os = "macos")]
+fn release_profiles() {
+    const LIMIT: Duration = Duration::from_secs(3);
+    let (done, released) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        beep_node::agents::profiles::release_all();
+        // The receiver is gone once the limit passed.
+        let _ = done.send(());
+    });
+    if released.recv_timeout(LIMIT).is_err() {
+        log::warn!("The account volumes were not discarded before quitting");
+    }
 }
 
 /// Everything quitting does, within `QUIT_LIMIT` unless an update installs.

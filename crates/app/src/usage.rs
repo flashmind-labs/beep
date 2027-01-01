@@ -232,9 +232,11 @@ impl From<SpendPeriod> for PeriodRow {
 
 /// The plans and spending, summed over every machine, as they said it last. `refresh` has each
 /// machine read its plans again, which comes as a change.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub async fn usage_get(
     fleet: State<Arc<Session>>,
     voice: State<Arc<VoiceUsage>>,
+    app_fleet: State<Arc<crate::fleet::Fleet>>,
     refresh: bool,
 ) -> Result<Option<UsageRow>> {
     let r: SpendReport = fleet.spend(refresh).await?;
@@ -242,7 +244,7 @@ pub async fn usage_get(
     let limits = r.limits.into_iter();
     // A signed-out local profile can still have a cached reading on disk.
     #[cfg(target_os = "macos")]
-    let here = fleet.mesh().map(|mesh| mesh.name_of(mesh.me()));
+    let here = app_fleet.mesh().map(|mesh| mesh.name_of(mesh.me()));
     #[cfg(target_os = "macos")]
     let limits = limits.filter(|plan| {
         let Some(account) = &plan.account else {
