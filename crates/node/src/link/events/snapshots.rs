@@ -440,6 +440,7 @@ impl Snapshots {
                 beep_proto::node::sign_in::Tool::Codex,
                 beep_proto::node::sign_in::Tool::Opencode,
                 beep_proto::node::sign_in::Tool::Agy,
+                beep_proto::node::sign_in::Tool::Grok,
             ] {
                 let topic = Topic::keyed("sign-in", tool.to_string());
 

@@ -137,7 +137,13 @@ async fn probe_machine() -> EnvReport {
     }
     // `grok models` says how it is signed in, and exits 0 either way.
     if let Some(program) = at("grok") {
-        logins.push(login("grok", &program, &["models"], grok_logged_in, |_| None).await);
+        let mut grok = login("grok", &program, &["models"], grok_logged_in, |_| None).await;
+
+        // An expired token reads as signed out once: that run refreshes it.
+        if !grok.signed_in {
+            grok = login("grok", &program, &["models"], grok_logged_in, |_| None).await;
+        }
+        logins.push(grok);
     }
     if let Some(program) = at("gh") {
         logins.push(login("gh", &program, &["auth", "status"], |_| None, gh_account).await);

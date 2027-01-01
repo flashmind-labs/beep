@@ -381,7 +381,12 @@ fn configure(kind: &AgentKind, config: &HarnessConfig) -> AgentKind {
         }
 
         if kind.bridge.is_none() {
-            kind.args.extend(config.args.iter().cloned());
+            // Grok takes its options before the `stdio` that ends its line.
+            let at = match kind.args.last() {
+                Some(last) if kind.name == "grok" && last == "stdio" => kind.args.len() - 1,
+                _ => kind.args.len(),
+            };
+            kind.args.splice(at..at, config.args.iter().cloned());
         }
     }
 
@@ -878,18 +883,30 @@ async fn sign_in(agent: &str, cli: &std::path::Path, kind: &AgentKind) -> SignIn
     let mut command = crate::process::command(cli);
     spawn_env::apply(&mut command, Scope::Agent(None));
     beside(&mut command, cli);
-    let run = command
+    command
         .args(args)
         .envs(&kind.env)
         .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let Ok(Ok(out)) = timeout(STATUS_TIMEOUT, run).await else {
-        return SignIn::default();
-    };
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    read_sign_in(agent, out.status.success(), &text)
+        .kill_on_drop(true);
+    // `grok models` says it is signed out when its token has expired, then
+    // refreshes it: only a second answer counts.
+    let tries = if agent == "grok" { 2 } else { 1 };
+    let mut found = SignIn::default();
+
+    for _ in 0..tries {
+        let Ok(Ok(out)) = timeout(STATUS_TIMEOUT, command.output()).await else {
+            return SignIn::default();
+        };
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        found = read_sign_in(agent, out.status.success(), &text);
+
+        if found.signed_in == Some(true) {
+            break;
+        }
+    }
+
+    found
 }
 
 /// What a status command's exit and output say of the sign-in.

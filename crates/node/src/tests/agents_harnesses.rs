@@ -87,3 +87,22 @@ fn sign_ins_are_read_from_each_status() {
     );
     assert_eq!(read_sign_in("pi", true, "").signed_in, None);
 }
+
+#[test]
+fn grok_takes_the_users_arguments_before_stdio() {
+    let settings = Settings::default();
+    settings.set(AgentSettings {
+        harnesses: vec![HarnessConfig {
+            args: vec!["--model".into(), "grok-4.5".into()],
+            ..HarnessConfig::new("grok")
+        }],
+        ..AgentSettings::default()
+    });
+    let mut grok = kind("grok");
+    grok.args = vec!["agent".into(), "stdio".into()];
+
+    assert_eq!(
+        settings.configured(&grok).unwrap().args,
+        ["agent", "--model", "grok-4.5", "stdio"]
+    );
+}

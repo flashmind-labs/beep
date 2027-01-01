@@ -121,7 +121,7 @@ function Summary({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
 }
 const differs = (names: readonly string[]) => names.length ? <span className="hv-diff" title={`Not the same on ${names.join(", ")}`}>{differsLabel(names)}</span> : undefined;
 /// The agents whose sign-in a machine can run for this page.
-const SIGNS_IN = ["claude", "codex", "opencode", "agy"];
+const SIGNS_IN = ["claude", "codex", "opencode", "agy", "grok"];
 function Runtime({ hv, p }: { hv: HarnessView; p: ProviderProps }) {
   const draft = p.draft, name = harnessName(hv.agent), pending = p.adapter, busy = p.updating;
   const field = (label: SharedField) => p.others && p.machine ? differsOn(p.others, p.machine, label) : [];
