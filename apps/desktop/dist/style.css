@@ -1680,6 +1680,9 @@ input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-sele
   .dcoderen.agent.sectioned > .reply-body { display: block; grid-column: 1; grid-row: 1; min-width: 0 }
   .dcoderen.agent.sectioned > :is(.entry-time, .reply-copy) { grid-column: 1; grid-row: 1; justify-self: end; align-self: start; float: none; z-index: 1 }
   .dcoderen.agent.sectioned > .entry-time + .reply-copy { margin-right: 48px }
+  /* The grid lays the time and Copy over the text, which cannot wrap around them: hold their corner. */
+  .dcoderen.agent.sectioned > .reply-body::before { content: ""; float: right; width: 36px; height: 21px }
+  .dcoderen.agent.sectioned:has(> .entry-time) > .reply-body::before { width: 84px }
   .dcoderen.agent.sectioned > .dsections { grid-column: 2; grid-row: 1; align-self: start; top: 0; margin: 0; border: 0; background: none }
   .dcoderen.agent.sectioned .dsections-name { display: block }
   .dcoderen.agent.sectioned .dsections-now { display: none }
