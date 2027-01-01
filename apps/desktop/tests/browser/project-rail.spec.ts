@@ -199,12 +199,20 @@ test("the rail lists what a chat started under it: what runs or asks always, the
   await rail.locator(".pj-li").filter({ hasText: "Lead chat" }).click();
   await expect(kids).toHaveText(["Working child", "Asking child", "Finished child"]);
 
+  // The finished rows stay while the family is asked again for a child's page.
+  await page.evaluate(() => window.__navigation.hold("agent_family"));
   await rail.locator(".pj-li.kid").filter({ hasText: "Finished child" }).click();
   await expect(rail.locator('.pj-li[aria-current="true"] .t b')).toHaveText("Finished child");
   await expect(kids).toHaveCount(3);
   await expect(rows.first()).toHaveText("Lead chat");
-  await rail.screenshot({ path: process.env.RAIL_SHOT ?? test.info().outputPath("rail.png") });
+  await page.evaluate(() => window.__navigation.release("agent_family"));
 
   await rail.locator(".pj-li").filter({ hasText: "Other chat" }).click();
   await expect(kids).toHaveText(["Working child", "Asking child"]);
+
+  // The rail follows a child's state beside the project's page too.
+  await rail.locator(".rail-back:not(.all)").click();
+  await expect(page.getByRole("heading", { level: 2, name: projectName })).toBeVisible();
+  await page.evaluate(sessions => { window.__navigation.respond("agent_sessions", sessions); window.__navigation.notify("home"); }, [lead, other, { ...working, status: "ended" }, asking]);
+  await expect(kids).toHaveText(["Asking child"]);
 });

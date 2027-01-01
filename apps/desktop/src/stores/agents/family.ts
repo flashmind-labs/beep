@@ -52,11 +52,13 @@ export function familyMembers(page: AgentPage): readonly FamilyMember[] {
   if (family?.open === open) return family.agents;
 
   const root = familyRoot(familyRows(), page.session);
+  // Another page of the same family keeps the members it had until the answer.
+  const agents = family?.root.id === root.id && family.root.machine_id === root.machine_id ? family.agents : [];
   seen = sessions;
-  familyStore.setState({ open, root, agents: [], turns: [], more: false, answeredAt: 0, members: familyOf(sessions, root), view: "chat" }, true);
+  familyStore.setState({ open, root, agents, turns: [], more: false, answeredAt: 0, members: familyOf(mergeFamily(sessions, agents), root), view: "chat" }, true);
   void ask(open, null);
 
-  return [];
+  return agents;
 }
 
 /// Asks `machine` for the open family again, after something was sent there.

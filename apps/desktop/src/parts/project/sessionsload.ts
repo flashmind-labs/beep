@@ -2,7 +2,7 @@
 import { retitled, type Retitled } from "../../stores/agents/conversation-state.ts";
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
-import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
+import type { AgentRow } from "../../stores/agents/agents-state.ts";
 import { familyStore } from "../../stores/agents/family.ts";
 import { mergeFamily } from "../../stores/agents/family-state.ts";
 import { isNativeSession } from "../../stores/agents/native-session-state.ts";
@@ -53,8 +53,7 @@ export function railSessions(name: string, open: string | null) {
 
 /// The sessions that may list under a chat: the live ones, and the open chat's finished ones.
 function startedSessions() {
-  const family = familyStore.getState();
-  return mergeFamily(sessions, family?.open === AG.open ? family.agents : [])
+  return mergeFamily(sessions, familyStore.getState()?.agents ?? [])
     .filter(s => !s.reviewer && !isNativeSession(s.id) && sessionVisible(s));
 }
 

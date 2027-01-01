@@ -115,8 +115,9 @@ export function drawRail() {
   placeWindowParts({ rail: rail ? projectRail(rail.project, openKey()) : null });
 }
 
+// A project window keeps the rail beside its page too.
 sessionsRead.add(() => {
-  if (currentLocation()?.view === "pane") drawRail();
+  if (currentLocation()?.view === "pane" || railProject(shell.getState().side.rail)) drawRail();
 });
 
 // The open chat's finished children come with its family.
