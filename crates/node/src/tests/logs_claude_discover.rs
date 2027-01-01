@@ -67,10 +67,19 @@ fn an_extra_accounts_chats_are_read_in_place() {
         "\n",
     );
 
-    for (root, id) in [(&own, ID), (&account, OTHER)] {
+    // The own chat is the folder's newest, so an unclaimed `claude` there would be taken for
+    // its runner.
+    let now = SystemTime::now();
+    for (root, id, age) in [(&own, ID, 0), (&account, OTHER, 60)] {
         let folder = root.join("projects/-srv-project");
         std::fs::create_dir_all(&folder).expect("the folder");
-        std::fs::write(folder.join(format!("{id}.jsonl")), line).expect("the transcript");
+        let path = folder.join(format!("{id}.jsonl"));
+        std::fs::write(&path, line).expect("the transcript");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(now - Duration::from_secs(age)))
+            .expect("its time");
     }
     // A `claude` of the account, in the folder both ran in.
     std::fs::create_dir_all(account.join("sessions")).expect("the folder");
