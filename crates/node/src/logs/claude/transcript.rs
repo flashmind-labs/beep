@@ -1265,10 +1265,17 @@ fn anchor(entry: &Entry) -> Option<Anchor> {
             } else {
                 text
             };
+            // A context is cut before any other word is, so a prompt that
+            // still holds one lost nothing else.
+            let whole = if entry.text.contains("</system-reminder>") {
+                &said
+            } else {
+                &entry.text
+            };
             Some(Anchor::Text {
                 kind: entry.kind,
                 text,
-                truncated: entry.text.len() >= MAX_ENTRY,
+                truncated: whole.len() >= MAX_ENTRY,
             })
         }
         EntryKind::Tool => entry
