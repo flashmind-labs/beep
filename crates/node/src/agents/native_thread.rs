@@ -133,6 +133,14 @@ pub(crate) async fn request(
     Ok(unavailable)
 }
 
+/// The chats Codex's app server has loaded, which are those `send` can reach.
+pub(crate) async fn loaded() -> anyhow::Result<Vec<SessionId>> {
+    let mut found = Vec::new();
+    codex("", Action::List(&mut found)).await?;
+
+    Ok(found)
+}
+
 /// Hands `text` to a Codex chat started outside Beep, through Codex's app server, which takes
 /// it only while the chat is idle. Typing into a terminal instead could answer a permission
 /// prompt.
@@ -458,6 +466,7 @@ enum Action<'a> {
     Check,
     Inspect(&'a mut NativeControls),
     Send(&'a str, Option<&'a NativeChoice>),
+    List(&'a mut Vec<SessionId>),
 }
 
 async fn codex(id: &str, action: Action<'_>) -> anyhow::Result<bool> {
@@ -504,6 +513,13 @@ async fn exchange(socket: UnixStream, id: &str, action: Action<'_>) -> anyhow::R
     let ids = loaded["data"]
         .as_array()
         .context("Invalid Codex thread list")?;
+    let action = match action {
+        Action::List(found) => {
+            found.extend(ids.iter().filter_map(Value::as_str).map(SessionId::from));
+            return Ok(true);
+        }
+        action => action,
+    };
     if !ids.iter().any(|value| value.as_str() == Some(id)) {
         ensure!(
             loaded["nextCursor"].is_null(),
@@ -561,7 +577,7 @@ async fn exchange(socket: UnixStream, id: &str, action: Action<'_>) -> anyhow::R
             return Ok(true);
         }
         Action::Send(text, choice) => (text, choice),
-        Action::Check => unreachable!(),
+        Action::Check | Action::List(_) => unreachable!(),
     };
     ensure!(!text.trim().is_empty(), "Enter a message");
     ensure!(

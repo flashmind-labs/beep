@@ -2629,7 +2629,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "list_sessions",
             Class::Read,
-            "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id. One marked outside is a Codex chat started outside Beep.",
+            "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id. One marked outside is a Codex chat started outside Beep that Codex's app server has loaded.",
             json!({
                 "type": "object",
                 "properties": {

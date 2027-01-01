@@ -79,8 +79,6 @@ async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
 
 /// How many of a machine's Codex chats outside Beep a companion is shown.
 const OUTSIDE_CHATS: usize = 20;
-/// How many of its newest Codex chats are looked at for those.
-const OUTSIDE_SCANNED: u32 = 100;
 
 /// A result for the agent, or why the call did not work.
 type Outcome = Result<String, String>;
@@ -276,22 +274,41 @@ fn companion_project_action_allowed(args: &str) -> bool {
     )
 }
 
-/// The live Codex chats started outside Beep, which a companion may message.
+/// The Codex chats started outside Beep that a companion may message: those Codex's app server
+/// has loaded, whether or not a process holds their file.
+#[cfg(unix)]
 async fn outside_chats(agents: &crate::agents::Agents) -> Outcome {
-    // A Windows node cannot send to one, so it lists none.
-    if !cfg!(unix) {
-        return Ok(serde_json::json!({ "outside": [] }).to_string());
-    }
+    use beep_proto::node::agent::Presence;
 
-    let mut chats = agents
-        .listings
-        .external_of("codex", OUTSIDE_SCANNED, None)
+    let loaded = crate::agents::native_thread::loaded()
         .await
         .map_err(|e| format!("{e:#}"))?;
-    chats.retain(|chat| chat.presence.is_live() && chat.taken_over.is_none() && !chat.assistant);
-    chats.truncate(OUTSIDE_CHATS);
+    let mut chats = Vec::new();
+
+    for id in loaded.into_iter().take(OUTSIDE_CHATS) {
+        let found = agents
+            .listings
+            .external_of("codex", 1, Some(id))
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        chats.extend(found);
+    }
+
+    chats.retain(|chat| chat.taken_over.is_none() && !chat.assistant);
+
+    for chat in &mut chats {
+        if chat.presence != Presence::Working {
+            chat.presence = Presence::Waiting;
+        }
+    }
 
     Ok(serde_json::json!({ "outside": chats }).to_string())
+}
+
+/// A Windows node cannot send to one, so it lists none.
+#[cfg(not(unix))]
+async fn outside_chats(_: &crate::agents::Agents) -> Outcome {
+    Ok(serde_json::json!({ "outside": [] }).to_string())
 }
 
 async fn review_call(request: Request, caller: &Caller) -> Reply {

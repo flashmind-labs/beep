@@ -3554,8 +3554,8 @@ async fn a_companion_messages_an_idle_codex_chat_started_outside_beep() {
     let id = "a7ecc910-d29a-4e9c-91a0-8d08a7cc07f4";
     let conn = companion.reach(node.id).await;
 
-    // Answers Codex's app server calls until the message arrives, and gives its text.
-    let codex = async {
+    // Answers one connection's calls until `last`, and gives that call.
+    let codex = async |last: &str| {
         let (stream, _) = app_server.accept().await.expect("the node connects");
         let mut socket = tokio_tungstenite::accept_async(stream)
             .await
@@ -3577,9 +3577,8 @@ async fn a_companion_messages_an_idle_codex_chat_started_outside_beep() {
             };
             let reply = json!({"id": call["id"], "result": result}).to_string();
             socket.send(Message::text(reply)).await.expect("a reply");
-            if method == "turn/start" {
-                let text = call["params"]["input"][0]["text"].as_str();
-                return text.expect("the message").to_owned();
+            if method == last {
+                return call;
             }
         }
     };
@@ -3597,9 +3596,12 @@ async fn a_companion_messages_an_idle_codex_chat_started_outside_beep() {
         }
     };
 
-    let (reply, heard) = timeout(LIMIT, async { tokio::join!(send, codex) })
+    let (reply, heard) = timeout(LIMIT, async { tokio::join!(send, codex("turn/start")) })
         .await
         .expect("the message arrives");
+    let heard = heard["params"]["input"][0]["text"]
+        .as_str()
+        .expect("the message");
     assert!(
         matches!(reply, Reply::Done { failed: false, .. }),
         "{reply:?}"
@@ -3609,18 +3611,14 @@ async fn a_companion_messages_an_idle_codex_chat_started_outside_beep() {
         "{heard}"
     );
 
-    // The companion is also shown the chat to send to.
-    let rollout = rollout_on(&node, node.home.path(), id);
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .open(rollout)
-        .expect("the rollout");
-    std::io::Write::write_all(
-        &mut log,
-        b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
-    )
-    .expect("a turn");
-    let listed = tool(&conn, Tool::ListAgents, json!({"outside": true})).await;
+    // The companion is also shown the chat to send to, though no process holds its file.
+    rollout_on(&node, node.home.path(), id);
+    let list = tool(&conn, Tool::ListAgents, json!({"outside": true}));
+    let (listed, _) = timeout(LIMIT, async {
+        tokio::join!(list, codex("thread/loaded/list"))
+    })
+    .await
+    .expect("the list arrives");
     let Reply::Done {
         text,
         failed: false,

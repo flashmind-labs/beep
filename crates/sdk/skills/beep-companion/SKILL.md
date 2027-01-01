@@ -53,7 +53,7 @@ Every Beep chat or coding agent thread is a session. Companions can list, read, 
 
 ## Codex chats started outside Beep
 
-`list_sessions` also returns the Codex chats started outside Beep, marked `outside`. `send_to_agent` reaches one only while it is idle and Codex's app server has it loaded. Do not set `wait`: read the answer with `read_session_transcript`. The other session tools do not work on them.
+`list_sessions` also returns the Codex chats started outside Beep that Codex's app server has loaded, marked `outside`. `send_to_agent` reaches one only while it is idle. Do not set `wait`: read the answer with `read_session_transcript`. The other session tools do not work on them.
 
 ## CLI workflow
 
