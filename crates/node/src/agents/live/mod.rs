@@ -39,6 +39,12 @@ pub(crate) struct Live {
     pub(crate) closing: bool,
     /// It accepted to close after its work was done: it takes nothing more.
     pub(crate) closing_done: bool,
+    /// The user closed the session, so its parent may not open it again.
+    pub(crate) closed_by_user: bool,
+    /// A close from an app cut its work short, which is a stop by the user.
+    pub(crate) cut_short: bool,
+    /// The agent can open this session again.
+    pub(crate) resumable: bool,
     /// The agent's own id for the session, once it gave one: for Claude
     /// Code, the transcript's name.
     pub(crate) agent_session: Option<SessionId>,

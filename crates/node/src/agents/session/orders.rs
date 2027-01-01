@@ -63,7 +63,8 @@ impl Actor {
             | Command::Close { .. }
             | Command::ParentGone
             | Command::CloseAtRest
-            | Command::CloseDone => Ok(Ok(())),
+            | Command::CloseDone
+            | Command::CloseByUser => Ok(Ok(())),
             Command::Moving { stop } => {
                 self.moving = true;
 

@@ -474,7 +474,6 @@ impl Session {
             acp_session: None,
             banner: None,
             replays: false,
-            resumable: false,
             reading_cost: false,
             offers: Offers::new(),
             ready_for_prompts: false,
@@ -689,6 +688,11 @@ impl Session {
     }
 
     /// Closes the session and waits until its agent has stopped.
+    /// Whether the agent left a process or temporary container running.
+    pub(super) async fn left_running(&self) -> bool {
+        self.processes.left_running().await
+    }
+
     pub(crate) async fn close(&self) {
         // Refused when it already ends; either way it is waited for.
         let _ = self.order(Command::Close { by_user: false }).await;

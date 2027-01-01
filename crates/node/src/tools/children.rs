@@ -441,6 +441,7 @@ impl Calls<'_> {
                     return Err(none);
                 }
 
+                self.agents.reopen.until_reopened().await;
                 let saved = self
                     .agents
                     .reopen
@@ -492,19 +493,21 @@ impl Calls<'_> {
         // Before the send: a child that opens again asks whether it is kept.
         self.agents.links.revive_remote(&kid);
 
-        match call.ask_ok(Tool::SendToAgent, &args, REMOTE_LIMIT).await {
-            Ok(reply) => {
+        match call.ask(Tool::SendToAgent, &args, REMOTE_LIMIT).await {
+            Answer::Text(reply) => {
                 // Its row may have read as ended until it was open.
                 self.agents.links.revive_remote(&kid);
                 Ok(ok(reply))
             }
-            Err(e) => {
+            Answer::Refused(why) => {
                 if kid.ended {
                     self.agents.links.end_remote(&kid);
                 }
 
-                Err(e)
+                Err(why)
             }
+            // It may have opened: its row says if it did not.
+            Answer::Silent(why) => Err(why),
         }
     }
 
@@ -520,6 +523,7 @@ impl Calls<'_> {
 
         match self.reach.target(id.machine)? {
             None => {
+                self.agents.starter.reopen_closed(&id.session).await?;
                 self.agents
                     .family
                     .message(&self.reach.who.session, &id.session, text)
@@ -598,12 +602,13 @@ impl Calls<'_> {
                 watched::read(&child.live, |live| {
                     let id = live.agent_session.as_ref()?;
                     let view =
-                        ChildView::of(&live.info, id).reopening(&live.info, live.stopped_by_user);
+                        ChildView::of(&live.info, id).reopening(&live.info, live.closed_by_user);
                     Some(view.named(&here))
                 })
             })
             .collect();
         // Those not open since the node restarted.
+        self.agents.reopen.until_reopened().await;
         let open: Vec<SessionId> = children.iter().map(|child| child.link_name()).collect();
         views.extend(
             self.agents
@@ -669,10 +674,11 @@ impl Calls<'_> {
 
 /// A child that is not open here, as it was saved.
 fn closed_view(saved: SavedSession) -> ChildView {
+    let by_user = saved.closed_by_user;
     let mut info = saved.info;
     info.state.status = Status::Ended;
 
-    ChildView::of(&info, &info.id).reopening(&info, false)
+    ChildView::of(&info, &info.id).reopening(&info, by_user)
 }
 
 /// Reads `view` again with `read` each time `waiting` or `live` says to,
@@ -833,7 +839,7 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
         .is_some_and(|mesh| mesh.is_companion(peer));
     let child_view = |child: &Session| {
         let info = child.info();
-        let by_user = watched::read(&child.live, |live| live.stopped_by_user);
+        let by_user = watched::read(&child.live, |live| live.closed_by_user);
         json_of(&ChildView::of(&info, &child.link_name()).reopening(&info, by_user))
     };
 
@@ -979,7 +985,10 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             } else {
                 match agents.starter.send_to_child(&who, &call.id, &text).await {
                     Some(sent) => sent?,
-                    None => agents.family.message(&who.session, &call.id, text).await?,
+                    None => {
+                        agents.starter.reopen_closed(&call.id).await?;
+                        agents.family.message(&who.session, &call.id, text).await?;
+                    }
                 }
             }
 
@@ -1012,9 +1021,12 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             if request.tool == Tool::AgentStatus
                 && !is_companion
                 && agents.sessions.child_of(&who, &call.id).is_err()
-                && let Some(saved) = agents.reopen.saved_child(&who, &call.id)
             {
-                return Ok(json_of(&closed_view(saved)));
+                agents.reopen.until_reopened().await;
+
+                if let Some(saved) = agents.reopen.saved_child(&who, &call.id) {
+                    return Ok(json_of(&closed_view(saved)));
+                }
             }
 
             let child = if is_companion {

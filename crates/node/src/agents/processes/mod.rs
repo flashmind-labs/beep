@@ -655,6 +655,23 @@ impl Processes {
         Ok(())
     }
 
+    /// Whether closing would stop something the agent left running: a
+    /// process that is not a helper, or a temporary container. One whose
+    /// processes cannot be read counts as running.
+    pub(super) async fn left_running(&self) -> bool {
+        if self.poll(false).await.is_err() || self.ours().iter().any(|p| !p.helper()) {
+            return true;
+        }
+
+        match &self.docker {
+            Some(docker) => docker
+                .temporary_ids()
+                .await
+                .is_ok_and(|ids| !ids.is_empty()),
+            None => false,
+        }
+    }
+
     pub(super) async fn close(&self) {
         let containers = async {
             let Some(docker) = &self.docker else {

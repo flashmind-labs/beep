@@ -200,6 +200,16 @@ impl Family {
             return false;
         }
 
+        // Marked ended here, yet it asks: it was opened again.
+        let ended =
+            self.links.remote_kids(parent).into_iter().find(|kid| {
+                kid.machine == machine && kid.ended && (kid.id == *id || kid.id == *key)
+            });
+
+        if let Some(kid) = ended {
+            self.links.revive_remote(&kid);
+        }
+
         self.links.keeps(parent, machine, id, key)
     }
 }

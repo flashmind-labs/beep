@@ -263,6 +263,8 @@ async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
         mesh: node.mesh.clone(),
         ..Parts::default()
     }));
+    // No restart to wait for.
+    node.agents.starter.reopen(Vec::new()).await;
     let cwd = dir.path().to_string_lossy().into_owned();
     let start = async |name: &str| {
         node.agents
@@ -481,6 +483,10 @@ async fn an_agent_starts_follows_messages_and_stops_its_own_child() {
     )
     .await;
     assert!(failed && text.contains("The user closed"), "{text}");
+    // Kept for after a restart, and no stop: its work was done.
+    assert!(node.agents.reopen.saved(&session).unwrap().closed_by_user);
+    let closed = node.agents.sessions.child_of(&who, &session).unwrap();
+    assert!(!watched::read(&closed.live, |live| live.stopped_by_user));
     node.agents.shutdown().await;
 }
 

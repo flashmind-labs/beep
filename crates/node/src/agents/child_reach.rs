@@ -104,7 +104,7 @@ impl Reach<'_> {
             .sessions
             .running_subagent_children(child, self.who.machine);
         info.state.subagents = info.state.subagents.saturating_add(kids);
-        let by_user = watched::read(&child.live, |live| live.stopped_by_user);
+        let by_user = watched::read(&child.live, |live| live.closed_by_user);
         ChildView::of(&info, &child.link_name())
             .reopening(&info, by_user)
             .named(&self.my_name())

@@ -332,8 +332,6 @@ pub(super) struct Actor {
     /// The agent replays the conversation when it loads the session, so
     /// the node need not keep the transcript across a restart.
     pub(super) replays: bool,
-    /// The agent can open this session again.
-    pub(super) resumable: bool,
     /// pi's log is being read for what the session spent.
     pub(super) reading_cost: bool,
     pub(super) offers: Offers,
@@ -736,7 +734,7 @@ impl Actor {
             live.info.state.subagents = 0;
             live.orphaned_subagents = false;
             live.held = waiting;
-            live.stopped(closed && by_user);
+            live.stopped(closed && (by_user || live.cut_short));
             live.timeline_turn_ended(if closed {
                 beep_proto::node::agent::StopReason::Cancelled
             } else {
@@ -890,6 +888,14 @@ impl Actor {
                             continue;
                         }
                         Command::ParentGone => Command::Close { by_user: false },
+                        Command::CloseByUser => {
+                            self.live.send_if_modified(|live| {
+                                live.closed_by_user = true;
+                                live.cut_short = !live.at_rest() || live.works();
+                                false
+                            });
+                            Command::Close { by_user: false }
+                        }
                         Command::CloseAtRest
                             if !self.moving && watched::read_sent(&self.live, Live::at_rest) =>
                         {
@@ -901,9 +907,8 @@ impl Actor {
                         }
                         Command::CloseDone
                             if !self.moving
-                                && self.resumable
                                 && watched::read_sent(&self.live, |live| {
-                                    live.at_rest() && !live.works()
+                                    live.resumable && live.at_rest() && !live.works()
                                 }) =>
                         {
                             self.live.send_if_modified(|live| {
@@ -920,7 +925,10 @@ impl Actor {
                     };
 
                     if let Command::Close { by_user } = command {
-                        self.live.send_modify(|live| live.closing = by_user);
+                        self.live.send_modify(|live| {
+                            live.closing = by_user;
+                            live.closed_by_user |= by_user;
+                        });
                         let _ = done.send(Ok(()));
                         return Ok(End::Closed { by_user });
                     }
@@ -1471,7 +1479,10 @@ impl Actor {
             self.standing.clone()
         };
         let method = initialized.resume;
-        self.resumable = method.is_some();
+        self.live.send_if_modified(|live| {
+            live.resumable = method.is_some();
+            false
+        });
         self.recovery = initialized.resumes.then(|| Recovery {
             cwd: opening.cwd.clone(),
             mcp_servers: opening.mcp_servers.clone(),

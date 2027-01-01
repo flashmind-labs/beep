@@ -129,6 +129,8 @@ impl Rig {
             kinds: vec![top.clone(), kid.clone()],
             ..Parts::default()
         });
+        // No restart to wait for.
+        agents.reopen.reopened.send_replace(true);
         Self {
             dir,
             agents,
@@ -398,6 +400,7 @@ async fn a_resumed_session_goes_on_under_its_parent_in_its_mode() {
         fast: None,
         account: None,
         named: false,
+        closed_by_user: false,
     };
     let begin = rig
         .agents
@@ -488,14 +491,15 @@ async fn a_parents_node_says_which_remote_children_it_keeps() {
         &SessionId::from("k1"),
         &SessionId::default()
     ));
-    // One that ended is no longer kept.
+    // One marked ended that asks was opened again: it is kept.
     rig.agents.links.end_remote(&kid);
-    assert!(!rig.agents.family.keeps_child(
+    assert!(rig.agents.family.keeps_child(
         there,
         &name,
         &SessionId::from("k1"),
         &SessionId::default()
     ));
+    rig.agents.links.end_remote(&kid);
     // The parent's end stops its remote children, but not an independent one,
     // also as a restarted node reads it from its note.
     let independent = RemoteKid {

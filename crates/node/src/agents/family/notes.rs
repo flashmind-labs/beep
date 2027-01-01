@@ -126,14 +126,18 @@ impl Family {
             .links
             .remote_kids(parent)
             .into_iter()
-            .find(|kid| {
-                kid.machine == peer && !kid.ended && (kid.id == note.id || kid.id == note.key)
-            })
+            .find(|kid| kid.machine == peer && (kid.id == note.id || kid.id == note.key))
             .ok_or_else(|| format!("{} {}.", super::NO_AGENT, note.id))?;
         let session = self
             .sessions
             .get(parent)
             .ok_or_else(|| format!("There is no session {parent} here."))?;
+
+        // Marked ended here, yet it speaks: it was opened again.
+        if kid.ended {
+            self.links.revive_remote(&kid);
+        }
+
         let id = format!("{}@{}", kid.id, kid.name);
         deliver(&session, &self.links.waits, &id, note, None).await
     }
@@ -209,11 +213,12 @@ struct Closer {
 
 impl Closer {
     /// Closes `child` when its parent's node reopens it for a message, it
-    /// has nothing left to do and no child of its own is open, and tells the
-    /// parent here that it saw this. It stays open otherwise.
-    async fn close(&self, child: &Session, to: &To) {
+    /// has nothing left to do or running and no child of its own is open,
+    /// and tells the parent here that it saw this. True when it stays open
+    /// for now and is to be looked at again.
+    async fn close(&self, child: &Session, to: &To) -> bool {
         let Some(sessions) = self.sessions.upgrade() else {
-            return;
+            return false;
         };
 
         if !child
@@ -221,26 +226,33 @@ impl Closer {
             .parent
             .is_some_and(|link| link.reopens && !link.background)
         {
-            return;
+            return false;
         }
 
-        let Some(turns) = watched::read(&child.live, |live| {
-            (live.at_rest() && !live.works()).then_some(live.info.turns)
-        }) else {
-            return;
-        };
+        let (turns, resumable, works) = watched::read(&child.live, |live| {
+            (
+                live.info.turns,
+                live.resumable,
+                !live.at_rest() || live.works(),
+            )
+        });
+
+        if !resumable || watched::read(&child.live, |live| live.status() == Status::Ended) {
+            return false;
+        }
+
         let who = Who {
             machine: self.links.me(),
             session: child.link_name(),
         };
 
-        if children_count(&sessions, &self.links, &who) > 0 {
-            return;
-        }
-
-        // Refused when it took more work first, or cannot be resumed.
-        if child.order(Command::CloseDone).await.is_err() {
-            return;
+        // Refused by the session when it took more work first.
+        if works
+            || children_count(&sessions, &self.links, &who) > 0
+            || child.left_running().await
+            || child.order(Command::CloseDone).await.is_err()
+        {
+            return true;
         }
 
         // A parent that never saw the result still hears of the child.
@@ -259,6 +271,8 @@ impl Closer {
             };
             parent.see(vec![(child.id.clone(), ended)]).await;
         }
+
+        false
     }
 }
 
@@ -295,8 +309,10 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
                 () = sleep_until(close_at.unwrap_or_else(Instant::now)), if close_at.is_some() => {
                     close_at = None;
 
-                    if let Some(child) = session.upgrade() {
-                        closer.close(&child, &to).await;
+                    if let Some(child) = session.upgrade()
+                        && closer.close(&child, &to).await
+                    {
+                        close_at = Some(Instant::now() + closer.after);
                     }
 
                     continue;

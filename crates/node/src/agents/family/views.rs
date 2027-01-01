@@ -169,6 +169,14 @@ pub(super) fn hear(sessions: &[SessionInfo], kids: &[RemoteKid], views: &Views) 
             .find(|row| row.id == kid.id)
             .or_else(|| sessions.iter().find(|row| Some(&row.id) == listed.as_ref()));
         let Some(row) = row else {
+            // One its machine lists no more, such as a child that stayed
+            // closed over a restart: only reading it says how it stands.
+            heard.push(Heard {
+                kid: kid.clone(),
+                changed: false,
+                settled: true,
+                ended: true,
+            });
             continue;
         };
         let mut view = ChildView::of(row, &kid.id).named(&kid.name);

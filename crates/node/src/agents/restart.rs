@@ -342,6 +342,7 @@ impl Reopen {
                 fast: live.fast,
                 account: info.account.clone(),
                 named: live.named,
+                closed_by_user: live.closed_by_user,
             })
         })
     }
@@ -859,39 +860,43 @@ impl Starter {
         id: &SessionId,
         text: &str,
     ) -> Option<Result<(), String>> {
+        let refused = || {
+            Some(Err(format!(
+                "The user closed {id}: only they can open it again."
+            )))
+        };
         let (agent, id) = match self.sessions.child_of(who, id) {
             Ok(child) => {
                 let reopens = child.info().parent.is_some_and(|link| link.reopens);
                 let (ended, by_user) = watched::read(&child.live, |live| {
-                    (live.status() == Status::Ended, live.stopped_by_user)
+                    (live.status() == Status::Ended, live.closed_by_user)
                 });
 
-                if !reopens {
-                    return Some(Family::tell_child(&child, text.to_owned()).await);
-                }
-
-                if !ended {
+                if !reopens || !ended {
                     let sent = Family::tell_child(&child, text.to_owned()).await;
 
-                    // One that just accepted to close refuses: it ends next.
-                    if sent.is_ok() || !watched::read(&child.live, |live| live.closing_done) {
+                    // One that just accepted to close refuses: it opens again.
+                    if sent.is_ok()
+                        || !reopens
+                        || !watched::read(&child.live, |live| live.closing_done)
+                    {
                         return Some(sent);
                     }
-
-                    let mut live = child.live.clone();
-                    // An error means the task is gone, which also ends the wait.
-                    let _ =
-                        watched::wait_for(&mut live, |live| live.status() == Status::Ended).await;
                 } else if by_user {
-                    return Some(Err(format!(
-                        "The user closed {id}: only they can open it again."
-                    )));
+                    return refused();
                 }
 
                 (child.agent.clone(), child.link_name())
             }
             Err(_) => {
+                // One about to come back after a restart is not yet closed.
+                self.reopen.until_reopened().await;
                 let saved = self.reopen.saved_child(who, id)?;
+
+                if saved.closed_by_user {
+                    return refused();
+                }
+
                 (saved.info.agent, saved.info.id)
             }
         };
@@ -900,6 +905,35 @@ impl Starter {
             Ok(child) => Family::tell_child(&child, text.to_owned()).await,
             Err(e) => Err(e),
         })
+    }
+
+    /// Opens the child `id` here again when it closed by itself, so that a
+    /// message from a sibling or a teammate reaches it.
+    pub(crate) async fn reopen_closed(&self, id: &SessionId) -> Result<(), String> {
+        match self.sessions.get(id) {
+            Some(session) => {
+                if !watched::read(&session.live, |live| live.closing_done) {
+                    return Ok(());
+                }
+            }
+            None => self.reopen.until_reopened().await,
+        }
+
+        let closed = self.reopen.saved(id).filter(|saved| {
+            let info = &saved.info;
+
+            !saved.closed_by_user
+                && !info.reviewer
+                && info.parent.as_ref().is_some_and(|link| link.reopens)
+        });
+
+        match closed {
+            Some(saved) => self
+                .open_for_message(&saved.info.agent, &saved.info.id, None)
+                .await
+                .map(drop),
+            None => Ok(()),
+        }
     }
 
     /// Session `id` of `agent`, opened again first when it ended or is not
@@ -915,10 +949,21 @@ impl Starter {
             .get(id)
             .filter(|session| session.agent == agent);
 
-        if let Some(session) = found
-            && !matches!(session.info().state.status, Status::Ended)
-        {
-            return Ok(session);
+        if let Some(session) = found {
+            let (ended, closing) = watched::read(&session.live, |live| {
+                (live.status() == Status::Ended, live.closing_done)
+            });
+
+            if !ended && !closing {
+                return Ok(session);
+            }
+
+            // One that accepted to close ends before it opens again. An
+            // error means its task is gone, which also ends the wait.
+            if closing {
+                let mut live = session.live.clone();
+                let _ = watched::wait_for(&mut live, |live| live.status() == Status::Ended).await;
+            }
         }
 
         let kind = self.catalog.kind_or_refusal(agent)?;

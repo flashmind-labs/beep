@@ -53,6 +53,9 @@ pub(crate) struct SavedSession {
     /// Its parent gave its title, which its agent's own names leave alone.
     #[serde(default)]
     pub(crate) named: bool,
+    /// The user closed it, so its parent may not open it again.
+    #[serde(default)]
+    pub(crate) closed_by_user: bool,
 }
 
 impl SavedSession {
@@ -64,6 +67,7 @@ impl SavedSession {
             fast,
             account,
             named,
+            closed_by_user: _,
         } = self;
         Begin {
             resume: Some(id),

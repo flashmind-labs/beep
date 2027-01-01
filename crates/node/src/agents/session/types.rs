@@ -119,6 +119,9 @@ pub(in crate::agents) enum Command {
     /// Closes a child whose work is done: as `CloseAtRest`, but also refused
     /// while a background command runs or when its agent cannot resume it.
     CloseDone,
+    /// The user's close from an app: a `Close` that keeps the attachments,
+    /// noted so that its parent cannot open it again.
+    CloseByUser,
     /// Notes what it now saw of relatives, by each one's `id` here.
     Saw(Vec<(SessionId, Mark)>),
     /// Sets whether the user's message began the turn that runs or ran last.

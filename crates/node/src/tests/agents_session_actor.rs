@@ -20,7 +20,6 @@ fn actor() -> Actor {
         acp_session: Some(SessionId::new("session-test")),
         banner: None,
         replays: false,
-        resumable: false,
         reading_cost: false,
         offers: Offers {
             takes_images: Some(false),

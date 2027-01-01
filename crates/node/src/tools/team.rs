@@ -482,11 +482,17 @@ async fn handed_here(
         delivery,
         text,
     } = handed;
-    let session = agents
-        .family
-        .teammates_session(&session_of(&card))
+    let id = session_of(&card);
+    let running = agents.family.teammates_session(&id).map(|s| s.info().cwd);
+    // An answer also reaches a child that closed by itself.
+    let closed = || {
+        let saved = agents.reopen.saved(&id)?;
+        (delivery == Delivery::Reply).then_some(saved.info.cwd)
+    };
+    let folder = running
+        .or_else(closed)
+        .map(PathBuf::from)
         .ok_or_else(|| format!("{card} no longer runs"))?;
-    let folder = PathBuf::from(session.info().cwd);
     let repo = link.home(|home| home.team_of(&folder));
     let team = repo.and_then(|repo| {
         let asks = link.with(|rosters| rosters.get(&repo).map(|record| record.asks))?;
@@ -504,6 +510,10 @@ async fn handed_here(
 
 /// Puts `text` into the session on the card `card`, which runs here.
 async fn here(agents: &Agents, card: &str, delivery: Delivery, text: String) -> Result<(), String> {
+    if delivery == Delivery::Reply {
+        agents.starter.reopen_closed(&session_of(card)).await?;
+    }
+
     agents
         .family
         .deliver_from_teammate(&session_of(card), card, delivery, text)

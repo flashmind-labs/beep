@@ -242,6 +242,7 @@ fn a_new_note_reads_as_an_old_node_keeps_it() {
         fast: None,
         account: None,
         named: false,
+        closed_by_user: false,
     };
     Reopen::new(Vec::new(), Vec::new(), vec![saved])
         .save(dir.path())
