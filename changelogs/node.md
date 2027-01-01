@@ -2,6 +2,20 @@
 
 Earlier releases predate this changelog.
 
+## [0.9.30] - 2027-01-01
+
+### Added
+
+- Node: keeps the turns of agent-started sessions for the Agents view.
+- Beep has a `swarm` skill: ask a chat for a team of agents and it leads them in roles, then gives you one report.
+
+### Fixed
+
+- omp chats no longer show Beep's instructions as your message, and long first messages keep your words. omp now gets the instructions in its system prompt.
+- Node: agents started by another agent no longer show as separate chats in project history.
+- Node: an agent started in another project keeps running after the chat that started it closes, then lists as a normal chat in that project.
+- Node: finished subagents are kept under the chat that started them.
+
 ## [0.9.29] - 2026-12-31
 
 ### Added

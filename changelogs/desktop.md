@@ -7,6 +7,25 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.46] - 2027-01-01
+
+### Added
+
+- Desktop: a chat that started agents has an Agents view, with a lane for each agent, their messages to each other, tokens used and a box to message one.
+
+### Fixed
+
+- Desktop: moving an Antigravity session to another machine no longer fails with "agy sessions cannot move between machines yet".
+- Desktop and web: agents started by another agent no longer show as separate chats in project history, and show in the parent chat's Subagents tab.
+- Desktop and web: a finished subagent stays in the parent chat's Subagents tab, also after its machine restarts.
+- Desktop and web: a subagent that works in another project shows that project's name and stays as a normal chat when its parent chat is closed.
+- The item list in agent replies no longer cuts off titles.
+- The time and Copy button no longer cover the first line of a long reply that has a section list on desktop.
+
+### Performance
+
+- Desktop: Opening and leaving conversations no longer stalls on a card-to-header view transition or slides the sidebar across the page change.
+
 ## [0.11.45] - 2026-12-31
 
 ### Added

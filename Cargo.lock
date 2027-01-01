@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "beep-desktop"
-version = "0.11.45"
+version = "0.11.46"
 dependencies = [
  "anyhow",
  "arboard",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "beep-node"
-version = "0.9.29"
+version = "0.9.30"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "beep-web"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "argon2",
