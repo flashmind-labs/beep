@@ -9,6 +9,7 @@ import { openOf, where } from "../../stores/agents/conversation-state.ts";
 import { AGENT_ACTIVE } from "../../stores/agents/sessionmenu-state.ts";
 import { parseTool } from "../../stores/agents/agentlog.ts";
 import { entryTimes, foldTurn, heading, progressSummary, splitTurns, turnCounts, turnMark, type Turn } from "./agentturns.ts";
+import { cleanTurnError } from "./turnrows.ts";
 import { openAt, openedChanged, opening } from "../../stores/agents/opened-state.ts";
 import { Pending } from "./subagents-view.tsx";
 import type { replyToQuestion, sendOnce } from "../../stores/agents/agentsend.ts";
@@ -215,7 +216,7 @@ export function SessionTabView({ session, hidden, close, links }: { session: Spl
         }
       })}</div></OpenUiActionsProvider>}
       {question && <SplitQuestion question={question} busy={answering === question.id} answer={reply => { void answer(question, reply); }} />}
-      {page?.error && <div className="derr">{page.error}</div>}
+      {page?.error && <div className="derr">{cleanTurnError(page.error)}</div>}
     </div>
     {sendErr && <div className="derr agsplit-err">{sendErr}</div>}
     {writable && <form className="dinput small agsplit-field" onSubmit={event => { void submit(event); }}>

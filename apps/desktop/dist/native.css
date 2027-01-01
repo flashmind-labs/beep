@@ -188,7 +188,7 @@ body:not(.mobile) .agphead { border-bottom: 0 }
 body:not(.mobile) button.pv-row + button.pv-row, body:not(.mobile) .agpacts { border-top: 0 }
 /* The log is one 900px column on the left, lined up with the message field; wide tables and code run on to the pane's edge. */
 body:not(.mobile) .dagmain { gap: 14px; padding-top: 10px; --agcol: 900px }
-body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr) { max-width: var(--agcol); margin-inline: 0 }
+body:not(.mobile) .dagmain > :is(.dcoderlog, .dcoder, .dmuted, .derr, .derrcard, [data-log-part="error"]) { max-width: var(--agcol); margin-inline: 0 }
 body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > table:not(.oui-table) { width: max-content; max-width: 100cqw }
 body:not(.mobile) #agbody .dcoderen.agent.md > .reply-body > pre.dcode, body:not(.mobile) #agbody .dcoderen.agent.md .oui-table-wrap { width: fit-content; min-width: 100%; max-width: 100cqw }
 body:not(.mobile) #agbody .oui-table { width: max-content; min-width: 100% }

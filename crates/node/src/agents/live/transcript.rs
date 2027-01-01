@@ -4,8 +4,8 @@ use super::{
     Live, TurnTokens,
     content::{cut, detail},
     limits::{
-        CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, KEPT_BYTES, KEPT_ENTRIES, MAX_ENTRY, TAIL_BYTES,
-        TAIL_ENTRIES, keeps_history,
+        CLAUDE_RATE_LIMIT, CODEX_RATE_LIMIT, KEPT_BYTES, KEPT_ENTRIES, MAX_ENTRY, MAX_LAST_MESSAGE,
+        TAIL_BYTES, TAIL_ENTRIES, keeps_history,
     },
     tools::CodexChild,
 };
@@ -570,6 +570,39 @@ impl Live {
         }
         let last = self.transcript.back()?;
         (last.kind == EntryKind::Agent).then_some(last.text.as_str())
+    }
+
+    /// Drops a trailing agent entry from this turn (`>= from`) when an ACP v1
+    /// adapter echoed the turn's terminal `error` as a message chunk before
+    /// failing `session/prompt`.
+    pub(crate) fn drop_echoed_error(&mut self, from: u64, error: &str) {
+        let wanted = error.trim();
+        if wanted.is_empty() {
+            return;
+        }
+        let Some(last_index) = self.next_entry().checked_sub(1) else {
+            return;
+        };
+        if last_index < from {
+            return;
+        }
+        if !self
+            .transcript
+            .back()
+            .is_some_and(|entry| entry.kind == EntryKind::Agent && entry.text.trim() == wanted)
+        {
+            return;
+        }
+
+        self.transcript.pop_back();
+        self.in_message = false;
+        self.info.last_message = self
+            .transcript
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == EntryKind::Agent)
+            .map(|entry| cut(&entry.text, MAX_LAST_MESSAGE))
+            .unwrap_or_default();
     }
 
     /// Prepares the transcript for a retry attempt of the running turn without

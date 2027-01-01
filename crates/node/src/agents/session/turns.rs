@@ -250,8 +250,9 @@ impl Actor {
                     {
                         self.backlog.push_front_steer(steer.prompt);
                         if !waiting {
+                            let reason = acp::error_message(&e);
                             self.note(&format!(
-                                "The agent could not inject the message: {e}; it will go as the next prompt"
+                                "The agent could not inject the message: {reason}; it will go as the next prompt"
                             ));
                         }
                     }
@@ -295,7 +296,8 @@ impl Actor {
                 (
                     StopReason::Failed,
                     Some(format!(
-                        "{e}; the agent lost this session, reopen it to continue"
+                        "{}; the agent lost this session, reopen it to continue",
+                        acp::error_message(&e)
                     )),
                 )
             }
@@ -315,9 +317,16 @@ impl Actor {
                         return Ok(());
                     }
                 }
-                (StopReason::Failed, Some(e.to_string()))
+                log::debug!("{} turn failed: {e}", self.agent);
+                (StopReason::Failed, Some(acp::error_message(&e)))
             }
         };
+        if stop == StopReason::Failed
+            && let Some(error) = &error
+        {
+            self.live
+                .send_modify(|live| live.drop_echoed_error(turn.output_from, error));
+        }
         self.turn_done(cx, stop, error, turn.by_user);
         Ok(())
     }
@@ -543,7 +552,8 @@ impl Actor {
             Ok(acp::SteeringOutcome::Injected) => {}
             Err(e) if steer.shown => {
                 self.note(&format!(
-                    "The agent echoed the steer but its delivery reply failed: {e}"
+                    "The agent echoed the steer but its delivery reply failed: {}",
+                    acp::error_message(&e)
                 ));
             }
             // Taken back, so it is not sent again, but an adapter that failed
@@ -569,7 +579,10 @@ impl Actor {
                 return Ok(());
             }
             Ok(acp::SteeringOutcome::Failed) | Err(_) => {
-                let reason = outcome.err().map(|e| format!(": {e}")).unwrap_or_default();
+                let reason = outcome
+                    .err()
+                    .map(|e| format!(": {}", acp::error_message(&e)))
+                    .unwrap_or_default();
                 self.note(&format!(
                     "The agent could not inject the message{reason}; it will go as the next prompt"
                 ));
@@ -897,7 +910,10 @@ impl Actor {
                 log::warn!("the agent did not compact: {e}");
                 Some((
                     EntryKind::Other,
-                    format!("[compacting the conversation failed: {e}]"),
+                    format!(
+                        "[compacting the conversation failed: {}]",
+                        acp::error_message(&e)
+                    ),
                 ))
             }
         };

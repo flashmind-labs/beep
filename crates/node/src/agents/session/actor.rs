@@ -1230,7 +1230,8 @@ impl Actor {
                         cx,
                         StopReason::Failed,
                         Some(format!(
-                            "the agent lost this session and could not resume it: {e}; reopen the session to continue"
+                            "the agent lost this session and could not resume it: {}; reopen the session to continue",
+                            acp::error_message(&e)
                         )),
                         false,
                     );
@@ -1265,7 +1266,10 @@ impl Actor {
                     }
                     self.note(&format!("Switched to {what} from the next turn"));
                 }
-                Err(e) => self.note(&format!("Could not switch to {what}: {e}")),
+                Err(e) => self.note(&format!(
+                    "Could not switch to {what}: {}",
+                    acp::error_message(&e)
+                )),
             },
             Reply::FastSet {
                 fast,
@@ -1274,7 +1278,10 @@ impl Actor {
             } => {
                 match result {
                     Ok(()) => self.live.send_modify(|live| live.fast = Some(fast)),
-                    Err(e) => self.note(&format!("Could not set fast mode: {e}")),
+                    Err(e) => self.note(&format!(
+                        "Could not set fast mode: {}",
+                        acp::error_message(&e)
+                    )),
                 }
                 self.unprompted(cx, opening);
             }
@@ -1289,9 +1296,10 @@ impl Actor {
 
                 if let Err(e) = result {
                     self.note(&format!(
-                        "{} could not be set to think at {}, so it thinks at its own level: {e}",
+                        "{} could not be set to think at {}, so it thinks at its own level: {}",
                         agent_title(&self.agent),
-                        effort.as_ref()
+                        effort.as_ref(),
+                        acp::error_message(&e)
                     ));
                 }
 
@@ -1303,7 +1311,8 @@ impl Actor {
                 ..
             } => {
                 return Ok(Some(End::Failed(format!(
-                    "the agent could not switch to {model}: {e}"
+                    "the agent could not switch to {model}: {}",
+                    acp::error_message(&e)
                 ))));
             }
             Reply::FirstMode { mode, result } => {
@@ -1317,7 +1326,10 @@ impl Actor {
             }
             Reply::ModeSet { was, result } => {
                 if let Err(e) = result {
-                    self.note(&format!("Could not switch mode: {e}"));
+                    self.note(&format!(
+                        "Could not switch mode: {}",
+                        acp::error_message(&e)
+                    ));
 
                     if let Some(was) = was {
                         self.mode_is(cx, was);
@@ -1329,7 +1341,10 @@ impl Actor {
                     self.note(&format!("The agent did not stop the task {task}"));
                 }
                 Ok(_) => {}
-                Err(e) => self.note(&format!("Could not stop the task {task}: {e}")),
+                Err(e) => self.note(&format!(
+                    "Could not stop the task {task}: {}",
+                    acp::error_message(&e)
+                )),
             },
             Reply::Resumed(_, Err(e), mut opening) => {
                 if self.agent == "agy"
@@ -1339,7 +1354,8 @@ impl Actor {
                     return Ok(self.fallback_agy_import(cx, &e.to_string(), import, opening));
                 }
                 return Ok(Some(End::Failed(format!(
-                    "the agent could not resume the session: {e}"
+                    "the agent could not resume the session: {}",
+                    acp::error_message(&e)
                 ))));
             }
             Reply::Authenticated(result, initialized, opening) => {
@@ -1353,7 +1369,10 @@ impl Actor {
                 }
             }
             Reply::Initialized(Err(e), _) | Reply::NewSession(Err(e), _) => {
-                return Ok(Some(End::Failed(format!("the agent did not start: {e}"))));
+                return Ok(Some(End::Failed(format!(
+                    "the agent did not start: {}",
+                    acp::error_message(&e)
+                ))));
             }
             Reply::Prompt { request, result } => self.prompt_replied(cx, request, result)?,
             Reply::Steered(result) => self.steered(cx, result)?,
@@ -1460,7 +1479,12 @@ impl Actor {
                 opening.subagents,
             ) {
                 Ok(request) => self.send(cx, request, |result| Reply::NewSession(result, opening)),
-                Err(e) => return Some(End::Failed(format!("the agent did not start: {e}"))),
+                Err(e) => {
+                    return Some(End::Failed(format!(
+                        "the agent did not start: {}",
+                        acp::error_message(&e)
+                    )));
+                }
             }
 
             return None;
@@ -1521,7 +1545,8 @@ impl Actor {
             }),
             Err(e) => {
                 return Some(End::Failed(format!(
-                    "the agent could not resume the session: {e}"
+                    "the agent could not resume the session: {}",
+                    acp::error_message(&e)
                 )));
             }
         }
@@ -1568,7 +1593,10 @@ impl Actor {
                 self.send(cx, request, |result| Reply::NewSession(result, opening));
                 None
             }
-            Err(e) => Some(End::Failed(format!("the agent did not start: {e}"))),
+            Err(e) => Some(End::Failed(format!(
+                "the agent did not start: {}",
+                acp::error_message(&e)
+            ))),
         }
     }
 
@@ -1696,7 +1724,8 @@ impl Actor {
                 None
             }
             Err(e) => Some(End::Failed(format!(
-                "the agent could not switch to {model}: {e}"
+                "the agent could not switch to {model}: {}",
+                acp::error_message(&e)
             ))),
         }
     }

@@ -442,8 +442,12 @@ impl Bridge {
                 }
 
                 // Text that never streamed, such as a local command's output,
-                // shows from the message itself.
+                // shows from the message itself; synthetic API error frames
+                // report on the terminal `result` instead.
+                let synthetic_error = frame["message"]["model"] == "<synthetic>"
+                    && (!frame["error"].is_null() || frame["isApiErrorMessage"] == true);
                 let unstreamed = frame["type"] == "assistant"
+                    && !synthetic_error
                     && frame["message"]["id"]
                         .as_str()
                         .is_none_or(|id| !session.streamed.contains(id));

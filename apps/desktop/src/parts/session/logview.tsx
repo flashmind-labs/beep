@@ -26,7 +26,7 @@ import { getItem, onStorageChange, setItem } from "../../ui/storage.ts";
 import { connectingNote } from "../../stores/agents/reconnect-state.ts";
 import type { Loading } from "../../stores/agents/opened-state.ts";
 import { fillLog, pinEnd, type Unit, type TranscriptRow } from "./logwindow.tsx";
-import { answerHtml, blockedReply } from "./turnrows.ts";
+import { answerHtml, blockedReply, cleanTurnError } from "./turnrows.ts";
 import { stepMark, tickClocks, turnHeading } from "./turn-heading-view.tsx";
 import { type AgentEntry, type AgentPage, AG, openModes, openTasks, openOf, agentPics, agentThumbs, AGENT_ACTIVE, AGENT_MAX_IMAGES } from "../../stores/agents/agents-state.ts";
 import { sessionRuns } from "../../stores/agents/running-state.ts";
@@ -131,11 +131,12 @@ export function drawAgentBody(keep?: string, polled = false, older: boolean | "p
     : AG.note ? { text: AG.note, tone: "error" }
     : !AG.sig && p.entries.length ? { text: connectingNote(s.machine_name || "the machine"), tone: "connecting" } : null;
   const retry = !!(AG.readError && AG.note === AG.readError && !AG.link.lost && AG.note !== "gone");
+  const turnError = p.error ? cleanTurnError(p.error) : null;
   const shell = { why, starting: s.status === "starting", log: !!units, partial: !!units && olderBefore(p, AG.older.stop) !== null,
     question: question ? { ...question, options: question.options.map(option => ({ ...option })) } : null,
     questionKey: question ? questionKey(question, openOf(s)) : null,
     answering: !!question && question.id === AG.answering,
-    error: p.error, external: s.external, switchModel: !!p.error && (canSwitchModel(s) || canContinueWith(s)), note, retry,
+    error: turnError, external: s.external, switchModel: !!turnError && (canSwitchModel(s) || canContinueWith(s)), note, retry,
     onAction: !s.external && AG.note !== "gone" ? sendPrompt : null };
   const shown = showLog(b, shell, units, polled, scroll === "bottom");
   if (older !== "page") {
@@ -1235,7 +1236,8 @@ const subCall = (en: AgentEntry) => toolRead(en)?.sub ?? false;
 /// last whose entries stayed keeps the rows it had.
 function turnUnits(p: AgentPage, news: boolean): Unit[] {
   const s = p.session, subagents = liveSubagents(p);
-  const active = AGENT_ACTIVE.has(s.status) || sessionRuns({ status: s.status, subagents });
+  const turnError = p.error ? cleanTurnError(p.error) : null;
+  const active = AGENT_ACTIVE.has(s.status) || (!turnError && sessionRuns({ status: s.status, subagents }));
   const sessionId = AG.open?.session ?? s.id;
   newestStep = null;
   thinking = false;
@@ -1246,6 +1248,12 @@ function turnUnits(p: AgentPage, news: boolean): Unit[] {
   const mlog = manager ? managerLog(p, turns, sessionId) : null;
   const rows = (at: number) => entryRows(p.entries[at - p.earlier], at);
   const entry = (at: number) => p.entries[at - p.earlier];
+  if (turnError && lastTurn?.answer.length) {
+    const echoed = lastTurn.answer.at(-1);
+    if (echoed !== undefined && entry(echoed).kind === "agent" && entry(echoed).text.trim() === turnError) {
+      lastTurn.answer = lastTurn.answer.slice(0, -1);
+    }
+  }
   const said = (at: number) => { const en = entry(at); return en.kind === "user" && en.text.trim() ? en.text.trim() : null; };
   const prompt = (t: Turn) => t.user == null ? null : said(t.user);
   // By its place: a message sent again leaves its turn, and what the reader opened stays.

@@ -1272,3 +1272,67 @@ done
     assert_eq!(requests[1]["params"]["methodId"], "cached_token");
     assert_eq!(requests[2]["method"], "session/new");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_prompt_strips_json_error_data_and_echoed_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let log = dir.join("sent.jsonl");
+    let limit = "You have hit your 5-hour limit · resets 4:40pm (UTC)";
+    let body = format!(
+        r#"
+handshake "$1"
+read -r line; log "$1"
+echo '{UPDATE}{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"First answer."}}}}}}}}'
+reply '{{"stopReason":"end_turn"}}'
+read -r line; log "$1"
+prompt=$(id)
+echo '{UPDATE}{{"sessionUpdate":"agent_message_chunk","messageId":"syn1","content":{{"type":"text","text":"{limit}"}}}}}}}}'
+printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32003,"message":"{limit}","data":{{"poolId":"plan","meterId":"five_hour","errorKind":"rate_limit"}}}}}}\n' "$prompt"
+read -r line; log "$1"
+prompt=$(id)
+printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32603,"message":"Internal error","data":{{"details":"Upstream gateway reset"}}}}}}\n' "$prompt"
+cat > /dev/null
+"#
+    );
+    let kind = script("fake", &body, &log);
+    let session = Session::start(start_on(&kind, dir, None)).unwrap();
+    until(&session, |live| live.info.turns == 1).await;
+
+    session
+        .order(Command::Prompt("again".to_owned().into()))
+        .await
+        .unwrap();
+    until(&session, |live| live.info.turns == 2).await;
+
+    let info = session.info();
+    assert_eq!(info.state.error.as_deref(), Some(limit));
+    assert_eq!(info.last_message, "First answer.");
+    let (entries, _) = watched::read(&session.live, |live| {
+        live.transcript_before(usize::MAX, None)
+    });
+    let summary: Vec<(EntryKind, &str)> = entries
+        .iter()
+        .map(|entry| (entry.kind, entry.text.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (EntryKind::User, "go"),
+            (EntryKind::Agent, "First answer."),
+            (EntryKind::User, "again"),
+        ]
+    );
+
+    session
+        .order(Command::Prompt("third".to_owned().into()))
+        .await
+        .unwrap();
+    until(&session, |live| live.info.turns == 3).await;
+    assert_eq!(
+        session.info().state.error.as_deref(),
+        Some("Upstream gateway reset")
+    );
+    session.close().await;
+}

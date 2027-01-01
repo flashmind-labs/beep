@@ -55,6 +55,7 @@ echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2
 echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Tea it is."}},"parent_tool_use_id":null}'
 echo '{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"Tea it is."}]},"parent_tool_use_id":null}'
 echo '{"type":"assistant","message":{"id":"local","role":"assistant","content":[{"type":"text","text":"Usage: fine."}]},"parent_tool_use_id":null}'
+echo '{"type":"assistant","error":"rate_limit","message":{"id":"err1","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Rate limit banner."}]},"parent_tool_use_id":null}'
 echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1800000000,"status":"allowed"}}}}'
 echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"Tea it is.","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":90},"modelUsage":{"model-a":{"contextWindow":200000}}}'
 cat > /dev/null

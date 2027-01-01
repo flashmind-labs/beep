@@ -9,9 +9,61 @@ export const answerHtml = (html: string) => html.replace(/<pre(\s[^>]*)?>/g, (_m
   .replace(/<\/blockquote>/g, () => `</blockquote><button type="button" class="dcopy dquote-copy" data-copy aria-label="Copy quote" title="Copy quote">${COPY_ICON}</button>`);
 
 const BLOCKED_MESSAGE = "This request was blocked by our safety systems.";
+const GENERIC_ACP_ERRORS = new Set(["Internal error", "Invalid params", "Invalid request", "Unknown error"]);
 
 export function conversationBlocked(error: string): boolean {
   return error.includes(BLOCKED_MESSAGE) || /\b(?:misalignment_policy_violation|cyber_policy)\b/.test(error);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonErrorText(value: Record<string, unknown>): string | null {
+  for (const key of ["message", "details", "detail", "reason"]) {
+    const field = value[key];
+    if (typeof field === "string" && field.trim()) return field.trim();
+  }
+  const nested = value.error;
+  if (typeof nested === "string" && nested.trim()) return nested.trim();
+  if (isPlainObject(nested) && typeof nested.message === "string" && nested.message.trim()) {
+    return nested.message.trim();
+  }
+  return null;
+}
+
+/// Strips raw JSON `data` appended by `agent_client_protocol::Error` Display formatting.
+export function cleanTurnError(error: string): string {
+  const trimmed = error.trim();
+  if (trimmed.endsWith("}")) {
+    for (let at = trimmed.indexOf(": {"); at >= 0; at = trimmed.indexOf(": {", at + 3)) {
+      const prefix = trimmed.slice(0, at).trim();
+      if (!prefix) continue;
+      try {
+        const parsed: unknown = JSON.parse(trimmed.slice(at + 2));
+        if (!isPlainObject(parsed)) continue;
+        const detail = jsonErrorText(parsed);
+        return GENERIC_ACP_ERRORS.has(prefix) && detail ? detail : prefix;
+      } catch {
+        // Keep scanning for a later JSON boundary.
+      }
+    }
+  }
+  if (trimmed.endsWith('"')) {
+    const at = trimmed.indexOf(': "');
+    if (at > 0) {
+      const prefix = trimmed.slice(0, at).trim();
+      try {
+        const parsed: unknown = JSON.parse(trimmed.slice(at + 2));
+        if (typeof parsed === "string" && parsed.trim()) {
+          return GENERIC_ACP_ERRORS.has(prefix) ? parsed.trim() : `${prefix}: ${parsed.trim()}`;
+        }
+      } catch {
+        // Keep the original string when suffix is not a JSON string literal.
+      }
+    }
+  }
+  return trimmed;
 }
 
 /// Some adapters append a provider error to the last assistant chunk. Split

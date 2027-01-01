@@ -603,3 +603,42 @@ pub(in crate::agents) fn wire_name(value: &impl Serialize) -> String {
         _ => String::new(),
     }
 }
+
+/// The user-facing text of an ACP error, without `Display`'s pretty-printed JSON `data`.
+pub(in crate::agents) fn error_message(error: &Error) -> String {
+    let message = error.message.trim();
+    let generic = message.is_empty()
+        || matches!(
+            message,
+            "Internal error" | "Invalid params" | "Invalid request" | "Unknown error"
+        );
+    let detail = error.data.as_ref().and_then(error_data_text);
+
+    match (generic, detail) {
+        (true, Some(detail)) => detail.to_owned(),
+        (false, Some(detail))
+            if matches!(error.data, Some(Value::String(_))) && !message.contains(detail) =>
+        {
+            format!("{message}: {detail}")
+        }
+        (false, _) => message.to_owned(),
+        (true, None) if !message.is_empty() => message.to_owned(),
+        (true, None) => i32::from(error.code).to_string(),
+    }
+}
+
+fn error_data_text(data: &Value) -> Option<&str> {
+    match data {
+        Value::String(text) => Some(text.trim()).filter(|text| !text.is_empty()),
+        Value::Object(map) => ["message", "details", "detail", "reason"]
+            .into_iter()
+            .find_map(|key| map.get(key).and_then(Value::as_str))
+            .or_else(|| {
+                let err = map.get("error")?;
+                err.as_str().or_else(|| err.get("message")?.as_str())
+            })
+            .map(str::trim)
+            .filter(|text| !text.is_empty()),
+        _ => None,
+    }
+}

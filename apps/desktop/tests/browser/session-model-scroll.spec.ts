@@ -88,13 +88,31 @@ test("a resumed session takes the model sent with the message, the pick the app 
 });
 
 test("a failed turn runs its prompt again on the model picked from its error", async ({ page }) => {
-  const idle = { ...session, agent: "claude", status: "idle", external: false };
-  const entries = [{ kind: "user", text: "<beep-context>\nContext\n</beep-context>\nCheck the alerts" }];
+  const idle = { ...session, agent: "claude", status: "idle", external: false, subagents: 2 };
+  const limit = "You've hit your 5-hour limit · resets 4:40pm (UTC)";
+  const prompt = { kind: "user", text: "<beep-context>\nContext\n</beep-context>\nCheck the alerts" };
+  const entries = [prompt, { kind: "agent", text: limit }];
+  const rawError = `${limit}: {\n  "poolId": "plan",\n  "meterId": "five_hour",\n  "errorKind": "rate_limit"\n}`;
   await openDesktop(page, false, {
-    agent_view: { ...view(idle), entries, error: "No endpoints found for this model" }, agent_steer: [],
+    agent_view: { ...view(idle), entries, error: rawError }, agent_steer: [],
     agent_models: { pick: "listed", current: null, models: [{ id: "test-model", name: "Test model", description: null }] },
   });
   await page.evaluate(agent => window.__navigation.open({ agent: { ...agent, kind: "agent" } }), idle);
+  const card = page.locator("#agbody .derrcard");
+  await expect(card.locator("> b")).toHaveText("The turn did not finish");
+  await expect(card.locator("> span")).toHaveText(limit);
+  await expect(page.locator("#agbody .dcoderen.agent")).toHaveCount(0);
+  await expect(page.locator("#agbody .dlive")).toHaveCount(0);
+
+  const [promptBox, cardBox] = await Promise.all([
+    page.locator("#agbody .dcoderen.user").boundingBox(),
+    card.boundingBox(),
+  ]);
+  expect(promptBox).not.toBeNull();
+  expect(cardBox).not.toBeNull();
+  expect(Math.round(cardBox?.x ?? -1)).toBe(Math.round(promptBox?.x ?? -2));
+  expect(Math.round(cardBox?.width ?? -1)).toBe(Math.round(promptBox?.width ?? -2));
+
   await page.getByRole("button", { name: "Retry with another model" }).click();
   await page.locator('[data-agmo="test-model"]').click();
 
@@ -105,7 +123,7 @@ test("a failed turn runs its prompt again on the model picked from its error", a
   ]);
 
   // The prompt shows once, where it ran. One the agent answered, or sent again by hand, shows each time.
-  const ran = [...entries, { kind: "other", text: "Switched to test-model from the next turn" }, { kind: "user", text: "Check the alerts" },
+  const ran = [prompt, { kind: "other", text: "Switched to test-model from the next turn" }, { kind: "user", text: "Check the alerts" },
     { kind: "agent", text: "No alerts." }, { kind: "user", text: "Check the alerts" }, { kind: "user", text: "Check the alerts" }];
   await page.evaluate(({ agent, next }) => {
     window.__navigation.respond("agent_view", next);

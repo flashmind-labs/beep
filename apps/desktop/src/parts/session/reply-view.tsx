@@ -1,7 +1,7 @@
 // The said rows of a coding agent's log: the user's prompt, the agent's
 // reply and what came with a prompt (Beep's context, another session's
 // message, a child's reply). Their bodies are sanitized Markdown HTML.
-import { conversationBlocked } from "./turnrows.ts";
+import { cleanTurnError, conversationBlocked } from "./turnrows.ts";
 import { memo, useRef, type MouseEvent, type RefObject } from "react";
 import { onPhone } from "../../ui/platform.ts";
 import { HarnessIcon, Icon } from "../../ui/icons.tsx";
@@ -64,7 +64,8 @@ export const AgentReply = memo(function AgentReply({ reply }: { reply: ReplyRow 
 
 /// `switchModel` offers to run the failed prompt again on a model the user picks.
 export function AgentError({ message, switchModel = false }: { message: string; switchModel?: boolean }) {
-  return <div className="derrcard" role="alert"><b>{conversationBlocked(message) ? "Conversation blocked" : "The turn did not finish"}</b><span>{message}</span>{switchModel && <Button small data-agretrymodel="">Retry with another model</Button>}</div>;
+  const shown = cleanTurnError(message);
+  return <div className="derrcard" role="alert"><b>{conversationBlocked(shown) ? "Conversation blocked" : "The turn did not finish"}</b><span>{shown}</span>{switchModel && <Button small data-agretrymodel="">Retry with another model</Button>}</div>;
 }
 
 export const AgentPrompt = memo(function AgentPrompt({ prompt }: { prompt: PromptRow }) {
