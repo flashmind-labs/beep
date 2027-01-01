@@ -36,6 +36,8 @@ pub const BEFORE_WORKTREE_CREATORS: Version = Version::new(0, 8, 27);
 pub const BEFORE_BLOB_UPLOADS: Version = Version::new(0, 8, 36);
 /// The last released node, which has no `SessionsRequest::Timeline` turn log.
 pub const BEFORE_TIMELINE: Version = Version::new(0, 8, 36);
+/// The last released node, which has no `SessionsRequest::Family`.
+pub const BEFORE_FAMILY: Version = Version::new(0, 9, 29);
 
 /// Whether a node of `version` is newer than `last`, the last release
 /// without a request. A node that has not said its version is taken as older.

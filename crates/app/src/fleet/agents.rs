@@ -4,7 +4,12 @@
 
 use super::{
     Fleet,
-    asked::{BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_TIMELINE, newer_than},
+    asked::{
+        BEFORE_ACCOUNTS, BEFORE_AGY_MOVES, BEFORE_ASSISTANT, BEFORE_FAMILY, BEFORE_TIMELINE,
+        newer_than,
+    },
+    session_lists::{SessionRow, overlay},
+    session_mirror::Link,
     view_signal::{Change, ring},
 };
 use crate::{
@@ -110,7 +115,7 @@ pub struct TimelineTurnRow {
 }
 
 #[derive(Debug, Serialize)]
-pub struct TimelineOutdatedMachine {
+pub struct OutdatedMachine {
     machine_id: String,
     machine_name: String,
 }
@@ -119,7 +124,7 @@ pub struct TimelineOutdatedMachine {
 pub struct TimelinePage {
     turns: Vec<TimelineTurnRow>,
     more: bool,
-    needs_update: Vec<TimelineOutdatedMachine>,
+    needs_update: Vec<OutdatedMachine>,
 }
 
 fn turn_from_str(from: TurnFrom) -> &'static str {
@@ -208,7 +213,7 @@ pub async fn agent_timeline(
             return (
                 Vec::new(),
                 false,
-                Some(TimelineOutdatedMachine {
+                Some(OutdatedMachine {
                     machine_id: host.machine_id,
                     machine_name: host.machine_name,
                 }),
@@ -235,7 +240,7 @@ pub async fn agent_timeline(
             Ok(Ok(None)) => (
                 Vec::new(),
                 false,
-                Some(TimelineOutdatedMachine {
+                Some(OutdatedMachine {
                     machine_id: host.machine_id,
                     machine_name: host.machine_name,
                 }),
@@ -267,6 +272,119 @@ pub async fn agent_timeline(
         turns,
         more,
         needs_update,
+    })
+}
+
+/// A member of a family: its row, and what it used.
+#[derive(Debug, Serialize)]
+pub struct FamilyAgent {
+    #[serde(flatten)]
+    session: SessionRow,
+    tokens: u64,
+    turns: u32,
+}
+
+/// The sessions under one root, across machines.
+#[derive(Debug, Serialize)]
+pub struct FamilyPage {
+    agents: Vec<FamilyAgent>,
+    more: bool,
+    needs_update: Vec<OutdatedMachine>,
+}
+
+/// The sessions under the root `session`, live and finished, on the online
+/// agent machines (or the one named).
+pub async fn agent_family(
+    fleet: State<Arc<Fleet>>,
+    machine_id: Option<String>,
+    session: SessionId,
+) -> Result<FamilyPage> {
+    let targets = hosts(&fleet)
+        .into_iter()
+        .filter(|host| machine_id.as_ref().is_none_or(|id| host.machine_id == *id));
+
+    let (fleet_ref, session) = (&*fleet, &session);
+    let asks = targets.map(|host| async move {
+        let Some(machine) = fleet_ref.member(&host.machine_id) else {
+            return (Vec::new(), false, None);
+        };
+        let outdated = OutdatedMachine {
+            machine_id: host.machine_id.clone(),
+            machine_name: host.machine_name.clone(),
+        };
+        let supported = machine == fleet_ref.id()
+            || newer_than(
+                fleet_ref.status().version(machine).as_deref(),
+                &BEFORE_FAMILY,
+            );
+        if !supported {
+            return (Vec::new(), false, Some(outdated));
+        }
+
+        let Ok(client) = fleet_ref.client(machine).await else {
+            return (Vec::new(), false, None);
+        };
+        match timeout(MACHINE_LIMIT, sessions::family(&client, session.clone())).await {
+            Ok(Ok(Some((members, more)))) => {
+                let rows = members
+                    .into_iter()
+                    .filter_map(|info| family_agent(fleet_ref, machine, info))
+                    .collect();
+                (rows, more, None)
+            }
+            Ok(Ok(None)) => (Vec::new(), false, Some(outdated)),
+            Ok(Err(_)) | Err(_) => (Vec::new(), false, None),
+        }
+    });
+
+    let results = stream::iter(asks)
+        .buffer_unordered(IN_FLIGHT)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut page = FamilyPage {
+        agents: Vec::new(),
+        more: false,
+        needs_update: Vec::new(),
+    };
+    for (agents, more, outdated) in results {
+        page.agents.extend(agents);
+        page.more |= more;
+        page.needs_update.extend(outdated);
+    }
+    page.agents.sort_by(|a, b| {
+        let (a, b) = (&a.session, &b.session);
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    page.needs_update
+        .sort_by(|a, b| a.machine_name.cmp(&b.machine_name));
+
+    Ok(page)
+}
+
+/// `info` of `machine` as a member row; `None` when it is being deleted.
+fn family_agent(
+    fleet: &Fleet,
+    machine: EndpointId,
+    info: agent::SessionInfo,
+) -> Option<FamilyAgent> {
+    let link = Link {
+        parent: info.parent.clone(),
+        reviewer: info.reviewer,
+    };
+    let (tokens, turns) = (info.tokens, info.turns);
+    let mut session = listing::beep_session(&fleet.host_of(machine), info);
+
+    overlay(fleet, &mut session).then(|| FamilyAgent {
+        session: SessionRow {
+            parent: link.parent(&session.machine_id),
+            background: link.background(),
+            ..SessionRow::from(session)
+        },
+        tokens,
+        turns,
     })
 }
 

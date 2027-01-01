@@ -195,6 +195,22 @@ pub async fn models<S: Sessions + ?Sized>(node: &S, agent: &str) -> Result<Model
 
 /// Dated session turns on the node (`since <= at < before`), newest first,
 /// capped at `limit`. Returns `Ok(None)` when the node is older than `Timeline`.
+/// The members of the family of `session` on this node, and whether some were
+/// cut; `None` when it does not know the request.
+pub async fn family<S: Sessions + ?Sized>(
+    node: &S,
+    session: SessionId,
+) -> Result<Option<(Vec<SessionInfo>, bool)>, MeshError> {
+    match once(node, SessionsRequest::Family { session }).await {
+        Ok(SessionsReply::Family { agents, more }) => Ok(Some((agents, more))),
+        Err(MeshError::Link(_)) => Ok(None),
+        Ok(SessionsReply::Error { message }) => Err(said(message)),
+        Ok(other) => Err(unexpected(&other)),
+        Err(error) => Err(error),
+    }
+}
+
+/// A page of the node's turn log; `None` when it does not know the request.
 pub async fn timeline<S: Sessions + ?Sized>(
     node: &S,
     before: Option<u64>,

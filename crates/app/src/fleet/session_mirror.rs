@@ -86,7 +86,7 @@ struct Reported {
 /// How a child session hangs under its parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
-    parent: Option<ParentLink>,
+    pub(crate) parent: Option<ParentLink>,
     /// A temporary reviewer of its parent's changes.
     pub reviewer: bool,
 }
@@ -100,6 +100,8 @@ pub struct SessionParent {
     pub id: SessionId,
     /// The id its node listed it under before the agent's own replaced it.
     pub key: SessionId,
+    /// Started in another project: a chat of its own once the parent is gone.
+    pub independent: bool,
 }
 
 impl Link {
@@ -114,6 +116,7 @@ impl Link {
                 .map_or_else(|| machine_id.to_owned(), |id| id.to_string()),
             id: parent.session.clone(),
             key: parent.key.clone(),
+            independent: parent.independent,
         })
     }
 
@@ -1347,7 +1350,7 @@ fn session_runs(session: &MachineSession) -> bool {
     }
 }
 
-fn matches_parent(parent: &SessionParent, session: &MachineSession) -> bool {
+pub(crate) fn matches_parent(parent: &SessionParent, session: &MachineSession) -> bool {
     parent.machine_id == session.machine_id
         && (parent.id == session.id
             || (!parent.key.as_ref().is_empty() && parent.key == session.id))

@@ -5,10 +5,10 @@ use super::starts::Starts;
 use crate::fleet::{
     Fleet,
     session_lists::{SessionRow, overlay},
-    session_mirror::{Link, Rows, showing},
+    session_mirror::{Link, Rows, SessionParent, matches_parent, showing},
 };
 use crate::host::App;
-use beep_proto::MachineSession;
+use beep_proto::{AgentStatus, MachineSession};
 use iroh::EndpointId;
 use std::{collections::HashSet, sync::Arc};
 
@@ -19,6 +19,33 @@ pub fn overlaid(app: &App, fleet: &Fleet, rows: &Rows) -> Vec<MachineSession> {
     sessions.retain_mut(|session| overlay(fleet, session));
 
     sessions.extend(app.state::<Arc<Starts>>().rows());
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.last_activity));
+    sessions
+}
+
+/// `overlaid` with the independent children whose parent is gone, which are
+/// chats of their own.
+pub fn overlaid_chats(app: &App, fleet: &Fleet, rows: &Rows) -> Vec<MachineSession> {
+    let mut sessions = overlaid(app, fleet, rows);
+    let children = overlaid_children(fleet, rows);
+    let open = |parent: &SessionParent| {
+        sessions
+            .iter()
+            .chain(children.iter().map(|(session, _)| session))
+            .any(|session| {
+                matches_parent(parent, session) && !matches!(session.status, AgentStatus::Ended {})
+            })
+    };
+    let released: Vec<MachineSession> = children
+        .iter()
+        .filter(|(session, link)| {
+            link.parent(&session.machine_id)
+                .is_some_and(|parent| parent.independent && !open(&parent))
+        })
+        .map(|(session, _)| session.clone())
+        .collect();
+
+    sessions.extend(released);
     sessions.sort_by_key(|session| std::cmp::Reverse(session.last_activity));
     sessions
 }

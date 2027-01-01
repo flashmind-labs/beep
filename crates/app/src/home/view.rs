@@ -9,7 +9,7 @@ use crate::notices::{NeedsYou, needs_you};
 use crate::store::view_cache::{self, ViewCache, cache_view};
 use crate::{
     agents::{
-        overlay::overlaid,
+        overlay::overlaid_chats,
         sessions::{MoveView, agent_sessions, moves as list_moves},
     },
     beep::epoch_ms,
@@ -181,7 +181,7 @@ pub async fn center_home(app: App) -> Result<HomeView> {
         mesh_imports(&fleet, &session),
     );
     let rows = watched::read(&rows, Arc::clone);
-    let sessions = Ok(overlaid(&app, &fleet, &rows));
+    let sessions = Ok(overlaid_chats(&app, &fleet, &rows));
     let status = fleet.status();
     let mut view = home_view(HomeParts {
         machines: Ok(status.machines()),
