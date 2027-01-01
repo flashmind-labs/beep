@@ -138,8 +138,12 @@ pub(crate) fn group_name(folder: &Path) -> String {
     format!("{slug}-{}", &hash.as_str()[..16])
 }
 
+/// Whether `path` is the transcript of a session in place: its folder is
+/// named by an id alone, which one set aside or still arriving is not.
 pub(crate) fn is_updates(path: &Path) -> bool {
+    let id = path.parent().and_then(Path::file_name);
     path.file_name().is_some_and(|name| name == UPDATES)
+        && id.is_some_and(|id| !id.as_encoded_bytes().contains(&b'.'))
 }
 
 /// The newest sessions in Grok's sessions folder `root`, subagents left out.

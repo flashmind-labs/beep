@@ -208,9 +208,18 @@ fn names_session(agent: Agent, path: &Path) -> bool {
         Agent::Flsh => is_jsonl(path),
         // A subagent's run is always `session.jsonl`.
         Agent::Pi | Agent::Omp => path.file_name() != Some(OsStr::new("session.jsonl")),
-        // Each session's is `updates.jsonl`.
-        Agent::Grok => false,
+        // Its folder's name: see `session_name`.
+        Agent::Grok => true,
         Agent::OpenCode => false,
+    }
+}
+
+/// The name that is the session's alone: the file's, and for Grok, whose
+/// every log is `updates.jsonl`, its folder's.
+fn session_name(agent: Agent, path: &Path) -> Option<&OsStr> {
+    match agent {
+        Agent::Grok => path.parent()?.file_name(),
+        _ => path.file_name(),
     }
 }
 
@@ -232,7 +241,7 @@ fn follow_moved<'a>(
     let mut named: HashMap<(Agent, &OsStr), Vec<&Path>> = HashMap::new();
 
     for (path, source) in sources.iter() {
-        if let Some(name) = path.file_name() {
+        if let Some(name) = session_name(source.agent, path) {
             named.entry((source.agent, name)).or_default().push(path);
         }
     }
@@ -240,7 +249,7 @@ fn follow_moved<'a>(
     let mut moves = Vec::new();
 
     for (agent, path) in new {
-        let Some(name) = path.file_name() else {
+        let Some(name) = session_name(agent, path) else {
             continue;
         };
 
@@ -387,7 +396,7 @@ fn read_log(
 
     // Grok's log names neither its session nor its folder: its summary does.
     if log.agent == Agent::Grok {
-        match grok::header(&log.path) {
+        match grok::header(&log.path)? {
             Some(header) => {
                 entry.take(header, accounts);
             }

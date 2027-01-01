@@ -7,7 +7,7 @@ use crate::logs::found::grok;
 use crate::logs::prices::Tokens;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 const TICKS_PER_USD: f64 = 1e10;
 
@@ -47,20 +47,22 @@ struct ModelUsage {
 }
 
 /// The header of the log at `updates`; `None` for a subagent's, which its
-/// parent's turns already count.
-pub(crate) fn header(updates: &Path) -> Option<Line> {
-    let summary = grok::summary(updates)?;
+/// parent's turns already count. An error when its summary cannot be read,
+/// as while Grok writes it, so the log is read again later.
+pub(crate) fn header(updates: &Path) -> io::Result<Option<Line>> {
+    let summary = grok::summary(updates)
+        .ok_or_else(|| io::Error::other("the session's summary is not readable"))?;
 
     if summary.is_subagent() {
-        return None;
+        return Ok(None);
     }
 
-    Some(Line::Session {
+    Ok(Some(Line::Session {
         forked_at: summary.forked_at(),
         id: summary.info.id,
         cwd: summary.info.cwd,
         provider: None,
-    })
+    }))
 }
 
 /// The requests one line of the log records, one for each model of a turn.

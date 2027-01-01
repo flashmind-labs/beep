@@ -766,37 +766,60 @@ pub(super) mod grok {
 
         refile(&partial.join(SUMMARY), folders)?;
 
-        if session.exists() {
-            fs::rename(&session, aside_name(&session))?;
+        let aside = session.exists().then(|| aside_name(&session));
+
+        if let Some(aside) = &aside {
+            fs::rename(&session, aside)?;
         }
 
-        fs::rename(&partial, &session)?;
+        if let Err(e) = fs::rename(&partial, &session) {
+            if let Some(aside) = &aside {
+                let _ = fs::rename(aside, &session);
+            }
+
+            return Err(e.into());
+        }
+
         Ok(session.join(UPDATES))
     }
 
     /// Refiles the session whose transcript is `updates`, which no session
-    /// has open, under the folder `folders.new`.
+    /// has open, and the subagents it started, under the folder
+    /// `folders.new`.
     pub(in crate::agents::moving) fn relocate(updates: &Path, folders: &Folders) -> Result<()> {
         let session = updates.parent().context("the session has no folder")?;
         let id = session.file_name().context("the session has no id")?;
-        let root = session
-            .parent()
-            .and_then(Path::parent)
-            .context("the session store is unavailable")?;
+        let from = session.parent().context("the session has no folder")?;
+        let root = from.parent().context("the session store is unavailable")?;
         let group = root.join(group_name(&folders.new));
-        let target = group.join(id);
 
-        if target == session {
+        if group == from {
             return refile(&session.join(SUMMARY), folders);
         }
 
         ensure!(
-            !target.exists(),
+            !group.join(id).exists(),
             "destination already contains this session"
         );
         fs::create_dir_all(&group)?;
-        refile(&session.join(SUMMARY), folders)?;
-        fs::rename(session, target)?;
+        // The subagents first: `updates` names what is left to move.
+        let children = fs::read_dir(session.join("subagents"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|child| child.file_name())
+            .filter(|child| from.join(child).is_dir() && !group.join(child).exists());
+
+        for name in children.chain([id.to_owned()]) {
+            let (source, target) = (from.join(&name), group.join(&name));
+            fs::rename(&source, &target)?;
+
+            if let Err(e) = refile(&target.join(SUMMARY), folders) {
+                let _ = fs::rename(&target, &source);
+                return Err(e);
+            }
+        }
+
         Ok(())
     }
 
@@ -809,7 +832,9 @@ pub(super) mod grok {
 
         if let Some(moved) = folders.remap(cwd) {
             value["info"]["cwd"] = Value::String(moved);
-            private(summary)?.write_all(&serde_json::to_vec_pretty(&value)?)?;
+            let partial = summary.with_extension("json.partial");
+            private(&partial)?.write_all(&serde_json::to_vec_pretty(&value)?)?;
+            fs::rename(partial, summary)?;
         }
 
         Ok(())

@@ -255,7 +255,22 @@ fn a_grok_session_moves_whole_and_is_read_where_it_lands() {
     );
     assert!(shown.contains("cost_usd: Some(2.0)"), "{shown}");
 
+    // Arriving again sets the old copy aside, which is not listed.
+    grok::arrive(&sent, &root, &id, &folders).unwrap();
+    std::fs::create_dir_all(group.join(id.as_ref()).join("subagents").join(child)).unwrap();
+    assert_eq!(stores.sessions(Some(Agent::Grok)).len(), 1);
+
+    // Refiled in another folder, its subagents go with it.
+    let moved = Folders {
+        old: folders.new.clone(),
+        new: temp.path().join("moved"),
+    };
+    grok::relocate(&arrived, &moved).unwrap();
+    let there = root.join(found::grok::group_name(&moved.new));
+    assert_eq!(stores.sessions(Some(Agent::Grok))[0].cwd, moved.new);
+    assert!(there.join(child).is_dir() && !group.join(child).exists());
+
     assert!(stores.delete(Agent::Grok, &id).unwrap());
-    assert!(!group.join(id.as_ref()).exists());
-    assert!(!group.join(child).exists());
+    assert!(!there.join(id.as_ref()).exists());
+    assert!(!there.join(child).exists());
 }
