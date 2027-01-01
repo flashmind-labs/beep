@@ -532,9 +532,10 @@ function planRows(p: AgentPage): PlanRow[] {
   });
 }
 
-/// Live `background=true` ACP child sessions of `p` whose `start_agent` call
-/// is outside the entries currently loaded in `p`.
-function unshownBackgroundChildren(p: AgentPage) {
+/// Child sessions of `p` with no card in the entries loaded in `p`: background
+/// ones, and any started by a call the log does not show as one, such as from
+/// the agent's shell.
+function unshownChildren(p: AgentPage) {
   const seen = new Set<string>();
 
   for (const at of subagentsShown(p)) {
@@ -548,7 +549,7 @@ function unshownBackgroundChildren(p: AgentPage) {
 
   return sessions
     .filter(row => {
-      if (row.reviewer || !row.background || row.status === "ended") return false;
+      if (row.reviewer) return false;
       const parent = startedBy(sessions, row);
       if (!parent || parent.machine_id !== p.session.machine_id || parent.id !== p.session.id) return false;
       const full = row.machine_name ? `${row.id}@${machineName(row.machine_name)}` : row.id;
@@ -557,7 +558,7 @@ function unshownBackgroundChildren(p: AgentPage) {
     .sort((a, b) => a.started_at - b.started_at);
 }
 
-function backgroundChildRow(row: typeof sessions[number], index: number): SubagentRow {
+function unshownChildRow(row: typeof sessions[number], index: number): SubagentRow {
   const working = sessionRuns(row), asking = row.status === "asking";
   const st = asking ? "needs you" : working ? "working" : "done";
   const model = row.model ? modelLabel(knownModels(row.machine_id, row.agent), row.model) : null;
@@ -569,7 +570,7 @@ function backgroundChildRow(row: typeof sessions[number], index: number): Subage
     agent: row.machine_name ? `${row.agent} on ${row.machine_name}` : row.agent,
     meta,
     mark: asking ? "waiting" : working ? "running" : "done",
-    background: true,
+    background: !!row.background,
     target: { kind: "child", id, key: row.id },
     dismiss: false,
     stoppable: working || asking,
@@ -580,7 +581,7 @@ function backgroundChildRow(row: typeof sessions[number], index: number): Subage
 
 function paneSubs(p: AgentPage) {
   const open = subagentsShown(p).filter(at => !closedSubs.has(subKey(at)));
-  const rows = [...open.map(at => subData(at, true)), ...unshownBackgroundChildren(p).map(backgroundChildRow)];
+  const rows = [...open.map(at => subData(at, true)), ...unshownChildren(p).map(unshownChildRow)];
   return { rows, count: rows.length };
 }
 
@@ -619,7 +620,7 @@ const countsAsSubagent = (p: AgentPage, x: ReturnType<typeof subOf>) =>
 /// How many subagents run for `p`, from its session state or its visible log.
 function liveSubagents(p: AgentPage) {
   const shown = subagentsShown(p).filter(at => countsAsSubagent(p, subOf(at))).length
-    + unshownBackgroundChildren(p).filter(row => sessionRuns(row) || row.status === "asking").length;
+    + unshownChildren(p).filter(row => sessionRuns(row) || row.status === "asking").length;
   return Math.max(p.session.subagents ?? 0, shown);
 }
 

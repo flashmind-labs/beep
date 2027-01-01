@@ -1,6 +1,7 @@
 use super::*;
 use crate::agents::{AgentKind, SavedSession};
 use crate::agents::{Agents, Begin, Parts, send_session};
+use crate::logs::found::{Agent, Seen};
 use crate::team::{asks::Delivery, link::TeamLink};
 use beep_proto::node::agent::Request;
 use beep_proto::watched;
@@ -226,6 +227,29 @@ async fn an_agent_reaches_only_its_own_children() {
             .child_of(&child_who, &mine.link_name())
             .is_err()
     );
+    rig.agents.shutdown().await;
+}
+
+#[tokio::test]
+async fn history_leaves_out_the_sessions_an_agent_started() {
+    let rig = Rig::new();
+    let parent = root(&rig.agents, &rig.top, rig.dir.path()).await;
+    let child = child_of(&rig.agents, &parent, "kid", "work", rig.dir.path()).await;
+    until(&child, |live| live.agent_session.is_some()).await;
+    let seen = |session: &Session| Seen {
+        agent: Agent::Claude,
+        id: session.info().id,
+        cwd: rig.dir.path().to_path_buf(),
+        started_at: 0,
+        last_activity: 0,
+        title: None,
+        file: None,
+    };
+    let mut history = vec![seen(&parent), seen(&child)];
+
+    rig.agents.listings.drop_subagents(&mut history);
+
+    assert_eq!(history, [seen(&parent)]);
     rig.agents.shutdown().await;
 }
 

@@ -196,7 +196,8 @@ impl Listings {
     ) -> Result<Vec<ExternalSession>> {
         let limit = clamp_limit(limit, DEFAULT_IN_FOLDERS, MAX_IN_FOLDERS);
         let folders = asked_folders(folders).await?;
-        let seen = self.sightings().await?;
+        let mut seen = self.sightings().await?;
+        self.drop_subagents(&mut seen);
         let picked = {
             let folders = folders.clone();
             spawn_blocking(move || found::in_folders(seen, &folders, limit)).await?
@@ -217,7 +218,8 @@ impl Listings {
     ) -> Result<SessionPage> {
         let limit = clamp_limit(limit, DEFAULT_IN_FOLDERS, MAX_IN_FOLDERS);
         let folders = asked_folders(folders).await?;
-        let seen = self.sightings().await?;
+        let mut seen = self.sightings().await?;
+        self.drop_subagents(&mut seen);
         let (picked, next) = {
             let folders = folders.clone();
             spawn_blocking(move || found::history_page(seen, &folders, limit, before.as_ref()))
@@ -234,6 +236,30 @@ impl Listings {
             session.last_message.clear();
         }
         Ok(SessionPage { sessions, next })
+    }
+
+    /// Leaves out the sessions an agent started: they show under their
+    /// parent, not as history of their own. The assistant's threads stay,
+    /// as its chats list them. This runs before a page is cut to its limit.
+    pub(crate) fn drop_subagents(&self, seen: &mut Vec<found::Seen>) {
+        let saved = self.reopen.saved_sessions();
+        let assistants: HashSet<&SessionId> = saved
+            .iter()
+            .filter(|saved| saved.info.assistant)
+            .map(|saved| &saved.info.id)
+            .collect();
+        let subagents: HashSet<&SessionId> = saved
+            .iter()
+            .filter(|saved| {
+                saved
+                    .info
+                    .parent
+                    .as_ref()
+                    .is_some_and(|link| !assistants.contains(&link.session))
+            })
+            .map(|saved| &saved.info.id)
+            .collect();
+        seen.retain(|session| !subagents.contains(&session.id));
     }
 
     async fn describe_history(
