@@ -7,6 +7,23 @@ Other apps have independent versions and changelogs:
 [node](node.md), [Android](android.md),
 [iOS](ios.md), and [server](server.md).
 
+## [0.11.47] - 2027-01-01
+
+### Added
+
+- You can run Grok (Grok Build) as a coding agent, and install, update and sign in to it from Beep.
+- See, continue, delete and move Grok sessions, including ones started outside Beep, with their spend and custom agents.
+- Desktop app: In the left panel, sessions that a chat started appear indented under that chat. Running sessions and sessions that need input always show. Finished sessions show while the chat is open. Click one to open it.
+- Cmd+scroll on macOS, Ctrl+scroll on Windows and Linux, or a trackpad pinch zooms the Timeline and a session's Agents timeline around the pointer. Scroll sideways or drag to pan.
+
+### Changed
+
+- The Agents timeline looks and works like the Timeline: quiet stretches fold into marked breaks, and agents with no recorded turns fold into one row.
+
+### Fixed
+
+- Agents with unknown token use no longer show "0 tok".
+
 ## [0.11.46] - 2027-01-01
 
 ### Added

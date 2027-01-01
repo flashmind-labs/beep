@@ -1,5 +1,22 @@
 # Beep web changelog
 
+## [0.1.3] - 2027-01-01
+
+### Added
+
+- You can run Grok (Grok Build) as a coding agent, and install, update and sign in to it from Beep.
+- See, continue, delete and move Grok sessions, including ones started outside Beep, with their spend and custom agents.
+- Beep in the browser: In the left panel, sessions that a chat started appear indented under that chat. Running sessions and sessions that need input always show. Finished sessions show while the chat is open. Click one to open it.
+- In the browser, Cmd+scroll on macOS, Ctrl+scroll on Windows and Linux, or a trackpad pinch zooms the Timeline and a session's Agents timeline around the pointer. Scroll sideways or drag to pan.
+
+### Changed
+
+- The Agents timeline looks and works like the Timeline: quiet stretches fold into marked breaks, and agents with no recorded turns fold into one row.
+
+### Fixed
+
+- Agents with unknown token use no longer show "0 tok".
+
 ## [0.1.2] - 2027-01-01
 
 ### Added
