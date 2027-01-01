@@ -716,6 +716,11 @@ async fn companion_nodes_stay_observers_without_admin_rights() {
         );
     }
 
+    // A node that joins later must never hold the companion without its observer flag.
+    let late = join(&desktop, DeviceKind::Node, "Late box").await;
+    assert!(!late.mesh.is_member(companion_id) || late.mesh.is_observer(companion_id));
+    until(&late.mesh, |mesh| mesh.is_companion(companion_id)).await;
+
     // Companions have no controller or mesh-admin write authority.
     assert!(
         companion

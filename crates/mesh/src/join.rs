@@ -6,7 +6,7 @@
 use crate::inner::{AddrNote, Inner};
 use crate::ticket::{Invitation, JoinSecret};
 use crate::wire::{self, FrameReader, JOIN_ALPN, MAX_FRAME, MAX_REQUEST};
-use crate::{DeviceOp, Devices, Key, MeshError};
+use crate::{DeviceKind, DeviceOp, Devices, Key, MeshError};
 use iroh::Endpoint;
 use iroh::address_lookup::AddressLookupFailed;
 use iroh::endpoint::{ConnectOptions, ConnectWithOptsError, Connection};
@@ -121,7 +121,15 @@ pub(crate) async fn redeem(
 
     match reply {
         Reply::Refused(why) => Err(MeshError::Refused(why)),
-        Reply::Welcome { ops, addrs } => {
+        Reply::Welcome { mut ops, addrs } => {
+            // The reply has no state entries, so it cannot say which nodes are companions.
+            // Sync sends each companion's observer flag before its device, so other
+            // nodes are learned there.
+            ops.retain(|op| {
+                op.added_device().is_none_or(|device| {
+                    device.kind != DeviceKind::Node || device.id == endpoint.id()
+                })
+            });
             let (devices, _) = Devices::from_ops(&ops)?;
 
             // The connection proved the desktop's id; it must be a desktop of the mesh it sent.
