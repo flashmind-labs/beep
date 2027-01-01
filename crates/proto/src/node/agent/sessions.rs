@@ -1006,10 +1006,13 @@ pub enum SessionsReply {
         reply: CsvReply,
     },
     /// The answer to `Family`: its members on this node, the root too when it
-    /// is here, newest first, and `more` when some were cut.
+    /// is here, newest first, and `more` when some were cut. `turns` are
+    /// the recorded turns of the members on this node, newest first.
     Family {
         agents: Vec<SessionInfo>,
         more: bool,
+        #[serde(default)]
+        turns: Vec<TimelineTurn>,
     },
 }
 
@@ -1082,6 +1085,40 @@ pub struct TimelineTurn {
     /// The first 200 characters of the agent's last text of the turn.
     #[serde(default)]
     pub reply: String,
+    /// The root of the family, for a turn of an agent-started session.
+    #[serde(default)]
+    pub root: Option<SessionId>,
+    /// What each call in `tools` did, in the same order. A missing one is
+    /// `Other`.
+    #[serde(default)]
+    pub tool_works: Vec<ToolWork>,
+    /// What sessions sent into this turn: its opening prompt and steers.
+    #[serde(default)]
+    pub messages: Vec<TurnMessage>,
+}
+
+/// What a tool call did.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum ToolWork {
+    Edit,
+    Run,
+    Read,
+    /// Anything else, also a work a newer node reports.
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// A message from session `from`: seconds after the turn's `at`, and its
+/// text cut to 500 characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnMessage {
+    pub at: u32,
+    pub from: SessionId,
+    pub text: String,
 }
 
 /// How the move of one session to a node stands.

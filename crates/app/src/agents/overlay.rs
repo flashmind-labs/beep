@@ -4,7 +4,7 @@
 use super::starts::Starts;
 use crate::fleet::{
     Fleet,
-    agents::{IN_FLIGHT, MACHINE_LIMIT, OutdatedMachine, hosts},
+    agents::{IN_FLIGHT, MACHINE_LIMIT, OutdatedMachine, TimelineTurnRow, hosts, timeline_row},
     asked::{BEFORE_FAMILY, newer_than},
     session_lists::{SessionRow, overlay},
     session_mirror::{Link, Rows, SessionParent, matches_parent, showing},
@@ -106,6 +106,7 @@ pub struct FamilyPage {
     agents: Vec<FamilyAgent>,
     more: bool,
     needs_update: Vec<OutdatedMachine>,
+    turns: Vec<TimelineTurnRow>,
 }
 
 /// The sessions under the root `session`, live and finished, on the online
@@ -122,7 +123,7 @@ pub async fn agent_family(
     let (fleet_ref, session) = (&*fleet, &session);
     let asks = targets.map(|host| async move {
         let Some(machine) = fleet_ref.member(&host.machine_id) else {
-            return (Vec::new(), false, None);
+            return (Vec::new(), Vec::new(), false, None);
         };
         let outdated = OutdatedMachine {
             machine_id: host.machine_id.clone(),
@@ -134,22 +135,26 @@ pub async fn agent_family(
                 &BEFORE_FAMILY,
             );
         if !supported {
-            return (Vec::new(), false, Some(outdated));
+            return (Vec::new(), Vec::new(), false, Some(outdated));
         }
 
         let Ok(client) = fleet_ref.client(machine).await else {
-            return (Vec::new(), false, None);
+            return (Vec::new(), Vec::new(), false, None);
         };
         match timeout(MACHINE_LIMIT, sessions::family(&client, session.clone())).await {
-            Ok(Ok(Some((members, more)))) => {
+            Ok(Ok(Some((members, more, turns)))) => {
                 let rows = members
                     .into_iter()
                     .filter_map(|info| family_agent(fleet_ref, machine, info))
                     .collect();
-                (rows, more, None)
+                let turns = turns
+                    .into_iter()
+                    .map(|turn| timeline_row(&host, turn))
+                    .collect();
+                (rows, turns, more, None)
             }
-            Ok(Ok(None)) => (Vec::new(), false, Some(outdated)),
-            Ok(Err(_)) | Err(_) => (Vec::new(), false, None),
+            Ok(Ok(None)) => (Vec::new(), Vec::new(), false, Some(outdated)),
+            Ok(Err(_)) | Err(_) => (Vec::new(), Vec::new(), false, None),
         }
     });
 
@@ -162,9 +167,11 @@ pub async fn agent_family(
         agents: Vec::new(),
         more: false,
         needs_update: Vec::new(),
+        turns: Vec::new(),
     };
-    for (agents, more, outdated) in results {
+    for (agents, turns, more, outdated) in results {
         page.agents.extend(agents);
+        page.turns.extend(turns);
         page.more |= more;
         page.needs_update.extend(outdated);
     }

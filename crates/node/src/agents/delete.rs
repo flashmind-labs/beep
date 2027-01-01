@@ -148,6 +148,19 @@ impl Delete {
         );
         // A read of the stores that began before the delete still lists it.
         self.occupancy.forget_reading();
+        // Children in other projects outlive this one, and so do their turns.
+        let independent: Vec<SessionId> = self
+            .reopen
+            .saved_sessions()
+            .into_iter()
+            .filter(|kept| {
+                kept.info
+                    .parent
+                    .as_ref()
+                    .is_some_and(|link| link.independent)
+            })
+            .map(|kept| kept.info.id)
+            .collect();
         let attachment_agent = agent.to_owned();
         let attachment_id = agent_id.unwrap_or_else(|| id.clone());
         let indexed = attachment_id.clone();
@@ -165,9 +178,9 @@ impl Delete {
         self.routines.forget(&indexed);
 
         for (key, _) in &records {
-            self.timeline.delete_session(key);
+            self.timeline.delete_session(key, &independent);
         }
-        self.timeline.delete_session(&indexed);
+        self.timeline.delete_session(&indexed, &independent);
 
         if let Some(index) = self.search.get() {
             for (key, _) in records.into_iter().filter(|(key, _)| *key != indexed) {

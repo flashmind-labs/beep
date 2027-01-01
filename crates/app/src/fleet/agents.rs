@@ -91,7 +91,7 @@ pub struct TimelineSteerRow {
 }
 
 #[derive(Debug, Serialize)]
-pub struct TimelineTurnRow {
+pub(crate) struct TimelineTurnRow {
     machine_id: String,
     machine_name: String,
     session: String,
@@ -107,6 +107,16 @@ pub struct TimelineTurnRow {
     questions: Vec<TimelineQuestionRow>,
     steers: Vec<TimelineSteerRow>,
     reply: String,
+    root: Option<String>,
+    tool_works: Vec<&'static str>,
+    messages: Vec<TimelineMessageRow>,
+}
+
+#[derive(Debug, Serialize)]
+struct TimelineMessageRow {
+    at: u32,
+    from: String,
+    text: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -142,7 +152,7 @@ fn stop_reason_str(stop: StopReason) -> &'static str {
     }
 }
 
-fn timeline_row(host: &AgentHost, turn: TimelineTurn) -> TimelineTurnRow {
+pub(crate) fn timeline_row(host: &AgentHost, turn: TimelineTurn) -> TimelineTurnRow {
     TimelineTurnRow {
         machine_id: host.machine_id.clone(),
         machine_name: host.machine_name.clone(),
@@ -173,6 +183,17 @@ fn timeline_row(host: &AgentHost, turn: TimelineTurn) -> TimelineTurnRow {
             })
             .collect(),
         reply: turn.reply,
+        root: turn.root.map(|root| root.to_string()),
+        tool_works: turn.tool_works.into_iter().map(Into::into).collect(),
+        messages: turn
+            .messages
+            .into_iter()
+            .map(|message| TimelineMessageRow {
+                at: message.at,
+                from: message.from.to_string(),
+                text: message.text,
+            })
+            .collect(),
     }
 }
 

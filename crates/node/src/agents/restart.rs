@@ -145,8 +145,8 @@ impl Reopen {
 
     /// The sessions under the root `root` names by any of its ids, and the
     /// root itself, live or kept, newest first; true when some were cut. An
-    /// assistant's family is not given.
-    pub(crate) fn family_of(&self, root: &[SessionId]) -> (Vec<SessionInfo>, bool) {
+    /// assistant's family is not given: `None`.
+    pub(crate) fn family_of(&self, root: &[SessionId]) -> Option<(Vec<SessionInfo>, bool)> {
         let mut saved = self.saved_sessions();
         // A page of a member may name only itself: its link names the root.
         let mut root = root.to_vec();
@@ -161,7 +161,7 @@ impl Reopen {
             .iter()
             .any(|kept| kept.info.assistant && root.contains(&kept.info.id))
         {
-            return (Vec::new(), false);
+            return None;
         }
 
         saved.retain(|kept| {
@@ -195,7 +195,7 @@ impl Reopen {
             })
             .collect();
 
-        (members, more)
+        Some((members, more))
     }
 
     /// Takes the sessions kept in the note from before the node started.

@@ -697,10 +697,27 @@ pub async fn serve_sessions(
                 root.extend([live.id.clone(), live.link_name()]);
             }
 
-            let (members, more) = agents.reopen.family_of(&root);
-            SessionsReply::Family {
-                agents: members,
-                more,
+            match agents.reopen.family_of(&root) {
+                Some((members, more)) => {
+                    // A member's own id names its root only through its link.
+                    root.extend(
+                        members
+                            .iter()
+                            .filter_map(|member| Some(member.parent.as_ref()?.root.clone())),
+                    );
+                    let (turns, cut) = agents.timeline.family(&root);
+
+                    SessionsReply::Family {
+                        agents: members,
+                        more: more || cut,
+                        turns,
+                    }
+                }
+                None => SessionsReply::Family {
+                    agents: Vec::new(),
+                    more: false,
+                    turns: Vec::new(),
+                },
             }
         }
         SessionsRequest::Routines { session } => SessionsReply::Routines {

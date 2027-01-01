@@ -394,7 +394,7 @@ impl Live {
                     tool.entry =
                         self.push_background_entry(EntryKind::Tool, tool.entry_with(&[], None));
                     if self.info.state.status != Status::Starting {
-                        self.timeline_tool_started();
+                        self.timeline_tool_started(tool.kind);
                     }
                 } else {
                     // Only a call with an entry of its own ends the message
@@ -402,7 +402,7 @@ impl Live {
                     self.in_message = false;
                     tool.entry = self.push_entry(EntryKind::Tool, tool.entry_with(&[], None));
                     if self.info.state.status != Status::Starting {
-                        self.timeline_tool_started();
+                        self.timeline_tool_started(tool.kind);
                     }
                 }
                 if let Some(entry) = self.entry_mut(tool.entry) {

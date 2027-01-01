@@ -1,15 +1,17 @@
-//! Persistent turn log for the Timeline (`SessionsRequest::Timeline`).
+//! Persistent turn log for the Timeline (`SessionsRequest::Timeline`) and the
+//! Team view (`SessionsRequest::Family`).
 //!
-//! Records every top-level session turn on this node: when its prompt was sent,
-//! tool call ticks, permission question wait spans, user steers, and how the
-//! turn ended. Persists as JSON lines in the node's data directory so history
+//! Records every session turn on this node, reviewers and assistants left out:
+//! when its prompt was sent, tool call ticks, permission question wait spans,
+//! user steers, messages from other sessions, and how the turn ended. Persists as JSON lines in the node's data directory so history
 //! survives restarts and closed sessions.
 
 use crate::logs::unix_now;
 use crate::tags::{self, Part};
 use beep_proto::SessionId;
 use beep_proto::node::agent::{
-    Entry, EntryKind, SessionInfo, StopReason, TimelineTurn, TurnFrom, TurnQuestion, TurnSteer,
+    Entry, EntryKind, SessionInfo, StopReason, TimelineTurn, ToolWork, TurnFrom, TurnMessage,
+    TurnQuestion, TurnSteer,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,14 +32,18 @@ const MAX_TURNS: usize = 20_000;
 const MAX_TOOLS: usize = 200;
 /// Maximum characters kept for prompt, steer, or reply snippets.
 const MAX_TEXT: usize = 200;
-/// Maximum turns returned by one `Timeline` request.
+/// Maximum messages recorded per turn.
+const MAX_MESSAGES: usize = 50;
+/// Maximum characters kept of a message between sessions.
+const MAX_MESSAGE: usize = 500;
+/// Maximum turns returned by one `Timeline` or `Family` request.
 pub(crate) const MAX_QUERY_LIMIT: u32 = 500;
 /// Compact the on-disk journal once this many incremental ops accumulate.
 const COMPACT_AFTER: usize = 256;
 
 #[derive(Serialize, Deserialize)]
 enum LogOp {
-    Upsert(TimelineTurn),
+    Upsert(Box<TimelineTurn>),
     Rename { from: SessionId, to: SessionId },
     Delete(SessionId),
 }
@@ -54,6 +60,8 @@ pub(crate) struct TurnMeta {
     pub(crate) agent: String,
     pub(crate) cwd: String,
     pub(crate) title: Option<String>,
+    /// The root of the family, for an agent-started session.
+    pub(crate) root: Option<SessionId>,
 }
 
 struct Inner {
@@ -140,7 +148,7 @@ impl TimelineLog {
         !guard.existed_on_open && guard.turns.is_empty()
     }
 
-    /// Records the start of a new turn for a top-level session.
+    /// Records the start of a new turn.
     pub(crate) fn prompt_started(&self, meta: TurnMeta, at: u64, raw_text: &str) {
         let (from, text) = classify_prompt(raw_text);
         let turn = TimelineTurn {
@@ -157,16 +165,19 @@ impl TimelineLog {
             questions: Vec::new(),
             steers: Vec::new(),
             reply: String::new(),
+            root: meta.root,
+            tool_works: Vec::new(),
+            messages: messages(raw_text, 0),
         };
 
         let mut guard = crate::lock(&self.inner);
         upsert_in(&mut guard.turns, turn.clone());
         prune(&mut guard.turns, at.max(unix_now()));
-        self.persist_op(&mut guard, LogOp::Upsert(turn));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(turn)));
     }
 
     /// Notes a tool call starting on the active turn `(session, at)`.
-    pub(crate) fn tool_started(&self, session: &SessionId, at: u64, now: u64) {
+    pub(crate) fn tool_started(&self, session: &SessionId, at: u64, now: u64, work: ToolWork) {
         let mut guard = crate::lock(&self.inner);
         let Some(turn) = find_turn_mut(&mut guard.turns, session, at) else {
             return;
@@ -176,8 +187,9 @@ impl TimelineLog {
         }
         let offset = u32::try_from(now.saturating_sub(turn.at)).unwrap_or(u32::MAX);
         turn.tools.push(offset);
+        turn.tool_works.push(work);
         let updated = turn.clone();
-        self.persist_op(&mut guard, LogOp::Upsert(updated));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(updated)));
     }
 
     /// Notes a permission question asked during the active turn `(session, at)`.
@@ -192,7 +204,7 @@ impl TimelineLog {
             answered: None,
         });
         let updated = turn.clone();
-        self.persist_op(&mut guard, LogOp::Upsert(updated));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(updated)));
     }
 
     /// Notes a permission question answered during the active turn `(session, at)`.
@@ -212,23 +224,29 @@ impl TimelineLog {
         let offset = u32::try_from(now.saturating_sub(turn.at)).unwrap_or(u32::MAX);
         open.answered = Some(offset.max(open.asked));
         let updated = turn.clone();
-        self.persist_op(&mut guard, LogOp::Upsert(updated));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(updated)));
     }
 
-    /// Notes a user steer joining the active turn `(session, at)`.
+    /// Notes a steer joining the active turn `(session, at)`: the user's
+    /// words and what other sessions sent.
     pub(crate) fn steered(&self, session: &SessionId, at: u64, now: u64, raw_text: &str) {
         let (_, text) = classify_prompt(raw_text);
-        if text.is_empty() {
-            return;
-        }
         let mut guard = crate::lock(&self.inner);
         let Some(turn) = find_turn_mut(&mut guard.turns, session, at) else {
             return;
         };
         let offset = u32::try_from(now.saturating_sub(turn.at)).unwrap_or(u32::MAX);
-        turn.steers.push(TurnSteer { at: offset, text });
+        let mut sent = messages(raw_text, offset);
+        sent.truncate(MAX_MESSAGES.saturating_sub(turn.messages.len()));
+        if text.is_empty() && sent.is_empty() {
+            return;
+        }
+        if !text.is_empty() {
+            turn.steers.push(TurnSteer { at: offset, text });
+        }
+        turn.messages.append(&mut sent);
         let updated = turn.clone();
-        self.persist_op(&mut guard, LogOp::Upsert(updated));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(updated)));
     }
 
     /// Completes the turn `(session, at)` with its stop reason, title, and last reply snippet.
@@ -261,7 +279,7 @@ impl TimelineLog {
             }
         }
         let updated = turn.clone();
-        self.persist_op(&mut guard, LogOp::Upsert(updated));
+        self.persist_op(&mut guard, LogOp::Upsert(Box::new(updated)));
     }
 
     /// Follows a session when the agent assigns its persistent session id.
@@ -290,12 +308,41 @@ impl TimelineLog {
         );
     }
 
-    /// Removes all recorded turns of a deleted session (including prompt text).
-    pub(crate) fn delete_session(&self, id: &SessionId) {
+    /// Forgets a deleted session: its turns and those of its family, prompt
+    /// text included. An `independent` session outlives its root, so its
+    /// turns stay as top-level ones. A deleted member keeps its turns' times
+    /// for the root's Team view, without any text.
+    pub(crate) fn delete_session(&self, id: &SessionId, independent: &[SessionId]) {
         let mut guard = crate::lock(&self.inner);
-        let before = guard.turns.len();
-        guard.turns.retain(|turn| turn.session != *id);
-        if guard.turns.len() == before {
+        let mut changed = false;
+
+        guard.turns.retain_mut(|turn| {
+            if turn.root.as_ref() == Some(id) && independent.contains(&turn.session) {
+                turn.root = None;
+                changed = true;
+                return true;
+            }
+            if turn.root.as_ref() == Some(id) {
+                changed = true;
+                return false;
+            }
+            if turn.session != *id {
+                return true;
+            }
+
+            changed = true;
+            if turn.root.is_none() {
+                return false;
+            }
+            turn.title = None;
+            turn.text.clear();
+            turn.reply.clear();
+            turn.steers.clear();
+            turn.messages.clear();
+            true
+        });
+
+        if !changed {
             return;
         }
         // Compact immediately so deleted prompt text does not stay in the journal.
@@ -303,6 +350,23 @@ impl TimelineLog {
         if let Some(writer) = &self.writer {
             let _ = writer.send(WriteCmd::Compact(guard.turns.clone()));
         }
+    }
+
+    /// The turns of the family whose root goes by any id in `root`, newest
+    /// first, and whether older ones were cut.
+    pub(crate) fn family(&self, root: &[SessionId]) -> (Vec<TimelineTurn>, bool) {
+        let guard = crate::lock(&self.inner);
+        let matched = guard
+            .turns
+            .iter()
+            .filter(|turn| {
+                root.contains(&turn.session)
+                    || turn.root.as_ref().is_some_and(|id| root.contains(id))
+            })
+            .cloned()
+            .collect();
+
+        newest(matched, MAX_QUERY_LIMIT as usize)
     }
 
     /// First-run seed from dated transcript entries held in memory.
@@ -342,9 +406,11 @@ impl TimelineLog {
         .unwrap_or(200);
 
         let guard = crate::lock(&self.inner);
-        let mut matched: Vec<TimelineTurn> = guard
+        let matched: Vec<TimelineTurn> = guard
             .turns
             .iter()
+            // The Timeline lists chats: a family's turns are its Team view's.
+            .filter(|turn| turn.root.is_none())
             .filter(|turn| {
                 let running = turn.ended_at.is_none();
                 if before.is_none() && running {
@@ -365,11 +431,7 @@ impl TimelineLog {
             .cloned()
             .collect();
 
-        // Newest first; tie-break deterministically by session id.
-        matched.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.session.cmp(&b.session)));
-        let more = matched.len() > cap;
-        matched.truncate(cap);
-        (matched, more)
+        newest(matched, cap)
     }
 
     fn persist_op(&self, guard: &mut Inner, op: LogOp) {
@@ -384,6 +446,30 @@ impl TimelineLog {
             let _ = writer.send(WriteCmd::Append(Box::new(op)));
         }
     }
+}
+
+/// `turns` newest first, ties by session id, cut to `cap`; true when cut.
+fn newest(mut turns: Vec<TimelineTurn>, cap: usize) -> (Vec<TimelineTurn>, bool) {
+    turns.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.session.cmp(&b.session)));
+    let more = turns.len() > cap;
+    turns.truncate(cap);
+    (turns, more)
+}
+
+/// What other sessions sent in `raw`, `at` seconds into its turn.
+fn messages(raw: &str, at: u32) -> Vec<TurnMessage> {
+    tags::parts(raw)
+        .into_iter()
+        .filter_map(|part| match part {
+            Part::Session { id, text, .. } => Some(TurnMessage {
+                at,
+                from: SessionId::from(id),
+                text: text.chars().take(MAX_MESSAGE).collect(),
+            }),
+            _ => None,
+        })
+        .take(MAX_MESSAGES)
+        .collect()
 }
 
 /// Splits raw prompt text into who sent it and the user's trimmed words.
@@ -512,6 +598,9 @@ fn turns_from_entries(info: &SessionInfo, entries: &[Entry]) -> Vec<TimelineTurn
                     questions: Vec::new(),
                     steers: Vec::new(),
                     reply: String::new(),
+                    root: None,
+                    tool_works: Vec::new(),
+                    messages: messages(&entry.text, 0),
                 });
             }
             EntryKind::Tool => {
@@ -520,6 +609,7 @@ fn turns_from_entries(info: &SessionInfo, entries: &[Entry]) -> Vec<TimelineTurn
                 {
                     let offset = u32::try_from(ts.saturating_sub(turn.at)).unwrap_or(u32::MAX);
                     turn.tools.push(offset);
+                    turn.tool_works.push(ToolWork::Other);
                 }
             }
             EntryKind::Agent => {
@@ -564,7 +654,7 @@ fn read_journal(path: &Path) -> (Vec<TimelineTurn>, usize) {
         };
         ops += 1;
         match op {
-            LogOp::Upsert(turn) => upsert_in(&mut turns, turn),
+            LogOp::Upsert(turn) => upsert_in(&mut turns, *turn),
             LogOp::Rename { from, to } => {
                 for turn in &mut turns {
                     if turn.session == from {
@@ -620,7 +710,7 @@ fn write_compact(path: &Path, turns: &[TimelineTurn]) -> std::io::Result<()> {
     {
         let mut file = File::create(&tmp)?;
         for turn in turns {
-            serde_json::to_writer(&mut file, &LogOp::Upsert(turn.clone()))
+            serde_json::to_writer(&mut file, &LogOp::Upsert(Box::new(turn.clone())))
                 .map_err(std::io::Error::other)?;
             file.write_all(b"\n")?;
         }

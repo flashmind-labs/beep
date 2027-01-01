@@ -3,7 +3,7 @@ use crate::agents::{AgentKind, SavedSession};
 use crate::agents::{Agents, Begin, Parts, send_session};
 use crate::logs::found::{Agent, Seen};
 use crate::team::{asks::Delivery, link::TeamLink};
-use beep_proto::node::agent::Request;
+use beep_proto::node::agent::{Request, ToolWork};
 use beep_proto::watched;
 use iroh::EndpointId;
 use std::{collections::BTreeMap, path::Path};
@@ -27,6 +27,7 @@ while read -r line; do
     *'"text":"hang'*) prompt=$(id) ;;
     *'"session/cancel"'*) [ -n "$prompt" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"cancelled"}}\n' "$prompt" ;;
     *'name it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"session_info_update","title":"Named by the agent"}}}\n' "$$"; reply '{"stopReason":"end_turn"}' ;;
+    *'edit and say it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit","kind":"edit","status":"completed"}}}\n' "$$"; printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is done."}}}}\n' "$$"; reply '{"stopReason":"end_turn","usage":{"totalTokens":42,"inputTokens":40,"outputTokens":2}}' ;;
     *'say it'*) printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It is done."}}}}\n' "$$"; reply '{"stopReason":"end_turn","usage":{"totalTokens":42,"inputTokens":40,"outputTokens":2}}' ;;
     *'"session/prompt"'*) reply '{"stopReason":"end_turn"}' ;;
     *'"method"'*'"id"'*|*'"id"'*'"method"'*) reply '{}' ;;
@@ -237,10 +238,28 @@ async fn an_agent_reaches_only_its_own_children() {
 async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let rig = Rig::new();
     let parent = root(&rig.agents, &rig.top, rig.dir.path()).await;
-    let child = child_of(&rig.agents, &parent, "kid", "say it", rig.dir.path()).await;
+    let brief = crate::tags::from_session(parent.link_name().as_ref(), "Lead", "edit and say it");
+    let child = child_of(&rig.agents, &parent, "kid", &brief, rig.dir.path()).await;
     until(&child, |live| live.info.turns == 1).await;
-    child.close().await;
     let (top, kid) = (parent.link_name(), child.link_name());
+    let (turns, _) = rig.agents.timeline.family(std::slice::from_ref(&top));
+    let turn = turns
+        .iter()
+        .find(|turn| turn.session == kid)
+        .expect("the child's turn is recorded");
+    assert_eq!(turn.root.as_ref(), Some(&top));
+    assert_eq!(turn.tool_works, [ToolWork::Edit]);
+    assert_eq!(turn.reply, "It is done.");
+    let sent: Vec<_> = turn
+        .messages
+        .iter()
+        .map(|message| (&message.from, message.text.as_str()))
+        .collect();
+    assert_eq!(sent, [(&top, "edit and say it")]);
+    // The Timeline lists chats only.
+    let (listed, _) = rig.agents.timeline.query(None, None, 0);
+    assert!(listed.iter().all(|turn| turn.session != kid));
+    child.close().await;
     let note = rig.agents.reopen.saved_sessions();
     rig.agents.shutdown().await;
     let mut away = note.clone();
@@ -255,7 +274,8 @@ async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let (members, more) = restarted
         .agents
         .reopen
-        .family_of(std::slice::from_ref(&top));
+        .family_of(std::slice::from_ref(&top))
+        .expect("a family");
     let member = members
         .iter()
         .find(|info| info.id == kid)
@@ -281,7 +301,8 @@ async fn a_finished_child_stays_in_its_family_and_out_of_history() {
     let (members, _) = restarted
         .agents
         .reopen
-        .family_of(std::slice::from_ref(&kid));
+        .family_of(std::slice::from_ref(&kid))
+        .expect("a family");
     assert_eq!(members.len(), 2);
 
     // With its parent deleted it is a chat of its own.

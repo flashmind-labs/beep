@@ -22,13 +22,14 @@ use crate::logs::subagent::Run;
 use crate::logs::unix_now;
 use crate::logs::window::window;
 use agent_client_protocol::v1::schema::{
-    RequestPermissionRequest, SessionUpdate, ToolCallId, ToolCallStatus,
+    RequestPermissionRequest, SessionUpdate, ToolCallId, ToolCallStatus, ToolKind,
 };
 use beep_proto::{
     AgentSlug, SessionId,
     node::{
         agent::{
             AnswerOption, Entry, EntryKind, OptionKind, Question, SessionInfo, Status, StopReason,
+            ToolWork,
         },
         usage::TurnUsage,
     },
@@ -66,15 +67,19 @@ impl Live {
     }
 
     fn records_timeline(&self) -> bool {
-        self.info.parent.is_none()
-            && !self.info.reviewer
-            && !self.info.assistant
-            && !self.info.id.as_ref().is_empty()
+        !self.info.reviewer && !self.info.assistant && !self.info.id.as_ref().is_empty()
     }
 
-    pub(super) fn timeline_tool_started(&self) {
+    pub(super) fn timeline_tool_started(&self, kind: ToolKind) {
         if let Some(at) = self.recorded_turn() {
-            self.timeline.tool_started(&self.info.id, at, unix_now());
+            let work = match kind {
+                ToolKind::Edit | ToolKind::Delete | ToolKind::Move => ToolWork::Edit,
+                ToolKind::Execute => ToolWork::Run,
+                ToolKind::Read | ToolKind::Search | ToolKind::Fetch => ToolWork::Read,
+                _ => ToolWork::Other,
+            };
+            self.timeline
+                .tool_started(&self.info.id, at, unix_now(), work);
         }
     }
 
@@ -604,6 +609,7 @@ impl Live {
                     agent: self.info.agent.clone(),
                     cwd: self.info.cwd.clone(),
                     title: self.info.title.clone(),
+                    root: self.info.parent.as_ref().map(|link| link.root.clone()),
                 },
                 at,
                 text,
