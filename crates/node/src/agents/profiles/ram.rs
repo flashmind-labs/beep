@@ -15,13 +15,27 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
+/// The Keychain service of this app's profiles.
+static SERVICE: OnceLock<String> = OnceLock::new();
+
+/// Takes this app's service and discards what a crash left behind.
+pub(super) fn init(service: String) -> Result<()> {
+    SERVICE
+        .set(service)
+        .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
+    sweep()
+}
+
 fn service() -> Result<&'static str> {
-    Ok(super::store()?.service.as_str())
+    SERVICE
+        .get()
+        .map(String::as_str)
+        .context("Local profiles require the Mac desktop app")
 }
 
 const FILES: [&str; 5] = [
@@ -159,7 +173,7 @@ impl Drop for Volume {
 }
 
 /// Discards the volumes a crash left behind.
-pub(super) fn sweep() -> Result<()> {
+fn sweep() -> Result<()> {
     let prefix = prefix()?;
     let mounts = run(&mut Command::new("/sbin/mount"))?;
     for entry in fs::read_dir(std::env::temp_dir())?.flatten() {

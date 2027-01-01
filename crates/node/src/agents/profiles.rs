@@ -25,8 +25,6 @@ pub const AGENTS: [&str; 3] = ["claude", "codex", "agy"];
 // installed builds in both Application Support and Keychain.
 struct Store {
     root: PathBuf,
-    #[cfg(target_os = "macos")]
-    service: String,
 }
 
 static STORE: std::sync::OnceLock<Store> = std::sync::OnceLock::new();
@@ -40,10 +38,9 @@ pub fn init(data: &Path, identifier: &str) -> Result<()> {
     STORE
         .set(Store {
             root: data.join("profiles"),
-            service: format!("{identifier}.antigravity"),
         })
         .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
-    ram::sweep()
+    ram::init(format!("{identifier}.antigravity"))
 }
 
 pub fn available() -> bool {
