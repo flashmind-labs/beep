@@ -488,12 +488,24 @@ impl Calls<'_> {
         };
         let text = Self::tagged(parent, self.reach.who.session.as_ref(), &text);
         let args = PeerCall::message(kid.id.clone(), text);
-        let reply = Call::to_kid(self.reach.mesh()?, &self.reach.who.session, &kid)
-            .ask_ok(Tool::SendToAgent, &args, REMOTE_LIMIT)
-            .await?;
+        let call = Call::to_kid(self.reach.mesh()?, &self.reach.who.session, &kid);
+        // Before the send: a child that opens again asks whether it is kept.
         self.agents.links.revive_remote(&kid);
 
-        Ok(ok(reply))
+        match call.ask_ok(Tool::SendToAgent, &args, REMOTE_LIMIT).await {
+            Ok(reply) => {
+                // Its row may have read as ended until it was open.
+                self.agents.links.revive_remote(&kid);
+                Ok(ok(reply))
+            }
+            Err(e) => {
+                if kid.ended {
+                    self.agents.links.end_remote(&kid);
+                }
+
+                Err(e)
+            }
+        }
     }
 
     /// `text` to an agent the caller did not start, here or on its machine,

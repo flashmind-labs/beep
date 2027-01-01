@@ -243,14 +243,21 @@ impl Closer {
             return;
         }
 
+        // A parent that never saw the result still hears of the child.
+        let seen = Mark {
+            turns,
+            stand: Stand::Idle,
+        };
+
         if let To::Here { parent, .. } = to
             && let Some(parent) = parent.upgrade()
+            && parent.saw(&child.id) == Some(seen)
         {
-            let mark = Mark {
-                turns,
+            let ended = Mark {
                 stand: Stand::Ended,
+                ..seen
             };
-            parent.see(vec![(child.id.clone(), mark)]).await;
+            parent.see(vec![(child.id.clone(), ended)]).await;
         }
     }
 }
