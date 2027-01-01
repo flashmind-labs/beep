@@ -810,12 +810,29 @@ pub(super) mod grok {
             .map(|child| child.file_name())
             .filter(|child| from.join(child).is_dir() && !group.join(child).exists());
 
-        for name in children.chain([id.to_owned()]) {
-            let (source, target) = (from.join(&name), group.join(&name));
-            fs::rename(&source, &target)?;
+        let names: Vec<_> = children.chain([id.to_owned()]).collect();
 
-            if let Err(e) = refile(&target.join(SUMMARY), folders) {
-                let _ = fs::rename(&target, &source);
+        for (at, name) in names.iter().enumerate() {
+            let (source, target) = (from.join(name), group.join(name));
+            let moved = fs::rename(&source, &target)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| refile(&target.join(SUMMARY), folders));
+
+            if let Err(e) = moved {
+                // All or none: what moved goes back under its old folder.
+                let back = Folders {
+                    old: folders.new.clone(),
+                    new: folders.old.clone(),
+                };
+
+                for name in &names[..=at] {
+                    let (source, target) = (from.join(name), group.join(name));
+
+                    if target.exists() && fs::rename(&target, &source).is_ok() {
+                        let _ = refile(&source.join(SUMMARY), &back);
+                    }
+                }
+
                 return Err(e);
             }
         }
