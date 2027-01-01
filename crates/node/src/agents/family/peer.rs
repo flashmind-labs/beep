@@ -372,12 +372,19 @@ const LIST_LIMIT: Duration = Duration::from_secs(5);
 #[serde(default)]
 struct PeerList {
     ended_since: Option<u64>,
+    /// A companion asks for the Codex chats started outside Beep instead.
+    outside: bool,
+}
+
+/// Whether `args` asks for the chats started outside Beep.
+pub(crate) fn asks_outside(args: &str) -> bool {
+    serde_json::from_str::<PeerList>(args).is_ok_and(|list| list.outside)
 }
 
 /// The agents this node runs that other machines may list, as `args` asks,
 /// each with its project.
 pub(crate) fn listed(sessions: &Sessions, links: &Links, args: &str) -> Reply {
-    let PeerList { ended_since } = serde_json::from_str(args).unwrap_or_default();
+    let PeerList { ended_since, .. } = serde_json::from_str(args).unwrap_or_default();
     let views: Vec<ChildView> = listed_here(sessions, links, ended_since)
         .into_iter()
         .map(|listed| listed.view)
@@ -467,7 +474,10 @@ pub(crate) async fn in_the_mesh(
             (Machine::from(status), display)
         })
         .collect();
-    let asked = json!(PeerList { ended_since });
+    let asked = json!(PeerList {
+        ended_since,
+        outside: false
+    });
     let lists = futures::future::join_all(others.iter().map(|(machine, _)| async {
         Call::to_machine(mesh, caller, machine)
             .ask_ok(Tool::ListAgents, &asked, LIST_LIMIT)

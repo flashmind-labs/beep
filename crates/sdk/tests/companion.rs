@@ -694,6 +694,7 @@ async fn companion_mcp_events_notifications_and_resources() {
     let sample_id = SecretKey::generate().public();
     let settled = CompanionEvent::SessionSettled {
         session: SessionSummary {
+            outside: false,
             machine_id: sample_id,
             machine_name: "gpu-box".into(),
             id: SessionId::from("s-42"),

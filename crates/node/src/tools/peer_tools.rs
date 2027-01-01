@@ -77,6 +77,9 @@ async fn answer_import_keys(caller: &Caller, request: &Request) -> Reply {
     }
 }
 
+/// How many of a machine's Codex chats outside Beep a companion is shown.
+const OUTSIDE_CHATS: u32 = 20;
+
 /// A result for the agent, or why the call did not work.
 type Outcome = Result<String, String>;
 
@@ -241,6 +244,10 @@ async fn agent_call(request: Request, caller: &Caller) -> Reply {
     };
 
     if request.tool == Tool::ListAgents {
+        if caller.is_companion() && crate::agents::family::peer::asks_outside(&request.args) {
+            return from_result(outside_chats(agents).await);
+        }
+
         return crate::agents::family::peer::listed(&agents.sessions, &agents.links, &request.args);
     }
 
@@ -265,6 +272,18 @@ fn companion_project_action_allowed(args: &str) -> bool {
         parsed.get("action").and_then(serde_json::Value::as_str),
         Some("hosts" | "create" | "clone" | "found" | "import" | "remove")
     )
+}
+
+/// The live Codex chats started outside Beep, which a companion may message.
+async fn outside_chats(agents: &crate::agents::Agents) -> Outcome {
+    let mut chats = agents
+        .listings
+        .raw_external_of("codex", OUTSIDE_CHATS, None)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    chats.retain(|chat| chat.presence.is_live() && chat.taken_over.is_none() && !chat.assistant);
+
+    Ok(serde_json::json!({ "outside": chats }).to_string())
 }
 
 async fn review_call(request: Request, caller: &Caller) -> Reply {

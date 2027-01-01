@@ -4,7 +4,7 @@ use beep_mesh::{Key as MeshKey, Mesh, machine::Device as MeshDevice};
 use beep_proto::SessionId;
 use beep_proto::node::{
     EnvReport, StatsReport,
-    agent::{EntryKind, Question, SessionInfo, Status},
+    agent::{EntryKind, ExternalSession, Presence, Question, SessionInfo, Status},
     device::{Button, Device, DeviceId, Element, Key, Reply as DeviceWireReply},
     mesh_state::{Place, ProjectRecord, StateValue, SyncSpec},
 };
@@ -78,6 +78,9 @@ pub struct SessionSummary {
     pub model: Option<String>,
     pub started_at: u64,
     pub last_activity: u64,
+    /// Started outside Beep: it takes `send_to_agent` without `wait`, and nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
 }
 
 impl SessionSummary {
@@ -117,6 +120,38 @@ impl SessionSummary {
             model: info.model.map(|model| model.to_string()),
             started_at: info.started_at,
             last_activity: info.last_activity,
+            outside: false,
+        }
+    }
+
+    pub(crate) fn from_outside(
+        machine_id: EndpointId,
+        machine_name: String,
+        session: ExternalSession,
+    ) -> Self {
+        let status = match session.presence {
+            Presence::Waiting => Status::Idle,
+            _ => Status::Working,
+        };
+        Self {
+            machine_id,
+            machine_name,
+            id: session.id,
+            agent: session.agent,
+            title: session.title.unwrap_or_default(),
+            cwd: session.cwd,
+            works_in: None,
+            status,
+            turns: 0,
+            subagents: 0,
+            last_message: (!session.last_message.is_empty()).then_some(session.last_message),
+            doing: None,
+            error: None,
+            question: None,
+            model: None,
+            started_at: session.started_at,
+            last_activity: session.last_activity,
+            outside: true,
         }
     }
 }

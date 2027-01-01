@@ -893,16 +893,28 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             };
 
             if is_companion {
-                let session = agents
-                    .sessions
-                    .companion_session(peer, &call.id)
-                    .ok_or_else(|| format!("There is no session {} here.", call.id))?;
                 let name = agents
                     .links
                     .mesh()
                     .map(|mesh| mesh.name_of(peer))
                     .unwrap_or_else(|| "companion".to_owned());
-                Family::tell_companion(&session, peer, &name, text).await?;
+
+                match agents.sessions.companion_session(peer, &call.id) {
+                    Some(session) => {
+                        Family::tell_companion(&session, peer, &name, text).await?;
+                    }
+                    // One started outside Beep.
+                    #[cfg(unix)]
+                    None => {
+                        let from = peer.fmt_short().to_string();
+                        let tagged = crate::tags::from_teammate(&from, &name, &text);
+                        crate::agents::native_thread::send(agents, &call.id, &tagged)
+                            .await
+                            .map_err(|e| format!("{e:#}"))?;
+                    }
+                    #[cfg(not(unix))]
+                    None => return Err(format!("There is no session {} here.", call.id)),
+                }
             } else {
                 match agents.sessions.child_of(&who, &call.id) {
                     Ok(child) => Family::tell_child(&child, text).await?,

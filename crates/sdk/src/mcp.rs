@@ -2623,7 +2623,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "list_sessions",
             Class::Read,
-            "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id.",
+            "List live Beep chats and coding agent sessions (threads) across one machine or all online machines, including title, status, machine, cwd, and id. One marked outside is a Codex chat started outside Beep.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2708,7 +2708,7 @@ static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(|| {
         tool(
             "send_to_agent",
             Class::Control,
-            "Send a follow-up prompt or message to any live Beep chat or coding agent session on a machine. Set wait: true to wait via push updates for the new turn to settle and return its status and full last_message. Without it, call wait_for_session as the reply says.",
+            "Send a follow-up prompt or message to any live Beep chat or coding agent session on a machine. Set wait: true to wait via push updates for the new turn to settle and return its status and full last_message. Without it, call wait_for_session as the reply says. A session marked outside takes a message only while idle and loaded in Codex's app server, without wait: read its answer with read_session_transcript.",
             json!({
                 "type": "object",
                 "required": ["machine", "session", "text"],

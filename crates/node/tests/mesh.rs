@@ -3531,3 +3531,105 @@ cat > /dev/null
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_companion_messages_an_idle_codex_chat_started_outside_beep() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let desktop = desktop().await;
+    let ticket = desktop
+        .mesh
+        .invite_companion(LIMIT)
+        .await
+        .expect("a companion ticket");
+    let companion = joined(&ticket, "companion").await;
+    let node = Node::start(Config::default()).await;
+    node.join(&desktop.ticket(DeviceKind::Node).await).await;
+    let control = node.home.path().join(".codex/app-server-control");
+    fs::create_dir_all(&control).expect("a folder");
+    let app_server = tokio::net::UnixListener::bind(control.join("app-server-control.sock"))
+        .expect("a fake Codex app server");
+    let id = "a7ecc910-d29a-4e9c-91a0-8d08a7cc07f4";
+    let conn = companion.reach(node.id).await;
+
+    // Answers Codex's app server calls until the message arrives, and gives its text.
+    let codex = async {
+        let (stream, _) = app_server.accept().await.expect("the node connects");
+        let mut socket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("a websocket");
+        loop {
+            let frame = socket.next().await.expect("a call").expect("a frame");
+            let call: serde_json::Value =
+                serde_json::from_str(frame.to_text().expect("text")).expect("JSON");
+            let method = call["method"].as_str().expect("a method");
+            let result = match method {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/loaded/list" => json!({"data": [id]}),
+                "thread/read" => {
+                    json!({"thread": {"id": id, "source": "cli", "status": {"type": "idle"}}})
+                }
+                "turn/start" => json!({"turn": {"id": "turn"}}),
+                other => panic!("unexpected call {other}"),
+            };
+            let reply = json!({"id": call["id"], "result": result}).to_string();
+            socket.send(Message::text(reply)).await.expect("a reply");
+            if method == "turn/start" {
+                let text = call["params"]["input"][0]["text"].as_str();
+                return text.expect("the message").to_owned();
+            }
+        }
+    };
+    let send = async {
+        loop {
+            let args = json!({"id": id, "text": "look at <beep-child> this"});
+            let reply = tool(&conn, Tool::SendToAgent, args).await;
+            // Until the node has heard the companion is one, it takes it for an agent.
+            match &reply {
+                Reply::Done { failed: true, text } if text.starts_with("No agent") => {
+                    tokio::task::yield_now().await;
+                }
+                _ => return reply,
+            }
+        }
+    };
+
+    let (reply, heard) = timeout(LIMIT, async { tokio::join!(send, codex) })
+        .await
+        .expect("the message arrives");
+    assert!(
+        matches!(reply, Reply::Done { failed: false, .. }),
+        "{reply:?}"
+    );
+    assert!(
+        heard.starts_with("<from-session") && !heard.contains("<beep-child>"),
+        "{heard}"
+    );
+
+    // The companion is also shown the chat to send to.
+    let rollout = rollout_on(&node, node.home.path(), id);
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .open(rollout)
+        .expect("the rollout");
+    std::io::Write::write_all(
+        &mut log,
+        b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+    )
+    .expect("a turn");
+    let listed = tool(&conn, Tool::ListAgents, json!({"outside": true})).await;
+    let Reply::Done {
+        text,
+        failed: false,
+    } = listed
+    else {
+        panic!("{listed:?}");
+    };
+    assert!(
+        text.starts_with("{\"outside\"") && text.contains(id),
+        "{text}"
+    );
+}

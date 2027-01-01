@@ -1,5 +1,6 @@
 //! Detect native sessions on their own machine.
 //! No resume, fork, new server, or retry on an ambiguous send.
+use super::Agents;
 use crate::{
     logs::found::{Agent, agy},
     occupancy::{Holding, Occupancy},
@@ -130,6 +131,19 @@ pub(crate) async fn request(
             .unwrap_or(SessionsReply::NativeBusy {}));
     }
     Ok(unavailable)
+}
+
+/// Hands `text` to a Codex chat started outside Beep, through Codex's app server, which takes
+/// it only while the chat is idle. Typing into a terminal instead could answer a permission
+/// prompt.
+pub(crate) async fn send(agents: &Agents, session: &SessionId, text: &str) -> anyhow::Result<()> {
+    let reply = request(&agents.occupancy, "codex", session, Some(text), None).await?;
+    ensure!(
+        matches!(reply, SessionsReply::NativeThread { available: true }),
+        "Only a Beep session, or a Codex chat that Codex's app server has loaded, takes a message."
+    );
+
+    Ok(())
 }
 
 /// Do not send keys to a shell, a replacement terminal or an approval dialog.

@@ -51,6 +51,10 @@ Every Beep chat or coding agent thread is a session. Companions can list, read, 
 5. Call `send_to_agent` to steer or give follow-up work (pass `wait: true` when you need the agent's reply before answering the user; it waits via push updates and returns status plus `last_message`), `answer_agent` to select an option or answer an open agent question, option form, or plan prompt (by option id, 1-based number, option name, or text reply, with optional `question` id and `wait: true`), or `stop_agent` (with `turn_only: true` to cancel just the active turn, or omit it to close the session).
 6. Call `wait_for_session` to wait on an already-running session (returns `last_message`), or pass the returned `cursor` into the next `wait_for_event` call so no events are missed between turns.
 
+## Codex chats started outside Beep
+
+`list_sessions` also returns the Codex chats started outside Beep, marked `outside`. `send_to_agent` reaches one only while it is idle and Codex's app server has it loaded. Do not set `wait`: read the answer with `read_session_transcript`. The other session tools do not work on them.
+
 ## CLI workflow
 
 Every subcommand accepts `--json` and `--dir <path>`:

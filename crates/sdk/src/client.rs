@@ -14,8 +14,8 @@ use beep_mesh::{DEADLINE as MESH_DEADLINE, Mesh, PeerClient};
 use beep_proto::SessionId;
 use beep_proto::node::{
     agent::{
-        Detail, EntryKind, ParentLink, SessionDevice, SessionsReply, SessionsRequest, Status,
-        agent_of, valid_branch, valid_model,
+        Detail, EntryKind, ExternalSession, ParentLink, SessionDevice, SessionsReply,
+        SessionsRequest, Status, agent_of, valid_branch, valid_model,
     },
     device::{
         self, DeviceState, Input as DeviceInput, MAX_LOG_LINES, MAX_SIDE, MAX_TEXT,
@@ -32,7 +32,7 @@ use iroh_blobs::{
     BlobFormat,
     api::{Store, blobs::AddPathOptions, proto::ImportMode},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -490,7 +490,14 @@ impl Companion {
         let reads = targets.into_iter().map(|host| {
             let this = self.clone();
             async move {
-                let sessions = this.fetch_machine_sessions(&host).await;
+                let (sessions, outside) = tokio::join!(
+                    this.fetch_machine_sessions(&host),
+                    this.fetch_outside_sessions(&host)
+                );
+                let sessions = sessions.map(|mut sessions| {
+                    sessions.extend(outside);
+                    sessions
+                });
                 (host, sessions)
             }
         });
@@ -525,6 +532,33 @@ impl Companion {
 
         all.sort_by_key(|a| std::cmp::Reverse(a.last_activity));
         Ok(all)
+    }
+
+    /// The live Codex chats `host` found outside Beep. A node that cannot list them adds none.
+    async fn fetch_outside_sessions(&self, host: &MachineInfo) -> Vec<SessionSummary> {
+        /// An older node answers with an array of its own sessions, which does not read.
+        #[derive(Deserialize)]
+        struct Outside {
+            outside: Vec<ExternalSession>,
+        }
+
+        let args = json!({ "outside": true });
+        let reply = self
+            .call_tool(host.id, Tool::ListAgents, args, FAST_TIMEOUT)
+            .await;
+        let listed = match reply {
+            Ok(text) => serde_json::from_str::<Outside>(&text).map(|found| found.outside),
+            Err(err) => {
+                tracing::debug!(machine = %host.name, "no outside sessions: {err}");
+                return Vec::new();
+            }
+        };
+
+        listed
+            .unwrap_or_default()
+            .into_iter()
+            .map(|session| SessionSummary::from_outside(host.id, host.name.clone(), session))
+            .collect()
     }
 
     /// Reads the current live `agents` snapshot from `host` over `peer-subscriptions/1`.
@@ -2414,6 +2448,7 @@ fn summary_from_view(
         SessionId::from(strip_machine_suffix(&view.id))
     };
     SessionSummary {
+        outside: false,
         machine_id,
         machine_name: machine_name.to_owned(),
         id,
