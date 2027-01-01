@@ -40,6 +40,7 @@ pub fn init(data: &Path, identifier: &str) -> Result<()> {
             root: data.join("profiles"),
         })
         .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
+    crate::logs::claude_dir::set_accounts(data.join("profiles/claude"));
     ram::init(format!("{identifier}.antigravity"))
 }
 
@@ -94,6 +95,14 @@ pub fn names(agent: &str) -> Vec<AccountName> {
         .collect();
     names.sort();
     names
+}
+
+/// The extra Claude account whose folder holds `transcript`.
+pub(crate) fn claude_account_of(transcript: &Path) -> Option<AccountName> {
+    let inside = transcript.strip_prefix(root("claude").ok()?).ok()?;
+    let folder = inside.components().next()?.as_os_str().to_str()?;
+    let name = String::from_utf8(hex::decode(folder).ok()?).ok()?;
+    AccountName::from_str(&name).ok()
 }
 
 pub fn native_env(command: &mut Command, agent: &str, dir: &Path) -> Result<()> {

@@ -6,8 +6,11 @@ use super::{
     procs::{Process, is_session_id},
     transcript,
 };
-use crate::logs::found::{
-    Agent, Memo, Seen as Sighting, folder_place::of_folder, is_jsonl, quiet_presence, unix_secs,
+use crate::logs::{
+    claude_dir,
+    found::{
+        Agent, Memo, Seen as Sighting, folder_place::of_folder, is_jsonl, quiet_presence, unix_secs,
+    },
 };
 use beep_proto::SessionId;
 use beep_proto::node::agent::{ExternalSession, Presence};
@@ -122,17 +125,26 @@ impl Snapshot {
 }
 
 impl Store {
-    /// The store in Claude Code's folder `root`, once it has `projects`.
+    /// The store in Claude Code's folder `root`, once it or an extra account has `projects`.
     pub(crate) fn in_root(root: &Path) -> Option<Self> {
-        root.join("projects").is_dir().then(|| Self {
+        let store = Self {
             root: root.to_owned(),
             memos: Arc::default(),
-        })
+        };
+        (!store.project_dirs().is_empty()).then_some(store)
     }
 
-    /// The folder of the projects' transcripts.
-    pub(crate) fn projects(&self) -> PathBuf {
-        self.root.join("projects")
+    /// Claude Code's folder, then each extra account's.
+    fn roots(&self) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(self.root.clone()).chain(claude_dir::account_dirs())
+    }
+
+    /// The folders of transcripts there are.
+    pub(crate) fn project_dirs(&self) -> Vec<PathBuf> {
+        self.roots()
+            .map(|root| root.join("projects"))
+            .filter(|projects| projects.is_dir())
+            .collect()
     }
 
     #[cfg(all(test, unix))]
@@ -147,15 +159,17 @@ impl Store {
     pub(crate) fn transcripts(&self) -> io::Result<Vec<Transcript>> {
         let mut found = Vec::new();
 
-        for project in fs::read_dir(self.projects())? {
-            let project = project?.path();
-            let Ok(files) = fs::read_dir(&project) else {
-                continue;
-            };
+        for projects in self.project_dirs() {
+            for project in fs::read_dir(projects)? {
+                let project = project?.path();
+                let Ok(files) = fs::read_dir(&project) else {
+                    continue;
+                };
 
-            for file in files.flatten() {
-                if let Some(transcript) = transcript_with(&file.path(), || file.metadata()) {
-                    found.push(transcript);
+                for file in files.flatten() {
+                    if let Some(transcript) = transcript_with(&file.path(), || file.metadata()) {
+                        found.push(transcript);
+                    }
                 }
             }
         }
@@ -192,11 +206,13 @@ impl Store {
         }
 
         let name = format!("{id}.jsonl");
-        let path = fs::read_dir(self.projects())
-            .ok()?
-            .flatten()
-            .map(|project| project.path().join(&name))
-            .find(|path| path.is_file())?;
+        let path = self.project_dirs().into_iter().find_map(|projects| {
+            fs::read_dir(projects)
+                .ok()?
+                .flatten()
+                .map(|project| project.path().join(&name))
+                .find(|path| path.is_file())
+        })?;
 
         let mut found = crate::lock(&self.memos.found);
         if found.len() >= MAX_SUMMARIES * 4 {
@@ -209,11 +225,9 @@ impl Store {
 
     /// The processes Claude Code says it runs, live or not.
     pub(crate) fn pid_files(&self) -> Vec<PidFile> {
-        let Ok(files) = fs::read_dir(self.root.join("sessions")) else {
-            return Vec::new();
-        };
-        files
-            .flatten()
+        self.roots()
+            .filter_map(|root| fs::read_dir(root.join("sessions")).ok())
+            .flat_map(|files| files.flatten())
             .filter(|file| file.path().extension().is_some_and(|ext| ext == "json"))
             .filter(|file| file.metadata().is_ok_and(|meta| meta.len() <= MAX_PID_FILE))
             .filter_map(|file| {
@@ -569,7 +583,7 @@ pub(crate) fn presence(seen: &Seen<'_>, snapshot: &Snapshot, now: SystemTime) ->
                 process
                     .cwd
                     .as_deref()
-                    .is_some_and(|cwd| crate::logs::claude_dir::slug(cwd) == seen.folder)
+                    .is_some_and(|cwd| claude_dir::slug(cwd) == seen.folder)
             })
         };
         if let Some(process) = named.or_else(in_folder) {

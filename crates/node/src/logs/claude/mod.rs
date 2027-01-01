@@ -1,7 +1,7 @@
 //! Claude Code's own store of the sessions started outside Beep, in a
 //! terminal or an IDE (`Store`): finding them and reading their transcripts.
 
-use crate::logs::window::Excerpt;
+use crate::logs::{claude_dir, window::Excerpt};
 use crate::{
     logs::found::{Seen as Sighting, folder_place::of_folder},
     machine::wsl::{self, DistroName},
@@ -90,11 +90,19 @@ impl Store {
             .as_ref()
             .into_iter()
             .flat_map(|root| [root.join("projects"), root.join("sessions")])
+            // The whole folder, so an account signed in later is seen too.
+            .chain(claude_dir::accounts().map(Path::to_owned))
             .collect()
     }
 
-    pub(crate) fn presence_path(&self) -> Option<PathBuf> {
-        self.root.as_ref().map(|root| root.join("sessions"))
+    /// Where Claude Code says which sessions run, for its own folder and each account's.
+    pub(crate) fn presence_paths(&self) -> Vec<PathBuf> {
+        self.root
+            .clone()
+            .into_iter()
+            .chain(claude_dir::account_dirs())
+            .map(|root| root.join("sessions"))
+            .collect()
     }
 
     /// Claude Code's stores: this machine's, then each WSL distribution's,
@@ -116,7 +124,7 @@ impl Store {
     /// Looks for Claude Code's folder; without one there is nothing to list.
     pub fn locate() -> Self {
         Self {
-            root: crate::logs::claude_dir::config_dir(),
+            root: claude_dir::config_dir(),
             ..Self::default()
         }
     }
@@ -425,7 +433,13 @@ impl Store {
             let Some(file) = store.find(&id) else {
                 return Ok(false);
             };
-            let projects = store.projects();
+            let Some(projects) = store
+                .project_dirs()
+                .into_iter()
+                .find(|projects| file.starts_with(projects))
+            else {
+                return Ok(false);
+            };
             crate::logs::found::remove_file_in(&projects, &file)?;
 
             if let Some(side) = file.parent().map(|folder| folder.join(id.as_ref())) {

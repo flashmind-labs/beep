@@ -169,7 +169,7 @@ async fn follow(
     let _watcher = if paths.is_empty() {
         None
     } else {
-        let presence_path = agents.listings.external().presence_path();
+        let presence_paths = agents.listings.external().presence_paths();
         let presence_changed = stale.clone();
         let agy = request.agent == "agy";
         let watcher =
@@ -177,10 +177,7 @@ async fn follow(
                 if agy && changed.is_some_and(|paths| !observers::agy_changed(&roots, &paths)) {
                     return;
                 }
-                if presence_path
-                    .as_ref()
-                    .is_some_and(|path| roots.contains(path))
-                {
+                if presence_paths.iter().any(|path| roots.contains(path)) {
                     presence_changed.store(true, Ordering::Release);
                 }
                 let _ = dirty.try_send(());
@@ -1198,7 +1195,7 @@ async fn paths(
     }
 
     if request.agent == "claude" {
-        paths.extend(agents.listings.external().presence_path());
+        paths.extend(agents.listings.external().presence_paths());
     } else if request.agent == "codex" {
         paths.extend(agents.listings.follow_roots(Agent::Codex));
     }

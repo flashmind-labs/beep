@@ -3,7 +3,39 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
+
+/// The folder that holds each extra account's config folder. The owner of account profiles
+/// sets it once; a machine without profiles never does.
+static ACCOUNTS: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn set_accounts(folder: PathBuf) {
+    if ACCOUNTS.set(folder).is_err() {
+        log::warn!("the folder of Claude accounts was set twice");
+    }
+}
+
+pub(crate) fn accounts() -> Option<&'static Path> {
+    ACCOUNTS.get().map(PathBuf::as_path)
+}
+
+/// The config folder of each extra account, signed out ones too: their chats stay history.
+/// In order of folder name. Their files are read in place: linked into the default folder,
+/// Claude Code would delete them by another account's retention setting.
+pub(crate) fn account_dirs() -> Vec<PathBuf> {
+    let Some(entries) = accounts().and_then(|folder| std::fs::read_dir(folder).ok()) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    dirs.sort();
+    dirs
+}
 
 /// Claude Code's own folder: `~/.claude`, unless `CLAUDE_CONFIG_DIR` says
 /// otherwise. `None` without a home folder.

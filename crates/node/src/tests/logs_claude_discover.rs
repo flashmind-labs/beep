@@ -54,3 +54,50 @@ fn a_process_in_the_folder_runs_its_newest_session_only() {
         Presence::Stopped
     );
 }
+
+#[test]
+fn an_extra_accounts_chats_are_read_in_place() {
+    let home = tempfile::tempdir().expect("a folder");
+    let own = home.path().join("claude");
+    let accounts = home.path().join("profiles");
+    let account = accounts.join("776f726b");
+    let line = concat!(
+        r#"{"type":"user","cwd":"/srv/project","timestamp":"2027-01-01T00:00:00Z","#,
+        r#""message":{"role":"user","content":"hello"}}"#,
+        "\n",
+    );
+
+    for (root, id) in [(&own, ID), (&account, OTHER)] {
+        let folder = root.join("projects/-srv-project");
+        std::fs::create_dir_all(&folder).expect("the folder");
+        std::fs::write(folder.join(format!("{id}.jsonl")), line).expect("the transcript");
+    }
+    // A `claude` of the account, in the folder both ran in.
+    std::fs::create_dir_all(account.join("sessions")).expect("the folder");
+    std::fs::write(
+        account.join("sessions/7.json"),
+        format!(r#"{{"pid":7,"sessionId":"{OTHER}","status":"busy"}}"#),
+    )
+    .expect("the pid file");
+    crate::logs::claude_dir::set_accounts(accounts);
+
+    let store = Store::in_root(&own).expect("a store");
+    let snapshot = Snapshot::of(&store, vec![process(7, "/srv/project")], HashMap::new());
+    let listed = list(&store, &snapshot, 10, None).expect("listed");
+    let presences: HashMap<&str, Presence> = listed
+        .iter()
+        .map(|session| (session.id.as_ref(), session.presence))
+        .collect();
+
+    assert_eq!(presences[OTHER], Presence::Working);
+    assert_ne!(
+        presences[ID],
+        Presence::Running,
+        "not the account's process"
+    );
+    assert!(
+        store
+            .find(&OTHER.into())
+            .is_some_and(|path| path.starts_with(&account))
+    );
+}

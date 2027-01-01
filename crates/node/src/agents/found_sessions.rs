@@ -1178,6 +1178,16 @@ impl Starter {
         // Never seen here, as one found outside Beep: never the assistant.
         let mut begin = self.resumed_begin(id, before.unwrap_or_default());
         begin.model = model.or(begin.model);
+
+        // A chat of an extra account resumes only there, and one whose record this node
+        // dropped says so by where its transcript is.
+        if begin.account.is_none()
+            && kind.name == "claude"
+            && let Some(transcript) = self.listings.external().file(id).await?
+        {
+            begin.account = super::profiles::claude_account_of(&transcript);
+        }
+
         let session = self.start(kind, Some(&cwd), begin).await?;
         self.family.watch_parent(&session, Since::Start);
 
