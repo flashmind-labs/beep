@@ -9,6 +9,7 @@ use crate::{
     process::{tail, tool_command},
 };
 use anyhow::{Context, Result, bail};
+use beep_projects::github_owner_var;
 use beep_projects::repo_watch::actions::{HostRun, RunsReply, state_of};
 use beep_proto::{GITHUB_ENV_VAR, RunState, SecretText, WorkflowRun};
 use futures::StreamExt;
@@ -122,7 +123,14 @@ impl Cli {
 
     /// The GitHub token: the user's from the mesh, else the one `gh` is
     /// signed in with, read again every `GH_TOKEN_AGE`.
-    async fn github_token(&self) -> Option<SecretText> {
+    async fn github_token(&self, repo: &str) -> Option<SecretText> {
+        let owner = repo
+            .split_once('/')
+            .and_then(|(owner, _)| github_owner_var(owner));
+        if let Some(token) = owner.and_then(|var| spawn_env::secret(&var)) {
+            return Some(token);
+        }
+
         if let Some(token) = spawn_env::secret(GITHUB_ENV_VAR) {
             return Some(token);
         }
@@ -248,7 +256,7 @@ impl Forge for Cli {
         let (Host::GitHub, Some(client)) = (&at.host, &self.client) else {
             return Ok(None);
         };
-        let Some(token) = self.github_token().await else {
+        let Some(token) = self.github_token(&at.repo).await else {
             return Ok(None);
         };
         Ok(Some(check::ask(client, &token, &at.repo, etag).await?))

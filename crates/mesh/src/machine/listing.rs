@@ -328,11 +328,8 @@ fn unix(seconds: u64) -> SystemTime {
 /// A live process waiting for input stays visible until it closes. A recent
 /// transcript alone is not evidence of a running process.
 fn runs_now(session: &ExternalSession) -> bool {
-    (session.presence == Presence::Recent && session.pid.is_some())
-        || matches!(
-            session.presence,
-            Presence::Working | Presence::Running | Presence::Waiting
-        )
+    matches!(session.presence, Presence::Working | Presence::Running)
+        || matches!(session.presence, Presence::Waiting | Presence::Recent) && session.pid.is_some()
 }
 
 /// A session Beep started; its `last_activity` is when it last ran, or its

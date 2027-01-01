@@ -55,8 +55,8 @@ impl Checker {
             .await
     }
 
-    /// The orgs `token` can see (one page, at most [`MAX_ORGS`]); empty when GitHub does not say.
-    pub async fn github_orgs(&self, token: &SecretString) -> Vec<String> {
+    /// The orgs `token` can see (one page, at most [`MAX_ORGS`]); `None` when GitHub does not say.
+    pub async fn github_orgs(&self, token: &SecretString) -> Option<Vec<String>> {
         let sent = self
             .client
             .get(format!("{}/user/orgs?per_page={MAX_ORGS}", self.github_api))
@@ -71,23 +71,24 @@ impl Checker {
             Ok(reply) if reply.status().is_success() => reply,
             Ok(reply) => {
                 log::info!("GitHub did not list the token's orgs: {}", reply.status());
-                return Vec::new();
+                return None;
             }
             Err(e) => {
                 log::info!("could not list a token's orgs on GitHub: {e}");
-                return Vec::new();
+                return None;
             }
         };
 
         match reply.json::<Vec<UserReply>>().await {
-            Ok(orgs) => orgs
-                .into_iter()
-                .filter_map(|org| org.login)
-                .take(MAX_ORGS)
-                .collect(),
+            Ok(orgs) => Some(
+                orgs.into_iter()
+                    .filter_map(|org| org.login)
+                    .take(MAX_ORGS)
+                    .collect(),
+            ),
             Err(e) => {
                 log::info!("GitHub's org list did not read: {e}");
-                Vec::new()
+                None
             }
         }
     }

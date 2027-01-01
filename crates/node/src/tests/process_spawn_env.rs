@@ -165,6 +165,27 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"_meta":{"antigravity":{"tier":{"name":"
             folder.path().to_string_lossy()
         );
     }
+    // Chats of a separate account land where the node reads them.
+    for chats in ["projects", "sessions"] {
+        assert!(folder.path().join(chats).is_symlink());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn quitting_leaves_no_antigravity_sign_in_behind() {
+    use crate::agents::profiles::{self, Lease};
+    let root = tempfile::tempdir().unwrap();
+    profiles::init(root.path(), "test.beep.quit").unwrap();
+    // A sign-in lease reads nothing from the Keychain.
+    let lease = Lease::open(&root.path().join("profile"), true, true).unwrap();
+    let token = lease
+        .home
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::write(&token, b"test-only").unwrap();
+    profiles::release_all();
+    assert!(!token.exists());
+    assert!(!lease.home.exists());
 }
 
 #[cfg(target_os = "macos")]

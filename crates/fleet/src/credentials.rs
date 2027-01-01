@@ -359,10 +359,11 @@ impl Desk {
                 ));
             }
         };
-        let orgs = checker.github_orgs(secret).await;
+        let listed = checker.github_orgs(secret).await;
         let _write = WRITES.lock().await;
         let id = make_id(GITHUB, now_ms(), &login);
         let mut enabled_orgs = None;
+        let mut orgs = listed.clone().unwrap_or_default();
         // The same login saved again replaces its account.
         let mut kept: Vec<(String, SecretString, GitHubLogin)> = Vec::new();
 
@@ -372,10 +373,18 @@ impl Desk {
             };
 
             if account.login.eq_ignore_ascii_case(&login) {
-                enabled_orgs = account.enabled_orgs.map(|mut enabled| {
-                    enabled.retain(|org| orgs.iter().any(|name| name.eq_ignore_ascii_case(org)));
-                    enabled
-                });
+                enabled_orgs = account.enabled_orgs;
+                match &listed {
+                    Some(listed) => {
+                        if let Some(enabled) = &mut enabled_orgs {
+                            enabled.retain(|org| {
+                                listed.iter().any(|name| name.eq_ignore_ascii_case(org))
+                            });
+                        }
+                    }
+                    // GitHub did not list them: the account keeps what it had.
+                    None => orgs = account.orgs,
+                }
                 continue;
             }
 

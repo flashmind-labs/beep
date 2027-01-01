@@ -242,10 +242,15 @@ pub async fn usage_get(
     let limits = r.limits.into_iter();
     // A signed-out local profile can still have a cached reading on disk.
     #[cfg(target_os = "macos")]
+    let here = fleet.mesh().map(|mesh| mesh.name_of(mesh.me()));
+    #[cfg(target_os = "macos")]
     let limits = limits.filter(|plan| {
         let Some(account) = &plan.account else {
             return true;
         };
+        if here.as_ref() != Some(&plan.machine_name) {
+            return true;
+        }
 
         let Ok(home) = beep_node::agents::profiles::home(plan.agent.as_ref(), account) else {
             return true;

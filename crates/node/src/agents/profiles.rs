@@ -15,7 +15,7 @@ use tokio::process::Command;
 #[cfg(target_os = "macos")]
 mod ram;
 #[cfg(target_os = "macos")]
-pub use ram::Lease;
+pub use ram::{Lease, release_all};
 #[cfg(not(target_os = "macos"))]
 pub struct Lease;
 
@@ -42,7 +42,8 @@ pub fn init(data: &Path, identifier: &str) -> Result<()> {
             root: data.join("profiles"),
             service: format!("{identifier}.antigravity"),
         })
-        .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))
+        .map_err(|_| anyhow::anyhow!("Desktop profiles already configured"))?;
+    ram::sweep()
 }
 
 pub fn available() -> bool {
@@ -115,6 +116,27 @@ pub fn native_env(command: &mut Command, agent: &str, dir: &Path) -> Result<()> 
                 .env_remove("OPENAI_API_KEY");
         }
         _ => anyhow::bail!("Unsupported agent"),
+    }
+    #[cfg(unix)]
+    share_history(agent, dir)?;
+    Ok(())
+}
+
+/// Links the account's chats to the default home, where the node reads them.
+#[cfg(unix)]
+fn share_history(agent: &str, dir: &Path) -> Result<()> {
+    let (folder, default) = match agent {
+        "claude" => ("projects", crate::logs::claude_dir::projects_dir()),
+        _ => (
+            "sessions",
+            crate::logs::found::codex::configured().map(|home| home.join("sessions")),
+        ),
+    };
+    let link = dir.join(folder);
+    if dir.is_dir() && fs::symlink_metadata(&link).is_err() {
+        let default = default.context("No home folder")?;
+        fs::create_dir_all(&default)?;
+        std::os::unix::fs::symlink(default, link)?;
     }
     Ok(())
 }

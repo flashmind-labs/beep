@@ -328,6 +328,8 @@ fn prepare_and_spawn_stop(app: &tauri::AppHandle, stopped: Arc<Stopped>) {
     crate::store::window_session::checkpoint(app);
 
     hide_windows(app);
+    #[cfg(target_os = "macos")]
+    beep_node::agents::profiles::release_all();
     let stopping = app.state::<Running>().begin_stop();
     tauri::async_runtime::spawn(async move {
         let mut guard = StopGuard::new(stopped);

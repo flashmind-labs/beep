@@ -1,5 +1,6 @@
 //! agy has one shared Keychain login. Give each additional login a private
 //! RAM volume for the CLI's file mode. Only Beep's own Keychain item persists.
+use crate::logs::found::agy;
 use anyhow::{Context, Result, ensure};
 use secrecy::{ExposeSecret, SecretSlice};
 use security_framework::os::macos::keychain::{KeychainUserInteractionLock, SecKeychain};
@@ -47,7 +48,7 @@ fn run(command: &mut Command) -> Result<String> {
 
 impl Volume {
     fn new(profile: &Path) -> Result<Self> {
-        let mount = tempfile::Builder::new().prefix("beep-agy-").tempdir()?;
+        let mount = tempfile::Builder::new().prefix(&prefix()?).tempdir()?;
         let device =
             run(Command::new("/usr/bin/hdiutil").args(["attach", "-nomount", "ram://131072"]))?;
         let device = device.trim();
@@ -70,15 +71,16 @@ impl Volume {
         let cli = volume.home.join(".gemini/antigravity-cli");
         fs::create_dir_all(&cli)?;
         // Session data outlives the CLI. Never link the credential directory.
-        for folder in [
-            "conversations",
-            "brain",
-            "knowledge",
-            "media_cas",
-            "bin",
-            "builtin",
-            "cache",
+        // Chats go where the node reads them, whichever account wrote them.
+        for (folder, shared) in [
+            ("conversations", agy::conversations_dir()),
+            ("brain", agy::brain_dir()),
         ] {
+            let path = shared.context("No home folder")?;
+            fs::create_dir_all(&path)?;
+            symlink(path, cli.join(folder))?;
+        }
+        for folder in ["knowledge", "media_cas", "bin", "builtin", "cache"] {
             let path = profile.join(folder);
             fs::create_dir_all(&path)?;
             ensure!(!path.is_symlink(), "Invalid profile directory");
@@ -126,16 +128,50 @@ impl Volume {
     }
 }
 
+/// The name of this app's volume folders, so a dev app leaves the installed one's alone.
+fn prefix() -> Result<String> {
+    Ok(format!("beep-agy-{}-", service()?))
+}
+
+/// Removes the sign-in from the volume at `mount` and detaches it. The files go even while a
+/// CLI still holds the volume.
+fn discard(mount: &Path, device: &std::ffi::OsStr) {
+    for file in FILES {
+        let _ = fs::remove_file(mount.join("home").join(file));
+    }
+    let detach = Command::new("/usr/bin/hdiutil")
+        .args(["detach", "-force"])
+        .arg(device)
+        .output();
+    if !detach.is_ok_and(|out| out.status.success()) {
+        log::warn!("Could not detach the Antigravity RAM volume");
+    }
+    let _ = fs::remove_dir(mount);
+}
+
 impl Drop for Volume {
     fn drop(&mut self) {
-        for file in FILES {
-            let _ = fs::remove_file(self.home.join(file));
+        discard(&self.mount, self.device.as_ref());
+    }
+}
+
+/// Discards the volumes a crash left behind.
+pub(super) fn sweep() -> Result<()> {
+    let prefix = prefix()?;
+    for entry in fs::read_dir(std::env::temp_dir())?.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
+            discard(&entry.path(), entry.path().as_os_str());
         }
-        let _ = Command::new("/sbin/umount").arg(&self.mount).output();
-        if run(Command::new("/usr/bin/hdiutil").args(["detach", &self.device])).is_err() {
-            log::warn!("Could not detach the Antigravity RAM volume");
-        }
-        let _ = fs::remove_dir(&self.mount);
+    }
+    Ok(())
+}
+
+/// Saves and discards every open volume, for quitting: statics are never dropped.
+pub fn release_all() {
+    let mut active = crate::lock(&ACTIVE);
+    for (profile, mut entry) in active.drain() {
+        entry.save(&profile);
     }
 }
 
@@ -146,6 +182,34 @@ struct Active {
     exclusive: bool,
 }
 static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, Active>>> = LazyLock::new(Default::default);
+
+impl Active {
+    /// Keeps a sign-in the CLI renewed.
+    fn save(&mut self, profile: &Path) {
+        if !self.exclusive
+            && let Ok(saved) = self.volume.snapshot().map(SecretSlice::from)
+            && self.previous.as_ref().map(|p| p.expose_secret()) != Some(saved.expose_secret())
+            && let Ok(account) = key(profile)
+            && let Ok(service) = service()
+        {
+            match silent()
+                .and_then(|_guard| set_generic_password(service, account, saved.expose_secret()))
+            {
+                Ok(()) => {
+                    let data = Arc::new(saved);
+                    crate::lock(&ACCESS).insert(profile.to_owned(), Access::Ready(data.clone()));
+                    self.previous = Some(data);
+                }
+                Err(e) => {
+                    if matches!(e.code(), -128 | -25293 | -25308) {
+                        crate::lock(&ACCESS).insert(profile.to_owned(), Access::Denied);
+                    }
+                    log::warn!("Could not update Antigravity sign-in in Keychain");
+                }
+            }
+        }
+    }
+}
 
 // Keep the unlocked snapshot in Beep process memory, never on disk. The
 // shared lock on ACTIVE serializes access, including login and logout.
@@ -287,28 +351,7 @@ impl Drop for Lease {
             return;
         };
         entry.users -= 1;
-        if !entry.exclusive
-            && let Ok(saved) = entry.volume.snapshot().map(SecretSlice::from)
-            && entry.previous.as_ref().map(|p| p.expose_secret()) != Some(saved.expose_secret())
-            && let Ok(account) = key(&self.profile)
-            && let Ok(service) = service()
-        {
-            match silent()
-                .and_then(|_guard| set_generic_password(service, account, saved.expose_secret()))
-            {
-                Ok(()) => {
-                    let data = Arc::new(saved);
-                    crate::lock(&ACCESS).insert(self.profile.clone(), Access::Ready(data.clone()));
-                    entry.previous = Some(data);
-                }
-                Err(e) => {
-                    if matches!(e.code(), -128 | -25293 | -25308) {
-                        crate::lock(&ACCESS).insert(self.profile.clone(), Access::Denied);
-                    }
-                    log::warn!("Could not update Antigravity sign-in in Keychain");
-                }
-            }
-        }
+        entry.save(&self.profile);
         if entry.users == 0 {
             drop(active.remove(&self.profile));
         }
