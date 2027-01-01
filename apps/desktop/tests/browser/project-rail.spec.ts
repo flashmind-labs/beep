@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openDesktop, projectName } from "./harness.ts";
+import { exampleSession, openDesktop, projectName } from "./harness.ts";
 
 test("a project window lists the project's sessions beside one of them, in the order ⌃Tab steps through", async ({ page }) => {
   const sessions = Array.from({ length: 4 }, (_, i) => ({ machine_id: "build-box", machine_name: "build-box", id: `past-${i}`, agent: "codex", title: `Past session ${i}`, cwd: "/srv/project", status: "ended", doing: null, started_at: 1, last_activity: 100 - i, external: false, question: null, assistant: false }));
@@ -174,4 +174,37 @@ test("⇧⌘E hides the left panel completely on Home and in sessions, with a he
   expect(await main.evaluate(el => el.getAnimations().length)).toBe(0);
   await expect(win).not.toHaveClass(/side-hidden/);
   await expect(side).toBeVisible();
+});
+
+test("the rail lists what a chat started under it: what runs or asks always, the rest while the chat is open", async ({ page }) => {
+  const lead = exampleSession({ id: "lead", title: "Lead chat", status: "idle", question: null });
+  const parent = { machine_id: lead.machine_id, id: lead.id, key: "", independent: false, root: lead.id, root_machine_id: lead.machine_id };
+  const child = (id: string, title: string, status: string) => ({ ...lead, id, title, status, parent });
+  const working = child("working", "Working child", "working"), asking = child("asking", "Asking child", "asking"), done = child("done", "Finished child", "ended");
+  const project = { name: projectName, url: "https://example.test/example/widget", machine_id: lead.machine_id, machine_name: lead.machine_name, folder: lead.cwd, cloned: true };
+  const other = { ...lead, id: "other", title: "Other chat", started_at: 1 };
+  const home = { machines: [], projects: [project], running: [lead, other].map(row => ({ ...row, kind: "agent" })), needs_you: [] };
+  const view = { session: lead, plan: [], earlier: 0, error: null, queued: 0, queued_messages: [], turns: 1, usage: null, entries: [] };
+  await openDesktop(page, false, {
+    center_home: home, agent_sessions: [lead, other, working, asking], project_sessions: [], agent_view: view,
+    agent_family: { agents: [lead, working, asking, done].map(row => ({ ...row, tokens: 1, turns: 1 })), turns: [], more: false },
+    center_window_alone: { kind: "project", project: projectName },
+  });
+  await page.evaluate(agent => window.__navigation.open({ agent }), other);
+  const rail = page.locator("#rail"), rows = rail.locator(".rail-live > .pj-li .t b"), kids = rail.locator(".pj-li.kid .t b");
+
+  await expect(kids).toHaveText(["Working child", "Asking child"]);
+  await expect(rail.locator(".rail-scroll > h4 .n")).toHaveText(["2"]);
+
+  await rail.locator(".pj-li").filter({ hasText: "Lead chat" }).click();
+  await expect(kids).toHaveText(["Working child", "Asking child", "Finished child"]);
+
+  await rail.locator(".pj-li.kid").filter({ hasText: "Finished child" }).click();
+  await expect(rail.locator('.pj-li[aria-current="true"] .t b')).toHaveText("Finished child");
+  await expect(kids).toHaveCount(3);
+  await expect(rows.first()).toHaveText("Lead chat");
+  await rail.screenshot({ path: process.env.RAIL_SHOT ?? test.info().outputPath("rail.png") });
+
+  await rail.locator(".pj-li").filter({ hasText: "Other chat" }).click();
+  await expect(kids).toHaveText(["Working child", "Asking child"]);
 });

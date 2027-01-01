@@ -704,7 +704,7 @@ body > .dsaved { position: fixed; z-index: 61; width: max-content; white-space: 
 .dsubgrp > .h b { color: var(--fg); font-weight: 600 }
 .dsubgrp { display: grid; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius); white-space: normal }
 .dsubrow { all: unset; cursor: default; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm) }
-.dchat.kid { margin-left: calc(var(--depth, 1) * 22px); width: calc(100% - var(--depth, 1) * 22px); border-left: 1px solid var(--border); border-radius: var(--radius-sm) var(--radius-sm) 0 }
+.dchat.kid, .cc-rail .pj-li.kid { margin-left: calc(var(--depth, 1) * 22px); width: calc(100% - var(--depth, 1) * 22px); border-left: 1px solid var(--border); border-radius: var(--radius-sm) var(--radius-sm) 0 }
 .dsubrow .mk { height: 20px; display: grid; place-items: center } .dsubrow .mk .dspin { width: 11px; height: 11px }
 :is(.dsubgrp, .agpview.subs, .ag-steps .subs) .res { padding: 0 8px 6px 32px; white-space: pre-wrap; overflow-wrap: anywhere }
 :is(.dsubgrp, .agpview.subs, .ag-steps .subs, .bd-deck) .res.md { display: block; min-width: 0; max-width: 100%; white-space: normal; line-height: 1.55 }

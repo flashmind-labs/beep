@@ -40,6 +40,7 @@ import { thisMacRow, type MacRow } from "../../parts/machines/machine-state.ts";
 import { placeOf } from "../../stores/agents/place.ts";
 import { newChatTarget } from "../../stores/project/agent.ts";
 import { runningKey } from "../../stores/agents/running-state.ts";
+import { familyStore } from "../../stores/agents/family.ts";
 import { pluginsStore } from "../../stores/plugins/plugins-state.ts";
 
 function registerSidebarGroup<T>(name: string, group: SidebarGroup<T>) {
@@ -116,6 +117,11 @@ export function drawRail() {
 
 sessionsRead.add(() => {
   if (currentLocation()?.view === "pane") drawRail();
+});
+
+// The open chat's finished children come with its family.
+familyStore.subscribe((now, was) => {
+  if (now && now.agents !== was?.agents && now.agents.length) drawRail();
 });
 
 /// The running key of the session on screen; null for a draft or none.

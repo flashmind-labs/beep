@@ -2,7 +2,12 @@
 import { retitled, type Retitled } from "../../stores/agents/conversation-state.ts";
 import { moveStore } from "../../stores/agents/move-store.ts";
 import { sessionVisible } from "../../stores/agents/closing.ts";
-import type { AgentRow } from "../../stores/agents/agents-state.ts";
+import { AG, type AgentRow } from "../../stores/agents/agents-state.ts";
+import { familyStore } from "../../stores/agents/family.ts";
+import { mergeFamily } from "../../stores/agents/family-state.ts";
+import { isNativeSession } from "../../stores/agents/native-session-state.ts";
+import { subitems } from "../../stores/agents/nesting-state.ts";
+import { sessions } from "../../stores/agents/sessions.ts";
 import { runningKey, sessionIdle } from "../../stores/agents/running-state.ts";
 import { Changes } from "../../ui/pagecache.ts";
 import { invoke, listen } from "../../ui/tauri.ts";
@@ -24,7 +29,7 @@ export const hasMoreSessions = (name: string) => moreSessions.has(name);
 export const loadingMoreSessions = (name: string) => loadingMore.has(name);
 
 /// The sidebar and keyboard navigation use the same order within each group.
-export function railSessions(name: string) {
+export function railSessions(name: string, open: string | null) {
   const rows = projectRows();
   const index = rows?.findIndex(row => row.name === name) ?? -1;
   const p = rows?.[index];
@@ -36,6 +41,7 @@ export function railSessions(name: string) {
 
   return {
     project: p,
+    under: subitems([...running, ...past], startedSessions(), open),
     index,
     running,
     past,
@@ -43,6 +49,13 @@ export function railSessions(name: string) {
     loadingMore: loadingMore.has(name),
     loadMore: () => void loadMoreSessions(name),
   };
+}
+
+/// The sessions that may list under a chat: the live ones, and the open chat's finished ones.
+function startedSessions() {
+  const family = familyStore.getState();
+  return mergeFamily(sessions, family?.open === AG.open ? family.agents : [])
+    .filter(s => !s.reviewer && !isNativeSession(s.id) && sessionVisible(s));
 }
 
 const moved = () => [...moveStore.getState().records.values()];

@@ -358,10 +358,10 @@ export function sessionsList(p: Project, running: RunningAgent[]): RecentSession
 
 /// Project `name`'s sessions beside the one on screen, `current`: read when first shown.
 export function projectRail(name: string, current: string | null) {
-  const sessions = railSessions(name);
+  const sessions = railSessions(name, current);
   if (!sessions) return null;
 
-  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => void openProjects(name)}
+  return <ProjectRail project={name} index={sessions.index} label={projectName(sessions.project)} running={sessions.running} past={sessions.past} under={sessions.under} hasMore={sessions.more} loadingMore={sessions.loadingMore} loadMore={sessions.loadMore} current={current} card={railCard(sessions.project)} back={() => void openProjects(name)}
     all={aloneProject() ? null : { open: () => void openProjects(), start: () => void go("pane", { draft: { project: name, machine: null } }) }} />;
 }
 

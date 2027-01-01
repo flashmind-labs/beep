@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { moveLabel } from "../../stores/agents/move-store.ts";
 import { closingNote } from "../../stores/agents/closing.ts";
 import { agentName, runningKey, runningWhen, sessionIdle, sessionRuns, type RunningAgent } from "../../stores/agents/running-state.ts";
@@ -18,6 +18,7 @@ import { sessionOffers } from "../../stores/agents/sessionmenu-state.ts";
 import { closeAgentSession } from "../../parts/session/session.tsx";
 import type { AgentRow, AgentSession } from "../../stores/agents/agents-state.ts";
 import { go } from "../../parts/center/nav.ts";
+import type { Nested } from "../../stores/agents/nesting-state.ts";
 import { FreshNote } from "./page-view.tsx";
 import { ProjectSessions } from "./sessions-view.tsx";
 import { PersonaTag } from "../../parts/project/customagents-view.tsx";
@@ -40,8 +41,8 @@ export function LabelGroup({ filter }: { filter: LabelFilter }) {
   return <div className="pj-labels">{filter.all.map(label => <Label key={label} label={label} filter={filter} button/>)}</div>;
 }
 
-export function Row({ item, picked, filter, nav, openTile, onMiddleClick }: { item: SplitItem; picked: string | null; filter?: LabelFilter; nav: boolean; openTile: (key: string) => void; onMiddleClick?: () => void }) {
-  return <button type="button" className={`pj-li${nav ? " nav" : ""}`} title={item.title} aria-current={item.key === picked ? "true" : undefined} {...(item.chat ? sessionDrag(item.chat) : null)}
+export function Row({ item, picked, filter, nav, openTile, onMiddleClick, depth }: { item: SplitItem; picked: string | null; filter?: LabelFilter; nav: boolean; openTile: (key: string) => void; onMiddleClick?: () => void; depth?: number }) {
+  return <button type="button" className={`pj-li${nav ? " nav" : ""}${depth ? " kid" : ""}`} style={depth ? { "--depth": depth } as CSSProperties : undefined} title={item.title} aria-current={item.key === picked ? "true" : undefined} {...(item.chat ? sessionDrag(item.chat) : null)}
     onClick={() => item.open ? item.open() : openTile(item.key)} onContextMenu={item.menu ? e => item.menu?.(e.nativeEvent) : undefined}
     onMouseDown={onMiddleClick && (event => { if (event.button === 1) event.preventDefault(); })}
     onAuxClick={onMiddleClick && (event => {
@@ -80,8 +81,8 @@ export function RunningStatus({ row, doing = false, compact = false }: { row: Ru
 /// sidebar's: the project's name, which goes back to its page. The main window adds a way to `all` the
 /// projects, the button that hides the column and a new conversation in this project. Then its `RailList`. `current` is the running key of the session on screen. At the foot, over the project's
 /// painting, a card with its branch, pull requests, issues and machines.
-export function ProjectRail({ project, index, label, running, past, hasMore = false, loadingMore = false, loadMore, current, card, back, all }: {
-  project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[];
+export function ProjectRail({ project, index, label, running, past, under, hasMore = false, loadingMore = false, loadMore, current, card, back, all }: {
+  project: string; index: number; label: string; running: RunningAgent[]; past: SessionRow[]; under: ReadonlyMap<string, readonly Nested[]>;
   hasMore?: boolean; loadingMore?: boolean; loadMore?(): void; current: string | null; card: RailCard | null; back(): void; all: { open(): void; start(): void } | null;
 }) {
   return <>
@@ -89,13 +90,13 @@ export function ProjectRail({ project, index, label, running, past, hasMore = fa
     <div className="cc-head" data-tauri-drag-region="" />
     {all && <div className="cc-brand"><Button look="quiet" className="rail-back all" onClick={all.open}><Icon name="back" size={14} />All projects</Button><SideToggle /></div>}
     <div className="cc-brand"><Button look="quiet" className="rail-back" title={`Back to ${label}`} aria-label={label} onClick={back}><ProjectLabel name={label} color={PROJECT_COLORS[index % PROJECT_COLORS.length]}/></Button>{all && <Button look="quiet" className="ibtn" title={`New conversation in ${label}`} aria-label={`New conversation in ${label}`} onClick={all.start}><Icon name="plus" size={14} /></Button>}</div>
-    <RailList key={project} running={running} past={past} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
+    <RailList key={project} running={running} past={past} under={under} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} current={current} more={() => go("projects", { project, tile: "agents" })} />
     {card && <ProjectCard project={project} card={card} />}
   </>;
 }
 
-function RailList({ running, past, hasMore, loadingMore, loadMore, current, more }: {
-  running: readonly RunningAgent[]; past: readonly SessionRow[]; hasMore: boolean; loadingMore: boolean; loadMore?(): void; current: string | null; more(): void;
+function RailList({ running, past, under, hasMore, loadingMore, loadMore, current, more }: {
+  running: readonly RunningAgent[]; past: readonly SessionRow[]; under: ReadonlyMap<string, readonly Nested[]>; hasMore: boolean; loadingMore: boolean; loadMore?(): void; current: string | null; more(): void;
 }) {
   const [filter, setFilter] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -132,11 +133,16 @@ function RailList({ running, past, hasMore, loadingMore, loadMore, current, more
     if (!box || !hasMore || loadingMore || !loadMore || needle) return;
     if (box.scrollTop + box.clientHeight >= box.scrollHeight - 80) requestMore();
   };
-  useLayoutEffect(checkClear, [checkClear, working.length, idle.length, shownPast.length]);
+  const subitemCount = [...under.values()].reduce((sum, rows) => sum + rows.length, 0);
+  useLayoutEffect(checkClear, [checkClear, working.length, idle.length, shownPast.length, subitemCount]);
+  const startedBy = (chat: RunningAgent | SessionRow) => under.get(runningKey(chat))?.map(({ row, depth }) =>
+    <RailLiveRow key={runningKey(row)} session={{ ...row, kind: "agent" }} current={runningKey(row) === current} depth={depth} />);
 
   const group = (title: string, rows: RunningAgent[]) => rows.length > 0 && <>
     <h4>{title}<span className="n">{rows.length}</span></h4>
-    <div className="rail-live">{rows.map(session => <RailLiveRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}</div>
+    <div className="rail-live">{rows.map(session => <Fragment key={runningKey(session)}>
+      <RailLiveRow session={session} current={runningKey(session) === current} />{startedBy(session)}
+    </Fragment>)}</div>
   </>;
 
   return <>
@@ -145,7 +151,10 @@ function RailList({ running, past, hasMore, loadingMore, loadMore, current, more
       {group("Working", working)}
       {group("Idle", idle)}
       {!!ended.length && <h4>Past<span className="n">{ended.length}{hasMore && !needle ? "+" : ""}</span></h4>}
-      {shownPast.map(session => <RailPastRow key={runningKey(session)} session={session} current={runningKey(session) === current} />)}
+      {shownPast.map(session => <Fragment key={runningKey(session)}>
+        <RailPastRow session={session} current={runningKey(session) === current} />
+        {under.has(runningKey(session)) && <div className="rail-live">{startedBy(session)}</div>}
+      </Fragment>)}
       {hasMore && loadMore && <Button look="quiet" className="rail-all" disabled={loadingMore} onClick={requestMore}>{loadingMore ? "Loading…" : "Load more"}</Button>}
       {!hasMore && !expanded && ended.length > RAIL_PAST && <Button look="quiet" className="rail-all" onClick={more}>All {ended.length} sessions</Button>}
     </div>
@@ -157,10 +166,10 @@ const samePersona = (a: AgentRow["persona"], b: AgentRow["persona"]) =>
 
 const noopTile = () => {};
 
-const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: RunningAgent; current: boolean }) {
+const RailLiveRow = memo(function RailLiveRow({ session, current, depth }: { session: RunningAgent; current: boolean; depth?: number }) {
   const key = runningKey(session);
   const close = sessionIdle(session) && sessionOffers(session).close ? () => void closeAgentSession(session) : undefined;
-  return <Row picked={current ? key : null} nav={false} openTile={noopTile} onMiddleClick={close} item={{
+  return <Row picked={current ? key : null} nav={false} openTile={noopTile} onMiddleClick={close} depth={depth} item={{
     key, chat: session, lead: <HarnessIcon agent={session.agent} />, title: session.title || agentName(session.agent),
     mark: <PersonaTag persona={session.persona} />, sub: null,
     right: <RunningStatus row={session} />,
@@ -168,7 +177,7 @@ const RailLiveRow = memo(function RailLiveRow({ session, current }: { session: R
     menu: event => void sessionMenu(event, session, picked => go("pane", { agent: picked }), true),
   }} />;
 }, (prev, next) => {
-  if (prev.current !== next.current) return false;
+  if (prev.current !== next.current || prev.depth !== next.depth) return false;
   const a = prev.session, b = next.session;
   return a === b || (a.machine_id === b.machine_id && a.id === b.id && a.agent === b.agent && a.title === b.title
     && a.status === b.status && (a.subagents ?? 0) === (b.subagents ?? 0) && a.last_activity === b.last_activity

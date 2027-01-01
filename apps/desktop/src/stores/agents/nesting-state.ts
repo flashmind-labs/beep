@@ -1,10 +1,11 @@
 // Coding agents that other agents started: where a child sits under its parent
 // in a list, and how its card in the parent's log finds its row. No DOM here.
 import type { AgentSession } from "./agents-state.ts";
+import { runningKey, sessionRuns } from "./running-state.ts";
 
 /// A row of the list, and how deep it sits under the session that started it.
-export interface Nested {
-  row: AgentSession;
+export interface Nested<Row = AgentSession> {
+  row: Row;
   depth: number;
 }
 
@@ -49,12 +50,44 @@ export function hides(rows: readonly { machine_id: string; id: string; status: s
   return s => !!s.parent && !released(s, from(s));
 }
 
+/// What `nest` reads of a row.
+type Placeable = Pick<AgentSession, "machine_id" | "id" | "status" | "started_at"> & Started;
+
+/// What the left panel lists under each of `chats`, by the chat's `runningKey`: the sessions of
+/// `started` that it started, and those they started, that run or ask. While the session `open`
+/// is the chat or one of these, all of them.
+export function subitems(chats: readonly Placeable[], started: readonly AgentSession[], open: string | null): Map<string, Nested[]> {
+  const isChat = new Set(chats.map(runningKey)), known = new Set(started.map(runningKey));
+  // A chat the sessions do not list still heads what it started.
+  const unlisted = chats.filter(chat => !known.has(runningKey(chat)))
+    .map(({ machine_id, id, status, started_at }) => ({ machine_id, id, status, started_at }));
+  const trees: Nested<Placeable | AgentSession>[][] = [];
+
+  for (const n of nest<Placeable | AgentSession>([...started, ...unlisted])) {
+    if (n.depth === 0) trees.push([n]);
+    else trees.at(-1)?.push(n);
+  }
+
+  const under = new Map<string, Nested[]>();
+
+  for (const [head, ...rest] of trees) {
+    const key = runningKey(head.row);
+    if (!isChat.has(key)) continue;
+    const all = [head, ...rest].some(n => runningKey(n.row) === open);
+    const shown = rest.filter((n): n is Nested => "agent" in n.row && !isChat.has(runningKey(n.row))
+      && (all || n.row.status === "asking" || sessionRuns(n.row)));
+    if (shown.length) under.set(key, shown);
+  }
+
+  return under;
+}
+
 /// `rows` with each child right under its parent, in the order the list had
 /// them: a child is not a top-level row. A child whose parent is not listed
 /// (another machine is off, the parent was deleted) stays top-level.
-export function nest(rows: AgentSession[]): Nested[] {
-  const kids = new Map<AgentSession, AgentSession[]>();
-  const nested = new Set<AgentSession>();
+export function nest<Row extends Placeable>(rows: Row[]): Nested<Row>[] {
+  const kids = new Map<Row, Row[]>();
+  const nested = new Set<Row>();
 
   const from = starters(rows);
 
@@ -65,9 +98,9 @@ export function nest(rows: AgentSession[]): Nested[] {
     nested.add(row);
   }
 
-  const out: Nested[] = [];
-  const seen = new Set<AgentSession>();
-  const add = (row: AgentSession, depth: number) => {
+  const out: Nested<Row>[] = [];
+  const seen = new Set<Row>();
+  const add = (row: Row, depth: number) => {
     if (seen.has(row)) return;
     seen.add(row);
     out.push({ row, depth });
