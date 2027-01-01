@@ -718,6 +718,10 @@ async fn companion_nodes_stay_observers_without_admin_rights() {
 
     // A node that joins later must never hold the companion without its observer flag.
     let late = join(&desktop, DeviceKind::Node, "Late box").await;
+    assert!(
+        late.mesh.is_member(node.id()),
+        "the welcome names the other nodes"
+    );
     assert!(!late.mesh.is_member(companion_id) || late.mesh.is_observer(companion_id));
     until(&late.mesh, |mesh| mesh.is_companion(companion_id)).await;
 
@@ -746,10 +750,19 @@ async fn a_new_device_learns_a_node_added_by_a_desktop_removed_since() {
     until(&studio.mesh, |mesh| mesh.is_member(laptop.id())).await;
     let node = join(&laptop, DeviceKind::Node, "Build box").await;
     until(&studio.mesh, |mesh| mesh.is_member(node.id())).await;
+    let ticket = laptop
+        .mesh
+        .invite_companion(Duration::from_secs(300))
+        .await
+        .expect("a ticket");
+    let companion = join_with(&ticket, "Companion").await.expect("joins").id();
+    until(&studio.mesh, |mesh| mesh.is_companion(companion)).await;
     studio.mesh.remove(laptop.id()).await.expect("removed");
 
     let late = join(&studio, DeviceKind::Desktop, "Late").await;
     assert!(late.mesh.is_member(node.id()));
+    // The removed desktop's companion is never a full node: it is not learned at all.
+    assert!(!late.mesh.is_member(companion));
 }
 
 #[tokio::test]

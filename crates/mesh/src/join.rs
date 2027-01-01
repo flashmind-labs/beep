@@ -7,9 +7,9 @@ use crate::inner::{AddrNote, Inner};
 use crate::ticket::{Invitation, JoinSecret};
 use crate::wire::{self, FrameReader, JOIN_ALPN, MAX_FRAME, MAX_REQUEST};
 use crate::{DeviceKind, DeviceOp, Devices, Key, MeshError};
-use iroh::Endpoint;
 use iroh::address_lookup::AddressLookupFailed;
 use iroh::endpoint::{ConnectOptions, ConnectWithOptsError, Connection};
+use iroh::{Endpoint, EndpointId};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::error::Elapsed;
@@ -37,6 +37,10 @@ enum Reply {
     Welcome {
         ops: Vec<DeviceOp>,
         addrs: Vec<AddrNote>,
+        /// The nodes among `ops` that are companions. The welcome has no state entries to say
+        /// so otherwise. A desktop from before this field names none.
+        #[serde(default)]
+        companions: Vec<EndpointId>,
     },
     Refused(String),
 }
@@ -121,17 +125,16 @@ pub(crate) async fn redeem(
 
     match reply {
         Reply::Refused(why) => Err(MeshError::Refused(why)),
-        Reply::Welcome { mut ops, addrs } => {
-            // The reply has no state entries, so it cannot say which nodes are companions.
-            // Sync sends each companion's observer flag before its device, so other
-            // nodes are learned there. Sync refuses an add by a removed desktop, so
-            // those stay.
-            let (all, _) = Devices::from_ops(&ops)?;
+        Reply::Welcome {
+            mut ops,
+            addrs,
+            companions,
+        } => {
+            // A companion is left for sync to bring, which sends its observer flag first. One
+            // added by a desktop removed since never comes: this device does not learn it.
             ops.retain(|op| {
                 op.added_device().is_none_or(|device| {
-                    device.kind != DeviceKind::Node
-                        || device.id == endpoint.id()
-                        || !all.is_desktop(op.author)
+                    device.id == endpoint.id() || !companions.contains(&device.id)
                 })
             });
             let (devices, _) = Devices::from_ops(&ops)?;
@@ -191,10 +194,26 @@ pub(crate) async fn serve(inner: &Inner, conn: Connection) {
         }
 
         let reply = match outcome {
-            Ok(ops) => Reply::Welcome {
-                ops,
-                addrs: inner.addr_list(),
-            },
+            Ok(ops) => {
+                let view = inner.view();
+                let companions = view
+                    .devices
+                    .members()
+                    .into_iter()
+                    .filter(|device| {
+                        device.kind == DeviceKind::Node
+                            && view
+                                .values
+                                .contains_key(&Key::Observer(device.id.to_string()))
+                    })
+                    .map(|device| device.id)
+                    .collect();
+                Reply::Welcome {
+                    ops,
+                    addrs: inner.addr_list(),
+                    companions,
+                }
+            }
             Err(MeshError::Refused(why)) => Reply::Refused(why),
             Err(e) => {
                 debug!("a join failed here: {e}");
