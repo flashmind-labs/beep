@@ -280,7 +280,7 @@ impl Spend {
         if agent == Agent::Grok {
             // A move brings no `usage.json`: what Grok records here from now
             // on is added to what it spent here before.
-            let usage = path.with_file_name(crate::logs::spend::grok::FILE);
+            let usage = path.with_file_name(crate::logs::found::grok::USAGE);
             let mut database: Database = parsed(self.with_store(|store| store.state(&usage))?)?;
             database.agent = Some(agent);
             database.stamp = Stamp::default();

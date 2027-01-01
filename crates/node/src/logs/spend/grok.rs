@@ -13,7 +13,6 @@ use beep_proto::{ModelId, SessionId, node::usage::Billing};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-pub(crate) const FILE: &str = "usage.json";
 const TICKS_PER_USD: f64 = 1e10;
 
 #[derive(Deserialize)]
@@ -115,7 +114,7 @@ pub(crate) fn session_cost(sessions: &Path, id: &str) -> Option<f64> {
     let usage = fs::read_dir(sessions)
         .ok()?
         .flatten()
-        .map(|group| group.path().join(id).join(FILE))
+        .map(|group| group.path().join(id).join(grok::USAGE))
         // A copy left in another folder by a move is older.
         .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
         .max()?

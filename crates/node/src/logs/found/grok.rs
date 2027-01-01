@@ -19,6 +19,7 @@ use std::{
 pub(crate) const UPDATES: &str = "updates.jsonl";
 pub(crate) const SUMMARY: &str = "summary.json";
 pub(crate) const HISTORY: &str = "chat_history.jsonl";
+pub(crate) const USAGE: &str = "usage.json";
 /// Far above any summary Grok writes.
 const MAX_SUMMARY: u64 = 1024 * 1024;
 /// The longest folder name Grok encodes whole; a longer folder gets a hash.
@@ -153,7 +154,7 @@ pub(crate) fn is_updates(path: &Path) -> bool {
 
 /// Whether `path` is the usage record of a session in place.
 pub(crate) fn is_usage(path: &Path) -> bool {
-    in_place(path, crate::logs::spend::grok::FILE)
+    in_place(path, USAGE)
 }
 
 /// Whether `path` is the file `name` of a session whose folder is named by an
