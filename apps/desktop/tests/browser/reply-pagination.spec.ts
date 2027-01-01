@@ -140,7 +140,7 @@ test("Long h2 replies show a section list and open in Read mode with page keys, 
         { kind: "user", text: "Hello", html: "<p>Hello</p>" },
         { kind: "agent", text: "Hi", html: "<p>Hi</p>" },
         { kind: "user", text: "About rivers", html: "<p>About rivers</p>" },
-        { kind: "agent", text: "Rivers", html: longHtml("River", true) },
+        { kind: "agent", text: "Rivers", html: `<p>${"a ".repeat(400)}</p>${longHtml("River", true)}` },
         { kind: "user", text: "About lakes", html: "<p>About lakes</p>" },
         { kind: "agent", text: "Lakes", html: longHtml("Lake") },
         { kind: "user", text: "Thanks", html: "<p>Thanks</p>" },
@@ -170,6 +170,17 @@ test("Long h2 replies show a section list and open in Read mode with page keys, 
   await expect(page.getByRole("menuitemradio", { name: "River 3" })).toBeHidden();
   await expect(page.locator("#agtitle")).toHaveText("Geography notes");
   await page.setViewportSize({ width: 1280, height: 900 });
+
+  // Beside the section list, the opening line wraps clear of the Copy button laid over its corner.
+  const rivers = body.locator(".dcoderen.agent.sectioned").first();
+  await expect(rivers.locator(".dsections-list")).toBeVisible();
+  expect(await rivers.evaluate(card => {
+    const copy = card.querySelector(".reply-copy")?.getBoundingClientRect(), text = card.querySelector(".reply-body p");
+    if (!copy || !text) throw new Error("the reply has no Copy button or opening line");
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return [...range.getClientRects()].filter(line => line.right > copy.left && line.top < copy.bottom && line.bottom > copy.top).length;
+  })).toBe(0);
 
   const diagrams = body.locator('iframe[title="Mermaid diagram"]:visible');
   await expect(diagrams).toHaveCount(1);
