@@ -52,6 +52,8 @@ async function ask(asked: Family, machine: string | null) {
 }
 
 sessionsRead.add(() => {
+  // Another page is open now, or none: this one's family is dropped.
+  if (family && family.open !== AG.open) family = null;
   if (!family) return;
   const changed = memberChanged(family.seen, sessions, family.root, family.agents);
   family.seen = sessions;
