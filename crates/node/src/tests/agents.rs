@@ -414,6 +414,21 @@ async fn resumed_claude_reads_native_history_before_a_partial_replay() {
     let start = replay_start(&file, &replay);
     assert_eq!((start.at, start.guessed), (0, false));
 
+    // A long brief is cut to fit the file's entries, and replayed whole.
+    let prompt = format!(
+        "{}\nTidy the README",
+        crate::tags::context(&"brief ".repeat(1000))
+    );
+    let cut = crate::tags::cut_prompt(&prompt, crate::logs::window::MAX_ENTRY);
+    let long = [
+        said(EntryKind::User, &cut),
+        file[1].clone(),
+        file[2].clone(),
+    ];
+    let replay = [said(EntryKind::User, &prompt), file[2].clone()];
+    let start = replay_start(&long, &replay);
+    assert_eq!((start.at, start.guessed), (0, false));
+
     for compacted in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("claude");
