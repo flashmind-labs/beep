@@ -56,6 +56,9 @@ pub(crate) struct SavedSession {
     /// The user closed it, so its parent may not open it again.
     #[serde(default)]
     pub(crate) closed_by_user: bool,
+    /// It closed by itself, its work done, so a message may open it again.
+    #[serde(default)]
+    pub(crate) closing_done: bool,
 }
 
 impl SavedSession {
@@ -68,6 +71,7 @@ impl SavedSession {
             account,
             named,
             closed_by_user: _,
+            closing_done: _,
         } = self;
         Begin {
             resume: Some(id),

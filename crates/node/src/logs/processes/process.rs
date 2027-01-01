@@ -21,13 +21,56 @@ const HARNESSES: [&str; 8] = [
 const HARNESS_PACKAGES: [&str; 2] = ["@openai/codex", "@anthropic-ai/claude-code"];
 
 impl Process {
-    /// An MCP server, by its name: `pch mcp`, `@playwright/mcp`. The agent starts
-    /// its servers again when it resumes, so one does not hold it open. Any other
-    /// name counts as work left running.
+    /// An MCP server, by what it is called: its program's name, an `mcp`
+    /// argument (`pch mcp`), or the script or package an interpreter runs
+    /// (`@playwright/mcp`). Folders and other arguments say nothing. The
+    /// agent starts its servers again when it resumes, so one does not hold
+    /// it open; any other process counts as work left running.
     pub(crate) fn mcp_server(&self) -> bool {
-        self.command
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word.eq_ignore_ascii_case("mcp"))
+        let named = |name: &str| {
+            name.split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word.eq_ignore_ascii_case("mcp"))
+        };
+        let mut words = self.command.split_whitespace();
+        let Some(program) = words.next() else {
+            return false;
+        };
+        let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+
+        if named(program) || words.clone().any(|arg| arg == "mcp") {
+            return true;
+        }
+
+        let name = program.strip_suffix(".exe").unwrap_or(program);
+
+        if !(matches!(name, "node" | "npm" | "npx" | "bun" | "uvx" | "sh")
+            || name.starts_with("python"))
+        {
+            return false;
+        }
+
+        let runner = matches!(name, "npm" | "bun");
+        let Some(script) = words
+            .find(|arg| !(arg.starts_with('-') || runner && matches!(*arg, "exec" | "x" | "run")))
+        else {
+            return false;
+        };
+        let script = script.replace('\\', "/");
+
+        // A package goes by its scope and name, a file by its own name.
+        if script.starts_with('@') {
+            return named(&script);
+        }
+
+        let package = script
+            .rsplit_once("node_modules/")
+            .map(|(_, inside)| {
+                let parts = if inside.starts_with('@') { 2 } else { 1 };
+                inside.split('/').take(parts).collect::<Vec<_>>().join("/")
+            })
+            .unwrap_or_default();
+
+        named(&package) || script.rsplit('/').next().is_some_and(named)
     }
 
     pub(crate) fn helper(&self) -> bool {
@@ -81,3 +124,7 @@ impl Process {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/logs_processes_process.rs"]
+mod tests;

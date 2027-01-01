@@ -343,6 +343,7 @@ impl Reopen {
                 account: info.account.clone(),
                 named: live.named,
                 closed_by_user: live.closed_by_user,
+                closing_done: live.closing_done,
             })
         })
     }
@@ -890,7 +891,9 @@ impl Starter {
             }
             Err(_) => {
                 // One about to come back after a restart is not yet closed.
-                self.reopen.until_reopened().await;
+                if self.sessions.get(id).is_none() {
+                    self.reopen.until_reopened().await;
+                }
                 let saved = self.reopen.saved_child(who, id)?;
 
                 if saved.closed_by_user {
@@ -922,7 +925,8 @@ impl Starter {
         let closed = self.reopen.saved(id).filter(|saved| {
             let info = &saved.info;
 
-            !saved.closed_by_user
+            saved.closing_done
+                && !saved.closed_by_user
                 && !info.reviewer
                 && info.parent.as_ref().is_some_and(|link| link.reopens)
         });

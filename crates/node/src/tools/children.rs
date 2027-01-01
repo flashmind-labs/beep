@@ -1018,13 +1018,14 @@ async fn serve_peer(agents: &Agents, peer: EndpointId, request: &Request) -> Res
             {
                 return Ok(super::review::standing(run));
             }
-            if request.tool == Tool::AgentStatus
-                && !is_companion
-                && agents.sessions.child_of(&who, &call.id).is_err()
-            {
+            // One about to come back after a restart is not yet gone: a stop
+            // refused here would leave it running once it is back.
+            if !is_companion && agents.sessions.child_of(&who, &call.id).is_err() {
                 agents.reopen.until_reopened().await;
 
-                if let Some(saved) = agents.reopen.saved_child(&who, &call.id) {
+                if request.tool == Tool::AgentStatus
+                    && let Some(saved) = agents.reopen.saved_child(&who, &call.id)
+                {
                     return Ok(json_of(&closed_view(saved)));
                 }
             }

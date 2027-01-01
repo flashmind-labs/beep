@@ -401,6 +401,7 @@ async fn a_resumed_session_goes_on_under_its_parent_in_its_mode() {
         account: None,
         named: false,
         closed_by_user: false,
+        closing_done: false,
     };
     let begin = rig
         .agents

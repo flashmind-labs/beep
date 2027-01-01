@@ -133,9 +133,21 @@ impl Family {
             .get(parent)
             .ok_or_else(|| format!("There is no session {parent} here."))?;
 
-        // Marked ended here, yet it speaks: it was opened again.
-        if kid.ended {
-            self.links.revive_remote(&kid);
+        // Marked ended here, yet it speaks: it may have been opened again.
+        // A last word of its end says it was not.
+        let lasts = matches!(note.state, NoteState::Closed | NoteState::Settled);
+
+        if kid.ended && !lasts {
+            let ended = match self.links.mesh() {
+                Some(mesh) => super::peer::fetch_view(&mesh, parent, &kid)
+                    .await
+                    .is_ok_and(|view| view.state == "ended"),
+                None => false,
+            };
+
+            if !ended {
+                self.links.revive_remote(&kid);
+            }
         }
 
         let id = format!("{}@{}", kid.id, kid.name);
@@ -447,9 +459,12 @@ async fn follow(child: Child, to: To, membership: Membership, since: Since) {
             }
         };
 
-        // The parent has the result, and the user had no part in it.
-        close_at = (sent.is_ok() && !quiet && note.state == NoteState::Finished)
-            .then(|| Instant::now() + closer.after);
+        // The parent has the result, and the user had no part in it. That
+        // it settled is no news of either.
+        if note.state != NoteState::Settled {
+            close_at = (sent.is_ok() && !quiet && note.state == NoteState::Finished)
+                .then(|| Instant::now() + closer.after);
+        }
 
         if let Err(e) = sent {
             log::info!("the parent of child {} was not told: {e}", note.id);
