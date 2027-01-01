@@ -245,14 +245,20 @@ async fn probe(kind: &AgentKind, cwd: &Path) -> Result<Offered> {
         mut running,
         ..
     } = super::start(process, kind.bridge.as_ref())?;
-    let asked = ask(stdin, stdout, cwd).await;
+    let sign_in = known(&kind.name).and_then(|known| known.sign_in_method);
+    let asked = ask(stdin, stdout, cwd, sign_in).await;
     running.stop(STOP_GRACE).await;
     asked
 }
 
 /// Asks the agent on `stdin` and `stdout` for a session in `cwd` and reads
 /// the models its answer offers.
-async fn ask(stdin: AgentIn, stdout: AgentOut, cwd: &Path) -> Result<Offered> {
+async fn ask(
+    stdin: AgentIn,
+    stdout: AgentOut,
+    cwd: &Path,
+    sign_in: Option<&'static str>,
+) -> Result<Offered> {
     // An oversized answer is dropped, and the request then fails.
     let (oversized, _reports) = mpsc::channel(1);
     let answer = Builder::new(Client)
@@ -262,7 +268,17 @@ async fn ask(stdin: AgentIn, stdout: AgentOut, cwd: &Path) -> Result<Offered> {
             async |cx: ConnectionTo<agent_client_protocol::Agent>| {
                 let request = acp::initialize(false).to_untyped_message()?;
                 let answer = cx.send_request(request).block_task().await?;
-                acp::initialized(answer)?;
+                let initialized = acp::initialized(answer)?;
+
+                if let Some(request) = acp::authenticate(&initialized, sign_in) {
+                    let request = request.to_untyped_message()?;
+
+                    // The request for a session then says what is wrong.
+                    if let Err(e) = cx.send_request(request).block_task().await {
+                        log::info!("the agent did not take its sign-in: {e}");
+                    }
+                }
+
                 let request = acp::new_session(cwd, Vec::new(), None, true)?;
                 cx.send_request(request).block_task().await
             },

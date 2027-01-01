@@ -18,7 +18,7 @@ use crate::{
     AsyncMutex,
     known::{Adapter, KNOWN},
     lock,
-    machine::env::{beside, claude_logged_in, locate, opencode_logged_in, output},
+    machine::env::{beside, claude_logged_in, grok_logged_in, locate, opencode_logged_in, output},
     process::spawn_env::{self, Scope},
 };
 use anyhow::{Context, Result, ensure};
@@ -872,7 +872,7 @@ async fn sign_in(agent: &str, cli: &std::path::Path, kind: &AgentKind) -> SignIn
         "claude" => &["auth", "status"],
         "codex" => &["login", "status"],
         "opencode" => &["auth", "list"],
-        "agy" => &["models"],
+        "agy" | "grok" => &["models"],
         _ => return SignIn::default(),
     };
     let mut command = crate::process::command(cli);
@@ -914,6 +914,10 @@ fn read_sign_in(agent: &str, ok: bool, text: &str) -> SignIn {
         },
         "agy" => SignIn {
             signed_in: Some(ok),
+            ..SignIn::default()
+        },
+        "grok" => SignIn {
+            signed_in: Some(ok && grok_logged_in(text) != Some(false)),
             ..SignIn::default()
         },
         "opencode" => SignIn {

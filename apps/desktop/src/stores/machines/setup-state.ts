@@ -6,12 +6,12 @@ import { bareVersion } from "./machines-state.ts";
 import { adapterOf, type AdapterInstall } from "./adapters-state.ts";
 
 /// Coding agents Beep can install remotely on a machine, in display order.
-export type SetupAgent = "claude" | "codex" | "agy" | "opencode" | "pi" | "omp" | "flsh";
-export const SETUP_AGENTS: readonly SetupAgent[] = ["claude", "codex", "agy", "opencode", "pi", "omp", "flsh"];
+export type SetupAgent = "claude" | "codex" | "agy" | "opencode" | "pi" | "omp" | "grok" | "flsh";
+export const SETUP_AGENTS: readonly SetupAgent[] = ["claude", "codex", "agy", "opencode", "pi", "omp", "grok", "flsh"];
 export const DEFAULT_SUGGESTED: readonly SetupAgent[] = ["claude", "codex"];
 
 const NEEDS_NODE: ReadonlySet<SetupAgent> = new Set(["codex", "opencode", "pi"]);
-const REMOTE_SIGN_IN: ReadonlySet<SetupAgent> = new Set(["claude", "codex", "opencode", "agy"]);
+const REMOTE_SIGN_IN: ReadonlySet<SetupAgent> = new Set(["claude", "codex", "opencode", "agy", "grok"]);
 
 /// Whether installing `agent` requires Node.js / npm on the machine.
 export const needsNode = (agent: SetupAgent) => NEEDS_NODE.has(agent);
@@ -95,6 +95,7 @@ export const idleAgentWork = (): Record<SetupAgent, AgentWork> => ({
   opencode: { kind: "idle" },
   pi: { kind: "idle" },
   omp: { kind: "idle" },
+  grok: { kind: "idle" },
   flsh: { kind: "idle" },
 });
 

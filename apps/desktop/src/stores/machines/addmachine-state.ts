@@ -120,7 +120,7 @@ export function machineById<T extends { id: string }>(machines: readonly T[] | n
 
 const OS_NAMES: Record<string, string> = { linux: "Linux", macos: "macOS", windows: "Windows" };
 const TOOL_NAMES: Record<string, string> = {
-  docker: "Docker", claude: "Claude Code", codex: "Codex", agy: "Antigravity", opencode: "OpenCode",
+  docker: "Docker", claude: "Claude Code", codex: "Codex", agy: "Antigravity", opencode: "OpenCode", grok: "Grok",
   xcodebuild: "Xcode", adb: "Android SDK", node: "Node", cargo: "Rust", python3: "Python", go: "Go",
 };
 

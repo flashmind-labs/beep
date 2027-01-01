@@ -45,6 +45,7 @@ const KNOWN_TOOLS: &[(&str, &[&str])] = &[
     ("agy", &["--version"]),
     ("pi", &["--version"]),
     ("omp", &["--version"]),
+    ("grok", &["--version"]),
     ("flsh", &["--version"]),
     ("opencode", &["--version"]),
     ("kubectl", &["version", "--client"]),
@@ -133,6 +134,10 @@ async fn probe_machine() -> EnvReport {
             None => false,
         };
         logins.push(or_shared_key(stored("omp", signed_in)));
+    }
+    // `grok models` says how it is signed in, and exits 0 either way.
+    if let Some(program) = at("grok") {
+        logins.push(login("grok", &program, &["models"], grok_logged_in, |_| None).await);
     }
     if let Some(program) = at("gh") {
         logins.push(login("gh", &program, &["auth", "status"], |_| None, gh_account).await);
@@ -282,6 +287,11 @@ async fn has_file(home: Option<&Path>, path: &str) -> bool {
 pub(crate) fn claude_logged_in(status: &str) -> Option<bool> {
     let status: serde_json::Value = serde_json::from_str(status).ok()?;
     status.get("loggedIn")?.as_bool()
+}
+
+/// Whether `grok models` found a sign-in or an API key.
+pub(crate) fn grok_logged_in(models: &str) -> Option<bool> {
+    Some(!models.contains("You are not authenticated"))
 }
 
 /// Whether `opencode auth list` counts a stored credential: it always

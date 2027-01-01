@@ -1241,3 +1241,34 @@ async fn stop_ends_the_main_turn_and_leaves_subagents_running() {
     assert!(!methods.contains(&"_session/async_task/stop".to_owned()));
     session.close().await;
 }
+
+/// Grok makes no session until the client calls `authenticate`, with the
+/// method its `initialize` answer names.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_that_needs_authenticate_gets_it_before_the_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let log = dir.join("sent.jsonl");
+    let body = r#"
+read -r line; log "$1"
+reply '{"protocolVersion":1,"agentCapabilities":{},"_meta":{"defaultAuthMethodId":"cached_token"}}'
+while read -r line; do
+    log "$1"
+    case "$line" in
+    *'"session/new"'*) reply '{"sessionId":"s"}' ;;
+    *) reply '{"stopReason":"end_turn"}' ;;
+    esac
+done
+"#;
+    let kind = script("grok", body, &log);
+    let session = Session::start(start_on(&kind, dir, None)).unwrap();
+    until(&session, |live| {
+        live.info.turns == 1 || live.status() == Status::Ended
+    })
+    .await;
+    let requests = sent(&log);
+    assert_eq!(requests[1]["method"], "authenticate");
+    assert_eq!(requests[1]["params"]["methodId"], "cached_token");
+    assert_eq!(requests[2]["method"], "session/new");
+}

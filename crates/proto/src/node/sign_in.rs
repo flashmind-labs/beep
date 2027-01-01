@@ -24,6 +24,8 @@ pub enum Tool {
     /// `agy login --no-browser`: a Google link, then a code the page shows
     /// to paste.
     Agy,
+    /// `grok login --device-auth`: a link and a one-time code, as Codex.
+    Grok,
 }
 
 /// What the desktop sends. `tool` is a `Tool` by name.

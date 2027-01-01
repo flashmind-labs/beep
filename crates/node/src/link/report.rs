@@ -184,6 +184,7 @@ const PROGRAMS: &[&str] = &[
     "codex",
     "pi",
     "omp",
+    "grok",
     "flsh",
     "opencode",
     "claude-agent-acp",

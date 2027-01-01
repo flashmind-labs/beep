@@ -51,6 +51,12 @@ pub const HARNESSES: &[Harness] = &[
         home_default: "~/.omp/agent",
         npm: Some("@oh-my-pi/pi-coding-agent"),
     },
+    Harness {
+        agent: "grok",
+        home_var: "GROK_HOME",
+        home_default: "~/.grok",
+        npm: Some("@xai-official/grok"),
+    },
     // Its config is under `~/.gemini/antigravity-cli` and nothing but the
     // home moves it; its sign-in is in the OS keyring.
     Harness {

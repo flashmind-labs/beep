@@ -12,6 +12,7 @@ export const AGENT_KINDS: Record<string, AgentKind> = {
   agy: { ini: "AG", name: "Antigravity", cls: "agy" },
   pi: { ini: "PI", name: "pi", cls: "pi" },
   omp: { ini: "OM", name: "omp", cls: "omp" },
+  grok: { ini: "GK", name: "Grok", cls: "grok" },
   flsh: { ini: "FL", name: "flsh", cls: "flsh" },
   opencode: { ini: "OC", name: "OpenCode", cls: "opencode" },
 };

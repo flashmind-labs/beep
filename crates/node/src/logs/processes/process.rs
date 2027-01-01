@@ -14,7 +14,9 @@ pub(crate) struct Process {
 }
 
 /// The coding agents' own programs, never a command they ran.
-const HARNESSES: [&str; 7] = ["claude", "codex", "agy", "opencode", "pi", "omp", "flsh"];
+const HARNESSES: [&str; 8] = [
+    "claude", "codex", "agy", "opencode", "pi", "omp", "grok", "flsh",
+];
 /// The npm packages an agent's CLI runs from, as Node starts it.
 const HARNESS_PACKAGES: [&str; 2] = ["@openai/codex", "@anthropic-ai/claude-code"];
 

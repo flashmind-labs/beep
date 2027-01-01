@@ -81,7 +81,7 @@ fn own_updater(agent: &str, cli: &Path) -> Option<&'static [&'static str]> {
         // Only Codex's standalone install, under `~/.codex/packages`, updates
         // itself; npm and Homebrew update theirs.
         "codex" if standalone_codex(cli) => Some(&["update"]),
-        "omp" => Some(&["update"]),
+        "omp" | "grok" => Some(&["update"]),
         "opencode" => Some(&["upgrade"]),
         _ => None,
     }
@@ -276,6 +276,10 @@ fn own_installer(agent: &str) -> Option<Step> {
         "agy" => (
             "curl -fsSL https://antigravity.google/cli/install.sh | bash",
             "irm https://antigravity.google/cli/install.ps1 | iex",
+        ),
+        "grok" => (
+            "curl -fsSL https://x.ai/cli/install.sh | bash",
+            "irm https://x.ai/cli/install.ps1 | iex",
         ),
         "omp" => (
             "curl -fsSL https://omp.sh/install | sh",

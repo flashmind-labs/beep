@@ -82,7 +82,7 @@ export const stoppingNow = () => {
 };
 
 /// The harnesses that switch models in a running session.
-export const SWITCHES = new Set(["claude", "codex", "agy", "opencode", "pi", "omp", "flsh"]);
+export const SWITCHES = new Set(["claude", "codex", "agy", "opencode", "pi", "omp", "grok", "flsh"]);
 /// The model and thinking switched to in each session from here, by session.
 export const sessionPicks = new SessionPicks();
 

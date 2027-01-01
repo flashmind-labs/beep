@@ -10,6 +10,7 @@ fn hosts(tool: Tool) -> &'static [&'static str] {
         Tool::Claude => &["claude.com", "claude.ai", "anthropic.com"],
         Tool::Codex | Tool::Opencode => &["openai.com", "chatgpt.com"],
         Tool::Agy => &["accounts.google.com"],
+        Tool::Grok => &["x.ai"],
     }
 }
 
@@ -28,7 +29,7 @@ pub(super) fn prompt(tool: Tool, output: &str) -> Option<State> {
             code: None,
             asks_code: true,
         }),
-        Tool::Codex | Tool::Opencode => {
+        Tool::Codex | Tool::Opencode | Tool::Grok => {
             let code = words()
                 .map(|word| word.trim_end_matches(['.', ',']))
                 .find(|word| is_code(word))?;

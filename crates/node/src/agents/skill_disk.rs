@@ -17,12 +17,13 @@ use std::{
 /// The skills folders the agents Beep runs read, under the home folder:
 /// Claude Code's, the shared `~/.agents/skills` (Codex, pi, omp, Antigravity
 /// and OpenCode read it), and each agent's own.
-const READ: [&str; 7] = [
+const READ: [&str; 8] = [
     ".claude/skills",
     ".agents/skills",
     ".codex/skills",
     ".pi/agent/skills",
     ".omp/agent/skills",
+    ".grok/skills",
     ".gemini/skills",
     ".config/opencode/skills",
 ];

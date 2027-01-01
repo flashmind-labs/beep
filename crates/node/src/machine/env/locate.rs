@@ -83,6 +83,7 @@ pub(crate) const HOME_BINS: &[&str] = &[
     ".claude/local",
     "AppData/Local/agy/bin",
     "AppData/Local/omp",
+    ".grok/bin",
     ".local/bin",
     ".cargo/bin",
     "go/bin",

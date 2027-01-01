@@ -6,9 +6,9 @@ use agent_client_protocol::{
     Error, UntypedMessage,
     schema::ProtocolVersion,
     v1::schema::{
-        AGENT_METHOD_NAMES, ClientCapabilities, ClientSessionCapabilities, CompactionCapabilities,
-        ContentBlock, ElicitationCapabilities, ElicitationFormCapabilities, Implementation,
-        InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, Meta,
+        AGENT_METHOD_NAMES, AuthenticateRequest, ClientCapabilities, ClientSessionCapabilities,
+        CompactionCapabilities, ContentBlock, ElicitationCapabilities, ElicitationFormCapabilities,
+        Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, Meta,
         NewSessionRequest, NewSessionResponse, ResumeSessionRequest, SessionConfigId,
         SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
         SessionConfigSelectOption, SessionConfigSelectOptions, SessionId, SessionModeState,
@@ -22,6 +22,8 @@ use std::path::Path;
 
 /// What the agent's `initialize` answer says it takes.
 pub(in crate::agents) struct Capabilities {
+    /// The sign-in method it says `authenticate` takes by default.
+    pub default_auth_method: Option<String>,
     pub images: bool,
     pub steering: Steering,
     /// It gives back a steer it holds when the request is cancelled.
@@ -30,6 +32,20 @@ pub(in crate::agents) struct Capabilities {
     pub resume: Option<ResumeMethod>,
     /// The agent offers `session/resume`, which a lost session recovers by.
     pub resumes: bool,
+}
+
+/// The `authenticate` request for an agent that makes no session without
+/// one, as `fallback` names: the method its `initialize` answer defaults to,
+/// else `fallback`.
+pub(in crate::agents) fn authenticate(
+    capabilities: &Capabilities,
+    fallback: Option<&'static str>,
+) -> Option<AuthenticateRequest> {
+    let fallback = fallback?;
+    let method = capabilities.default_auth_method.clone();
+    Some(AuthenticateRequest::new(
+        method.unwrap_or_else(|| fallback.to_owned()),
+    ))
 }
 
 /// Reads the capabilities from an `initialize` answer; only ACP v1 is spoken.
@@ -41,7 +57,15 @@ pub(in crate::agents) fn initialized(answer: Value) -> Result<Capabilities, Erro
     let initialized: InitializeResponse =
         serde_json::from_value(answer).map_err(|e| Error::invalid_params().data(e.to_string()))?;
 
+    let default_auth_method = initialized
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("defaultAuthMethodId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
     Ok(Capabilities {
+        default_auth_method,
         images: takes_images(&initialized),
         steering: steering_mode(&initialized),
         gives_steers_back: gives_steers_back(&initialized),

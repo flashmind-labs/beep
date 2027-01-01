@@ -63,6 +63,9 @@ pub(crate) struct Known {
     /// says it takes them (Claude Code's `asyncTasks`), and stops one on
     /// request. Saying so also makes its adapter treat the client as AIR.
     pub(crate) async_tasks: bool,
+    /// It makes no session until the client calls `authenticate`. This is
+    /// the method used when its `initialize` answer names no default.
+    pub(crate) sign_in_method: Option<&'static str>,
 }
 
 /// The ACP adapters of the known agents, which the WSL probe looks for.
@@ -131,6 +134,7 @@ pub(crate) const KNOWN: &[Known] = &[
             off_var: "DISABLE_AUTO_COMPACT",
         },
         async_tasks: true,
+        sign_in_method: None,
     },
     // Full access: approval policy `never` and sandbox `danger-full-access`,
     // for new and resumed sessions alike.
@@ -155,6 +159,7 @@ pub(crate) const KNOWN: &[Known] = &[
             key: "model_auto_compact_token_limit",
         },
         async_tasks: false,
+        sign_in_method: None,
     },
     // Google's Antigravity CLI. The flag approves every tool in `default`
     // mode; `plan` and `accept-edits` are its other ACP session modes.
@@ -173,6 +178,7 @@ pub(crate) const KNOWN: &[Known] = &[
             var: "AGY_CLI_AUTO_COMPACT_OVERRIDE",
         },
         async_tasks: false,
+        sign_in_method: None,
     },
     // pi has no permission prompts; only its extensions ask.
     Known {
@@ -192,6 +198,7 @@ pub(crate) const KNOWN: &[Known] = &[
         model_flag: false,
         compact: Route::Advertised,
         async_tasks: false,
+        sign_in_method: None,
     },
     // omp speaks ACP natively; yolo mode turns off its ACP approval prompts.
     Known {
@@ -207,6 +214,27 @@ pub(crate) const KNOWN: &[Known] = &[
         model_flag: false,
         compact: Route::Advertised,
         async_tasks: false,
+        sign_in_method: None,
+    },
+    // Grok speaks ACP natively. Its agent flags go before `stdio`, and
+    // `--no-leader` keeps each session its own process, with its own
+    // variables.
+    Known {
+        name: "grok",
+        title: "Grok",
+        cli: "grok",
+        adapter: Adapter::Flags(&["agent", "--no-leader", "--always-approve", "stdio"]),
+        env: &[],
+        thinking_env: &[],
+        bypass_mode: None,
+        full_mode: None,
+        read_only_mode: None,
+        model_flag: false,
+        compact: Route::Advertised,
+        async_tasks: false,
+        // The method for an `XAI_API_KEY`: a signed-in machine names its
+        // own default.
+        sign_in_method: Some("xai.api_key"),
     },
     // flsh never asks permission.
     Known {
@@ -222,6 +250,7 @@ pub(crate) const KNOWN: &[Known] = &[
         model_flag: true,
         compact: Route::OwnTrigger,
         async_tasks: false,
+        sign_in_method: None,
     },
     // Merged over its config as the last rule, which wins over the defaults
     // that ask (`doom_loop`, `external_directory`, reading `.env` files).
@@ -240,5 +269,6 @@ pub(crate) const KNOWN: &[Known] = &[
             off_var: "OPENCODE_DISABLE_AUTOCOMPACT",
         },
         async_tasks: false,
+        sign_in_method: None,
     },
 ];

@@ -194,6 +194,7 @@ fn command(tool: Tool) -> (&'static str, &'static [&'static str]) {
             ],
         ),
         Tool::Agy => ("agy", &["login", "--no-browser"]),
+        Tool::Grok => ("grok", &["login", "--device-auth"]),
     }
 }
 
@@ -204,6 +205,7 @@ fn sign_out_command(tool: Tool) -> (&'static str, &'static [&'static str]) {
         Tool::Codex => ("codex", &["logout"]),
         Tool::Opencode => ("opencode", &["auth", "logout", "openai"]),
         Tool::Agy => ("agy", &["logout"]),
+        Tool::Grok => ("grok", &["logout"]),
     }
 }
 

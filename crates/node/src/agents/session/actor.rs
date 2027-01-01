@@ -72,6 +72,13 @@ pub(super) enum Reply {
         Result<acp::Capabilities, agent_client_protocol::Error>,
         Opening,
     ),
+    /// The agent answered `authenticate`, between `initialize` and the
+    /// request for a session.
+    Authenticated(
+        Result<serde_json::Value, agent_client_protocol::Error>,
+        acp::Capabilities,
+        Opening,
+    ),
     Configured {
         answer: serde_json::Value,
         reply: Box<Reply>,
@@ -1151,7 +1158,14 @@ impl Actor {
             Reply::Initialized(Ok(initialized), opening) => {
                 self.offers.initialized(&initialized);
 
-                if let Some(end) = self.initialized(cx, &initialized, opening) {
+                let sign_in = known(&self.agent).and_then(|known| known.sign_in_method);
+
+                if let Some(request) = acp::authenticate(&initialized, sign_in) {
+                    let request = request.to_untyped_message()?;
+                    self.send(cx, request, |result| {
+                        Reply::Authenticated(result, initialized, opening)
+                    });
+                } else if let Some(end) = self.initialized(cx, &initialized, opening) {
                     return Ok(Some(end));
                 }
             }
@@ -1306,6 +1320,16 @@ impl Actor {
                 return Ok(Some(End::Failed(format!(
                     "the agent could not resume the session: {e}"
                 ))));
+            }
+            Reply::Authenticated(result, initialized, opening) => {
+                // The request for a session then says what is wrong.
+                if let Err(e) = result {
+                    log::warn!("the agent did not take its sign-in: {e}");
+                }
+
+                if let Some(end) = self.initialized(cx, &initialized, opening) {
+                    return Ok(Some(end));
+                }
             }
             Reply::Initialized(Err(e), _) | Reply::NewSession(Err(e), _) => {
                 return Ok(Some(End::Failed(format!("the agent did not start: {e}"))));

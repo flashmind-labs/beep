@@ -57,3 +57,19 @@ fn only_the_agents_own_links_are_passed_on() {
         None
     );
 }
+
+#[test]
+fn grok_gives_its_link_and_code() {
+    let url = "https://accounts.x.ai/oauth2/device?user_code=ABCD-1234";
+    let output = format!(
+        "To sign in, open this URL in your browser:\n\n  {url}\n\nConfirm this code in your browser:\n\n  ABCD-1234\n\n\u{1b}[90mOnly continue with a code you requested.\u{1b}[0m\n"
+    );
+    assert_eq!(
+        prompt(Tool::Grok, &output),
+        Some(State::Waiting {
+            url: url.into(),
+            code: Some("ABCD-1234".into()),
+            asks_code: false,
+        })
+    );
+}
