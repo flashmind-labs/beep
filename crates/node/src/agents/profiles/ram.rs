@@ -136,36 +136,47 @@ fn prefix() -> Result<String> {
     Ok(format!("beep-agy-{}-", service()?))
 }
 
-/// Removes the sign-in from the volume at `mount` and detaches it. The files go even while a
-/// CLI still holds the volume.
-fn discard(mount: &Path, device: &std::ffi::OsStr) {
+/// Removes the sign-in from the volume at `mount` and detaches `device`. The files go even
+/// while a CLI still holds the volume.
+fn discard(mount: &Path, device: Option<&str>) {
     for file in FILES {
         let _ = fs::remove_file(mount.join("home").join(file));
     }
-    let detach = Command::new("/usr/bin/hdiutil")
-        .args(["detach", "-force"])
-        .arg(device)
-        .output();
-    if !detach.is_ok_and(|out| out.status.success()) {
-        log::warn!("Could not detach the Antigravity RAM volume");
+    // macOS does not eject a volume mounted by hand until it is unmounted.
+    if let Some(device) = device {
+        let _ = Command::new("/sbin/umount").arg("-f").arg(mount).output();
+        if run(Command::new("/usr/bin/hdiutil").args(["detach", "-force", device])).is_err() {
+            log::warn!("Could not detach the Antigravity RAM volume");
+        }
     }
     let _ = fs::remove_dir(mount);
 }
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        discard(&self.mount, self.device.as_ref());
+        discard(&self.mount, Some(&self.device));
     }
 }
 
 /// Discards the volumes a crash left behind.
 pub(super) fn sweep() -> Result<()> {
     let prefix = prefix()?;
+    let mounts = run(&mut Command::new("/sbin/mount"))?;
     for entry in fs::read_dir(std::env::temp_dir())?.flatten() {
         let name = entry.file_name();
-        if name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
-            discard(&entry.path(), entry.path().as_os_str());
+        if !name.to_str().is_some_and(|name| name.starts_with(&prefix)) {
+            continue;
         }
+        // The mount table names the folder by its real path.
+        let Ok(mount) = entry.path().canonicalize() else {
+            continue;
+        };
+        let at = format!("{} (", mount.display());
+        let device = mounts.lines().find_map(|line| {
+            let (device, on) = line.split_once(" on ")?;
+            on.starts_with(&at).then_some(device)
+        });
+        discard(&mount, device);
     }
     Ok(())
 }
