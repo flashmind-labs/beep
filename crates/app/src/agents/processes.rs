@@ -258,6 +258,7 @@ pub async fn native_controls(
 
 /// Always check on the selected machine, including for a locally hosted chat.
 #[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
 pub async fn native_thread(
     fleet: State<Arc<Fleet>>,
     capabilities: State<crate::host::Capabilities>,
